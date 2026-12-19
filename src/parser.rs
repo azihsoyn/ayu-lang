@@ -230,7 +230,7 @@ pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
 /// Parses items the compiler wrote for a file (a derived impl), in which
 /// `name.` stands for the package at `path` whatever the file's own imports
 /// call it.
-pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> PResult<Program> {
+pub fn parse_written(tokens: Vec<Token>, src: &str, packages: &[(&str, &str)]) -> PResult<Program> {
     let mut p = Parser {
         src,
         tokens,
@@ -239,7 +239,10 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         form_text: false,
         depth: 0,
         in_each: false,
-        packages: HashMap::from([(name.to_string(), path.to_string())]),
+        packages: packages
+            .iter()
+            .map(|(name, path)| (name.to_string(), path.to_string()))
+            .collect(),
         // Code the compiler writes is its own version's.
         lang: crate::lang_version::CURRENT,
     };
@@ -378,7 +381,9 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 6] = ["allow", "arg", "health", "json", "route", "xml"];
+const ATTRIBUTES: [&str; 8] = [
+    "allow", "arg", "database", "health", "json", "route", "table", "xml",
+];
 
 /// Where attributes stand, for checking that they may.
 enum Place<'a> {
@@ -419,6 +424,10 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
             ("arg", Place::Type(..)) => {}
             // And `derives Route`, `@route`.
             ("route", Place::Type(..)) => {}
+            // And `derives Table`, `@table`.
+            ("table", Place::Type(..)) => {}
+            // And `derives Database`, `@database`.
+            ("database", Place::Type(..)) => {}
             (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR || n == NEWTYPE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
@@ -439,6 +448,18 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
                 return Err(CompileError::new(
                     a.span,
                     "`@route` goes before a constructor of an enum that derives Route",
+                ));
+            }
+            ("database", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@database` goes before a struct that derives Database",
+                ));
+            }
+            ("table", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@table` goes before a struct that derives Table",
                 ));
             }
             ("json", Place::Type(name, _)) => {
@@ -1302,7 +1323,7 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @health, @json, @route and @xml"
+                        "unknown attribute '@{name}'; the attributes are @allow, @arg, @database, @health, @json, @route, @table and @xml"
                     ),
                 ));
             }
@@ -1326,9 +1347,45 @@ impl Parser<'_> {
                 self.skip_semis();
                 continue;
             }
+            // `@table("orders", ...)`: the table's name, then what is named;
+            // `@database("billing")`: the database's.
+            if (name == "table" || name == "database")
+                && let Tok::Str(table) = self.peek().clone()
+            {
+                let at = self.bump().span;
+                args.push(AttrArg {
+                    name: "name".to_string(),
+                    value: Some(AttrValue::Str(table)),
+                    span: at,
+                });
+                if !self.more(&Tok::RParen)? {
+                    self.expect(Tok::RParen, "')'")?;
+                    self.skip_semis();
+                    out.push(Attribute { name, args, span });
+                    continue;
+                }
+            }
             loop {
-                let (arg, arg_span) = self.lower("an argument name")?;
-                let value = if self.eat(&Tok::Colon) {
+                // (`in` is a keyword everywhere else.)
+                let (arg, arg_span) = if name == "table" && self.peek() == &Tok::In {
+                    ("in".to_string(), self.bump().span)
+                } else {
+                    self.lower("an argument name")?
+                };
+                let value = if name == "table" && arg == "in" {
+                    self.expect(Tok::Colon, "':' and the type that marks the database")?;
+                    match self.type_expr()? {
+                        TypeExpr::Named(n, types, _) if types.is_empty() => {
+                            Some(AttrValue::Type(n))
+                        }
+                        _ => {
+                            return Err(CompileError::new(
+                                arg_span,
+                                "`in` takes the type that marks the database: `@table(\"orders\", in: Billing)`",
+                            ));
+                        }
+                    }
+                } else if self.eat(&Tok::Colon) {
                     let value = match self.peek().clone() {
                         Tok::Str(s) => AttrValue::Str(s),
                         Tok::Int(n) => AttrValue::Int(n),

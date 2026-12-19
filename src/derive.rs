@@ -10,14 +10,16 @@
 //! package by its path. `Json` derives both. `ToXml` and `FromXml` are those
 //! of `std/xml` in the same way, and `Xml` derives both.
 
-use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr, Variant};
+use crate::ast::{
+    AttrArg, AttrValue, Attribute, EnumDecl, Field, Item, StructDecl, TypeExpr, Variant,
+};
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 13] = [
+pub const DERIVABLE: [&str; 16] = [
     "Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson", "Xml", "FromXml", "ToXml", "Args",
-    "Route", "With",
+    "Route", "Database", "Table", "Row", "With",
 ];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
@@ -35,6 +37,10 @@ const XML: (&str, &str) = ("xml", "std/xml");
 
 /// The package of the `Args` trait, and the name the derived impl has for it.
 const ARGS: (&str, &str) = ("args", "std/args");
+
+/// The package of the `Database` and `Row` traits and of what `derives Table`
+/// writes, and the name they have for it.
+const DB: (&str, &str) = ("db", "std/db");
 
 /// A file's imported packages: the name the file uses -> the import path.
 type Packages = HashMap<String, String>;
@@ -479,6 +485,26 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
             p.ty = decl.ty.clone();
         }
     }
+    if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Database") {
+        let (name, public) = (&s.name, if s.public { "pub " } else { "" });
+        items.extend(written(
+            &format!(
+                "impl {name} {{\n  {public}fn pool(url: Secret[String]) -> db.Options[{name}] = db.pool_of(url)\n  {public}fn pool_with(driver: db.Driver, url: Secret[String]) -> db.Options[{name}] = db.pool_of_with(driver, url)\n}}\n"
+            ),
+            *at,
+            &[DB],
+        )?);
+    }
+    if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Table") {
+        items.push(columns_struct(s, *at));
+        // A table's own struct is read from the table itself.
+        let own = [RowPart {
+            columns: columns_name(&s.name),
+            left: false,
+        }];
+        let from: Vec<(usize, &str)> = s.fields.iter().map(|f| (0, f.name.as_str())).collect();
+        items.extend(row_of(s, &own, &from)?);
+    }
     Ok(items)
 }
 
@@ -495,6 +521,8 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
     for f in &s.fields {
         no_route(&f.attrs)?;
     }
+    let (table, marker) = table_of(s)?.unwrap_or_default();
+    let database = database_name(s)?.unwrap_or_default();
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
     let command = args_command(s)?;
     // The fields' names in the JSON, as the text of string literals.
@@ -531,6 +559,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
         &s.generics,
         &s.derives,
         packages,
+        &marker,
         |name, ty| match name {
             "Json" => {
                 // An object with the fields' names.
@@ -639,6 +668,19 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
             }
             "Xml" => xml.replace("{TYPE}", ty),
             "Args" => command.clone().unwrap_or_default(),
+            "Table" => table.clone(),
+            "Database" => format!("fn name(_of: Option[{ty}]) -> String = \"{database}\""),
+            "Row" => {
+                let read: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{f}: row.get(\"{f}\")?"))
+                    .collect();
+                format!(
+                    "fn read_row(row: db.Cells) -> Result[{ty}, db.Error] = Ok({} {{ {} }})",
+                    s.name,
+                    read.join(", ")
+                )
+            }
             // For each field, a copy with that field replaced.
             "With" => s
                 .fields
@@ -712,6 +754,26 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
 
 /// The impls an enum's `derives` clause asks for.
 pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
+    if let Some((name, at)) = e
+        .derives
+        .iter()
+        .find(|(n, _)| matches!(n.as_str(), "Database" | "Table" | "Row"))
+    {
+        return Err(CompileError::new(
+            *at,
+            match name.as_str() {
+                "Database" => {
+                    "`Database` is derived for a struct without fields, which marks a database"
+                        .to_string()
+                }
+                _ => format!("`{name}` is derived for a struct, whose fields are the columns"),
+            },
+        ));
+    }
+    no_table(&e.attrs)?;
+    for v in &e.variants {
+        no_table(&v.attrs)?;
+    }
     if let Some((_, at)) = e.derives.iter().find(|(n, _)| n == "With") {
         return Err(CompileError::new(
             *at,
@@ -755,6 +817,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         &e.generics,
         &e.derives,
         packages,
+        "",
         |name, ty| match name {
             "Args" => command.clone().unwrap_or_default(),
             "Route" => route.clone().unwrap_or_default(),
@@ -1067,7 +1130,7 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route and With"
+                    "cannot derive '{name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route, Database, Table, Row and With"
                 ),
             ));
         }
@@ -1097,6 +1160,16 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
                 "`Route` is the trait of the standard package: to derive it, add `import \"std/url\"`".to_string(),
             ));
         }
+        if matches!(name.as_str(), "Database" | "Table" | "Row")
+            && !packages.values().any(|path| path == DB.1)
+        {
+            return Err(CompileError::new(
+                *span,
+                format!(
+                    "`{name}` is of the standard package: to derive it, add `import \"std/db\"`"
+                ),
+            ));
+        }
         if json && !packages.values().any(|path| path == JSON.1) {
             return Err(CompileError::new(
                 *span,
@@ -1123,6 +1196,7 @@ fn expand(
     generics: &[String],
     derives: &[(String, Span)],
     packages: &Packages,
+    marker: &str,
     method: impl Fn(&str, &str) -> String,
 ) -> Result<Vec<Item>, CompileError> {
     check_clause(derives, packages)?;
@@ -1162,12 +1236,14 @@ fn expand(
             vec![(format!("{}.Args", ARGS.0), method(name, &ty))]
         } else if name == "Route" {
             vec![(format!("{}.Route", URL.0), method(name, &ty))]
+        } else if name == "Database" || name == "Row" {
+            vec![(format!("{}.{name}", DB.0), method(name, &ty))]
         } else {
             vec![(name.clone(), method(name, &ty))]
         };
         for (name, body) in impls {
-            // `With` is no trait: its methods are the type's own.
-            let with = name == "With";
+            // `With` and `Table` are no traits: their methods are the type's own.
+            let with = name == "With" || name == "Table";
             let params = if generics.is_empty() {
                 String::new()
             } else if with {
@@ -1187,13 +1263,15 @@ fn expand(
                 t.span = *span;
             }
             let program = if json {
-                crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+                crate::parser::parse_written(tokens, &src, &[JSON])
             } else if xml {
-                crate::parser::parse_written(tokens, &src, XML.0, XML.1)
+                crate::parser::parse_written(tokens, &src, &[XML])
             } else if name.starts_with(ARGS.0) {
-                crate::parser::parse_written(tokens, &src, ARGS.0, ARGS.1)
+                crate::parser::parse_written(tokens, &src, &[ARGS])
             } else if name.starts_with(URL.0) {
-                crate::parser::parse_written(tokens, &src, URL.0, URL.1)
+                crate::parser::parse_written(tokens, &src, &[URL])
+            } else if name == "Table" || name.starts_with("db.") {
+                crate::parser::parse_written(tokens, &src, &[DB, ("marker", split_name(marker).0)])
             } else {
                 crate::parser::parse(tokens, &src)
             }
@@ -2039,6 +2117,324 @@ fn ctor(v: &Variant, values: &[String]) -> String {
 
 /// The package of the `Route` trait, and the name the derived impl has for it.
 const URL: (&str, &str) = ("url", "std/url");
+
+/// An error if `attrs` has a `@table` or a `@database`: they are for a struct
+/// that derives `Table`, and one that derives `Database`.
+fn no_table(attrs: &[Attribute]) -> Result<(), CompileError> {
+    for (name, of) in [("table", "Table"), ("database", "Database")] {
+        no_attr(attrs, name, of)?;
+    }
+    Ok(())
+}
+
+fn no_attr(attrs: &[Attribute], name: &str, of: &str) -> Result<(), CompileError> {
+    match attrs.iter().find(|a| a.name == name) {
+        Some(a) => Err(CompileError::new(
+            a.span,
+            format!("`@{name}` goes before a struct that derives {of}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The name of the database a struct marks, from its `@database("billing")`;
+/// `None` for a struct that does not derive `Database`, which may have none.
+pub fn database_name(s: &StructDecl) -> Result<Option<String>, CompileError> {
+    let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Database") else {
+        return no_attr(&s.attrs, "database", "Database").map(|()| None);
+    };
+    if !s.fields.is_empty() || !s.generics.is_empty() {
+        return Err(CompileError::new(
+            *at,
+            "`Database` is derived for a struct without fields, which marks a database".to_string(),
+        ));
+    }
+    let mut attrs = s.attrs.iter().filter(|a| a.name == "database");
+    let Some(attr) = attrs.next() else {
+        return Err(CompileError::new(
+            *at,
+            format!(
+                "'{}' derives Database and has no name: add `@database(\"...\")` before it",
+                s.name
+            ),
+        ));
+    };
+    if let Some(again) = attrs.next() {
+        return Err(CompileError::new(
+            again.span,
+            "a database has one name: `@database` is given twice".to_string(),
+        ));
+    }
+    match attr.args.as_slice() {
+        [
+            AttrArg {
+                name,
+                value: Some(AttrValue::Str(text)),
+                ..
+            },
+        ] if name == "name" && is_database_name(text) => Ok(Some(text.clone())),
+        _ => Err(CompileError::new(
+            attr.span,
+            "`@database` takes the database's name alone, in small letters, digits and `_`: `@database(\"billing\")`".to_string(),
+        )),
+    }
+}
+
+/// Whether a database may be called `text`: what `--db billing=<url>` and
+/// `BILLING_DATABASE_URL` can say.
+pub fn is_database_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// An error if two databases of a program have one name.
+pub fn check_databases(items: &[Item]) -> Result<(), CompileError> {
+    let mut seen: HashMap<String, &str> = HashMap::new();
+    for item in items {
+        let Item::Struct(s) = item else { continue };
+        let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Database") else {
+            continue;
+        };
+        let Some(name) = database_name(s)? else {
+            continue;
+        };
+        if let Some(first) = seen.get(&name) {
+            return Err(CompileError::new(
+                *at,
+                format!(
+                    "the databases '{first}' and '{}' are both called \"{name}\"",
+                    s.name
+                ),
+            ));
+        }
+        seen.insert(name, &s.name);
+    }
+    Ok(())
+}
+
+/// The impls of `src`, which names packages as `packages` says, each at `at`.
+fn written(src: &str, at: Span, packages: &[(&str, &str)]) -> Result<Vec<Item>, CompileError> {
+    let mut tokens = crate::lexer::lex(src).map_err(|e| internal(at, src, e))?;
+    for t in &mut tokens {
+        t.span = at;
+    }
+    Ok(crate::parser::parse_written(tokens, src, packages)
+        .map_err(|e| internal(at, src, e))?
+        .items)
+}
+
+/// The struct `derives Table` writes for the columns of `Order`.
+pub fn columns_name(of: &str) -> String {
+    format!("{of}Columns")
+}
+
+/// A name as another file would write it: the package's path (empty for a
+/// name of the file's own) and the name in it.
+fn split_name(name: &str) -> (&str, &str) {
+    name.rsplit_once('.').unwrap_or(("", name))
+}
+
+/// The name of the table a struct is and the type that marks its database
+/// (empty for `db.Main`), as its `@table` says them.
+pub fn table_name(s: &StructDecl) -> Option<(&str, &str, Span)> {
+    let attr = s.attrs.iter().find(|a| a.name == "table")?;
+    let (mut name, mut marker) = ("", "");
+    for arg in &attr.args {
+        match &arg.value {
+            Some(AttrValue::Str(text)) => name = text,
+            Some(AttrValue::Type(t)) => marker = t,
+            _ => {}
+        }
+    }
+    Some((name, marker, attr.span))
+}
+
+/// What `derives Table` writes in the struct's own `impl`, its `table()`, and
+/// the type that marks its database, from `@table("sales.orders",
+/// in: Billing)`; `None` for a struct that does not derive it, which may have
+/// no `@table`.
+fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
+    for f in &s.fields {
+        no_table(&f.attrs)?;
+    }
+    for (name, at) in &s.derives {
+        if (name == "Table" || name == "Row") && !s.generics.is_empty() {
+            return Err(CompileError::new(
+                *at,
+                format!("`{name}` is derived for a struct without type parameters"),
+            ));
+        }
+    }
+    let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Table") else {
+        return no_attr(&s.attrs, "table", "Table").map(|()| None);
+    };
+    let mut attrs = s.attrs.iter().filter(|a| a.name == "table");
+    let Some(attr) = attrs.next() else {
+        return Err(CompileError::new(
+            *at,
+            format!(
+                "'{}' derives Table and does not say which: add `@table(\"...\")` before it, with the table's name in the database",
+                s.name
+            ),
+        ));
+    };
+    if let Some(again) = attrs.next() {
+        return Err(CompileError::new(
+            again.span,
+            "a struct is one table: `@table` is given twice".to_string(),
+        ));
+    }
+    let (mut name, mut marker) = (String::new(), String::new());
+    for arg in &attr.args {
+        match (arg.name.as_str(), &arg.value) {
+            ("name", Some(AttrValue::Str(text))) if !text.split('.').any(str::is_empty) => {
+                name = text.clone();
+            }
+            ("in", Some(AttrValue::Type(t))) => marker = t.clone(),
+            _ => {
+                return Err(CompileError::new(
+                    arg.span,
+                    "`@table` takes the table's name as SQL has it, then `in`: `@table(\"orders\")`, `@table(\"sales.orders\", in: Billing)`".to_string(),
+                ));
+            }
+        }
+    }
+    if name.is_empty() {
+        return Err(CompileError::new(
+            attr.span,
+            "`@table` starts with the table's name: `@table(\"orders\")`".to_string(),
+        ));
+    }
+    let of = match split_name(&marker) {
+        ("", "") => "db.Main".to_string(),
+        ("", own) => own.to_string(),
+        (_, item) => format!("marker.{item}"),
+    };
+    let columns: Vec<String> = s
+        .fields
+        .iter()
+        .map(|f| format!("{0}: db.column(of, \"{0}\")", f.name))
+        .collect();
+    let cols = columns_name(&s.name);
+    let public = if s.public { "pub " } else { "" };
+    Ok(Some((
+        format!(
+            "{public}fn table() -> db.Table[{of}, {cols}] = db.table_of([{}], fn(of: db.Sql) -> {cols} {{ {cols} {{ {} }} }})",
+            name.split('.')
+                .map(|n| format!("\"{}\"", literal(n)))
+                .collect::<Vec<_>>()
+                .join(", "),
+            columns.join(", ")
+        ),
+        marker,
+    )))
+}
+
+/// `struct OrderColumns { id: db.Expr[Int], ... }`: each field of a table as
+/// the column it is in a statement. Its types are the struct's, as the struct
+/// names them, so it is built and not parsed.
+fn columns_struct(s: &StructDecl, at: Span) -> Item {
+    let expr = format!("{}.Expr", DB.1);
+    Item::Struct(StructDecl {
+        name: columns_name(&s.name),
+        public: s.public,
+        package: String::new(),
+        generics: Vec::new(),
+        effect_params: Vec::new(),
+        derives: Vec::new(),
+        fields: s
+            .fields
+            .iter()
+            .map(|f| Field {
+                name: f.name.clone(),
+                ty: TypeExpr::Named(expr.clone(), vec![f.ty.clone()], at),
+                attrs: f
+                    .attrs
+                    .iter()
+                    .filter(|a| a.name == crate::parser::PRIVATE_ATTR)
+                    .cloned()
+                    .collect(),
+                span: f.span,
+            })
+            .collect(),
+        invariants: Vec::new(),
+        attrs: Vec::new(),
+        derivation: None,
+        span: at,
+    })
+}
+
+/// One table the fields of a row come from: the struct of its columns, and
+/// whether its row may be missing (a left join).
+#[derive(Clone)]
+pub struct RowPart {
+    pub columns: String,
+    pub left: bool,
+}
+
+/// The impl of `db.RowOf` for a struct that derives `Row` and whose fields
+/// all come from tables: which columns of `parts` its fields are, `from`
+/// giving each field's part and its name there. Nothing for one that does not
+/// derive `Row`.
+pub fn row_of(
+    s: &StructDecl,
+    parts: &[RowPart],
+    from: &[(usize, &str)],
+) -> Result<Vec<Item>, CompileError> {
+    let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Row") else {
+        return Ok(Vec::new());
+    };
+    let mut packages: Vec<(String, &str)> = vec![(DB.0.to_string(), DB.1)];
+    let mut scope = String::new();
+    for (k, part) in parts.iter().enumerate() {
+        let (path, item) = split_name(&part.columns);
+        let name = if path.is_empty() {
+            item.to_string()
+        } else {
+            packages.push((format!("part{k}"), path));
+            format!("part{k}.{item}")
+        };
+        let name = if part.left {
+            format!("db.Left[{name}]")
+        } else {
+            name
+        };
+        scope = if k == 0 {
+            name
+        } else {
+            format!("({scope}, {name})")
+        };
+    }
+    // Joins nest to the left: the tables of `a`, `b` and `c` are `((a, b), c)`.
+    let place = |part: usize| {
+        let mut out = "from".to_string();
+        for _ in part.max(1)..parts.len().saturating_sub(1) {
+            out = format!("{out}.0");
+        }
+        if parts.len() > 1 {
+            out = format!("{out}.{}", usize::from(part > 0));
+        }
+        if parts[part].left {
+            out += ".of";
+        }
+        out
+    };
+    let columns: Vec<String> = s
+        .fields
+        .iter()
+        .zip(from)
+        .map(|(f, (part, field))| format!("{}.{field}.named(\"{}\")", place(*part), f.name))
+        .collect();
+    let src = format!(
+        "impl db.RowOf[{scope}] for {0} {{\n  fn columns(_of: Option[{0}], from: {scope}) -> Array[db.Sql] = [{1}]\n}}\n",
+        s.name,
+        columns.join(", ")
+    );
+    let packages: Vec<(&str, &str)> = packages.iter().map(|(n, p)| (n.as_str(), *p)).collect();
+    written(&src, *at, &packages)
+}
 
 /// What a segment of a route's path is.
 #[derive(Clone, PartialEq)]

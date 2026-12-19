@@ -109,14 +109,16 @@ ayu bench <program> [--json] [--time MS] [--samples N] [filter]
 ## ayu check
 
 ```text
-ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
+ayu check <program> [--json] [--verify] [--coverage] [--db [[<name>=]<url>]]...
                                               (type-check, and report typed holes;
                                                --verify proves contracts with Z3;
                                                --coverage finds contracts that leave
                                                a function's result open;
-                                               --db checks the SQL of std/db against the
-                                               database at <url>, or at DATABASE_URL,
-                                               without running it)
+                                               --db checks the SQL and the tables of std/db
+                                               against the database at <url>, or at
+                                               DATABASE_URL, without running it; one that
+                                               has a name is <name>=<url>, or at
+                                               <NAME>_DATABASE_URL)
 ```
 
 ## ayu diff

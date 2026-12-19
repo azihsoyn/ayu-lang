@@ -23,11 +23,24 @@ struct Resolver {
   // What each derived struct's item is followed by: its `from` and its
   // derived impls.
   written: Map[Int, List[parser.Item]]
+  // The tables the fields of each derived struct resolved so far come from.
+  tables: Map[Int, Tables]
+}
+
+// The tables a struct's fields come from: those that derive `Table`, through
+// the derived structs between.
+struct Tables {
+  // Each table's item, and whether `partial` made its fields `Option`s, as
+  // those of a left join are.
+  parts: List[(Int, Bool)]
+  // For each field of the struct, its part here and its name in the table.
+  from: List[(Int, String)]
 }
 
 // Resolves every derived struct of a loaded program, whose items packages
 // have qualified already.
 pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], LoadError] {
+  check_databases(items)?
   if items.filter(fn(it: parser.Item) -> Bool { derivation_of(it) != None }).len() == 0 {
     return Ok(items)
   }
@@ -49,7 +62,7 @@ pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], Lo
     }
     k = k + 1
   }
-  var r = Resolver { items: items.to_array(), types: types, capabilities: capabilities, written: Map.new() }
+  var r = Resolver { items: items.to_array(), types: types, capabilities: capabilities, written: Map.new(), tables: Map.new() }
   var i = 0
   while i < r.items.len() {
     r = resolve_one(r, i, Nil)?
@@ -65,6 +78,30 @@ pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], Lo
     j = j + 1
   }
   Ok(out.to_list())
+}
+
+// An error if two databases of a program have one name.
+fn check_databases(items: List[parser.Item]) -> Result[(), LoadError] {
+  var seen: Map[String, String] = Map.new()
+  for it in items {
+    match it {
+      parser.StructItem(s) => {
+        let name = match parser.database_name(s) {
+          Ok(n) => n.unwrap_or(""),
+          Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
+        }
+        match seen.get(name) {
+          Some(first) if name != "" => {
+            let at = s.derives.find(fn(n: parser.Name) -> Bool { n.text == "Database" }).map(fn(n: parser.Name) -> parser.Span { n.span })
+            return derive_fail(at.unwrap_or(s.span), "the databases '${first}' and '${s.name}' are both called \"${name}\"")
+          },
+          _ => seen = seen.insert(name, s.name),
+        }
+      },
+      _ => {},
+    }
+  }
+  Ok(())
 }
 
 // What a derived struct is derived from (`Some(0)` for one); `None` for
@@ -233,11 +270,23 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
     Ok(items) => items,
     Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
   }
-  let impls = match parser.derive_struct(local, Map.new().insert("json", "std/json")) {
+  let impls = match parser.derive_struct(local, Map.new().insert("json", "std/json").insert("db", "std/db")) {
     Ok(items) => items,
     Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
   }
   var all = concat_items(narrow, impls)
+  let tables = tables_of(now, froms, origins.to_list(), d.partial)
+  // (A struct that is a table itself is read from that table.)
+  match tables {
+    Some(t) if !is_table(done) => match row_parts(now, t, target.package) {
+      Some(parts) => match parser.row_of(local, parts, t.from) {
+        Ok(items) => all = concat_items(all, items),
+        Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
+      },
+      None => {},
+    },
+    _ => {},
+  }
   if s.package != "" {
     all = all.map(fn(it: parser.Item) -> parser.Item { qualify(it, s.package) })
   }
@@ -246,7 +295,69 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
     types: now.types,
     capabilities: now.capabilities,
     written: now.written.insert(k, all),
+    tables: match tables {
+      Some(t) => now.tables.insert(k, t),
+      None => now.tables,
+    },
   })
+}
+
+// Whether a struct derives `Table`.
+fn is_table(s: parser.StructDecl) -> Bool = named_in(s.derives, "Table")
+
+// The tables the fields of a derived struct come from, its parts being the
+// items `froms`; `None` if a part is of no table.
+fn tables_of(r: Resolver, froms: Array[Int], origins: List[Origin], partial: Bool) -> Option[Tables] {
+  var parts: Array[(Int, Bool)] = Array.new()
+  // For each part, where its tables start.
+  var starts: Array[Int] = Array.new()
+  for from in froms {
+    starts = starts.push(parts.len())
+    if is_table(struct_at(r, from)) {
+      parts = parts.push((from, partial))
+    } else {
+      match r.tables.get(from) {
+        Some(of) => for p in of.parts {
+          let (t, left) = p
+          parts = parts.push((t, left || partial))
+        },
+        None => return None,
+      }
+    }
+  }
+  var out: Array[(Int, String)] = Array.new()
+  for o in origins {
+    let from = froms.at(o.part)
+    let source = struct_at(r, from)
+    if is_table(source) {
+      out = out.push((starts.at(o.part), o.field))
+    } else {
+      let of = r.tables.get(from).map(fn(t: Tables) -> List[(Int, String)] { t.from }).unwrap_or(Nil)
+      match source.fields.zip(of).find(fn(p: (parser.Field, (Int, String))) -> Bool { p.0.name == o.field }) {
+        Some((_, (part, name))) => out = out.push((starts.at(o.part) + part, name)),
+        None => return None,
+      }
+    }
+  }
+  Some(Tables { parts: parts.to_list(), from: out.to_list() })
+}
+
+// The structs of the columns of `of`, as package `pkg` names them; `None` if
+// one is private to another package.
+fn row_parts(r: Resolver, of: Tables, pkg: String) -> Option[List[parser.RowPart]] {
+  let alone = of.parts.len() == 1
+  var out: Array[parser.RowPart] = Array.new()
+  for p in of.parts {
+    let (k, left) = p
+    let s = struct_at(r, k)
+    if s.package != pkg && !s.public {
+      return None
+    }
+    let name = if s.package == pkg { own_name(s.name, s.package) } else { s.name }
+    // (One table is not joined to anything.)
+    out = out.push(parser.RowPart { columns: parser.columns_name(name), left: left && !alone })
+  }
+  Some(out.to_list())
 }
 
 // The struct a part names as its source, `source`: its item's index.

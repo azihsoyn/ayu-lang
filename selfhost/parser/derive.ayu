@@ -16,7 +16,24 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[Lis
   // `With`'s methods take the fields' types as the struct names them, which
   // a re-parsed text could not (it does not see the file's imports).
   let items = struct_impls(d, packages)?
-  Ok(items.map(fn(item: Item) -> Item { with_field_type(item, d.fields) }))
+  var own = items.map(fn(item: Item) -> Item { with_field_type(item, d.fields) })
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "Database" }) {
+    Some(n) => {
+      let public = if d.public { "pub " } else { "" }
+      let src = "impl ${d.name} {\n  ${public}fn pool(url: Secret[String]) -> db.Options[${d.name}] = db.pool_of(url)\n  ${public}fn pool_with(driver: db.Driver, url: Secret[String]) -> db.Options[${d.name}] = db.pool_of_with(driver, url)\n}\n"
+      own = push_all(own.to_array(), written(src, n.span, Map.new().insert("db", "std/db"))?).to_list()
+    }
+    None => {}
+  }
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "Table" }) {
+    Some(n) => {
+      // A table's own struct is read from the table itself.
+      let from = d.fields.map(fn(f: Field) -> (Int, String) { (0, f.name) })
+      let row = row_of(d, [RowPart { columns: columns_name(d.name), left: false }].to_list(), from)?
+      Ok(push_all(own.to_array().push(columns_struct(d, n.span)), row).to_list())
+    }
+    None => Ok(own)
+  }
 }
 
 // A method `with_<field>` of the struct's own, with the field's type for its
@@ -56,6 +73,8 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
   for f in d.fields {
     no_route(f.attrs)?
   }
+  let (table, marker) = table_of(d)?
+  let database = database_name(d)?.unwrap_or("")
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   let command = args_command(d)?
   // The fields' names in the JSON, as the text of string literals.
@@ -71,13 +90,20 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
   }
   let omitted = left_out.to_list()
   let xml = if d.derives.filter(fn(n: Name) -> Bool { of_xml(n.text) }).len() > 0 { xml_struct(d)? } else { "" }
-  derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
+  derive_expand(d.name, d.generics, d.derives, packages, marker, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
       struct_json(d, keys, strict, omitted, t)
     } else if trait_name == "Xml" {
       xml.replace("{TYPE}", t)
     } else if trait_name == "Args" {
       command
+    } else if trait_name == "Table" {
+      table
+    } else if trait_name == "Database" {
+      "fn name(_of: Option[${t}]) -> String = \"${database}\""
+    } else if trait_name == "Row" {
+      let read = fields.map(fn(f: String) -> String { "${f}: row.get(\"${f}\")?" })
+      "fn read_row(row: db.Cells) -> Result[${t}, db.Error] = Ok(${d.name} { ${read.join(", ")} })"
     } else if trait_name == "With" {
       // For each field, a copy with that field replaced. The parameter's
       // type is the field's, put in by `derive_struct`.
@@ -149,6 +175,15 @@ fn ctor_text(v: Variant, values: List[String]) -> String {
 
 // The impls an enum's `derives` clause asks for.
 fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  match d.derives.find(fn(n: Name) -> Bool { n.text == "Database" || n.text == "Table" || n.text == "Row" }) {
+    Some(n) if n.text == "Database" => return fail(n.span, "`Database` is derived for a struct without fields, which marks a database")
+    Some(n) => return fail(n.span, "`${n.text}` is derived for a struct, whose fields are the columns")
+    None => {}
+  }
+  no_table(d.attrs)?
+  for v in d.variants {
+    no_table(v.attrs)?
+  }
   match d.derives.find(fn(n: Name) -> Bool { n.text == "With" }) {
     Some(n) => return fail(n.span, "`With` is derived for a struct, whose fields it replaces one at a time")
     None => {}
@@ -163,7 +198,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   let (strict, _) = json_of_type(d.attrs, false)?
   let is_newtype = d.attrs.find(fn(a: Attribute) -> Bool { a.name == " newtype" }).is_some()
   let xml = if d.derives.filter(fn(n: Name) -> Bool { of_xml(n.text) }).len() > 0 { xml_enum(d, is_newtype)? } else { "" }
-  derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
+  derive_expand(d.name, d.generics, d.derives, packages, "", fn(trait_name: String, t: String) -> String {
     if trait_name == "Args" {
       command
     } else if trait_name == "Route" {
@@ -892,7 +927,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || of_xml(name) || name == "Args" || name == "Route" || name == "With"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name) || of_xml(name) || name == "Args" || name == "Route" || name == "Database" || name == "Table" || name == "Row" || name == "With"
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -921,7 +956,7 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route and With")
+      return fail(d.span, "cannot derive '${name}'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route, Database, Table, Row and With")
     }
     let json = of_json(name)
     let xml = of_xml(name)
@@ -939,6 +974,9 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
     if name == "Route" && packages.values().filter(fn(path: String) -> Bool { path == "std/url" }).len() == 0 {
       return fail(d.span, "`Route` is the trait of the standard package: to derive it, add `import \"std/url\"`")
     }
+    if (name == "Database" || name == "Table" || name == "Row") && packages.values().filter(fn(path: String) -> Bool { path == "std/db" }).len() == 0 {
+      return fail(d.span, "`${name}` is of the standard package: to derive it, add `import \"std/db\"`")
+    }
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
       return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
     }
@@ -955,6 +993,7 @@ fn derive_expand(
   generics: List[String]
   derived: List[Name]
   packages: Map[String, String]
+  marker: String
   write: fn(String, String) -> String
 ) -> Result[List[Item], ParseError] {
   check_clause(derived, packages)?
@@ -977,12 +1016,14 @@ fn derive_expand(
       [("args.Args", write(name, t))].to_list()
     } else if name == "Route" {
       [("url.Route", write(name, t))].to_list()
+    } else if name == "Database" || name == "Row" {
+      [("db.${name}", write(name, t))].to_list()
     } else {
       [(name, write(name, t))].to_list()
     }
     for (trait_name, body) in impls {
-      // `With` is no trait: its methods are the type's own.
-      let own = trait_name == "With"
+      // `With` and `Table` are no traits: their methods are the type's own.
+      let own = trait_name == "With" || trait_name == "Table"
       let params = if generics == Nil {
         ""
       } else if own {
@@ -999,13 +1040,16 @@ fn derive_expand(
         lexer.Token { tok: t.tok, line: d.span.line, col: d.span.col, start: t.start, end: t.end }
       })
       let parsed = if json {
-        parse_written(moved, src, "json", "std/json")
+        parse_written(moved, src, Map.new().insert("json", "std/json"))
       } else if xml {
-        parse_written(moved, src, "xml", "std/xml")
+        parse_written(moved, src, Map.new().insert("xml", "std/xml"))
       } else if name == "Args" {
-        parse_written(moved, src, "args", "std/args")
+        parse_written(moved, src, Map.new().insert("args", "std/args"))
       } else if name == "Route" {
-        parse_written(moved, src, "url", "std/url")
+        parse_written(moved, src, Map.new().insert("url", "std/url"))
+      } else if name == "Database" || name == "Table" || name == "Row" {
+        let (path, _) = split_name(marker)
+        parse_written(moved, src, Map.new().insert("db", "std/db").insert("marker", path))
       } else {
         parse_tokens(moved, src)
       }
@@ -1557,6 +1601,206 @@ struct RouteOf {
   // The field of a table of its own that takes the rest of the path, and
   // that table's type as it is written; ("", "") for none.
   rest: (String, String)
+}
+
+// An error if `attrs` has a `@table` or a `@database`: they are for a struct
+// that derives `Table`, and one that derives `Database`.
+fn no_table(attrs: List[Attribute]) -> Result[(), ParseError] {
+  no_attr(attrs, "table", "Table")?
+  no_attr(attrs, "database", "Database")
+}
+
+fn no_attr(attrs: List[Attribute], name: String, of: String) -> Result[(), ParseError] = match attrs.find(fn(a: Attribute) -> Bool { a.name == name }) {
+  Some(a) => fail(a.span, "`@${name}` goes before a struct that derives ${of}")
+  None => Ok(())
+}
+
+// The name of the database a struct marks, from its `@database("billing")`;
+// `None` for a struct that does not derive `Database`, which may have none.
+pub fn database_name(d: StructDecl) -> Result[Option[String], ParseError] {
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Database" }) {
+    Some(n) => n.span
+    None => {
+      no_attr(d.attrs, "database", "Database")?
+      return Ok(None)
+    }
+  }
+  if d.fields.len() > 0 || d.generics != Nil {
+    return fail(at, "`Database` is derived for a struct without fields, which marks a database")
+  }
+  let given = d.attrs.filter(fn(a: Attribute) -> Bool { a.name == "database" })
+  let attr = match given.get(0) {
+    Some(a) => a
+    None => return fail(at, "'${d.name}' derives Database and has no name: add `@database(\"...\")` before it")
+  }
+  match given.get(1) {
+    Some(again) => return fail(again.span, "a database has one name: `@database` is given twice")
+    None => {}
+  }
+  match attr.args.to_array() {
+    [AttrArg { name: "name", value: Some(AStr(s)), span: _ }] if is_database_name(s) => return Ok(Some(s))
+    _ => {}
+  }
+  fail(attr.span, "`@database` takes the database's name alone, in small letters, digits and `_`: `@database(\"billing\")`")
+}
+
+// Whether a database may be called `text`.
+fn is_database_name(text: String) -> Bool {
+  let b = text.to_bytes()
+  for k in 0..b.len() {
+    let c = b.at(k)
+    let letter = c >= 97 && c <= 122
+    if !(letter || (k > 0 && ((c >= 48 && c <= 57) || c == 95))) {
+      return false
+    }
+  }
+  b.len() > 0
+}
+
+// The impls of `src`, which names packages as `packages` says, each at `at`.
+fn written(src: String, at: Span, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+  let ts = match lexer.lex(src) {
+    Ok(ts) => ts
+    Err(e) => return fail(at, internal(e.message, src))
+  }
+  let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
+    lexer.Token { tok: t.tok, line: at.line, col: at.col, start: t.start, end: t.end }
+  })
+  match parse_written(moved, src, packages) {
+    Ok(p) => Ok(p.items)
+    Err(e) => fail(at, internal(e.message, src))
+  }
+}
+
+// The struct `derives Table` writes for the columns of `Order`.
+pub fn columns_name(of: String) -> String = "${of}Columns"
+
+// A name as another file would write it: the package's path (empty for a
+// name of the file's own) and the name in it.
+fn split_name(name: String) -> (String, String) {
+  let b = name.to_bytes()
+  var at = -1
+  for k in 0..b.len() {
+    if b.at(k) == 46 {
+      at = k
+    }
+  }
+  if at < 0 { ("", name) } else { (name.substring(0, at), name.substring(at + 1, b.len())) }
+}
+
+// What `derives Table` writes in the struct's own `impl`, its `table()`, and
+// the type that marks its database, from its `@table`; nothing for a struct
+// that does not derive it, which may have no `@table`.
+fn table_of(d: StructDecl) -> Result[(String, String), ParseError] {
+  for f in d.fields {
+    no_table(f.attrs)?
+  }
+  for n in d.derives {
+    if (n.text == "Table" || n.text == "Row") && d.generics != Nil {
+      return fail(n.span, "`${n.text}` is derived for a struct without type parameters")
+    }
+  }
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Table" }) {
+    Some(n) => n.span
+    None => {
+      no_attr(d.attrs, "table", "Table")?
+      return Ok(("", ""))
+    }
+  }
+  let given = d.attrs.filter(fn(a: Attribute) -> Bool { a.name == "table" })
+  let attr = match given.get(0) {
+    Some(a) => a
+    None => return fail(at, "'${d.name}' derives Table and does not say which: add `@table(\"...\")` before it, with the table's name in the database")
+  }
+  match given.get(1) {
+    Some(again) => return fail(again.span, "a struct is one table: `@table` is given twice")
+    None => {}
+  }
+  var name = ""
+  var marker = ""
+  for arg in attr.args {
+    match arg.value {
+      Some(AStr(s)) if arg.name == "name" && !has(s.split("."), "") => name = s
+      Some(AType(t)) if arg.name == "in" => marker = t
+      _ => return fail(arg.span, "`@table` takes the table's name as SQL has it, then `in`: `@table(\"orders\")`, `@table(\"sales.orders\", in: Billing)`")
+    }
+  }
+  if name == "" {
+    return fail(attr.span, "`@table` starts with the table's name: `@table(\"orders\")`")
+  }
+  let (path, item) = split_name(marker)
+  let of = if marker == "" { "db.Main" } else if path == "" { item } else { "marker.${item}" }
+  let columns = d.fields.map(fn(f: Field) -> String { "${f.name}: db.column(of, \"${f.name}\")" })
+  let cols = columns_name(d.name)
+  let names = name.split(".").map(fn(n: String) -> String { "\"${literal(n)}\"" })
+  let public = if d.public { "pub " } else { "" }
+  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Sql) -> ${cols} { ${cols} { ${columns.join(", ")} } })", marker))
+}
+
+// `struct OrderColumns { id: db.Expr[Int], ... }`: each field of a table as
+// the column it is in a statement. Its types are the struct's, as the struct
+// names them, so it is built and not parsed.
+fn columns_struct(d: StructDecl, at: Span) -> Item = StructItem(StructDecl {
+  name: columns_name(d.name)
+  public: d.public
+  package: ""
+  generics: Nil
+  effect_params: Nil
+  derives: Nil
+  fields: d.fields.map(fn(f: Field) -> Field {
+    Field { name: f.name, ty: TNamed("std/db.Expr", [f.ty].to_list(), at), attrs: f.attrs.filter(fn(a: Attribute) -> Bool { a.name == private_attr() }), span: f.span }
+  })
+  invariants: Nil
+  attrs: Nil
+  derivation: None
+  span: at
+})
+
+// One table the fields of a row come from: the struct of its columns, and
+// whether its row may be missing (a left join).
+pub struct RowPart {
+  columns: String
+  left: Bool
+}
+
+// The impl of `db.RowOf` for a struct that derives `Row` and whose fields
+// all come from tables: which columns of `parts` its fields are, `from`
+// giving each field's part and its name there. Nothing for one that does not
+// derive `Row`.
+pub fn row_of(d: StructDecl, parts: List[RowPart], from: List[(Int, String)]) -> Result[List[Item], ParseError] {
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Row" }) {
+    Some(n) => n.span
+    None => return Ok(Nil)
+  }
+  let given = parts.to_array()
+  var packages: Map[String, String] = Map.new().insert("db", "std/db")
+  var scope = ""
+  for k in 0..given.len() {
+    let (path, item) = split_name(given.at(k).columns)
+    if path != "" {
+      packages = packages.insert("part${k}", path)
+    }
+    let own = if path == "" { item } else { "part${k}.${item}" }
+    let name = if given.at(k).left { "db.Left[${own}]" } else { own }
+    scope = if k == 0 { name } else { "(${scope}, ${name})" }
+  }
+  // Joins nest to the left: the tables of `a`, `b` and `c` are `((a, b), c)`.
+  let place = fn(part: Int) -> String {
+    var out = "from"
+    for _ in (if part < 1 { 1 } else { part })..given.len() - 1 {
+      out = "${out}.0"
+    }
+    if given.len() > 1 {
+      out = out + (if part > 0 { ".1" } else { ".0" })
+    }
+    if given.at(part).left { out + ".of" } else { out }
+  }
+  let columns = d.fields.zip(from).map(fn(p: (Field, (Int, String))) -> String {
+    let (f, (part, field)) = p
+    "${place(part)}.${field}.named(\"${f.name}\")"
+  })
+  let src = "impl db.RowOf[${scope}] for ${d.name} {\n  fn columns(_of: Option[${d.name}], from: ${scope}) -> Array[db.Sql] = [${columns.join(", ")}]\n}\n"
+  written(src, at, packages)
 }
 
 // An error if `attrs` has a `@route`: it is for a constructor of an enum

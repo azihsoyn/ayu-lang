@@ -115,3 +115,57 @@ fn names_taken_from_the_object_before_change_nothing() {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }
 }
+
+const PLACES: &str = r#"
+import "std/json"
+
+fn of_byte(c: Int) -> String = "".to_bytes().push(c).decode_utf8().unwrap_or("?")
+
+// The second object's only name, where the text is read.
+fn second(text: String) -> Option[String] = match json.parse(text) {
+  Ok(json.Array(xs)) => match xs.get(1) {
+    Some(json.Object(fields)) => Some(fields.at(0).0)
+    _ => None
+  }
+  _ => None
+}
+
+fn pair(first: String, then: String) -> String = "[{\"${first}\":1},{\"${then}\":2}]"
+
+// A name with a byte that must be escaped, at each place of names of each
+// length. Written as it is after one that was escaped, it has the same bytes
+// as the name read before, and is not that name all the same: it is refused,
+// or, where a backslash and the letter after it are an escape, another name.
+test "a byte that must be escaped is seen at each place of a known name" {
+  let letters = "abcdefghijklmnopqrstuvwxyz"
+  for n in 1..26 {
+    for at in 0..n {
+      let before = letters.substring(0, at)
+      let after = letters.substring(at + 1, n)
+      for (c, escape) in [(34, "\\u0022"), (92, "\\u005c"), (0, "\\u0000"), (10, "\\u000a"), (31, "\\u001f")] {
+        let name = before + of_byte(c) + after
+        let written = before + escape + after
+        assert(second(pair(written, name)) != Some(name))
+        assert_eq(second(pair(written, written)), Some(name))
+      }
+      // The bytes next to those, and others that are no letters.
+      for c in [32, 33, 35, 91, 93, 127] {
+        let name = before + of_byte(c) + after
+        assert_eq(second(pair(name, name)), Some(name))
+        assert_eq(second(pair(letters.substring(0, n), name)), Some(name))
+      }
+      let name = before + "é" + after
+      assert_eq(second(pair(name, name)), Some(name))
+    }
+  }
+}
+"#;
+
+#[test]
+fn a_known_name_is_looked_through_for_what_must_be_escaped() {
+    let results = tests(PLACES);
+    assert_eq!(results.len(), 1);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}

@@ -23,7 +23,8 @@ pub enum Node {
   EStr(String)
   // Whether this run shows more for debugging.
   EDebug
-  EHole
+  // Its name.
+  EHole(String)
   ELocal(Int)
   // The last read of a variable that owns a reference: it takes the
   // reference, and leaves the variable empty.
@@ -63,7 +64,7 @@ pub enum Node {
   // A call of a value, and the local it is kept in.
   EApply(Expr, Int, List[Expr])
   EReturn(Option[Expr])
-  EAssert(Expr, List[Expr])
+  EAssert(Expr, List[Expr], String)
   EBreak
   EContinue
 }
@@ -257,12 +258,12 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
       let (a, y) = maybe(x, st, f)
       (a, EReturn(y))
     },
-    EAssert(c, shown) => {
+    EAssert(c, shown, clause) => {
       let (a, x) = f(st, c)
       let (b, ys) = each_of(shown, a, f)
-      (b, EAssert(x, ys))
+      (b, EAssert(x, ys, clause))
     },
-    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
+    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole(_) | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
   }
   (after, Expr { id: e.id, kind: kind, ty: e.ty, span: e.span })
 }
@@ -297,8 +298,8 @@ pub fn over[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S {
     EReturn(x) => some(x, st),
     EMatch(x, _, arms, _) => arms.fold(f(st, x), fn(now: S, a: Arm) -> S { f(some(a.guard, now), a.body) }),
     EApply(x, _, xs) => all(xs, f(st, x)),
-    EAssert(c, shown) => all(shown, f(st, c)),
-    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
+    EAssert(c, shown, _) => all(shown, f(st, c)),
+    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole(_) | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
   }
 }
 

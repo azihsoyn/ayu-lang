@@ -141,7 +141,7 @@ fn keeper(es: List[TExpr], i: Int) -> Option[parser.Span] {
 fn decided_expr(fx: Fx, st: St, e: TExpr) -> Result[(), Stop] {
   if has_vars(settled(st.vars, e.ty)) {
     return match e.kind {
-      XHole => wrong(e.span, "cannot infer the type this hole should have; add a type annotation"),
+      XHole(_) => wrong(e.span, "cannot infer the type this hole should have; add a type annotation"),
       _ => wrong(e.span, "cannot infer the type of this expression${undecided(fx, st, e.ty)}; add a type annotation"),
     }
   }

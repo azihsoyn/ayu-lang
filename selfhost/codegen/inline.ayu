@@ -1,0 +1,88 @@
+// Which calls are written as the body of the function they call, and where
+// that body's variables are. Wasmtime does not do this within a module.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// The most expressions such a body has, how many of them may be inside one
+// another, and the most locals they add to a function.
+const inline_body: Int = 64
+
+const inline_depth: Int = 3
+
+const inline_locals: Int = 256
+
+// More than any body may have: what does not fit counts as this much.
+const too_much: Int = 1000000
+
+fn number_type(t: typeck.Ty) -> Bool = match t {
+  typeck.TyInt | typeck.TyFloat | typeck.TyFloat32 | typeck.TyBool | typeck.TyChar => true,
+  _ => false,
+}
+
+// Whether a call of function `me` is its body in place: one of numbers alone,
+// without a loop, that gives a number. It may read an array that its caller
+// lends it. Nothing in it holds a reference, so there is nothing to drop on
+// the way out.
+fn inlinable(f: ir.Fn, me: Int) -> Bool {
+  let plain = !f.closure && !f.root && f.needs.is_empty() && f.promises.is_empty() && number_type(f.ret)
+  let lent = f.borrowed.take(f.params)
+  let taken = fn(x: (Int, typeck.Ty)) -> Bool { number_type(x.1) || x.0 < lent.len() && lent.at(x.0) }
+  plain && f.locals.take(f.params).enumerate().all(taken) && body_size(f.body, me, lent, 0) <= inline_body
+}
+
+// How many expressions `e` has, after `before` others.
+fn body_size(e: ir.Expr, me: Int, lent: Array[Bool], before: Int) -> Int {
+  let size = before + 1
+  if size > inline_body {
+    return too_much
+  }
+  let read = fn(x: ir.Expr) -> Bool {
+    match x.kind {
+      ir.ELocal(i) => i < lent.len() && lent.at(i),
+      _ => false,
+    }
+  }
+  let inside = fn(n: Int, x: ir.Expr) -> Int { if read(x) { n } else { body_size(x, me, lent, n) } }
+  match e.kind {
+    ir.EOp("ArrayLen", _, Cons(a, _)) if read(a) => size,
+    ir.EOp("ArrayGet", _, Cons(a, rest)) if read(a) && number_type(e.ty) => rest.fold(size, inside),
+    _ if !number_type(e.ty) && e.ty != typeck.TyUnit && e.ty != typeck.TyNever => too_much,
+    // (Not itself: expanded in itself, a recursive one only grows.)
+    ir.ECall(g, xs) if g != me => xs.fold(size, inside),
+    ir.EOp(name, _, xs) if name.starts_with("Num") => xs.fold(size, inside),
+    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EMove(_) | ir.ESet(_, _) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => ir.over(e, size, fn(n: Int, x: ir.Expr) -> Int { body_size(x, me, lent, n) }),
+    ir.ELocal(_) => size,
+    _ => too_much,
+  }
+}
+
+// The locals of the bodies that are written in one function: where those of
+// function `g` start when it is that deep inside the others, by `frame_key`.
+// Two bodies at one depth never run at once, so calls of one function share
+// them.
+struct Frames {
+  at: Map[Int, Int]
+  types: Array[Int]
+}
+
+fn frame_key(depth: Int, g: Int) -> Int = g * (inline_depth + 1) + depth
+
+// With the frames of the calls in `e`, which is inside the bodies of
+// `within`: the function being compiled last.
+fn frames_of(p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
+  match x.kind {
+    ir.ECall(g, _) if inline.at(g) && within.len() <= inline_depth && !within.contains(g) => {
+      let f = p.funcs.at(g)
+      let key = frame_key(within.len(), g)
+      if now.at.contains(key) || now.types.len() + f.locals.len() > inline_locals {
+        return now
+      }
+      let mine = f.locals.map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) })
+      let with_it = Frames { at: now.at.insert(key, first + now.types.len()), types: now.types.concat(mine) }
+      frames_of(p, inline, f.body, Cons(g, within), first, with_it)
+    },
+    _ => now,
+  }
+})

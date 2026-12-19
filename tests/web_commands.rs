@@ -677,3 +677,171 @@ console.log(lines.join("\n"));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const PLACES: &str = r#"
+import "std/browser"
+import "std/html"
+
+struct Model derives Eq, Show {
+  editing: Bool
+  lines: Array[Int]
+}
+
+enum Msg derives Eq, Show {
+  Edit
+  Add
+  Lost
+  Title
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Edit => (Model { editing: true, lines: m.lines }, [browser.focus("title")])
+  Add => (Model { editing: m.editing, lines: m.lines.push(m.lines.len() + 1) }, [browser.scroll_to("line \"${m.lines.len() + 1}\"")])
+  Lost => (m, [browser.focus("outside"), browser.scroll_to("outside"), browser.focus("")])
+  Title => (m, [browser.focus("heading")])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <h1 id="heading">Lines</h1>
+    <button onclick=${Edit}>edit</button>
+    <button onclick=${Add}>add</button>
+    <button onclick=${Lost}>lost</button>
+    <button onclick=${Title}>title</button>
+    $if m.editing { <input id="title" value="a"/> }
+    <ul>$for n in m.lines key n {<li id=${"line \"${n}\""}>${n}</li>}</ul>
+  </div>
+
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { editing: false, lines: [] }, [browser.focus("heading")]), update, view)
+
+test "where to go is a value" {
+  let (_, cmds) = update(Model { editing: false, lines: [] }, Edit)
+  assert_eq(cmds, [browser.focus("title")])
+  assert(cmds != [browser.focus("other")])
+  assert(cmds != [browser.scroll_to("title")])
+  let (_, added) = update(Model { editing: false, lines: [] }, Add)
+  assert_eq("${cmds} ${added}", "[Focus(\"title\")] [ScrollTo(\"line \\\"1\\\"\")]")
+}
+"#;
+
+/// Elsewhere, focusing what a change brings fails because it runs before the
+/// page is drawn, an `id` with a quote or a space breaks the selector, and a
+/// wrong `id` says nothing.
+#[test]
+fn focus_and_scroll_reach_what_the_same_message_brings() {
+    let dir = std::env::temp_dir().join(format!("ayu-places-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("places.ayu");
+    std::fs::write(&app, PLACES).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("1 passed"), "{out}{err}");
+    let (page, _) = PLACES.split_once("\ntest \"").unwrap();
+    std::fs::write(&app, page).unwrap();
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    for vdom in [false, true] {
+        let out = dir.join(if vdom { "vdom" } else { "web" });
+        let mut args = vec![
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if vdom {
+            args.push("--vdom");
+        }
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        assert!(!err.contains("not derived"), "{err}");
+        // The page is drawn into the stand-in for the DOM, given what the
+        // two commands ask of an element.
+        std::fs::write(
+            out.join("drive.mjs"),
+            r##"
+import { start } from "./ayu.js";
+import { document, mount as element } from "./dom.js";
+import { readFileSync } from "node:fs";
+const lines = [];
+let active = null;
+console.warn = (text) => lines.push(`warned: ${text}`);
+globalThis.document = document;
+globalThis.CSS = { escape: (s) => s.replace(/["\\]/g, "\\$&") };
+const body = element();
+const outside = document.createElement("input");
+outside.setAttribute("id", "outside");
+body.appendChild(outside);
+const mount = element();
+body.appendChild(mount);
+const all = (n) => [n, ...n.childNodes.flatMap(all)];
+const named = (n) => `${n.tag}#${n.id ?? n.getAttribute("id")}`;
+Object.assign(Object.getPrototypeOf(mount), {
+  querySelector(selector) {
+    const id = JSON.parse(selector.match(/^\[id=(".*")\]$/)[1]);
+    return all(this).slice(1).find((n) => n.tag && (n.id ?? n.getAttribute("id")) === id) ?? null;
+  },
+  getRootNode: () => ({ activeElement: active }),
+  matches: () => false,
+  focus() {
+    if (this.tag !== "input") return;
+    active = this;
+    lines.push(`focus ${named(this)}`);
+  },
+  addEventListener(kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); },
+  scrollIntoView() { lines.push(`scroll ${named(this)}`); },
+});
+const buttons = () => all(mount).filter((n) => n.tag === "button");
+const app = await start(readFileSync(new URL("./places.wasm", import.meta.url)), mount);
+for (const n of [0, 1, 1, 2, 3]) {
+  lines.push(`click ${n}`);
+  const target = buttons()[n];
+  for (let at = target; at; at = at.parentNode) {
+    for (const f of at.heard?.click ?? []) f({ target, currentTarget: at, preventDefault() {} });
+  }
+}
+console.log(lines.join("\n"));
+"##,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&node.stdout);
+        let missing = |f: &str, id: &str| {
+            format!("warned: browser.{f}: the app shows no element with the id {id}")
+        };
+        let refused = "warned: browser.focus: the element with the id \"heading\" does not take the focus (is it disabled or hidden, or does it need a tabindex?)";
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            [
+                refused,
+                "click 0",
+                "focus input#title",
+                "click 1",
+                "scroll li#line \"1\"",
+                "click 1",
+                "scroll li#line \"2\"",
+                "click 2",
+                &missing("focus", "\"outside\""),
+                &missing("scroll_to", "\"outside\""),
+                &missing("focus", "\"\""),
+                "click 3",
+                refused,
+            ],
+            "vdom {vdom}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+        assert!(node.status.success(), "{:?}", node);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

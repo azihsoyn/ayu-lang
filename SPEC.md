@@ -4835,6 +4835,11 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     (`history.pushState`), and `browser.replace(path)` one that puts `path` in place of where
     it is, so back does not come to it again. The app hears the new address as it hears
     back and forward (`popstate`).
+  - The page that `go` or a `link` brings is shown from its top, or from the element
+    whose `id` follows a `#` in the path, as a page the browser loads is. A
+    `browser.scroll_to` that `update` gives for the new address comes after, so it counts.
+    Back and forward leave the place to the browser, which puts the page back where it
+    was, and `replace` does not scroll.
   - `html.link(path, children)` is an `<a href>` that, in an app that hears its address,
     is taken over: a click changes the address without loading a page. A click with a
     key held or with another button, which opens the link elsewhere, is left to the

@@ -335,6 +335,43 @@ fn browser.replace[M](path: String) -> browser.Cmd[M]
 For an address that only says the same place another way (a search
 typed into the address).
 
+### focus
+
+```ayu fragment
+fn browser.focus[M](id: String) -> browser.Cmd[M]
+```
+
+A command that puts the focus on the element of the app whose `id` is
+`id`, scrolling to it where it is out of sight. The page is drawn first,
+so it may be an element that the same message brings:
+
+```ayu fragment
+Edit => (Model { editing: true }, [browser.focus("title")])
+```
+
+An `input`, a `button` or a link takes the focus; another element, such as
+a heading, takes it with `tabindex="-1"`. Where there is no such element,
+or it does not take the focus, nothing happens and the browser's console
+says so.
+
+### scroll_to
+
+```ayu fragment
+fn browser.scroll_to[M](id: String) -> browser.Cmd[M]
+```
+
+A command that scrolls the page, and whatever scrolls inside it, until the
+element of the app whose `id` is `id` is in view, its top at the top where
+there is room. The page is drawn first, as for `focus`:
+
+```ayu fragment
+Came(line) => (Model { lines: m.lines.push(line) }, [browser.scroll_to("last")])
+```
+
+It moves at once, unless the page's CSS says `scroll-behavior: smooth`.
+Where there is no such element nothing happens, and the browser's console
+says so.
+
 ### call
 
 ```ayu fragment

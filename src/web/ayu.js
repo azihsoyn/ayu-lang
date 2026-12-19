@@ -220,6 +220,10 @@ export async function start(source, mount, options = {}) {
         go(text, kind === "replace");
         continue;
       }
+      if (kind === "focus" || kind === "scroll") {
+        reach(kind, text);
+        continue;
+      }
       if (kind === "kept") {
         view.kept = text;
         continue;
@@ -254,6 +258,23 @@ export async function start(source, mount, options = {}) {
     if (!ownPath(path) || !w?.history) return;
     w.history[instead ? "replaceState" : "pushState"](null, "", path);
     address();
+  };
+  // Puts the focus on the app's element with this `id` (`browser.focus`), or
+  // scrolls to it (`browser.scroll_to`). Only an element of the app is
+  // looked for, so the rest of the page is left alone.
+  const reach = (kind, id) => {
+    if (!mount) return;
+    const el = mount.querySelector(`[id="${CSS.escape(id)}"]`);
+    if (!el) {
+      console.warn(`browser.${kind === "focus" ? "focus" : "scroll_to"}: the app shows no element with the id ${JSON.stringify(id)}`);
+    } else if (kind === "scroll") {
+      el.scrollIntoView();
+    } else {
+      el.focus();
+      if (!el.matches(":focus") && el.getRootNode().activeElement !== el) {
+        console.warn(`browser.focus: the element with the id ${JSON.stringify(id)} does not take the focus (is it disabled or hidden, or does it need a tabindex?)`);
+      }
+    }
   };
   const keys = new Set();
   let onKey = null;
@@ -725,7 +746,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       // `kind` is "out", JSON for `onEmit`; "after", a timer's number and
       // milliseconds; "call", a call to the page's server; "cancel", the
-      // number of one of these, to stop it; "listen" and "unlisten", what the
+      // number of one of these, to stop it; "go" and "replace", a path;
+      // "focus" and "scroll", an element's `id`; "listen" and "unlisten", what the
       // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);

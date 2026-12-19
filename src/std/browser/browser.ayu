@@ -89,6 +89,10 @@ pub opaque enum Cmd[M] {
   // Go to a path of the page's own server, as a link does (`false`), or put
   // it in place of the page's address (`true`), without loading a page.
   Go(String, Bool)
+  // Put the focus on the element with this `id`.
+  Focus(String)
+  // Scroll the element with this `id` into view.
+  ScrollTo(String)
   // A timer or a call of the request of this name, in place of the one it
   // waits for.
   Named(String, Cmd[M])
@@ -105,6 +109,8 @@ impl[M: Eq] Eq for Cmd[M] {
     (Call(a, _), Call(b, _)) => a == b
     (Download(n, t, x), Download(m, u, y)) => n == m && t == u && x == y
     (Go(a, x), Go(b, y)) => a == b && x == y
+    (Focus(a), Focus(b)) => a == b
+    (ScrollTo(a), ScrollTo(b)) => a == b
     (Named(a, x), Named(b, y)) => a == b && x == y
     (Cancel(a), Cancel(b)) => a == b
     _ => false
@@ -120,6 +126,8 @@ impl[M: Show] Show for Cmd[M] {
     Download(name, mime, bytes) => "Download(${name.shown()}, ${mime.shown()}, ${bytes.len()} bytes)"
     Go(path, false) => "Go(${path.shown()})"
     Go(path, true) => "Replace(${path.shown()})"
+    Focus(id) => "Focus(${id.shown()})"
+    ScrollTo(id) => "ScrollTo(${id.shown()})"
     Named(name, cmd) => "request(${name.shown()}).${cmd}"
     Cancel(name) => "request(${name.shown()}).Cancel"
   }
@@ -151,6 +159,29 @@ pub fn go[M](path: String) -> Cmd[M] = Go(path, false)
 /// For an address that only says the same place another way (a search
 /// typed into the address).
 pub fn replace[M](path: String) -> Cmd[M] = Go(path, true)
+
+/// A command that puts the focus on the element of the app whose `id` is
+/// `id`, scrolling to it where it is out of sight. The page is drawn first,
+/// so it may be an element that the same message brings:
+///
+///   Edit => (Model { editing: true }, [browser.focus("title")])
+///
+/// An `input`, a `button` or a link takes the focus; another element, such as
+/// a heading, takes it with `tabindex="-1"`. Where there is no such element,
+/// or it does not take the focus, nothing happens and the browser's console
+/// says so.
+pub fn focus[M](id: String) -> Cmd[M] = Focus(id)
+
+/// A command that scrolls the page, and whatever scrolls inside it, until the
+/// element of the app whose `id` is `id` is in view, its top at the top where
+/// there is room. The page is drawn first, as for `focus`:
+///
+///   Came(line) => (Model { lines: m.lines.push(line) }, [browser.scroll_to("last")])
+///
+/// It moves at once, unless the page's CSS says `scroll-behavior: smooth`.
+/// Where there is no such element nothing happens, and the browser's console
+/// says so.
+pub fn scroll_to[M](id: String) -> Cmd[M] = ScrollTo(id)
 
 /// A command that calls `endpoint` of the page's own server with `req`
 /// (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
@@ -516,6 +547,8 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       // hears the new one as handler -3.
       Go(path, false) => dom_emit("go", path)
       Go(path, true) => dom_emit("replace", path)
+      Focus(id) => dom_emit("focus", id)
+      ScrollTo(id) => dom_emit("scroll", id)
       // Done above; and only a timer or a call is a request's.
       Cancel(_) => {}
       Named(_, _) => {}

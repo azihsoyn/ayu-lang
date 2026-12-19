@@ -4724,6 +4724,12 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     (`AbortController`). The server may have done what was asked all the same, so a save is
     not undone by it. The name is what tells one request from another, since two values
     made the same way are equal; it is written once, in a function that gives the request.
+  - `browser.focus(id)` puts the focus on the element of the app with that `id`, and
+    `browser.scroll_to(id)` scrolls it into view (`scrollIntoView`). Commands run once the
+    page is drawn, so the element may be one the same message brings: the input that
+    `Edit` shows, the line just added. Where the app shows no such element, or it does not
+    take the focus, nothing happens and the browser's console says so: a message may be
+    about a place the page no longer shows, which is no reason to stop the app.
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test

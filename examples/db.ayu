@@ -12,7 +12,7 @@ struct Settings derives FromJson {
   database_url: Secret[String]
 }
 
-struct Customer derives Eq, Show, FromJson {
+struct Customer derives Eq, Show, Row {
   id: Int
   email: PII[String]
   plan: String
@@ -24,7 +24,7 @@ struct Customer derives Eq, Show, FromJson {
 struct New = Customer omit(id)
 
 // What a list shows.
-struct Card = Customer pick(id, plan) derives Eq, Show, FromJson
+struct Card = Customer pick(id, plan) derives Eq, Show, Row
 
 // A change: each field is there or not.
 struct Patch = Customer omit(id) partial
@@ -35,8 +35,14 @@ struct Order {
   total: Int
 }
 
+// A column called otherwise than its field.
+struct Named derives Eq, Show, Row {
+  @column("customer_name")
+  name: String
+}
+
 // The row of a join: fields of both, one of them under another name.
-struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives Show, FromJson
+struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives Show, Row
 
 // What is in a `${...}` is a parameter, never a part of the statement.
 fn by_plan(plan: String, limit: Int) -> db.Sql =
@@ -204,6 +210,9 @@ test "a row is read by its columns' names, and one column as its value" {
   // A derived struct reads the columns it keeps.
   let cards: Result[Array[Card], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
   assert_eq(cards, Ok([Card.from(Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" })]))
+  // A column whose name is not the field's.
+  let named: Result[Array[Named], db.Error] = db.read_rows("[{\"customer_name\": \"ayu\"}]")
+  assert_eq(named, Ok([Named { name: "ayu" }]))
   let none: Result[Array[Option[String]], db.Error] = db.read_rows("[{\"note\": null}]")
   assert_eq(none, Ok([None]))
 }
@@ -212,7 +221,7 @@ test "an error says where, and not what the row held" {
   let rows: Result[Array[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"a@b.example\", \"plan\": \"free\"}, {\"id\": 2, \"email\": 5, \"plan\": \"free\"}]")
   assert_eq(rows.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: row[1].email: expected a String"))
   let two: Result[Array[Int], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
-  assert_eq(two.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: expected a row of one column: a type that is not a struct reads one"))
+  assert_eq(two.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: row[0]: expected a row of one column: a type that is not a struct reads one"))
 }
 
 // A statement of many rows is written once, in time in proportion to its

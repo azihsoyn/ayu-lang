@@ -75,6 +75,7 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
   }
   let (table, marker) = table_of(d)?
   let database = database_name(d)?.unwrap_or("")
+  let columns = if d.derives.find(fn(n: Name) -> Bool { n.text == "Table" || n.text == "Row" }).is_some() { column_names(d)? } else { Nil }
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   let command = args_command(d)?
   // The fields' names in the JSON, as the text of string literals.
@@ -102,7 +103,7 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
     } else if trait_name == "Database" {
       "fn name(_of: Option[${t}]) -> String = \"${database}\""
     } else if trait_name == "Row" {
-      let read = fields.map(fn(f: String) -> String { "${f}: row.get(\"${f}\")?" })
+      let read = fields.zip(columns).map(fn(p: (String, String)) -> String { "${p.0}: row.get(\"${literal(p.1)}\")?" })
       "fn read_row(row: db.Cells) -> Result[${t}, db.Error] = Ok(${d.name} { ${read.join(", ")} })"
     } else if trait_name == "With" {
       // For each field, a copy with that field replaced. The parameter's
@@ -1688,6 +1689,36 @@ fn split_name(name: String) -> (String, String) {
   if at < 0 { ("", name) } else { (name.substring(0, at), name.substring(at + 1, b.len())) }
 }
 
+// The column each field of a struct that derives `Table` or `Row` is, in the
+// fields' order: the field's name, or what its `@column("...")` says.
+fn column_names(d: StructDecl) -> Result[List[String], ParseError] {
+  match d.attrs.find(fn(a: Attribute) -> Bool { a.name == "column" }) {
+    Some(a) => return fail(a.span, "`@column` goes before a field: a table's name is `@table(\"...\")`")
+    None => {}
+  }
+  var names: Array[String] = []
+  var first: Map[String, String] = Map.new()
+  for f in d.fields {
+    let given = f.attrs.filter(fn(a: Attribute) -> Bool { a.name == "column" }).to_array()
+    let name = if given.len() == 0 { f.name } else {
+      match given.at(0).args.to_array() {
+        [AttrArg { name: "name", value: Some(AStr(s)), span: _ }] if s != "" => s
+        _ => return fail(given.at(0).span, "`@column` takes the column's name alone: `@column(\"customer_id\")`")
+      }
+    }
+    if given.len() > 1 {
+      return fail(given.at(1).span, "a field is one column: `@column` is given twice")
+    }
+    match first.get(name) {
+      Some(other) => return fail(f.span, "the fields '${other}' and '${f.name}' are both the column \"${name}\"")
+      None => {}
+    }
+    first = first.insert(name, f.name)
+    names = names.push(name)
+  }
+  Ok(names.to_list())
+}
+
 // What `derives Table` writes in the struct's own `impl`, its `table()`, and
 // the type that marks its database, from its `@table`; nothing for a struct
 // that does not derive it, which may have no `@table`.
@@ -1730,7 +1761,7 @@ fn table_of(d: StructDecl) -> Result[(String, String), ParseError] {
   }
   let (path, item) = split_name(marker)
   let of = if marker == "" { "db.Main" } else if path == "" { item } else { "marker.${item}" }
-  let columns = d.fields.map(fn(f: Field) -> String { "${f.name}: db.column(of, \"${f.name}\")" })
+  let columns = d.fields.zip(column_names(d)?).map(fn(p: (Field, String)) -> String { "${p.0.name}: db.column(of, \"${literal(p.1)}\")" })
   let cols = columns_name(d.name)
   let names = name.split(".").map(fn(n: String) -> String { "\"${literal(n)}\"" })
   let public = if d.public { "pub " } else { "" }
@@ -1795,9 +1826,9 @@ pub fn row_of(d: StructDecl, parts: List[RowPart], from: List[(Int, String)]) ->
     }
     if given.at(part).left { out + ".of" } else { out }
   }
-  let columns = d.fields.zip(from).map(fn(p: (Field, (Int, String))) -> String {
-    let (f, (part, field)) = p
-    "${place(part)}.${field}.named(\"${f.name}\")"
+  let columns = column_names(d)?.zip(from).map(fn(p: (String, (Int, String))) -> String {
+    let (name, (part, field)) = p
+    "${place(part)}.${field}.named(\"${literal(name)}\")"
   })
   let src = "impl db.RowOf[${scope}] for ${d.name} {\n  fn columns(_of: Option[${d.name}], from: ${scope}) -> Array[db.Sql] = [${columns.join(", ")}]\n}\n"
   written(src, at, packages)

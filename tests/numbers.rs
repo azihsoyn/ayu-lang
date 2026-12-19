@@ -778,9 +778,8 @@ fn decimal_round_trips_postgres_numeric() {
     let src = format!(
         r#"
 import "std/db"
-import "std/json"
 
-struct Row derives FromJson {{
+struct Row derives Row {{
   id: Int
   amount: String
 }}

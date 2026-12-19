@@ -316,8 +316,8 @@
 /// without a URL there, it is the one in `BILLING_DATABASE_URL`.
 /// - **A table is a struct** that `derives Table`, and a row one that `derives Row`
 /// (SPEC §13.6, "Tables and rows"). They are for a library that builds statements:
-/// `Order.table()` has the table's name and its columns, each with its type, and a row
-/// picked from tables knows which of their columns it takes. `std/db` itself builds no
+/// `Order.as("o")` is the table's columns in a statement, each with its type, and a row
+/// picked from tables knows which of their columns it takes: `Line.columns(o, c)`. `std/db` itself builds no
 /// statement of them.
 ///
 /// ```ayu run
@@ -331,16 +331,11 @@
 ///
 /// struct Line = Order pick(id, total) + Customer pick(email as who) derives Row
 ///
-/// // A `select` of what `T` takes from the tables `S`.
-/// fn select_from[T: db.RowOf[S], S](row: Option[T], columns: S, source: db.Sql) -> db.Sql =
-///   t"select ${db.join(T.columns(row, columns), between: t", ")} from ${source}"
-///
 /// pub fn main() with Stdio {
-///   let (o, c) = (Order.table(), Customer.table())
-///   let (orders, customers) = (o.columns("o"), c.columns("c"))
-///   let line: Option[Line] = None
-///   let on: db.Sql = t"${orders.customer_id.sql()} = ${customers.id.sql()}"
-///   let q = select_from(line, (orders, customers), t"${o.name()} o join ${c.name()} c on ${on}")
+///   let (o, c) = (Order.as("o"), Customer.as("c"))
+///   let columns = db.join(Line.columns(o, c).columns(), between: t", ")
+///   let on: db.Sql = t"${o.customer_id.sql()} = ${c.id.sql()}"
+///   let q: db.Sql = t"select ${columns} from ${o.source()} join ${c.source()} on ${on}"
 ///   print(q.text())
 ///
 ///   // What a driver would give for it.
@@ -357,7 +352,7 @@
 /// ```
 ///
 /// ```output
-/// select "o"."id" as "id", "o"."total" as "total", "c"."email" as "who" from "sales"."orders" o join "customers" c on "o"."customer_id" = "c"."id"
+/// select "o"."id" as "id", "o"."total" as "total", "c"."email" as "who" from "sales"."orders" as "o" join "customers" as "c" on "o"."customer_id" = "c"."id"
 /// 1: 20
 /// a row is not what is read: row[0].total: expected an Int, found a String
 /// ```
@@ -1117,8 +1112,14 @@ impl[D] Tx[D] {
 /// what is made of some. It is SQL, and holds no value of its own.
 pub opaque struct Expr[V] {
   sql: Sql
-  // The column's own name, if it is only a column.
-  column: Option[String]
+  // Which column it is, if it is only a column.
+  column: Option[Place]
+}
+
+// A column: what the statement calls its table, and its name there.
+struct Place {
+  table: Sql
+  name: String
 }
 
 /// `sql` as an expression whose value is a `V`, which nothing checks: for a
@@ -1133,7 +1134,7 @@ impl[V] Expr[V] {
   /// The column's name without its table's, as an `insert` and the `set` of an
   /// `update` write it: `"plan"` for `"t0"."plan"`. `None` for an expression
   /// that is not a column of a table.
-  pub fn column_name(self) -> Option[Ident] = self.column.map(ident)
+  pub fn column_name(self) -> Option[Ident] = self.column.map(fn(p: Place) -> Ident { ident(p.name) })
 }
 
 /// A database a program connects to, marked by a type: `@database("billing")`
@@ -1175,13 +1176,39 @@ pub fn table_of[D: Database, C](path: Array[String], columns: fn(Sql) -> C) -> T
 }
 
 /// The column `name` of the table a statement calls `of`. (For `derives Table`.)
-pub fn column[V](of: Sql, name: String) -> Expr[V] = Expr { sql: t"${of}.${ident(name)}", column: Some(name) }
+pub fn column[V](of: Sql, name: String) -> Expr[V] = Expr { sql: t"${of}.${ident(name)}", column: Some(Place { table: of, name: name }) }
 
-/// The columns of a table that is joined by a left join: a row may have none
-/// of them, so a struct that takes them has each in an `Option`.
-pub struct Left[C] {
-  of: C
+/// The columns of a table of the database `D` in a statement, as `Order.as("o")`
+/// gives them: they say which table they are of. `derives Table` writes it for
+/// the struct of the columns.
+pub trait Source[D] {
+  /// The table and what the statement calls it: `"orders" as "o"`.
+  fn source(self) -> Sql
 }
+
+/// The table, called what the statement that `column` is in calls it. (For
+/// `derives Table`.)
+pub fn source_of[D, C, V](table: Table[D, C], column: Expr[V]) -> Sql = match column.column {
+  Some(p) => t"${table.name} as ${p.table}"
+  None => table.name
+}
+
+/// What a `select` takes for a row that is read as a `T`. `derives Row` writes a
+/// function of the struct that gives it, `columns`: `Line.columns(o, c)` for one
+/// picked from tables, each given as `Order.as("o")`, and
+/// `PerPlan.columns(plan: c.plan, orders: ...)` for one with a field that is not
+/// a column, each field an expression of its type.
+pub opaque struct Selected[T] {
+  columns: Array[Sql]
+}
+
+impl[T] Selected[T] {
+  /// Each column, with its name: `"o"."id" as "id"`.
+  pub fn columns(self) -> Array[Sql] = self.columns
+}
+
+/// What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
+pub fn selected[T](columns: Array[Sql]) -> Selected[T] = Selected { columns: columns }
 
 /// One row as the database gives it, its columns by name.
 pub opaque struct Cells {
@@ -1219,15 +1246,6 @@ fn unfound(why: json.Error) -> Error = Row(json.Error { path: why.path, message:
 pub trait Row {
   /// The row as a value.
   fn read_row(row: Cells) -> Result[Self, Error]
-}
-
-/// A row whose fields are columns of the tables `S`: `derives Row` writes it
-/// for a struct that is a table, or is picked from some. `S` is the struct of
-/// the columns (`OrderColumns`); of a join, a pair, `(OrderColumns,
-/// CustomerColumns)`, and of one more, `((A, B), C)`.
-pub trait RowOf[S] {
-  /// The fields, in order, as the columns a `select` takes.
-  fn columns(_of: Option[Self], from: S) -> Array[Sql]
 }
 
 // A type that is not a struct of columns is the one column a row has. What

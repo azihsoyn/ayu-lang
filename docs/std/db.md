@@ -322,8 +322,8 @@ let billing = Billing.pool(settings.billing_url).open()?      // a db.Pool[Billi
 without a URL there, it is the one in `BILLING_DATABASE_URL`.
 - **A table is a struct** that `derives Table`, and a row one that `derives Row`
 (SPEC §13.6, "Tables and rows"). They are for a library that builds statements:
-`Order.table()` has the table's name and its columns, each with its type, and a row
-picked from tables knows which of their columns it takes. `std/db` itself builds no
+`Order.as("o")` is the table's columns in a statement, each with its type, and a row
+picked from tables knows which of their columns it takes: `Line.columns(o, c)`. `std/db` itself builds no
 statement of them.
 
 ```ayu run
@@ -337,16 +337,11 @@ struct Customer derives Table, Row { id: Int, email: PII[String], plan: String }
 
 struct Line = Order pick(id, total) + Customer pick(email as who) derives Row
 
-// A `select` of what `T` takes from the tables `S`.
-fn select_from[T: db.RowOf[S], S](row: Option[T], columns: S, source: db.Sql) -> db.Sql =
-  t"select ${db.join(T.columns(row, columns), between: t", ")} from ${source}"
-
 pub fn main() with Stdio {
-  let (o, c) = (Order.table(), Customer.table())
-  let (orders, customers) = (o.columns("o"), c.columns("c"))
-  let line: Option[Line] = None
-  let on: db.Sql = t"${orders.customer_id.sql()} = ${customers.id.sql()}"
-  let q = select_from(line, (orders, customers), t"${o.name()} o join ${c.name()} c on ${on}")
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let columns = db.join(Line.columns(o, c).columns(), between: t", ")
+  let on: db.Sql = t"${o.customer_id.sql()} = ${c.id.sql()}"
+  let q: db.Sql = t"select ${columns} from ${o.source()} join ${c.source()} on ${on}"
   print(q.text())
 
   // What a driver would give for it.
@@ -363,7 +358,7 @@ pub fn main() with Stdio {
 ```
 
 ```output
-select "o"."id" as "id", "o"."total" as "total", "c"."email" as "who" from "sales"."orders" o join "customers" c on "o"."customer_id" = "c"."id"
+select "o"."id" as "id", "o"."total" as "total", "c"."email" as "who" from "sales"."orders" as "o" join "customers" as "c" on "o"."customer_id" = "c"."id"
 1: 20
 a row is not what is read: row[0].total: expected an Int, found a String
 ```
@@ -605,16 +600,30 @@ pub opaque struct Table[D, C]
 A table of the database `D`, whose columns in a statement are the struct
 `C`. `derives Table` makes it: `Order.table()`.
 
-### Left
+### Source
 
 ```ayu fragment
-pub struct Left[C] {
-  of: C
+pub trait Source[D] {
+  /// The table and what the statement calls it: `"orders" as "o"`.
+  fn source(self) -> Sql
 }
 ```
 
-The columns of a table that is joined by a left join: a row may have none
-of them, so a struct that takes them has each in an `Option`.
+The columns of a table of the database `D` in a statement, as `Order.as("o")`
+gives them: they say which table they are of. `derives Table` writes it for
+the struct of the columns.
+
+### Selected
+
+```ayu fragment
+pub opaque struct Selected[T]
+```
+
+What a `select` takes for a row that is read as a `T`. `derives Row` writes a
+function of the struct that gives it, `columns`: `Line.columns(o, c)` for one
+picked from tables, each given as `Order.as("o")`, and
+`PerPlan.columns(plan: c.plan, orders: ...)` for one with a field that is not
+a column, each field an expression of its type.
 
 ### Cells
 
@@ -637,20 +646,6 @@ What a row can be read as: `pool.rows`, `one` and `maybe` give it.
 `derives Row` writes it for a struct, whose fields are read from the columns
 of the same names, or of those that `@column("...")` gives. A value (an `Int`,
 a `String`, an `Option` of one) is read from a row of one column.
-
-### RowOf
-
-```ayu fragment
-pub trait RowOf[S] {
-  /// The fields, in order, as the columns a `select` takes.
-  fn columns(_of: Option[Self], from: S) -> Array[Sql]
-}
-```
-
-A row whose fields are columns of the tables `S`: `derives Row` writes it
-for a struct that is a table, or is picked from some. `S` is the struct of
-the columns (`OrderColumns`); of a join, a pair, `(OrderColumns,
-CustomerColumns)`, and of one more, `((A, B), C)`.
 
 ## Traits implemented
 
@@ -1139,6 +1134,31 @@ fn db.column[V](of: db.Sql, name: String) -> db.Expr[V]
 ```
 
 The column `name` of the table a statement calls `of`. (For `derives Table`.)
+
+### source_of
+
+```ayu fragment
+fn db.source_of[D, C, V](table: db.Table[D, C], column: db.Expr[V]) -> db.Sql
+```
+
+The table, called what the statement that `column` is in calls it. (For
+`derives Table`.)
+
+### Selected.columns
+
+```ayu fragment
+fn db.Selected.columns[T](self: db.Selected[T]) -> Array[db.Sql]
+```
+
+Each column, with its name: `"o"."id" as "id"`.
+
+### selected
+
+```ayu fragment
+fn db.selected[T](columns: Array[db.Sql]) -> db.Selected[T]
+```
+
+What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
 
 ### Cells.get
 

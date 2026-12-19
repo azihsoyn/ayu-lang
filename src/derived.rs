@@ -83,9 +83,8 @@ struct Resolver<'a> {
 /// the derived structs between.
 #[derive(Clone, Default)]
 struct Tables {
-    /// Each table's item, and whether `partial` made its fields `Option`s, as
-    /// those of a left join are.
-    parts: Vec<(usize, bool)>,
+    /// Each table's item.
+    parts: Vec<usize>,
     /// For each field of the struct, its part here and its name in the table.
     from: Vec<(usize, String)>,
 }
@@ -218,10 +217,10 @@ impl Resolver<'_> {
             }
         }
         let sources: Vec<TypeExpr> = d.parts.iter().map(|p| p.source.clone()).collect();
-        let tables = self.tables_of(&froms, &fields, &origins, d.partial);
-        let parts = tables
+        let tables = self.tables_of(&froms, &fields, &origins);
+        let row = tables
             .as_ref()
-            .and_then(|t| self.row_parts(t, &target.package));
+            .and_then(|t| self.row_tables(t, &target.package));
         let Item::Struct(s) = &mut self.items[k] else {
             unreachable!("a struct")
         };
@@ -234,13 +233,7 @@ impl Resolver<'_> {
             ("json".to_string(), "std/json".to_string()),
             ("db".to_string(), "std/db".to_string()),
         ]);
-        written.extend(crate::derive::for_struct(&local, &packages)?);
-        // (A struct that is a table itself is read from that table.)
-        let table = local.derives.iter().any(|(n, _)| n == "Table");
-        if let (false, Some(parts), Some(t)) = (table, &parts, &tables) {
-            let from: Vec<(usize, &str)> = t.from.iter().map(|(p, f)| (*p, f.as_str())).collect();
-            written.extend(crate::derive::row_of(&local, parts, &from)?);
-        }
+        written.extend(crate::derive::for_struct(&local, &packages, row.as_ref())?);
         if !s.package.is_empty() {
             for item in &mut written {
                 crate::package::qualify(item, &s.package);
@@ -260,24 +253,17 @@ impl Resolver<'_> {
 
     /// The tables the fields of a derived struct come from, its parts being
     /// the items `froms`; `None` if a part is of no table.
-    fn tables_of(
-        &self,
-        froms: &[usize],
-        fields: &[Field],
-        origins: &[Origin],
-        partial: bool,
-    ) -> Option<Tables> {
+    fn tables_of(&self, froms: &[usize], fields: &[Field], origins: &[Origin]) -> Option<Tables> {
         let mut out = Tables::default();
         // For each part, where its tables start, and its fields' names in them.
         let mut starts = Vec::new();
         for &from in froms {
             starts.push(out.parts.len());
             if self.is_table(from) {
-                out.parts.push((from, partial));
+                out.parts.push(from);
             } else {
                 let of = self.tables.get(&from)?;
-                out.parts
-                    .extend(of.parts.iter().map(|(t, left)| (*t, *left || partial)));
+                out.parts.extend(&of.parts);
             }
         }
         for (_, origin) in fields.iter().zip(origins) {
@@ -297,30 +283,26 @@ impl Resolver<'_> {
         Some(out)
     }
 
-    /// The structs of the columns of `of`, as package `pkg` names them; `None`
-    /// if one is private to another package.
-    fn row_parts(&self, of: &Tables, pkg: &str) -> Option<Vec<crate::derive::RowPart>> {
-        let alone = of.parts.len() == 1;
-        of.parts
-            .iter()
-            .map(|&(k, left)| {
-                let Item::Struct(s) = &self.items[k] else {
-                    return None;
-                };
-                let name = if s.package == pkg {
-                    own_name(&s.name, &s.package)
-                } else if s.public {
-                    &s.name
-                } else {
-                    return None;
-                };
-                Some(crate::derive::RowPart {
-                    columns: crate::derive::columns_name(name),
-                    // (One table is not joined to anything.)
-                    left: left && !alone,
-                })
-            })
-            .collect()
+    /// `of` with the structs of its tables' columns, as package `pkg` names them;
+    /// `None` if one is private to another package.
+    fn row_tables(&self, of: &Tables, pkg: &str) -> Option<crate::derive::RowTables> {
+        let parts = of.parts.iter().map(|&k| {
+            let Item::Struct(s) = &self.items[k] else {
+                return None;
+            };
+            let name = if s.package == pkg {
+                own_name(&s.name, &s.package)
+            } else if s.public {
+                &s.name
+            } else {
+                return None;
+            };
+            Some(crate::derive::columns_name(name))
+        });
+        Some(crate::derive::RowTables {
+            parts: parts.collect::<Option<_>>()?,
+            from: of.from.clone(),
+        })
     }
 
     /// The struct a part names as its source, `source`: its item's index.

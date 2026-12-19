@@ -9644,19 +9644,26 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   `PII` or a `Secret` of what `FromJson` reads. A type of the program's own that is a value,
   such as an enum, says so in one line, with `row.value()`. A field is read by its type's
   `FromJson`, so a struct in a `jsonb` column derives that.
-- For a struct whose fields all come from tables, it writes `db.RowOf[S]` too: which
-  columns of the tables `S` a `select` takes for it. `S` is the columns of the table, or a
-  pair for a join, in the order of the struct's parts: `(OrderColumns, CustomerColumns)`
-  for `Line`, and `((A, B), C)` for three. So a statement that forgets a join has no
-  columns to give, and does not compile. A part that is `partial` is a table of a left
-  join, `db.Left[CustomerColumns]`, since a row may have none of it: `struct Email =
-  Customer pick(email) partial`, then `Order pick(id) + Email`.
+- `Order.as("o")` is the table in a statement that calls it `o`: its columns
+  (`o.total`), which also say the table (`o.source()`, `"orders" as "o"`) and its
+  database (`db.Source[db.Main]`). A table that is in a statement twice has two names.
+- `derives Row` writes `columns` too, which gives a `db.Selected[Line]`: what a `select`
+  takes for the struct. It is given the tables the struct's fields come from, in the order
+  of its parts, `Line.columns(o, c)`; a table none of whose columns it keeps is left out.
+  Where a field is not a column of a table (a count, a sum), each field is given an
+  expression of its type, by its name: `PerPlan.columns(plan: c.plan, orders: ...)`. So a
+  field that is forgotten, or is of another type, does not compile.
+- What does not show in a type is whether a statement joins the tables its columns are of,
+  and whether a table is of a left join, whose columns may be null: a struct takes those
+  from a part that is `partial`, whose fields are `Option`s (`struct Email = Customer
+  pick(email) partial`, then `Order pick(id) + Email`). The database says the first, and
+  reading the row the second.
 - `std/db` does not build statements of these: it has what is the same for every
-  database, and a library writes the SQL with it (`table.name()`, `table.columns("t0")`,
-  `expr.sql()`, `expr.column_name()`, `T.columns(...)`). Such a library is in `x/`:
+  database, and a library writes the SQL with it (`o.source()`, `expr.sql()`,
+  `expr.column_name()`, `Line.columns(o, c)`). Such a library is in `x/`:
   [x/querybuilder](x/querybuilder).
 - How: the parser writes the impls from the fields, as for `Json`. A picked struct's
-  `db.RowOf` is written once every package is loaded, when the tables its fields come from
+  `columns` is written once every package is loaded, when the tables its fields come from
   are known, through other picked structs too.
 
 **`std/http`** is an HTTP/1.1 server, and a client. A server is one function from a

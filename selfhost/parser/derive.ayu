@@ -10,9 +10,10 @@
 
 import "lexer"
 
-// The impls a struct's `derives` clause asks for. (`selfhost/typeck`
-// calls it for a derived struct, once its fields are known.)
-pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+// The impls a struct's `derives` clause asks for. `tables` is where its fields
+// come from, if all are columns of tables. (`selfhost/typeck` calls it for a
+// derived struct, once its fields are known.)
+pub fn derive_struct(d: StructDecl, packages: Map[String, String], tables: Option[RowTables]) -> Result[List[Item], ParseError] {
   // `With`'s methods take the fields' types as the struct names them, which
   // a re-parsed text could not (it does not see the file's imports).
   let items = struct_impls(d, packages)?
@@ -28,11 +29,11 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[Lis
   match d.derives.find(fn(n: Name) -> Bool { n.text == "Table" }) {
     Some(n) => {
       // A table's own struct is read from the table itself.
-      let from = d.fields.map(fn(f: Field) -> (Int, String) { (0, f.name) })
-      let row = row_of(d, [RowPart { columns: columns_name(d.name), left: false }].to_list(), from)?
-      Ok(push_all(own.to_array().push(columns_struct(d, n.span)), row).to_list())
+      let tables = RowTables { parts: [columns_name(d.name)].to_list(), from: d.fields.map(fn(f: Field) -> (Int, String) { (0, f.name) }) }
+      let with_source = push_all(own.to_array().push(columns_struct(d, n.span)), source_impl(d, marker_of(d), n.span)?)
+      Ok(push_all(with_source, row_columns(d, Some(tables))?).to_list())
     }
-    None => Ok(own)
+    None => Ok(push_all(own.to_array(), row_columns(d, tables)?).to_list())
   }
 }
 
@@ -1775,7 +1776,7 @@ fn table_of(d: StructDecl) -> Result[(String, String), ParseError] {
   let cols = columns_name(d.name)
   let names = name.split(".").map(fn(n: String) -> String { "\"${literal(n)}\"" })
   let public = if d.public { "pub " } else { "" }
-  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Sql) -> ${cols} { ${cols} { ${columns.join(", ")} } })", marker))
+  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Sql) -> ${cols} { ${cols} { ${columns.join(", ")} } })\n  ${public}fn as(alias: String) -> ${cols} = ${d.name}.table().columns(alias)", marker))
 }
 
 // `struct OrderColumns { id: db.Expr[Int], ... }`: each field of a table as
@@ -1797,51 +1798,110 @@ fn columns_struct(d: StructDecl, at: Span) -> Item = StructItem(StructDecl {
   span: at
 })
 
-// One table the fields of a row come from: the struct of its columns, and
-// whether its row may be missing (a left join).
-pub struct RowPart {
-  columns: String
-  left: Bool
+// The type that marks a table's database, as its `@table` says it: empty for
+// `db.Main`.
+fn marker_of(d: StructDecl) -> String {
+  for a in d.attrs {
+    if a.name == "table" {
+      for arg in a.args {
+        match arg.value {
+          Some(AType(t)) => return t
+          _ => {}
+        }
+      }
+    }
+  }
+  ""
 }
 
-// The impl of `db.RowOf` for a struct that derives `Row` and whose fields
-// all come from tables: which columns of `parts` its fields are, `from`
-// giving each field's part and its name there. Nothing for one that does not
-// derive `Row`.
-pub fn row_of(d: StructDecl, parts: List[RowPart], from: List[(Int, String)]) -> Result[List[Item], ParseError] {
+// The impl of `db.Source` for a table's columns: the table they are of, as a
+// statement names it. A table of no columns has none to ask.
+fn source_impl(d: StructDecl, marker: String, at: Span) -> Result[List[Item], ParseError] {
+  let first = match d.fields {
+    Nil => return Ok(Nil)
+    Cons(f, _) => f
+  }
+  let (path, item) = split_name(marker)
+  let of = if marker == "" { "db.Main" } else if path == "" { item } else { "marker.${item}" }
+  let packages = Map.new().insert("db", "std/db")
+  let src = "impl db.Source[${of}] for ${columns_name(d.name)} {\n  fn source(self) -> db.Sql = db.source_of(${d.name}.table(), self.${first.name})\n}\n"
+  written(src, at, if path == "" { packages } else { packages.insert("marker", path) })
+}
+
+// Where the fields of a row come from: the struct of the columns of each
+// table, and each field's table among them and its name there.
+pub struct RowTables {
+  parts: List[String]
+  from: List[(Int, String)]
+}
+
+// `columns` of a struct that derives `Row`: what a `select` takes for it. It
+// is given the tables its fields are columns of; or, where a field is not a
+// table's column, an expression for each field, by its name. Nothing for a
+// struct that does not derive `Row`.
+fn row_columns(d: StructDecl, tables: Option[RowTables]) -> Result[List[Item], ParseError] {
   let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Row" }) {
     Some(n) => n.span
     None => return Ok(Nil)
   }
-  let given = parts.to_array()
+  if d.fields.len() == 0 {
+    return Ok(Nil)
+  }
+  let names = column_names(d)?
   var packages: Map[String, String] = Map.new().insert("db", "std/db")
-  var scope = ""
-  for k in 0..given.len() {
-    let (path, item) = split_name(given.at(k).columns)
-    if path != "" {
-      packages = packages.insert("part${k}", path)
+  var params: Array[String] = Array.new()
+  var given: List[String] = Nil
+  match tables {
+    Some(t) => {
+      for p in t.parts.enumerate() {
+        let (k, part) = p
+        // (A struct picked from another may leave a table of it.)
+        if t.from.find(fn(f: (Int, String)) -> Bool { f.0 == k }).is_some() {
+          let (path, item) = split_name(part)
+          if path == "" {
+            params = params.push("t${k}: ${item}")
+          } else {
+            packages = packages.insert("part${k}", path)
+            params = params.push("t${k}: part${k}.${item}")
+          }
+        }
+      }
+      given = t.from.map(fn(f: (Int, String)) -> String { "t${f.0}.${f.1}" })
     }
-    let own = if path == "" { item } else { "part${k}.${item}" }
-    let name = if given.at(k).left { "db.Left[${own}]" } else { own }
-    scope = if k == 0 { name } else { "(${scope}, ${name})" }
+    None => {
+      params = params.push("*")
+      for f in d.fields {
+        // (Its type is put in below, as the struct names it.)
+        params = params.push("${f.name}: ()")
+      }
+      given = d.fields.map(fn(f: Field) -> String { f.name })
+    }
   }
-  // Joins nest to the left: the tables of `a`, `b` and `c` are `((a, b), c)`.
-  let place = fn(part: Int) -> String {
-    var out = "from"
-    for _ in (if part < 1 { 1 } else { part })..given.len() - 1 {
-      out = "${out}.0"
-    }
-    if given.len() > 1 {
-      out = out + (if part > 0 { ".1" } else { ".0" })
-    }
-    if given.at(part).left { out + ".of" } else { out }
+  let columns = given.zip(names).map(fn(p: (String, String)) -> String { "${p.0}.named(\"${literal(p.1)}\")" })
+  let public = if d.public { "pub " } else { "" }
+  let src = "impl ${d.name} {\n  ${public}fn columns(${params.join(", ")}) -> db.Selected[${d.name}] = db.selected([${columns.join(", ")}])\n}\n"
+  let items = written(src, at, packages)?
+  if tables.is_some() {
+    return Ok(items)
   }
-  let columns = column_names(d)?.zip(from).map(fn(p: (String, (Int, String))) -> String {
-    let (name, (part, field)) = p
-    "${place(part)}.${field}.named(\"${literal(name)}\")"
-  })
-  let src = "impl db.RowOf[${scope}] for ${d.name} {\n  fn columns(_of: Option[${d.name}], from: ${scope}) -> Array[db.Sql] = [${columns.join(", ")}]\n}\n"
-  written(src, at, packages)
+  Ok(items.map(fn(item: Item) -> Item { with_expr_types(item, d.fields, at) }))
+}
+
+// A function whose parameters are the fields, each an expression of its
+// field's type.
+fn with_expr_types(item: Item, fields: List[Field], at: Span) -> Item = match item {
+  FnItem(f) => {
+    let params = f.params.zip(fields).map(fn(pf: (Param, Field)) -> Param {
+      let (p, field) = pf
+      Param { name: p.name, ty: TNamed("std/db.Expr", [field.ty].to_list(), at), span: p.span, labelled: p.labelled }
+    })
+    FnItem(FnDecl {
+      name: f.name, generics: f.generics, bounds: f.bounds, owner: f.owner, effect_params: f.effect_params,
+      public: f.public, package: f.package, params: params, ret: f.ret, effects: f.effects,
+      contracts: f.contracts, test_name: f.test_name, cases: f.cases, attrs: f.attrs, body: f.body, span: f.span,
+    })
+  }
+  _ => item
 }
 
 // An error if `attrs` has a `@route`: it is for a constructor of an enum

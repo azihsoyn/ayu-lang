@@ -1115,7 +1115,8 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
 fn escaped(b: Bytes, start: Int, from: Int, plain: Bool) -> Result[Text, Error]
   requires 1 <= start && start <= from && from <= b.len()
 {
-  var out = b.subbytes(start, from)
+  // With room for more: most strings with an escape go on for a while after it.
+  var out = Bytes.with_capacity(from - start + 512).raw_append(b, start, from)
   var i = from
   var ascii = plain
   while true

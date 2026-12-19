@@ -369,7 +369,25 @@ pub fn main() with Net, Spawn, Stdio {
 | `.handle(endpoint, f)` | a route for an `Endpoint[Req, Res]` (below): what is sent is read as `Req`, and what `f` gives is written as JSON (`Bytes` as they are, §10.6) |
 | `.use(middleware)` | a middleware around every route of these |
 | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
+| `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
+| `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
+
+- **A page of another site may not send to a route** (cross-site request forgery,
+CSRF): its request is answered 403 before the handler runs, unless the route is a
+`GET`, a `HEAD` or an `OPTIONS`. A browser sends the user's cookies with a form that
+any page posts, so without this another site's page acts as the user. There is no
+token to write in a form.
+- What is read is `Sec-Fetch-Site`, which a browser sends and a page cannot set:
+`same-origin`, and `none` for what the user did, go on. Without it (an old
+browser, or a server on plain http that is not localhost) the host of `Origin` is
+compared with `Host`. With neither, the sender is no browser: a webhook, `curl`,
+another server.
+- Another subdomain is another site here. Its pages are let in by `.cors(policy)`,
+and those of a site not known beforehand by `.from_any_site()`, as for what a SAML
+identity provider posts.
+- **A `GET` is not guarded**, since a link is one: it must change nothing.
+- Only `http.routes()` does this, not a handler given to `serve` by itself.
 
 - **A part of a path written `:name`** stands for any one part that is not empty.
 `req.param("name")` is what it stood for, decoded.
@@ -477,7 +495,10 @@ pub fn main() with Net, Spawn, Stdio {
 
 - **CORS opens, and guards nothing.** Without it a browser already keeps other
 sites' pages from reading. A request from an origin that is not allowed still
-reaches the handler; only its answer goes unread.
+reaches the handler; only its answer goes unread. (`http.routes()` refuses it, if
+it may change something.)
+- **With `http.routes()` a policy is given by `.cors(policy)`**, which also lets the
+pages of its origins send. With `policy.apply` in a `.use`, they read and may not.
 - **An origin is written as a browser sends it**: a scheme, a host in lower case, and
 a port if it is not the scheme's own, with no path. What is not one is an `Err`
 from `http.cors` that says which.
@@ -506,9 +527,9 @@ for an origin that is not.
 - A request with two `Origin` headers has none. `policy.allows(origin)` says whether
 an origin may read.
 - *(later)* `policy.middleware()`, when a capability is taken from the type expected
-(see "Middleware"); origins on an IPv6 address; Private Network Access; refusing
-the requests of other origins (CSRF) rather than leaving them unread.
-- `examples/cors.ayu` tests each of the above.
+(see "Middleware"); origins on an IPv6 address; Private Network Access.
+- `examples/cors.ayu` tests each of the above, and `examples/cross_site.ayu` who may
+send.
 - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
 - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
 `x` whose type has `Json`) set the `Content-Type`.
@@ -2536,6 +2557,36 @@ fn http.Routes.use(self: http.Routes[e], middleware: fn(http.Request, fn(http.Re
 
 `middleware` around every route of these, and around the answer to a
 request that none of them takes. Of two, the first is the outermost.
+
+### Routes.cors
+
+```ayu fragment
+fn http.Routes.cors(self: http.Routes[e], policy: http.Cors) -> http.Routes[e]
+```
+
+The pages of `policy`'s origins may read these routes and send to
+them: `policy.apply` around them, outside every middleware of `use`,
+so that a guard does not refuse a preflight, which carries no
+credentials. A policy without `credentials()` lets a page of another
+origin send only what comes without a cookie.
+
+A path has one policy: a second, here or in routes under these, is an
+error from `handler()`.
+
+### Routes.from_any_site
+
+```ayu fragment
+fn http.Routes.from_any_site(self: http.Routes[e]) -> http.Routes[e]
+```
+
+The pages of any site may send to these routes, with the user's
+cookies: for a form another site is meant to post, as a SAML identity
+provider's is. What such a route does has to be checked by what is
+sent, such as its signature.
+
+```ayu fragment
+http.routes().under("/saml", http.routes().from_any_site().post("/acs", signed_in))
+```
 
 ### Routes.pages
 

@@ -365,7 +365,25 @@
 /// | `.handle(endpoint, f)` | a route for an `Endpoint[Req, Res]` (below): what is sent is read as `Req`, and what `f` gives is written as JSON (`Bytes` as they are, §10.6) |
 /// | `.use(middleware)` | a middleware around every route of these |
 /// | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
+/// | `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
+/// | `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 /// | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
+///
+/// - **A page of another site may not send to a route** (cross-site request forgery,
+/// CSRF): its request is answered 403 before the handler runs, unless the route is a
+/// `GET`, a `HEAD` or an `OPTIONS`. A browser sends the user's cookies with a form that
+/// any page posts, so without this another site's page acts as the user. There is no
+/// token to write in a form.
+/// - What is read is `Sec-Fetch-Site`, which a browser sends and a page cannot set:
+/// `same-origin`, and `none` for what the user did, go on. Without it (an old
+/// browser, or a server on plain http that is not localhost) the host of `Origin` is
+/// compared with `Host`. With neither, the sender is no browser: a webhook, `curl`,
+/// another server.
+/// - Another subdomain is another site here. Its pages are let in by `.cors(policy)`,
+/// and those of a site not known beforehand by `.from_any_site()`, as for what a SAML
+/// identity provider posts.
+/// - **A `GET` is not guarded**, since a link is one: it must change nothing.
+/// - Only `http.routes()` does this, not a handler given to `serve` by itself.
 ///
 /// - **A part of a path written `:name`** stands for any one part that is not empty.
 /// `req.param("name")` is what it stood for, decoded.
@@ -473,7 +491,10 @@
 ///
 /// - **CORS opens, and guards nothing.** Without it a browser already keeps other
 /// sites' pages from reading. A request from an origin that is not allowed still
-/// reaches the handler; only its answer goes unread.
+/// reaches the handler; only its answer goes unread. (`http.routes()` refuses it, if
+/// it may change something.)
+/// - **With `http.routes()` a policy is given by `.cors(policy)`**, which also lets the
+/// pages of its origins send. With `policy.apply` in a `.use`, they read and may not.
 /// - **An origin is written as a browser sends it**: a scheme, a host in lower case, and
 /// a port if it is not the scheme's own, with no path. What is not one is an `Err`
 /// from `http.cors` that says which.
@@ -502,9 +523,9 @@
 /// - A request with two `Origin` headers has none. `policy.allows(origin)` says whether
 /// an origin may read.
 /// - *(later)* `policy.middleware()`, when a capability is taken from the type expected
-/// (see "Middleware"); origins on an IPv6 address; Private Network Access; refusing
-/// the requests of other origins (CSRF) rather than leaving them unread.
-/// - `examples/cors.ayu` tests each of the above.
+/// (see "Middleware"); origins on an IPv6 address; Private Network Access.
+/// - `examples/cors.ayu` tests each of the above, and `examples/cross_site.ayu` who may
+/// send.
 /// - **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
 /// - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
 /// `x` whose type has `Json`) set the `Content-Type`.
@@ -2811,9 +2832,7 @@ impl Cors {
 /// Routes whose handlers need `e`. Each method gives the routes with one
 /// thing more.
 pub opaque struct Routes[e] {
-  // Each route: its method, its path, and its handler inside the
-  // middlewares of the `Routes` it was written in under this one.
-  entries: Array[(String, String, fn(Request) -> Response with e)]
+  entries: Array[RouteEntry[e]]
   around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
   // Each `Routes` under this one: its path, and the middlewares around a
   // request under that path, the outermost first.
@@ -2823,10 +2842,27 @@ pub opaque struct Routes[e] {
   // outermost may be.
   pages: Option[(fn(urls.Url) -> Bool, Bytes)]
   pages_under: Bool
+  // Which other sites' pages may send to these.
+  any_site: Bool
+  cors: Option[Cors]
+  // A path that two policies of `cors` would answer for, or "".
+  cors_twice: String
+}
+
+// A route: its handler, the middlewares around it of the `Routes` it was
+// written in under this one, the outermost first, and which other sites'
+// pages may send to it.
+struct RouteEntry[e] {
+  method: String
+  path: String
+  handle: fn(Request) -> Response with e
+  around: Array[fn(Request, fn(Request) -> Response with e) -> Response with e]
+  any_site: Bool
+  cors: Option[Cors]
 }
 
 /// No routes yet.
-pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [], pages: None, pages_under: false }
+pub fn routes[e]() -> Routes[e] = Routes { entries: [], around: [], scopes: [], pages: None, pages_under: false, any_site: false, cors: None, cors_twice: "" }
 
 // Whether `path` is a route's: from `/`, with no query, and no `:` that
 // names nothing.
@@ -2839,7 +2875,10 @@ impl[e] Routes[e] {
   /// handler reads with `req.param("name")`.
   pub fn on(self, method: String, path: String, handle: fn(Request) -> Response with e) -> Routes[e]
     requires is_token(method) && is_route_path(path)
-    = Routes { entries: self.entries.push((method, path, handle)), around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under }
+  {
+    let entry = RouteEntry { method: method, path: path, handle: handle, around: [], any_site: false, cors: None }
+    Routes { entries: self.entries.push(entry), around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
+  }
 
   /// `handle` answers `GET` requests for `path`, as `on("GET", path, handle)`.
   pub fn get(self, path: String where is_route_path(path), handle: fn(Request) -> Response with e) -> Routes[e]
@@ -2869,7 +2908,50 @@ impl[e] Routes[e] {
   /// `middleware` around every route of these, and around the answer to a
   /// request that none of them takes. Of two, the first is the outermost.
   pub fn use(self, middleware: fn(Request, fn(Request) -> Response with e) -> Response with e) -> Routes[e] =
-    Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes, pages: self.pages, pages_under: self.pages_under }
+    Routes { entries: self.entries, around: self.around.push(middleware), scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
+
+  /// The pages of `policy`'s origins may read these routes and send to
+  /// them: `policy.apply` around them, outside every middleware of `use`,
+  /// so that a guard does not refuse a preflight, which carries no
+  /// credentials. A policy without `credentials()` lets a page of another
+  /// origin send only what comes without a cookie.
+  ///
+  /// A path has one policy: a second, here or in routes under these, is an
+  /// error from `handler()`.
+  pub fn cors(self, policy: Cors) -> Routes[e] {
+    let twice = if self.cors.is_some() { "/" } else { self.cors_twice }
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: self.any_site, cors: Some(policy), cors_twice: twice }
+  }
+
+  /// The pages of any site may send to these routes, with the user's
+  /// cookies: for a form another site is meant to post, as a SAML identity
+  /// provider's is. What such a route does has to be checked by what is
+  /// sent, such as its signature.
+  ///
+  ///   http.routes().under("/saml", http.routes().from_any_site().post("/acs", signed_in))
+  pub fn from_any_site(self) -> Routes[e] =
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: self.pages, pages_under: self.pages_under, any_site: true, cors: self.cors, cors_twice: self.cors_twice }
+
+  // A path two policies would answer for, or "".
+  fn two_policies(self) -> String {
+    if self.cors_twice == "" && self.cors.is_some() {
+      for entry in self.entries {
+        if entry.cors.is_some() {
+          return entry.path
+        }
+      }
+    }
+    self.cors_twice
+  }
+
+  // The middlewares around these, its policy's the outermost.
+  fn layers(self) -> Array[fn(Request, fn(Request) -> Response with e) -> Response with e] = match self.cors {
+    Some(policy) => {
+      let first = fn(req: Request, next: fn(Request) -> Response with e) -> Response with e { policy.apply(req, next) }
+      joined([first], self.around)
+    }
+    None => self.around
+  }
 
   /// The web app's page, `page` (its `index.html`, read when the server
   /// starts), at each address that `parse` reads as one of its pages: a
@@ -2886,7 +2968,7 @@ impl[e] Routes[e] {
   ///   http.routes().get("/api/todos/:id", show).pages(Page.parse, index)
   pub fn pages[P](self, parse: fn(urls.Url) -> Option[P], page: String) -> Routes[e] {
     let is_page = fn(u: urls.Url) -> Bool { parse(u).is_some() }
-    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some((is_page, from_root(page).to_bytes())), pages_under: self.pages_under }
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some((is_page, from_root(page).to_bytes())), pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
   }
 
   /// The routes of `inner` under `prefix`, inside its middlewares: its
@@ -2894,19 +2976,25 @@ impl[e] Routes[e] {
   /// A prefix is a path that does not end in `/`.
   pub fn under(self, prefix: String where is_route_path(prefix) && !prefix.ends_with("/"), inner: Routes[e]) -> Routes[e]
   {
+    let layers = inner.layers()
     var entries = self.entries
-    for (method, path, handle) in inner.entries {
-      entries = entries.push((method, if path == "/" { prefix } else { prefix + path }, wrap(handle, inner.around)))
+    for entry in inner.entries {
+      entries = entries.push(RouteEntry {
+        method: entry.method,
+        path: if entry.path == "/" { prefix } else { prefix + entry.path },
+        handle: entry.handle,
+        around: joined(layers, entry.around),
+        any_site: entry.any_site || inner.any_site,
+        cors: if entry.cors.is_some() { entry.cors } else { inner.cors },
+      })
     }
-    var scopes = self.scopes.push((prefix, inner.around))
+    var scopes = self.scopes.push((prefix, layers))
     for (path, around) in inner.scopes {
-      var both = inner.around
-      for middleware in around {
-        both = both.push(middleware)
-      }
-      scopes = scopes.push((prefix + path, both))
+      scopes = scopes.push((prefix + path, joined(layers, around)))
     }
-    Routes { entries: entries, around: self.around, scopes: scopes, pages: self.pages, pages_under: self.pages_under || inner.pages_under || inner.pages.is_some() }
+    let below = inner.two_policies()
+    let twice = if below != "" { prefix + below } else { self.cors_twice }
+    Routes { entries: entries, around: self.around, scopes: scopes, pages: self.pages, pages_under: self.pages_under || inner.pages_under || inner.pages.is_some(), any_site: self.any_site, cors: self.cors, cors_twice: twice }
   }
 
   /// What answers a request: the handler of its route with `req.param`
@@ -2916,11 +3004,18 @@ impl[e] Routes[e] {
     if self.pages_under {
       return Err("`pages` is given to the outermost routes: the pages' addresses are the whole path")
     }
+    let twice = self.two_policies()
+    if twice != "" {
+      return Err("two `cors` policies answer for ${twice}: a path has one")
+    }
+    let around = self.layers()
     var nodes = [route_node()]
     var handlers: Array[fn(Request) -> Response with e] = []
     var patterns: Array[String] = []
     var shapes: Array[Array[String]] = []
-    for (method, path, handle) in self.entries {
+    for entry in self.entries {
+      let method = entry.method
+      let path = entry.path
       let parts = path.split("/")
       var at = 0
       var i = 1
@@ -2956,7 +3051,14 @@ impl[e] Routes[e] {
         }
       }
       nodes = nodes.set(at, RouteNode { fixed: node.fixed, param: node.param, ends: node.ends.push((method, handlers.len())) })
-      handlers = handlers.push(wrap(handle, self.around))
+      // A method that only reads is not guarded, and costs nothing.
+      let reads = method == "GET" || method == "HEAD" || method == "OPTIONS"
+      let handle = if reads || self.any_site || entry.any_site {
+        entry.handle
+      } else {
+        own_pages_only(entry.handle, if entry.cors.is_some() { entry.cors } else { self.cors })
+      }
+      handlers = handlers.push(wrap(handle, joined(around, entry.around)))
       patterns = patterns.push("${method} ${path}")
       // The name each part gives a value to, or "".
       shapes = shapes.push(parts.map(fn(part: String) -> String { if part.starts_with(":") { part.substring(1, part.len()) } else { "" } }))
@@ -2965,7 +3067,6 @@ impl[e] Routes[e] {
     let found = handlers
     let named = patterns
     let shaped = shapes
-    let around = self.around
     var scopes: Array[(Array[String], Array[fn(Request, fn(Request) -> Response with e) -> Response with e])] = []
     for (prefix, scoped) in self.scopes {
       scopes = scopes.push((prefix.split("/"), scoped))
@@ -3018,6 +3119,49 @@ impl[e] Routes[e] {
       answer(req)
     })
   }
+}
+
+fn joined[T](first: Array[T], second: Array[T]) -> Array[T] {
+  var out = first
+  for x in second {
+    out = out.push(x)
+  }
+  out
+}
+
+// `handle`, for a method that may change something, which a page of
+// another site does not reach (cross-site request forgery).
+fn own_pages_only[e](handle: fn(Request) -> Response with e, policy: Option[Cors]) -> fn(Request) -> Response with e =
+  fn(req: Request) -> Response with e {
+    if from_own_page(req) || may_send(req, policy) {
+      handle(req)
+    } else {
+      failure_of(error(403, "sent by a page of another site"))
+    }
+  }
+
+// Whether `req` is from a page of this origin, from the user (a bookmark,
+// the address bar), or from a program that is no browser: one that forges
+// a request has no user's cookies to send with it.
+//
+// A browser says so in `Sec-Fetch-Site`, which a page cannot set. One that
+// is old, or a server on plain http, has only `Origin`, whose host is then
+// this server's. `same-site` is refused: another subdomain is another's.
+fn from_own_page(req: Request) -> Bool = match req.header("Sec-Fetch-Site") {
+  Some(site) => site == "same-origin" || site == "none"
+  None => match (req.header("Origin"), req.header("Host")) {
+    (None, _) => true
+    (Some(origin), Some(host)) => origin == "https://" + host || origin == "http://" + host
+    (Some(_), None) => false
+  }
+}
+
+// Whether `policy` lets the page `req` is from send it: with a cookie only
+// if the policy has credentials, since a form is sent with them whatever
+// the policy says.
+fn may_send(req: Request, policy: Option[Cors]) -> Bool = match (policy, req.header("Origin")) {
+  (Some(p), Some(origin)) => p.allows(origin) && (p.credentials || req.header("Cookie").is_none())
+  _ => false
 }
 
 // `page` with `<base href="/">` at the start of its `<head>`, unless it

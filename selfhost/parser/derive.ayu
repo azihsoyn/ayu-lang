@@ -580,8 +580,18 @@ fn one_of(names: List[String]) -> String {
 // else `parse` would refuse gives `None`, so that `from_json` says why.
 fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> String {
   let slots = d.fields.map(fn(f: Field) -> String {
-    "    var f_${f.name} = json.unread(fn(x: ${t}) { x.${f.name} })\n"
+    // (With its type written out it is a constant. One that is not a name and
+    // its arguments, or is another package's, whose name here is not one to
+    // write, is found by `unread`, which is called for it.)
+    let of = written_type(f.ty, f.span).unwrap_or(".")
+    if of.contains(".") || of.contains("/") || of.contains(":") {
+      "    var f_${f.name} = json.unread(fn(x: ${t}) { x.${f.name} })\n"
+    } else {
+      "    var f_${f.name}: Option[${of}] = None\n"
+    }
   })
+  // (Made after the part that reads the fields in order, which most often
+  // returns: it has no use for it.)
   let others = if strict { "" } else { "    var others: Array[String] = []\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
@@ -597,7 +607,7 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
   })
-  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${others}${json_in_order(d, keys)}    while i >= 0 {\n      let json.Got { value: k, next: k_end } = json.field_key(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
+  "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[${t}]] {\n    var i = json.open_object(b, at, depth)?\n${slots.join("")}${json_in_order(d, keys)}${others}    while i >= 0 {\n      let json.Got { value: k, next: k_end } = json.field_key(b, i)?\n      ${tests.join("")}${rest}    }\n    Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -i - 1 })\n  }"
 }
 
 // The part of `read_json` that reads the object as `write_json` writes it:

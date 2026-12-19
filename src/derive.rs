@@ -67,15 +67,24 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
         "\n  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[json.Got[{ty}]] {{\n    var i = json.open_object(b, at, depth)?\n"
     );
     for f in &s.fields {
-        out += &format!(
-            "    var f_{0} = json.unread(fn(x: {ty}) {{ x.{0} }})\n",
-            f.name
-        );
+        // (With its type written out it is a constant. One that is not a name
+        // and its arguments, or is another package's, whose name here is not
+        // one to write, is found by `unread`, which is called for it.)
+        out += &match written_type(&f.ty, f.span) {
+            Ok(of) if !of.contains(['.', '/', ':']) => {
+                format!("    var f_{}: Option[{of}] = None\n", f.name)
+            }
+            _ => format!(
+                "    var f_{0} = json.unread(fn(x: {ty}) {{ x.{0} }})\n",
+                f.name
+            ),
+        };
     }
+    out += &json_in_order(s, keys);
+    // (Made after that part, which most often returns: it has no use for it.)
     if !strict {
         out += "    var others: Array[String] = []\n";
     }
-    out += &json_in_order(s, keys);
     // Each `Got` is taken apart where it is read, and so never made: what
     // `read_json` returns is its two fields (see SPEC §9).
     out += "    while i >= 0 {\n      let json.Got { value: k, next: k_end } = json.field_key(b, i)?\n      ";

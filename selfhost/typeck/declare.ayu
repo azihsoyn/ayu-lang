@@ -115,8 +115,21 @@ pub struct Globals {
   methods: Map[String, List[Int]]
   // `Trait[Args] Head` -> where it is implemented.
   impls: Map[String, parser.Span]
+  // The same by the trait's index and the head: `3 Option`.
+  ways: Map[String, Array[ImplDef]]
   // The capabilities the program declares, as they are shown, by index.
   caps: Array[String]
+}
+
+// An impl of a trait: its type parameters, the type and the trait's
+// arguments, and the functions it gives.
+pub struct ImplDef {
+  generics: List[String]
+  self_ty: Ty
+  args: List[Ty]
+  shown: String
+  line: Int
+  methods: List[(String, Int)]
 }
 
 pub struct TypeError {
@@ -723,6 +736,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
     trait_names: trait_names,
     methods: Map.new(),
     impls: Map.new(),
+    ways: Map.new(),
     caps: caps,
   }
   link_impls(g, p)
@@ -843,7 +857,8 @@ struct Block {
   self_ty: Ty
   head: String
   type_name: String
-  given: List[String]
+  given: List[(String, Int)]
+  generics: List[String]
   // The function of its `to_string`, if it gives one (-1 if not).
   to_string: Int
   span: parser.Span
@@ -857,7 +872,8 @@ fn giving(b: Block, name: String, index: Int) -> Block = Block {
   self_ty: b.self_ty,
   head: b.head,
   type_name: b.type_name,
-  given: Cons(name, b.given),
+  given: b.given.append((name, index)),
+  generics: b.generics,
   to_string: if name == "to_string" { index } else { b.to_string },
   span: b.span,
 }
@@ -948,6 +964,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
               head: head,
               type_name: tname,
               given: Nil,
+              generics: imp.generics,
               to_string: -1,
               span: imp.span,
             })
@@ -1075,16 +1092,20 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${x.shown}': its labelled parameters are the trait's (${shown})")
     }
   }
+  var ways = g.ways
   // What a block leaves out: a default, or an error.
   for b in order {
     let block = match blocks.get(b) {
       Some(x) => x,
       None => continue,
     }
+    let way = ImplDef { generics: block.generics, self_ty: block.self_ty, args: block.args, shown: block.shown, line: block.span.line, methods: block.given }
+    let place_of = "${block.trait_index} ${block.head}"
+    ways = ways.insert(place_of, ways.get_or(place_of, []).push(way))
     let tr = g.traits.at(block.trait_index)
     for m in tr.methods {
       let (name, tfi) = m
-      if block.given.find(fn(x: String) -> Bool { x == name }) != None {
+      if block.given.find(fn(x: (String, Int)) -> Bool { x.0 == name }) != None {
         continue
       }
       let required = match g.sigs.at(tfi).decl.owner {
@@ -1124,6 +1145,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     trait_names: g.trait_names,
     methods: methods,
     impls: impls,
+    ways: ways,
     caps: g.caps,
   })
 }

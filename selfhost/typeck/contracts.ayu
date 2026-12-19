@@ -17,7 +17,7 @@ struct Checked {
 // The contracts see only the parameters, and `result` in an `ensures`.
 fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(Bool, TExpr)]), Stop] {
   let d = fx.sig.decl
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from }
   var now = st
   var out: Array[(Bool, TExpr)] = []
   // The local of `result`, which every `ensures` shares.
@@ -99,12 +99,12 @@ fn dump_checked(g: Globals, c: Checked) -> String {
 }
 
 fn with_loops(st: St, loops: Int) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: st.cx }
+  St { scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, cx: st.cx }
 
 // `while`: each `invariant` is checked where the condition is, and what
 // `decreases` gives is kept in locals and compared with the pass before.
 fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], body: parser.Block, s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, outside: fx.outside, prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from }
   var now = st
   var checks: Array[TExpr] = []
   var measure: Option[(TExpr, parser.Span)] = None

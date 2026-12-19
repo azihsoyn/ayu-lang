@@ -91,3 +91,50 @@ pub fn main() -> Int {
 "#;
     assert_eq!(call(src, "main", &[]), Some(36));
 }
+
+/// A string that is ASCII but for its escapes is not checked as UTF-8 at its
+/// end, so a byte that is not ASCII must be seen wherever it is: before the
+/// first escape, between two, after the last, and with an escape in the
+/// middle of a character, which puts its halves apart.
+#[test]
+fn a_byte_that_is_not_utf8_is_seen_at_every_place() {
+    let src = r#"
+import "std/json"
+
+fn text(parts: Array[Bytes]) -> Bytes {
+  var b = Bytes.new().push(34)
+  for p in parts { b = b.concat(p) }
+  b.push(34)
+}
+
+fn refused(parts: Array[Bytes]) -> Int = match json.parse_bytes(text(parts)) {
+  Ok(_) => 0
+  Err(e) => if "${e}".contains("not UTF-8") { 1 } else { 0 }
+}
+
+fn kept(parts: Array[Bytes], want: String) -> Int = match json.parse_bytes(text(parts)) {
+  Ok(json.String(s)) => if s == want { 1 } else { 0 }
+  _ => 0
+}
+
+pub fn main() -> Int {
+  var right = 0
+  let esc = "\\n".to_bytes()
+  let wide = "\\u3042".to_bytes()
+  let none = Bytes.new()
+  for n in 0..36 {
+    let a = "a".repeat(n)
+    let run = a.to_bytes()
+    for bad in [none.push(255), none.push(227).push(129), none.push(192).push(128), none.push(130)] {
+      right = right + refused([run, bad, run, esc, run]) + refused([run, esc, run, bad, run, esc, run]) + refused([esc, run, esc, run, bad]) + refused([wide, run, bad, esc])
+    }
+    right = right + refused([run, none.push(227), esc, none.push(129).push(130), run])
+    right = right + kept([run, "あ".to_bytes(), run, esc, run], a + "あ" + a + "\n" + a)
+    right = right + kept([run, esc, run, "あ".to_bytes(), wide, run], a + "\n" + a + "ああ" + a)
+    right = right + kept([run, wide, run, esc], a + "あ" + a + "\n")
+  }
+  right
+}
+"#;
+    assert_eq!(call(src, "main", &[]), Some(36 * (4 * 4 + 4)));
+}

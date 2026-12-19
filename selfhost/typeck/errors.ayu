@@ -55,8 +55,9 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
     None => (st, e(XCall(p.made, joined(value, Cons(at, Nil))), ty)),
     Some(c) => {
       let kept = e(XLocal(c), p.steps)
-      if name == "?e" {
-        (st, e(XCall(p.passed, joined(value, Cons(kept, Cons(at, Nil)))), ty))
+      if name == "?e" || name == "?je" {
+        let here = if name == "?je" { e(XStr("<text>:${s.line} ${fx.sig.decl.name} (join)"), TyStr) } else { at }
+        (st, e(XCall(p.passed, joined(value, Cons(kept, Cons(here, Nil)))), ty))
       } else {
         alloc(Cons(kept, Nil))
       }

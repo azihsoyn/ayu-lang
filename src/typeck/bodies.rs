@@ -67,6 +67,11 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
     Ok(out)
 }
 
+/// The locals of a call that waits, for the value and the result.
+fn waits(c: Option<&Cancellable>) -> String {
+    c.map_or(String::new(), |c| format!(" {} {}", c.value, c.result))
+}
+
 /// `(kind@line:col:Type parts...)`.
 fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut String) {
     let mut children: Vec<Option<&TExpr>> = Vec::new();
@@ -190,6 +195,101 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
         }
         TExprKind::Break => ("break", String::new()),
         TExprKind::Continue => ("continue", String::new()),
+        TExprKind::Spawn {
+            callee: Callee::Pending(slot),
+            args,
+            tmp,
+        } => {
+            children.extend(args.iter().map(Some));
+            ("spawn", format!(" {} {tmp}", calls[*slot].0))
+        }
+        TExprKind::Join { task, tmp, cancel } => {
+            children.push(Some(task));
+            children.extend(cancel.iter().map(|c| Some(&*c.err)));
+            ("join", format!(" {tmp}{}", waits(cancel.as_ref())))
+        }
+        TExprKind::Cancel { task, tmp } => {
+            children.push(Some(task));
+            ("cancel", format!(" {tmp}"))
+        }
+        TExprKind::TaskSettle(x) => {
+            children.push(Some(x));
+            ("settle", String::new())
+        }
+        TExprKind::TaskFailure(x) => {
+            children.push(Some(x));
+            ("failure", String::new())
+        }
+        TExprKind::Cancelled(true) => ("cancelled true", String::new()),
+        TExprKind::Cancelled(false) => ("cancelled false", String::new()),
+        TExprKind::ChanNew {
+            capacity, cap, tmp, ..
+        } => {
+            children.push(Some(capacity));
+            ("chan", format!(" {cap} {tmp}"))
+        }
+        TExprKind::Send {
+            chan,
+            value,
+            tmps: [a, b, n],
+            cancel,
+            ..
+        } => {
+            children.extend([Some(&**chan), Some(&**value), Some(&*cancel.err)]);
+            ("send", format!(" {a} {b} {n}{}", waits(Some(cancel))))
+        }
+        TExprKind::Recv {
+            chan,
+            tmps: [a, b, n],
+            cancel,
+            ..
+        } => {
+            children.extend([Some(&**chan), Some(&*cancel.err)]);
+            ("recv", format!(" {a} {b} {n}{}", waits(Some(cancel))))
+        }
+        TExprKind::Close { chan, tmp, .. } => {
+            children.push(Some(chan));
+            ("close", format!(" {tmp}"))
+        }
+        TExprKind::ForChan {
+            chan,
+            var,
+            tmps: [a, b],
+            body,
+        } => {
+            children.extend([Some(&**chan), Some(&**body)]);
+            ("each", format!(" {var} {a} {b}"))
+        }
+        TExprKind::School {
+            body,
+            list,
+            deadline,
+        } => {
+            children.push(Some(body));
+            children.extend(deadline.iter().map(|d| Some(&*d.at)));
+            let tmps = deadline
+                .iter()
+                .map(|d| format!(" {} {}", d.tmps[0], d.tmps[1]));
+            ("school", format!(" {list}{}", tmps.collect::<String>()))
+        }
+        TExprKind::Select {
+            arms,
+            default,
+            cancelled,
+            tmps: [a, b],
+        } => {
+            let mut numbers = String::new();
+            for arm in arms {
+                children.extend([Some(&arm.chan), Some(&arm.body)]);
+                let [ch, value, n] = arm.tmps;
+                numbers += &format!(" {} {ch} {value} {n}", u8::from(arm.closed));
+            }
+            for other in [cancelled, default] {
+                children.extend(other.iter().map(|x| Some(&**x)));
+                numbers += &format!(" {}", u8::from(other.is_some()));
+            }
+            ("select", format!("{numbers} {a} {b}"))
+        }
         _ => {
             *out += "(other)";
             return;

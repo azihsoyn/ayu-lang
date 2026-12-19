@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2938,
+        same >= 3035,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2143,6 +2143,15 @@ fn bodies_agree_on_edge_cases() {
         "struct P { x: Int }\nfn f(p: P) -> Int = p.nothing()\nfn g(p: P) -> Bool = p.eq(p)\nfn h(p: P) -> Int = p.compare(p)\nfn i(t: Task[Int]) -> Int = t.nothing()\nfn j(c: Chan[Int]) -> Int = c.nothing()\nfn k(l: Listener) -> Int = l.nothing()\nfn l(c: Conn) -> Int = c.nothing()\nfn m(b: Bool) -> String = b.to_string()",
         "trait Named[T] { fn named(self) -> T }\nstruct P { x: Int }\nfn f(p: P) -> Int = p.named()",
         "fn f(b: Bytes) -> Bool = rsa_verify_sha256(b, b, b)\nfn g(s: String) -> Bool with Fs = file_exists(s)\nfn h(n: Int) -> String with Env = env_take(n)\nfn i(b: Bytes) -> Int with Net = http_send(b)",
+        // tasks and channels
+        "fn work(n: Int) -> Int = n\nfn f() -> Int with Spawn = school {\n let t = spawn work(1)\n match t.join() { Ok(n) => n, Err(_) => 0 }\n}\nfn g() with Spawn { let t = spawn work(1)\n t.cancel() }\nfn h() -> Result[Int, String] with Spawn { let t = spawn work(1)\n t.try_join() }\nfn i() with Spawn { let _ = spawn print(1) }\nfn j() { let _ = spawn work(1) }",
+        "fn work(n: Int) -> Result[Int, String] = Ok(n)\nfn f() -> Result[Result[Int, String], String] with Spawn { let t = spawn work(1)\n t.join() }\nfn g() -> Result[Result[Int, String], String] with Spawn { let t = spawn work(1)\n t.try_join() }",
+        "fn f() -> Int with Spawn { let c = chan(2)\n let _ = c.send(1)\n c.close()\n match c.recv() { Ok(n) => n, Err(_) => 0 } }\nfn g() { let c: Chan[Int] = chan(1) }\nfn h(c: Chan[Int]) -> Int with Spawn { let _ = c.send(\"a\")\n 1 }\nfn i() -> Bool with Spawn = cancelled()\nfn j() -> Bool with Spawn = cancelled(1)",
+        "fn f(c: Chan[Int]) -> Int with Spawn { var n = 0\n for x in c { n = n + x }\n n }\nfn g(c: Chan[(Int, Bool)]) -> Int with Spawn { var n = 0\n for (a, _) in c { if a == 2 { break }\n n = n + a }\n n }\nfn h(c: Chan[Int]) { for x in c { } }",
+        "fn f() -> Result[(), String] with Clock = sleep(Duration.ms(5))\nfn g() -> Result[(), String] = sleep(Duration.ms(5))\nfn h() with Spawn, Clock { school(deadline: Duration.ms(5)) { let _ = sleep(Duration.ms(1)) } }\nfn i() with Spawn { school(deadline: Duration.ms(5)) { } }\nfn j() with Spawn { school(deadline: 5) { } }",
+        "fn f() -> Int with Spawn { while true { school { break } }\n 1 }\nfn g() -> Int with Spawn { school { return 1 } }\nfn h() with Spawn { school { while true { break } } }\nfn i() with Spawn { school { while true { continue } } }",
+        "fn f(a: Chan[Int], b: Chan[String]) -> Int with Spawn = select {\n x = a.recv() => x,\n y = b.recv() => y.len(),\n a.closed() => 0,\n cancelled() => 2,\n else => 3,\n}\nfn g(a: Chan[Int]) -> Int with Spawn = select {\n a.recv() => 1,\n}\nfn h(a: Int) -> Int with Spawn = select {\n a.recv() => 1,\n}\nfn i(a: Chan[Int]) -> Int = select {\n a.recv() => 1,\n}\nfn j(a: Chan[Int]) -> Int with Spawn = select {\n a.recv() => 1,\n else => \"a\",\n}",
+        "fn f(n: Int) -> Int requires cancelled() = n\nfn g(n: Int) -> Int requires n > { let c: Chan[Int] = chan(1)\n 1 } = n\nfn h(t: Task[Int]) -> Int requires school { true } = 1",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

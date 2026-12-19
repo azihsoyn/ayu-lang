@@ -108,7 +108,7 @@ fn host_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
     return print_call(fx, st, name, args, s)
   }
   if name == "sleep" {
-    return todo("`sleep`")
+    return sleep_call(fx, st, args, s)
   }
   match host_fn(name) {
     Some(f) => {
@@ -168,16 +168,16 @@ fn net_method(fx: Fx, head: String, name: String) -> Option[HostFn] {
     "Conn write" => f("Write", one(TyStr), TyUnit),
     "Conn read_bytes" => f("ReadBytes", Nil, bytes_type()),
     "Conn write_bytes" => f("WriteBytes", one(bytes_type()), TyUnit),
-    "Conn set_deadline" => {
-      let duration = match prelude_type(fx, "Duration") {
-        Some(a) if facts_of(fx, fx.g.adts.at(a).name).newtype_of => TyAdt(a, Nil),
-        _ => TyInt,
-      }
-      f("SetDeadline", one(duration), TyUnit)
-    },
+    "Conn set_deadline" => f("SetDeadline", one(duration_type(fx)), TyUnit),
     "Conn close" => f("Close", Nil, TyUnit),
     _ => None,
   }
+}
+
+// The prelude's `Duration`, or an Int in a program without it.
+fn duration_type(fx: Fx) -> Ty = match prelude_type(fx, "Duration") {
+  Some(a) if facts_of(fx, fx.g.adts.at(a).name).newtype_of => TyAdt(a, Nil),
+  _ => TyInt,
 }
 
 fn net_call(fx: Fx, st: St, f: HostFn, on: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {

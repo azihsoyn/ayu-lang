@@ -2079,7 +2079,7 @@ impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
   fn read(req: Request, at: Route) -> Result[(A, B, C), Error] = Ok((A.read(req, at)?, B.read(req, at)?, C.read(req, at)?))
 }
 
-/// A request to an endpoint, as a page sends it (`html.call`, SPEC §10.6):
+/// A request to an endpoint, as a page sends it (`browser.call`, SPEC §10.6):
 /// the method, the path with its `:name` parts and its query filled in, and
 /// the body as JSON, if there is one. It shows as its method and path, and
 /// never its query or body, which may hold what is not for a log.
@@ -4579,7 +4579,7 @@ fn chunk_size(line: Bytes) -> Int {
 
 /// An endpoint that sends events, one after another, for as long as the
 /// connection lasts: server-sent events (`text/event-stream`), as a page
-/// listens to them with `html.events` (SPEC §10.6, "Events from the
+/// listens to them with `browser.events` (SPEC §10.6, "Events from the
 /// server"). Like an `Endpoint`, a value the server and the page share:
 ///
 ///   pub fn changes() -> http.Events[(), Change] = http.events("/todos/changes")

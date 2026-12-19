@@ -2,6 +2,7 @@
 // as JSON, searched by customer, filtered by status, with the count of each
 // status, the total of what matches and the 50 latest of it. Written as one
 // would, with no regard for the cost.
+import "std/browser"
 import "std/html"
 import "std/http"
 import "std/json"
@@ -42,9 +43,9 @@ fn got(r: Result[Array[Order], http.Error]) -> Msg = match r {
   Err(_) => Failed
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
-  Load => (m, [html.call(first(), (), got)])
-  Refresh => (m, [html.call(second(), (), got)])
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Load => (m, [browser.call(first(), (), got)])
+  Refresh => (m, [browser.call(second(), (), got)])
   Loaded(orders) => (Model { orders: orders, query: m.query, status: m.status, ships: 0 }, [])
   Failed => (m, [])
   Query(q) => (Model { orders: m.orders, query: q, status: m.status, ships: m.ships }, [])
@@ -90,4 +91,4 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { orders: [], query: "", status: -1, ships: 0 }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { orders: [], query: "", status: -1, ships: 0 }, []), update, view)

@@ -13,7 +13,7 @@
 //   "unsupported"  it has threads, and this browser cannot run them; or
 //              it calls `assert_scales`, which only `ayu test` counts
 //
-// A web app (a `main` that returns a `std/html` App) is started, not run to
+// A web app (a `main` that returns a `std/browser` App) is started, not run to
 // its end: `result.app` is the running app, as `start` of ayu.js gives it
 // without an element to draw in (`app.tree` is its page, and
 // `app.dispatch(handler, value)` handles an event).

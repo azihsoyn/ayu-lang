@@ -1,6 +1,7 @@
 // A to-do list for the web: `ayu build examples/todo --target web`, then
 // serve examples/todo-web/ and open it.
 
+import "std/browser"
 import "std/html"
 
 struct Item {
@@ -77,7 +78,7 @@ fn view(m: Model) -> html.Html[Msg] {
 
 fn row_text(it: Item) -> String = if it.done { "[x] " + it.text } else { "[ ] " + it.text }
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(init(), update, view)
 
 test "adding and finishing items" {
   let m = update(update(init(), Typed(" milk ")), Add)
@@ -89,9 +90,9 @@ test "adding and finishing items" {
 
 test "the pages it reaches" {
   // Every handler on each page, from the start, up to 4 steps (SPEC §10.8).
-  let found = html.screens(init(), update, view, ["", "milk"], 4)
+  let found = browser.screens(init(), update, view, ["", "milk"], 4)
   assert_eq(found.len(), 7)
   // A row is toggled by its button. (It was `<li onclick>`, which a keyboard
   // cannot press; that is an error now.)
-  assert(found.find(fn(s: html.Screen) -> Bool { s.steps.contains("click button \"[ ] milk\"") }).is_some())
+  assert(found.find(fn(s: browser.Screen) -> Bool { s.steps.contains("click button \"[ ] milk\"") }).is_some())
 }

@@ -2,6 +2,8 @@
 
 # std/process
 
+**Not in a browser:** the functions that need `Process`, which a page does not have.
+
 std/process: running other programs (SPEC §6.1, §12.5).
 
 ```ayu fragment

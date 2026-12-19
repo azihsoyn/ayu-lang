@@ -5,6 +5,7 @@ mod common;
 use common::*;
 
 const APP: &str = r#"
+import "std/browser"
 import "std/html"
 
 struct Model derives Eq, Show {
@@ -18,30 +19,30 @@ enum Msg derives Eq, Show {
   Tick
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
-  Save => (Model { toast: "saved", ticks: m.ticks }, [html.after(20, Hide)])
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Save => (Model { toast: "saved", ticks: m.ticks }, [browser.after(20, Hide)])
   Hide => (Model { toast: "", ticks: m.ticks }, [])
-  Tick if m.ticks < 2 => (Model { toast: m.toast, ticks: m.ticks + 1 }, [html.after(5, Tick)])
+  Tick if m.ticks < 2 => (Model { toast: m.toast, ticks: m.ticks + 1 }, [browser.after(5, Tick)])
   Tick => (Model { toast: m.toast, ticks: m.ticks + 1 }, [])
 }
 
 fn view(m: Model) -> html.Html[Msg] =
   html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.span([], [html.text("${m.toast} ${m.ticks}")])])
 
-pub fn main() -> html.App[Model, Msg] with Dom =
-  html.program((Model { toast: "", ticks: 0 }, [html.after(5, Tick)]), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { toast: "", ticks: 0 }, [browser.after(5, Tick)]), update, view)
 
 test "a save shows a toast, and hides it later" {
   let (m, cmds) = update(Model { toast: "", ticks: 0 }, Save)
   assert_eq(m.toast, "saved")
-  assert_eq(cmds, [html.after(20, Hide)])
-  assert(cmds != [html.after(30, Hide)])
+  assert_eq(cmds, [browser.after(20, Hide)])
+  assert(cmds != [browser.after(30, Hide)])
   assert_eq("${cmds}", "[After(20, Hide)]")
 }
 "#;
 
 #[test]
-fn commands_are_values_and_only_std_html_makes_them() {
+fn commands_are_values_and_only_std_browser_makes_them() {
     let dir = std::env::temp_dir().join(format!("ayu-commands-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -50,7 +51,7 @@ fn commands_are_values_and_only_std_html_makes_them() {
     // A test of `update` compares the commands it returns.
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
     assert!(ok && out.contains("1 passed"), "{out}{err}");
-    // `ayu screens` takes an `html.program`, from what `init` starts with.
+    // `ayu screens` takes an `browser.program`, from what `init` starts with.
     let shots = dir.join("shots");
     let (ok, out, err) = ayu_cli(&[
         "screens",
@@ -66,7 +67,7 @@ fn commands_are_values_and_only_std_html_makes_them() {
     let forged = dir.join("forged.ayu");
     std::fs::write(
         &forged,
-        "import \"std/html\"\nenum Msg { A }\npub fn f() -> html.Cmd[Msg] = html.After(1, A)\n",
+        "import \"std/browser\"\nimport \"std/html\"\nenum Msg { A }\npub fn f() -> browser.Cmd[Msg] = browser.After(1, A)\n",
     )
     .unwrap();
     let (ok, _, err) = ayu_cli(&["check", forged.to_str().unwrap()]);
@@ -139,6 +140,7 @@ console.log(lines.join("\n"));
 }
 
 const CALLS: &str = r#"
+import "std/browser"
 import "std/html"
 import "std/http"
 import "std/json"
@@ -178,14 +180,14 @@ enum Msg derives Eq, Show {
   Away
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
-  Add => (m, [html.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), Added)])
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Add => (m, [browser.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), Added)])
   Added(Ok(t)) => (Model { items: m.items.push(t), said: "added ${t.id}" }, [])
   Added(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Remove => (m, [html.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
+  Remove => (m, [browser.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
   Removed(Ok(_)) => (Model { items: [], said: "removed" }, [])
   Removed(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Fetch => (m, [html.call(report(), (), Fetched)])
+  Fetch => (m, [browser.call(report(), (), Fetched)])
   Fetched(Ok(b)) => (Model { items: m.items, said: "${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}" }, [])
   Fetched(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
   Away => (m, [])
@@ -200,12 +202,12 @@ fn view(m: Model) -> html.Html[Msg] =
     html.span([], [html.text("${m.items.len()} ${m.said}")]),
   ])
 
-pub fn main() -> html.App[Model, Msg] with Dom = html.program((Model { items: [], said: "" }, []), update, view)
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { items: [], said: "" }, []), update, view)
 
 test "a call is a value: what it asks is compared, and shown without its body" {
   let (_, cmds) = update(Model { items: [], said: "" }, Add)
-  assert_eq(cmds, [html.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), fn(_: Result[Todo, http.Error]) -> Msg { Away })])
-  assert(cmds != [html.call(add_todo(), http.Body(NewTodo { text: "milk" }), Added)])
+  assert_eq(cmds, [browser.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), fn(_: Result[Todo, http.Error]) -> Msg { Away })])
+  assert(cmds != [browser.call(add_todo(), http.Body(NewTodo { text: "milk" }), Added)])
   assert_eq("${cmds}", "[Call(POST /todos)]")
   let (_, gone) = update(Model { items: [], said: "" }, Remove)
   assert_eq("${gone}", "[Call(DELETE /todos/1)]")
@@ -429,4 +431,31 @@ fn an_endpoints_path_is_written_out_and_is_this_servers() {
         "{json}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app started by a program that is not a page would draw nothing and say
+/// nothing: it is refused where `main` starts it, whether or not `main` says
+/// `Dom`, with what a page's `main` looks like.
+#[test]
+fn an_app_is_not_started_outside_a_page() {
+    let program = |clause: &str| {
+        format!(
+            "import \"std/browser\"\nimport \"std/html\"\n\n\
+             fn view(n: Int) -> html.Html[Int] = html.text(\"${{n}}\")\n\
+             fn update(n: Int, by: Int) -> Int = n + by\n\n\
+             pub fn main() with {clause} {{\n  let _ = browser.app(0, update, view)\n  print(\"on\")\n}}\n"
+        )
+    };
+    for clause in ["Stdio", "Stdio, Dom"] {
+        let e = ayu::check(&program(clause)).err().expect(clause);
+        assert_eq!(e.span.line, 8, "{clause}: {}", e.message);
+        assert!(
+            e.message
+                .contains("'std/browser.app' runs only in a browser")
+                && e.message
+                    .contains("`pub fn main() -> browser.App[State, Msg] with Dom`"),
+            "{clause}: {}",
+            e.message
+        );
+    }
 }

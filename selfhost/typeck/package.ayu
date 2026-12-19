@@ -129,7 +129,7 @@ struct Loader {
 }
 
 // The standard packages, in `src/std/<name>/<name>.ayu` (read from the repository root).
-fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/term", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
+fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/browser", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/term", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
@@ -309,8 +309,8 @@ fn fn_in(f: parser.FnDecl, name: String, path: String) -> parser.FnDecl = parser
   span: f.span,
 }
 
-// For a web app: `main` returns the `std/html.App` it starts, and the page
-// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That
+// For a web app: `main` returns the `std/browser.App` it starts, and the page
+// calls `ayu_dispatch(app, handler)` for each event (see `std/browser`). That
 // function is written here, for `main`'s own types.
 fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
   var app: Option[parser.TypeExpr] = None
@@ -320,7 +320,7 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
       parser.FnItem(f) => if f.name == "main" && !found {
         match f.ret {
           Some(t) => match t {
-            parser.TNamed(n, _, _) => if n == "std/html.App" {
+            parser.TNamed(n, _, _) => if n == "std/browser.App" {
               app = Some(t)
               found = true
             },
@@ -346,7 +346,7 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
   }
   let body = match f.body.kind {
     parser.ECall(callee, args) => if callee == "dispatch" {
-      parser.Expr { kind: parser.ECall("std/html.dispatch", args), span: f.body.span }
+      parser.Expr { kind: parser.ECall("std/browser.dispatch", args), span: f.body.span }
     } else {
       f.body
     },

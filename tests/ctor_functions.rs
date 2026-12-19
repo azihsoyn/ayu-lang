@@ -72,7 +72,7 @@ pub fn f() -> Int with Stdio = match run(T) {
 #[test]
 fn an_opaque_constructor_is_not_a_value_outside_its_package() {
     let err = compile_err(
-        "import \"std/html\"\nenum Msg { A }\npub fn f() -> fn(Int, Msg) -> html.Cmd[Msg] = html.After\n",
+        "import \"std/browser\"\nenum Msg { A }\npub fn f() -> fn(Int, Msg) -> browser.Cmd[Msg] = browser.After\n",
     );
     assert!(err.contains("opaque"), "{err}");
 }

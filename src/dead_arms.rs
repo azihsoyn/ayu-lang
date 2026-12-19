@@ -2,7 +2,7 @@
 //! program runs ever builds are left out.
 //!
 //! A standard package handles every variant of its own enums, so a page
-//! that never listens to its address still has, in `std/html`'s `hears`,
+//! that never listens to its address still has, in `std/browser`'s `hears`,
 //! the arm for `Address`, and through it all of `std/url`'s parser: about
 //! 9 KB of a module whose functions nothing else calls. A value of a variant
 //! exists only where an `Alloc` (or a `List`) builds it, so an arm for one

@@ -13,6 +13,7 @@
 // (SPEC §10.4, "An app and the page's JavaScript").
 
 import "std/base64"
+import "std/browser"
 import "std/html"
 import "std/json"
 
@@ -83,9 +84,9 @@ pub fn linked(hash: String) -> Option[String] {
 
 pub fn start() -> Page = Page { examples: [], said: "" }
 
-fn ask(t: ToPage) -> html.Cmd[Msg] = html.to_js(t)
+fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
 
-pub fn update(p: Page, msg: Msg) -> (Page, Array[html.Cmd[Msg]]) = match msg {
+pub fn update(p: Page, msg: Msg) -> (Page, Array[browser.Cmd[Msg]]) = match msg {
   Copy => (p.with_said(""), [ask(CopyLink)])
   Heard(Opened(hash)) => match linked(hash) {
     Some(source) => (p, [ask(Load(source))])
@@ -113,7 +114,7 @@ pub fn view(p: Page) -> html.Html[Msg] =
     <span role="status">${p.said}</span>
   </div>
 
-pub fn main() -> html.App[Page, Msg] with Dom = html.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Page, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
 
 test "a link holds the program, and reads back" {
   let source = "pub fn main() with Stdio {\n  print(\"héllo, 鮎\")\n}\n"

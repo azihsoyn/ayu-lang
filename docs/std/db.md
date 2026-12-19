@@ -2,6 +2,8 @@
 
 # std/db
 
+**Not in a browser:** the functions that need `Db`, which a page does not have.
+
 std/db: a SQL database: statements written as templates, rows read as
 types (SPEC §13.6). It needs `Db`.
 

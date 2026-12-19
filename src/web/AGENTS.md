@@ -1,6 +1,6 @@
 # For agents working on Ayu's frontend
 
-This page is for an agent that owns web apps in Ayu: `std/html`, the runtime `ayu.js`, and
+This page is for an agent that owns web apps in Ayu: `std/html`, `std/browser`, the runtime `ayu.js`, and
 derived updates (SPEC §10.4, "Compiled updates"). It covers what the work
 aims at, what was decided, how to measure, and what was learnt. Read it together with the
 repository's [AGENTS.md](../../AGENTS.md); it adds to that page and changes none of it. How
@@ -10,7 +10,7 @@ the benchmarks run is in [bench/frontend/README.md](../../bench/frontend/README.
 
 | What | Where |
 | --- | --- |
-| Apps: `init`, `update`, `view`, commands, subscriptions | `src/std/html/html.ayu` |
+| Apps: `init`, `update`, `view`, commands, subscriptions | `src/std/browser/browser.ayu` |
 | The page's runtime, and its minified forms | `src/web/ayu.js`; `ayu.min.js` and `ayu.lean.min.js` are written by `cargo run -p ayu-minify-runtime` after every change to it |
 | What `ayu build --target web` writes | `src/web.rs` |
 | Derived updates: what each message changes, and the code that follows it | `src/updates.rs`, `tests/derived_updates.rs` |
@@ -41,7 +41,7 @@ vanilla JS and against React, Solid and Svelte.
 
 - `xs.window(from, n)` for pages of a list (not `drop.take`, not `page`); a page's cost
   follows the rows it shows. Scroll events for virtual scrolling come later.
-- An app is built as `html.program(init, update, view)`, and each further feature is a
+- An app is built as `browser.program(init, update, view)`, and each further feature is a
   method on it (`.subs(f)`, `.js(from_js)`), never another parameter.
 - Server push is SSE (`http.events`), not WebSocket. `ayu dev` also works with a server
   only.
@@ -108,7 +108,7 @@ quarter of the module each).
   setting an array the old one shares copies it. Kept structures (runs of 64 or 128
   elements) avoid whole copies.
 - **Calls the compiler inserts into the syntax tree use the package's full path**
-  (`std/html.s_window`, not `html.s_window`).
+  (`std/browser.s_window`, not `browser.s_window`).
 - **Tests read the report's wording** (`tests/derived_updates.rs`): change the text and
   the test together.
 - **A changed sort or window changes when work happens.** Check the first click after a

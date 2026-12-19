@@ -62,11 +62,20 @@ pub struct VariantDef {
 pub struct TypeFacts {
   // Declared with `newtype`.
   newtype_of: Bool
-  // `opaque`, or with a `private` field, and not the main package's: what
-  // the main package may not see.
-  hides: Bool
+  // What other packages may not see, if anything.
+  insides: Option[Insides]
   // A struct with `where` after its fields.
   checked: Bool
+}
+
+// What packages other than a type's own may not do with it: build it, read
+// its fields or name its constructors if it is `opaque`; build it or read a
+// field that is `private`.
+pub struct Insides {
+  // "prelude" for a type of the prelude.
+  package: String
+  opaque: Bool
+  private: List[String]
 }
 
 pub struct FnSig {
@@ -765,16 +774,17 @@ fn type_facts(items: List[parser.Item]) -> Map[String, TypeFacts] {
   for it in items {
     match it {
       parser.StructItem(d) => {
-        let hides = is_foreign(d.package, d.attrs) && (has_attr(d.attrs, " opaque") || d.fields.any(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }))
-        if hides || !d.invariants.is_empty() {
-          out = out.insert(d.name, TypeFacts { newtype_of: false, hides: hides, checked: !d.invariants.is_empty() })
+        let private = d.fields.filter(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }).map(fn(f: parser.Field) -> String { f.name })
+        let hides = insides_of(d.package, d.attrs, private)
+        if hides.is_some() || !d.invariants.is_empty() {
+          out = out.insert(d.name, TypeFacts { newtype_of: false, insides: hides, checked: !d.invariants.is_empty() })
         }
       },
       parser.EnumItem(d) => {
-        let hides = is_foreign(d.package, d.attrs) && has_attr(d.attrs, " opaque")
+        let hides = insides_of(d.package, d.attrs, Nil)
         let wraps = has_attr(d.attrs, " newtype")
-        if hides || wraps {
-          out = out.insert(d.name, TypeFacts { newtype_of: wraps, hides: hides, checked: false })
+        if hides.is_some() || wraps {
+          out = out.insert(d.name, TypeFacts { newtype_of: wraps, insides: hides, checked: false })
         }
       },
       _ => {},
@@ -783,8 +793,14 @@ fn type_facts(items: List[parser.Item]) -> Map[String, TypeFacts] {
   out
 }
 
-// Whether a type of package `pkg` is another's than the main package's.
-fn is_foreign(pkg: String, attrs: List[parser.Attribute]) -> Bool = pkg != "" || has_attr(attrs, " prelude")
+fn insides_of(package: String, attrs: List[parser.Attribute], private: List[String]) -> Option[Insides] {
+  let opaque = has_attr(attrs, " opaque")
+  if opaque || !private.is_empty() {
+    Some(Insides { package: if has_attr(attrs, " prelude") { "prelude" } else { package }, opaque: opaque, private: private })
+  } else {
+    None
+  }
+}
 
 // A function's signature, added to `sigs`.
 fn add_sig(

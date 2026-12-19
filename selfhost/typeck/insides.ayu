@@ -1,0 +1,258 @@
+// What a function may not see of another package's types, the contracts
+// `same as` and `cost`, `extern` functions, and a bench's `measure`.
+
+import "parser"
+
+// What `name`, a type, hides from the function being checked.
+fn foreign_insides(fx: Fx, name: String) -> Option[Insides] = match facts_of(fx, name).insides {
+  Some(ins) if ins.package != fx.sig.decl.package => Some(ins),
+  _ => None,
+}
+
+// An error if the constructor `name` of `owner` is hidden here.
+fn ctor_visible(fx: Fx, owner: String, name: String, s: parser.Span) -> Result[(), Stop] = match foreign_insides(fx, owner) {
+  Some(ins) if ins.opaque => wrong(s, "'${name}' is a constructor of '${owner}', which is opaque: it is hidden outside its package ${debug_text(ins.package)}; use the package's functions"),
+  _ => Ok(()),
+}
+
+fn private_field(ins: Insides) -> String = match ins.private {
+  Cons(f, _) => f,
+  Nil => "",
+}
+
+// An error if a struct that `name` names here cannot be built here.
+fn may_build(fx: Fx, owner: String, name: String, s: parser.Span) -> Result[(), Stop] = match foreign_insides(fx, owner) {
+  Some(ins) => {
+    let why = if ins.opaque { "it is opaque" } else { "its field '${private_field(ins)}' is private" }
+    wrong(s, "'${name}' cannot be built outside its package ${debug_text(ins.package)}: ${why}; use a function of the package that makes one")
+  },
+  None => Ok(()),
+}
+
+// An error if a struct's pattern cannot be written here.
+fn may_take_apart(fx: Fx, owner: String, name: String, s: parser.Span) -> Result[(), Stop] = match foreign_insides(fx, owner) {
+  Some(ins) => {
+    let why = if ins.opaque { "it is opaque, so its fields are hidden" } else { "its field '${private_field(ins)}' is private" }
+    wrong(s, "'${name}' cannot be taken apart outside its package ${debug_text(ins.package)}: ${why}; use its methods")
+  },
+  None => Ok(()),
+}
+
+// An error if field `name` of `shown`, a struct that `owner` declares, is
+// hidden here.
+fn may_read(fx: Fx, owner: String, shown: String, name: String, s: parser.Span) -> Result[(), Stop] = match foreign_insides(fx, owner) {
+  Some(ins) if ins.opaque || ins.private.contains(name) => {
+    let why = if ins.opaque { "'${shown}' is opaque, so its fields are hidden" } else { "field '${name}' of '${shown}' is private" }
+    wrong(s, "${why} outside its package ${debug_text(ins.package)}; use its methods")
+  },
+  _ => Ok(()),
+}
+
+// A package's path as an error shows it. It has no quote or backslash.
+fn debug_text(t: String) -> String = "\"${t}\""
+
+// ---------------------------------------------------------------- contracts
+
+// The condition of `same as f`: `result == f(params...)`.
+fn same_as_condition(fx: Fx, c: parser.Contract) -> Result[parser.Expr, Stop] {
+  let at = c.expr.span
+  let name = c.text
+  let d = fx.sig.decl
+  let other = match find(fx.g.fn_names, d.package, name) {
+    Some(fi) => fx.g.sigs.at(fi),
+    None => return wrong(at, "unknown function '${name}'"),
+  }
+  if other.decl.name == d.name {
+    return wrong(at, "'${name}' is this function; `same as` names another, which gives the same results")
+  }
+  if !d.generics.is_empty() || !other.decl.generics.is_empty() {
+    return wrong(at, "`same as` is not yet for generic functions")
+  }
+  if fx.sig.effects != Nil || other.effects != Nil {
+    return wrong(at, "`same as` compares functions without capabilities, whose results are all they do; this one or '${name}' has some")
+  }
+  if fx.sig.params != other.params || fx.sig.ret != other.ret {
+    let shown = fn(g: FnSig) -> String { "(${g.params.map(fn(t: Ty) -> String { ty_named(fx, t) }).join(", ")}) -> ${ty_named(fx, g.ret)}" }
+    return wrong(at, "'${name}' takes and gives ${shown(other)}, and this function ${shown(fx.sig)}; `same as` needs the same parameters and result")
+  }
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: at } }
+  let result = ex(parser.EVar("result"))
+  let theirs = ex(parser.ECall(name, d.params.map(fn(p: parser.Param) -> parser.Expr { ex(parser.EVar(p.name)) })))
+  let equal = ex(parser.EBinary("==", result, theirs))
+  // NaN is not equal to itself: two NaNs are the same result.
+  if fx.sig.ret != TyFloat && fx.sig.ret != TyFloat32 {
+    return Ok(equal)
+  }
+  let nan = fn(x: parser.Expr) -> parser.Expr { ex(parser.EBinary("!=", x, x)) }
+  Ok(ex(parser.EBinary("||", equal, ex(parser.EBinary("&&", nan(result), nan(theirs))))))
+}
+
+// Whether a type can be a size: `Some(false)` for `Int`, `Some(true)` for
+// what has a `len()` a test can choose.
+fn sized(t: parser.TypeExpr) -> Option[Bool] = match t {
+  parser.TNamed("Int", Nil, _) => Some(false),
+  parser.TNamed("String", Nil, _) => Some(true),
+  parser.TNamed("Array", Cons(_, Nil), _) => Some(true),
+  parser.TNamed("List", Cons(_, Nil), _) => Some(true),
+  _ => None,
+}
+
+// The size that a `where` of a `cost` gives: the parameter's name, and
+// whether it is its `len()`.
+fn size_of(d: parser.FnDecl, value: parser.Expr) -> Option[(String, Bool)] {
+  let declared = fn(name: String) -> Bool { d.params.any(fn(p: parser.Param) -> Bool { p.name == name }) }
+  match value.kind {
+    parser.EVar(p) if declared(p) => Some((p, false)),
+    parser.EMethod(obj, "len", Nil) => match obj.kind {
+      parser.EVar(p) if declared(p) => Some((p, true)),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+// The first variable in a growth.
+fn growth_name(e: parser.Expr) -> Option[String] = match e.kind {
+  parser.EVar(v) => Some(v),
+  parser.ECall(_, args) => args.fold(None, fn(found: Option[String], x: parser.Expr) -> Option[String] { if found.is_some() { found } else { growth_name(x) } }),
+  parser.EBinary(_, a, b) => match growth_name(a) {
+    Some(n) => Some(n),
+    None => growth_name(b),
+  },
+  _ => None,
+}
+
+// Checks a `cost`, which `ayu test` measures: it is no condition.
+fn check_cost(d: parser.FnDecl, c: parser.Contract) -> Result[(), Stop] {
+  let (lets, growth) = match c.expr.kind {
+    parser.EBlock(parser.Block { stmts, tail: Some(growth), span: _ }) => (stmts, growth),
+    _ => return todo("a `cost` without its growth"),
+  }
+  if !d.effects.is_empty() {
+    return wrong(c.span, "`cost` is measured by calling the function in a test, which has no capabilities; not yet for a function with some")
+  }
+  let size = match lets {
+    Nil => None,
+    Cons(parser.SLet(l), Nil) => match size_of(d, l.value) {
+      Some((param, len)) => Some((l.name, param, len, l.value.span)),
+      None => return wrong(l.span, "a size is a parameter of type Int, or the len() of one that is an array, a list or a string"),
+    },
+    Cons(_, Cons(parser.SLet(l), _)) => return wrong(l.span, "`cost` has one size, for now"),
+    _ => return todo("a `cost` without its growth"),
+  }
+  let n = match size {
+    Some((n, _, _, _)) => n,
+    None => growth_name(growth).unwrap_or(""),
+  }
+  let is = fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.EVar(v) => v == n,
+      _ => false,
+    }
+  }
+  let constant = match growth.kind {
+    parser.EInt(1) => true,
+    _ => false,
+  }
+  let log = fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.ECall("log", Cons(x, Nil)) => is(x),
+      _ => false,
+    }
+  }
+  let known = match growth.kind {
+    parser.EBinary("*", a, b) => is(a) && is(b) || is(a) && log(b) || log(a) && is(b),
+    _ => constant || is(growth) || log(growth),
+  }
+  if !known {
+    return wrong(growth.span, "`cost` is one of 1, log(n), n, n * log(n) and n * n, of one size n")
+  }
+  let (param, len, at) = match size {
+    Some((_, param, len, at)) => (param, len, at),
+    None => {
+      if constant {
+        if d.params.any(fn(p: parser.Param) -> Bool { sized(p.ty).is_some() }) {
+          return Ok(())
+        }
+        return wrong(c.span, "`cost 1` needs a parameter of type Int, or an array, a list or a string, to grow")
+      }
+      if !d.params.any(fn(p: parser.Param) -> Bool { p.name == n }) {
+        return wrong(growth.span, "'${n}' is not a parameter; name the size with `where ${n} = ...`")
+      }
+      (n, false, growth.span)
+    },
+  }
+  let kind = d.params.find(fn(p: parser.Param) -> Bool { p.name == param }).and_then(fn(p: parser.Param) -> Option[Bool] { sized(p.ty) })
+  if kind == Some(len) {
+    Ok(())
+  } else if len {
+    wrong(at, "len() is the size of an array, a list or a string")
+  } else {
+    wrong(at, "a size that is a parameter is an Int")
+  }
+}
+
+// ------------------------------------------------------------------ extern
+
+// Whether `e` is an `extern` function's body: the parser's mark, and the
+// module.
+fn is_extern(e: parser.Expr) -> Bool = match e.kind {
+  parser.EHole(h) => h.starts_with(" extern "),
+  _ => false,
+}
+
+// Checks that the host can give the function of `fx`.
+fn check_extern(fx: Fx) -> Result[(), Stop] {
+  let d = fx.sig.decl
+  if !d.generics.is_empty() || !d.effect_params.is_empty() {
+    return wrong(d.span, "an `extern` function cannot be generic: the host's function has one signature")
+  }
+  match d.effects.find(fn(e: parser.Name) -> Bool { e.text != "Ffi" }) {
+    Some(e) => return wrong(e.span, "an `extern` function needs only `Ffi`, not `${e.text}`: what the host's code does is up to the host"),
+    None => {},
+  }
+  let crosses = fn(t: Ty) -> Bool { t == TyInt || t == TyFloat || t == TyBool }
+  for (p, ty) in d.params.zip(fx.sig.params) {
+    if !crosses(ty) {
+      return wrong(p.span, "a `${ty_named(fx, ty)}` cannot cross to the host yet: an `extern` function takes `Int`, `Float` and `Bool`")
+    }
+  }
+  if !crosses(fx.sig.ret) && fx.sig.ret != TyUnit {
+    return wrong(d.ret.map(type_span).unwrap_or(d.span), "a `${ty_named(fx, fx.sig.ret)}` cannot cross from the host yet: an `extern` function returns `Int`, `Float`, `Bool` or nothing")
+  }
+  Ok(())
+}
+
+// ------------------------------------------------------------------- bench
+
+// `measure { body }`: asks how many times to run `body`, runs it that many
+// times, and says it is done.
+fn measure(fx: Fx, st: St, body: parser.Expr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  if !fx.sig.decl.name.starts_with("bench ") {
+    return wrong(s, "`measure` belongs in a `bench \"name\" { ... }` block: it is the part `ayu bench` times")
+  }
+  if fx.in_contract || fx.within.is_some() || st.loops > 0 {
+    return wrong(s, "`measure` goes directly in the bench block, not in a loop or a function value: it runs its body as many times as `ayu bench` asks")
+  }
+  if st.measured {
+    return wrong(s, "a bench block has one `measure`; write another bench for another measurement")
+  }
+  let mk = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
+  let (first, n) = new_local(st, TyInt)
+  let (second, i) = new_local(first, TyInt)
+  let (checked, t) = expr(fx, with_loops(measured(second), st.loops + 1), body)?
+  let next = mk(XBinary("+", mk(XLocal(i), TyInt), mk(XInt(1), TyInt)), TyInt)
+  let round = mk(XBlock([mk(XSet(i, next), TyUnit), mk(XBench("Keep", one_expr(t)), TyUnit)].to_list(), None), TyUnit)
+  let more = mk(XBinary("<", mk(XLocal(i), TyInt), mk(XLocal(n), TyInt)), TyBool)
+  let steps = [
+    mk(XSet(i, mk(XInt(0), TyInt)), TyUnit)
+    mk(XSet(n, mk(XBench("Start", Nil), TyInt)), TyUnit)
+    mk(XWhile(more, round), TyUnit)
+  ].to_list()
+  Ok((with_loops(checked, st.loops), mk(XBlock(steps, Some(mk(XBench("Stop", Nil), TyUnit))), TyUnit)))
+}
+
+fn measured(st: St) -> St =
+  St { measured: true, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+
+fn one_expr(t: TExpr) -> List[TExpr] = Cons(t, Nil)

@@ -322,7 +322,8 @@ fn browser.go[M](path: String) -> browser.Cmd[M]
 A command that takes the page to `path`, a path of its own server
 (`"/orders/7"`), as a `link` does: the address changes and the browser's
 back goes to where it was, without loading a page. An app that hears its
-address (`url`) hears the new one. A path that is not the page's own
+address (`url`) hears the new one, and the page it draws is shown from its
+top, or from the element a `#` in the path names. A path that is not the page's own
 server's (another host, `//host`) is refused.
 
 ### replace

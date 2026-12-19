@@ -58,7 +58,9 @@ import { readFileSync } from "node:fs";
 const on = {};
 let href = "http://localhost:3000/orders/7";
 const back = [];
+const scrolled = [];
 globalThis.window = {
+  scrollTo({ top }) { scrolled.push(`top ${top}, showing ${app.html().match(/<p>(\S*)/)[1]}`); },
   get location() { return { href }; },
   history: {
     pushState(_, __, p) { back.push(href); href = new URL(p, href).href; },
@@ -66,7 +68,10 @@ globalThis.window = {
   },
   addEventListener(k, f) { on[k] = f; },
   removeEventListener() {},
-  document: { addEventListener(k, f) { on[k] = f; }, removeEventListener() {} },
+  document: {
+    getElementById: (id) => (id === "row 30" ? { scrollIntoView() { scrolled.push(id); } } : null),
+    addEventListener(k, f) { on[k] = f; }, removeEventListener() {},
+  },
 };
 const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), null, {});
 const p = () => app.html().match(/<p>(.*)<\/p>/)[1];
@@ -101,6 +106,13 @@ app.dispatch(2);
 say("replace");
 app.dispatch(0);
 say("go home");
+console.log(`| scrolled | ${scrolled.join(" | ")}`);
+scrolled.length = 0;
+for (const path of ["/a#row%2030", "/a#none", "/a#%"]) {
+  anchors[0] = `href="${path}" data-ayu-go`;
+  click(0);
+}
+console.log(`| parts | ${scrolled.join(" | ")}`);
 "#;
 
 /// What the drive printed, a line a step, built and run once for all the
@@ -248,4 +260,23 @@ fn replace_leaves_the_history_and_go_adds_to_it() {
     assert_eq!(line, "/quiet 4 | replace | http://localhost:3000/quiet | 0");
     let line = step("go home").unwrap();
     assert_eq!(line, "/ 5 | go home | http://localhost:3000/ | 1");
+}
+
+/// A router that leaves the page where it was scrolled shows the next one
+/// from its middle; one that scrolls before the page is drawn, on back or on
+/// `replace`, moves what the person was reading.
+#[test]
+fn a_page_gone_to_is_shown_from_its_top() {
+    let Some(line) = step("scrolled") else {
+        return;
+    };
+    // The click on the link, and `go`: not back, not `replace`.
+    assert_eq!(
+        line,
+        "| scrolled | top 0, showing /orders | top 0, showing /"
+    );
+    assert_eq!(
+        step("parts").unwrap(),
+        "| parts | row 30 | top 0, showing /a | top 0, showing /a"
+    );
 }

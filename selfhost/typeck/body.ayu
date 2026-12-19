@@ -63,6 +63,10 @@ pub enum TKind {
   XBlock(List[TExpr], Option[TExpr])
   XIf(TExpr, TExpr, Option[TExpr])
   XWhile(TExpr, TExpr)
+  // A hole, `?name`.
+  XHole
+  // What `measure` asks of the host: "Start", "Keep" or "Stop".
+  XBench(String, List[TExpr])
   // The value, the local it is kept in, and the arms.
   XMatch(TExpr, Int, List[TArm])
   // The closure of that number, the local it is kept in, and the variables
@@ -115,6 +119,8 @@ struct Local {
 }
 
 struct St {
+  // A bench's `measure` has been seen.
+  measured: Bool
   // The variables in scope, the innermost block's first.
   scopes: List[Map[String, Local]]
   // Every local's type.
@@ -152,7 +158,7 @@ fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
+  (St { measured: st.measured, scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -165,7 +171,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
+  (St { measured: st.measured, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -220,7 +226,7 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
 }
 
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -389,7 +395,7 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  var now = St { measured: st.measured, scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -410,7 +416,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
+  Ok((St { measured: now.measured, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -546,6 +552,14 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.ESpawn(name, args) => spawn_call(fx, st, name, args, s),
     parser.ESchool(body, deadline) => school_expr(fx, st, body, deadline, s),
     parser.ESelect(arms, otherwise, stopped) => select_expr(fx, st, arms, otherwise, stopped, s),
+    parser.EMeasure(body) => measure(fx, st, body, s),
+    parser.EHole(_) => {
+      if fx.in_contract {
+        return wrong(s, "holes are not allowed in contracts")
+      }
+      let (after, ty) = a_fresh(st)
+      Ok((after, TExpr { kind: XHole, ty: ty, span: s }))
+    },
     other => todo(kind_name(other)),
   }
 }
@@ -573,7 +587,7 @@ fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parse
 // What the declaration of type `name` says of its inside.
 fn facts_of(fx: Fx, name: String) -> TypeFacts = match fx.g.facts.get(name) {
   Some(f) => f,
-  None => TypeFacts { newtype_of: false, hides: false, checked: false },
+  None => TypeFacts { newtype_of: false, insides: None, checked: false },
 }
 
 // The number and the type of field `name`.
@@ -598,9 +612,7 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
     _ => return wrong(s, unknown),
   }
   let facts = facts_of(fx, def.name)
-  if facts.hides {
-    return todo("a struct that hides its inside")
-  }
+  may_build(fx, def.name, name, s)?
   let (began, targs) = fresh_for(st, def)
   var now = began
   var values: Array[Option[TExpr]] = Array.filled(fields.len(), None)
@@ -657,6 +669,7 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
     },
   }
   let def = fx.g.adts.at(adt)
+  ctor_visible(fx, def.name, name, s)?
   let variant = match def.kind {
     KEnum(vs) => match vs.get(tag) {
       Some(v) => v,
@@ -666,9 +679,6 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   }
   if args.is_empty() && !variant.fields.is_empty() {
     return constructor_value(fx, st, name, None, s)
-  }
-  if facts_of(fx, def.name).hides {
-    return todo("a constructor that its package hides")
   }
   check_field_labels(name, variant.names, args.zip(all_names(variant.names, args.len())).map(fn(x: (parser.Expr, Option[String])) -> (Option[String], parser.Span) {
     let (a, field) = x
@@ -733,8 +743,9 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
     if name != "0" {
       return wrong(s, "'${shown}' is a newtype; `.0` reads the value it wraps, and it has no field '${name}'")
     }
-    if facts.hides {
-      return todo("a newtype that hides its inside")
+    match foreign_insides(fx, def.name) {
+      Some(ins) if ins.opaque => return wrong(s, "'${shown}' is opaque, so the value it wraps is hidden outside its package ${debug_text(ins.package)}; use its methods"),
+      _ => {},
     }
     return element_of(fx, after, t, def.name, 0, 1, s)
   }
@@ -743,9 +754,7 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
       None => wrong(s, "struct '${shown}' has no field '${name}'"),
       Some(found) => {
         let (i, ty) = found
-        if facts.hides {
-          return todo("a struct that hides its inside")
-        }
+        may_read(fx, def.name, shown, name, s)?
         let fixed = freeze_last(after, args)
         let known = args.map(fn(a: Ty) -> Ty { settled(fixed.vars, a) })
         Ok((fixed, TExpr { kind: XLoad(t, i), ty: subst(ty, known), span: s }))
@@ -1152,7 +1161,6 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
 
 // What `Todo` calls an expression that is not checked yet.
 fn kind_name(k: parser.ExprKind) -> String = match k {
-  parser.EHole(_) => "a hole, or an `extern` function",
   _ => "a test's part",
 }
 
@@ -1163,7 +1171,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
   let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from }
-  var st = St { scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
+  var st = St { measured: false, scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {
@@ -1191,13 +1199,22 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
       _ => return todo("a constant that is worked out"),
     }
   }
-  if !d.cases.is_empty() || d.name.starts_with("bench ") {
-    return todo("a test's cases, or a bench")
+  if !d.cases.is_empty() {
+    return todo("a test's cases")
   }
-  let (checked, body) = expr(fx, st, d.body)?
+  let (checked, body) = if is_extern(d.body) {
+    check_extern(fx)?
+    (st, TExpr { kind: XUnit, ty: sig.ret, span: d.body.span })
+  } else {
+    expr(fx, st, d.body)?
+  }
+  let is_bench = d.name.starts_with("bench ")
+  if is_bench && !checked.measured {
+    return wrong(d.span, "a bench block needs a `measure { ... }`: the part that is timed, after what prepares it")
+  }
   let ty = settled(checked.vars, body.ty)
   if d.test_name != None && ty != TyUnit && ty != TyNever {
-    return wrong(body.span, "a test block must not produce a value, but this one ends with a value of type ${ty_named(fx, ty)}; use `let _ = ...` or `assert(...)`")
+    return wrong(body.span, "a ${if is_bench { "bench" } else { "test" }} block must not produce a value, but this one ends with a value of type ${ty_named(fx, ty)}; use `let _ = ...` or `assert(...)`")
   }
   let fitted = check_templates(fx, expect(fx, checked, sig.ret, body, d.body.span)?)?
   var vars = fitted.vars
@@ -1268,6 +1285,8 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XChar(c) => ("char", " ${c}"),
     XBool(b) => ("bool", " ${b}"),
     XUnit => ("unit", ""),
+    XHole => ("hole", ""),
+    XBench(op, xs) => ("bench", " ${op}${all(xs)}"),
     XStr(t) => ("str", " ${one_line(t)}"),
     XLocal(i) => ("local", " ${i}"),
     XSet(i, x) => ("set", " ${i} ${dump(g, vars, x)}"),

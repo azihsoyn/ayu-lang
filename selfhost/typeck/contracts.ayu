@@ -4,31 +4,34 @@
 import "parser"
 
 // A function that is checked: the types of its locals, the parameters
-// first, what its type variables are, its contracts (whether each is an
-// `ensures`, and its condition) and its body.
+// first, what its type variables are, its contracts (the word of each,
+// and its condition) and its body.
 struct Checked {
   locals: Array[Ty]
   vars: Array[Option[Ty]]
-  contracts: List[(Bool, TExpr)]
+  contracts: List[(String, TExpr)]
   body: TExpr
   closures: Array[Closure]
 }
 
 // The contracts see only the parameters, and `result` in an `ensures`.
-fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(Bool, TExpr)]), Stop] {
+fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)]), Stop] {
   let d = fx.sig.decl
   let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from }
   var now = st
-  var out: Array[(Bool, TExpr)] = []
+  var out: Array[(String, TExpr)] = []
   // The local of `result`, which every `ensures` shares.
   var result_at: Option[Int] = None
   for c in d.contracts {
-    let after_it = c.kind == "ensures"
-    if !after_it && c.kind != "requires" {
-      return todo("`same as`, or a cost")
+    if c.kind == "cost" {
+      // Measured by `ayu test`, not a condition.
+      check_cost(d, c)?
+      continue
     }
+    let after_it = c.kind != "requires"
+    let condition = if c.kind == "same" { same_as_condition(fx, c)? } else { c.expr }
     let scopes = if after_it {
-      if d.params.any(fn(p: parser.Param) -> Bool { p.name == "result" }) {
+      if c.kind == "ensures" && d.params.any(fn(p: parser.Param) -> Bool { p.name == "result" }) {
         return wrong(c.span, "a parameter named 'result' hides the return value in `ensures`; rename it")
       }
       let index = match result_at {
@@ -47,13 +50,13 @@ fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(Bool, TExpr)]), Stop] {
         None => st.scopes,
       }
     }
-    let (after, cond) = match expr(inside, with_scopes(now, scopes), c.expr) {
+    let (after, cond) = match expr(inside, with_scopes(now, scopes), condition) {
       Ok(done) => done,
       Err(Wrong(e)) => return Err(Wrong(later_param(d, c, e))),
       Err(other) => return Err(other),
     }
     now = with_scopes(expect(inside, after, TyBool, cond, c.expr.span)?, st.scopes)
-    out = out.push((after_it, cond))
+    out = out.push((c.kind, cond))
   }
   Ok((now, out.to_list()))
 }
@@ -90,16 +93,16 @@ fn later_param(d: parser.FnDecl, c: parser.Contract, e: TypeError) -> TypeError 
 
 // `[locals] requires condition ensures condition body | closure`
 fn dump_checked(g: Globals, c: Checked) -> String {
-  let conditions = fn(after_it: Bool, word: String) -> String {
-    c.contracts.filter(fn(x: (Bool, TExpr)) -> Bool { x.0 == after_it }).map(fn(x: (Bool, TExpr)) -> String { "${word} ${dump(g, c.vars, x.1)} " }).join("")
+  let conditions = fn(word: String) -> String {
+    c.contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word }).map(fn(x: (String, TExpr)) -> String { "${word} ${dump(g, c.vars, x.1)} " }).join("")
   }
   let locals = c.locals.to_list().map(fn(t: Ty) -> String { show(g.adts, g.caps, Nil, t) }).join(", ")
   let closures = c.closures.to_list().map(fn(x: Closure) -> String { dump_closure(g, c.vars, x) }).join("")
-  "[${locals}] ${conditions(false, "requires")}${conditions(true, "ensures")}${dump(g, c.vars, c.body)}${closures}"
+  "[${locals}] ${conditions("requires")}${conditions("ensures")}${conditions("same")}${dump(g, c.vars, c.body)}${closures}"
 }
 
 fn with_loops(st: St, loops: Int) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // `while`: each `invariant` is checked where the condition is, and what
 // `decreases` gives is kept in locals and compared with the pass before.

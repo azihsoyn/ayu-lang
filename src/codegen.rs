@@ -3987,8 +3987,8 @@ const TEXT_ENDS: [i64; 3] = [34, 92, 32];
 ///
 /// With `text`, `ayu.bytes_scan_text(bytes, from, hi)`: the same for what ends
 /// a run of plain bytes in a JSON text, `TEXT_ENDS` as `x`, `y` and `lo`, and
-/// an `hi` from 1 to 256. It is called for each string, most of them short,
-/// and has nothing to ask of its bounds first.
+/// an `hi` above `lo`, to 256. It is called for each string, most of them
+/// short, and has nothing to ask of its bounds first.
 fn bytes_scan_function(text: bool) -> Function {
     let (bytes, from, [x, y, lo], hi, mut l) = if text {
         let ([bytes, from, hi], mut l) = Locals::params();
@@ -4085,7 +4085,11 @@ fn bytes_scan_function(text: bool) -> Function {
             s.local_get(x).local_set(y);
             s.end();
         }
-        for (v, from, less) in [(vx, x, 0), (vy, y, 0), (vlo, lo, 0), (vhi, hi, 1)] {
+        // With `text`, `lo` is taken off a byte before it is compared: one
+        // below `lo` wraps round to above any `hi`, so one comparison does
+        // for both bounds.
+        let top = if text { 1 + TEXT_ENDS[2] as i32 } else { 1 };
+        for (v, from, less) in [(vx, x, 0), (vy, y, 0), (vlo, lo, 0), (vhi, hi, top)] {
             s.local_get(from)
                 .i32_wrap_i64()
                 .i32_const(less)
@@ -4103,8 +4107,13 @@ fn bytes_scan_function(text: bool) -> Function {
                 .local_set(block);
             s.local_get(block).local_get(vx).i8x16_eq();
             s.local_get(block).local_get(vy).i8x16_eq().v128_or();
-            s.local_get(block).local_get(vlo).i8x16_lt_u().v128_or();
-            s.local_get(block).local_get(vhi).i8x16_gt_u().v128_or();
+            if text {
+                s.local_get(block).local_get(vlo).i8x16_sub();
+            } else {
+                s.local_get(block).local_get(vlo).i8x16_lt_u().v128_or();
+                s.local_get(block);
+            }
+            s.local_get(vhi).i8x16_gt_u().v128_or();
         };
         // Whether there is one is asked first: that takes fewer instructions
         // than where it is, which only the last block has to say.
@@ -14700,14 +14709,14 @@ fn index_test<'a>(op: BinOp, l: &'a TExpr, r: &'a TExpr) -> Option<(u32, &'a TEx
 }
 
 /// Whether the arguments of a `raw_scan` are those `ayu.bytes_scan_text` is
-/// for: [`TEXT_ENDS`], and an upper bound that is from 1 to 256 whichever
-/// way it is decided.
+/// for: [`TEXT_ENDS`], and an upper bound that is above the lower one and at
+/// most 256 whichever way it is decided.
 fn scans_text(args: &[TExpr]) -> bool {
     fn high(e: &TExpr) -> bool {
         match &e.kind {
             TExprKind::Block(head, Some(e)) if head.is_empty() => high(e),
             TExprKind::If(_, a, Some(b)) => high(a) && high(b),
-            _ => const_int(e).is_some_and(|n| (1..=256).contains(&n)),
+            _ => const_int(e).is_some_and(|n| (TEXT_ENDS[2] + 1..=256).contains(&n)),
         }
     }
     let known = [&args[2], &args[3], &args[4]].map(const_int);

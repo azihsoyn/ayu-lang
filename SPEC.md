@@ -3576,10 +3576,11 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   import "std/signal"
 
   fn reload(hups: signal.Signals) -> Result[(), String] with Fs, Signal {
-    loop {
+    while true {
       let _ = hups.next()?            // waits for SIGHUP; Err("cancelled") on shutdown
       config.store(load_config()?)
     }
+    Ok(())
   }
 
   pub fn main() -> Result[(), String] with Fs, Net, Spawn, Signal {

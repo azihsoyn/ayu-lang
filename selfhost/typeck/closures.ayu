@@ -292,35 +292,46 @@ fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s
     },
     None => {},
   }
-  let fi = match (match of_param {
-    Some(p) => method_on(fx, p, name, true)?,
-    None => own_method(fx, head, name, true)?,
-  }) {
-    Some(fi) => fi,
-    None => {
-      if of_param.is_some() {
-        return todo("a method of a type parameter, as a value")
-      }
-      if is_scalar(t) || t == "Array" || t == "Bytes" || t == "List" || t == "Option" || t == "Result" {
-        return todo("a method that the compiler has, as a value")
-      }
-      return wrong(s, "type ${t} has no method or function '${name}'; methods are defined in `impl ${t} { ... }`")
-    },
-  }
+  let declared = if of_param.is_some() { None } else { own_method(fx, head, name, true)? }
+  let built = is_scalar(t) || ["Array", "Bytes", "List", "Option", "Result"].contains(t)
   let given = match expected.map(fn(x: Ty) -> Ty { settled(st.vars, x) }) {
-    Some(TyFn(Cons(_, _), _, _)) => true,
-    _ => false,
+    Some(TyFn(ps, _, _)) if ps != Nil => Some(ps.map(fn(_p: Ty) -> Option[String] { None })),
+    _ => None,
   }
-  if generic && !given {
+  let listed = if built { method_calls(fx, head, is_scalar(t)).find(fn(call: String) -> Bool { call.starts_with("${name}(") }) } else { None }
+  let taken = match (declared, listed, given) {
+    (Some(fi), _, _) => labels(fi),
+    (_, Some(call), _) => Cons(None, labels_in(call)),
+    _ if !built && of_param.is_none() => return wrong(s, "type ${t} has no method or function '${name}'; methods are defined in `impl ${t} { ... }`"),
+    (_, _, Some(unnamed)) => unnamed,
+    _ => return wrong(s, "'${t}.${name}' is a value here, and how many arguments it takes is not known: say the function type it is, as in `let f: fn(${t}) -> R = ${t}.${name}`"),
+  }
+  if generic && given.is_none() {
     return wrong(s, "'${t}.${name}' is a value here, and the type arguments of ${t} are not known: say the function type it is, as in `let f: fn(${t}[Int]) -> R = ${t}.${name}`")
   }
-  match made_up(labels(fi), s) {
+  match made_up(taken, s) {
     (Cons(p, params), Cons(on, args)) => {
       let ty = if generic { None } else { Some(parser.TNamed(t, Nil, s)) }
       lambda(fx, st, Cons(parser.LambdaParam { name: p.name, ty: ty, span: s }, params), None, Nil, ex(parser.EMethod(on, name, args)), expected, s)
     },
     _ => todo("a method without its value"),
   }
+}
+
+// The labels of the arguments that a list of methods shows:
+// `round(scale: ..., round: ...)`.
+fn labels_in(call: String) -> List[Option[String]] {
+  let start = call.find("(").unwrap_or(0) + 1
+  let inside = call.substring(start, call.len() - 1)
+  if inside == "" {
+    return Nil
+  }
+  inside.split(", ").map(fn(part: String) -> Option[String] {
+    match part.find(": ") {
+      Some(k) => Some(part.substring(0, k)),
+      None => None,
+    }
+  }).to_list()
 }
 
 // Checks `e`, knowing the type it should have, from which a closure learns

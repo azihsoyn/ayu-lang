@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 3116,
+        same >= 3149,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2165,6 +2165,13 @@ fn bodies_agree_on_edge_cases() {
         "fn twice[e](x: Int, next: fn(Int) -> Int with e) -> Int with e = next(next(x))\nfn same[e](m: fn(Int, fn(Int) -> Int with e) -> Int with e) -> fn(Int, fn(Int) -> Int with e) -> Int with e = m\nfn loud(x: Int) -> Int with Stdio { print(x)\n x + 1 }\nfn take(f: fn(Int, fn(Int) -> Int with Stdio) -> Int with Stdio) -> Int with Stdio = f(10, loud)\nfn f() -> Int with Stdio { let f: fn(Int, fn(Int) -> Int with Stdio) -> Int with Stdio = same(twice)\n f(1, loud) }\nfn g() -> Int with Stdio = take(same(twice))\nfn h() with Stdio { let f = same(twice)\n print(f(1, loud)) }",
         "struct P { x: Int }\nimpl P {\n fn make(x: Int, by: Int) -> P = P { x: x + by }\n fn sum(self, to: Int) -> Int = self.x + to\n}\nstruct Box[T] { v: T }\nimpl[T] Box[T] { fn get(self) -> T = self.v }\nfn use_it(f: fn(Int, Int) -> P) -> Int = f(1, 2).x\nfn a() -> Int = use_it(P.make)\nfn b(p: P) -> Int { let f = P.sum\n f(p, 2) }\nfn c(b: Box[Int]) -> Int { let f: fn(Box[Int]) -> Int = Box.get\n f(b) }\nfn d() { let f = Box.get }\nfn e() { let f = P.nope }\nfn f(ps: List[P]) -> List[Int] = ps.map(P.sum)",
         "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = fn(x) { next(x) + 1 }\nfn loud(x: Int) -> Int with Stdio { print(x)\n x }\nfn f() -> Int { let g = wrap(fn(x) { x })\n g(1) }\nfn h() -> Int with Stdio { let g = wrap(loud)\n g(1) }\nfn i() -> Int { let g = wrap(loud)\n g(1) }\nfn j() -> fn(Int) -> Int with Stdio = wrap(wrap(loud))",
+        // `same as`, `cost`, `extern`, holes and benches
+        "import \"std/url\"\nimport \"std/json\"\nfn a(u: url.Url) -> String = u.host\nfn b(u: url.Url) -> Int { let url.Url { host, .. } = u\n 1 }\nfn c() -> url.Url = url.Url { host: \"x\" }\nfn d(x: json.Exposed[Int]) -> Int = x.value",
+        "fn slow(n: Int) -> Int = n + n\nfn a(n: Int) -> Int same as slow = n * 2\nfn f(x: Float) -> Float = x\nfn b(x: Float) -> Float same as f = x + 0.0\nfn c(n: Int) -> Int same as nope = n\nfn d(n: Int) -> Int same as d = n\nfn id[T](x: T) -> T = x\nfn e(n: Int) -> Int same as id = n\nfn say(n: Int) -> Int with Stdio { print(n)\n n }\nfn g(n: Int) -> Int same as say = n\nfn h(n: Int, m: Int) -> Int same as slow = n + m\nfn i(n: Int) -> Int ensures result > n same as slow = n * 2",
+        "fn a(n: Int) -> Int cost n = n\nfn b(n: Int) -> Int cost 1 = n\nfn c(xs: Array[Int]) -> Int cost n * log(n) where n = xs.len() = 1\nfn d(n: Int) -> Int cost log(n) * n = n\nfn e(n: Int) -> Int cost n + n = n\nfn f(n: Int) -> Int cost m = n\nfn g(x: Float) -> Int cost 1 = 1\nfn h(x: Float) -> Int cost x = 1\nfn i(x: Float) -> Int cost n where n = x.len() = 1\nfn j(n: Int) -> Int cost k where k = n + 1 = 1\nfn k(a: Int, b: Int) -> Int cost n where n = a, m = b = 1\nfn l(n: Int) -> Int with Stdio cost n = 1\nfn m(s: String) -> Int cost n * n where n = s.len() = 1",
+        "extern \"m\" fn a(x: Int, y: Float) -> Bool\nextern \"m\" fn b(x: Bool)\nextern \"m\" fn c(x: String) -> Int\nextern \"m\" fn d(x: Int) -> String\nextern \"m\" fn e(x: Int) -> Int with Stdio",
+        "fn f(x: Int) -> Int = x + ?rest\nfn g() -> String { let y: Int = ?y\n ?out }\nfn h(x: Int) -> Int requires ?why = x",
+        "bench \"a\" { let xs = [1, 2]\n measure { xs.len() } }\nbench \"b\" { let x = 1 }\nbench \"c\" { measure { 1 }\n measure { 2 } }\nbench \"d\" { for i in 0..2 { measure { i } } }\nfn f() { measure { 1 } }\nbench \"e\" { measure { 1 }\n 3 }\nbench \"g\" { let f = fn() { measure { 1 } }\n f() }\nbench \"h\" { measure { \"a\" + \"b\" } }",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",

@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   // A parameter written as a pattern: see `match_params` in `selfhost/parser`.
@@ -130,9 +130,7 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
     None => return wrong(s, "unknown constructor '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.ctors.contains(n) })}"),
   }
   let def = fx.g.adts.at(adt)
-  if facts_of(fx, def.name).hides {
-    return todo("a constructor that its package hides")
-  }
+  ctor_visible(fx, def.name, name, s)?
   let (began, targs) = fresh_for(st, def)
   let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
   let fixed = freeze_last(with_vars(began, tried), targs)
@@ -217,9 +215,7 @@ fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty:
     },
   }
   let def = fx.g.adts.at(adt)
-  if facts_of(fx, def.name).hides {
-    return todo("a struct that hides its inside")
-  }
+  may_take_apart(fx, def.name, name, s)?
   let (began, targs) = fresh_for(st, def)
   let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
   let fixed = freeze_last(with_vars(began, tried), targs)

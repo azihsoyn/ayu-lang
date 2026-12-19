@@ -238,5 +238,5 @@ test "bodies" with Fs {
     "fn 0@1:1 [Int, Int] (block@1:21:Int (set@2:3:() 1 (local@2:11:Int 0)) (set@3:3:() 1 (binary@3:9:Int + (local@3:7:Int 1) (int@3:11:Int 1))) => (local@4:3:Int 1))"
   )
   assert_eq(bodies("fn f() -> Int = \"a\"", prelude), "fn 0@1:1 error 1:17: type mismatch: expected Int, found String")
-  assert_eq(bodies("fn f() -> Int = ?x", prelude), "fn 0@1:1 todo a hole, or an `extern` function")
+  assert_eq(bodies("fn f() -> Int = ?x", prelude), "fn 0@1:1 [] (hole@1:17:Int)")
 }

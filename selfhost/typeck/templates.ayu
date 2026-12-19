@@ -169,7 +169,7 @@ struct Literal {
 }
 
 fn with_templates(st: St, templates: Array[Literal]) -> St =
-  St { scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
 
 fn template_traits(fx: Fx) -> Option[TemplateTraits] {
   let g = fx.g

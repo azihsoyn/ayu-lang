@@ -57,7 +57,7 @@ fn counted(t: typeck.Ty) -> Int = if ir.managed(t) { 1 } else { 0 }
 
 // Makes the array in `ta` one that nothing else holds.
 fn array_own(cx: Cx, c: wasm.Code, ta: Int, t: typeck.Ty, size: Int) -> wasm.Code {
-  let shared = alone(fetch(cx, c, ta)).i32_eqz().if_(wasm.NoValue)
+  let shared = alone(cx, fetch(cx, c, ta)).i32_eqz().if_(wasm.NoValue)
   put(cx, fetch(cx, fetch(cx, shared, ta), ta).i32_load(arr_len).i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
 }
 
@@ -65,7 +65,7 @@ fn array_own(cx: Cx, c: wasm.Code, ta: Int, t: typeck.Ty, size: Int) -> wasm.Cod
 fn own_bytes(cx: Cx, c: wasm.Code, ta: Int) -> wasm.Code {
   let room = cx.scratch + 1
   let few = fetch(cx, c.local_tee(room), ta).i32_load(arr_cap).i32_gt_u()
-  let copied = alone(fetch(cx, few, ta)).i32_eqz().i32_or().if_(wasm.NoValue)
+  let copied = alone(cx, fetch(cx, few, ta)).i32_eqz().i32_or().if_(wasm.NoValue)
   put(cx, fetch(cx, copied, ta).local_get(room).i32_const(0).i32_const(0).call(runtime(cx, "array_own")), ta).end()
 }
 
@@ -112,7 +112,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let room = if has_room(cx, a) {
       counted_in
     } else {
-      let shared = alone(fetch(cx, counted_in, ta)).i32_eqz()
+      let shared = alone(cx, fetch(cx, counted_in, ta)).i32_eqz()
       let grows = fetch(cx, shared.local_get(n), ta).i32_load(arr_cap).i32_ge_u().i32_or().if_(wasm.NoValue)
       // (The copy is of as many elements as the array says.)
       let said = if kept.is_some() { fetch(cx, grows, ta).local_get(n).i32_store(arr_len) } else { grows }
@@ -140,7 +140,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let (ta, tn, tx, i) = (tmps.at(0), tmps.at(1), tmps.at(2), cx.scratch + 1)
     let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), n), tn), x, tx)
     let some = put(cx, fetch(cx, given, tn).i64_const(0).i64_lt_s().if_(wasm.NoValue).i64_const(0), tn).end()
-    let room = alone(fetch(cx, fetch(cx, fetch(cx, some, tn), ta).i32_load(arr_cap).i64_extend_i32_u().i64_gt_u(), ta)).i32_eqz().i32_or().if_(wasm.NoValue).unreachable().end()
+    let room = alone(cx, fetch(cx, fetch(cx, fetch(cx, some, tn), ta).i32_load(arr_cap).i64_extend_i32_u().i64_gt_u(), ta)).i32_eqz().i32_or().if_(wasm.NoValue).unreachable().end()
     let full = if !has_value(t) {
       room
     } else if size == 0 {

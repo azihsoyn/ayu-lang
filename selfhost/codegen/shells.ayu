@@ -45,7 +45,7 @@ fn shells_in(f: ir.Fn, owners: Array[Bool]) -> Map[Int, Int] {
 // they were read out of it.)
 fn in_shell(cx: Cx, c: wasm.Code, x: Int, t: Int, xs: List[ir.Expr], size: Int) -> wasm.Code {
   let i32_value = wasm.OneValue(wasm.type_i32())
-  let only = alone(fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
+  let only = alone(cx, fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
   let emptied = xs.to_array().enumerate().fold(only, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code {
     if ir.managed(f.1.ty) {
       drop_value(cx, load(fetch(cx, now, x), f.1.ty, ir.slot() * f.0).local_tee(t).if_(wasm.NoValue).local_get(t), f.1.ty).end()

@@ -89,6 +89,12 @@ impl Code {
 
   pub fn br_table(self, depths: Array[Int], otherwise: Int) -> Code = Code { code: unsigned(depths.fold(unsigned(self.code.push(14), depths.len()), unsigned), otherwise) }
 
+  // The block `b`, which leaves the one `depth` out when it throws `tag`.
+  pub fn try_table(self, b: Block, tag: Int, depth: Int) -> Code {
+    let opened = self.opening(31, b)
+    Code { code: unsigned(unsigned(opened.code.push(1).push(0), tag), depth) }
+  }
+
   pub fn throw(self, tag: Int) -> Code = self.with_number(8, tag)
 
   pub fn call(self, f: Int) -> Code = self.with_number(16, f)
@@ -524,6 +530,7 @@ pub fn every_instruction() -> Array[(String, Code)] = [
   ("call", no_code().call(70000))
   ("call_indirect", no_code().call_indirect(0, 5))
   ("throw", no_code().throw(0))
+  ("try_table", no_code().try_table(NoValue, 0, 1))
   ("local_get", no_code().local_get(1))
   ("local_set", no_code().local_set(128))
   ("local_tee", no_code().local_tee(2))

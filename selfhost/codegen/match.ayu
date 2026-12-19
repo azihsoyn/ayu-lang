@@ -80,7 +80,7 @@ fn is_name(p: typeck.TPat) -> Bool = match p {
 // reference of its own.
 fn let_go(cx: Cx, c: wasm.Code, i: Int, base: Int, fields: List[(typeck.TPat, typeck.Ty)], token: Option[Int]) -> wasm.Code {
   let all = fields.to_array().enumerate()
-  let unnamed = all.fold(alone(fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+  let unnamed = all.fold(alone(cx, fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
     if ir.managed(f.1.1) && !is_name(f.1.0) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
   })
   let memory = match token {
@@ -100,7 +100,7 @@ fn let_go(cx: Cx, c: wasm.Code, i: Int, base: Int, fields: List[(typeck.TPat, ty
 // matched is of the size that it builds: its memory, if nothing else holds
 // it.
 fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, base: Int, fields: List[(typeck.TPat, typeck.Ty)]) -> wasm.Code {
-  let dropped = fields.to_array().enumerate().fold(alone(fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+  let dropped = fields.to_array().enumerate().fold(alone(cx, fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
     if ir.managed(f.1.1) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
   })
   put(cx, put(cx, fetch(cx, wiped(cx, dropped, i), i), token).i32_const(0), i).end()

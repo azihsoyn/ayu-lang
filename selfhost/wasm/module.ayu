@@ -48,6 +48,11 @@ pub struct Module {
   table: Array[Int]
   // The pages of 64 KiB that the memory has at the start.
   pages: Int
+  // In a module with threads, the most pages of its memory: the memory is
+  // then the host's, and every thread's.
+  shared: Option[Int]
+  // The exceptions that it throws, by the numbers of their function types.
+  tags: Array[Int]
   // Bytes of the memory at the start, each with its address.
   data: Array[(Int, Bytes)]
   // Custom sections, by name.
@@ -96,12 +101,19 @@ fn named(b: Bytes, id: Int, contents: Bytes) -> Bytes = unsigned(b.push(id), con
 pub fn encode(m: Module) -> Bytes {
   let head = Bytes.new().push(0).push(97).push(115).push(109).push(1).push(0).push(0).push(0)
   let types = one_of(head, 1, m.types, fn(b: Bytes, t: FuncType) -> Bytes { value_types(value_types(b.push(96), t.params), t.results) })
-  let imports = one_of(types, 2, m.imports, fn(b: Bytes, i: Import) -> Bytes { unsigned(text(text(b, i.module), i.name).push(0), i.of) })
+  let own = m.shared.is_none()
+  let imported = m.imports.fold(unsigned(Bytes.new(), m.imports.len() + (if own { 0 } else { 1 })), fn(b: Bytes, i: Import) -> Bytes { unsigned(text(text(b, i.module), i.name).push(0), i.of) })
+  let imports = match m.shared {
+    // The last import, so that the functions' numbers count only functions.
+    Some(most) => section(types, 2, 1, unsigned(unsigned(text(text(imported, "env"), "memory").push(2).push(3), m.pages), most)),
+    None => section(types, 2, m.imports.len(), imported),
+  }
   let functions = one_of(imports, 3, m.functions, fn(b: Bytes, f: Function) -> Bytes { unsigned(b, f.of) })
   let slots = m.table.len()
   let tables = section(functions, 4, slots, unsigned(unsigned(Bytes.new().push(1).push(112).push(1), slots), slots))
-  let memory = section(tables, 5, 1, unsigned(Bytes.new().push(1).push(0), m.pages))
-  let globals = one_of(memory, 6, m.globals, fn(b: Bytes, g: Global) -> Bytes { starting(b.push(g.ty).push(if g.changes { 1 } else { 0 }), g.start) })
+  let memory = section(tables, 5, if own { 1 } else { 0 }, unsigned(Bytes.new().push(1).push(0), m.pages))
+  let tags = one_of(memory, 13, m.tags, fn(b: Bytes, t: Int) -> Bytes { unsigned(b.push(0), t) })
+  let globals = one_of(tags, 6, m.globals, fn(b: Bytes, g: Global) -> Bytes { starting(b.push(g.ty).push(if g.changes { 1 } else { 0 }), g.start) })
   let exports = one_of(globals, 7, m.exports, fn(b: Bytes, e: (String, Exported)) -> Bytes {
     let (kind, i) = match e.1 {
       ExportFunc(f) => (0, f),

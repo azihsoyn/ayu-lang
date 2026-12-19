@@ -132,7 +132,7 @@ fn parted(cx: Cx, c: wasm.Code, s: typeck.Ty, fields: List[typeck.Ty]) -> wasm.C
 // read: its memory goes, or each gets a reference of its own.
 fn taken_out(cx: Cx, c: wasm.Code, t: typeck.Ty, held: List[typeck.Ty]) -> wasm.Code {
   let object = pair_object(cx)
-  let moved = alone(c.local_get(object)).if_(wasm.NoValue).local_get(object).call(runtime(cx, "free")).else_()
+  let moved = alone(cx, c.local_get(object)).if_(wasm.NoValue).local_get(object).call(runtime(cx, "free")).else_()
   let shared = each_counted(cx, moved, held, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { dup(cx, now, x).drop() })
   drop_value(cx, shared.local_get(object), t).end()
 }

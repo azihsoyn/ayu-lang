@@ -19,6 +19,8 @@ fn small_module() -> Module {
     exports: [("twice", ExportFunc(1)), ("memory", ExportMemory(0))],
     table: [0],
     pages: 1,
+    shared: None,
+    tags: [],
     data: [(16, "*".to_bytes())],
     custom: [],
   }

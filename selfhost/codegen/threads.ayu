@@ -191,6 +191,24 @@ fn enter_cache(before: wasm.Code, alloc: Int, cache: Int, head: Int) -> wasm.Cod
   s
 }
 
+// At the end of a thread: leaves its cache, with the freed objects in it,
+// for a thread that starts later. Locals `cache` (i32) and `head` (i64)
+// are scratch.
+fn leave_cache(before: wasm.Code, cache: Int, head: Int) -> wasm.Code {
+  var s = before
+  s = s.global_get(thread_cache).local_set(cache)
+  s = s.i32_const(0).global_set(thread_cache)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(cache)
+  s = s.i32_const(idle_caches).i64_atomic_load(0).local_tee(head).i32_wrap_i64().i32_store(0)
+  s = s.i32_const(idle_caches).local_get(head)
+  s = bump_changes(s, head)
+  s = s.local_get(cache).i64_extend_i32_u().i64_or()
+  s = s.i64_atomic_rmw_cmpxchg(0).local_get(head).i64_ne().br_if(0)
+  s = s.end()
+  s
+}
+
 // In a module with threads: pops a free object of the size in local `size`
 // (already rounded) and returns it from the enclosing function, or falls
 // through if there is none. A task takes it from its cache, which it fills

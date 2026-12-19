@@ -24,13 +24,13 @@ fn number_type(t: typeck.Ty) -> Bool = match t {
 // Whether a call of function `me` is its body in place: one without a loop,
 // of numbers alone, that gives a number, or one that returns a pair. It may
 // read what its caller lends it.
-fn inlinable(f: ir.Fn, me: Int) -> Bool {
+fn inlinable(f: ir.Fn, me: Int, pair: Bool) -> Bool {
   let lent = f.borrowed.take(f.params)
   let taken = fn(x: (Int, typeck.Ty)) -> Bool { number_type(x.1) || x.0 < lent.len() && lent.at(x.0) }
   if f.closure || f.root || !f.needs.is_empty() || !f.promises.is_empty() || !f.locals.take(f.params).enumerate().all(taken) {
     return false
   }
-  if returns_pair(f) {
+  if pair {
     plain_size(f.body, 0) <= inline_body
   } else {
     // Nothing in it holds a reference, so there is nothing to drop on the

@@ -11,8 +11,13 @@ const task_state: Int = 0
 
 const task_site: Int = 4
 
+// Which function it runs, by its place among those that are spawned.
+const task_case: Int = 8
+
 // The next task of the school's list, or -1 for one that no school owns.
 const task_next: Int = 12
+
+const task_result: Int = 16
 
 const task_left: Int = 24
 
@@ -37,6 +42,11 @@ const task_seen: Int = 64
 // An i64: when the task is cancelled, or 0 for never. It has the deadlines
 // of the tasks above it in it.
 const task_deadline: Int = 56
+
+// The log level of the thread that spawned it, which the task starts with.
+const task_log: Int = 68
+
+const task_args: Int = 72
 
 // A school walks its list at least once in this many spawns.
 const prune_every: Int = 16
@@ -86,6 +96,15 @@ fn timeout(before: wasm.Code, waits: Waits, cancellable: Bool) -> wasm.Code {
     s = s.else_().i32_const(1).end().i32_and()
   }
   s.select_()
+}
+
+// At a `spawn`: asks the host whether it can wake every thread, the first
+// time.
+fn ask_host(before: wasm.Code, waits: Waits) -> wasm.Code {
+  var s = before.i32_const(0).i32_atomic_load(wait_forever).i32_eqz().if_(wasm.NoValue)
+  s = s.i32_const(0).i32_const(1).i32_const(2)
+  s = s.call(waits.wake_all).i32_const(0).i32_ge_s().select_()
+  s.i32_atomic_store(wait_forever).end()
 }
 
 // `ayu.fail(site)`: records `site` as the failure and throws. The one

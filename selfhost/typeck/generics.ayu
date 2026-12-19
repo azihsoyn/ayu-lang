@@ -1,0 +1,87 @@
+// Values of a type parameter: what its bounds say of it.
+
+import "parser"
+
+// The bounds of the function's type parameter `j`.
+fn bounds_of(fx: Fx, j: Int) -> List[TraitApp] = fx.sig.bounds.get(j).unwrap_or(Nil)
+
+// The function `name` of a trait that the type parameter `j` is bounded by.
+fn bound_fn(fx: Fx, j: Int, name: String) -> Option[Int] {
+  for b in bounds_of(fx, j) {
+    match fx.g.traits.at(b.trait_index).methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }) {
+      Some(m) => return Some(m.1),
+      None => {},
+    }
+  }
+  None
+}
+
+// The method `name` of `t`, with `self`, or the function without it.
+fn method_on(fx: Fx, t: Ty, name: String, with_self: Bool) -> Result[Option[Int], Stop] = match t {
+  TyParam(j) => Ok(match bound_fn(fx, j, name) {
+    Some(fi) => {
+      let has_self = fx.g.sigs.at(fi).decl.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false)
+      if has_self == with_self { Some(fi) } else { None }
+    },
+    None => None,
+  }),
+  _ => match head_of(fx.g.adts, t) {
+    Some(head) => own_method(fx, head, name, with_self),
+    None => Ok(None),
+  },
+}
+
+// Which of the function's type parameters `name` is.
+fn own_param(fx: Fx, name: String) -> Option[Int] = position(fx.sig.decl.generics, name)
+
+// The first trait that has `name`, as a hint writes it.
+fn trait_with(fx: Fx, name: String) -> Option[String] =
+  fx.g.traits.to_list().find(fn(d: TraitDef) -> Bool { d.methods.any(fn(m: (String, Int)) -> Bool { m.0 == name }) }).map(fn(d: TraitDef) -> String {
+    if d.generics.is_empty() { d.name } else { "${d.name}[${d.generics.join(", ")}]" }
+  })
+
+fn bound_hint(fx: Fx, n: String, name: String) -> String = match trait_with(fx, name) {
+  Some(tr) => "; to call it, bound the type parameter: `[${n}: ${tr}]`",
+  None => "",
+}
+
+fn is_param(t: Ty) -> Bool = match t {
+  TyParam(_) => true,
+  _ => false,
+}
+
+// The arguments of the bounds of trait `ti` on the type parameter `j` that
+// fit `args`.
+fn fitting_bounds(fx: Fx, vars: Array[Option[Ty]], ti: Int, j: Int, args: List[Ty]) -> List[List[Ty]] {
+  var found: Array[List[Ty]] = []
+  for b in bounds_of(fx, j) {
+    let fits = b.trait_index == ti && unify_all(vars, b.args, args).1
+    // As many as the bounds written on one type parameter, which are few.
+    if fits && !found.any(fn(a: List[Ty]) -> Bool { a == b.args }) {
+      found = found.push(b.args)
+    }
+  }
+  found.to_list()
+}
+
+// `fit` for a type parameter.
+fn fit_param(fx: Fx, vars: Array[Option[Ty]], ti: Int, j: Int, args: List[Ty]) -> (Array[Option[Ty]], Fit) {
+  let shown = fn(a: List[Ty]) -> (String, Int) { (show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, TraitApp { trait_index: ti, args: a }), 0) }
+  match fitting_bounds(fx, vars, ti, j, args) {
+    Nil => (vars, FitNo),
+    Cons(one_way, Nil) => (unify_all(vars, one_way, args).0, FitOne),
+    many => (vars, FitMany(many.map(shown))),
+  }
+}
+
+// `T.name(args)` on the function's type parameter `j`.
+fn param_call(fx: Fx, st: St, t: String, j: Int, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] =
+  match method_on(fx, TyParam(j), name, false)? {
+    Some(fi) => {
+      if makes_template(fx, fi) {
+        return wrong(s, "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)")
+      }
+      call_for(fx, st, fi, name, Some(TyParam(j)), None, args, None, s)
+    },
+    None => wrong(s, "type parameter ${t} has no function '${name}'${bound_hint(fx, t, name)}"),
+  }

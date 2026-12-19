@@ -2172,6 +2172,11 @@ fn bodies_agree_on_edge_cases() {
         "extern \"m\" fn a(x: Int, y: Float) -> Bool\nextern \"m\" fn b(x: Bool)\nextern \"m\" fn c(x: String) -> Int\nextern \"m\" fn d(x: Int) -> String\nextern \"m\" fn e(x: Int) -> Int with Stdio",
         "fn f(x: Int) -> Int = x + ?rest\nfn g() -> String { let y: Int = ?y\n ?out }\nfn h(x: Int) -> Int requires ?why = x",
         "bench \"a\" { let xs = [1, 2]\n measure { xs.len() } }\nbench \"b\" { let x = 1 }\nbench \"c\" { measure { 1 }\n measure { 2 } }\nbench \"d\" { for i in 0..2 { measure { i } } }\nfn f() { measure { 1 } }\nbench \"e\" { measure { 1 }\n 3 }\nbench \"g\" { let f = fn() { measure { 1 } }\n f() }\nbench \"h\" { measure { \"a\" + \"b\" } }",
+        // type parameters
+        "fn id[T](x: T) -> T = x\nfn pair[A, B](a: A, b: B) -> (A, B) = (a, b)\nfn swap[A, B](p: (A, B)) -> (B, A) = pair(p.1, p.0)\nfn first[T](xs: List[T]) -> Option[T] = match xs { Cons(x, _) => Some(x), Nil => None }\nfn each[T, U](xs: List[T], f: fn(T) -> U) -> List[U] = xs.map(f)\nstruct Box[T] { v: T }\nimpl[T] Box[T] { fn get(self) -> T = self.v\n fn put(self, v: T) -> Box[T] = Box { v: v } }\nfn bad[T](x: T) -> Int = x\nfn worse[T, U](x: T) -> U = x",
+        "fn sum[T: Add](a: T, b: T) -> T = a + b\nfn neg[T: Neg](a: T) -> T = -a\nfn less[T: Ord](a: T, b: T) -> Bool = a < b\nfn same[T: Eq](a: T, b: T) -> Bool = a == b && !(a != b)\nfn text[T: Show](a: T) -> String = \"${a}\" + a.to_string()\nfn a[T](x: T, y: T) -> T = x + y\nfn b[T](x: T) -> T = -x\nfn c[T](x: T, y: T) -> Bool = x < y\nfn d[T](x: T, y: T) -> Bool = x == y\nfn e[T](x: T) -> String = \"${x}\"\nfn f[T](x: T) -> String = x.to_string()\nfn g[T](x: T) -> Int = x.nope()\nstruct P { x: Int }\nfn h(p: P) -> P = -p",
+        "trait Make { fn make(n: Int) -> Self\n fn size(self) -> Int\n fn twice(self) -> Int = self.size() * 2 }\nimpl Make for Int { fn make(n: Int) -> Int = n\n fn size(self) -> Int = self }\nfn a[T: Make](n: Int) -> T = T.make(n)\nfn b[T: Make](x: T) -> Int = x.size() + x.twice()\nfn c[T](x: T) -> Int = x.size()\nfn d[T](n: Int) -> T = T.make(n)\nfn e[T](n: Int) -> T = T.nope(n)\nfn f[T: Make](xs: List[Int]) -> List[T] = xs.map(T.make)\nfn g[T: Make](x: T) -> Int = b(x)\nfn h[T](x: T) -> Int = b(x)\nfn i() -> Int = b(Int.make(3))",
+        "trait Into2[P] { fn into2(self) -> P }\nimpl Into2[String] for Int { fn into2(self) -> String = \"i\" }\nimpl[T: Into2[P], P] Into2[List[P]] for List[T] { fn into2(self) -> List[P] = self.map(fn(x) { x.into2() }) }\nfn a[H: Into2[P], P](x: H) -> P = x.into2()\nfn b[H: Into2[Int]](x: H) -> Int = x.into2() + 1\nfn c(n: Int) -> String = a(n)\nfn d[H](x: H) -> Int = a(x)\nfn e[H: Into2[Int] + Into2[String]](x: H) -> Int = x.into2()",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
@@ -2181,5 +2186,5 @@ fn bodies_agree_on_edge_cases() {
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(waiting.values().sum::<usize>(), 10, "{same}: {waiting:#?}");
+    assert_eq!(waiting.values().sum::<usize>(), 12, "{same}: {waiting:#?}");
 }

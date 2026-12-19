@@ -24,7 +24,7 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
       (Cons(t, types_left), Cons(param, params_left)) => {
         for app in traits.filter(fn(b: TraitApp) -> Bool { b.args.is_empty() }) {
           let tr = fx.g.traits.at(app.trait_index).name
-          if holds_personal(fx, t, Nil) && (tr == "PIIFree" || asks_pii_free(fx, t, app, 0)) {
+          if holds_personal(fx, t, true, Nil) && (tr == "PIIFree" || asks_pii_free(fx, t, app, 0)) {
             return todo("a PII or a Secret where none may be")
           }
           if tr != "PIIFree" && !implements(fx, t, app) {
@@ -40,7 +40,8 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
               Some(o) => "the method '${o.method}'",
               None => "'${d.name}'",
             }
-            return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}; add `impl ${tr} for ${n} { ... }`")
+            let hint = if is_param(t) { "add the bound to this function's type parameter: `[${n}: ${tr}]`" } else { "add `impl ${tr} for ${n} { ... }`" }
+            return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}; ${hint}")
           }
         }
         types = types_left
@@ -52,9 +53,10 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
   Ok(())
 }
 
-fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match head_of(fx.g.adts, t) {
-  Some(head) => fx.g.impls.contains("${show_app(fx.g.adts, fx.g.caps, fx.g.traits, Nil, app)} ${head}"),
-  None => false,
+fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match (t, head_of(fx.g.adts, t)) {
+  (TyParam(j), _) => bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { b.trait_index == app.trait_index }),
+  (_, Some(head)) => fx.g.impls.contains("${show_app(fx.g.adts, fx.g.caps, fx.g.traits, Nil, app)} ${head}"),
+  _ => false,
 }
 
 // Whether the impl by which `t` has that trait may ask `PIIFree` of what is
@@ -84,8 +86,10 @@ fn asks_pii_free(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Bool {
 }
 
 // Whether `t` holds a `PII` or a `Secret`, at any depth. `seen` are the
-// types whose declarations are being looked at.
-fn holds_personal(fx: Fx, t: Ty, seen: List[Int]) -> Bool = match t {
+// types whose declarations are being looked at. A type parameter may hold one,
+// unless it is bounded by `PIIFree`: one of the function's, where `outer`.
+fn holds_personal(fx: Fx, t: Ty, outer: Bool, seen: List[Int]) -> Bool = match t {
+  TyParam(j) => outer && !bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { fx.g.traits.at(b.trait_index).name == "PIIFree" }),
   TyAdt(a, args) => {
     let def = fx.g.adts.at(a)
     let hidden_type = Some(a) == prelude_type(fx, "PII") || Some(a) == prelude_type(fx, "Secret")
@@ -93,13 +97,13 @@ fn holds_personal(fx: Fx, t: Ty, seen: List[Int]) -> Bool = match t {
       true
     } else if def.name == "std/json.Exposed" {
       false
-    } else if args.any(fn(x: Ty) -> Bool { holds_personal(fx, x, seen) }) {
+    } else if args.any(fn(x: Ty) -> Bool { holds_personal(fx, x, outer, seen) }) {
       true
     } else if has_int(seen, a) {
       false
     } else {
       let inside = Cons(a, seen)
-      let held = fn(x: Ty) -> Bool { holds_personal(fx, x, inside) }
+      let held = fn(x: Ty) -> Bool { holds_personal(fx, x, false, inside) }
       match def.kind {
         KStruct(fields) => fields.any(fn(f: (String, Ty)) -> Bool { held(f.1) }),
         KEnum(variants) => variants.any(fn(v: VariantDef) -> Bool { v.fields.any(held) }),

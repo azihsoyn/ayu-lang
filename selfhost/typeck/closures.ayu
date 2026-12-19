@@ -260,7 +260,7 @@ fn type_named(fx: Fx, e: parser.Expr) -> Option[String] = match e.kind {
   parser.ECtor(t, Nil) => {
     let pkg = fx.sig.decl.package
     let value = find(fx.g.ctors, pkg, t).is_some() && ctor_fields(fx, t) == Nil
-    if !value && (is_scalar(t) || find(fx.g.type_names, pkg, t).is_some()) { Some(t) } else { None }
+    if !value && (is_scalar(t) || own_param(fx, t).is_some() || find(fx.g.type_names, pkg, t).is_some()) { Some(t) } else { None }
   },
   _ => None,
 }
@@ -270,6 +270,7 @@ fn is_scalar(t: String) -> Bool = t == "Int" || t == "Float" || t == "Float32" |
 // `t.name` as a value: a closure that calls the function, or the method with
 // its value the first argument.
 fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let of_param = own_param(fx, t).map(fn(j: Int) -> Ty { TyParam(j) })
   let named = find(fx.g.type_names, fx.sig.decl.package, t)
   let (head, generic) = match named {
     Some(i) => (fx.g.adts.at(i).name, !fx.g.adts.at(i).params.is_empty()),
@@ -279,7 +280,10 @@ fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s
     fx.g.sigs.at(fi).decl.params.map(fn(p: parser.Param) -> Option[String] { if p.labelled { Some(p.name) } else { None } })
   }
   let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
-  match own_method(fx, head, name, false)? {
+  match (match of_param {
+    Some(p) => method_on(fx, p, name, false)?,
+    None => own_method(fx, head, name, false)?,
+  }) {
     Some(fi) => {
       let (params, args) = made_up(labels(fi), s)
       let on = ex(parser.ECtor(t, Nil))
@@ -287,9 +291,15 @@ fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s
     },
     None => {},
   }
-  let fi = match own_method(fx, head, name, true)? {
+  let fi = match (match of_param {
+    Some(p) => method_on(fx, p, name, true)?,
+    None => own_method(fx, head, name, true)?,
+  }) {
     Some(fi) => fi,
     None => {
+      if of_param.is_some() {
+        return todo("a method of a type parameter, as a value")
+      }
       if is_scalar(t) || t == "Array" || t == "Bytes" || t == "List" || t == "Option" || t == "Result" {
         return todo("a method that the compiler has, as a value")
       }

@@ -218,6 +218,44 @@ fn type_text(t: &TypeExpr) -> Option<String> {
     }
 }
 
+/// `T` where `t` is `name[T]`.
+fn argument_of(t: &str, name: &str) -> Option<String> {
+    match type_expr(t)? {
+        TypeExpr::Named(n, args, _) if n == name && args.len() == 1 => type_text(&args[0]),
+        _ => None,
+    }
+}
+
+/// `T` where `t` is `Array[T]`.
+fn array_of(t: &str) -> Option<String> {
+    argument_of(t, "Array")
+}
+
+/// Adds the names `l` binds to `names`, with their types; a name whose type
+/// is not seen hides an outer one of the same name all the same (its type is
+/// then the empty text).
+fn bound_types(l: &Loop, names: &mut Vec<(String, String)>) {
+    let ty = l.ty.as_deref();
+    if l.names.len() == 1 && l.names[0] == l.pat {
+        names.push((l.pat.clone(), ty.unwrap_or_default().to_string()));
+        return;
+    }
+    let parts = match ty.and_then(type_expr) {
+        Some(TypeExpr::Named(n, args, _)) if n.starts_with("Tuple") => args,
+        _ => Vec::new(),
+    };
+    let pats: Vec<&str> = l.pat.trim_matches(['(', ')']).split(", ").collect();
+    // (A pattern in a pattern is not looked into.)
+    let flat = pats.len() == parts.len() && l.pat.matches('(').count() == 1;
+    for n in &l.names {
+        let t = flat
+            .then(|| pats.iter().position(|p| p == n))
+            .flatten()
+            .and_then(|i| type_text(&parts[i]));
+        names.push((n.clone(), t.unwrap_or_default()));
+    }
+}
+
 /// The type `text` writes (the inverse of [`type_text`]).
 fn type_expr(text: &str) -> Option<TypeExpr> {
     let src = format!("fn ayu_t(x: {text}) {{}}");
@@ -275,6 +313,8 @@ struct Gen {
     /// The program's structs, with each field's type as the program writes
     /// it: what a function given to `map` gives is read from its body.
     struct_fields: Vec<(String, Vec<(String, String)>)>,
+    /// The program's functions that say what they give, with its type.
+    fn_types: Vec<(String, String)>,
     /// `view`'s `let`s before its markup: name, hole, what it reads.
     lets: Vec<(String, usize, u64)>,
     /// The type written on each of those `let`s, as the program writes it,
@@ -1292,7 +1332,10 @@ impl Gen {
             },
             _ => -1,
         };
-        let item_ty = self.item_type(list);
+        // The code written for a loop names its element's type.
+        let item_ty = Some(self.loop_item(list, loops).ok_or(
+            "a $for over a list whose element type is not seen here (a let with a type before the markup says it: `let xs: Array[Int] = ...`)",
+        )?);
         let site = self.sites;
         self.sites += 1;
         let list_reads = self.reads(list, loops);
@@ -1531,6 +1574,31 @@ browser.Part {{ reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_pat
                 .map(|(_, t)| t.clone()),
             _ => None,
         }
+    }
+
+    /// The type of the elements a `$for` inside `loops` goes through: what
+    /// [`Gen::item_type`] says, or the type of the list where its form says
+    /// (see [`Gen::body_type`]), with the state, `view`'s lets and the
+    /// elements of the loops around it in scope.
+    fn loop_item(&self, list: &Expr, loops: &[Loop]) -> Option<String> {
+        let mut names = self.view_names();
+        let mut hidden = false;
+        for l in loops {
+            hidden |= l.names.contains(&self.state);
+            bound_types(l, &mut names);
+        }
+        // (A loop's name may be that of the state or of a let.)
+        let outer = if hidden { None } else { self.item_type(list) };
+        outer.or_else(|| array_of(&self.body_type(list, &names)?))
+    }
+
+    /// The state and `view`'s lets that are lists, with their types.
+    fn view_names(&self) -> Vec<(String, String)> {
+        let mut names = vec![(self.state.clone(), self.state_type.clone())];
+        for (n, t) in &self.let_items {
+            names.push((n.clone(), format!("Array[{t}]")));
+        }
+        names
     }
 
     /// The one field of the state the holes from `first` read, each time as
@@ -2835,7 +2903,8 @@ impl Gen {
                 .iter()
                 .rev()
                 .find(|(n, _)| n == v)
-                .map(|(_, t)| t.clone()),
+                .map(|(_, t)| t.clone())
+                .filter(|t| !t.is_empty()),
             ExprKind::Unary(UnOp::Not, _) => Some("Bool".into()),
             ExprKind::Unary(UnOp::Neg, x) => self.body_type(x, names),
             ExprKind::Binary(op, l, r) => match op {
@@ -2863,6 +2932,44 @@ impl Gen {
                 Some(format!("({})", parts?.join(", ")))
             }
             ExprKind::Method(_, m, a) if m == "len" && a.is_empty() => Some("Int".into()),
+            // A function of the program gives what it says it does.
+            ExprKind::Call(f, _) => self
+                .fn_types
+                .iter()
+                .find(|(n, _)| n == f)
+                .map(|(_, t)| t.clone()),
+            ExprKind::List(xs) => {
+                let item = xs.iter().find_map(|x| self.body_type(x, names))?;
+                Some(format!("Array[{item}]"))
+            }
+            ExprKind::If(_, then, _) => self.body_type(then.tail.as_deref()?, names),
+            ExprKind::Method(recv, m, a) => {
+                let of = self.body_type(recv, names)?;
+                if let Some(item) = array_of(&of) {
+                    return match m.as_str() {
+                        "filter" | "reverse" | "sort" | "sort_by" | "take" | "window" | "push"
+                        | "concat" | "set" => Some(of),
+                        "enumerate" => Some(format!("Array[(Int, {item})]")),
+                        "map" if a.len() == 1 => match &plain(&a[0]).kind {
+                            ExprKind::Lambda { ret: Some(t), .. } => {
+                                Some(format!("Array[{}]", type_text(t)?))
+                            }
+                            ExprKind::Lambda { params, body, .. } if params.len() == 1 => {
+                                let mut inner = names.to_vec();
+                                inner.push((params[0].0.clone(), item));
+                                Some(format!("Array[{}]", self.body_type(body, &inner)?))
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                }
+                match m.as_str() {
+                    "unwrap_or" => argument_of(&of, "Option"),
+                    "split" if of == "String" => Some("Array[String]".into()),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -3907,6 +4014,15 @@ fn derive(
                 _ => None,
             })
             .collect(),
+        fn_types: items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Fn(f) if f.owner.is_none() && f.generics.is_empty() => {
+                    Some((f.name.clone(), type_text(f.ret.as_ref()?)?))
+                }
+                _ => None,
+            })
+            .collect(),
         // The types that compare: the built-in ones, and the program's
         // structs and enums that derive `Eq`.
         eq_types: ["Int", "Float", "Bool", "Char", "String"]
@@ -3989,7 +4105,9 @@ fn derive(
                     Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
                         type_text(&targs[0])
                     }
-                    _ => g.item_type(value),
+                    _ => g
+                        .item_type(value)
+                        .or_else(|| array_of(&g.body_type(value, &g.view_names())?)),
                 };
                 if let Some(item) = item {
                     g.let_items.push((name.clone(), item));
@@ -4081,6 +4199,7 @@ fn derive(
         sites: 0,
         eq_types: Vec::new(),
         struct_fields: Vec::new(),
+        fn_types: Vec::new(),
         lets: Vec::new(),
         let_written: Vec::new(),
         let_items: Vec::new(),

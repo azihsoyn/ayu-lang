@@ -120,17 +120,17 @@ fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], 
   let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
   var now = st
   var checks: Array[TExpr] = []
-  var measure: Option[(TExpr, parser.Span)] = None
+  var measure: Option[(TExpr, parser.Contract)] = None
   for k in contracts {
     let (after, e) = expr(inside, now, k.expr)?
     if k.kind == "invariant" {
       now = expect(fx, after, TyBool, e, k.expr.span)?
-      checks = checks.push(TExpr { kind: XAssert(e, Nil), ty: TyUnit, span: k.span })
+      checks = checks.push(TExpr { kind: XAssert(e, Nil, "invariant ${k.text}"), ty: TyUnit, span: k.span })
     } else if measure.is_some() {
       return wrong(k.span, "a loop has at most one `decreases` clause")
     } else {
       now = expect(fx, after, TyInt, e, k.expr.span)?
-      measure = Some((e, k.span))
+      measure = Some((e, k))
     }
   }
   let (tested, t) = expr(fx, now, c)?
@@ -138,11 +138,11 @@ fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], 
   let cond = if checks.is_empty() { t } else { TExpr { kind: XBlock(checks.to_list(), Some(t)), ty: TyBool, span: c.span } }
   let (looped, pass) = block(fx, with_loops(after, after.loops + 1), body)?
   let done = with_loops(looped, after.loops)
-  let (m, at) = match measure {
+  let (m, clause) = match measure {
     None => return Ok((done, TExpr { kind: XWhile(cond, pass), ty: TyUnit, span: s })),
     Some(found) => found,
   }
-  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: at } }
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: clause.span } }
   let (with_current, current) = new_local(done, TyInt)
   let (with_before, before) = new_local(with_current, TyInt)
   let (kept, started) = new_local(with_before, TyBool)
@@ -153,7 +153,7 @@ fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], 
   let holds = e(XBinary("&&", positive, e(XBinary("||", first, less), TyBool)), TyBool)
   let steps = [
     e(XSet(current, m), TyUnit)
-    e(XAssert(holds, Nil), TyUnit)
+    e(XAssert(holds, Nil, "decreases ${clause.text}"), TyUnit)
     e(XSet(before, is_current), TyUnit)
     e(XSet(started, e(XBool(true), TyBool)), TyUnit)
   ].to_list()

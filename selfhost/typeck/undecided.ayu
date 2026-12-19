@@ -175,7 +175,7 @@ fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
   XApply(f, _, xs) => Cons(f, xs),
   XReturn(x) => opt_list(x),
   XCaseRun(_, _, x) => opt_list(x),
-  XAssert(c, shown) => Cons(c, shown),
+  XAssert(c, shown, _) => Cons(c, shown),
   _ => Nil,
 }
 

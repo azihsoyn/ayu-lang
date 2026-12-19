@@ -24,7 +24,6 @@ pub struct TExpr {
 
 pub enum TKind {
   XInt(Int)
-  // (Not which: Ayu cannot read a Float from text yet.)
   // The literal's text.
   XFloat(String)
   // Whether this run shows more for debugging.
@@ -83,8 +82,9 @@ pub enum TKind {
   // A call of a value, and the local the value is kept in.
   XApply(TExpr, Int, List[TExpr])
   XReturn(Option[TExpr])
-  // The condition of an `assert`, and what a failure shows.
-  XAssert(TExpr, List[TExpr])
+  // The condition of an `assert`, and what a failure shows; for a clause of
+  // a loop its word and its text.
+  XAssert(TExpr, List[TExpr], String)
   XBreak
   XContinue
 }
@@ -807,7 +807,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   if name == "assert" {
     let (after, given) = arguments(fx, st, name, one(TyBool), args, s)?
     return match given {
-      Cons(cond, _) => Ok((after, TExpr { kind: XAssert(cond, Nil), ty: TyUnit, span: s })),
+      Cons(cond, _) => Ok((after, TExpr { kind: XAssert(cond, Nil, ""), ty: TyUnit, span: s })),
       Nil => todo("`assert`"),
     }
   }
@@ -1386,7 +1386,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),
-    XOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    XOp(name, tmps, xs) => ("op", " ${operation_name(name)}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
     XTask(name, tmps, xs) => (name, "${tmps.map(fn(i: Int) -> String { " ${i}" }).join("")}${all(xs)}"),
     XToStr(x) => ("text", " ${dump(g, vars, x)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, vars, x)}"),
@@ -1398,7 +1398,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XClosure(i, tmp, xs) => ("closure", " ${i} ${tmp}${all(xs)}"),
     XApply(f, tmp, xs) => ("apply", " ${tmp} ${dump(g, vars, f)}${all(xs)}"),
     XReturn(x) => ("return", opt(x)),
-    XAssert(c, shown) => ("assert", " ${dump(g, vars, c)}${all(shown)}"),
+    XAssert(c, shown, _) => ("assert", " ${dump(g, vars, c)}${all(shown)}"),
     XBreak => ("break", ""),
     XContinue => ("continue", ""),
   }

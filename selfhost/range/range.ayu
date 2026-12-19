@@ -11,6 +11,8 @@ import "typeck"
 // `ir.numbered`).
 pub struct Ranges {
   proved: Array[Array[Int]]
+  // Where the verifier proved an index to be in range, in each function.
+  sure: Array[Map[Int, Bool]]
 }
 
 fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
@@ -20,7 +22,12 @@ fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
 
 // Whether `e`, an `Int` operator in the function `f`, cannot overflow, the
 // amount of a shift is in 0 to 63, or an index is within the array.
-pub fn cannot_fail(r: Ranges, f: Int, e: ir.Expr) -> Bool = has_bit(r, f, e, 1)
+pub fn cannot_fail(r: Ranges, f: Int, e: ir.Expr) -> Bool = has_bit(r, f, e, 1) || is_sure(r.sure.at(f), e)
+
+fn is_sure(sure: Map[Int, Bool], e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp(name, _, _) => !sure.is_empty() && name.starts_with("Array") && sure.contains(typeck.place_of(e.span)),
+  _ => false,
+}
 
 // Whether the divisor of `e` cannot be 0.
 pub fn nonzero_divisor(r: Ranges, f: Int, e: ir.Expr) -> Bool = has_bit(r, f, e, 2)
@@ -70,6 +77,7 @@ pub fn analyze(p: ir.Program) -> Ranges {
   // What is proved knowing the arguments that each function is given is true
   // as well: an operation is safe when either pass shows it.
   Ranges {
+    sure: p.funcs.map(fn(f: ir.Fn) -> Map[Int, Bool] { f.sure }),
     proved: found.zip(given(p, live, bodies, returns, fills)).map(fn(x: (Option[Found], Option[Array[Int]])) -> Array[Int] {
       match x {
         (Some(a), Some(b)) => a.proved.zip(b).map(fn(y: (Int, Int)) -> Int { if y.0 < 0 { y.1 } else if y.1 < 0 { y.0 } else { y.0.bit_or(y.1) } }),

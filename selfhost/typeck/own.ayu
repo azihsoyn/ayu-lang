@@ -19,7 +19,7 @@ fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
   match "${head} ${name}" {
     "String byte_at" => op("StrByte", one(TyInt), TyInt, Nil),
     "String raw_word" => op("StrWord", two(TyInt, TyInt), TyInt, Nil),
-    "Bytes raw_get" => op("ArrayGet", one(TyInt), TyInt, two(t, TyInt)),
+    "Bytes raw_get" => op("ArrayGet?", one(TyInt), TyInt, two(t, TyInt)),
     "Bytes raw_string_range" => op("ArrayRawStringRange", two(TyInt, TyInt), TyStr, range.push(TyStr).to_list()),
     "Bytes raw_scan" => op("ArrayScan", [TyInt, TyInt, TyInt, TyInt, TyInt].to_list(), TyInt, one(t)),
     "Bytes raw_skip_space" => op("ArraySkipSpace", one(TyInt), TyInt, one(t)),

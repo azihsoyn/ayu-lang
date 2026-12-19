@@ -168,6 +168,13 @@ test "a tuple of columns, and one column" {
   assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1)).returning((o.id, o.total)).sql()), "delete from orders as o where ((o.id = $1)) returning o.id as c0, o.total as c1 [1]")
 }
 
+test "distinct rows, and a sum of decimals" {
+  let c = Customer.as("c")
+  assert_eq(written(qb.select_distinct(c.plan).from(c).sql()), "select distinct c.plan as c0 from crm.customers as c")
+  let price: db.Expr[Decimal] = db.expr(t"price")
+  assert_eq(qb.sum(price).sql().text(), "sum(price)")
+}
+
 test "groups" {
   assert_eq(
     written(by_plan().sql())
@@ -192,10 +199,10 @@ fn one_table(condition: db.Expr[Bool]) -> String {
 test "conditions" {
   let o = Order.as("o")
   assert_eq(one_table(o.total.ge(1).and(o.total.lt(9)).or(o.id.ne(3))), "((((o.total >= $1 and o.total < $2) or o.id <> $3))) [1, 9, 3]")
-  assert_eq(one_table(o.id.eq(1).negated()), "((not (o.id = $1))) [1]")
-  assert_eq(one_table(o.id.among([1, 2])), "((o.id in ($1, $2))) [1, 2]")
+  assert_eq(one_table(qb.not(o.id.eq(1))), "((not (o.id = $1))) [1]")
+  assert_eq(one_table(o.id.in([1, 2])), "((o.id in ($1, $2))) [1, 2]")
   // `in ()` is not SQL, and no value is one of none.
-  assert_eq(one_table(o.id.among([])), "((1 = 0))")
+  assert_eq(one_table(o.id.in([])), "((1 = 0))")
 }
 
 test "a null is compared by `is null`, as `= null` is never true" {
@@ -207,7 +214,7 @@ test "a null is compared by `is null`, as `= null` is never true" {
 
 test "text that is searched for is not a pattern" {
   let o = Order.as("o")
-  assert_eq(one_table(o.note.contains("50%_")), "((o.note like $1)) ['%50\\%\\_%']")
+  assert_eq(one_table(o.note.like("%" + db.like_exact("50%_") + "%")), "((o.note like $1)) ['%50\\%\\_%']")
   assert_eq(one_table(o.note.lower().starts_with("a")), "((lower(o.note) like $1)) ['a%']")
 }
 
@@ -241,23 +248,22 @@ test "what a screen may not ask for" {
 
 test "an insert names the columns that are set, without their table's name" {
   let c = Customer.as("c")
-  let one = qb.insert(c).values([c.email.to(PII.new("a@example.com")), c.plan.to("free")])
+  let one = qb.insert(c).values([[c.email.to(PII.new("a@example.com")), c.plan.to("free")]])
   assert_eq(maybe_written(one.sql()), "insert into crm.customers as c (email, plan) values ($1, $2) ['a@example.com', 'free']")
-  assert_eq(maybe_written(qb.insert(c).values([]).sql()), "insert into crm.customers as c default values")
+  assert_eq(maybe_written(qb.insert(c).values([[]]).sql()), "insert into crm.customers as c default values")
 }
 
 test "an insert of many rows" {
   let o = Order.as("o")
   let totals = [(1, Some("a")), (2, None)]
-  let many = qb.insert(o).each(totals, fn((total, note)) {
+  let many = qb.insert(o).values(totals.map(fn((total, note)) {
     match note {
       Some(text) => [o.total.to(total), o.note.to(Some(text))]
       None => [o.total.to(total)]
     }
-  })
+  }))
   assert_eq(maybe_written(many.sql()), "insert into orders as o (total, note) values ($1, $2), ($3, default) [1, 'a', 2]")
-  let none: Array[Int] = []
-  assert_eq(maybe_written(qb.insert(o).each(none, fn(n) { [o.total.to(n)] }).sql()), "nothing")
+  assert_eq(maybe_written(qb.insert(o).values([]).sql()), "nothing")
 }
 
 test "an update and a delete" {

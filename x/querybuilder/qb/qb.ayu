@@ -94,7 +94,7 @@ pub trait Compare[V] {
   /// `>=`
   fn ge(self, value: V) -> db.Expr[Bool]
   /// `in (...)`: one of the values. With no values, no row.
-  fn among(self, values: Array[V]) -> db.Expr[Bool]
+  fn in(self, values: Array[V]) -> db.Expr[Bool]
   /// The column set to a value, for an `insert` or an `update`.
   fn to(self, value: V) -> Assignment
 }
@@ -112,7 +112,7 @@ impl[V: Hole[db.Part]] Compare[V] for db.Expr[V] {
   fn le(self, value: V) -> db.Expr[Bool] = db.expr(t"${self.sql()} <= ${value}")
   fn gt(self, value: V) -> db.Expr[Bool] = db.expr(t"${self.sql()} > ${value}")
   fn ge(self, value: V) -> db.Expr[Bool] = db.expr(t"${self.sql()} >= ${value}")
-  fn among(self, values: Array[V]) -> db.Expr[Bool] {
+  fn in(self, values: Array[V]) -> db.Expr[Bool] {
     let each = values.map(fn(v: V) -> db.Sql { t"${v}" })
     if each.is_empty() { db.expr(t"1 = 0") } else { db.expr(t"${self.sql()} in (${db.join(each, between: t", ")})") }
   }
@@ -168,20 +168,22 @@ pub trait Logic {
   fn and(self, other: db.Expr[Bool]) -> db.Expr[Bool]
   /// One of them holds.
   fn or(self, other: db.Expr[Bool]) -> db.Expr[Bool]
-  /// It does not hold.
-  fn negated(self) -> db.Expr[Bool]
 }
 
 impl Logic for db.Expr[Bool] {
   fn and(self, other: db.Expr[Bool]) -> db.Expr[Bool] = db.expr(t"(${self.sql()} and ${other.sql()})")
   fn or(self, other: db.Expr[Bool]) -> db.Expr[Bool] = db.expr(t"(${self.sql()} or ${other.sql()})")
-  fn negated(self) -> db.Expr[Bool] = db.expr(t"not (${self.sql()})")
 }
+
+/// `not`: the condition does not hold.
+pub fn not(condition: db.Expr[Bool]) -> db.Expr[Bool] = db.expr(t"not (${condition.sql()})")
 
 /// Text, which is also searched in.
 pub trait Text {
-  /// `text` is somewhere in it, each character standing for itself.
-  fn contains(self, text: String) -> db.Expr[Bool]
+  /// `like`: a `%` in the pattern is any text and a `_` any character. What a
+  /// person typed goes through `db.like_exact`, so that it stands for itself:
+  /// `c.email.like("%" + db.like_exact(typed) + "%")`.
+  fn like(self, pattern: String) -> db.Expr[Bool]
   /// It begins with `text`, each character standing for itself.
   fn starts_with(self, text: String) -> db.Expr[Bool]
   /// In small letters, to compare without regard to case.
@@ -196,12 +198,10 @@ impl Textual for PII[String] {}
 impl[T: Textual] Textual for Option[T] {}
 
 impl[V: Textual] Text for db.Expr[V] {
-  fn contains(self, text: String) -> db.Expr[Bool] = like(self.sql(), "%" + db.like_exact(text) + "%")
-  fn starts_with(self, text: String) -> db.Expr[Bool] = like(self.sql(), db.like_exact(text) + "%")
+  fn like(self, pattern: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} like ${pattern}")
+  fn starts_with(self, text: String) -> db.Expr[Bool] = self.like(db.like_exact(text) + "%")
   fn lower(self) -> db.Expr[String] = db.expr(t"lower(${self.sql()})")
 }
-
-fn like(of: db.Sql, pattern: String) -> db.Expr[Bool] = db.expr(t"${of} like ${pattern}")
 
 /// `count(*)`: how many rows, of each group.
 pub fn count() -> db.Expr[Int] = db.expr(t"count(*)")
@@ -212,18 +212,34 @@ pub fn min[V](of: db.Expr[V]) -> db.Expr[Option[V]] = db.expr(t"min(${of.sql()})
 /// The largest of a group; `None` where every one is null.
 pub fn max[V](of: db.Expr[V]) -> db.Expr[Option[V]] = db.expr(t"max(${of.sql()})")
 
-/// The sum of a group; `None` where every one is null. One too large for an
-/// `Int` is the database's error, not another number.
-pub fn sum(of: db.Expr[Int]) -> db.Expr[Option[Int]] = db.expr(t"cast(sum(${of.sql()}) as bigint)")
+/// A type whose values have a sum of the same type.
+pub trait Summed {
+  /// The sum of `of`, as a value of the type.
+  fn sum_of(_type: Option[Self], of: db.Sql) -> db.Sql
+}
 
-/// The sum of a group of decimals; `None` where every one is null.
-pub fn sum_decimal(of: db.Expr[Decimal]) -> db.Expr[Option[Decimal]] = db.expr(t"sum(${of.sql()})")
+// (A sum of integers is a `numeric` in Postgres. One too large for an `Int` is
+// the database's error, not another number.)
+impl Summed for Int {
+  fn sum_of(_type: Option[Int], of: db.Sql) -> db.Sql = t"cast(sum(${of}) as bigint)"
+}
+
+impl Summed for Decimal {
+  fn sum_of(_type: Option[Decimal], of: db.Sql) -> db.Sql = t"sum(${of})"
+}
+
+/// The sum of a group, of `Int`s or `Decimal`s; `None` where every one is null.
+pub fn sum[V: Summed](of: db.Expr[V]) -> db.Expr[Option[V]] {
+  let of_type: Option[V] = None
+  db.expr(V.sum_of(of_type, of.sql()))
+}
 
 // ------------------------------------------------------------------- select
 
 /// A `select` that does not say its tables yet. `T` is what a row is read as.
 pub opaque struct Select[T] {
   columns: Array[db.Sql]
+  distinct: Bool
 }
 
 /// A `select` from tables of the database `D`, whose rows are `T`s.
@@ -249,14 +265,17 @@ struct Parts derives With {
 /// each field, `PerPlan.columns(plan: c.plan, orders: qb.count())`. For a few
 /// columns no struct is needed: `select((o.id, o.total))` reads each row as an
 /// `(Int, Int)`, and `select(o.id)` as an `Int`.
-pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns() }
+pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false }
+
+/// `select distinct`: each row that is the same once.
+pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true }
 
 impl[T] Select[T] {
   /// The first table: `let o = Order.as("o")`, and `from(o)`.
   pub fn from[D, C: db.Source[D]](self, table: C) -> Query[D, T] = Query {
     columns: self.columns,
     source: table.source(),
-    parts: Parts { distinct: false, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
+    parts: Parts { distinct: self.distinct, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
   }
 }
 
@@ -281,8 +300,6 @@ impl[D, T] Query[D, T] {
   pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)))
   /// Without the first `n` rows.
   pub fn offset(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_offset(n))
-  /// Each row that is the same once.
-  pub fn distinct(self) -> Query[D, T] = self.but(self.parts.with_distinct(true))
   fn but(self, p: Parts) -> Query[D, T] = Query { columns: self.columns, source: self.source, parts: p }
   // Without its order and its page, which do not change how many rows there are.
   fn unpaged(self) -> db.Sql {
@@ -366,11 +383,10 @@ pub fn update[D, C: db.Source[D]](table: C) -> Update[D] = Update { table: table
 pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D] = Unbounded { head: Some(t"delete from ${table.source()}") }
 
 impl[D] Insert[D] {
-  /// One row. A column that is not set has its default; one that has none and may
-  /// not be null is the database's error.
-  pub fn values(self, row: Array[Assignment]) -> Change[D] = Change { head: inserted(self.table, [row]), wheres: [] }
-  /// A row for each of `items`. With no items nothing is sent, and no row inserted.
-  pub fn each[R](self, items: Array[R], row: fn(R) -> Array[Assignment]) -> Change[D] = Change { head: inserted(self.table, items.map(row)), wheres: [] }
+  /// The rows, each the columns it sets: `values([[c.plan.to("pro")]])` is one.
+  /// A column that a row does not set has its default; one that has none and may
+  /// not be null is the database's error. With no rows nothing is sent.
+  pub fn values(self, rows: Array[Array[Assignment]]) -> Change[D] = Change { head: inserted(self.table, rows), wheres: [] }
 }
 
 impl[D] Update[D] {
@@ -523,7 +539,7 @@ pub fn text_field[V: Textual + json.FromJson + Hole[db.Part]](name: String, colu
   order: column.sql(),
   condition: fn(op: String, value: json.Value) -> Result[db.Expr[Bool], String] {
     match op {
-      "contains" => Ok(column.lower().contains(text_of(value)?.to_lower()))
+      "contains" => Ok(column.lower().like("%" + db.like_exact(text_of(value)?.to_lower()) + "%"))
       "starts_with" => Ok(column.lower().starts_with(text_of(value)?.to_lower()))
       _ => compared(column, op, value)
     }
@@ -542,7 +558,7 @@ fn compared[V: json.FromJson + Hole[db.Part]](column: db.Expr[V], op: String, va
   "le" => Ok(column.le(read_value(value)?))
   "gt" => Ok(column.gt(read_value(value)?))
   "ge" => Ok(column.ge(read_value(value)?))
-  "in" => Ok(column.among(read_value(value)?))
+  "in" => Ok(column.in(read_value(value)?))
   "null" => {
     let null: Bool = read_value(value)?
     Ok(if null { column.is_null() } else { column.is_not_null() })

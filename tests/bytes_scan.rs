@@ -7,8 +7,12 @@
 
 /// The module of `src`, whose `scan` may call what only the prelude may.
 fn compile(src: &str) -> Vec<u8> {
-    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["scan", "skip"])
-        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    let typed = ayu::check_with_prelude_fns(
+        src,
+        ayu::Mode::Build,
+        &["scan", "skip", "text", "ascii", "either"],
+    )
+    .unwrap_or_else(|e| panic!("compile error: {e}"));
     ayu::generate_with(&typed, ayu::codegen::Options::default())
 }
 
@@ -160,6 +164,88 @@ fn sixteen_at_a_time_finds_what_one_at_a_time_finds() {
         );
     }
     assert_eq!(call(&wasm, "places", &[]), 0);
+}
+
+/// The scan std/json makes of each string, which has a function of its own:
+/// the bounds are known where it is compiled.
+const TEXT: &str = r#"
+fn text(b: Bytes, from: Int) -> Int = b.raw_scan(from, 34, 92, 32, 256)
+fn ascii(b: Bytes, from: Int) -> Int = b.raw_scan(from, 34, 92, 32, 128)
+fn either(b: Bytes, from: Int, low: Bool) -> Int = b.raw_scan(from, 34, 92, 32, if low { 128 } else { 256 })
+
+fn slow(b: Bytes, from: Int, hi: Int) -> Int {
+  var i = if from < 0 { 0 } else { from }
+  while i < b.len() {
+    let c = b.at(i)
+    if c == 34 || c == 92 || c < 32 || c >= hi {
+      return i
+    }
+    i = i + 1
+  }
+  b.len()
+}
+
+// One byte among plain ones, at every place of every length to 80, from
+// every start and from before the first: `byte` is each that ends a text,
+// and each next to one that does.
+pub fn places(byte: Int) -> Int {
+  var wrong = 0
+  for len in 0..81 {
+    for at in 0..len + 1 {
+      var b = Bytes.new()
+      for k in 0..len {
+        b = b.push(if k == at { byte } else { 65 })
+      }
+      for start in 0..len + 4 {
+        let from = start - 2
+        let (high, low) = (slow(b, from, 256), slow(b, from, 128))
+        if text(b, from) != high || either(b, from, false) != high { wrong = wrong + 1 }
+        if ascii(b, from) != low || either(b, from, true) != low { wrong = wrong + 1 }
+      }
+    }
+  }
+  wrong
+}
+"#;
+
+#[test]
+fn a_texts_end_is_found_as_one_at_a_time_finds_it() {
+    let wasm = compile(TEXT);
+    for byte in [0, 31, 32, 33, 34, 35, 91, 92, 93, 127, 128, 255] {
+        assert_eq!(call(&wasm, "places", &[byte]), 0, "byte {byte}");
+    }
+}
+
+/// A module has the function it calls, and not the other; bounds that are
+/// not known, or that no byte has, are the general one's.
+#[test]
+fn only_the_scan_that_is_called_is_in_the_module() {
+    let has = |scan: &str| {
+        let src = format!(
+            "fn scan(b: Bytes, n: Int) -> Int = {scan}\n\
+             pub fn f(n: Int) -> Int = scan(Bytes.new().push(n % 256), n)\n"
+        );
+        let wasm = compile(&src);
+        // (A name in the name section has its length before it.)
+        let named = |name: &str| {
+            let name = [&[name.len() as u8], name.as_bytes()].concat();
+            wasm.windows(name.len()).any(|w| w == name)
+        };
+        (named("ayu.bytes_scan"), named("ayu.bytes_scan_text"))
+    };
+    assert_eq!(has("b.raw_scan(0, 34, 92, 32, 256)"), (false, true));
+    assert_eq!(has("b.raw_scan(n, 34, 92, 32, 1)"), (false, true));
+    for general in [
+        "b.raw_scan(0, 34, 92, 32, n)",
+        "b.raw_scan(0, 34, 92, 32, 0)",
+        "b.raw_scan(0, 34, 92, 32, 257)",
+        "b.raw_scan(0, 34, 92, 32, if n > 3 { 128 } else { 300 })",
+        "b.raw_scan(0, 44, 34, 14, 256)",
+        "b.raw_scan(0, n, 92, 32, 256)",
+    ] {
+        assert_eq!(has(general), (true, false), "{general}");
+    }
+    assert_eq!(has("b.len()"), (false, false));
 }
 
 const UTF8: &str = r#"

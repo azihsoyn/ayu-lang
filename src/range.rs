@@ -172,15 +172,15 @@ const GIVEN_ROUNDS: usize = 64;
 /// 20 and it stops at 0.
 ///
 /// A function that anything but a call in the program can start is given
-/// anything: one that is exported (`pub`, a test, the readiness check), one
-/// that is spawned, and a closure. For the others, the interval of each
-/// parameter starts empty (the function is not called) and grows to hold the
-/// arguments of each call found in a function that is itself called, until
-/// nothing grows: then every call, in a function whose parameters are in
-/// their intervals, gives arguments that are in theirs, and the functions
-/// that start from outside are given anything, so no call that runs gives
-/// an argument outside. What functions return is `returns`, found with any
-/// arguments, so it holds whatever these are.
+/// anything: one that is exported (`pub`, a test, a test's case, the
+/// readiness check), one that is spawned, and a closure. For the others, the
+/// interval of each parameter starts empty (the function is not called) and
+/// grows to hold the arguments of each call found in a function that is
+/// itself called, until nothing grows: then every call, in a function whose
+/// parameters are in their intervals, gives arguments that are in theirs, and
+/// the functions that start from outside are given anything, so no call that
+/// runs gives an argument outside. What functions return is `returns`, found
+/// with any arguments, so it holds whatever these are.
 ///
 /// A call the analysis did not follow to the end (in code it finds is not
 /// reached, or in a function too big for it) gives anything.
@@ -218,7 +218,7 @@ fn given(
             }
         }
         calls.push(found);
-        if f.export || f.ready || f.test.is_some() || f.closure {
+        if f.export || f.ready || f.test.is_some() || f.case_of.is_some() || f.closure {
             wild.push(i);
         }
         for g in wild {

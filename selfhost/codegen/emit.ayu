@@ -261,6 +261,7 @@ fn branch(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty) -> wasm.Code = if has_
 
 fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EInt(n) => c.i64_const(n),
+  ir.EFloat(text) => float_const(c, text, e.ty),
   ir.EChar(n) => c.i32_const(n),
   ir.EBool(b) => c.i32_const(if b { 1 } else { 0 }),
   ir.EUnit => c,
@@ -348,6 +349,39 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EHole => fail(cx, c, e),
   // (`missing` has turned these down.)
   _ => c.unreachable(),
+}
+
+// The number nearest to what is written, which is not below zero. (A Float32
+// is the one nearest to that Float.)
+fn float_const(c: wasm.Code, text: String, t: typeck.Ty) -> wasm.Code {
+  let x = text.to_float().unwrap_or(0.0)
+  if t == typeck.TyFloat32 { c.f32_const(float_bits(x.to_float32().to_float(), 23, -149)) } else { c.f64_const(float_bits(x, 52, -1074)) }
+}
+
+// The bits of `x`, which is not below zero, with `digits` of them after the
+// point and `least` the exponent of the smallest number. Doubling and
+// halving change the exponent alone, so `x` is made a whole number exactly.
+fn float_bits(x: Float, digits: Int, least: Int) -> Int {
+  let one = 1.shift_left(digits)
+  if x == 0.0 {
+    return 0
+  }
+  if x / 2.0 == x {
+    // Infinity, which a Float32 is past its largest.
+    return ((1 - least - digits) * 2 + 1).shift_left(digits)
+  }
+  var whole = x
+  var exponent = 0
+  while whole < one.to_float() && exponent > least {
+    whole = whole * 2.0
+    exponent = exponent - 1
+  }
+  while whole >= one.to_float() * 2.0 {
+    whole = whole / 2.0
+    exponent = exponent + 1
+  }
+  let n = whole.to_int()
+  if n < one { n } else { (exponent - least + 1).shift_left(digits).bit_or(n - one) }
 }
 
 // Memory taken for a value that a way out of the loop leaves unmade.

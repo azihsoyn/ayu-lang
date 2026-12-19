@@ -10109,7 +10109,7 @@ shows what makes the language different. The features are then deepened afterwar
        live at once made one;
      - done: the functions every program's code calls, for a module without threads (`selfhost/codegen`);
      - done: the code of a program's functions (`selfhost/codegen`), for programs without
-       tasks, `Secret`, float literals and benchmarks. The compiler compiles itself, and the
+       tasks, `Secret` and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;
      - remaining: those errors and programs, and the rest of what makes a program fast
        (small structs without a box).

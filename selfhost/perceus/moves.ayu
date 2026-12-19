@@ -158,7 +158,7 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       let (y, live) = walk(p, v, killed(after, i), mark)
       (put(ir.ESet(i, y)), live)
     },
-    ir.EInt(_) | ir.EFloat | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole | ir.EDebug | ir.ECaseValue => (e, after),
+    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole | ir.EDebug | ir.ECaseValue => (e, after),
     ir.ECall(g, xs) => {
       let (ys, live) = walk_args(p, borrowed_args(e, p.params), counted, xs, after, mark)
       (put(ir.ECall(g, ys)), live)

@@ -43,7 +43,27 @@ pub enum TyKind {
 pub struct Types {
     kinds: Vec<TyKind>,
     ids: HashMap<TyKind, Ty>,
+    /// The enums held in one 64-bit word (see [`Word`]).
+    pub words: Vec<Word>,
 }
+
+/// An enum of variants with at most one field, one an Int and one a Float,
+/// that is held in one 64-bit word wherever it is: below 2^49, the address
+/// of its cell; from [`WORD_INT`] on, an Int of 51 bits; between them, the
+/// bits of a Float plus 2^49. An Int that does not fit has a cell.
+#[derive(Clone, Copy, Debug)]
+pub struct Word {
+    pub adt: usize,
+    pub int: i32,
+    pub float: i32,
+}
+
+/// Words from here on (unsigned) are Ints.
+pub const WORD_INT: i64 = 0xFFF8_0000_0000_0000_u64 as i64;
+/// What is added to a Float's bits; words below it are addresses.
+pub const WORD_FLOAT: i64 = 1 << 49;
+/// The one NaN a word holds: no program can read a NaN's other bits.
+pub const WORD_NAN: i64 = 0x7FF8_0000_0000_0000;
 
 impl Types {
     pub const INT: Ty = Ty(0);
@@ -64,6 +84,7 @@ impl Types {
         let mut t = Types {
             kinds: Vec::new(),
             ids: HashMap::new(),
+            words: Vec::new(),
         };
         for k in [
             TyKind::Int,
@@ -91,6 +112,22 @@ impl Types {
         self.kinds.push(kind.clone());
         self.ids.insert(kind, ty);
         ty
+    }
+
+    /// Whether values of `ty` are held in one word (see [`Word`]).
+    pub fn is_word(&self, ty: Ty) -> bool {
+        self.word(ty).is_some()
+    }
+
+    /// How values of `ty` are held in one word, if they are.
+    pub fn word(&self, ty: Ty) -> Option<Word> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let TyKind::Adt(adt, _) = self.kind(ty) else {
+            return None;
+        };
+        self.words.iter().find(|w| w.adt == *adt).copied()
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {

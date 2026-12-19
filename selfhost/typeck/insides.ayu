@@ -253,6 +253,6 @@ fn measure(fx: Fx, st: St, body: parser.Expr, s: parser.Span) -> Result[(St, TEx
 }
 
 fn measured(st: St) -> St =
-  St { measured: true, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: true, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 fn one_expr(t: TExpr) -> List[TExpr] = Cons(t, Nil)

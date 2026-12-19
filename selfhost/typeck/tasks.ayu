@@ -194,7 +194,7 @@ fn mark_join(fx: Fx, st: St, joined_to: TExpr, result: Ty, s: parser.Span) -> Re
     return Ok((st, joined_to))
   }
   let inside = with_scopes(st, Cons(Map.new(), st.scopes))
-  let (declared, tmp) = declare_local(inside, "?joined", joined_to.ty, false)
+  let (declared, tmp) = declare_local(inside, "?joined", joined_to.ty, false, s)
   let set = TExpr { kind: XSet(tmp, joined_to), ty: TyUnit, span: s }
   let pat = fn(kind: parser.PatternKind) -> parser.Pattern { parser.Pattern { kind: kind, span: s } }
   let ctor = fn(name: String, x: parser.Expr) -> parser.Expr { written(parser.ECtor(name, Cons(x, Nil)), s) }
@@ -220,7 +220,7 @@ fn chan_loop(fx: Fx, st: St, value: TExpr, t: Ty, pat: parser.Pattern, body: par
       ("?item", block_of(Nil, written(parser.EMatch(var_of("?item", s), Cons(only, Nil)), s), s))
     },
   }
-  let (declared, v) = declare_local(with_scopes(kept, Cons(Map.new(), kept.scopes)), name, element(t), false)
+  let (declared, v) = declare_local(with_scopes(kept, Cons(Map.new(), kept.scopes)), name, element(t), false, s)
   let (looped, pass) = block(fx, with_loops(declared, declared.loops + 1), inner)?
   let done = with_loops(with_scopes(looped, kept.scopes), kept.loops)
   Ok((done, TExpr { kind: XTask("each", Cons(v, tmps), two_of(value, pass)), ty: TyUnit, span: s }))
@@ -256,7 +256,7 @@ fn select_expr(fx: Fx, st: St, arms: List[parser.SelectArm], otherwise: Option[p
     let (with_n, n) = new_local(with_ch, TyInt)
     let inside = with_scopes(with_n, Cons(Map.new(), with_n.scopes))
     let (bound, value) = match a.bind {
-      Some(name) => declare_local(inside, name, element(t), false),
+      Some(name) => declare_local(inside, name, element(t), false, a.span),
       None => new_local(inside, element(t)),
     }
     let (done, body) = expr(fx, bound, a.body)?

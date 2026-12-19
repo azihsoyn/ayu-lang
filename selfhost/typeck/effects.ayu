@@ -12,7 +12,7 @@ struct Least {
 }
 
 fn with_least(st: St, least: Map[Int, Least]) -> St =
-  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: least, cx: st.cx }
 
 // New type arguments for the type `def`; the last of a struct with a
 // capability variable is open.

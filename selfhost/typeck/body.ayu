@@ -121,6 +121,10 @@ struct Local {
 struct St {
   // A bench's `measure` has been seen.
   measured: Bool
+  // The name of each local that has one, and where it is declared.
+  named: Map[Int, (String, parser.Span)]
+  // Where the variables for type arguments come from (`undecided.ayu`).
+  origins: Array[TypeArg]
   // The variables in scope, the innermost block's first.
   scopes: List[Map[String, Local]]
   // Every local's type.
@@ -151,14 +155,14 @@ fn effects_named(fx: Fx, e: List[Int]) -> String = show_effects(fx.g.caps, e)
 
 // ------------------------------------------------------------------ locals
 
-fn declare_local(st: St, name: String, ty: Ty, mutable: Bool) -> (St, Int) {
+fn declare_local(st: St, name: String, ty: Ty, mutable: Bool, s: parser.Span) -> (St, Int) {
   let index = st.locals.len()
   let v = Local { index: index, ty: ty, mutable: mutable }
   let scopes = match st.scopes {
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { measured: st.measured, scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
+  (St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -171,7 +175,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { measured: st.measured, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
+  (St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
@@ -225,8 +229,11 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
   _ => false,
 }
 
+fn with_origin(st: St, origins: Array[TypeArg]) -> St =
+  St { measured: st.measured, named: st.named, origins: origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -396,7 +403,7 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { measured: st.measured, scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  var now = St { measured: st.measured, named: st.named, origins: st.origins, scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -417,7 +424,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { measured: now.measured, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
+  Ok((St { measured: now.measured, named: now.named, origins: now.origins, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -440,7 +447,7 @@ fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
     }
     // Declared after the initializer, so that `let x = x + 1` reads the
     // outer `x`.
-    let (with_it, index) = declare_local(after, l.name, ty, l.mutable)
+    let (with_it, index) = declare_local(after, l.name, ty, l.mutable, l.span)
     let (done, kept) = if l.mutable { (with_it, value) } else { alias_companion(fx, with_it, index, value) }
     Ok((done, TExpr { kind: XSet(index, kept), ty: TyUnit, span: l.span }))
   },
@@ -710,7 +717,7 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
 // a `match` on the value, kept in a local.
 fn element_of(fx: Fx, st: St, obj: TExpr, name: String, at: Int, n: Int, s: parser.Span) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  let (kept, tmp) = declare_local(with_scopes(st, Cons(Map.new(), outer)), "?whole", obj.ty, false)
+  let (kept, tmp) = declare_local(with_scopes(st, Cons(Map.new(), outer)), "?whole", obj.ty, false, s)
   let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
   var subs: Array[parser.Pattern] = []
   for i in 0..n {
@@ -858,7 +865,7 @@ fn print_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.S
 // A call of the function `fi` with arguments that are checked already.
 fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let sig = fx.g.sigs.at(fi)
-  let (began, targs) = fresh(st, sig.decl.generics.len())
+  let (began, targs) = type_args(fx, st, fi, s)
   var now = began
   var want = sig.params
   for x in given {
@@ -886,9 +893,8 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
 fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let sig = fx.g.sigs.at(fi)
   let d = sig.decl
-  // Markup's message type, if nothing decides it, is decided in the end.
-  let bounded = d.name == markup_element() || sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
-  let (began, made) = fresh(st, d.generics.len())
+  let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
+  let (began, made) = if self_type.is_some() { fresh(st, d.generics.len()) } else { type_args(fx, st, fi, s) }
   let targs = match (self_type, d.generics, made) {
     (Some(t), Cons("Self", _), Cons(_, rest)) => Cons(t, rest),
     _ => made,
@@ -962,7 +968,8 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
           if makes_template(fx, fi) {
             return wrong(s, "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)")
           }
-          return call_sig(fx, st, fi, name, None, args, None, s)
+          let (began, on) = self_named(fx, st, named, t, s)?
+          return call_for(fx, began, fi, name, Some(on), None, args, None, s)
         },
         None => {},
       }
@@ -1149,7 +1156,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
   let by_prelude = fn(name: String) -> Result[(St, TExpr), Stop] {
     match own_prelude_fn(fx, name) {
       Some(fi) => text(XCall(fi, Cons(t, Nil))),
-      None => todo("a Float as text without the prelude's function"),
+      None => wrong(s, "a Float in a string needs the prelude's '${name}', which is left out because this program defines a trait that the prelude's uses (`Ord` or `Eq`); give that trait another name"),
     }
   }
   match have {
@@ -1184,13 +1191,6 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
   }
 }
 
-fn markup_element() -> String = "std/html.element"
-
-fn is_var(t: Ty) -> Bool = match t {
-  TyVar(_) => true,
-  _ => false,
-}
-
 // What `Todo` calls an expression that is not checked yet.
 fn kind_name(k: parser.ExprKind) -> String = match k {
   _ => "a test's part",
@@ -1203,7 +1203,7 @@ fn kind_name(k: parser.ExprKind) -> String = match k {
 fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
   let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from }
-  var st = St { measured: false, scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
+  var st = St { measured: false, named: Map.new(), origins: [], scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {
@@ -1212,7 +1212,7 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
     }
     match types {
       Cons(t, rest) => {
-        let (after, _) = declare_local(st, p.name, t, false)
+        let (after, _) = declare_local(st, p.name, t, false, p.span)
         st = after
         types = rest
       },
@@ -1254,23 +1254,15 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
       None => {},
     }
   }
-  // Markup without an event, not where an `Html[M]` is expected, is an
-  // `Html[()]` (SPEC §10.4).
-  for c in fitted.bounded {
-    let d = g.sigs.at(c.callee).decl
-    if d.name == markup_element() {
-      for (name, t) in d.generics.zip(c.targs) {
-        if name == "M" && is_var(settled(vars, t)) {
-          vars = unify(vars, t, TyUnit).0
-        }
-      }
-    }
+  let done = settle_effects(fx, default_messages(fx, with_vars(fitted, vars)))?
+  decided_locals(fx, done, done.locals, done.named, Cons(body, contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 })))?
+  decided_expr(fx, done, body)?
+  for (_, c) in contracts {
+    decided_expr(fx, done, c)?
   }
-  let done = settle_effects(fx, with_vars(fitted, vars))?
-  for v in 0..done.vars.len() {
-    if has_vars(settled(done.vars, TyVar(v))) {
-      return todo("a type that nothing decides")
-    }
+  for c in done.cx.closures {
+    decided_locals(fx, done, c.locals, c.named, Cons(c.body, Nil))?
+    decided_expr(fx, done, c.body)?
   }
   for c in done.bounded {
     let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(done.vars, t)) })

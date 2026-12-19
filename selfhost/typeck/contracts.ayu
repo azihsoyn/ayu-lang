@@ -102,7 +102,7 @@ fn dump_checked(g: Globals, c: Checked) -> String {
 }
 
 fn with_loops(st: St, loops: Int) -> St =
-  St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 
 // `while`: each `invariant` is checked where the condition is, and what
 // `decreases` gives is kept in locals and compared with the pass before.

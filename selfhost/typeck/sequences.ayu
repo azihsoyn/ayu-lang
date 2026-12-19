@@ -170,7 +170,7 @@ fn seq_match(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], on_param: B
     let apart = parser.Arm { pat: parser.Pattern { kind: parser.PStruct(slice, fields), span: s }, guard: None, body: body, span: s }
     parser.Block { stmts: Nil, tail: Some(written(parser.EMatch(var_of("?seq", s), Cons(apart, Nil)), s)), span: s }
   }
-  let (declared, tmp) = declare_local(with_scopes(valued, Cons(Map.new(), valued.scopes)), "?seq", ty, false)
+  let (declared, tmp) = declare_local(with_scopes(valued, Cons(Map.new(), valued.scopes)), "?seq", ty, false, s)
   let set = TExpr { kind: XSet(tmp, value), ty: TyUnit, span: s }
   let (done, t) = block(fx, declared, whole)?
   Ok((with_scopes(done, valued.scopes), TExpr { kind: XBlock(Cons(set, Nil), Some(t)), ty: t.ty, span: s }))

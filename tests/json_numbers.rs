@@ -267,3 +267,91 @@ test "a byte that is no digit, at each place" {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }
 }
+
+/// One digit is told from the byte after it, without the loop that reads
+/// more. A reader with such a path gets wrong what that byte makes of it: a
+/// digit after a first 0, a point or an exponent with nothing behind it, or
+/// the end of the text. So each digit is put before each ASCII byte.
+#[test]
+fn one_digit_is_told_by_the_byte_after_it() {
+    let results = tests(
+        r#"
+import "std/json"
+
+fn of_byte(c: Int) -> String = "".to_bytes().push(c).decode_utf8().unwrap_or("?")
+
+fn items(text: String) -> Option[Array[json.Value]] = match json.parse(text) {
+  Ok(json.Array(xs)) => Some(xs)
+  _ => None
+}
+
+fn whole(negative: Bool, n: Int) -> json.Value = json.Int(if negative { -n } else { n })
+
+fn float(text: String) -> Option[Array[json.Value]] = match text.to_float() {
+  Some(x) => Some([json.Float(x)])
+  None => None
+}
+
+// What `[` `d` `c` `]` holds.
+fn at_the_end(negative: Bool, d: Int, c: Int) -> Option[Array[json.Value]] =
+  if c == 9 || c == 10 || c == 13 || c == 32 {
+    Some([whole(negative, d)])
+  } else if 48 <= c && c <= 57 && d != 0 {
+    Some([whole(negative, d * 10 + c - 48)])
+  } else {
+    None
+  }
+
+// What `[` `d` `c` `5` `]` holds.
+fn before_a_five(negative: Bool, d: Int, c: Int, text: String) -> Option[Array[json.Value]] =
+  if c == 44 {
+    Some([whole(negative, d), json.Int(5)])
+  } else if c == 46 || c == 69 || c == 101 {
+    float(text)
+  } else if 48 <= c && c <= 57 && d != 0 {
+    Some([whole(negative, d * 100 + (c - 48) * 10 + 5)])
+  } else {
+    None
+  }
+
+test "each digit before each byte" {
+  var wrong = ""
+  for negative in [false, true] {
+    for d in 0..10 {
+      for c in 0..128 {
+        let t = (if negative { "-" } else { "" }) + "${d}" + of_byte(c)
+        // (With and without eight bytes after the number.)
+        for room in ["", "          "] {
+          if wrong == "" && items("[" + t + "]" + room) != at_the_end(negative, d, c) {
+            wrong = "${t} (byte ${c}) at the end"
+          }
+          if wrong == "" && items("[" + t + "5]" + room) != before_a_five(negative, d, c, t + "5") {
+            wrong = "${t}5 (byte ${c})"
+          }
+        }
+      }
+    }
+  }
+  assert_eq(wrong, "")
+}
+
+test "one digit is the whole text, or the text is cut off after it" {
+  for d in 0..10 {
+    assert_eq(json.parse("${d}").ok(), Some(json.Int(d)))
+    assert_eq(json.parse("-${d}").ok(), Some(json.Int(0 - d)))
+    for end in [".", "e", "E", "e+", "e-", "-"] {
+      assert(json.parse("${d}" + end).is_err())
+      assert(json.parse("-${d}" + end).is_err())
+    }
+    assert(json.parse("[${d}").is_err())
+  }
+  assert(json.parse("-").is_err())
+  assert(json.parse("[-]").is_err())
+}
+"#,
+    );
+    assert_eq!(results.len(), 2);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}

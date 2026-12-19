@@ -494,10 +494,10 @@ fn tasks_call_at_the_same_time_on_both_runtimes() {
 
 #[test]
 fn a_refused_connection_is_connect() {
-    let port = {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
-    };
+    // Not a port that was bound and closed again: the system may give that one
+    // to the server of a test that runs at the same time, which then answers.
+    // It gives out none this low, and nothing listens on it.
+    let port = 1;
     let src = program(&[
         format!("http.fetch(\"http://127.0.0.1:{port}/x?token=abc\")"),
         format!("http.client().public_only().get(\"http://127.0.0.1:{port}/\")"),

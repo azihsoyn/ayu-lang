@@ -460,6 +460,26 @@ pub fn main() with Stdio {
     assert_eq!(found(&dir), []);
 }
 
+/// The fields of a table's struct are its columns, which statements use: they
+/// are not reported. Those of a struct that only reads rows still are.
+#[test]
+fn the_columns_of_a_table_are_not_unread_fields() {
+    let dir = project(
+        "unread-column",
+        "import \"std/db\"\n\n\
+         @table(\"orders\")\nstruct Order derives Table, Row {\n  id: Int\n  total: Int\n}\n\n\
+         struct Sum derives Row {\n  total: Int\n}\n\n\
+         fn f(pool: db.Pool[db.Main]) -> Result[Int, db.Error] with Db {\n  \
+           let a: Array[Order] = pool.rows(t\"select id, total from orders\")?\n  \
+           let b: Array[Sum] = pool.rows(t\"select total from orders\")?\n  \
+           Ok(a.len() + b.len())\n}\n\n\
+         pub fn main() with Db, Stdio = match db.open(Secret.new(\"\")) {\n  \
+           Ok(pool) => print(\"${f(pool)}\")\n  Err(e) => print(\"${e}\")\n}\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(10, 3, "unread_field")]);
+}
+
 /// What a `Secret` held, compared with `==`: as it is, in a `Some`, in a
 /// text made with it, and through a `let`.
 #[test]

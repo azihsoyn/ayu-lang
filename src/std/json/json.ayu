@@ -834,10 +834,19 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
   }
   var items: Array[Value] = []
   while true {
-    // (Taken apart where it is read: a `Parsed` is never made, `element`
-    // returning its two fields.)
-    let Parsed { value: v, next: at } = element(b, i, depth)?
-    items = items.push(v)
+    // (A number is read without asking what else it may be. Each is taken
+    // apart and put in where it is read: a `Parsed` is never made.)
+    var at = i
+    let first = byte(b, i)
+    if first == 45 || is_digit(first) {
+      let Parsed { value: x, next: end } = number(b, i)?
+      items = items.push(x)
+      at = end
+    } else {
+      let Parsed { value: x, next: end } = element(b, i, depth)?
+      items = items.push(x)
+      at = end
+    }
     i = if byte(b, at) > 32 { at } else { skip_run(b, at) }
     let c = byte(b, i)
     if c == 93 {
@@ -1502,21 +1511,26 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
   if !is_digit(byte(b, i)) {
     return any_number(b, start)
   }
-  // Eight digits at once, where there is room for them
-  // (`-65.613616999999977` reads `61361699` so), as fast_float (Lemire, MIT,
-  // Apache 2.0 or Boost) and simdjson read them: a byte below `0` or above
-  // `9` sets a bit of the test, and each pair of digits, then each pair of
-  // those, is added up in the same word. (Written here, not called: a call
-  // for it cost more than the digits it saves.)
-  if m < 1000000000 && i + 8 <= b.len() {
+  // Up to eight digits at once, where there is room for a word, as fast_float
+  // (Lemire, MIT, Apache 2.0 or Boost) and simdjson read them (see
+  // `digit_run` and `digits_of`).
+  if n < 100000000 && i + 8 <= b.len() {
     let w = b.raw_word(i)
-    let high = -1085102592571150096
-    if w.bit_and(high).bit_or(w.wrapping_add(434041037028460038).bit_and(high).shift_right_unsigned(4)) == 3689348814741910323 {
-      let d = w.wrapping_sub(3472328296227680304)
-      let pairs = d.wrapping_mul(10).wrapping_add(d.shift_right_unsigned(8))
-      let mask = 1095216660735
-      let v = pairs.bit_and(mask).wrapping_mul(4294967296000100).wrapping_add(pairs.shift_right_unsigned(16).bit_and(mask).wrapping_mul(42949672960001)).shift_right_unsigned(32)
-      m = m * 100000000 + v
+    let k = digit_run(w)
+    if k > 0 && k < 8 {
+      // Most numbers end here (`0.006957`).
+      let after = byte(b, i + k)
+      if after == 101 || after == 69 {
+        return any_number(b, start)
+      }
+      // (Both are below 2^53, so the one division rounds once, to the
+      // nearest Float.)
+      let ten = ten_to(k)
+      let x = (n * ten + digits_of(w, k)).to_float() / ten.to_float()
+      return Ok(Parsed { value: Float(if negative { -x } else { x }), next: i + k })
+    }
+    if k == 8 {
+      m = n * 100000000 + digits_of(w, 8)
       kept = kept + 8
       i = i + 8
     }

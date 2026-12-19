@@ -5,7 +5,7 @@ import "parser"
 
 // What `name`, a type, hides from the function being checked.
 fn foreign_insides(fx: Fx, name: String) -> Option[Insides] = match facts_of(fx, name).insides {
-  Some(ins) if ins.package != fx.sig.decl.package => Some(ins),
+  Some(ins) if ins.package != (if fx.in_prelude { "prelude" } else { fx.sig.decl.package }) => Some(ins),
   _ => None,
 }
 

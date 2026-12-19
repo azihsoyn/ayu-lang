@@ -1697,7 +1697,7 @@ fn declarations_agree_with_packages() {
 
 /// The bodies of the main package's functions as the Rust type checker
 /// checks them (`typeck::bodies`), or the error that comes before them.
-fn rust_bodies(path: &Path) -> String {
+fn rust_bodies(path: &Path, all: bool) -> String {
     let mut program = match ayu::package::load(path, &mut Vec::new()) {
         Ok(program) => program,
         Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
@@ -1705,7 +1705,7 @@ fn rust_bodies(path: &Path) -> String {
     let typed = ayu::prepare(&mut program).and_then(|()| {
         ayu::lower_cases(&mut program)?;
         ayu::lower_for_tests(&mut program);
-        ayu::typeck::bodies(&program)
+        ayu::typeck::bodies(&program, all)
     });
     match typed {
         Ok(text) => text,
@@ -1716,12 +1716,16 @@ fn rust_bodies(path: &Path) -> String {
 /// Compares the bodies of every function that `selfhost/typeck` checks, and
 /// gives the differences, how many functions agree, and what the others
 /// (`todo`) wait for.
-fn compare_bodies(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String, usize>) {
-    let ours = run_selfhost("typeck", &["bodies"], files);
+fn compare_bodies(files: &[PathBuf], all: bool) -> (Vec<String>, usize, BTreeMap<String, usize>) {
+    let ours = run_selfhost(
+        "typeck",
+        &[if all { "all_bodies" } else { "bodies" }],
+        files,
+    );
     assert_eq!(ours.len(), files.len());
     let (mut diffs, mut same, mut waiting) = (Vec::new(), 0, BTreeMap::new());
     for (path, got) in files.iter().zip(&ours) {
-        let want = rust_bodies(path);
+        let want = rust_bodies(path, all);
         if want.lines().count() != got.lines().count() {
             diffs.push(format!("{}: not as many functions", path.display()));
             continue;
@@ -1743,6 +1747,36 @@ fn compare_bodies(files: &[PathBuf]) -> (Vec<String>, usize, BTreeMap<String, us
     (diffs, same, waiting)
 }
 
+/// The functions of the standard packages and the prelude, in a program that
+/// imports them all. The number only grows.
+#[test]
+fn bodies_agree_on_the_packages() {
+    let check = || {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/std");
+        let mut packages: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        packages.sort();
+        let imports: Vec<String> = packages
+            .iter()
+            .map(|p| format!("import \"std/{p}\"\n"))
+            .collect();
+        let program = imports.concat();
+        with_case_files("packages", &[&program], |files| compare_bodies(files, true))
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} functions of the packages agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 2420, "only {same} functions agree");
+}
+
 /// Every function in the repository whose body the Ayu checker does all of
 /// has the Rust compiler's typed tree. The number only grows.
 #[test]
@@ -1750,7 +1784,7 @@ fn bodies_agree_on_the_repository() {
     // A debug build's checker takes more stack than a test's thread has.
     let (diffs, same, waiting) = std::thread::Builder::new()
         .stack_size(256 << 20)
-        .spawn(|| compare_bodies(&repository_files()))
+        .spawn(|| compare_bodies(&repository_files(), false))
         .unwrap()
         .join()
         .unwrap();
@@ -2199,7 +2233,8 @@ fn bodies_agree_on_edge_cases() {
         // not done yet
         "fn f(xs: List[Int]) -> Int = xs.len()",
     ];
-    let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);
+    let (diffs, same, waiting) =
+        with_case_files("bodies", &cases, |files| compare_bodies(files, false));
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert_eq!(waiting.values().sum::<usize>(), 0, "{same}: {waiting:#?}");
 }

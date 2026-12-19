@@ -110,7 +110,14 @@ fn host_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   if name == "sleep" {
     return sleep_call(fx, st, args, s)
   }
-  match host_fn(name) {
+  match provenance(fx) {
+    Some(p) if fx.in_prelude && (name == "error_provenance" || name == "error_with") => return provenance_call(fx, st, p, args, s),
+    _ => {},
+  }
+  match (match host_fn(name) {
+    Some(f) => Some(f),
+    None => own_host_fn(fx, name),
+  }) {
     Some(f) => {
       let (after, given) = arguments(fx, st, name, f.params, args, s)?
       let ready = require(fx, after, f.needs, name, s)?
@@ -133,7 +140,7 @@ fn host_result(fx: Fx, st: St, f: HostFn, given: List[TExpr], s: parser.Span) ->
   let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
   let call = e(XBuiltin(f.name, given), f.ret)
   let fails = match f.name {
-    "Listen" | "ListenOn" | "Accept" | "Read" | "Write" | "ReadBytes" | "WriteBytes" => true,
+    "Listen" | "ListenOn" | "Accept" | "TlsAccept" | "Read" | "Write" | "ReadBytes" | "WriteBytes" => true,
     _ => false,
   }
   if !fails {

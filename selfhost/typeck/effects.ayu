@@ -118,12 +118,20 @@ fn gives_variable(t: Ty, x: Int) -> Bool = match t {
   _ => false,
 }
 
+// Whether `f`, which is the prelude's, is a function of the host that only
+// observes the program (`assert_scales`) or gives a `for` test its inputs:
+// calling it needs no capability.
+fn observes_only(f: parser.FnDecl) -> Bool = match f.body.kind {
+  parser.EHole(h) => h == " extern ayu:scale" || h == " extern ayu:gen",
+  _ => false,
+}
+
 // The capabilities that a call of `fi` needs and the type it gives, its
 // capability variables being what the arguments bind them to, from `pre`.
 fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], ret: Ty, pre: Map[Int, List[Int]]) -> Result[(St, List[Int], Ty), Stop] {
   let sig = fx.g.sigs.at(fi)
   if sig.decl.effect_params.is_empty() {
-    return Ok((st, sig.effects, ret))
+    return Ok((st, if fi >= fx.prelude_from && observes_only(sig.decl) { Nil } else { sig.effects }, ret))
   }
   let pairs = params.zip(given)
   var bound = pairs.fold(pre, fn(now: Map[Int, List[Int]], x: (Ty, TExpr)) -> Map[Int, List[Int]] { collect_bounds(st.vars, x.0, x.1.ty, now) })

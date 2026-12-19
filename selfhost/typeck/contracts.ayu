@@ -17,7 +17,7 @@ struct Checked {
 // The contracts see only the parameters, and `result` in an `ensures`.
 fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)]), Stop] {
   let d = fx.sig.decl
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: None, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude }
   var now = st
   var out: Array[(String, TExpr)] = []
   // The local of `result`, which every `ensures` shares.
@@ -107,7 +107,7 @@ fn with_loops(st: St, loops: Int) -> St =
 // `while`: each `invariant` is checked where the condition is, and what
 // `decreases` gives is kept in locals and compared with the pass before.
 fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], body: parser.Block, s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude }
   var now = st
   var checks: Array[TExpr] = []
   var measure: Option[(TExpr, parser.Span)] = None
@@ -155,7 +155,10 @@ fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], 
 // A value of a struct with a `where` clause: its fields are kept in locals,
 // which the function that requires the conditions is called with first.
 fn checked_struct(fx: Fx, st: St, name: String, ty: Ty, fields: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let check = match fx.g.fn_names.get("invariant ${name}") {
+  // Only the struct's package builds one.
+  let pkg = fx.sig.decl.package
+  let own = "invariant ${last_part(name)}"
+  let check = match fx.g.fn_names.get(if pkg == "" { own } else { "${pkg}:${own}" }) {
     Some(fi) => fi,
     None => return todo("a condition of another package's struct"),
   }

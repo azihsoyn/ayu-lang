@@ -276,6 +276,9 @@ fn resolve_effect(type_names: Map[String, Int], pkg: String, name: String, effec
 // ------------------------------------------------------------------- types
 
 // Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
+// The same of a type by its name in `Globals.adts`.
+pub fn is_a_tuple(name: String) -> Bool = is_tuple(name.split(":").last().unwrap_or(name))
+
 fn is_tuple(name: String) -> Bool =
   name == "Tuple2" || name == "Tuple3" || name == "Tuple4" || name == "Tuple5" || name == "Tuple6"
 

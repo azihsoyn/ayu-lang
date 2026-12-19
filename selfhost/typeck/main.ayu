@@ -36,7 +36,7 @@ pub fn main() with Stdio, Fs, Env {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
-    } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" {
+    } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" || stage == "linked" {
       let t = bodies_at(path, prelude, stage)
       if t != "" {
         print(t)
@@ -77,7 +77,8 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
 
 // The bodies of the program at `path`: in the stage `all_bodies` those of the
 // packages it imports and the prelude's too, and in `instances` the generic
-// functions' with the types they are called with.
+// functions' with the types they are called with. `linked` is the whole
+// program (`linked.ayu`).
 fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String with Fs =
   match load(path) {
     Ok(p) => bodies_of(p, prelude, stage),
@@ -120,7 +121,11 @@ fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> 
         _ => n,
       }
     })
-    if stage == "instances" { dump_instances(g, prelude_from) } else { dump_bodies(g, prelude_from, stage == "all_bodies") }
+    match stage {
+      "instances" => dump_instances(g, prelude_from),
+      "linked" => dump_linked(g, prelude_from),
+      _ => dump_bodies(g, prelude_from, stage == "all_bodies"),
+    }
   },
   Err(e) => e,
 }

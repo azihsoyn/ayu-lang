@@ -70,6 +70,8 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
   }
 }
 
+fn companions_of(st: St) -> List[Int] = st.companions.values().to_list()
+
 fn with_companion(st: St, variable: Int, companion: Int) -> St =
   St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions.insert(variable, companion), bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
 

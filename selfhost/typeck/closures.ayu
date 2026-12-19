@@ -10,6 +10,8 @@ struct Closure {
   effects: List[Int]
   locals: Array[Ty]
   named: Map[Int, (String, parser.Span)]
+  // The locals that hold an error's provenance.
+  companions: List[Int]
   body: TExpr
 }
 
@@ -195,7 +197,7 @@ fn look_up(st: St, name: String, s: parser.Span) -> Result[(St, Option[Local]), 
       let index = st.locals.len()
       let here = Local { index: index, ty: v.ty, mutable: false }
       let cx = ClosureState { captures: st.cx.captures.push((v.index, index, v.ty)), captured: st.cx.captured.insert(name, here), used: st.cx.used, closures: st.cx.closures, outer: Cons(after, rest) }
-      let taken = St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
+      let taken = St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
       Ok((taken, Some(here)))
     },
   }
@@ -455,7 +457,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
   }
   let whole = if loads.is_empty() { b } else { e(XBlock(loads.to_list(), Some(b)), b.ty) }
   let index = done.cx.closures.len()
-  let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, named: done.named, body: whole })
+  let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, named: done.named, companions: companions_of(done), body: whole })
   let back = St { measured: done.measured, named: around.named, origins: done.origins, scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, least: done.least, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
   let (kept, tmp) = new_local(back, ty)
   Ok((kept, e(XClosure(index, tmp, taken.to_list()), ty)))

@@ -14,7 +14,7 @@ use crate::effects::{Effect, Effects};
 use crate::error::{CompileError, Span};
 use crate::lang_version::Versions;
 use crate::types::{Ty, TyKind, Types};
-pub use bodies::{bodies, instances};
+pub use bodies::{bodies, instances, linked};
 use std::collections::{HashMap, HashSet};
 
 mod bodies;

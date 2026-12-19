@@ -1,0 +1,256 @@
+// The whole program as the stages after the type checker take it: every
+// function that it comes to run, with the types it is called with in place
+// of its type parameters, and the closures in each. What is left of the type
+// checker's own is taken out (the end of `check_versioned` in
+// `src/typeck.rs`): the calls of generic traits' functions are of the impls'
+// functions, the companions nobody reads are gone (`prune_companions`), and
+// a newtype is what it wraps (`erase_newtypes`).
+
+import "parser"
+
+// A function or a closure. A function is known by its signature and its type
+// arguments, which `XCall` and `XSpawn` say too (`linked_name`); a closure by
+// its function and its number there, as in `XClosure`.
+pub struct Linked {
+  // `12[Int]`, and `12[Int]#0` for its first closure.
+  name: String
+  // The function's own name of that kind, for a closure too.
+  owner: String
+  closure: Option[Int]
+  // Called from outside the program: an export or a test.
+  root: Bool
+  // How many of the locals are parameters (a closure's first is itself).
+  params: Int
+  locals: Array[Ty]
+  // The names of the locals that the program names.
+  named: Map[Int, String]
+  ret: Ty
+  // The word of each contract and its condition: each "requires", then each
+  // "ensures", then each "same".
+  contracts: List[(String, TExpr)]
+  // The local that holds the result while the contracts read it.
+  result_at: Option[Int]
+  body: TExpr
+}
+
+// What the trees of one function are read with: what its type variables are,
+// what each newtype wraps, and the companions that go.
+struct Link {
+  g: Globals
+  vars: Array[Option[Ty]]
+  wraps: Map[Int, Ty]
+  gone: Map[Int, Bool]
+}
+
+fn wrapped_types(g: Globals) -> Map[Int, Ty] {
+  var out: Map[Int, Ty] = Map.new()
+  for (i, a) in g.adts.enumerate() {
+    let newtype_of = g.facts.get(a.name).map(fn(f: TypeFacts) -> Bool { f.newtype_of }).unwrap_or(false)
+    match a.kind {
+      KEnum(Cons(v, Nil)) if newtype_of => match v.fields {
+        Cons(t, _) => out = out.insert(i, t),
+        Nil => {},
+      },
+      _ => {},
+    }
+  }
+  out
+}
+
+// `t` once the body has decided everything, with its newtypes as written.
+fn decided_type(k: Link, t: Ty) -> Ty = with_effects(float_if_open(settled(k.vars, t)), shown_open)
+
+// `t` with what each newtype wraps in its place.
+fn unwrapped(k: Link, t: Ty) -> Ty = match t {
+  TyAdt(a, args) => match k.wraps.get(a) {
+    Some(of) => unwrapped(k, subst(of, args)),
+    None => TyAdt(a, args.map(fn(x: Ty) -> Ty { unwrapped(k, x) })),
+  },
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { unwrapped(k, x) }), unwrapped(k, r), e),
+  _ => t,
+}
+
+fn linked_type(k: Link, t: Ty) -> Ty = unwrapped(k, decided_type(k, t))
+
+fn is_wrapper(k: Link, t: Ty) -> Bool = match settled(k.vars, t) {
+  TyAdt(a, _) => k.wraps.contains(a),
+  _ => false,
+}
+
+fn linked_expr(k: Link, e: TExpr) -> TExpr {
+  let one = fn(x: TExpr) -> TExpr { linked_expr(k, x) }
+  let all = fn(xs: List[TExpr]) -> List[TExpr] { xs.map(one) }
+  let called = fn(of: (Int, List[Ty])) -> (Int, List[Ty]) { (of.0, of.1.map(fn(t: Ty) -> Ty { decided_type(k, t) })) }
+  let kind = match e.kind {
+    // The constructor of a newtype, and a read of what it holds, are the
+    // value itself.
+    XCtor(_, _, Cons(x, Nil)) if is_wrapper(k, e.ty) => return linked_expr(k, x),
+    XLoad(x, _) if is_wrapper(k, x.ty) => return linked_expr(k, x),
+    XSet(i, _) if k.gone.contains(i) => XUnit,
+    XSet(i, x) => XSet(i, one(x)),
+    XCall(f, targs, xs) => {
+      let (of, types) = called((f, targs))
+      XCall(of, types, all(xs))
+    },
+    XVia(ti, f, targs, xs) => {
+      let (of, types) = called(dispatch(k.g, k.vars, ti, f, targs))
+      XCall(of, types, all(xs))
+    },
+    XSpawn(f, targs, tmp, xs) => {
+      let (of, types) = called((f, targs))
+      XSpawn(of, types, tmp, all(xs))
+    },
+    XBuiltin(f, xs) => XBuiltin(f, all(xs)),
+    XAlloc(tmp, xs) => XAlloc(tmp, all(xs)),
+    XCtor(tag, tmp, xs) => XCtor(tag, tmp, all(xs)),
+    XLoad(x, i) => XLoad(one(x), i),
+    XOp(name, tmps, xs) => XOp(name, tmps, all(xs)),
+    XTask(name, tmps, xs) => XTask(name, tmps, all(xs)),
+    XToStr(x) => XToStr(one(x)),
+    XUnary(op, x) => XUnary(op, one(x)),
+    XBinary(op, l, r) => XBinary(op, one(l), one(r)),
+    XBlock(xs, tail) => XBlock(all(xs), tail.map(one)),
+    XIf(c, t, f) => XIf(one(c), one(t), f.map(one)),
+    XWhile(c, b) => XWhile(one(c), one(b)),
+    XCaseRun(i, j, x) => XCaseRun(i, j, x.map(one)),
+    XBench(op, xs) => XBench(op, all(xs)),
+    XMatch(x, tmp, arms) => {
+      let t = decided_type(k, x.ty)
+      XMatch(one(x), tmp, arms.map(fn(a: TArm) -> TArm { TArm { pat: linked_pat(k, a.pat, t), guard: a.guard.map(one), body: one(a.body) } }))
+    },
+    XClosure(i, tmp, xs) => XClosure(i, tmp, all(xs)),
+    XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
+    XReturn(x) => XReturn(x.map(one)),
+    XAssert(c, shown) => XAssert(one(c), all(shown)),
+    XInt(_) | XFloat | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
+  }
+  TExpr { kind: kind, ty: linked_type(k, e.ty), span: e.span }
+}
+
+// `p`, which matches a value of type `t`, its newtypes as written.
+fn linked_pat(k: Link, p: TPat, t: Ty) -> TPat = match p {
+  QBind(i) if k.gone.contains(i) => QWild,
+  QCtor(tag, fields) => match fields {
+    Cons((sub, of), Nil) if is_wrapper(k, t) => linked_pat(k, sub, decided_type(k, of)),
+    _ => QCtor(tag, fields.map(fn(f: (TPat, Ty)) -> (TPat, Ty) { (linked_pat(k, f.0, decided_type(k, f.1)), linked_type(k, f.1)) })),
+  },
+  _ => p,
+}
+
+// ------------------------------------------------------------- companions
+
+// The locals that `e` reads, but for what only sets a companion that is not
+// itself in `read`.
+fn reads(e: TExpr, companions: Map[Int, Bool], read: Map[Int, Bool], found: Map[Int, Bool]) -> Map[Int, Bool] = match e.kind {
+  XLocal(i) => found.insert(i, true),
+  XSet(c, _) if companions.contains(c) && !read.contains(c) => found,
+  _ => inside_of(e).fold(found, fn(all: Map[Int, Bool], x: TExpr) -> Map[Int, Bool] { reads(x, companions, read, all) }),
+}
+
+// The companions that nothing reads: an `Err(e)` arm that only looks at `e`
+// does not take the provenance out of the cell, and `let e2 = e` copies it
+// only if that of `e2` is read.
+fn unread(companions: List[Int], trees: List[TExpr]) -> Map[Int, Bool] {
+  if companions.is_empty() {
+    return Map.new()
+  }
+  let all = companions.fold(Map.new(), fn(m: Map[Int, Bool], c: Int) -> Map[Int, Bool] { m.insert(c, true) })
+  var read: Map[Int, Bool] = Map.new()
+  // Each round reads one more companion at least, or is the last.
+  for _ in 0..companions.len() + 1 {
+    let before = read
+    let now = trees.fold(Map.new(), fn(found: Map[Int, Bool], e: TExpr) -> Map[Int, Bool] { reads(e, all, before, found) })
+    if now.len() == read.len() {
+      break
+    }
+    read = now
+  }
+  let kept = read
+  companions.filter(fn(c: Int) -> Bool { !kept.contains(c) }).fold(Map.new(), fn(m: Map[Int, Bool], c: Int) -> Map[Int, Bool] { m.insert(c, true) })
+}
+
+// --------------------------------------------------------------- functions
+
+pub fn linked_name(g: Globals, f: Int, targs: List[Ty]) -> String = callee(g, [], (f, targs))
+
+// (Those of the compiler's own variables start with `?`.)
+fn names_of(named: Map[Int, (String, parser.Span)]) -> Map[Int, String] =
+  named.entries().fold(Map.new(), fn(m: Map[Int, String], x: (Int, (String, parser.Span))) -> Map[Int, String] { if x.1.0.starts_with("?") { m } else { m.insert(x.0, x.1.0) } })
+
+// The checked function `of`, then its closures.
+fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[Ty]), c: Checked) -> List[Linked] {
+  let with_gone = fn(companions: List[Int], trees: List[TExpr]) -> Link { Link { g: g, vars: c.vars, wraps: wraps, gone: unread(companions, trees) } }
+  let whole_of = with_gone(Nil, Nil)
+  let k = with_gone(c.companions, Cons(c.body, c.contracts.map(fn(x: (String, TExpr)) -> TExpr { x.1 })))
+  // (What the prelude ensures is trusted: only the verifier reads it.)
+  let kept = ["requires", "ensures", "same"].to_list().fold(Nil, fn(all: List[(String, TExpr)], word: String) -> List[(String, TExpr)] { cat(all, c.contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word })) })
+  let d = g.sigs.at(of.0).decl
+  let name = linked_name(g, of.0, of.1)
+  let whole = Linked {
+    name: name,
+    owner: name,
+    closure: None,
+    root: d.test_name.is_some() || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
+    params: g.sigs.at(of.0).params.len(),
+    locals: c.locals.map(fn(t: Ty) -> Ty { linked_type(k, t) }),
+    named: names_of(c.named),
+    ret: linked_type(k, subst(g.sigs.at(of.0).ret, of.1)),
+    // (The companions in the contracts stay, as in the Rust compiler.)
+    contracts: kept.map(fn(x: (String, TExpr)) -> (String, TExpr) { (x.0, linked_expr(whole_of, x.1)) }),
+    result_at: c.result_at,
+    body: linked_expr(k, c.body),
+  }
+  let closures = c.closures.enumerate().to_list().map(fn(x: (Int, Closure)) -> Linked {
+    let (i, f) = x
+    let inside = with_gone(f.companions, Cons(f.body, Nil))
+    Linked {
+      name: "${name}#${i}",
+      owner: name,
+      closure: Some(i),
+      root: false,
+      params: f.params.len(),
+      locals: f.locals.map(fn(t: Ty) -> Ty { linked_type(inside, t) }),
+      named: names_of(f.named),
+      ret: linked_type(inside, f.ret),
+      contracts: Nil,
+      result_at: None,
+      body: linked_expr(inside, f.body),
+    }
+  })
+  Cons(whole, closures)
+}
+
+// The program, its own functions first, each followed by its closures.
+pub fn link(g: Globals, prelude_from: Int) -> Result[Array[Linked], Stop] {
+  let wraps = wrapped_types(g)
+  var out: Array[Linked] = []
+  for (of, c) in instances_of(g, prelude_from)? {
+    for f in linked_fn(g, prelude_from, wraps, of, c) {
+      out = out.push(f)
+    }
+  }
+  Ok(out)
+}
+
+// What the later stages show of types and patterns, as this one does.
+pub fn shown(g: Globals, t: Ty) -> String = show(g.adts, g.caps, Nil, t)
+
+pub fn shown_pat(g: Globals, p: TPat) -> String = dump_pat(g, [], p)
+
+// Each function of the program, one a line: its name, how many parameters it
+// has, the type of its result, its locals, the local of its result, its
+// contracts and its body.
+pub fn dump_linked(g: Globals, prelude_from: Int) -> String = match link(g, prelude_from) {
+  Ok(all) => all.map(fn(f: Linked) -> String { dump_one(g, f) }).join("\n"),
+  Err(s) => stop_text(s),
+}
+
+fn dump_one(g: Globals, f: Linked) -> String {
+  let locals = f.locals.enumerate().map(fn(x: (Int, Ty)) -> String {
+    let name = f.named.get(x.0).map(fn(n: String) -> String { "${n}: " }).unwrap_or("")
+    "${name}${shown(g, x.1)}"
+  }).join(", ")
+  let result_at = f.result_at.map(fn(i: Int) -> String { "${i}" }).unwrap_or("-")
+  let contracts = f.contracts.map(fn(c: (String, TExpr)) -> String { "${c.0} ${dump(g, [], c.1)} " }).join("")
+  "${f.name}\t${f.params} -> ${shown(g, f.ret)} [${locals}] ${result_at} ${contracts}${dump(g, [], f.body)}"
+}

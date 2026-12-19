@@ -21,6 +21,9 @@ pub enum Ty derives Eq {
   TyNever
   // A type that a body has not decided yet, by its number there.
   TyVar(Int)
+  // The type of a float literal, until it meets a `Float` or a `Float32`:
+  // that variable, which can be nothing else.
+  TyLiteral(Int)
   TyParam(Int)
   TyAdt(Int, List[Ty])
   TyFn(List[Ty], Ty, List[Int])
@@ -267,6 +270,7 @@ fn show(adts: Array[AdtDef], caps: Array[String], params: List[String], t: Ty) -
     TyUnit => "()",
     TyNever => "Never",
     TyVar(_) => "_",
+    TyLiteral(_) => "Float",
     TyParam(i) => params.get(i).unwrap_or("T${i}"),
     TyEff(e) => show_effects(caps, e),
     TyAdt(a, args) => {

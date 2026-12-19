@@ -1752,7 +1752,7 @@ fn bodies_agree_on_the_repository() {
     println!("{same} functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(
-        same >= 2389,
+        same >= 2506,
         "only {same} functions are checked: {waiting:#?}"
     );
 }
@@ -2084,12 +2084,26 @@ fn bodies_agree_on_edge_cases() {
         "enum S { Circle(center: Int, r: Int), Dot(Int) }\nfn f() -> S = Circle(center: 1, r: 2)\nfn g(r: Int) -> S = Circle(center: 1, r)\nfn h() -> S = Circle(1, 2)\nfn i() -> S = Circle(r: 2, center: 1)\nfn j() -> S = Circle(center: 1, q: 2)\nfn k() -> S = Dot(n: 1)\nfn l() -> fn(Int, Int) -> S = Circle\nfn m() -> S = Circle(center: 1)\nfn n() -> S = Dot(1, n: 2)",
         "enum S { Circle(center: Int, r: Int), Dot(Int) }\nfn f(s: S) -> Int = match s { Circle(center: c, r) => c + r, Dot(n) => n }\nfn g(s: S) -> Int = match s { Circle(c, r) => c, Dot(n) => n }\nfn h(s: S) -> Int = match s { Circle(r: a, center: b) => a, Dot(n) => n }\nfn i(s: S) -> Int = match s { Circle(center: _, r: _) => 1, Dot(x: n) => n }",
         "fn f(g: fn(Int) -> Int) -> Int = g(x: 1)",
+        // floats, and fields of tuples and newtypes
+        "fn f() -> Float = 1.5\nfn g() -> Float32 = 1.5\nfn h() -> Float = -1.5 + 2.0 * 3.0",
+        "fn f(x: Float32) -> Float32 = x * 2.0\nfn g(x: Float32) -> Float32 = 2.0 * x\nfn h(x: Float32) -> Bool = 2.0 < x",
+        "fn f() -> Float32 { let x = 1.5\n x }\nfn g() -> Float { let x = 1.5\n let y = x\n y }",
+        "fn f() -> Int = 1.5\nfn g() -> Float = 1\nfn h() -> Bool = 1.5 == 1",
+        "fn f() -> Float = 1.5.floor()\nfn g() -> Float32 = 1.5.floor()\nfn h() -> String = \"${1.5}\"",
+        "fn f() -> Bool = 1.5 == 2.5\nfn g() -> Float = 1.5 % 2.0\nfn h() -> Float = 1.5 + 1",
+        "fn f() -> Array[Float32] = [1.5, 2.5]\nfn g() -> Option[Float32] = Some(1.5)\nfn h() { let xs = [1.5] }",
+        "test \"a\" { assert_eq(1.5, 1.5) }",
+        "const half: Float = 0.5\nfn f() -> Float = half",
+        "fn f(b: Bool, x: Float32) -> Float32 = if b { 1.5 } else { x }\nfn g(b: Bool) -> Float = if b { 1.5 } else { 2.5 }",
+        "fn f(t: (Int, Bool)) -> Int = t.0\nfn g(t: (Int, Bool)) -> Bool = t.1\nfn h(t: (Int, Bool)) -> Bool = t.2\nfn i(t: (Int, Bool)) -> Bool = t.x",
+        "fn f(t: ((Int, Bool), Int)) -> Bool = t.0.1",
+        "newtype M = Int\nfn f(m: M) -> Int = m.0\nfn g(m: M) -> Int = m.1\nfn h(m: M) -> Int = m.x",
+        "newtype W[T] = Option[T]\nfn f(w: W[Int]) -> Option[Int] = w.0",
         // methods and tests
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
         "test \"a\" { 1 }",
         // not done yet
-        "fn f() -> Float = 1.5",
         "fn f(xs: List[Int]) -> Int = xs.len()",
     ];
     let (diffs, same, waiting) = with_case_files("bodies", &cases, compare_bodies);

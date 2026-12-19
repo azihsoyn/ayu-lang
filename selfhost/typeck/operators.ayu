@@ -74,7 +74,8 @@ fn is_primitive(t: Ty) -> Bool = t == TyInt || t == TyFloat || t == TyChar || t 
 
 // `a == b` is `a.eq(b)` but for the built-in types.
 fn equality(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let after = expect(fx, st, lhs.ty, rhs, s)?
+  let same = expect(fx, st, lhs.ty, rhs, s)?
+  let after = decided(same, lhs.ty)
   let t = settled(after.vars, lhs.ty)
   if is_primitive(t) || t == TyFloat32 {
     return Ok((after, TExpr { kind: XBinary(op, lhs, rhs), ty: TyBool, span: s }))
@@ -101,7 +102,8 @@ fn equality(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) 
 // and the sides as a failure shows them.
 fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let (began, t_var) = fresh(st, 1)
-  let (valued, given) = arguments(fx, began, "assert_eq", joined(t_var, t_var), args, s)?
+  let (passed, given) = arguments(fx, began, "assert_eq", joined(t_var, t_var), args, s)?
+  let valued = t_var.fold(passed, decided)
   let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
   let t = match t_var {
     Cons(v, _) => settled(valued.vars, v),

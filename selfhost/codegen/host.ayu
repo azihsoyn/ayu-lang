@@ -43,6 +43,7 @@ fn host_name(name: String) -> Option[(String, String)] {
     // wakes every thread that waits.
     "ClockDeadline" | "ClockPassed" => after_prefix(name, "Clock", "ayu:clock"),
     "RunCase" => ("ayu:test", "run_case"),
+    "BenchStart" | "BenchStop" => after_prefix(name, "Bench", "ayu:bench"),
     "SchedWait" | "SchedNotify" | "SchedYield" | "SchedIdle" => after_prefix(name, "Sched", "ayu:sched"),
     "ThreadSpawn" => ("wasi", "thread-spawn"),
     "WakeAll" => ("greent", "wake_all"),

@@ -1,0 +1,72 @@
+// A `bench` block's `measure` (SPEC §12.11): the host says how many times to
+// run it and times the runs, and is told what they allocated.
+import "ir"
+import "typeck"
+import "wasm"
+
+// What the tasks that have ended allocated: objects, then bytes.
+const bench_counts: Int = free_lists + 4 * 132
+
+// The globals of a module with benchmarks, from `first` on: the objects and
+// the bytes that this thread has allocated, and a word that every measured
+// value is mixed into, so that none is worked out for nothing.
+fn bench_globals(first: Int) -> Array[Int] = [first, first + 1]
+
+fn bench_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
+  let l = wasm.type_i64()
+  host.insert("BenchStart", wasm.FuncType { params: [], results: [l] }).insert("BenchStop", wasm.FuncType { params: [l, l, l], results: [] })
+}
+
+fn measures(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBench(_, _) => true,
+  _ => false,
+}
+
+// In `ayu.alloc`, with the size rounded up: counts the object.
+fn counted_alloc(s: wasm.Code, counts: Option[Int], size: Int) -> wasm.Code = match counts {
+  Some(objects) => {
+    let one = s.global_get(objects).i64_const(1).i64_add().global_set(objects)
+    one.global_get(objects + 1).local_get(size).i64_extend_i32_u().i64_add().global_set(objects + 1)
+  },
+  None => s,
+}
+
+// At the end of a task, before it is seen to have ended: it allocates
+// nothing after.
+fn bench_leave(c: wasm.Code, counts: Option[Int]) -> wasm.Code = match counts {
+  Some(first) => bench_globals(first).enumerate().fold(c, fn(s: wasm.Code, x: (Int, Int)) -> wasm.Code {
+    s.i32_const(bench_counts + 8 * x.0).global_get(x.1).i64_atomic_rmw_add(0).drop()
+  }),
+  None => c,
+}
+
+fn bench_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code = match (cx.w.counts, xs) {
+  (Some(first), Cons(x, _)) => {
+    let word = first + 2
+    let made = expr(cx, c, x)
+    // Dropping an object reads it.
+    if ir.managed(x.ty) {
+      return drop_value(cx, made, x.ty)
+    }
+    if has_value(x.ty) { widen(made, x.ty).global_get(word).i64_xor().global_set(word) } else { made }
+  },
+  (Some(first), Nil) => {
+    let shared = cx.w.crew.is_some()
+    let each = bench_globals(first).enumerate()
+    if op == "Start" {
+      // The counts start at zero, then the clock.
+      let clear = each.fold(c, fn(s: wasm.Code, x: (Int, Int)) -> wasm.Code {
+        let own = s.i64_const(0).global_set(x.1)
+        if shared { own.i32_const(bench_counts + 8 * x.0).i64_const(0).i64_atomic_store(0) } else { own }
+      })
+      clear.call(runtime(cx, "BenchStart"))
+    } else {
+      let all = each.fold(c, fn(s: wasm.Code, x: (Int, Int)) -> wasm.Code {
+        let own = s.global_get(x.1)
+        if shared { own.i32_const(bench_counts + 8 * x.0).i64_atomic_load(0).i64_add() } else { own }
+      })
+      all.global_get(first + 2).call(runtime(cx, "BenchStop"))
+    }
+  },
+  (None, _) => c.unreachable(),
+}

@@ -50,6 +50,8 @@ struct Whole {
   // The globals that hold the value of `run case(v)` while the case runs, by
   // the type of their values.
   cells: Map[Int, Int]
+  // The first global of what benchmarks count, in a module with one.
+  counts: Option[Int]
 }
 
 // One function's, where the code being written is.
@@ -406,6 +408,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   },
   ir.EDebug => c.global_get(cx.w.debug),
   ir.EHole(_) => fail(cx, c, e),
+  ir.EBench(op, xs) => bench_part(cx, c, op, xs),
   ir.ECaseRun(_, i, value) => run_case(cx, c, i, value),
   // The case's own reference to the value that `run case` keeps.
   ir.ECaseValue => match case_cell(cx.w, e.ty) {
@@ -672,8 +675,9 @@ fn is_local(e: ir.Expr) -> Bool = match e.kind {
 // An object of `size` bytes: one that was freed, or a new one.
 fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
   let alloc = runtime(cx, "alloc")
-  // (Threads share the lists, which a lock guards.)
-  if size > small_max || cx.w.crew.is_some() {
+  // (Threads share the lists, which a lock guards; and for `ayu bench`,
+  // `ayu.alloc` counts every object.)
+  if size > small_max || cx.w.crew.is_some() || cx.w.counts.is_some() {
     return c.i32_const(size).call(alloc)
   }
   let list = free_lists + (size + 7) / 8 * 4

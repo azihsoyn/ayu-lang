@@ -1013,7 +1013,64 @@ fn known_to_quote(b: Bytes, from: Int, name: String) -> Int
   requires 1 <= from && from <= b.len()
 {
   let end = from + name.len()
-  if end <= b.len() && name_at(b, from, name) && b.raw_scan(from, 34, 92, 32, 256) == end { end + 1 } else { -1 }
+  if end <= b.len() && plain_name_at(b, from, name) { end + 1 } else { -1 }
+}
+
+// Whether the bytes from `from` are `name`, and none of them is a quote, a
+// backslash or a control character. Both are asked of the same words, so the
+// bytes are read once. (See `name_at`.)
+fn plain_name_at(b: Bytes, from: Int, name: String) -> Bool
+  requires 0 <= from && from <= b.len() - name.len()
+{
+  let n = name.len()
+  if n >= 8 {
+    var j = 0
+    while j <= n - 8
+      invariant 0 <= j && j <= n
+    {
+      let w = b.raw_word(from + j)
+      if w != name.raw_word(j, 8) || ends_text(w) {
+        return false
+      }
+      j = j + 8
+    }
+    if j == n {
+      return true
+    }
+    let w = b.raw_word(from + n - 8)
+    return w == name.raw_word(n - 8, 8) && !ends_text(w)
+  }
+  if n >= 4 && from + 8 <= b.len() {
+    let w = b.raw_word(from)
+    // (The bytes after the name are made spaces.)
+    let only = w.shift_left(64 - 8 * n).bit_or(2314885530818453536.shift_right_unsigned(8 * n))
+    return w.bit_and(4294967295) == name.raw_word(0, 4) && w.shift_right_unsigned((n - 4) * 8).bit_and(4294967295) == name.raw_word(n - 4, 4) && !ends_text(only)
+  }
+  var j = 0
+  while j < n
+    invariant 0 <= j
+  {
+    let c = b.raw_get(from + j)
+    if c != name.byte_at(j) || c < 32 || c == 34 || c == 92 {
+      return false
+    }
+    j = j + 1
+  }
+  true
+}
+
+// Whether one of the 8 bytes of `w` is a quote, a backslash or below 32: a
+// byte of `x` that is 0, or of `w` below 32, leaves its highest bit where
+// what is taken from it borrows. (A borrow reaches the bytes after it too,
+// but only from one that is such a byte. Sean Eron Anderson, "Bit Twiddling
+// Hacks", public domain: "Determine if a word has a zero byte", "... a byte
+// less than n".)
+fn ends_text(w: Int) -> Bool {
+  let ones = 72340172838076673
+  let quote = w.bit_xor(2459565876494606882)
+  let slash = w.bit_xor(6655295901103053916)
+  let found = quote.wrapping_sub(ones).bit_and(quote.bit_xor(-1)).bit_or(slash.wrapping_sub(ones).bit_and(slash.bit_xor(-1))).bit_or(w.wrapping_sub(2314885530818453536).bit_and(w.bit_xor(-1)))
+  found.bit_and(-9187201950435737472) != 0
 }
 
 // What finds a name among an object's fields.

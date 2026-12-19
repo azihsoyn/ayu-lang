@@ -76,12 +76,12 @@ fn fit_param(fx: Fx, vars: Array[Option[Ty]], ti: Int, j: Int, args: List[Ty]) -
 
 // `T.name(args)` on the function's type parameter `j`.
 fn param_call(fx: Fx, st: St, t: String, j: Int, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] =
-  match method_on(fx, TyParam(j), name, false)? {
+  match method_on(fx, param_type(fx, j), name, false)? {
     Some(fi) => {
       if makes_template(fx, fi) {
         return wrong(s, "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)")
       }
-      call_for(fx, st, fi, name, Some(TyParam(j)), None, args, None, s)
+      call_for(fx, st, fi, name, Some(param_type(fx, j)), None, args, None, s)
     },
     None => wrong(s, "type parameter ${t} has no function '${name}'${bound_hint(fx, t, name)}"),
   }

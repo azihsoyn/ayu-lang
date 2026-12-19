@@ -37,41 +37,105 @@ pub fn bodies(program: &Program, all: bool) -> Result<String, CompileError> {
             concrete,
         );
         match checker.check() {
-            Ok((f, closures, calls)) => {
-                let locals: Vec<String> = f
-                    .params
-                    .iter()
-                    .chain(&f.locals)
-                    .map(|t| show(&types, &g.adts, &[], *t))
-                    .collect();
-                out += &format!("[{}] ", locals.join(", "));
-                let requires = f.requires.iter().map(|(_, c)| ("requires", c));
-                let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
-                let same = f.same.iter().map(|(_, c)| ("same", c));
-                for (word, c) in requires.chain(ensures).chain(same) {
-                    out += &format!("{word} ");
-                    dump(&types, &g.adts, &calls, c, &mut out);
-                    out += " ";
-                }
-                dump(&types, &g.adts, &calls, &f.body, &mut out);
-                for c in &closures {
-                    let locals: Vec<String> = c
-                        .params
-                        .iter()
-                        .chain(&c.locals)
-                        .map(|t| show(&types, &g.adts, &[], *t))
-                        .collect();
-                    let ty = types.intern(TyKind::Fn(c.params.clone(), c.ret, c.effects));
-                    let ty = show(&types, &g.adts, &[], ty);
-                    out += &format!(" | [{}] -> {ty} ", locals.join(", "));
-                    dump(&types, &g.adts, &calls, &c.body, &mut out);
-                }
-            }
+            Ok(checked) => dump_checked(&mut types, &g.adts, &checked, &mut out),
             Err(e) => {
                 out += &format!("error {}:{}: {}", e.span.line, e.span.col, e.message);
             }
         }
         out += "\n";
+    }
+    Ok(out)
+}
+
+/// A checked function: its locals' types, its contracts and its body, and the
+/// same of each closure in it.
+fn dump_checked(
+    types: &mut Types,
+    adts: &[AdtDef],
+    (f, closures, calls): &(TFunc, Vec<TFunc>, Vec<Instance>),
+    out: &mut String,
+) {
+    let locals: Vec<String> = f
+        .params
+        .iter()
+        .chain(&f.locals)
+        .map(|t| show(types, adts, &[], *t))
+        .collect();
+    *out += &format!("[{}] ", locals.join(", "));
+    let requires = f.requires.iter().map(|(_, c)| ("requires", c));
+    let ensures = f.ensures.iter().map(|(_, c)| ("ensures", c));
+    let same = f.same.iter().map(|(_, c)| ("same", c));
+    for (word, c) in requires.chain(ensures).chain(same) {
+        *out += &format!("{word} ");
+        dump(types, adts, calls, c, out);
+        *out += " ";
+    }
+    dump(types, adts, calls, &f.body, out);
+    for c in closures {
+        let locals: Vec<String> = c
+            .params
+            .iter()
+            .chain(&c.locals)
+            .map(|t| show(types, adts, &[], *t))
+            .collect();
+        let ty = types.intern(TyKind::Fn(c.params.clone(), c.ret, c.effects));
+        let ty = show(types, adts, &[], ty);
+        *out += &format!(" | [{}] -> {ty} ", locals.join(", "));
+        dump(types, adts, calls, &c.body, out);
+    }
+}
+
+/// Each function that the program comes to run, one a line: `12[Int]`, and
+/// for a generic one its body after a tab. It follows the calls as
+/// [`check_versioned`] does.
+pub fn instances(program: &Program) -> Result<String, CompileError> {
+    let mut types = Types::new();
+    let g = declare(program, &mut types)?;
+    let (mut sites, mut holes) = (Sites::default(), Vec::new());
+    let mut decided = Decided::new();
+    let mut check = |types: &mut Types, i: usize, args: Vec<Ty>, concrete: bool| {
+        FnChecker::new(
+            &g,
+            types,
+            &mut sites,
+            &mut holes,
+            &mut decided,
+            i,
+            args,
+            concrete,
+        )
+        .check()
+    };
+    let mut queue: Vec<Instance> = Vec::new();
+    for (i, sig) in g.sigs.iter().enumerate() {
+        let d = sig.decl;
+        if d.generics.is_empty() {
+            if !d.prelude {
+                queue.push((i, Vec::new()));
+            }
+        } else if !d.owner.as_ref().is_some_and(|o| o.required) {
+            let args = param_tys(&mut types, d.generics.len());
+            check(&mut types, i, args, false)?;
+        }
+    }
+    let mut seen: std::collections::HashSet<Instance> = queue.iter().cloned().collect();
+    let mut out = String::new();
+    let mut next = 0;
+    while let Some((i, args)) = queue.get(next).cloned() {
+        next += 1;
+        out += &callee(&types, &g.adts, &(i, args.clone()));
+        let generic = !args.is_empty();
+        let checked = check(&mut types, i, args, true)?;
+        if generic {
+            out += "\t";
+            dump_checked(&mut types, &g.adts, &checked, &mut out);
+        }
+        out += "\n";
+        for key in checked.2 {
+            if seen.insert(key.clone()) {
+                queue.push(key);
+            }
+        }
     }
     Ok(out)
 }

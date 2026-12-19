@@ -1,0 +1,157 @@
+// What only the prelude's own code and the standard packages may use:
+// operations that check nothing, and functions of the host that the prelude
+// wraps (SPEC §4). `METHODS` in `src/typeck/methods.rs` and `Builtin` in
+// `src/typeck.rs` list them.
+
+import "parser"
+
+fn in_std(fx: Fx) -> Bool = fx.in_prelude || fx.sig.decl.package.starts_with("std/")
+
+// The operation that method `name` of the type `t` is for the code `fx` is in.
+fn own_operation(fx: Fx, head: String, name: String, t: Ty) -> Option[Operation] = match std_operation(head, name, t) {
+  Some(o) if in_std(fx) => Some(o),
+  None if fx.in_prelude => prelude_operation(head, name, t),
+  _ => None,
+}
+
+fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
+  let range = [t, TyInt, TyInt]
+  match "${head} ${name}" {
+    "String byte_at" => op("StrByte", one(TyInt), TyInt, Nil),
+    "String raw_word" => op("StrWord", two(TyInt, TyInt), TyInt, Nil),
+    "Bytes raw_get" => op("ArrayGet", one(TyInt), TyInt, two(t, TyInt)),
+    "Bytes raw_string_range" => op("ArrayRawStringRange", two(TyInt, TyInt), TyStr, range.push(TyStr).to_list()),
+    "Bytes raw_scan" => op("ArrayScan", [TyInt, TyInt, TyInt, TyInt, TyInt].to_list(), TyInt, one(t)),
+    "Bytes raw_skip_space" => op("ArraySkipSpace", one(TyInt), TyInt, one(t)),
+    "Bytes raw_append" => op("ArrayAppend", range.to_list(), t, Cons(t, range.to_list())),
+    "Bytes raw_append_str" => op("ArrayAppendStr", Cons(TyStr, two(TyInt, TyInt)), t, Cons(t, Cons(TyStr, two(TyInt, TyInt)))),
+    "Bytes raw_word" => op("ArrayWord", one(TyInt), TyInt, two(t, TyInt)),
+    "Bytes raw_append_word" => op("ArrayAppendWord", two(TyInt, TyInt), t, range.to_list()),
+    _ => None,
+  }
+}
+
+fn prelude_operation(head: String, name: String, t: Ty) -> Option[Operation] = match "${head} ${name}" {
+  "Int to_char_unchecked" => op("NumIntToChar", Nil, TyChar, Nil),
+  "Int raw_float" => op("NumFloatFromBits", Nil, TyFloat, Nil),
+  "Float raw_bits" => op("NumFloatToBits", Nil, TyInt, Nil),
+  "Float raw_min" => op("NumMin", one(TyFloat), TyFloat, Nil),
+  "Float raw_max" => op("NumMax", one(TyFloat), TyFloat, Nil),
+  "Float32 raw_min" => op("NumMin", one(TyFloat32), TyFloat32, Nil),
+  "Float32 raw_max" => op("NumMax", one(TyFloat32), TyFloat32, Nil),
+  "String find_from" => op("StrFindFrom", two(TyStr, TyInt), TyInt, Nil),
+  "String raw_compare" => op("StrCompare", one(TyStr), TyInt, Nil),
+  "String raw_case" => op("StrCase", one(TyInt), TyStr, Nil),
+  "String raw_split" => op("StrSplit", one(TyInt), TyAdt(array_index(), one(TyStr)), Nil),
+  "Bytes raw_string" => op("ArrayRawString", Nil, TyStr, two(t, TyStr)),
+  "Bytes raw_utf8" => op("ArrayUtf8", two(TyInt, TyInt), TyBool, one(t)),
+  _ => if head == "Array" || head == "Bytes" {
+    match name {
+      "raw_get" => array_operation("at", t, element(t)),
+      "raw_set" => array_operation("set", t, element(t)),
+      "raw_push" => array_operation("push", t, element(t)),
+      "raw_pop" => array_operation("pop", t, element(t)),
+      "raw_fill" => op("ArrayFill", two(TyInt, element(t)), t, Cons(t, two(TyInt, element(t)))),
+      _ => None,
+    }
+  } else {
+    None
+  },
+}
+
+// The function of the host `name`, where the code `fx` is in may call it.
+fn own_host_fn(fx: Fx, name: String) -> Option[HostFn] {
+  let allowed = if name.starts_with("process_") {
+    fx.sig.decl.package == "std/process"
+  } else if name.starts_with("signal_") {
+    fx.sig.decl.package == "std/signal"
+  } else if name.starts_with("term_") || name == "crc32_update" {
+    in_std(fx)
+  } else {
+    fx.in_prelude
+  }
+  if allowed { reserved_host_fn(name) } else { None }
+}
+
+fn reserved_host_fn(name: String) -> Option[HostFn] {
+  let b = bytes_type()
+  let f = fn(variant: String, params: Array[Ty], ret: Ty, needs: String) -> Option[HostFn] {
+    Some(HostFn { name: variant, params: params.to_list(), ret: ret, needs: needing(needs) })
+  }
+  match name {
+    "stdin_read" => f("StdinRead", [TyInt], TyInt, "Stdio"),
+    "stdin_take" => f("StdinTake", [TyInt], TyStr, "Stdio"),
+    "stdio_is_terminal" => f("IsTerminal", [TyInt], TyBool, "Stdio"),
+    "term_raw" => f("TermRaw", [TyInt], TyInt, "Stdio"),
+    "term_read" => f("TermRead", [TyInt], TyInt, "Stdio"),
+    "term_take" => f("TermTake", [TyInt], b, "Stdio"),
+    "term_size" => f("TermSize", [], TyInt, "Stdio"),
+    "term_write" => f("TermWrite", [TyStr], TyInt, "Stdio"),
+    "process_run" => f("ProcessRun", [b], TyInt, "Process"),
+    "process_take" => f("ProcessTake", [TyInt], b, "Process"),
+    "signal_listen" => f("SignalListen", [TyInt], TyInt, "Signal"),
+    "signal_next" => f("SignalNext", [TyInt], TyInt, "Signal"),
+    "signal_close" => f("SignalClose", [TyInt], TyInt, "Signal"),
+    "signal_cancel_on_stop" => f("SignalCancelOnStop", [TyInt], TyInt, "Signal"),
+    "tls_accept" => f("TlsAccept", [listener_type(), TyStr, TyStr], conn_type(), "Net"),
+    "conn_peer" => f("ConnPeer", [conn_type()], TyInt, "Net"),
+    "now_ns" => f("ClockNow", [], TyInt, "Clock"),
+    "monotonic_ns" => f("ClockMonotonic", [], TyInt, "Clock"),
+    "unique_now_ns" => f("ClockUnique", [], TyInt, "Clock"),
+    "secure_bits" => f("RandomSecure", [], TyInt, "Random"),
+    "test_set_env" => f("TestSetEnv", [TyStr, TyStr], TyInt, "Test"),
+    "test_start_at" => f("TestStartAt", [TyInt], TyInt, "Test"),
+    "test_id_len" => f("TestId", [], TyInt, "Test"),
+    "test_take" => f("TestTake", [TyInt], TyStr, "Test"),
+    "test_case_failed" => f("TestCaseFailed", [], TyBool, "Test"),
+    "test_once_begin" => f("TestOnceBegin", [TyStr], TyBool, "Test"),
+    "test_once_end" => f("TestOnceEnd", [TyStr], TyInt, "Test"),
+    "fs_stat" => f("FsStat", [TyStr], TyInt, "Fs"),
+    "fs_chunk" => f("FsChunk", [TyStr, TyInt, TyInt, TyStr], TyInt, "Fs"),
+    "fs_range" => f("FsRange", [TyStr, TyInt, TyInt, TyStr], TyInt, "Fs"),
+    "fs_take_bytes" => f("FsTakeBytes", [TyInt], b, "Fs"),
+    "fs_create" => f("FsCreate", [TyStr], TyInt, "Fs"),
+    "fs_append" => f("FsAppend", [TyInt, b], TyInt, "Fs"),
+    "fs_commit" => f("FsCommit", [TyInt], TyInt, "Fs"),
+    // Whether the log is written is decided where it is called.
+    "log_write" => f("LogWrite", [TyInt, TyStr, TyStr, TyStr], TyUnit, ""),
+    "trace_enable" => f("TraceEnable", [TyBool], TyUnit, "Log"),
+    "trace_sample" => f("TraceSample", [TyFloat], TyUnit, "Log"),
+    "trace_flags" => f("TraceFlags", [], TyInt, "Log"),
+    "trace_ratio" => f("TraceRatio", [], TyFloat, "Log"),
+    "http_open" => f("HttpOpen", [b, TyInt], TyInt, "Net"),
+    "http_chunk" => f("HttpChunk", [TyInt], TyInt, "Net"),
+    "http_close" => f("HttpClose", [TyInt], TyInt, "Net"),
+    "http_begin" => f("HttpBegin", [b], TyInt, "Net"),
+    "http_write" => f("HttpWrite", [TyInt, b], TyInt, "Net"),
+    "http_finish" => f("HttpFinish", [TyInt], TyInt, "Net"),
+    "rsa_sign" => f("RsaSign", [b, b], TyInt, ""),
+    "crypto_take" => f("CryptoTake", [TyInt], b, ""),
+    "crc32_update" => f("Crc32Update", [TyInt, b, TyInt, TyInt], TyInt, ""),
+    "log_level" => f("LogLevel", [], TyInt, ""),
+    "hash_seed" => f("HashSeed", [], TyInt, ""),
+    "tz_data" => f("TzData", [], b, ""),
+    _ => None,
+  }
+}
+
+// `error_provenance(e)`, the provenance of an error that a pattern bound, and
+// `error_with(e, steps)`, an `Err` of `e` with that provenance.
+fn provenance_call(fx: Fx, st: St, p: Provenance, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] = match args {
+  Cons(e, Nil) => match companion_of(st, e) {
+    Some(c) => Ok((st, TExpr { kind: XLocal(c), ty: p.steps, span: s })),
+    None => todo("the provenance of what is no error"),
+  },
+  Cons(e, Cons(steps, Nil)) => {
+    let (after, value) = expr(fx, st, e)?
+    let (given, kept) = expr(fx, after, steps)?
+    let ready = expect(fx, given, p.steps, kept, steps.span)?
+    let (made, good) = a_fresh(ready)
+    let ty = TyAdt(result_index(), two(good, value.ty))
+    let (done, tmp) = new_local(made, ty)
+    Ok((done, TExpr { kind: XCtor(1, tmp, two_exprs(value, kept)), ty: ty, span: s }))
+  },
+  _ => todo("a provenance of so many arguments"),
+}
+
+fn two_exprs(a: TExpr, b: TExpr) -> List[TExpr] = Cons(a, Cons(b, Nil))

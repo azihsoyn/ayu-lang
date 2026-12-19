@@ -102,9 +102,10 @@ fn compiler_method(fx: Fx, st: St, on: TExpr, t: Ty, head: String, name: String,
   if head == "String" && (name == "find" || name == "contains" || name == "to_int") {
     return Ok(Some(string_method(fx, st, on, name, args, s)?))
   }
-  let o = match operation(head, name, t) {
-    Some(o) => o,
-    None => return Ok(None),
+  let o = match (operation(head, name, t), own_operation(fx, head, name, t)) {
+    (Some(o), _) => o,
+    (_, Some(o)) => o,
+    _ => return Ok(None),
   }
   let (after, given) = arguments(fx, st, name, o.params, args, s)?
   // A shift by a number written in the code is checked here.

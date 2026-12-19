@@ -114,6 +114,8 @@ struct Fx {
   origins: Option[List[parser.Expr]]
   // The functions from this index on are the prelude's.
   prelude_from: Int
+  // Whether this is the prelude's own code.
+  in_prelude: Bool
 }
 
 struct Local {
@@ -183,8 +185,11 @@ fn new_local(st: St, ty: Ty) -> (St, Int) =
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4).
-fn find_fn(fx: Fx, name: String) -> Option[Int] = match find(fx.g.fn_names, fx.sig.decl.package, name) {
-  Some(fi) => if fi < fx.prelude_from || fx.g.sigs.at(fi).decl.public { Some(fi) } else { None },
+fn find_fn(fx: Fx, name: String) -> Option[Int] = match (match own_prelude_fn(fx, name) {
+  Some(fi) if fx.in_prelude => Some(fi),
+  _ => find(fx.g.fn_names, fx.sig.decl.package, name),
+}) {
+  Some(fi) => if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs.at(fi).decl.public { Some(fi) } else { None },
   None => None,
 }
 
@@ -944,7 +949,7 @@ fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Opt
     }
     if has_self != with_self {
       Ok(None)
-    } else if !open && (d.package != "" || fi >= fx.prelude_from) {
+    } else if !open && (if fi >= fx.prelude_from || fx.in_prelude { (fi >= fx.prelude_from) != fx.in_prelude } else { d.package != fx.sig.decl.package }) {
       todo("a method that its package hides")
     } else {
       Ok(Some(fi))
@@ -1067,7 +1072,7 @@ fn own_prelude_fn(fx: Fx, name: String) -> Option[Int] {
 
 // The same, if it is `pub`.
 fn prelude_fn(fx: Fx, name: String) -> Option[Int] = match own_prelude_fn(fx, name) {
-  Some(fi) if fx.g.sigs.at(fi).decl.public => Some(fi),
+  Some(fi) if fx.in_prelude || fx.g.sigs.at(fi).decl.public => Some(fi),
   _ => None,
 }
 
@@ -1201,9 +1206,9 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
 
 // The function of signature `sig`: the types of its locals, the parameters
 // first, what its type variables are, and its body.
-fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] {
+fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, sig: FnSig) -> Result[Checked, Stop] {
   let d = sig.decl
-  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from }
+  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from, in_prelude: in_prelude }
   var st = St { measured: false, named: Map.new(), origins: [], scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
@@ -1271,20 +1276,33 @@ fn check_fn(g: Globals, prelude_from: Int, sig: FnSig) -> Result[Checked, Stop] 
     check_bounds(fx, c.callee, targs, c.span)?
   }
   let locals = done.locals.map(fn(t: Ty) -> Ty { with_effects(settled(done.vars, t), shown_open) })
-  Ok(Checked { locals: locals, vars: done.vars, contracts: contracts, body: body, closures: done.cx.closures })
+  // What the prelude ensures is trusted, and no part of the function.
+  let kept = if in_prelude { contracts.filter(fn(c: (String, TExpr)) -> Bool { c.0 != "ensures" }) } else { contracts }
+  Ok(Checked { locals: locals, vars: done.vars, contracts: kept, body: body, closures: done.cx.closures })
+}
+
+// Whether it is a trait's own method, which the impls have unless they say
+// their own.
+fn of_a_trait(sig: FnSig) -> Bool = match sig.decl.owner {
+  Some(o) => match o.self_ty {
+    parser.TNamed("Self", _, _) => true,
+    _ => false,
+  },
+  None => false,
 }
 
 // Each function of the main package, one a line (a generic one with its type
 // parameters as they are), in the order of the signatures: its body, the error in it, or `todo` and what
 // this checker does not do yet. The prelude's functions start at
 // `prelude_from`.
-pub fn dump_bodies(g: Globals, prelude_from: Int) -> String {
+// With `all`, those of every package and the prelude's too.
+pub fn dump_bodies(g: Globals, prelude_from: Int, all: Bool) -> String {
   var out: Array[String] = []
-  for i in 0..prelude_from {
+  for i in 0..(if all { g.sigs.len() } else { prelude_from }) {
     match g.sigs.get(i) {
-      Some(sig) => if sig.decl.package == "" && !sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false) {
+      Some(sig) => if (all || sig.decl.package == "") && !sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false) {
         let at = "fn ${i}@${sig.decl.span.line}:${sig.decl.span.col}"
-        out = out.push(match check_fn(g, prelude_from, sig) {
+        out = out.push(match check_fn(g, prelude_from, i >= prelude_from && !of_a_trait(sig), sig) {
           Ok(c) => "${at} ${dump_checked(g, c)}",
           Err(Wrong(e)) => "${at} error ${e.span.line}:${e.span.col}: ${e.message}",
           Err(Todo(what)) => "${at} todo ${what}",

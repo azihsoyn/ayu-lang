@@ -52,10 +52,15 @@ fn make_err(fx: Fx, st: St, ty: Ty, value: List[TExpr], args: List[parser.Expr],
     None => None,
   }
   match companion {
+    None if fx.in_prelude => {
+      let (after, nil) = new_local(st, p.steps)
+      let (done, tmp) = new_local(after, ty)
+      (done, e(XCtor(1, tmp, joined(value, Cons(e(XCtor(0, nil, Nil), p.steps), Nil))), ty))
+    },
     None => (of_prelude(fx, st, p.made, ty, s), e(XCall(p.made, joined(value, Cons(at, Nil))), ty)),
     Some(c) => {
       let kept = e(XLocal(c), p.steps)
-      if name == "?e" || name == "?je" {
+      if !fx.in_prelude && (name == "?e" || name == "?je") {
         let here = if name == "?je" { e(XStr("<text>:${s.line} ${fx.sig.decl.name} (join)"), TyStr) } else { at }
         (of_prelude(fx, st, p.passed, ty, s), e(XCall(p.passed, joined(value, Cons(kept, Cons(here, Nil)))), ty))
       } else {

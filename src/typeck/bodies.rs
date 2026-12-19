@@ -5,7 +5,8 @@ use super::*;
 
 /// Each function of the main package, one a line, in the order of the signatures: its locals' types and its body, or the
 /// error in it. What the Ayu checker does not do yet is `(other)`.
-pub fn bodies(program: &Program) -> Result<String, CompileError> {
+/// With `all`, those of every package and the prelude's too.
+pub fn bodies(program: &Program, all: bool) -> Result<String, CompileError> {
     let mut types = Types::new();
     let g = declare(program, &mut types)?;
     let (mut sites, mut holes) = (Sites::default(), Vec::new());
@@ -13,11 +14,11 @@ pub fn bodies(program: &Program) -> Result<String, CompileError> {
     let mut out = String::new();
     // The prelude's functions come last, and first of them one that says it
     // is the prelude's (a trait's own methods do not).
-    let program = g.sigs.iter().take_while(|s| !s.decl.prelude);
+    let program = g.sigs.iter().take_while(|s| all || !s.decl.prelude);
     for (i, sig) in program.enumerate() {
         let d = sig.decl;
         let required = d.owner.as_ref().is_some_and(|o| o.required);
-        if required || !d.package.is_empty() {
+        if required || !(all || d.package.is_empty()) {
             continue;
         }
         // A generic function is checked once, with its type parameters as
@@ -85,6 +86,9 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &[Instance], e: &TExpr, out: &mut
     let mut children: Vec<Option<&TExpr>> = Vec::new();
     let head = match &e.kind {
         TExprKind::Int(n) => ("int", format!(" {n}")),
+        TExprKind::LogLevel => ("builtin", " LogLevel".to_string()),
+        TExprKind::HashSeed => ("builtin", " HashSeed".to_string()),
+        TExprKind::TzData => ("builtin", " TzData".to_string()),
         TExprKind::DebugOutput => ("debug", String::new()),
         TExprKind::Float(_) => ("float", String::new()),
         TExprKind::Char(c) => ("char", format!(" {c}")),

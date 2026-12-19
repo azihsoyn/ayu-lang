@@ -775,7 +775,10 @@ fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
   ("||", _) if index_test(l, r, false) => expr(cx, expr(cx, c, index_of(r)), length_of(r)).i64_ge_u(),
   ("&&", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())), r).else_().i32_const(0).end(),
   ("||", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())).i32_const(1).else_(), r).end(),
-  ("+", typeck.TyStr) => append(cx, expr(cx, c, l), r),
+  ("+", typeck.TyStr) => match sized_parts(e) {
+    Some(parts) => parts.fold(room_for(cx, c, parts), fn(now: wasm.Code, p: ir.Expr) -> wasm.Code { append(cx, now, p) }),
+    None => append(cx, expr(cx, c, l), r),
+  },
   ("==", typeck.TyStr) => str_equal(cx, c, l, r),
   ("!=", typeck.TyStr) => str_equal(cx, c, l, r).i32_eqz(),
   ("/", typeck.TyInt) | ("%", typeck.TyInt) => divide(cx, c, e, op, l, r),

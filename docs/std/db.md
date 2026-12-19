@@ -8,7 +8,7 @@ types (SPEC §13.6). It needs `Db`.
 ```ayu fragment
 import "std/db"
 
-struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+struct Customer derives Row { id: Int, email: PII[String], plan: String }
 
 let pool = db.open(settings.database_url)?                    // a Secret[String]
 let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
@@ -59,12 +59,12 @@ the case is written, and what is in `Some` is always SQL that can be sent.
 read as, so the table's columns are written once (`examples/db.ayu`):
 
 ```ayu fragment
-struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+struct Customer derives Row { id: Int, email: PII[String], plan: String }
 struct New = Customer omit(id)                 // what an insert takes
 struct Patch = Customer omit(id) partial       // a change: each field there or not
-struct Card = Customer pick(id, plan) derives FromJson  // what a list reads
+struct Card = Customer pick(id, plan) derives Row  // what a list reads
 // the row of a join: `select o.id, o.total, c.id as customer_id, c.email from ...`
-struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives FromJson
+struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives Row
 
 fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
 
@@ -133,13 +133,19 @@ elsewhere, such as a migration's file. `ayu lint` reports each call of it (`unsa
 | `pool.rows(q)` | `Array[T]` | an empty array | all of them |
 | `pool.run(q)` | how many rows it changed | `0` | (rows it returns are dropped) |
 
-- **A row is read as a type by the names of its columns**, as JSON is by its fields:
-`derives FromJson` is what reads a row, a column that the type does not have is
-left, and one that it has and the row does not is an error.
+- **A row is read as a struct by the names of its columns**: `derives Row` is what
+reads one. A column that the struct does not have is left, and one that it has and
+the row does not is an error, for an `Option` too (`None` is null).
+- **`@column("customer_id")`** before a field says the column's name where it is not
+the field's. It is for rows and tables alone: `@json` says nothing of a column, and
+`@column` nothing of JSON.
 - A type that is not a struct reads a row of one column as that column's value:
-`let id: Int = pool.one(t"insert ... returning id")?`. Which a type is, its shape
-says (`json.shape_of`): a struct whose `FromJson` is written by hand reads one
-column.
+`let id: Int = pool.one(t"insert ... returning id")?`. So are read the numbers, `Bool`,
+`String`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list or a
+`PII` of what `FromJson` reads. For an enum of one's own,
+`impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
+- A field is read from its column by its type's `FromJson`, so an enum or a struct
+that derives it can be one (a struct from a `jsonb`).
 - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
 are text, `json` and `jsonb` nested JSON, arrays arrays.
 - **`pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[T, db.Error] { ... })`** runs the
@@ -263,7 +269,7 @@ fn open(_url: Secret[String], s: db.Settings) -> Result[db.Connections, db.Error
   Ok(db.Connections { query: echo, exec: count, begin: begin, close: done })
 }
 
-struct Sent derives FromJson { text: String, params: Int }
+struct Sent derives Row { text: String, params: Int }
 
 fn go(url: Secret[String]) -> Result[(), db.Error] with Db, Stdio {
   let pool = db.pool_with(db.Driver { open: open }, url).max_connections(2).open()?
@@ -342,11 +348,11 @@ pub fn main() with Stdio {
   print(q.text())
 
   // What a driver would give for it.
-  let rows: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":20,\"who\":\"ann@example.com\"}]")
+  let rows: Result[Array[Line], db.Error] = db.read_rows("[{\"id\":1,\"total\":20,\"who\":\"ann@example.com\"}]")
   for row in rows.unwrap_or([]) {
     print("${row.id}: ${row.total}")
   }
-  let bad: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":\"20\",\"who\":\"ann@example.com\"}]")
+  let bad: Result[Array[Line], db.Error] = db.read_rows("[{\"id\":1,\"total\":\"20\",\"who\":\"ann@example.com\"}]")
   match bad {
     Ok(_) => print("read")
     Err(e) => print("${e}")
@@ -625,8 +631,10 @@ pub trait Row {
 }
 ```
 
-What a row can be read as: `derives Row` writes it for a struct, whose
-fields are read from the columns of the same names.
+What a row can be read as: `pool.rows`, `one` and `maybe` give it.
+`derives Row` writes it for a struct, whose fields are read from the columns
+of the same names, or of those that `@column("...")` gives. A value (an `Int`,
+a `String`, an `Option` of one) is read from a row of one column.
 
 ### RowOf
 
@@ -661,6 +669,28 @@ CustomerColumns)`, and of one more, `((A, B), C)`.
 - `impl Hole[Part] for Ident`
 - `impl Show for Error`
 - `impl Database for Main`
+- `impl Row for Int`
+- `impl Row for Float`
+- `impl Row for Float32`
+- `impl Row for Bool`
+- `impl Row for String`
+- `impl Row for Bytes`
+- `impl Row for BigInt`
+- `impl Row for Decimal`
+- `impl Row for Duration`
+- `impl Row for Time`
+- `impl Row for Date`
+- `impl Row for DateTime`
+- `impl Row for Zone`
+- `impl Row for Zoned`
+- `impl Row for uuid.Uuid`
+- `impl Row for json.Value`
+- `impl[T: json.FromJson] Row for Option[T]`
+- `impl[T: json.FromJson] Row for PII[T]`
+- `impl[T: json.FromJson] Row for Secret[T]`
+- `impl[T: json.FromJson] Row for Array[T]`
+- `impl[T: json.FromJson] Row for List[T]`
+- `impl[T: json.FromJson] Row for Map[String, T]`
 
 ## Functions
 
@@ -942,7 +972,7 @@ Opens the pool. It connects once, so a wrong URL or password fails here.
 ### Pool.one
 
 ```ayu fragment
-fn db.Pool.one[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[T, db.Error] with Db
+fn db.Pool.one[D, T: db.Row](self: db.Pool[D], q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
 Needs `Db`.
@@ -952,7 +982,7 @@ The one row of `q`. No row and more than one are errors.
 ### Pool.maybe
 
 ```ayu fragment
-fn db.Pool.maybe[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
+fn db.Pool.maybe[D, T: db.Row](self: db.Pool[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -962,7 +992,7 @@ The row of `q`, or `None` if there is none. More than one is an error.
 ### Pool.rows
 
 ```ayu fragment
-fn db.Pool.rows[D, T: json.FromJson](self: db.Pool[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
+fn db.Pool.rows[D, T: db.Row](self: db.Pool[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -1003,7 +1033,7 @@ Closes the pool's connections. A statement on it afterwards is `Closed`.
 ### Tx.one
 
 ```ayu fragment
-fn db.Tx.one[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[T, db.Error] with Db
+fn db.Tx.one[D, T: db.Row](self: db.Tx[D], q: db.Sql) -> Result[T, db.Error] with Db
 ```
 
 Needs `Db`.
@@ -1013,7 +1043,7 @@ As a pool's, in the transaction.
 ### Tx.maybe
 
 ```ayu fragment
-fn db.Tx.maybe[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
+fn db.Tx.maybe[D, T: db.Row](self: db.Tx[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -1023,7 +1053,7 @@ As a pool's, in the transaction.
 ### Tx.rows
 
 ```ayu fragment
-fn db.Tx.rows[D, T: json.FromJson](self: db.Tx[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
+fn db.Tx.rows[D, T: db.Row](self: db.Tx[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
 ```
 
 Needs `Db`.
@@ -1107,18 +1137,21 @@ fn db.Cells.get[T: json.FromJson](self: db.Cells, name: String) -> Result[T, db.
 The column `name` as a `T`; an error, which does not say what was found,
 if the row does not have it or it is not one.
 
-### read
+### Cells.value
 
 ```ayu fragment
-fn db.read[T: db.Row](text: String) -> Result[Array[T], db.Error]
+fn db.Cells.value[T: json.FromJson](self: db.Cells) -> Result[T, db.Error]
 ```
 
-The driver's rows, as `read_rows` takes them, each read by `derives Row`.
+The row's one column as a `T`, whatever it is called; an error if the
+row has another number of them. It is how a type of one's own that is a
+value, such as an enum, is read:
+`impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
 
 ### read_rows
 
 ```ayu fragment
-fn db.read_rows[T: json.FromJson](text: String) -> Result[Array[T], db.Error]
+fn db.read_rows[T: db.Row](text: String) -> Result[Array[T], db.Error]
 ```
 
 The driver's rows, a JSON array of objects by column name, as `T`s. It is

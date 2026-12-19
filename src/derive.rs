@@ -523,6 +523,10 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
     }
     let (table, marker) = table_of(s)?.unwrap_or_default();
     let database = database_name(s)?.unwrap_or_default();
+    let columns = match s.derives.iter().any(|(n, _)| n == "Table" || n == "Row") {
+        true => column_names(s)?,
+        false => Vec::new(),
+    };
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
     let command = args_command(s)?;
     // The fields' names in the JSON, as the text of string literals.
@@ -673,7 +677,8 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
             "Row" => {
                 let read: Vec<String> = fields
                     .iter()
-                    .map(|f| format!("{f}: row.get(\"{f}\")?"))
+                    .zip(&columns)
+                    .map(|(f, c)| format!("{f}: row.get(\"{}\")?", literal(c)))
                     .collect();
                 format!(
                     "fn read_row(row: db.Cells) -> Result[{ty}, db.Error] = Ok({} {{ {} }})",
@@ -2251,6 +2256,57 @@ pub fn table_name(s: &StructDecl) -> Option<(&str, &str, Span)> {
     Some((name, marker, attr.span))
 }
 
+/// The column each field of a struct that derives `Table` or `Row` is, in the
+/// fields' order: the field's name, or what its `@column("...")` says.
+pub fn column_names(s: &StructDecl) -> Result<Vec<String>, CompileError> {
+    if let Some(a) = s.attrs.iter().find(|a| a.name == "column") {
+        return Err(CompileError::new(
+            a.span,
+            "`@column` goes before a field: a table's name is `@table(\"...\")`".to_string(),
+        ));
+    }
+    let mut names: Vec<String> = Vec::new();
+    for f in &s.fields {
+        let mut attrs = f.attrs.iter().filter(|a| a.name == "column");
+        let name = match attrs.next() {
+            None => f.name.clone(),
+            Some(attr) => match attr.args.as_slice() {
+                [
+                    AttrArg {
+                        name,
+                        value: Some(AttrValue::Str(text)),
+                        ..
+                    },
+                ] if name == "name" && !text.is_empty() => text.clone(),
+                _ => {
+                    return Err(CompileError::new(
+                        attr.span,
+                        "`@column` takes the column's name alone: `@column(\"customer_id\")`"
+                            .to_string(),
+                    ));
+                }
+            },
+        };
+        if let Some(again) = attrs.next() {
+            return Err(CompileError::new(
+                again.span,
+                "a field is one column: `@column` is given twice".to_string(),
+            ));
+        }
+        if let Some(first) = names.iter().position(|n| *n == name) {
+            return Err(CompileError::new(
+                f.span,
+                format!(
+                    "the fields '{}' and '{}' are both the column \"{name}\"",
+                    s.fields[first].name, f.name
+                ),
+            ));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
 /// What `derives Table` writes in the struct's own `impl`, its `table()`, and
 /// the type that marks its database, from `@table("sales.orders",
 /// in: Billing)`; `None` for a struct that does not derive it, which may have
@@ -2315,7 +2371,8 @@ fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
     let columns: Vec<String> = s
         .fields
         .iter()
-        .map(|f| format!("{0}: db.column(of, \"{0}\")", f.name))
+        .zip(column_names(s)?)
+        .map(|(f, c)| format!("{}: db.column(of, \"{}\")", f.name, literal(&c)))
         .collect();
     let cols = columns_name(&s.name);
     let public = if s.public { "pub " } else { "" };
@@ -2425,7 +2482,10 @@ pub fn row_of(
         .fields
         .iter()
         .zip(from)
-        .map(|(f, (part, field))| format!("{}.{field}.named(\"{}\")", place(*part), f.name))
+        .zip(column_names(s)?)
+        .map(|((_, (part, field)), c)| {
+            format!("{}.{field}.named(\"{}\")", place(*part), literal(&c))
+        })
         .collect();
     let src = format!(
         "impl db.RowOf[{scope}] for {0} {{\n  fn columns(_of: Option[{0}], from: {scope}) -> Array[db.Sql] = [{1}]\n}}\n",

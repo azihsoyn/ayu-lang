@@ -739,7 +739,7 @@ let n = BigInt.from(2).pow(100)                       // 12676506002282294014967
   `1_000`, `1,5`, `NaN` or digits of another script.
 - **A database** (`std/db`, §13.6): a `Decimal` or a `BigInt` in a statement
   (`${price}`) is a parameter sent with every digit, which the server reads as the
-  column's `numeric`, and a `Decimal` field of a struct that `derives FromJson` reads a
+  column's `numeric`, and a `Decimal` field of a struct that `derives Row` reads a
   `numeric` column, whose rows give it as text. A `double precision` column is not read
   as a `Decimal` (its digits are a Float's), nor a `numeric` that is `NaN` or
   `Infinity`, nor one with a fraction as a `BigInt`: each is the error `db.Row`.
@@ -1309,6 +1309,7 @@ others: the row a table gives, the one an `insert` takes, the few a list shows, 
 that may leave any of them out, the flat row of a join.
 
 ```ayu
+import "std/db"
 import "std/json"
 
 struct User derives Json {
@@ -1325,7 +1326,7 @@ struct UserCard = User pick(id, plan) derives Json        // id, plan
 struct UserPatch = User omit(id) partial derives FromJson // each field an Option
 
 // select o.id, o.total, u.id as user_id, u.email from orders o join users u ...
-struct OrderRow = Order pick(id, total) + User pick(id as user_id, email) derives FromJson
+struct OrderRow = Order pick(id, total) + User pick(id as user_id, email) derives Row
 
 fn card(user: User) -> UserCard = UserCard.from(user)                   // narrows a User
 fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one value of each part
@@ -1350,9 +1351,9 @@ fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one
 - Two fields of one name are an error, from two parts or from a rename, and the error
   names both and says `pick(id as ...)`, as `std/db` refuses a row with two columns of one
   name. A join of two tables with an `id` picks one of them under another name.
-- What a field says of itself is copied with it: its `@json(...)`, `private`, and a type
+- What a field says of itself is copied with it: its `@json(...)`, `@column(...)`, `private`, and a type
   such as `PII[String]` or `Secret[String]`. A renamed field leaves behind the
-  `name: "..."` of its `@json`, as the new name is the point, and keeps the rest
+  `name: "..."` of its `@json`, and its `@column`, as the new name is the point, and keeps the rest
   (`omit_none`); the derived struct's own `@json(names: ...)` applies to it as to any
   field. A `@json` on a field of a struct that does not derive `Json` means nothing there,
   and is not an error. What a source says of itself is not copied: its `derives`, its
@@ -1376,7 +1377,7 @@ fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one
   fields of one name, the wrong number of type arguments, and a struct derived from
   itself, through any part and through others or not.
 - `std/db` reads rows into a derived struct as into any other (`pool.rows` with a struct
-  of parts that `derives FromJson`, its columns named as its fields: `u.id as user_id`),
+  of parts that `derives Row`, its columns named as its fields: `u.id as user_id`),
   and `ayu check --db` compares its fields with the statement's columns.
 - How: the parser keeps the parts and their rules (and checks the `derives` clause). Once
   every package is loaded, the fields are copied, as another package names their types,
@@ -1434,6 +1435,7 @@ enum Status derives Json {
   | `@route("/path/:field")` | implemented | a constructor of an enum that derives `Route` | the path of that page (§10.4, "Routes") |
   | `@database("name")` | implemented | a struct that derives `Database` | the name of the database it marks (§13.6, "Databases") |
   | `@table("name", in: Type)` | implemented | a struct that derives `Table` | the table's name as SQL has it, and which database it is of (§13.6, "Tables and rows") |
+  | `@column("name")` | implemented | a field of a struct that derives `Table` or `Row` | the name of its column, where it is not the field's (§13.6, "Tables and rows") |
   | `@experimental(feature, ...)` | implemented | the top of a file, before its imports | turns on, for that file alone, experimental features that are syntax (§13.9) |
   | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
   | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
@@ -1443,7 +1445,7 @@ enum Status derives Json {
 - Anything else is an error, never ignored, so that a misspelling cannot silently do
   nothing: an attribute that is not implemented, one in a place it may not stand, an
   argument it does not take, the same argument twice, and `@json` in a type that does not
-  derive `Json`.
+  derive `Json` (`@column` in one that derives neither `Table` nor `Row`).
 - An attribute does not change what a program means beyond what its row says: there are
   none that a program defines, and none that run code at compile time.
 
@@ -6799,7 +6801,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   - A read is `x.field` anywhere in the program, its tests and its packages, a struct
     pattern that binds or matches the field (not one that leaves it out with `field: _`,
     which says it is not needed), and what a `derives` writes: `Show`, `Eq`, `Ord` and `ToJson` read every field, so a
-    struct that derives one of them is never reported; `FromJson` reads none. A derived
+    struct that derives one of them is never reported; `FromJson` and `Row` read none. A derived
     struct's `from` reads its source's fields only if the program calls it.
   - It is reported at the field, or at the struct when the struct is derived and the
     field is written in its source (one finding for the struct, naming each).
@@ -9458,9 +9460,8 @@ drivers: [docs/std/db.md](docs/std/db.md).
     database to read as the type it needs, so a `String` fits any type that is not an
     array, and an `Int` fits a number or text; an `Int` for a `uuid` or a `bool`, or a
     `String` where a list is needed, is an error.
-  - **The columns** with what the rows are read as. For a struct that derives its
-    reading: a column for each field, by the name JSON gives the field (a field that
-    is an `Option` may have none); the column's type with the field's (`numeric`,
+  - **The columns** with what the rows are read as. For a struct that derives `Row`:
+    a column for each field, by its name or its `@column`; the column's type with the field's (`numeric`,
     `uuid` and dates come as text: an `Int` or a `Float` field for one says to cast it
     or to read a `String`); and a column that may be null with a field that is not an
     `Option`. For a type that is not a struct: one column, of that type. Two columns of
@@ -9516,7 +9517,7 @@ drivers: [docs/std/db.md](docs/std/db.md).
     a name from `db.ident`, from `db.unsafe_sql`, or by a function that leaves early
     (`return`, `?`) or is a closure.
   - A struct or an enum in a column (`jsonb`), a `json.Value` and a type whose
-    `FromJson` is written by hand are read as the program says, and not checked.
+    `FromJson` or `Row` is written by hand are read as the program says, and not checked.
   - A problem is an error at the literal, and the command fails. It needs a database
     with the tables as they will be (the one that migrations are run on in CI). The
     URL is not shown in an error.
@@ -9589,7 +9590,9 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
 
 - `derives Table` writes `struct OrderColumns`, whose fields are the table's columns as
   expressions of a statement (`customer_id: db.Expr[Int]`), and `Order.table()`, a
-  `db.Table[db.Main, OrderColumns]`. A column is called what the field is.
+  `db.Table[db.Main, OrderColumns]`. A column is called what the field is, or what
+  `@column("customer_id")` before the field says, for a table and for a row alike. Two
+  fields of one column are an error.
 - **The name is written as SQL has it**: `orders`, `sales.orders`, `shop.dbo.orders`, each
   part put in quotes. What a part before the table's is (a schema in Postgres, a database
   in MySQL) is the database's to say. A name that has a `.` in it cannot be written.
@@ -9601,8 +9604,18 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   where the column may be null. A column the struct does not have is left. So what is built
   from a table's columns is of columns that are there.
 - `derives Row` writes `db.Row`, which reads a row into the struct, each field from the
-  column of its name. It is not how the type is read from JSON: `@json(name: ...)` is not
+  column of its name. It is what `pool.rows`, `one` and `maybe` read with, whoever wrote
+  the statement. It is not how the type is read from JSON: `@json(name: ...)` is not
   a column's name, and an `Option` whose column the statement does not give is an error.
+- *Why a trait of its own, and not `FromJson`.* What a program takes from a request and
+  what it takes from its database differ in their names and in what may be missing, and a
+  type that says one should not say the other by accident. That the host gives rows as
+  JSON is then nothing a program sees, and can change.
+- A value reads a row of one column: `std/db` has `Row` for the numbers, `Bool`, `String`,
+  `Bytes`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list, a `Map`, a
+  `PII` or a `Secret` of what `FromJson` reads. A type of the program's own that is a value,
+  such as an enum, says so in one line, with `row.value()`. A field is read by its type's
+  `FromJson`, so a struct in a `jsonb` column derives that.
 - For a struct whose fields all come from tables, it writes `db.RowOf[S]` too: which
   columns of the tables `S` a `select` takes for it. `S` is the columns of the table, or a
   pair for a join, in the order of the struct's parts: `(OrderColumns, CustomerColumns)`

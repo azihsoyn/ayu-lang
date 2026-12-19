@@ -211,7 +211,7 @@ fn std_db_runs_templates_against_postgres() {
 import "std/db"
 import "std/json"
 
-struct Customer derives Show, FromJson {{
+struct Customer derives Show, Row {{
   id: Int
   email: PII[String]
   plan: String
@@ -362,7 +362,7 @@ fn std_db_what_went_wrong_elsewhere() {
 import "std/db"
 import "std/json"
 
-struct Tagged derives FromJson {{
+struct Tagged derives Row {{
   id: Int
   tags: List[String]
 }}
@@ -725,9 +725,9 @@ fn check_db_compares_statements_with_the_database() {
     let dir = std::env::temp_dir().join(format!("ayu-check-db-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let types = "import \"std/db\"\nimport \"std/json\"\n\n\
-        struct Customer derives FromJson {\n  id: Int\n  email: PII[String]\n  plan: String\n  note: Option[String]\n}\n\n\
-        struct Wrong derives FromJson {\n  id: String\n  note: String\n  balance: Float\n  missing: Bool\n}\n\n\
-        @json(names: \"camelCase\")\nstruct Renamed derives FromJson {\n  is_active: Bool\n}\n\n";
+        struct Customer derives Row {\n  id: Int\n  email: PII[String]\n  plan: String\n  note: Option[String]\n}\n\n\
+        struct Wrong derives Row {\n  id: String\n  note: String\n  balance: Float\n  missing: Bool\n}\n\n\
+        struct Renamed derives Row {\n  @column(\"isActive\")\n  is_active: Bool\n}\n\n";
     let check = |name: &str, body: &str| {
         let file = dir.join(name);
         std::fs::write(
@@ -948,7 +948,7 @@ fn check_db_asks_each_database_of_its_own() {
         }
         ayu_cli(&args)
     };
-    let fits = "@table(\"things\", in: Billing)\nstruct Bill derives Table, Row { id: Int, total: Int, note: Option[String], at: String }\n\n\
+    let fits = "@table(\"things\", in: Billing)\nstruct Bill derives Table, Row { @column(\"id\") key: Int, total: Int, note: Option[String], at: String }\n\n\
         @table(\"ayu_two_b.things\", in: Analytics)\nstruct Event derives Table { id: Int, name: PII[String] }\n\n\
         fn f(a: db.Pool[Billing], b: db.Pool[Analytics]) -> Result[Int, db.Error] with Db {\n\
         \x20 let total: Int = a.one(t\"select total from things\")?\n\
@@ -1545,7 +1545,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
     let types = "import \"std/db\"\nimport \"std/json\"\n\n\
         struct Order { id: Int, total: Int, user_id: Int }\n\
         struct User { id: Int, email: PII[String], plan: String }\n\
-        struct OrderRow = Order pick(id, total) + User pick(id as buyer, email) derives FromJson, Show\n\n";
+        struct OrderRow = Order pick(id, total) + User pick(id as buyer, email) derives Row, Show\n\n";
     let join = "select o.id, o.total, u.id as buyer, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id";
     let src = format!(
         "{types}fn go() -> Result[Array[OrderRow], db.Error] with Db {{\n\

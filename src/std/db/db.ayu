@@ -4,7 +4,7 @@
 /// ```ayu fragment
 /// import "std/db"
 ///
-/// struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+/// struct Customer derives Row { id: Int, email: PII[String], plan: String }
 ///
 /// let pool = db.open(settings.database_url)?                    // a Secret[String]
 /// let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
@@ -55,12 +55,12 @@
 /// read as, so the table's columns are written once (`examples/db.ayu`):
 ///
 /// ```ayu fragment
-/// struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+/// struct Customer derives Row { id: Int, email: PII[String], plan: String }
 /// struct New = Customer omit(id)                 // what an insert takes
 /// struct Patch = Customer omit(id) partial       // a change: each field there or not
-/// struct Card = Customer pick(id, plan) derives FromJson  // what a list reads
+/// struct Card = Customer pick(id, plan) derives Row  // what a list reads
 /// // the row of a join: `select o.id, o.total, c.id as customer_id, c.email from ...`
-/// struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives FromJson
+/// struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives Row
 ///
 /// fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
 ///
@@ -129,13 +129,19 @@
 /// | `pool.rows(q)` | `Array[T]` | an empty array | all of them |
 /// | `pool.run(q)` | how many rows it changed | `0` | (rows it returns are dropped) |
 ///
-/// - **A row is read as a type by the names of its columns**, as JSON is by its fields:
-/// `derives FromJson` is what reads a row, a column that the type does not have is
-/// left, and one that it has and the row does not is an error.
+/// - **A row is read as a struct by the names of its columns**: `derives Row` is what
+/// reads one. A column that the struct does not have is left, and one that it has and
+/// the row does not is an error, for an `Option` too (`None` is null).
+/// - **`@column("customer_id")`** before a field says the column's name where it is not
+/// the field's. It is for rows and tables alone: `@json` says nothing of a column, and
+/// `@column` nothing of JSON.
 /// - A type that is not a struct reads a row of one column as that column's value:
-/// `let id: Int = pool.one(t"insert ... returning id")?`. Which a type is, its shape
-/// says (`json.shape_of`): a struct whose `FromJson` is written by hand reads one
-/// column.
+/// `let id: Int = pool.one(t"insert ... returning id")?`. So are read the numbers, `Bool`,
+/// `String`, dates and times, `uuid.Uuid`, `json.Value`, and an `Option`, a list or a
+/// `PII` of what `FromJson` reads. For an enum of one's own,
+/// `impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
+/// - A field is read from its column by its type's `FromJson`, so an enum or a struct
+/// that derives it can be one (a struct from a `jsonb`).
 /// - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
 /// are text, `json` and `jsonb` nested JSON, arrays arrays.
 /// - **`pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[T, db.Error] { ... })`** runs the
@@ -259,7 +265,7 @@
 ///   Ok(db.Connections { query: echo, exec: count, begin: begin, close: done })
 /// }
 ///
-/// struct Sent derives FromJson { text: String, params: Int }
+/// struct Sent derives Row { text: String, params: Int }
 ///
 /// fn go(url: Secret[String]) -> Result[(), db.Error] with Db, Stdio {
 ///   let pool = db.pool_with(db.Driver { open: open }, url).max_connections(2).open()?
@@ -338,11 +344,11 @@
 ///   print(q.text())
 ///
 ///   // What a driver would give for it.
-///   let rows: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":20,\"who\":\"ann@example.com\"}]")
+///   let rows: Result[Array[Line], db.Error] = db.read_rows("[{\"id\":1,\"total\":20,\"who\":\"ann@example.com\"}]")
 ///   for row in rows.unwrap_or([]) {
 ///     print("${row.id}: ${row.total}")
 ///   }
-///   let bad: Result[Array[Line], db.Error] = db.read("[{\"id\":1,\"total\":\"20\",\"who\":\"ann@example.com\"}]")
+///   let bad: Result[Array[Line], db.Error] = db.read_rows("[{\"id\":1,\"total\":\"20\",\"who\":\"ann@example.com\"}]")
 ///   match bad {
 ///     Ok(_) => print("read")
 ///     Err(e) => print("${e}")
@@ -1060,13 +1066,13 @@ pub opaque struct Tx[D] {
 
 impl[D] Pool[D] {
   /// The one row of `q`. No row and more than one are errors.
-  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.to.query)(q)?)?)
+  pub fn one[T: Row](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.to.query)(q)?)?)
 
   /// The row of `q`, or `None` if there is none. More than one is an error.
-  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.to.query)(q)?)?)
+  pub fn maybe[T: Row](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.to.query)(q)?)?)
 
   /// The rows of `q`.
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.to.query)(q)?)
+  pub fn rows[T: Row](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.to.query)(q)?)
 
   /// Runs `q`, and says how many rows it changed.
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.to.exec)(q)
@@ -1093,13 +1099,13 @@ impl[D] Pool[D] {
 
 impl[D] Tx[D] {
   /// As a pool's, in the transaction.
-  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.of.query)(q)?)?)
+  pub fn one[T: Row](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.of.query)(q)?)?)
 
   /// As a pool's, in the transaction.
-  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
+  pub fn maybe[T: Row](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
 
   /// As a pool's, in the transaction.
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.of.query)(q)?)
+  pub fn rows[T: Row](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.of.query)(q)?)
 
   /// As a pool's, in the transaction.
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.of.exec)(q)
@@ -1181,12 +1187,29 @@ impl Cells {
   /// if the row does not have it or it is not one.
   pub fn get[T: json.FromJson](self, name: String) -> Result[T, Error] {
     let read: Result[T, json.Error] = self.row.field(name)
-    read.map_err(fn(why: json.Error) -> Error { Row(json.Error { path: why.path, message: why.message, found: None }) })
+    read.map_err(unfound)
+  }
+
+  /// The row's one column as a `T`, whatever it is called; an error if the
+  /// row has another number of them. It is how a type of one's own that is a
+  /// value, such as an enum, is read:
+  /// `impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
+  pub fn value[T: json.FromJson](self) -> Result[T, Error] = match self.row {
+    json.Object(columns) if columns.len() == 1 => {
+      let read: Result[T, json.Error] = json.from(columns.at(0).1)
+      read.map_err(unfound)
+    }
+    _ => Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))
   }
 }
 
-/// What a row can be read as: `derives Row` writes it for a struct, whose
-/// fields are read from the columns of the same names.
+// (What was found is the row's, and is not said.)
+fn unfound(why: json.Error) -> Error = Row(json.Error { path: why.path, message: why.message, found: None })
+
+/// What a row can be read as: `pool.rows`, `one` and `maybe` give it.
+/// `derives Row` writes it for a struct, whose fields are read from the columns
+/// of the same names, or of those that `@column("...")` gives. A value (an `Int`,
+/// a `String`, an `Option` of one) is read from a row of one column.
 pub trait Row {
   /// The row as a value.
   fn read_row(row: Cells) -> Result[Self, Error]
@@ -1201,8 +1224,103 @@ pub trait RowOf[S] {
   fn columns(_of: Option[Self], from: S) -> Array[Sql]
 }
 
-/// The driver's rows, as `read_rows` takes them, each read by `derives Row`.
-pub fn read[T: Row](text: String) -> Result[Array[T], Error] {
+// A type that is not a struct of columns is the one column a row has. What
+// is in an `Option`, a list or a `PII` is a value of that column, so it is read
+// by its `FromJson`, as a field is.
+
+impl Row for Int {
+  fn read_row(row: Cells) -> Result[Int, Error] = row.value()
+}
+
+impl Row for Float {
+  fn read_row(row: Cells) -> Result[Float, Error] = row.value()
+}
+
+impl Row for Float32 {
+  fn read_row(row: Cells) -> Result[Float32, Error] = row.value()
+}
+
+impl Row for Bool {
+  fn read_row(row: Cells) -> Result[Bool, Error] = row.value()
+}
+
+impl Row for String {
+  fn read_row(row: Cells) -> Result[String, Error] = row.value()
+}
+
+impl Row for Bytes {
+  fn read_row(row: Cells) -> Result[Bytes, Error] = row.value()
+}
+
+impl Row for BigInt {
+  fn read_row(row: Cells) -> Result[BigInt, Error] = row.value()
+}
+
+impl Row for Decimal {
+  fn read_row(row: Cells) -> Result[Decimal, Error] = row.value()
+}
+
+impl Row for Duration {
+  fn read_row(row: Cells) -> Result[Duration, Error] = row.value()
+}
+
+impl Row for Time {
+  fn read_row(row: Cells) -> Result[Time, Error] = row.value()
+}
+
+impl Row for Date {
+  fn read_row(row: Cells) -> Result[Date, Error] = row.value()
+}
+
+impl Row for DateTime {
+  fn read_row(row: Cells) -> Result[DateTime, Error] = row.value()
+}
+
+impl Row for Zone {
+  fn read_row(row: Cells) -> Result[Zone, Error] = row.value()
+}
+
+impl Row for Zoned {
+  fn read_row(row: Cells) -> Result[Zoned, Error] = row.value()
+}
+
+impl Row for uuid.Uuid {
+  fn read_row(row: Cells) -> Result[uuid.Uuid, Error] = row.value()
+}
+
+impl Row for json.Value {
+  fn read_row(row: Cells) -> Result[json.Value, Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for Option[T] {
+  fn read_row(row: Cells) -> Result[Option[T], Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for PII[T] {
+  fn read_row(row: Cells) -> Result[PII[T], Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for Secret[T] {
+  fn read_row(row: Cells) -> Result[Secret[T], Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for Array[T] {
+  fn read_row(row: Cells) -> Result[Array[T], Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for List[T] {
+  fn read_row(row: Cells) -> Result[List[T], Error] = row.value()
+}
+
+impl[T: json.FromJson] Row for Map[String, T] {
+  fn read_row(row: Cells) -> Result[Map[String, T], Error] = row.value()
+}
+
+// ------------------------------------------------------------ statements
+
+/// The driver's rows, a JSON array of objects by column name, as `T`s. It is
+/// pure: a test gives it rows as text.
+pub fn read_rows[T: Row](text: String) -> Result[Array[T], Error] {
   let rows = match json.parse(text) {
     Ok(json.Array(rows)) => rows
     _ => return Err(Other("", "the driver's rows are not an array"))
@@ -1219,50 +1337,6 @@ pub fn read[T: Row](text: String) -> Result[Array[T], Error] {
     at = at + 1
   }
   Ok(out)
-}
-
-// ------------------------------------------------------------ statements
-
-/// The driver's rows, a JSON array of objects by column name, as `T`s. It is
-/// pure: a test gives it rows as text.
-pub fn read_rows[T: json.FromJson](text: String) -> Result[Array[T], Error] {
-  let rows = match json.parse(text) {
-    Ok(json.Array(rows)) => rows
-    _ => return Err(Other("", "the driver's rows are not an array"))
-  }
-  // A type that is a struct reads the columns by name; any other reads the
-  // one column there is.
-  let whole = is_struct(json.shape_of(fn(x: T) -> () {}))
-  var out: Array[T] = []
-  var at = 0
-  for row in rows {
-    let v = if whole { row } else {
-      match row {
-        json.Object(columns) if columns.len() == 1 => columns.at(0).1
-        _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))
-      }
-    }
-    let read: Result[T, json.Error] = json.from(v)
-    match read {
-      Ok(x) => out = out.push(x)
-      // (What was found is the row's, and is not said.)
-      Err(why) => return Err(Row(json.Error {
-        path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }),
-        message: why.message,
-        found: None,
-      }))
-    }
-    at = at + 1
-  }
-  Ok(out)
-}
-
-fn is_struct(shape: json.Shape) -> Bool = match shape {
-  json.Fields(_) => true
-  json.Maybe(inner) => is_struct(inner)
-  json.Hidden(inner) => is_struct(inner)
-  json.Named(_, inner) => is_struct(inner)
-  _ => false
 }
 
 fn only[T](rows: Array[T]) -> Result[T, Error] = match rows {

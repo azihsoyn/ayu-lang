@@ -97,3 +97,73 @@ fn dump_checked(g: Globals, c: Checked) -> String {
   let closures = c.closures.to_list().map(fn(x: Closure) -> String { dump_closure(g, c.vars, x) }).join("")
   "[${locals}] ${conditions(false, "requires")}${conditions(true, "ensures")}${dump(g, c.vars, c.body)}${closures}"
 }
+
+fn with_loops(st: St, loops: Int) -> St =
+  St { scopes: st.scopes, locals: st.locals, loops: loops, vars: st.vars, companions: st.companions, bounded: st.bounded, cx: st.cx }
+
+// `while`: each `invariant` is checked where the condition is, and what
+// `decreases` gives is kept in locals and compared with the pass before.
+fn while_expr(fx: Fx, st: St, c: parser.Expr, contracts: List[parser.Contract], body: parser.Block, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: true, prelude_from: fx.prelude_from }
+  var now = st
+  var checks: Array[TExpr] = []
+  var measure: Option[(TExpr, parser.Span)] = None
+  for k in contracts {
+    let (after, e) = expr(inside, now, k.expr)?
+    if k.kind == "invariant" {
+      now = expect(fx, after, TyBool, e, k.expr.span)?
+      checks = checks.push(TExpr { kind: XAssert(e, Nil), ty: TyUnit, span: k.span })
+    } else if measure.is_some() {
+      return wrong(k.span, "a loop has at most one `decreases` clause")
+    } else {
+      now = expect(fx, after, TyInt, e, k.expr.span)?
+      measure = Some((e, k.span))
+    }
+  }
+  let (tested, t) = expr(fx, now, c)?
+  let after = expect(fx, tested, TyBool, t, s)?
+  let cond = if checks.is_empty() { t } else { TExpr { kind: XBlock(checks.to_list(), Some(t)), ty: TyBool, span: c.span } }
+  let (looped, pass) = block(fx, with_loops(after, after.loops + 1), body)?
+  let done = with_loops(looped, after.loops)
+  let (m, at) = match measure {
+    None => return Ok((done, TExpr { kind: XWhile(cond, pass), ty: TyUnit, span: s })),
+    Some(found) => found,
+  }
+  let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: at } }
+  let (with_current, current) = new_local(done, TyInt)
+  let (with_before, before) = new_local(with_current, TyInt)
+  let (kept, started) = new_local(with_before, TyBool)
+  let is_current = e(XLocal(current), TyInt)
+  let positive = e(XBinary(">=", is_current, e(XInt(0), TyInt)), TyBool)
+  let first = e(XUnary("!", e(XLocal(started), TyBool)), TyBool)
+  let less = e(XBinary("<", is_current, e(XLocal(before), TyInt)), TyBool)
+  let holds = e(XBinary("&&", positive, e(XBinary("||", first, less), TyBool)), TyBool)
+  let steps = [
+    e(XSet(current, m), TyUnit)
+    e(XAssert(holds, Nil), TyUnit)
+    e(XSet(before, is_current), TyUnit)
+    e(XSet(started, e(XBool(true), TyBool)), TyUnit)
+  ].to_list()
+  let whole = TExpr { kind: XBlock(steps, Some(pass)), ty: pass.ty, span: pass.span }
+  let loop_at = TExpr { kind: XWhile(cond, whole), ty: TyUnit, span: s }
+  Ok((kept, TExpr { kind: XBlock(Cons(e(XSet(started, e(XBool(false), TyBool)), TyUnit), Nil), Some(loop_at)), ty: TyUnit, span: s }))
+}
+
+// A value of a struct with a `where` clause: its fields are kept in locals,
+// which the function that requires the conditions is called with first.
+fn checked_struct(fx: Fx, st: St, name: String, ty: Ty, fields: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let check = match fx.g.fn_names.get("invariant ${name}") {
+    Some(fi) => fi,
+    None => return todo("a condition of another package's struct"),
+  }
+  let (kept, locals) = new_locals(st, fields.map(fn(f: TExpr) -> Ty { f.ty }))
+  let pairs = fields.zip(locals)
+  let sets = pairs.map(fn(x: (TExpr, Int)) -> TExpr { TExpr { kind: XSet(x.1, x.0), ty: TyUnit, span: x.0.span } })
+  let reads = fn(at: fn(TExpr) -> parser.Span) -> List[TExpr] {
+    pairs.map(fn(x: (TExpr, Int)) -> TExpr { TExpr { kind: XLocal(x.1), ty: x.0.ty, span: at(x.0) } })
+  }
+  let (called, call) = call_with(fx, kept, check, reads(fn(_f: TExpr) -> parser.Span { s }), s)?
+  let (done, tmp) = new_local(called, ty)
+  let value = TExpr { kind: XAlloc(tmp, reads(fn(f: TExpr) -> parser.Span { f.span })), ty: ty, span: s }
+  Ok((done, TExpr { kind: XBlock(sets.append(call), Some(value)), ty: ty, span: s }))
+}

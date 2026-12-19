@@ -70,6 +70,9 @@ fn order(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) -> 
   }
 }
 
+// What a value's text needs no trait for.
+fn is_basic(t: Ty) -> Bool = is_primitive(t) || t == TyFloat32
+
 fn is_primitive(t: Ty) -> Bool = t == TyInt || t == TyFloat || t == TyChar || t == TyBool || t == TyStr
 
 // `a == b` is `a.eq(b)` but for the built-in types.

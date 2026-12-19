@@ -21,15 +21,38 @@ fn number_type(t: typeck.Ty) -> Bool = match t {
   _ => false,
 }
 
-// Whether a call of function `me` is its body in place: one of numbers alone,
-// without a loop, that gives a number. It may read an array that its caller
-// lends it. Nothing in it holds a reference, so there is nothing to drop on
-// the way out.
+// Whether a call of function `me` is its body in place: one without a loop,
+// of numbers alone, that gives a number, or one that returns a pair. It may
+// read what its caller lends it.
 fn inlinable(f: ir.Fn, me: Int) -> Bool {
-  let plain = !f.closure && !f.root && f.needs.is_empty() && f.promises.is_empty() && number_type(f.ret)
   let lent = f.borrowed.take(f.params)
   let taken = fn(x: (Int, typeck.Ty)) -> Bool { number_type(x.1) || x.0 < lent.len() && lent.at(x.0) }
-  plain && f.locals.take(f.params).enumerate().all(taken) && body_size(f.body, me, lent, 0) <= inline_body
+  if f.closure || f.root || !f.needs.is_empty() || !f.promises.is_empty() || !f.locals.take(f.params).enumerate().all(taken) {
+    return false
+  }
+  if returns_pair(f) {
+    plain_size(f.body, 0) <= inline_body
+  } else {
+    // Nothing in it holds a reference, so there is nothing to drop on the
+    // way out.
+    number_type(f.ret) && body_size(f.body, me, lent, 0) <= inline_body
+  }
+}
+
+// The same as `body_size`, for a body of any values: nothing in it belongs
+// to the function it is written in but its variables, so there is no loop,
+// closure or memory to use again.
+fn plain_size(e: ir.Expr, before: Int) -> Int {
+  if before >= inline_body {
+    return too_much
+  }
+  let plain = match e.kind {
+    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.ELocal(_) | ir.EMove(_) | ir.ESet(_, _) | ir.ECall(_, _) | ir.EAlloc(_, Some(_), _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
+    ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => true,
+    ir.EMatch(_, _, arms, None) => arms.all(fn(a: ir.Arm) -> Bool { a.restore.is_none() }),
+    _ => false,
+  }
+  if plain { ir.over(e, before + 1, fn(n: Int, x: ir.Expr) -> Int { plain_size(x, n) }) } else { too_much }
 }
 
 // How many expressions `e` has, after `before` others.

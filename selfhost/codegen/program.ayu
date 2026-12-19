@@ -164,7 +164,7 @@ fn context(w: Whole, i: Int) -> (Cx, Array[Int]) {
   })
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, next + scratch_types().len())
-  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i) }
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None }
   (cx, inside.types)
 }
 

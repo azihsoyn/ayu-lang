@@ -5,6 +5,7 @@
 // value, it makes the object.
 
 import "ir"
+import "perceus"
 import "typeck"
 import "wasm"
 
@@ -112,27 +113,52 @@ fn unboxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   places(0, width(cx, t)).fold(tag, fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })
 }
 
+// With the pair on the stack: where the body is in place of a call that a
+// `match` takes apart, goes to the arm for its tag.
+fn leave(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.land {
+  Some(arms) => jump(cx, set_pair(cx, drop_owners(cx, c), t), arms),
+  None => c,
+}
+
+// The tag is in its local.
+fn jump(cx: Cx, c: wasm.Code, arms: Array[Int]) -> wasm.Code = c.local_get(pair_tag(cx)).br_if(cx.depth - arms.at(1)).br(cx.depth - arms.at(0))
+
 // The value of `e` as a pair: what a function that returns one ends in.
 fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   _ if e.ty == typeck.TyNever => expr(cx, c, e),
   ir.EAlloc(_, Some(tag), xs) => {
-    let held = xs.fold(c.i32_const(tag), fn(now: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, now, x), x.ty) })
-    places(xs.len(), width(cx, e.ty)).fold(held, fn(now: wasm.Code, _k: Int) -> wasm.Code { now.i64_const(0) })
+    let held = fn(now: wasm.Code) -> wasm.Code { xs.fold(now, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, before, x), x.ty) }) }
+    match cx.land {
+      Some(arms) => {
+        let n = xs.len()
+        let kept = places(0, n).fold(drop_owners(cx, held(c)), fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_set(pair_value(cx, n - 1 - k)) })
+        kept.i32_const(tag).local_set(pair_tag(cx)).br(cx.depth - arms.at(tag))
+      },
+      None => places(xs.len(), width(cx, e.ty)).fold(held(c.i32_const(tag)), fn(now: wasm.Code, _k: Int) -> wasm.Code { now.i64_const(0) }),
+    }
   },
   ir.EIf(cond, yes, Some(no)) => {
     let in_it = deeper(cx, 1)
-    tail(in_it, tail(in_it, expr(cx, c, cond).if_(pair_block(cx, e.ty)), yes).else_(), no).end()
+    let first = tail(in_it, expr(cx, c, cond).if_(outcome_block(cx, e.ty, true)), yes).else_()
+    tail(in_it, first, no).end()
   },
   ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
-  ir.ECall(g, xs) if cx.w.pairs.at(g) => call(cx, c, e, cx.w.at.at(g), xs),
-  _ => unboxed(cx, expr(cx, c, e), e.ty),
+  ir.ECall(g, xs) if cx.w.pairs.at(g) => leave(cx, called(cx, c, e, g, xs), e.ty),
+  _ => leave(cx, unboxed(cx, expr(cx, c, e), e.ty), e.ty),
+}
+
+// The pair that a call of `g` gives.
+fn called(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.Code = match frame_of(cx, g) {
+  Some(first) => in_place(cx, c, e, g, xs, first),
+  None => call(cx, c, e, cx.w.at.at(g), xs),
 }
 
 // What an arm or a block gives: a pair where `ret` says so.
 fn outcome(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty, ret: Bool) -> wasm.Code = if ret { tail(cx, c, e) } else { branch(cx, c, e, t) }
 
-fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if ret { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) } else { block_of(t) }
+// (Where the body lands in an arm, each way through it goes there itself.)
+fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if !ret { block_of(t) } else if cx.land.is_some() { wasm.NoValue } else { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) }
 
 // The statements of a block and what it gives. `let v = f(x)` and then a
 // `match` that moves `v` (as `f(x)?` is) is a `match` on the call.
@@ -198,31 +224,64 @@ fn takes_pair(cx: Cx, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bo
 })
 
 // A `match` on what `from` returns: the tag chooses the arm, and the value
-// goes, with its reference, to the name the arm gives it.
+// goes, with its reference, to the name the arm gives it. The block of each
+// arm, the first innermost, ends where the arm starts. Where the body of
+// `from` is in place here, each way through it goes to the arm itself.
 fn match_pair(cx: Cx, c: wasm.Code, e: ir.Expr, from: ir.Expr, arms: List[ir.Arm], ret: Bool) -> wasm.Code {
-  let called = match from.kind {
-    ir.ECall(g, xs) => call(deeper(cx, 1), c.block(outcome_block(cx, e.ty, ret)), from, cx.w.at.at(g), xs),
-    _ => c.unreachable(),
+  let n = arms.len()
+  let opened = arms.fold(c.block(outcome_block(cx, e.ty, ret)), fn(now: wasm.Code, _a: ir.Arm) -> wasm.Code { now.block(wasm.NoValue) })
+  let here = deeper(cx, 1 + n)
+  // For each tag, the block of the first arm that takes it.
+  let starts = [0, 1].map(fn(tag: Int) -> Int {
+    let arm = arms.enumerate().find(fn(x: (Int, ir.Arm)) -> Bool {
+      match x.1.pat {
+        typeck.QCtor(Some(t), _) => t == tag,
+        _ => true,
+      }
+    })
+    here.depth - arm.map(fn(x: (Int, ir.Arm)) -> Int { x.0 }).unwrap_or(0)
+  })
+  let chosen = match from.kind {
+    ir.ECall(g, xs) => landing(here, opened, from, g, xs, starts),
+    _ => opened.unreachable(),
   }
-  let in_arm = deeper(cx, 2)
-  let tried = arms.fold(set_pair(cx, called, from.ty), fn(before: wasm.Code, a: ir.Arm) -> wasm.Code {
-    let now = before.block(wasm.NoValue)
+  arms.enumerate().fold(chosen, fn(before: wasm.Code, x: (Int, ir.Arm)) -> wasm.Code {
+    let (k, a) = x
+    let in_arm = deeper(cx, n - k)
     let bound = match a.pat {
-      typeck.QCtor(Some(tag), fields) => {
-        let chosen = now.local_get(pair_tag(cx)).i32_const(tag).i32_ne().br_if(0)
-        fields.enumerate().fold(chosen, fn(to: wasm.Code, x: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
-          let t = x.1.1
-          match x.1.0 {
-            typeck.QBind(l) => if has_value(t) { put(cx, release_local(cx, held_value(cx, to, x.0, t), l), l) } else { to },
-            _ if ir.managed(t) => drop_value(cx, held_value(cx, to, x.0, t), t),
+      typeck.QCtor(Some(_), fields) => {
+        fields.enumerate().fold(before.end(), fn(to: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+          let t = f.1.1
+          match f.1.0 {
+            typeck.QBind(l) => if has_value(t) { put(cx, release_local(cx, held_value(cx, to, f.0, t), l), l) } else { to },
+            _ if ir.managed(t) => drop_value(cx, held_value(cx, to, f.0, t), t),
             _ => to,
           }
         })
       },
-      _ => drop_pair(cx, now, from.ty),
+      _ => drop_pair(cx, before.end(), from.ty),
     }
-    outcome(in_arm, bound, a.body, e.ty, ret).br(1).end()
+    outcome(in_arm, bound, a.body, e.ty, ret).br(n - 1 - k)
+  }).end()
+}
+
+// The call of `g`, and the jump to the arm that takes what it returns.
+fn landing(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], arms: Array[Int]) -> wasm.Code = match frame_of(cx, g) {
+  // (What is to be dropped after the call is dropped there.)
+  Some(first) if !gives_away(cx, e, xs) => {
+    let body = inside(cx, g, first, Some(arms))
+    tail(body, started(cx, given(cx, c, e, xs).0, g, first), cx.w.p.funcs.at(g).body).unreachable()
+  },
+  _ => jump(cx, set_pair(cx, called(cx, c, e, g, xs), e.ty), arms),
+}
+
+// Whether a variable that the call of `e` borrows is read for the last time.
+fn gives_away(cx: Cx, e: ir.Expr, xs: List[ir.Expr]) -> Bool {
+  let borrowed = perceus.borrowed_args(e, cx.w.lent)
+  xs.enumerate().any(fn(x: (Int, ir.Expr)) -> Bool {
+    marked(borrowed, x.0) && match x.1.kind {
+      ir.EMove(_) => true,
+      _ => false,
+    }
   })
-  // The type checker proved that some arm fits.
-  tried.unreachable().end()
 }

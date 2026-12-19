@@ -6807,7 +6807,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
     field is written in its source (one finding for the struct, naming each).
   - Left alone: a `pub` struct (another package may read it), a struct of another
     package, a struct the program never makes (one that is only the source of derived
-    structs has no value in its fields), and a field whose name starts with `_`. `@allow` goes before a function, so
+    structs has no value in its fields), one that derives `Table` (its fields say the
+    table's columns, for statements to use), and a field whose name starts with `_`. `@allow` goes before a function, so
     this rule is turned off only for the whole project, in `ayu.toml`.
   - It says that no code reads the field, not that every function that should read it
     does: a field read in one place and forgotten in another is not found. A struct
@@ -9625,7 +9626,8 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   Customer pick(email) partial`, then `Order pick(id) + Email`.
 - `std/db` does not build statements of these: it has what is the same for every
   database, and a library writes the SQL with it (`table.name()`, `table.columns("t0")`,
-  `expr.sql()`, `T.columns(...)`). *(later)* Such a library, in `x/`.
+  `expr.sql()`, `expr.column_name()`, `T.columns(...)`). Such a library is in `x/`:
+  [x/querybuilder](x/querybuilder).
 - How: the parser writes the impls from the fields, as for `Json`. A picked struct's
   `db.RowOf` is written once every package is loaded, when the tables its fields come from
   are known, through other picked structs too.

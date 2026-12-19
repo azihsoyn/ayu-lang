@@ -3113,7 +3113,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - an `ensures`, `assert` / `assert_eq`, `invariant` or `decreases` that is proved (an
       `invariant` both on entry and by each pass)
     - a `requires` that every call proves, unless the function is exported (the host may
-      pass anything) or called from code the verifier does not check (closures)
+      pass anything), called from code the verifier does not check (closures), or
+      called by a `spawn`
     - the index checks of `at` and `set` that are proved: the slot
       is read or written without the comparison. They are counted with the contract
       checks, since an index is a `requires` of the method. The same holds for the
@@ -3139,7 +3140,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     nothing at run time (decompressing a small stream 20,000 times: 0.80 s with the
     checks, 0.14 s without). A package whose sources no longer match its hash keeps all
     of its checks. A `requires` goes only where every caller is a standard package's
-    function outside a closure or a test: the program's own calls are not verified.
+    function outside a closure or a test, and none is a `spawn`: the program's own
+    calls and tasks are not verified.
     `ayu check --verify` still sees every check, since its proofs build on them.
     A change need not write them: once it is on main, CI proves the stale packages again
     and merges their files through a pull request of its own

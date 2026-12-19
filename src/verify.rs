@@ -4646,16 +4646,7 @@ pub fn proved_sites(prog: &TProgram, goals: &[Goal]) -> std::collections::HashSe
             *proved.entry(site).or_insert(true) &= g.outcome == Outcome::Proved;
         }
     }
-    let mut unchecked_callers = std::collections::HashSet::new();
-    for f in &prog.funcs {
-        if f.closure || f.prelude || f.test.is_some() {
-            each(&f.body, &mut |e| {
-                if let TExprKind::Call(Callee::Func(g), _) = &e.kind {
-                    unchecked_callers.insert(*g);
-                }
-            });
-        }
-    }
+    let unchecked_callers = called_unchecked(prog, &|f| f.closure || f.prelude || f.test.is_some());
     for (fi, f) in prog.funcs.iter().enumerate() {
         if f.export || unchecked_callers.contains(&fi) {
             for (site, _) in &f.requires {
@@ -4668,6 +4659,31 @@ pub fn proved_sites(prog: &TProgram, goals: &[Goal]) -> std::collections::HashSe
         .filter(|(_, ok)| *ok)
         .map(|(s, _)| s)
         .collect()
+}
+
+/// The functions called where no goal proves their `requires`: by a function
+/// `unchecked` picks, and by any `spawn`, which the verifier does not follow.
+pub(crate) fn called_unchecked(
+    prog: &TProgram,
+    unchecked: &dyn Fn(&TFunc) -> bool,
+) -> std::collections::HashSet<usize> {
+    let mut out = std::collections::HashSet::new();
+    for f in &prog.funcs {
+        let all = unchecked(f);
+        each(&f.body, &mut |e| match &e.kind {
+            TExprKind::Call(Callee::Func(g), _) if all => {
+                out.insert(*g);
+            }
+            TExprKind::Spawn {
+                callee: Callee::Func(g),
+                ..
+            } => {
+                out.insert(*g);
+            }
+            _ => {}
+        });
+    }
+    out
 }
 
 /// Leaves out the checks of the sites `erased` picks: contract clauses,

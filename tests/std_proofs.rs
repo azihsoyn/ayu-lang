@@ -163,6 +163,23 @@ pub fn main() with Stdio {
     assert_eq!(out, vec![11]);
 }
 
+/// A program's `spawn` of a standard package's function keeps its
+/// `requires`, as a call does: neither is verified.
+#[test]
+fn a_task_keeps_the_requires_of_what_it_calls() {
+    if !gzip_proofs_current() {
+        return;
+    }
+    for call in ["spawn ", ""] {
+        let src = format!(
+            "import \"std/gzip\"\npub fn main() with Spawn {{ let t = {call}gzip.inflate(\"abc\".to_bytes(), limit: -1) }}"
+        );
+        let wasm = ayu::compile(&src).unwrap();
+        let err = ayu::runtime::run(&wasm, "main", &[], false).unwrap_err();
+        assert!(err.to_string().contains("precondition failed"), "{err}");
+    }
+}
+
 #[test]
 fn a_package_whose_sources_changed_keeps_its_checks() {
     if !gzip_proofs_current() {

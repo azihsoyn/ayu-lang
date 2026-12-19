@@ -178,6 +178,15 @@ export async function start(source, mount, options = {}) {
   // What the app asked for while it ran, handed on once it is done, so
   // that `onEmit` may send the app a message; then what it refused.
   const flush = () => {
+    // ayu:full {
+    // Before the commands, so that a `browser.scroll_to` given with the new
+    // page is what counts.
+    if (arrived !== null) {
+      const at = arrived;
+      arrived = null;
+      showFrom(at);
+    }
+    // ayu:full }
     const emitted = view.emitted;
     view.emitted = [];
     let refused = null;
@@ -257,7 +266,28 @@ export async function start(source, mount, options = {}) {
     const w = win();
     if (!ownPath(path) || !w?.history) return;
     w.history[instead ? "replaceState" : "pushState"](null, "", path);
+    if (!instead && listening.has("url")) arrived = path;
     address();
+  };
+  // The path just gone to, until its page is drawn and shown from its top,
+  // as a browser shows a page it loads; or `null`. Back and forward are not
+  // such: the browser puts the page back where it was. Nor is `replace`,
+  // which says the same place another way.
+  let arrived = null;
+  const showFrom = (path) => {
+    const w = win();
+    const hash = path.indexOf("#");
+    let part = null;
+    if (hash >= 0) {
+      const id = path.slice(hash + 1);
+      try {
+        part = w.document?.getElementById(decodeURIComponent(id));
+      } catch {
+        // Not an encoded name: no element has it.
+      }
+    }
+    if (part) part.scrollIntoView();
+    else w.scrollTo?.({ top: 0, left: 0, behavior: "instant" });
   };
   // Puts the focus on the app's element with this `id` (`browser.focus`), or
   // scrolls to it (`browser.scroll_to`). Only an element of the app is

@@ -173,6 +173,12 @@ struct Literal {
 fn with_templates(st: St, templates: Array[Literal]) -> St =
   St { measured: st.measured, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
 
+// Whether a t"..." literal may make a `t`.
+fn makes_templates(fx: Fx, t: Ty) -> Bool = match (template_traits(fx), head_of(fx.g.adts, t)) {
+  (Some(tt), Some(head)) => fx.g.ways.contains("${tt.template} ${head}"),
+  _ => false,
+}
+
 fn template_traits(fx: Fx) -> Option[TemplateTraits] {
   let g = fx.g
   let of = fn(name: String, method: String, params: Int) -> Option[(Int, Int)] {

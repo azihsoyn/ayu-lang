@@ -63,3 +63,39 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+// A field's name is compared eight bytes at a time, and a shorter one in two
+// halves laid over each other. So for names of every length around that: the
+// name itself is found, in order and out of it, and one that differs in any
+// one byte, or is a byte shorter or longer, is not.
+#[test]
+fn a_name_that_differs_in_one_byte_is_another_name() {
+    let letters = "abcdefghijklmnopqrst";
+    let mut src = String::from("import \"std/json\"\n");
+    let mut calls = String::new();
+    for n in 1..=letters.len() {
+        let name = &letters[..n];
+        src += &format!(
+            "struct S{n} derives Json {{\n  z: Int\n  @json(name: \"{name}\")\n  x: Int\n}}\n\
+             fn got{n}(text: String) -> Int {{\n  let r: Result[S{n}, json.Error] = json.read(text)\n  match r {{\n    Ok(s) => s.x\n    Err(_) => 0\n  }}\n}}\n"
+        );
+        let mut other = vec![letters[..n - 1].to_string(), format!("{name}u")];
+        for i in 0..n {
+            let mut b = name.as_bytes().to_vec();
+            b[i] = b'#';
+            other.push(String::from_utf8(b).unwrap());
+        }
+        calls += &format!(
+            "  found = found + got{n}(\"{{\\\"z\\\":5,\\\"{name}\\\":1}}\") + got{n}(\"{{\\\"{name}\\\":1,\\\"z\\\":5}}\")\n"
+        );
+        for o in other {
+            calls += &format!(
+                "  wrong = wrong + got{n}(\"{{\\\"z\\\":5,\\\"{o}\\\":1}}\") + got{n}(\"{{\\\"{o}\\\":1,\\\"z\\\":5}}\")\n"
+            );
+        }
+    }
+    src += &format!(
+        "pub fn main() -> Int {{\n  var found = 0\n  var wrong = 0\n{calls}  found * 1000 + wrong\n}}\n"
+    );
+    assert_eq!(call(&src, "main", &[]), Some(2 * 20 * 1000));
+}

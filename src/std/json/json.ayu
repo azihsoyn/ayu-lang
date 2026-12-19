@@ -1949,13 +1949,38 @@ pub fn key_is(b: Bytes, i: Int, end: Int, name: String) -> Bool {
       None => false
     }
   }
-  if end - i - 1 != name.len() || end > b.len() {
-    return false
+  // (`field_key` found the name's quotes within `b`.)
+  i >= 0 && end - i - 1 == name.len() && end <= b.len() && name_at(b, i + 1, name)
+}
+
+// Whether the bytes from `from` are the name's: eight at a time, the last
+// eight of a longer name read over some of those before them, and one of four
+// to seven bytes as its first four and its last four.
+fn name_at(b: Bytes, from: Int, name: String) -> Bool
+  requires 0 <= from && from <= b.len() - name.len()
+{
+  let n = name.len()
+  if n >= 8 {
+    var j = 0
+    while j <= n - 8
+      invariant 0 <= j && j <= n
+    {
+      if b.raw_word(from + j) != name.raw_word(j, 8) {
+        return false
+      }
+      j = j + 8
+    }
+    return j == n || b.raw_word(from + n - 8) == name.raw_word(n - 8, 8)
   }
-  // Read without a call: `field_key` found the name's quotes within `b`.
+  if n >= 4 && from + 8 <= b.len() {
+    let w = b.raw_word(from)
+    return w.bit_and(4294967295) == name.raw_word(0, 4) && w.shift_right_unsigned((n - 4) * 8).bit_and(4294967295) == name.raw_word(n - 4, 4)
+  }
   var j = 0
-  while j < name.len() {
-    if b.raw_get(i + 1 + j) != name.byte_at(j) {
+  while j < n
+    invariant 0 <= j
+  {
+    if b.raw_get(from + j) != name.byte_at(j) {
       return false
     }
     j = j + 1
@@ -2004,19 +2029,14 @@ pub fn after_field(b: Bytes, i: Int) -> Option[Int]
 /// field at `i` if its name is `name`, as it is written there without an
 /// escape, and -1 otherwise.
 pub fn key_at(b: Bytes, i: Int, name: String) -> Int {
-  // Read without a call for each byte: the quotes are checked within `b`
-  // first, and the name between them.
+  // The quotes are checked within `b` first, and then the name between them.
   let len = b.len()
   let n = name.len()
   if i < 0 || i >= len || n >= len - i - 1 || b.at(i) != 34 || b.at(i + n + 1) != 34 {
     return -1
   }
-  var j = 0
-  while j < n {
-    if b.raw_get(i + 1 + j) != name.byte_at(j) {
-      return -1
-    }
-    j = j + 1
+  if !name_at(b, i + 1, name) {
+    return -1
   }
   let c = skip(b, i + n + 2)
   if c < 0 || c >= len || b.at(c) != 58 {

@@ -553,6 +553,23 @@ pub fn compare(seed: Int, rounds: Int) -> Int {
   differ
 }
 
+// Each of the 256 bytes at each place of 40 spaces of each kind: a space is
+// told by a table of its low half byte, which 15 other bytes share.
+pub fn each_byte() -> Int {
+  var differ = 0
+  for space in [32, 9, 10, 13] {
+    for other in 0..256 {
+      for at in 0..40 {
+        let b = Bytes.filled(40, space).set(at, other)
+        if skip(b, 0) != slow(b, 0) || skip(b, 3) != slow(b, 3) {
+          differ = differ + 1
+        }
+      }
+    }
+  }
+  differ
+}
+
 // Arrays of every length to 80 with bytes of every kind anywhere.
 pub fn mixed(seed: Int, rounds: Int) -> Int {
   var state = seed
@@ -588,6 +605,7 @@ fn spaces_are_skipped_sixteen_at_a_time_as_one_at_a_time() {
         assert_eq!(call(&wasm, "compare", &[seed, 2000]), 0, "seed {seed}");
         assert_eq!(call(&wasm, "mixed", &[seed, 2000]), 0, "seed {seed}");
     }
+    assert_eq!(call(&wasm, "each_byte", &[]), 0);
 }
 
 /// Only a space, a tab, a line feed and a carriage return are JSON's

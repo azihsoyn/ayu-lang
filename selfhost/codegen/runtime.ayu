@@ -1,0 +1,1762 @@
+// The functions that every program's code calls: allocation, reference
+// counting, strings, arrays and bytes. They are those of `src/codegen.rs`,
+// instruction by instruction, for a module without threads. Each gives its
+// code and the types of its locals, after its parameters.
+
+import "wasm"
+
+// Global 0 holds the next free heap address. Address 0 is never handed out.
+const heap_ptr: Int = 0
+
+// Every heap object is preceded by an 8-byte header: `[-8] size | [-4] rc`.
+// `size` is the object's size rounded up to 8 bytes; `rc` is its reference
+// count, or negative for static objects (string literals), which are never freed.
+const header_bytes: Int = 8
+
+const hdr_size: Int = 0
+
+const hdr_rc: Int = 4
+
+// Free lists, in modules without threads: the head of the list for objects
+// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
+// the list of larger objects, which is searched first-fit.
+const free_lists: Int = 8
+
+const small_max: Int = 1024
+
+// In modules without threads, objects of at most `paged_max` bytes live
+// in pages of `page_bytes` bytes, each of one size, so that objects allocated one after another lie
+// together however the program has freed and reused memory before: with
+// one list a size, freed objects of all the heap come back in the order
+// they were freed, and a list built from them is walked all over memory
+// (`lists` in `bench/`, the same work 20 times, took 1.3 ms the first time
+// and 7 ms the last).
+//
+// For the size `8 * k`: the list at `FREE_LISTS + 4 * k` holds the freed
+// objects of the *current* page only, the page is at `PAGES + 4 * k`, and
+// at `PAGES_FREE + 4 * k` is a stack of the other pages that have freed
+// objects. An object freed to another page goes on that page's own list;
+// allocation uses up the current page (its freed objects, then the part
+// never used) before it takes the next page off the stack, or a new one.
+//
+// A page starts at a multiple of `page_bytes`, so an object's page is its
+// address with the low bits cleared, and begins with 16 bytes: its list of
+// freed objects (empty while it is the current page), the next page of
+// the stack, where its never-used part begins, and the list an object
+// freed in it goes on. That is the size's while the page is the current
+// one and the page's own while it is on the stack, so freeing reads where
+// to push and does not ask which page this is; it is 0 in a page that is
+// neither (used up, with nothing freed since), which the next object
+// freed in it puts on the stack.
+const pages_at: Int = free_lists + 4 * 142
+
+const pages_free: Int = pages_at + 4 * 129
+
+const page_bytes: Int = 4096
+
+const page_list: Int = 0
+
+const page_next: Int = 4
+
+const page_unused: Int = 8
+
+const page_target: Int = 12
+
+const page_header: Int = 16
+
+// The largest object that lives in a page.
+const paged_max: Int = 128
+
+// Array layout: `[0] len | [4] capacity | [8..] one slot per element`.
+const arr_len: Int = 0
+
+const arr_cap: Int = 4
+
+const arr_slots: Int = 8
+
+// The largest array capacity: its slots must fit in 32-bit memory.
+const arr_max: Int = 268435456
+
+// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
+const str_len: Int = 0
+
+const str_bytes: Int = 4
+
+// The length from which a string that is appended to gets room to grow
+// (see `str_concat_function`). Below it, copying is cheap, and most
+// strings made of two or three parts stay as long as their text.
+const str_grows: Int = 32
+
+// The length up to which `copy_bytes` does not use `memory.copy`.
+const copy_small: Int = 64
+
+// The characters that JSON calls white space, each with its place here.
+fn spaces() -> Array[(Int, Int)] = [(0, 32), (1, 9), (2, 10), (3, 13)]
+
+fn least_int() -> Int = -9223372036854775807 - 1
+
+// Eight bytes that are all `byte`.
+fn lanes(byte: Int) -> Int = byte.wrapping_mul(72340172838076673)
+
+fn sixteen(byte: Int) -> Array[Int] = sixteen_by(fn(_k: Int) -> Int { byte })
+
+fn sixteen_by(f: fn(Int) -> Int) -> Array[Int] {
+  var out: Array[Int] = []
+  for k in 0..16 {
+    out = out.push(f(k))
+  }
+  out
+}
+
+// Pushes those 16 bytes as one value.
+fn table(s: wasm.Code, bytes: Array[Int]) -> wasm.Code {
+  let half = fn(from: Int) -> Int {
+    var n = 0
+    for k in 0..8 {
+      n = n.bit_or(bytes.at(from + k).shift_left(8 * k))
+    }
+    n
+  }
+  s.v128_const(half(0), half(8))
+}
+
+// Drops the string in local `i`, in a function that owns its parameters.
+fn dropped(s: wasm.Code, i: Int, drop_str: Option[Int]) -> wasm.Code = match drop_str {
+  Some(f) => s.local_get(i).call(f),
+  None => s,
+}
+
+// Drops the string parameters `0..n` (they are owned references).
+fn drop_str_params(before: wasm.Code, n: Int, drop_str: Option[Int]) -> wasm.Code {
+  var s = before
+  for i in 0..n {
+    s = dropped(s, i, drop_str)
+  }
+  s
+}
+
+// What two bytes in a row can have wrong in UTF-8, a bit each: the tables of
+// Keiser and Lemire's algorithm (see `bytes_utf8_function`). From the lowest
+// bit: a first byte with none to follow it; ASCII and a byte that only
+// follows; three bytes for what two hold; beyond U+10FFFF (F4 and 90 or
+// above, or F5 and above); a surrogate; two bytes for what one holds; beyond
+// U+10FFFF (F5 and above, with 80 to 8F) or four bytes for what three hold;
+// and two bytes that only follow, which are wrong unless they are the third
+// or the fourth of a character.
+// By the high half of the first byte of the two.
+fn utf8_first_high() -> Array[Int] = [2, 2, 2, 2, 2, 2, 2, 2, 128, 128, 128, 128, 33, 1, 21, 73]
+
+// By its low half.
+fn utf8_first_low() -> Array[Int] = [231, 163, 131, 131, 139, 203, 203, 203, 203, 203, 203, 203, 203, 219, 203, 203]
+
+// By the high half of the second.
+fn utf8_second_high() -> Array[Int] = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1]
+
+// Stores what `value` pushes in the header of the object in local `object`,
+// where its count is.
+fn set_count(before: wasm.Code, object: Int, value: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  var s = before
+  s = s.local_get(object).i32_const(header_bytes).i32_sub()
+  s = value(s)
+  s = s.i32_store(hdr_rc)
+  s
+}
+
+// Takes the first object of at least the size in local `size` from the list
+// of large objects and returns it from the enclosing function. `cell` is
+// the cell that links to `object`: the list head, or the previous object.
+fn first_fit(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code {
+  var s = before
+  s = s.i32_const(free_lists).local_set(cell)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(0).local_tee(object).i32_eqz().br_if(1)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_get(size).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.local_get(object).local_set(cell)
+  s = s.br(0).end().end()
+  s
+}
+
+// Pops a free object of the size in local `size` (already rounded) and
+// returns it from the enclosing function. Locals `object` and `cell` are
+// scratch. The object still holds what the freed one held: the code that
+// allocates writes every field it will read, or fills the object with
+// zeros first (tasks and channels, whose states and counters start at 0).
+fn pop_free_list(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code {
+  var s = before
+  s = s.local_get(size).i32_const(small_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  // Pop the size class's free list.
+  s = s.local_get(size).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add().local_tee(cell).i32_load(0).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.else_()
+  s = first_fit(s, size, object, cell)
+  s = s.end()
+  s
+}
+
+// `ayu.alloc(size)`: rounds `size` up to 8 bytes and gives an object of
+// that size with count 1: a freed one if there is one, or new memory. A
+// small object comes from a page of its size (see `pages_at`); a larger one
+// from the list of large objects, or from the end of the heap.
+fn alloc_function() -> (wasm.Code, Array[Int]) {
+  let size = 0
+  let object = 1
+  let cell = 2
+  let page = 3
+  var s = wasm.no_code()
+  // size = max(8, (size + 7) & ~7)
+  s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  s = pop_free_list(s, size, object, cell)
+  let current = pages_at - free_lists
+  let stack = pages_free - free_lists
+  // Pushes the size's cell, which its page and its stack of pages are at
+  // fixed distances from.
+  let slot = fn(before: wasm.Code) -> wasm.Code { before.local_get(size).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add() }
+  // Writes the header of the object in `object`.
+  let header = fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(size).i32_store(hdr_size)
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_const(1).i32_store(hdr_rc)
+    s
+  }
+  s = s.local_get(size).i32_const(paged_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = slot(s)
+  s = s.local_tee(cell).i32_load(current).local_tee(page)
+  s = s.if_(wasm.NoValue)
+  // The never-used part of the current page, if the object fits.
+  s = s.local_get(page).i32_load(page_unused).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().local_get(page).i32_const(page_bytes).i32_add().i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(page).local_get(object).local_get(size).i32_add().i32_store(page_unused)
+  s = header(s)
+  s = s.local_get(object).return_()
+  s = s.end()
+  // It is used up, and no longer the current one.
+  s = s.local_get(page).i32_const(0).i32_store(page_target)
+  s = s.end()
+  s = s.local_get(cell).i32_load(stack).local_tee(page)
+  s = s.if_(wasm.NoValue)
+  // A page with freed objects: it is the current one now, and
+  // its list the size's.
+  s = s.local_get(cell).local_get(page).i32_load(page_next).i32_store(stack)
+  s = s.local_get(cell).local_get(page).i32_store(current)
+  s = s.local_get(page).local_get(cell).i32_store(page_target)
+  s = s.local_get(page).i32_load(page_list).local_set(object)
+  s = s.local_get(page).i32_const(0).i32_store(page_list)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  // A new page, at the next multiple of its size past the heap: the
+  // object is its first, and the heap ends where the page does.
+  s = s.global_get(heap_ptr).i32_const(page_bytes - 1).i32_add().i32_const(-page_bytes).i32_and().local_tee(cell).i32_const(page_header + header_bytes).i32_add().local_set(object)
+  s = s.local_get(cell).i32_const(page_bytes).i32_add().local_set(cell)
+  s = s.else_()
+  // At the end of the heap: object = heap + 8, end = object + size.
+  s = s.global_get(heap_ptr).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().local_set(cell)
+  s = s.end()
+  // if end > memory.size * 64KiB: grow by enough pages
+  s = s.local_get(cell).memory_size().i32_const(16).i32_shl().i32_gt_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).memory_size().i32_const(16).i32_shl().i32_sub().i32_const(16).i32_shr_u().i32_const(1).i32_add()
+  s = s.memory_grow().i32_const(-1).i32_eq()
+  s = s.if_(wasm.NoValue).unreachable().end()
+  s = s.end()
+  s = s.local_get(cell).global_set(heap_ptr)
+  // The new page's header, written here and not before the memory grew
+  // so that no more is kept across that than without pages: the page is
+  // found again from its first object.
+  s = s.local_get(size).i32_const(paged_max).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).i32_const(page_header + header_bytes).i32_sub().local_set(page)
+  s = slot(s)
+  s = s.local_tee(cell).local_get(page).i32_store(current)
+  s = s.local_get(page).i32_const(0).i32_store(page_list)
+  s = s.local_get(page).i32_const(0).i32_store(page_next)
+  s = s.local_get(page).local_get(cell).i32_store(page_target)
+  s = s.local_get(page).local_get(object).local_get(size).i32_add().i32_store(page_unused)
+  s = s.end()
+  s = header(s)
+  s = s.local_get(object)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `free_object` for an object that goes on a list.
+fn free_listed(before: wasm.Code, paged: Bool, object: Int, list: Int, page: Int) -> wasm.Code {
+  var s = before
+  if paged {
+    s = s.local_get(object).i32_const(-page_bytes).i32_and().i32_load(page_target)
+  } else {
+    // The list of the object's size, or of large objects.
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_tee(page).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add().i32_const(free_lists).local_get(page).i32_const(small_max).i32_le_u().select_()
+    // The one its page names, for an object that is in a page.
+    s = s.local_get(object).i32_const(-page_bytes).i32_and().i32_load(page_target)
+    s = s.local_get(page).i32_const(paged_max).i32_gt_u().select_()
+  }
+  s = s.local_tee(list).i32_eqz()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).i32_const(-page_bytes).i32_and().local_set(page)
+  // list = the stack of pages of the object's size
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_const(1).i32_shr_u().i32_const(pages_free).i32_add().local_set(list)
+  s = s.local_get(page).local_get(list).i32_load(0).i32_store(page_next)
+  s = s.local_get(list).local_get(page).i32_store(0)
+  s = s.local_get(page).local_get(page).i32_store(page_target)
+  s = s.local_get(page).local_set(list)
+  s = s.end()
+  s = s.local_get(object).local_get(list).i32_load(0).i32_store(0)
+  s = s.local_get(list).local_get(object).i32_store(0)
+  s
+}
+
+// Frees the object in local `object`, in a module without threads; `list`
+// and `page` are scratch. It is written out where a type's objects are
+// dropped as well as in `ayu.free`: a call there, even one that is seldom
+// made, gives the function that drops a string a frame to set up.
+//
+// An object of at most `paged_max` bytes goes on the list its page
+// names (see `pages_at`), and another on the list of its size, or of large
+// objects; that one is in no page, and what is read as its page's is not
+// used. A page that names no list is neither the current one of its size
+// nor on the stack of pages with freed objects: it goes on the stack, and
+// the object on the page's own list.
+//
+// With `paged`, the object is known to be in a page, and its size is not
+// read to find that out.
+//
+// An object that is not in a page and is the last of the heap gives its
+// memory back to the heap: the heap's end moves back to where the object
+// began, so the next object at the end goes there, and an array that grows
+// there grows where it is again (see `grow_at_heap_end`). On a list, a
+// large object would be handed whole to the first request it is large
+// enough for, however small.
+fn free_object(before: wasm.Code, paged: Bool, object: Int, list: Int, page: Int) -> wasm.Code {
+  var s = before
+  if !paged {
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_tee(page).i32_const(paged_max).i32_gt_u()
+    s = s.local_get(object).local_get(page).i32_add().global_get(heap_ptr).i32_eq().i32_and()
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().global_set(heap_ptr)
+    s = s.else_()
+  }
+  s = free_listed(s, paged, object, list, page)
+  if !paged {
+    s = s.end()
+  }
+  s
+}
+
+fn free_function() -> (wasm.Code, Array[Int]) {
+  let object = 0
+  let list = 1
+  let page = 2
+  var s = wasm.no_code()
+  s = free_object(s, false, object, list, page)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.dup(object) -> object`: adds a reference, unless the object is static.
+fn dup_function() -> (wasm.Code, Array[Int]) {
+  let object = 0
+  let count = 1
+  var s = wasm.no_code()
+  s = s.local_get(object).if_(wasm.NoValue)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count).i32_const(0).i32_ge_s()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_add().i32_store(hdr_rc)
+  s = s.end()
+  s = s.end()
+  s = s.local_get(object).end()
+  (s, [wasm.type_i32()])
+}
+
+// `ayu.array_alloc(capacity: i64, shift: i32) -> array`: an empty array
+// with `1 << shift` bytes a slot. A negative
+// capacity is 0; one beyond `arr_max` traps.
+fn array_alloc_function(alloc_index: Int) -> (wasm.Code, Array[Int]) {
+  let capacity = 0
+  let shift = 1
+  let array = 2
+  var s = wasm.no_code()
+  s = s.local_get(capacity).i64_const(0).i64_lt_s().if_(wasm.NoValue).i64_const(0).local_set(capacity).end()
+  s = s.local_get(capacity).i64_const(arr_max).i64_gt_s().if_(wasm.NoValue).unreachable().end()
+  s = s.local_get(capacity).i32_wrap_i64().local_get(shift).i32_shl().i32_const(arr_slots).i32_add().call(alloc_index).local_tee(array).i32_const(0).i32_store(arr_len)
+  s = s.local_get(array).local_get(capacity).i32_wrap_i64().i32_store(arr_cap)
+  s = s.local_get(array).end()
+  (s, [wasm.type_i32()])
+}
+
+// In `array_own_function`, for an array held alone that must grow (in
+// a module without threads, whose heap end is the global `heap_ptr`):
+//
+// - When its object has room for `capacity` elements already, that room is
+//   its capacity. A large object is taken from the free list whole, so an
+//   array may be given more than it asked for.
+// - A large array (more than `small_max` bytes, whose object goes on the
+//   list of large objects when freed) that is the last object of the heap
+//   grows where it is: the heap's end moves past the new capacity, with no
+//   copy and no new object. So `xs = xs.push(x)` in a loop that builds a
+//   large array copies nothing while nothing is allocated after it, where
+//   doubling would copy each element about once more. A smaller one does
+//   not: its size has a list of its own, which an object grown out of it
+//   would never come back to. The memory grows as `ayu.alloc` grows it,
+//   and a capacity beyond `arr_max` is left to `ayu.array_alloc`, which
+//   traps.
+//
+// Returns from the function when it grew; `size` is a scratch local.
+fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, new_cap: Int, shift: Int, size: Int) -> wasm.Code {
+  var s = before
+  s = s.local_get(unique)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(array).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = s.local_tee(size).i32_const(arr_slots).i32_sub().local_get(shift).i32_shr_u().local_get(capacity).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(array).local_get(size).i32_const(arr_slots).i32_sub().local_get(shift).i32_shr_u().i32_store(arr_cap)
+  s = s.local_get(array).return_()
+  s = s.end()
+  s = s.local_get(size).i32_const(small_max).i32_gt_u()
+  s = s.local_get(array).local_get(size).i32_add().global_get(heap_ptr).i32_eq().i32_and()
+  s = s.local_get(new_cap).i64_extend_i32_u().i64_const(arr_max).i64_le_u().i32_and()
+  s = s.if_(wasm.NoValue)
+  // The new size, a multiple of 8 as `ayu.alloc` makes it: at most
+  // 2^31 + 15, so it fits.
+  s = s.local_get(new_cap).local_get(shift).i32_shl().i32_const(arr_slots + 7).i32_add().i32_const(-8).i32_and().local_set(size)
+  // The new end, in 64 bits: past 2^32 - 1 there is no such memory.
+  s = s.local_get(array).i64_extend_i32_u().local_get(size).i64_extend_i32_u().i64_add().i64_const(4294967295).i64_gt_u().if_(wasm.NoValue).unreachable().end()
+  s = s.local_get(array).local_get(size).i32_add().memory_size().i32_const(16).i32_shl().i32_gt_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(array).local_get(size).i32_add().memory_size().i32_const(16).i32_shl().i32_sub().i32_const(16).i32_shr_u().i32_const(1).i32_add()
+  s = s.memory_grow().i32_const(-1).i32_eq()
+  s = s.if_(wasm.NoValue).unreachable().end()
+  s = s.end()
+  s = s.local_get(array).local_get(size).i32_add().global_set(heap_ptr)
+  s = s.local_get(array).i32_const(header_bytes).i32_sub().local_get(size)
+  s = s.i32_store(hdr_size)
+  s = s.local_get(array).local_get(new_cap).i32_store(arr_cap)
+  s = s.local_get(array).return_()
+  s = s.end()
+  s = s.end()
+  s
+}
+
+// `ayu.array_own(array, capacity, managed, shift) -> array`: takes a reference to
+// the array and returns one to an array with the same elements that the
+// caller owns alone, with room for `capacity` elements. That is the array
+// itself when it is uniquely owned and has the room (an update in place);
+// otherwise a copy, with the capacity doubled if it must grow. A uniquely
+// owned array is freed after its elements move to the copy; a shared one
+// keeps them, so each gets a reference more (when `managed`, the elements
+// are reference counted).
+fn array_own_function(array_alloc: Int, free: Int, dup: Int) -> (wasm.Code, Array[Int]) {
+  let array = 0
+  let capacity = 1
+  let managed = 2
+  let shift = 3
+  let copy = 4
+  let unique = 5
+  let new_cap = 6
+  let index = 7
+  let len = 8
+  let elem = 9
+  var s = wasm.no_code()
+  let rc_cell = fn(before: wasm.Code, local: Int) -> wasm.Code { before.local_get(local).i32_const(header_bytes).i32_sub() }
+  // For each element of the array in `arr`, with the element in `elem`.
+  let each = fn(before: wasm.Code, arr: Int, body: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+    var s = before
+    s = s.i32_const(0).local_set(index)
+    s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+    s = s.local_get(index).local_get(len).i32_ge_u().br_if(1)
+    s = s.local_get(arr).local_get(index).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).local_set(elem)
+    s = body(s)
+    s = s.local_get(index).i32_const(1).i32_add().local_set(index)
+    s = s.br(0).end().end()
+    s
+  }
+  s = rc_cell(s, array)
+  s = s.i32_load(hdr_rc)
+  s = s.i32_const(1).i32_eq().local_tee(unique)
+  s = s.if_(wasm.NoValue).local_get(capacity).local_get(array).i32_load(arr_cap).i32_le_u().if_(wasm.NoValue).local_get(array).return_().end().end()
+  // The new capacity: the old one, or max(capacity, 2 * old, 4) to grow.
+  s = s.local_get(array).i32_load(arr_cap).local_set(new_cap)
+  s = s.local_get(capacity).local_get(new_cap).i32_gt_u().if_(wasm.NoValue)
+  s = s.local_get(new_cap).i32_const(1).i32_shl().local_set(new_cap)
+  s = s.local_get(capacity).local_get(new_cap).local_get(capacity).local_get(new_cap).i32_gt_u().select_().local_set(new_cap)
+  s = s.local_get(new_cap).i32_const(4).local_get(new_cap).i32_const(4).i32_gt_u().select_().local_set(new_cap)
+  s = s.end()
+  s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy)
+  s = s.local_get(new_cap).i64_extend_i32_u().local_get(shift).call(array_alloc).local_set(copy)
+  s = s.local_get(array).i32_load(arr_len).local_set(len)
+  s = s.local_get(copy).local_get(len).i32_store(arr_len)
+  s = s.local_get(copy).i32_const(arr_slots).i32_add().local_get(array).i32_const(arr_slots).i32_add().local_get(len).local_get(shift).i32_shl().memory_copy()
+  s = s.local_get(unique).if_(wasm.NoValue)
+  // The elements moved: free the old array without dropping them.
+  s = s.local_get(array).call(free)
+  s = s.else_()
+  s = s.local_get(managed).if_(wasm.NoValue)
+  s = each(s, copy, fn(before: wasm.Code) -> wasm.Code { before.local_get(elem).call(dup).drop() })
+  s = s.end()
+  // Shared: the count is at least 2.
+  s = rc_cell(s, array)
+  s = rc_cell(s, array)
+  s = s.i32_load(hdr_rc).i32_const(1).i32_sub().i32_store(hdr_rc)
+  s = s.end()
+  s = s.local_get(copy).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// Copies the bytes on the stack (to, from, how many), as `memory.copy` does
+// for two ranges that do not overlap, with `tmp` for those three and an
+// index. `memory.copy` is a call into the engine, which costs more than
+// the few bytes a part of a text is. So up to `copy_small` they are moved
+// here: 16 at a time, or as two words of 8 or of 4, or as the first, the
+// middle and the last byte. Parts may share bytes, which are then written
+// twice; none reads or writes outside the ranges.
+fn copy_bytes(before: wasm.Code, tmp: Int) -> wasm.Code {
+  let (to, from, len, i) = (tmp, tmp + 1, tmp + 2, tmp + 3)
+  var s = before.local_set(len).local_set(from).local_set(to)
+  s = s.local_get(len).i32_const(16).i32_ge_u().if_(wasm.NoValue)
+  s = s.local_get(len).i32_const(copy_small).i32_le_u().if_(wasm.NoValue)
+  // From the last 16 bytes down, and then the first ones.
+  s = s.local_get(len).i32_const(16).i32_sub().local_set(i)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(to).local_get(i).i32_add()
+  s = s.local_get(from).local_get(i).i32_add()
+  s = s.v128_load(0).v128_store(0)
+  s = s.local_get(i).i32_const(16).i32_sub().local_tee(i)
+  s = s.i32_const(0).i32_gt_s().br_if(0).end()
+  s = s.local_get(to).local_get(from).v128_load(0).v128_store(0)
+  s = s.else_()
+  s = s.local_get(to).local_get(from).local_get(len).memory_copy()
+  s = s.end()
+  s = s.else_()
+  for size in [8, 4] {
+    s = s.local_get(len).i32_const(size).i32_ge_u().if_(wasm.NoValue)
+    // The first word, and the last one.
+    let last = fn(before: wasm.Code) -> wasm.Code { before.local_get(len).i32_add().i32_const(size).i32_sub() }
+    let mov = fn(before: wasm.Code) -> wasm.Code { if size == 8 { before.i64_load(0).i64_store(0) } else { before.i32_load(0).i32_store(0) } }
+    s = mov(s.local_get(to).local_get(from))
+    s = mov(last(last(s.local_get(to)).local_get(from)))
+    s = s.else_()
+  }
+  // At most 3 bytes: those at 0, len / 2 and len - 1 are all of them.
+  s = s.local_get(len).if_(wasm.NoValue)
+  s = s.local_get(to).local_get(from).i32_load8_u(0).i32_store8(0)
+  let half = fn(before: wasm.Code) -> wasm.Code { before.local_get(len).i32_const(1).i32_shr_u().i32_add() }
+  s = half(half(s.local_get(to)).local_get(from)).i32_load8_u(0).i32_store8(0)
+  let end = fn(before: wasm.Code) -> wasm.Code { before.local_get(len).i32_const(1).i32_sub().i32_add() }
+  s = end(end(s.local_get(to)).local_get(from)).i32_load8_u(0).i32_store8(0)
+  s.end().end().end().end()
+}
+
+// `ayu.str_concat(a, b) -> string`: `a` and then `b`. It owns both.
+//
+// When `a` has no other owner and its memory has room for `b` too, `b` is
+// copied in after it, and `a` is the result: nobody else can see that it
+// changed. A new string that takes the place of such an `a` of
+// `str_grows` bytes or more is given half as much room again as it
+// needs, so `s = s + t` in a loop copies each byte a constant number of
+// times, where it would copy all of `s` every time round.
+fn str_concat_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let a = 0
+  let b = 1
+  let len_a = 2
+  let len_b = 3
+  let result = 4
+  let size = 5
+  let own = 6
+  let copy = 7
+  var s = wasm.no_code()
+  s = s.local_get(a).i32_load(str_len).local_set(len_a)
+  s = s.local_get(b).i32_load(str_len).local_set(len_b)
+  // The bytes the result needs.
+  s = s.local_get(len_a).local_get(len_b).i32_add().i32_const(str_bytes).i32_add().local_set(size)
+  // Whether `a` is this call's alone (a static string's count is
+  // negative). A module that counts no references cannot tell.
+  s = s.local_get(a).i32_const(header_bytes).i32_sub()
+  s = s.i32_load(hdr_rc)
+  s = s.i32_const(1).i32_eq().local_set(own)
+  s = s.local_get(own)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = s.local_get(size).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  // memory.copy(a + 4 + len a, b + 4, len b)
+  s = s.local_get(a).i32_const(str_bytes).i32_add().local_get(len_a).i32_add().local_get(b).i32_const(str_bytes).i32_add().local_get(len_b)
+  s = copy_bytes(s, copy)
+  s = s.local_get(a).local_get(len_a).local_get(len_b).i32_add().i32_store(str_len)
+  s = dropped(s, b, drop_str)
+  s = s.local_get(a).return_()
+  s = s.end()
+  // No room: room to grow into, if it is long enough to be worth it.
+  s = s.local_get(len_a).i32_const(str_grows).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(size).local_get(size).i32_const(1).i32_shr_u().i32_add().local_set(size)
+  s = s.end()
+  s = s.end()
+  s = s.local_get(size).call(alloc).local_set(result)
+  s = s.local_get(result).local_get(len_a).local_get(len_b).i32_add().i32_store(str_len)
+  // memory.copy(result + 4, a + 4, len a)
+  s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(a).i32_const(str_bytes).i32_add().local_get(len_a)
+  s = copy_bytes(s, copy)
+  // memory.copy(result + 4 + len a, b + 4, len b)
+  s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(len_a).i32_add().local_get(b).i32_const(str_bytes).i32_add().local_get(len_b)
+  s = copy_bytes(s, copy)
+  // The arguments are owned references (SPEC §9).
+  s = dropped(s, a, drop_str)
+  s = dropped(s, b, drop_str)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_eq(a, b) -> Bool`: same bytes. It only reads its arguments: the
+// caller drops one it owns.
+//
+// Strings of one length are compared sixteen bytes an instruction, and
+// the bytes after the last sixteen by the sixteen that end the string
+// (which reads some bytes twice, and none past the end). Shorter ones the
+// same way with eight bytes, or four; up to three bytes, one by one.
+fn str_eq_function() -> (wasm.Code, Array[Int]) {
+  let a = 0
+  let b = 1
+  let len = 2
+  let index = 3
+  let result = 4
+  var s = wasm.no_code()
+  // The address of byte `index + back` from the start of string `x`,
+  // less `STR_BYTES`; `end` counts from the string's end instead.
+  let at = fn(before: wasm.Code, x: Int, end: Option[Int]) -> wasm.Code {
+    var s = before
+    s = s.local_get(x)
+    match end {
+      Some(back) => { s = s.local_get(len).i32_add().i32_const(back).i32_sub() },
+      None => { s = s.local_get(index).i32_add() },
+    }
+    s
+  }
+  s = s.block(wasm.NoValue)
+  // $done
+  s = s.i32_const(1).local_set(result)
+  s = s.local_get(a).local_get(b).i32_eq().br_if(0)
+  s = s.i32_const(0).local_set(result)
+  s = s.local_get(a).i32_load(str_len).local_tee(len)
+  s = s.local_get(b).i32_load(str_len).i32_ne().br_if(0)
+  s = s.local_get(len).i32_const(16).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(index).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
+  s = at(s, a, None)
+  s = s.v128_load(str_bytes)
+  s = at(s, b, None)
+  s = s.v128_load(str_bytes)
+  // (To `$done`, past the loop, its block and the `if`.)
+  s = s.i8x16_ne().v128_any_true().br_if(3)
+  s = s.local_get(index).i32_const(16).i32_add().local_set(index)
+  s = s.br(0).end().end()
+  s = at(s, a, Some(16))
+  s = s.v128_load(str_bytes)
+  s = at(s, b, Some(16))
+  s = s.v128_load(str_bytes)
+  s = s.i8x16_ne().v128_any_true().i32_eqz().local_set(result)
+  s = s.br(1)
+  s = s.end()
+  s = s.local_get(len).i32_const(8).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = at(s, a, None)
+  s = s.i64_load(str_bytes)
+  s = at(s, b, None)
+  s = s.i64_load(str_bytes)
+  s = s.i64_eq()
+  s = at(s, a, Some(8))
+  s = s.i64_load(str_bytes)
+  s = at(s, b, Some(8))
+  s = s.i64_load(str_bytes)
+  s = s.i64_eq().i32_and().local_set(result)
+  s = s.br(1)
+  s = s.end()
+  s = s.local_get(len).i32_const(4).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = at(s, a, None)
+  s = s.i32_load(str_bytes)
+  s = at(s, b, None)
+  s = s.i32_load(str_bytes)
+  s = s.i32_eq()
+  s = at(s, a, Some(4))
+  s = s.i32_load(str_bytes)
+  s = at(s, b, Some(4))
+  s = s.i32_load(str_bytes)
+  s = s.i32_eq().i32_and().local_set(result)
+  s = s.br(1)
+  s = s.end()
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(index).local_get(len).i32_ge_u()
+  s = s.if_(wasm.NoValue).i32_const(1).local_set(result).br(2).end()
+  s = at(s, a, None)
+  s = s.i32_load8_u(str_bytes)
+  s = at(s, b, None)
+  s = s.i32_load8_u(str_bytes)
+  s = s.i32_ne().br_if(1)
+  s = s.local_get(index).i32_const(1).i32_add().local_set(index)
+  s = s.br(0).end()
+  s = s.end()
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// Pushes byte `index` (an i32 on the stack is added to it) of string local `s`.
+fn str_byte(before: wasm.Code, string: Int) -> wasm.Code { before.local_get(string).i32_add().i32_load8_u(str_bytes) }
+
+// `ayu.str_compare(a, b) -> Int`: negative, zero or positive as `a` sorts
+// before, with or after `b`, byte by byte: the difference of the first
+// bytes that differ, or of the lengths when one is the start of the other.
+fn str_compare_function(drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let a = 0
+  let b = 1
+  let len_a = 2
+  let len_b = 3
+  let shorter = 4
+  let index = 5
+  let result = 6
+  var s = wasm.no_code()
+  s = s.local_get(a).i32_load(str_len).local_set(len_a)
+  s = s.local_get(b).i32_load(str_len).local_set(len_b)
+  s = s.local_get(len_a).local_get(len_b).local_get(len_a).local_get(len_b).i32_lt_u().select_().local_set(shorter)
+  // The lengths decide, unless a byte differs first.
+  s = s.local_get(len_a).i64_extend_i32_u().local_get(len_b).i64_extend_i32_u().i64_sub().local_set(result)
+  // Past the sixteens that are the same in both, an instruction each.
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(index).i32_const(16).i32_add().local_get(shorter).i32_gt_u().br_if(1)
+  s = s.local_get(a).local_get(index).i32_add().v128_load(str_bytes)
+  s = s.local_get(b).local_get(index).i32_add().v128_load(str_bytes)
+  s = s.i8x16_ne().v128_any_true().br_if(1)
+  s = s.local_get(index).i32_const(16).i32_add().local_set(index)
+  s = s.br(0).end().end()
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(index).local_get(shorter).i32_ge_u().br_if(1)
+  s = s.local_get(index)
+  s = str_byte(s, a)
+  s = s.local_get(index)
+  s = str_byte(s, b)
+  s = s.i32_ne()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(index)
+  s = str_byte(s, a)
+  s = s.local_get(index)
+  s = str_byte(s, b)
+  s = s.i32_sub().i64_extend_i32_s().local_set(result)
+  s = s.br(2)
+  s = s.end()
+  s = s.local_get(index).i32_const(1).i32_add().local_set(index)
+  s = s.br(0).end().end()
+  s = drop_str_params(s, 2, drop_str)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.str_byte(s, i) -> Int`: byte `i` of `s`, or 0 outside it.
+fn str_byte_function(drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let index = 1
+  let result = 2
+  var s = wasm.no_code()
+  s = s.local_get(index).local_get(text).i32_load(str_len).i64_extend_i32_u().i64_lt_u()
+  // also false for negative i
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(text).local_get(index).i32_wrap_i64().i32_add().i32_load8_u(str_bytes).i64_extend_i32_u().local_set(result)
+  s = s.end()
+  s = drop_str_params(s, 1, drop_str)
+  s = s.local_get(result)
+  s = s.end()
+  (s, [wasm.type_i64()])
+}
+
+// `ayu.char_to_str(c) -> String`: the UTF-8 encoding of code point `c`.
+fn char_to_str_function(alloc: Int) -> (wasm.Code, Array[Int]) {
+  let code = 0
+  let len = 1
+  let text = 2
+  var s = wasm.no_code()
+  // length: 1 below 0x80, 2 below 0x800, 3 below 0x10000, else 4
+  s = s.i32_const(1).local_get(code).i32_const(128).i32_ge_u().i32_add().local_get(code).i32_const(2048).i32_ge_u().i32_add().local_get(code).i32_const(65536).i32_ge_u().i32_add().local_set(len)
+  s = s.local_get(len).i32_const(str_bytes).i32_add().call(alloc).local_set(text)
+  s = s.local_get(text).local_get(len).i32_store(str_len)
+  // Continuation bytes, from the last: 0x80 | 6 bits each.
+  let cont = fn(before: wasm.Code, index: Int, shift: Int) -> wasm.Code { before.local_get(text).local_get(code).i32_const(shift).i32_shr_u().i32_const(63).i32_and().i32_const(128).i32_or().i32_store8(str_bytes + index) }
+  // The first byte: c, or a length marker and the top bits.
+  let first = fn(before: wasm.Code, marker: Int, shift: Int) -> wasm.Code { before.local_get(text).local_get(code).i32_const(shift).i32_shr_u().i32_const(marker).i32_or().i32_store8(str_bytes) }
+  s = s.local_get(len).i32_const(1).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = first(s, 0, 0)
+  s = s.else_()
+  s = s.local_get(len).i32_const(2).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = first(s, 192, 6)
+  s = cont(s, 1, 0)
+  s = s.else_()
+  s = s.local_get(len).i32_const(3).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = first(s, 224, 12)
+  s = cont(s, 1, 6)
+  s = cont(s, 2, 0)
+  s = s.else_()
+  s = first(s, 240, 18)
+  s = cont(s, 1, 12)
+  s = cont(s, 2, 6)
+  s = cont(s, 3, 0)
+  s = s.end().end().end()
+  s = s.local_get(text)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_find(s, p) -> Int`: the offset of the first `p` in `s`, or -1.
+fn str_find_function(drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let pat = 1
+  let from = 2
+  let len_s = 3
+  let len_p = 4
+  let i = 5
+  let j = 6
+  let result = 7
+  let first = 8
+  let bits = 9
+  var s = wasm.no_code()
+  s = s.i32_const(-1).local_set(result)
+  s = s.local_get(text).i32_load(str_len).local_set(len_s)
+  s = s.local_get(pat).i32_load(str_len).local_set(len_p)
+  s = s.local_get(len_p).if_(wasm.NoValue)
+  s = s.i32_const(0)
+  s = str_byte(s, pat)
+  s = s.local_set(first)
+  s = s.end()
+  // i = from, clamped to 0..=len s
+  s = s.local_get(from).i64_const(0).i64_gt_s()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(len_s).local_get(from).i32_wrap_i64().local_get(from).local_get(len_s).i64_extend_i32_u().i64_gt_s().select_().local_set(i)
+  s = s.end()
+  s = s.block(wasm.NoValue)
+  // $done
+  s = s.local_get(len_p).local_get(len_s).i32_gt_u().br_if(0)
+  s = s.loop_(wasm.NoValue)
+  // $outer: each start i
+  s = s.local_get(i).local_get(len_s).local_get(len_p).i32_sub().i32_gt_u().br_if(1)
+  // The pattern's first byte is looked for in 16 bytes of `s` at once
+  // (Wasm's 128-bit vectors): none there, and the search goes on 16 bytes
+  // later; one there, and it goes on at it. Near the end of `s` the 16
+  // bytes run past it, into whatever memory follows: a byte found there
+  // is past the last start, where the search ends anyway. So a string
+  // shorter than 16 bytes, most names and words, is looked through at
+  // once too; only at the very end of memory does it go byte by byte.
+  s = s.local_get(len_p).i32_const(0).i32_ne().local_get(text).local_get(i).i32_add().i32_const((str_bytes + 16)).i32_add().memory_size().i32_const(16).i32_shl().i32_le_u().i32_and()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(text).local_get(i).i32_add().v128_load(str_bytes).local_get(first).i8x16_splat().i8x16_eq().i8x16_bitmask().local_tee(bits).i32_eqz()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+  s = s.br(2)
+  s = s.end()
+  s = s.local_get(i).local_get(bits).i32_ctz().i32_add().local_tee(i).local_get(len_s).local_get(len_p).i32_sub().i32_gt_u().br_if(2)
+  s = s.end()
+  s = s.i32_const(0).local_set(j)
+  s = s.block(wasm.NoValue)
+  // $mismatch
+  s = s.loop_(wasm.NoValue)
+  // $inner: each j
+  s = s.local_get(j).local_get(len_p).i32_ge_u()
+  s = s.if_(wasm.NoValue).local_get(i).local_set(result).br(4).end()
+  s = s.local_get(i).local_get(j).i32_add()
+  s = str_byte(s, 0)
+  s = s.local_get(j)
+  s = str_byte(s, 1)
+  s = s.i32_ne().br_if(1)
+  s = s.local_get(j).i32_const(1).i32_add().local_set(j)
+  s = s.br(0).end()
+  s = s.end()
+  s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+  s = s.br(0).end()
+  s = s.end()
+  s = drop_str_params(s, 2, drop_str)
+  s = s.local_get(result).i64_extend_i32_s().end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_slice(s, from, to) -> string`: bytes `from..to`, both clamped to
+// `0..=len`, and `to` to at least `from`.
+fn str_slice_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let from = 1
+  let to = 2
+  let len = 3
+  let result = 4
+  let copy = 5
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).i64_extend_i32_u().local_set(len)
+  // max(x, lo) then min(x, len), for x = from with lo = 0, then x = to with lo = from.
+  for each in [(1, None), (2, Some(1))] {
+    let (x, lo) = each
+    match lo {
+      None => { s = s.i64_const(0) },
+      Some(l) => { s = s.local_get(l) },
+    }
+    s = s.local_get(x).local_get(x)
+    match lo {
+      None => { s = s.i64_const(0) },
+      Some(l) => { s = s.local_get(l) },
+    }
+    s = s.i64_lt_s().select_().local_set(x)
+    s = s.local_get(len).local_get(x).local_get(x).local_get(len).i64_gt_s().select_().local_set(x)
+  }
+  s = s.local_get(to).local_get(from).i64_sub().i32_wrap_i64().i32_const(str_bytes).i32_add().call(alloc).local_tee(result)
+  s = s.local_get(to).local_get(from).i64_sub().i32_wrap_i64().i32_store(str_len)
+  s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(text).i32_const(str_bytes).i32_add().local_get(from).i32_wrap_i64().i32_add().local_get(to).local_get(from).i64_sub().i32_wrap_i64()
+  s = copy_bytes(s, copy)
+  s = drop_str_params(s, 1, drop_str)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_case(s, low) -> String`: a new string of the bytes of `s`, each
+// of the 26 from `low` (`a` or `A`) as the letter's other case, which is
+// the byte with bit 0x20 turned over. Sixteen bytes an instruction while
+// sixteen are left; other bytes, those of longer characters among them,
+// stay as they are.
+fn str_case_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let low = 1
+  let len = 2
+  let result = 3
+  let i = 4
+  let byte = 5
+  let lows = 6
+  let v = 7
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).local_set(len)
+  s = s.local_get(len).i32_const(str_bytes).i32_add().call(alloc).local_tee(result).local_get(len).i32_store(str_len)
+  s = s.local_get(low).i32_wrap_i64().i8x16_splat().local_set(lows)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
+  s = s.local_get(result).local_get(i).i32_add()
+  s = s.local_get(text).local_get(i).i32_add().v128_load(str_bytes).local_tee(v)
+  // The bytes that are letters of the case: 0 to 25 above `low`.
+  s = s.local_get(v).local_get(lows).i8x16_sub().v128_const(lanes(26), lanes(26)).i8x16_lt_u().v128_const(lanes(32), lanes(32)).v128_and().v128_xor().v128_store(str_bytes)
+  s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+  s = s.br(0).end().end()
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).local_get(len).i32_ge_u().br_if(1)
+  s = s.local_get(result).local_get(i).i32_add()
+  s = s.local_get(text).local_get(i).i32_add().i32_load8_u(str_bytes).local_tee(byte)
+  s = s.local_get(byte).local_get(low).i32_wrap_i64().i32_sub().i32_const(26).i32_lt_u().i32_const(5).i32_shl().i32_xor().i32_store8(str_bytes)
+  s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+  s = s.br(0).end().end()
+  s = drop_str_params(s, 1, drop_str)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128()])
+}
+
+// `ayu.str_split(s, byte) -> Array[String]`: the parts of `s` between the
+// bytes that are `byte`, each a new string. The bytes are counted first,
+// sixteen an instruction, so the array is allocated once with room for
+// every part; then they are found again, and each part copied out.
+fn str_split_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let byte = 1
+  let len = 2
+  let array = 3
+  let count = 4
+  let i = 5
+  let from = 6
+  let slot = 7
+  let bits = 8
+  let to = 9
+  let part = 10
+  let seps = 11
+  let copy = 12
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).local_set(len)
+  s = s.local_get(byte).i32_wrap_i64().i8x16_splat().local_set(seps)
+  // The bits of the sixteen bytes at `i` that are the separator.
+  let found = fn(before: wasm.Code) -> wasm.Code { before.local_get(text).local_get(i).i32_add().v128_load(str_bytes).local_get(seps).i8x16_eq().i8x16_bitmask() }
+  // Whether the byte at `i` is the separator.
+  let is_sep = fn(before: wasm.Code) -> wasm.Code { before.local_get(text).local_get(i).i32_add().i32_load8_u(str_bytes).local_get(byte).i32_wrap_i64().i32_eq() }
+  let blocks = fn(before: wasm.Code, body: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+    var s = before
+    s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+    s = s.local_get(i).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
+    s = body(s)
+    s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+    s = s.br(0).end().end()
+    s
+  }
+  let bytes = fn(before: wasm.Code, body: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+    var s = before
+    s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+    s = s.local_get(i).local_get(len).i32_ge_u().br_if(1)
+    s = body(s)
+    s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+    s = s.br(0).end().end()
+    s
+  }
+  // How many parts: one more than there are separators.
+  s = s.i32_const(1).local_set(count)
+  s = blocks(s, fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = found(s)
+    s = s.i32_popcnt().local_get(count).i32_add().local_set(count)
+    s
+  })
+  s = bytes(s, fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = is_sep(s)
+    s = s.local_get(count).i32_add().local_set(count)
+    s
+  })
+  // (A slot is eight bytes, as for every element but a byte.)
+  s = s.local_get(count).i32_const(3).i32_shl().i32_const(arr_slots).i32_add().call(alloc).local_tee(array).local_get(count).i32_store(arr_len)
+  s = s.local_get(array).local_get(count).i32_store(arr_cap)
+  s = s.local_get(array).i32_const(arr_slots).i32_add().local_set(slot)
+  // The part from `from` up to `to`, into the next slot; the next part
+  // starts after the separator.
+  let cut = fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = s.local_get(to).local_get(from).i32_sub().i32_const(str_bytes).i32_add().call(alloc).local_tee(part).local_get(to).local_get(from).i32_sub().i32_store(str_len)
+    s = s.local_get(part).i32_const(str_bytes).i32_add()
+    s = s.local_get(text).local_get(from).i32_add().i32_const(str_bytes).i32_add()
+    s = s.local_get(to).local_get(from).i32_sub()
+    s = copy_bytes(s, copy)
+    s = s.local_get(slot).local_get(part).i32_store(0)
+    s = s.local_get(slot).i32_const(8).i32_add().local_set(slot)
+    s = s.local_get(to).i32_const(1).i32_add().local_set(from)
+    s
+  }
+  s = s.i32_const(0).local_set(i)
+  s = blocks(s, fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = found(s)
+    s = s.local_set(bits)
+    s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+    s = s.local_get(bits).i32_eqz().br_if(1)
+    s = s.local_get(i).local_get(bits).i32_ctz().i32_add().local_set(to)
+    s = cut(s)
+    // Without its lowest bit.
+    s = s.local_get(bits).local_get(bits).i32_const(1).i32_sub().i32_and().local_set(bits)
+    s = s.br(0).end().end()
+    s
+  })
+  s = bytes(s, fn(before: wasm.Code) -> wasm.Code {
+    var s = before
+    s = is_sep(s)
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(i).local_set(to)
+    s = cut(s)
+    s = s.end()
+    s
+  })
+  s = s.local_get(len).local_set(to)
+  s = cut(s)
+  s = drop_str_params(s, 1, drop_str)
+  s = s.local_get(array).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_starts_with(s, p)` or, with `suffix`, `ayu.str_ends_with(s, p)`.
+fn str_affix_function(suffix: Bool, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let pat = 1
+  let len_s = 2
+  let len_p = 3
+  let offset = 4
+  let j = 5
+  let result = 6
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).local_set(len_s)
+  s = s.local_get(pat).i32_load(str_len).local_set(len_p)
+  s = s.block(wasm.NoValue)
+  // $done
+  s = s.local_get(len_p).local_get(len_s).i32_gt_u().br_if(0)
+  if suffix {
+    s = s.local_get(len_s).local_get(len_p).i32_sub().local_set(offset)
+  }
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(j).local_get(len_p).i32_ge_u()
+  s = s.if_(wasm.NoValue).i32_const(1).local_set(result).br(2).end()
+  s = s.local_get(offset).local_get(j).i32_add()
+  s = str_byte(s, 0)
+  s = s.local_get(j)
+  s = str_byte(s, 1)
+  s = s.i32_ne().br_if(1)
+  s = s.local_get(j).i32_const(1).i32_add().local_set(j)
+  s = s.br(0).end()
+  s = s.end()
+  s = drop_str_params(s, 2, drop_str)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_trim(s) -> string`: `s` without ASCII whitespace at either end.
+fn str_trim_function(slice: Int) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let from = 1
+  let to = 2
+  let byte = 3
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).local_set(to)
+  // Whether the byte on the stack is ' ' or \t \n \v \f \r.
+  let space = fn(before: wasm.Code) -> wasm.Code { before.local_tee(byte).i32_const(32).i32_eq().local_get(byte).i32_const(9).i32_sub().i32_const(4).i32_le_u().i32_or() }
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(from).local_get(to).i32_ge_u().br_if(1)
+  s = s.local_get(from)
+  s = str_byte(s, 0)
+  s = space(s)
+  s = s.i32_eqz().br_if(1)
+  s = s.local_get(from).i32_const(1).i32_add().local_set(from)
+  s = s.br(0).end().end()
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(to).local_get(from).i32_le_u().br_if(1)
+  s = s.local_get(to).i32_const(1).i32_sub()
+  s = str_byte(s, 0)
+  s = space(s)
+  s = s.i32_eqz().br_if(1)
+  s = s.local_get(to).i32_const(1).i32_sub().local_set(to)
+  s = s.br(0).end().end()
+  // `slice` takes over the reference to `s`.
+  s = s.local_get(text).local_get(from).i64_extend_i32_u().local_get(to).i64_extend_i32_u().call(slice).end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_is_int(s) -> Bool` or, with `value`, `ayu.str_parse_int(s) -> Int`:
+// an optional `-` or `+`, then one or more decimal digits, within `Int`.
+fn str_parse_function(value: Bool, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let text = 0
+  let len = 1
+  let i = 2
+  let negative = 3
+  let ok = 4
+  let digit = 5
+  let magnitude = 6
+  var s = wasm.no_code()
+  s = s.local_get(text).i32_load(str_len).local_set(len)
+  s = s.block(wasm.NoValue)
+  // $done
+  s = s.local_get(len).i32_eqz().br_if(0)
+  s = s.local_get(text).i32_load8_u(str_bytes).local_tee(digit).i32_const(45).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = s.i32_const(1).local_set(negative).i32_const(1).local_set(i)
+  s = s.else_()
+  s = s.local_get(digit).i32_const(43).i32_eq().local_set(i)
+  s = s.end()
+  s = s.local_get(i).local_get(len).i32_ge_u().br_if(0)
+  // a sign alone
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(i).local_get(len).i32_ge_u()
+  s = s.if_(wasm.NoValue).i32_const(1).local_set(ok).br(2).end()
+  s = s.local_get(i)
+  s = str_byte(s, 0)
+  s = s.i32_const(48).i32_sub().local_tee(digit).i32_const(9).i32_gt_u().br_if(1)
+  // Overflow: magnitude * 10 + digit must stay within 2^63.
+  s = s.local_get(magnitude).i64_const(922_337_203_685_477_580).i64_gt_u().br_if(1)
+  s = s.local_get(magnitude).i64_const(10).i64_mul().local_get(digit).i64_extend_i32_u().i64_add().local_tee(magnitude).i64_const(least_int()).i64_gt_u().br_if(1)
+  s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+  s = s.br(0).end()
+  s = s.end()
+  s = drop_str_params(s, 1, drop_str)
+  if value {
+    // 0 - magnitude wraps to least_int() for "-9223372036854775808".
+    s = s.i64_const(0).local_get(magnitude).i64_sub().local_get(magnitude).local_get(negative).select_()
+  } else {
+    // 2^63 is in range only when negative.
+    s = s.local_get(ok).local_get(negative).local_get(magnitude).i64_const(least_int()).i64_ne().i32_or().i32_and()
+  }
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.str_room(n) -> string`: an empty string with room for `n` bytes, which
+// appends then fill in place (see `ctx::sized_parts`).
+fn str_room_function(alloc: Int) -> (wasm.Code, Array[Int]) {
+  let n = 0
+  let result = 1
+  var s = wasm.no_code()
+  s = s.local_get(n).i32_const(str_bytes).i32_add().call(alloc).local_tee(result).i32_const(0).i32_store(str_len)
+  s = s.local_get(result).end()
+  (s, [wasm.type_i32()])
+}
+
+// `ayu.int_len(n) -> i32`: the bytes `n` takes written out, as
+// `int_to_str_function` writes it: its digits, and a sign if negative.
+fn int_len_function() -> (wasm.Code, Array[Int]) {
+  let n = 0
+  let rest = 1
+  let len = 2
+  var s = wasm.no_code()
+  s = s.i64_const(0).local_get(n).i64_sub().local_get(n).local_get(n).i64_const(0).i64_lt_s().select_().local_set(rest)
+  s = s.local_get(n).i64_const(0).i64_lt_s().i32_const(1).i32_add().local_set(len)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(rest).i64_const(10).i64_lt_u().br_if(1)
+  s = s.local_get(rest).i64_const(10).i64_div_u().local_set(rest)
+  s = s.local_get(len).i32_const(1).i32_add().local_set(len)
+  s = s.br(0).end().end()
+  s = s.local_get(len).end()
+  (s, [wasm.type_i64(), wasm.type_i32()])
+}
+
+fn int_to_str_function(alloc: Int) -> (wasm.Code, Array[Int]) {
+  let n = 0
+  let magnitude = 1
+  let rest = 2
+  let len = 3
+  let negative = 4
+  let result = 5
+  let pos = 6
+  var s = wasm.no_code()
+  // magnitude = n < 0 ? 0 - n : n (as unsigned, so least_int() works)
+  s = s.local_get(n).i64_const(0).i64_lt_s().local_set(negative)
+  s = s.i64_const(0).local_get(n).i64_sub().local_get(n).local_get(negative).select_().local_tee(magnitude).local_set(rest)
+  // length = digits + negative
+  s = s.local_get(negative).i32_const(1).i32_add().local_set(len)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(rest).i64_const(10).i64_lt_u().br_if(1)
+  s = s.local_get(rest).i64_const(10).i64_div_u().local_set(rest)
+  s = s.local_get(len).i32_const(1).i32_add().local_set(len)
+  s = s.br(0).end().end()
+  s = s.local_get(len).i32_const(str_bytes).i32_add().call(alloc).local_set(result)
+  s = s.local_get(result).local_get(len).i32_store(str_len)
+  s = s.local_get(negative).if_(wasm.NoValue)
+  s = s.local_get(result).i32_const(45).i32_store8(str_bytes)
+  s = s.end()
+  // Digits from the last one backwards.
+  s = s.local_get(result).local_get(len).i32_add().i32_const(str_bytes - 1).i32_add().local_set(pos)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(pos).local_get(magnitude).i64_const(10).i64_rem_u().i32_wrap_i64().i32_const(48).i32_add().i32_store8(0)
+  s = s.local_get(pos).i32_const(1).i32_sub().local_set(pos)
+  s = s.local_get(magnitude).i64_const(10).i64_div_u().local_tee(magnitude)
+  s = s.i64_const(0).i64_ne().br_if(0)
+  s = s.end()
+  s = s.local_get(result).end()
+  (s, [wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// `ayu.str_append_short(a, literal, bytes, k) -> string`: `a` with the
+// literal added, whose `k` bytes (1 to 8) are `bytes`, first byte lowest.
+// When `a` is this call's alone and has room for eight more bytes, they are
+// written with one store after its text (those past the `k` are beyond its
+// length, where nothing reads them) and its length grows by `k`: no copy
+// of the literal and no call to let it go, which a static string needs
+// none of. Otherwise `ayu.str_concat` adds it.
+fn str_append_short_function(concat: Int) -> (wasm.Code, Array[Int]) {
+  let a = 0
+  let literal = 1
+  let bytes = 2
+  let k = 3
+  let len_a = 4
+  var s = wasm.no_code()
+  s = s.block(wasm.NoValue)
+  // $slow
+  s = s.local_get(a).i32_const(header_bytes).i32_sub()
+  s = s.i32_load(hdr_rc)
+  s = s.i32_const(1).i32_ne().br_if(0)
+  s = s.local_get(a).i32_load(str_len).local_set(len_a)
+  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = s.local_get(len_a).i32_const((str_bytes + 8)).i32_add().i32_lt_u().br_if(0)
+  s = s.local_get(a).local_get(len_a).i32_add().local_get(bytes).i64_store(str_bytes)
+  s = s.local_get(a).local_get(len_a).local_get(k).i32_add().i32_store(str_len)
+  s = s.local_get(a).return_()
+  s = s.end()
+  s = s.local_get(a).local_get(literal).call(concat).end()
+  (s, [wasm.type_i32()])
+}
+
+// `ayu.str_append_int(a, n) -> string`: `a` and then `n` written out, as
+// `a + n.to_string()` gives. It owns `a`.
+//
+// When `a` has no other owner and its memory has room for the digits, they
+// are written after it and `a` is the result, as `str_concat_function`
+// does with a string. Otherwise they are written into one new string with
+// `a`'s bytes (half as much room again for an `a` of `str_grows` bytes or
+// more, as `str_concat` gives), and `a` is let go: `"w${n}"` from a literal
+// makes one string, where it made one for the digits, another for the
+// two, and freed the first.
+fn str_append_int_function(alloc: Int, drop_str: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let a = 0
+  let n = 1
+  let magnitude = 2
+  let rest = 3
+  let len = 4
+  let negative = 5
+  let len_a = 6
+  let pos = 7
+  let result = 8
+  let size = 9
+  var s = wasm.no_code()
+  s = s.block(wasm.NoValue)
+  // $slow
+  s = s.local_get(a).i32_const(header_bytes).i32_sub()
+  s = s.i32_load(hdr_rc)
+  s = s.i32_const(1).i32_ne().br_if(0)
+  // As `int_to_str` counts: the magnitude (unsigned, so `MIN`
+  // works), and its digits and the sign.
+  s = s.local_get(n).i64_const(0).i64_lt_s().local_set(negative)
+  s = s.i64_const(0).local_get(n).i64_sub().local_get(n).local_get(negative).select_().local_tee(magnitude).local_set(rest)
+  s = s.local_get(negative).i32_const(1).i32_add().local_set(len)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(rest).i64_const(10).i64_lt_u().br_if(1)
+  s = s.local_get(rest).i64_const(10).i64_div_u().local_set(rest)
+  s = s.local_get(len).i32_const(1).i32_add().local_set(len)
+  s = s.br(0).end().end()
+  s = s.local_get(a).i32_load(str_len).local_set(len_a)
+  // Room for them?
+  s = s.local_get(a).i32_const(header_bytes).i32_sub().i32_load(hdr_size)
+  s = s.local_get(len_a).local_get(len).i32_add().i32_const(str_bytes).i32_add().i32_lt_u().br_if(0)
+  s = s.local_get(negative).if_(wasm.NoValue)
+  s = s.local_get(a).local_get(len_a).i32_add().i32_const(45).i32_store8(str_bytes)
+  s = s.end()
+  s = s.local_get(a).local_get(len_a).local_get(len).i32_add().i32_store(str_len)
+  // Digits from the last one backwards.
+  s = s.local_get(a).local_get(len_a).i32_add().local_get(len).i32_add().i32_const(str_bytes - 1).i32_add().local_set(pos)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(pos).local_get(magnitude).i64_const(10).i64_rem_u().i32_wrap_i64().i32_const(48).i32_add().i32_store8(0)
+  s = s.local_get(pos).i32_const(1).i32_sub().local_set(pos)
+  s = s.local_get(magnitude).i64_const(10).i64_div_u().local_tee(magnitude)
+  s = s.i64_const(0).i64_ne().br_if(0)
+  s = s.end()
+  s = s.local_get(a).return_()
+  s = s.end()
+  // Otherwise one new string with `a`'s bytes and the digits, given room
+  // to grow as `str_concat` gives a long one, and `a` let go: the number
+  // is never a string of its own.
+  s = s.local_get(n).i64_const(0).i64_lt_s().local_set(negative)
+  s = s.i64_const(0).local_get(n).i64_sub().local_get(n).local_get(negative).select_().local_tee(magnitude).local_set(rest)
+  s = s.local_get(negative).i32_const(1).i32_add().local_set(len)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(rest).i64_const(10).i64_lt_u().br_if(1)
+  s = s.local_get(rest).i64_const(10).i64_div_u().local_set(rest)
+  s = s.local_get(len).i32_const(1).i32_add().local_set(len)
+  s = s.br(0).end().end()
+  s = s.local_get(a).i32_load(str_len).local_set(len_a)
+  s = s.local_get(len_a).local_get(len).i32_add().i32_const(str_bytes).i32_add().local_set(size)
+  s = s.local_get(len_a).i32_const(str_grows).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(size).local_get(size).i32_const(1).i32_shr_u().i32_add().local_set(size)
+  s = s.end()
+  s = s.local_get(size).call(alloc).local_set(result)
+  s = s.local_get(result).i32_const(str_bytes).i32_add().local_get(a).i32_const(str_bytes).i32_add().local_get(len_a).memory_copy()
+  s = dropped(s, a, drop_str)
+  s = s.local_get(negative).if_(wasm.NoValue)
+  s = s.local_get(result).local_get(len_a).i32_add().i32_const(45).i32_store8(str_bytes)
+  s = s.end()
+  s = s.local_get(result).local_get(len_a).local_get(len).i32_add().i32_store(str_len)
+  s = s.local_get(result).local_get(len_a).i32_add().local_get(len).i32_add().i32_const(str_bytes - 1).i32_add().local_set(pos)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(pos).local_get(magnitude).i64_const(10).i64_rem_u().i32_wrap_i64().i32_const(48).i32_add().i32_store8(0)
+  s = s.local_get(pos).i32_const(1).i32_sub().local_set(pos)
+  s = s.local_get(magnitude).i64_const(10).i64_div_u().local_tee(magnitude)
+  s = s.i64_const(0).i64_ne().br_if(0)
+  s = s.end()
+  s = s.local_get(result).end()
+  (s, [wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// What ends a run of plain bytes in a JSON text: a quote, a backslash, and a
+// byte below a space.
+fn text_ends() -> Array[Int] = [34, 92, 32]
+
+// `ayu.bytes_scan(bytes, from, x, y, lo, hi) -> index`: the first byte at
+// or after `from` that is `x` or `y`, or below `lo`, or `hi` or above; the
+// length where there is none (and for a `from` past the end; a negative
+// one starts at 0).
+//
+// With `is_text`, `ayu.bytes_scan_text(bytes, from, hi)`: the same for what ends
+// a run of plain bytes in a JSON text, `text_ends` as `x`, `y` and `lo`, and an
+// `hi` above `lo`, to 256. It is called for each string, most of them short,
+// and has nothing to ask of its bounds first.
+fn bytes_scan_function(is_text: Bool) -> (wasm.Code, Array[Int]) {
+  let bytes = 0
+  let from = 1
+  let (x, y, lo, hi) = if is_text { (3, 4, 5, 2) } else { (2, 3, 4, 5) }
+  let i = 6
+  let len = 7
+  let c = 8
+  let vx = 9
+  let vy = 10
+  let vlo = 11
+  let vhi = 12
+  let block = 13
+  let found = 14
+  let next = 15
+  var s = wasm.no_code()
+  let is_byte = fn(before: wasm.Code, v: Int) -> wasm.Code { before.local_get(v).i64_const(256).i64_lt_u() }
+  if is_text {
+    for each in [x, y, lo].zip(text_ends()) {
+      let (v, known) = each
+      s = s.i64_const(known).local_set(v)
+    }
+  }
+  s = s.local_get(bytes).i32_load(arr_len).local_set(len)
+  // i = from, kept within 0..=len
+  s = s.local_get(from).i64_const(0).i64_lt_s()
+  s = s.if_(wasm.NoValue)
+  s = s.i64_const(0).local_set(from)
+  s = s.end()
+  s = s.local_get(from).local_get(len).i64_extend_i32_u().i64_ge_s()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(len).i64_extend_i32_u().return_()
+  s = s.end()
+  s = s.local_get(from).i32_wrap_i64().local_set(i)
+  if !is_text {
+    // The bounds as far as a byte can tell them apart: lo in 0..=256 and
+    // hi in 0..=256.
+    for each in [(lo, 0, true), (lo, 256, false), (hi, 0, true), (hi, 256, false)] {
+      let (v, bound, below) = each
+      s = s.local_get(v).i64_const(bound)
+      if below {
+        s = s.i64_lt_s()
+      } else {
+        s = s.i64_gt_s()
+      }
+      s = s.if_(wasm.NoValue)
+      s = s.i64_const(bound).local_set(v)
+      s = s.end()
+    }
+  }
+  // 16 bytes at a time, where the bounds leave a byte that is neither
+  // below `lo` nor `hi` or above (if none is, the first byte is found).
+  if is_text {
+    s = s.block(wasm.NoValue)
+  } else {
+    s = s.local_get(lo).i64_const(255).i64_le_s()
+    s = s.local_get(hi).i64_const(1).i64_ge_s().i32_and()
+    s = s.if_(wasm.NoValue)
+  }
+  if !is_text {
+    // An `x` or a `y` that no byte is takes the other's place; if
+    // neither is a byte, a byte the bounds find anyway does, and if
+    // there is none of those either, nothing is found.
+    s = is_byte(s, x)
+    s = s.i32_eqz()
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(y).local_set(x)
+    s = is_byte(s, x)
+    s = s.i32_eqz()
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(hi).i64_const(255).i64_le_s()
+    s = s.if_(wasm.NoValue)
+    s = s.i64_const(255).local_set(x)
+    s = s.else_()
+    s = s.local_get(lo).i64_const(1).i64_ge_s()
+    s = s.if_(wasm.NoValue)
+    s = s.i64_const(0).local_set(x)
+    s = s.else_()
+    s = s.local_get(len).i64_extend_i32_u().return_()
+    s = s.end()
+    s = s.end()
+    s = s.end()
+    s = s.end()
+    s = is_byte(s, y)
+    s = s.i32_eqz()
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(x).local_set(y)
+    s = s.end()
+  }
+  // With `is_text`, `lo` is taken off a byte before it is compared: one below
+  // `lo` wraps round to above any `hi`, so one comparison does for both bounds.
+  let top = if is_text { 1 + text_ends().at(2) } else { 1 }
+  for each in [(vx, x, 0), (vy, y, 0), (vlo, lo, 0), (vhi, hi, top)] {
+    let (v, from, less) = each
+    s = s.local_get(from).i32_wrap_i64().i32_const(less).i32_sub().i8x16_splat().local_set(v)
+  }
+  // Which of the 16 bytes at `i + at` are looked for: against x and y,
+  // then against the bounds.
+  let looked_for = fn(before: wasm.Code, at: Int) -> wasm.Code {
+    var s = before
+    s = s.local_get(bytes).local_get(i).i32_add().v128_load(arr_slots + at).local_set(block)
+    s = s.local_get(block).local_get(vx).i8x16_eq()
+    s = s.local_get(block).local_get(vy).i8x16_eq().v128_or()
+    if is_text {
+      s = s.local_get(block).local_get(vlo).i8x16_sub()
+    } else {
+      s = s.local_get(block).local_get(vlo).i8x16_lt_u().v128_or()
+      s = s.local_get(block)
+    }
+    s = s.local_get(vhi).i8x16_gt_u().v128_or()
+    s
+  }
+  // Whether there is one is asked first: that takes fewer instructions
+  // than where it is, which only the last block has to say.
+  let return_first = fn(before: wasm.Code, found: Int, at: Int) -> wasm.Code {
+    var s = before
+    s = s.local_get(i).local_get(found).i8x16_bitmask().i32_ctz().i32_add()
+    if at > 0 {
+      s = s.i32_const(at).i32_add()
+    }
+    s = s.i64_extend_i32_u().return_()
+    s
+  }
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
+  s = looked_for(s, 0)
+  s = s.local_tee(found).v128_any_true()
+  s = s.if_(wasm.NoValue)
+  s = return_first(s, found, 0)
+  s = s.end()
+  s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+  // Two blocks at a time after the first: most strings end in it.
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(i).i32_const(32).i32_add().local_get(len).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = looked_for(s, 0)
+  s = s.local_set(found)
+  s = looked_for(s, 16)
+  s = s.local_tee(next).local_get(found).v128_or().v128_any_true()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(found).v128_any_true()
+  s = s.if_(wasm.NoValue)
+  s = return_first(s, found, 0)
+  s = s.end()
+  s = return_first(s, next, 16)
+  s = s.end()
+  s = s.local_get(i).i32_const(32).i32_add().local_set(i)
+  s = s.br(1).end().end()
+  s = s.br(0).end().end()
+  s = s.end()
+  // The bytes that are left, one at a time.
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).local_get(len).i32_ge_u().br_if(1)
+  s = s.local_get(bytes).local_get(i).i32_add().i32_load8_u(arr_slots).local_set(c)
+  for v in [x, y] {
+    s = s.local_get(c).i64_extend_i32_u().local_get(v).i64_eq().br_if(1)
+  }
+  s = s.local_get(c).i64_extend_i32_u().local_get(lo).i64_lt_s().br_if(1)
+  s = s.local_get(c).i64_extend_i32_u().local_get(hi).i64_ge_s().br_if(1)
+  s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+  s = s.br(0).end().end()
+  s = s.local_get(i).i64_extend_i32_u()
+  s = s.end()
+  let own = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128()]
+  (s, if is_text { [wasm.type_i64(), wasm.type_i64(), wasm.type_i64()].concat(own) } else { own })
+}
+
+// `ayu.bytes_skip_space(bytes, from) -> index`: the first byte at or after
+// `from` that is not one of `space_bytes`; the length where there is none
+// (and for a `from` past the end; a negative one starts at 0). Sixteen bytes
+// at a time, as `ayu.bytes_scan` goes, then the last ones one at a time.
+fn bytes_skip_space_function() -> (wasm.Code, Array[Int]) {
+  let bytes = 0
+  let from = 1
+  let i = 2
+  let len = 3
+  let c = 4
+  let bits = 5
+  let v_space = 6
+  var s = wasm.no_code()
+  s = s.local_get(bytes).i32_load(arr_len).local_set(len)
+  s = s.local_get(from).i64_const(0).i64_lt_s()
+  s = s.if_(wasm.NoValue)
+  s = s.i64_const(0).local_set(from)
+  s = s.end()
+  s = s.local_get(from).local_get(len).i64_extend_i32_u().i64_ge_s()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(len).i64_extend_i32_u().return_()
+  s = s.end()
+  s = s.local_get(from).i32_wrap_i64().local_set(i)
+  for each in spaces() {
+    let (n, byte) = each
+    s = s.i32_const(byte).i8x16_splat().local_set(v_space + n)
+  }
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
+  // A lane is set where its byte is a space; the first unset one is the
+  // byte found.
+  for each in spaces() {
+    let (n, _) = each
+    s = s.local_get(bytes).local_get(i).i32_add().v128_load(arr_slots).local_get(v_space + n).i8x16_eq()
+    if n > 0 {
+      s = s.v128_or()
+    }
+  }
+  s = s.i8x16_bitmask().i32_const(65535).i32_xor().local_tee(bits)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(i).local_get(bits).i32_ctz().i32_add().i64_extend_i32_u().return_()
+  s = s.end()
+  s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+  s = s.br(0).end().end()
+  // The bytes that are left, one at a time.
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).local_get(len).i32_ge_u().br_if(1)
+  s = s.local_get(bytes).local_get(i).i32_add().i32_load8_u(arr_slots).local_set(c)
+  // Not a space: found.
+  for each in spaces() {
+    let (n, byte) = each
+    s = s.local_get(c).i32_const(byte).i32_eq()
+    if n > 0 {
+      s = s.i32_or()
+    }
+  }
+  s = s.i32_eqz().br_if(1)
+  s = s.local_get(i).i32_const(1).i32_add().local_set(i)
+  s = s.br(0).end().end()
+  s = s.local_get(i).i64_extend_i32_u()
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128()])
+}
+
+// `ayu.bytes_utf8(bytes, from, to) -> bool`: whether bytes `from` to `to`
+// (not included) are UTF-8 by themselves; false unless
+// `0 <= from <= to <= len`.
+//
+// Sixteen bytes at a time, by the algorithm of John Keiser and Daniel
+// Lemire, "Validating UTF-8 In Less Than One Instruction Per Byte" (2020,
+// <https://arxiv.org/abs/2010.03090>). The algorithm and its tables are
+// theirs, as in simdjson (github.com/simdjson/simdjson, Apache 2.0 or MIT);
+// no code of it is copied. Each byte and the one before it index
+// three tables (`utf8_wrong`), and what all three agree on is wrong; a
+// byte that must be the third or the fourth of a character is known by the
+// bytes two and three before it.
+fn bytes_utf8_function() -> (wasm.Code, Array[Int]) {
+  let bytes = 0
+  let from = 1
+  let to = 2
+  let i = 3
+  let end = 4
+  let last = 5
+  let v = 6
+  let prev = 7
+  let first = 8
+  let wrong = 9
+  var s = wasm.no_code()
+  // Addresses: the next byte to look at, and the end.
+  // The bytes `n` before each of `v`'s.
+  let back = fn(before: wasm.Code, n: Int) -> wasm.Code {
+    var s = before
+    s = s.local_get(prev).local_get(v).i8x16_shuffle(sixteen_by(fn(k: Int) -> Int { 16 - n + k }))
+    s
+  }
+  s = s.local_get(from).i64_const(0).i64_lt_s()
+  s = s.local_get(from).local_get(to).i64_gt_s().i32_or()
+  s = s.local_get(to).local_get(bytes).i64_load32_u(arr_len).i64_gt_s().i32_or()
+  s = s.if_(wasm.NoValue)
+  s = s.i32_const(0).return_()
+  s = s.end()
+  for each in [(i, from), (end, to)] {
+    let (at, index) = each
+    s = s.local_get(bytes).i32_const(arr_slots).i32_add().local_get(index).i32_wrap_i64().i32_add().local_set(at)
+  }
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(end).local_get(i).i32_sub().i32_const(16).i32_lt_u().local_tee(last)
+  s = s.if_(wasm.OneValue(wasm.type_v128()))
+  // The bytes that are left, 0 to 15 of them, then zeros, which a
+  // character cut short does not go on with. They are taken from the 16
+  // that end with them, which are in memory whatever is left: an index
+  // past the 16 gives a zero.
+  s = s.local_get(end).i32_const(16).i32_sub().v128_load(0)
+  s = table(s, sixteen_by(fn(k: Int) -> Int { k }))
+  s = s.i32_const(16).local_get(end).local_get(i).i32_sub().i32_sub().i8x16_splat().i8x16_add().i8x16_swizzle()
+  s = s.else_()
+  s = s.local_get(i).v128_load(0)
+  s = s.end()
+  s = s.local_set(v)
+  // Nothing is wrong in 16 bytes of ASCII after 16 of ASCII.
+  s = s.local_get(v).local_get(prev).v128_or().i8x16_bitmask()
+  s = s.if_(wasm.NoValue)
+  s = back(s, 1)
+  s = s.local_set(first)
+  s = table(s, utf8_first_high())
+  s = s.local_get(first).i32_const(4).i8x16_shr_u().i8x16_swizzle()
+  s = table(s, utf8_first_low())
+  s = s.local_get(first)
+  s = table(s, sixteen(15))
+  s = s.v128_and().i8x16_swizzle().v128_and()
+  s = table(s, utf8_second_high())
+  s = s.local_get(v).i32_const(4).i8x16_shr_u().i8x16_swizzle()
+  s = s.v128_and()
+  // The top bit where the byte two before is E0 or above, or the one
+  // three before F0 or above: there, and only there, two bytes in a
+  // row that only follow are right.
+  s = back(s, 2)
+  s = table(s, sixteen(96))
+  s = s.i8x16_sub_sat_u()
+  s = back(s, 3)
+  s = table(s, sixteen(112))
+  s = s.i8x16_sub_sat_u().v128_or()
+  s = table(s, sixteen(128))
+  s = s.v128_and().v128_xor()
+  s = s.local_get(wrong).v128_or().local_set(wrong)
+  s = s.end()
+  s = s.local_get(v).local_set(prev)
+  s = s.local_get(i).i32_const(16).i32_add().local_set(i)
+  s = s.local_get(last).i32_eqz().br_if(0)
+  s = s.end()
+  s = s.local_get(wrong).v128_any_true().i32_eqz()
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128()])
+}
+
+// The numbers of the functions that those here call.
+pub struct Places {
+  alloc: Int
+  free: Int
+  dup: Int
+  drop_str: Int
+  array_alloc: Int
+  str_concat: Int
+  str_slice: Int
+}
+
+// A function of this file: its name, its parameters and what it returns, as
+// value types, then its code and the types of its other locals.
+pub struct Helper {
+  name: String
+  params: Array[Int]
+  results: Array[Int]
+  code: wasm.Code
+  locals: Array[Int]
+}
+
+fn helper(name: String, params: Array[Int], results: Array[Int], made: (wasm.Code, Array[Int])) -> Helper =
+  Helper { name: "ayu.${name}", params: params, results: results, code: made.0, locals: made.1 }
+
+// Every function of this file, in the order of the Rust compiler's modules.
+pub fn helpers(at: Places) -> Array[Helper] {
+  let i = wasm.type_i32()
+  let l = wasm.type_i64()
+  let string = Some(at.drop_str)
+  [
+    helper("alloc", [i], [i], alloc_function())
+    helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string))
+    helper("str_eq", [i, i], [i], str_eq_function())
+    helper("int_to_str", [l], [i], int_to_str_function(at.alloc))
+    helper("str_find", [i, i, l], [l], str_find_function(string))
+    helper("str_slice", [i, l, l], [i], str_slice_function(at.alloc, string))
+    helper("str_starts_with", [i, i], [i], str_affix_function(false, string))
+    helper("str_ends_with", [i, i], [i], str_affix_function(true, string))
+    helper("str_trim", [i], [i], str_trim_function(at.str_slice))
+    helper("str_is_int", [i], [i], str_parse_function(false, string))
+    helper("str_parse_int", [i], [l], str_parse_function(true, string))
+    helper("str_byte", [i, l], [l], str_byte_function(string))
+    helper("char_to_str", [i], [i], char_to_str_function(at.alloc))
+    helper("str_compare", [i, i], [l], str_compare_function(string))
+    helper("str_compare_borrowed", [i, i], [l], str_compare_function(None))
+    helper("str_append_int", [i, l], [i], str_append_int_function(at.alloc, string))
+    helper("str_case", [i, l], [i], str_case_function(at.alloc, string))
+    helper("str_split", [i, l], [i], str_split_function(at.alloc, string))
+    helper("str_append_short", [i, i, l, i], [i], str_append_short_function(at.str_concat))
+    helper("str_find_borrowed", [i, i, l], [l], str_find_function(None))
+    helper("str_room", [i], [i], str_room_function(at.alloc))
+    helper("int_len", [l], [i], int_len_function())
+    helper("free", [i], [], free_function())
+    helper("dup", [i], [i], dup_function())
+    helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup))
+    helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
+    helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
+    helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())
+    helper("bytes_scan_text", [i, l, l], [l], bytes_scan_function(true))
+  ]
+}

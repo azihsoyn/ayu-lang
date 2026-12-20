@@ -2539,6 +2539,66 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     f
 }
 
+/// The functions every module without threads may have, by name, as
+/// `selfhost/codegen` writes them: `tests/selfhost.rs` compares the two. The
+/// numbers of the functions they call are fixed.
+#[doc(hidden)]
+pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
+    const ALLOC: u32 = 300;
+    let rc = RcPlan {
+        types: Types::new(),
+        order: Vec::new(),
+        drops: HashMap::new(),
+        base: 302,
+        closures: 0,
+        atomic: false,
+        tasks: false,
+        captures: Vec::new(),
+        arrays: true,
+        marks: Vec::new(),
+    };
+    let string = Some(301);
+    let (concat, slice) = (305, 306);
+    let strings = [
+        str_concat_function(ALLOC, string, false, false),
+        str_eq_function(),
+        int_to_str_function(ALLOC),
+        str_find_function(string),
+        str_slice_function(ALLOC, string),
+        str_affix_function(false, string),
+        str_affix_function(true, string),
+        str_trim_function(slice),
+        str_parse_function(false, string),
+        str_parse_function(true, string),
+        str_byte_function(string),
+        char_to_str_function(ALLOC),
+        str_compare_function(string),
+        str_compare_function(None),
+        str_append_int_function(ALLOC, string, true, false, false),
+        str_case_function(ALLOC, string),
+        str_split_function(ALLOC, string),
+        str_append_short_function(concat, true, false, false),
+        str_find_function(None),
+        str_room_function(ALLOC),
+        int_len_function(),
+    ];
+    let rest = [
+        ("ayu.free", free_function(false)),
+        ("ayu.dup", dup_function(false)),
+        ("ayu.array_alloc", array_alloc_function(ALLOC)),
+        ("ayu.array_own", array_own_function(&rc, false, None)),
+        ("ayu.bytes_scan", bytes_scan_function(false)),
+        ("ayu.bytes_skip_space", bytes_skip_space_function()),
+        ("ayu.bytes_utf8", bytes_utf8_function()),
+        ("ayu.bytes_scan_text", bytes_scan_function(true)),
+    ];
+    std::iter::once(("ayu.alloc", alloc_function(None)))
+        .chain(STR_HELPERS.into_iter().zip(strings))
+        .chain(rest)
+        .map(|(name, f)| (name, f.into_raw_body()))
+        .collect()
+}
+
 /// What the range analysis proves of a program, as [`emit`] asks it.
 pub(crate) fn ranges_of(program: &TProgram) -> Ranges {
     let checks: HashSet<(u32, usize, usize)> = program

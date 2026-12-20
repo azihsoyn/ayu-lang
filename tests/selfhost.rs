@@ -2402,9 +2402,14 @@ fn bodies_agree_on_edge_cases() {
 
 /// What `selfhost/wasm` prints with `args`.
 fn wasm_text(args: &[&str]) -> String {
+    printed("selfhost/wasm", args)
+}
+
+/// What the package at `path` prints with `args`.
+fn printed(path: &str, args: &[&str]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_ayu"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["run", "selfhost/wasm", "--"])
+        .args(["run", path, "--"])
         .args(args)
         .output()
         .unwrap();
@@ -2454,4 +2459,40 @@ fn wasm_modules_are_valid() {
         }
     }
     assert_eq!(exports, ["twice", "memory"]);
+}
+
+/// A function's locals and instructions, one a line. How a load or a store
+/// is said to be aligned is left out: it is a hint, which changes nothing.
+fn instructions(bytes: &[u8]) -> Vec<String> {
+    let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(bytes, 0));
+    let locals = body.get_locals_reader().unwrap().into_iter();
+    let mut lines: Vec<String> = locals.map(|l| format!("{:?}", l.unwrap())).collect();
+    for op in body.get_operators_reader().unwrap() {
+        let shown = format!("{:?}", op.unwrap());
+        lines.push(match shown.split_once("{ align: ") {
+            Some((before, after)) => format!("{before}{{{}", after.split_once(',').unwrap().1),
+            None => shown,
+        });
+    }
+    lines
+}
+
+/// The functions that every program's code calls are the Rust compiler's,
+/// instruction for instruction.
+#[test]
+fn runtime_functions_agree() {
+    let text = printed("selfhost/codegen", &[]);
+    let ours = ayu::codegen::runtime_functions();
+    assert_eq!(text.lines().count(), ours.len());
+    let mut differ = Vec::new();
+    for (line, (name, bytes)) in text.lines().zip(&ours) {
+        let (theirs, numbers) = line.split_once('\t').unwrap();
+        assert_eq!(theirs, *name);
+        let (got, want) = (instructions(&bytes_of(numbers)), instructions(bytes));
+        if got != want {
+            let at = got.iter().zip(&want).take_while(|(a, b)| a == b).count();
+            differ.push(format!("{name}: {:?}, not {:?}", got.get(at), want.get(at)));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
 }

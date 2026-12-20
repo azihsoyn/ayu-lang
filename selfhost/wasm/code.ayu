@@ -117,6 +117,10 @@ impl Code {
   // The lower 8 bytes of the 16, and the upper ones.
   pub fn v128_const(self, low: Int, high: Int) -> Code = Code { code: little(little(self.code.push(253).push(12), low, 8), high, 8) }
 
+  // Each lane of the result is the one of that number in the two operands,
+  // counted as one row of 32.
+  pub fn i8x16_shuffle(self, lanes: Array[Int]) -> Code = Code { code: lanes.fold(self.code.push(253).push(13), fn(b: Bytes, i: Int) -> Bytes { b.push(i) }) }
+
   pub fn i32_load(self, offset: Int) -> Code = Code { code: self.code.push(40) }.at_memory(offset, 2)
 
   pub fn i64_load(self, offset: Int) -> Code = Code { code: self.code.push(41) }.at_memory(offset, 3)
@@ -530,6 +534,7 @@ pub fn every_instruction() -> Array[(String, Code)] = [
   ("f32_const", no_code().f32_const(1065353216))
   ("f64_const", no_code().f64_const(4607182418800017408))
   ("v128_const", no_code().v128_const(1, 2))
+  ("i8x16_shuffle", no_code().i8x16_shuffle([0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23]))
   ("i32_load", no_code().i32_load(72))
   ("i64_load", no_code().i64_load(72))
   ("f32_load", no_code().f32_load(72))

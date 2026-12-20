@@ -300,6 +300,33 @@ pg.with(spent).select((c.plan, spent.orders)).from(c).join(spent, spent.customer
 are a struct's: the columns of a tuple have no names. A function that takes or gives one
 says `SpentColumns[db.Main]`. Its name must not be that of a table the statement has.
 
+**Functions over a window** give each row something of the rows beside it, which `over`
+says. The newest order of each customer is the one numbered 1, and a query is a table to
+choose by that:
+
+```ayu fragment
+struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
+
+let newest = pg.partition_by(o.customer_id).order_by(o.id.desc())
+let ranked = pg.select(Ranked.columns(id: o.id, customer_id: o.customer_id, n: pg.row_number().over(newest)))
+  .from(o)
+  .as("ranked")
+pg.select((ranked.customer_id, ranked.id)).from(ranked).where(ranked.n.eq(1))
+
+// An aggregate is one too. A window is a value, for several to have the same.
+let by_id = pg.order_by(o.id.asc())
+pg.sum(o.total).over(by_id)                                                  // the sum so far
+pg.avg(o.total).over(by_id.rows_between(pg.preceding(6), pg.current_row()))  // of seven rows
+pg.lag(o.total).over(by_id)                                                  // the row before's
+pg.lag((o.total, 1, 0)).over(by_id)                                          // 0 where there is none
+```
+
+They are all that Postgres has: `row_number`, `rank`, `dense_rank`, `percent_rank`,
+`cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value` and `nth_value`. One
+without its `over` does not compile. `pg.window()` is every row of the query, and a frame
+is `rows_between`, `range_between` or `groups_between`. What `lag` and `lead` give is an
+`Option`, unless they are told what it is where there is no such row.
+
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:
 
@@ -349,12 +376,14 @@ found.order_by(o.id.asc()).rows(pool)
 
 **What its types do not find**, and the database does: a table whose columns are used and
 which is not joined, a required column an `insert` does not set, and a column that is
-neither grouped nor aggregated. A null of a left join that is not read as an `Option` is
+neither grouped nor aggregated, a function of a window in a `where`, and `over` after what
+is not an aggregate. A null of a left join that is not read as an `Option` is
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
 Not there yet: `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
-with one in it, the tables a lock is of (`for update of`), and other databases' packages.
+with one in it, the tables a lock is of (`for update of`), `filter` and `exclude` of a window,
+and other databases' packages.
 
 ## pggen
 
@@ -388,8 +417,8 @@ ayu fmt x/querybuilder
 ```
 
 The first says on its error output what it leaves out, and why: a function of any number of
-arguments, one that gives rows, one of a window, and one with a type the package does not
-know, above all. The second is
+arguments, one that gives rows, one of a window (those are written by hand, in
+`querybuilder/pg/window.ayu`), and one with a type the package does not know, above all. The second is
 what CI asks a Postgres of each function: that it is there, for the types Ayu sends, and
 gives the type that is written. That a function may give null for arguments that are not is
 not in the catalogs: the list of those is in `pggen/main.ayu`, found by calling each.

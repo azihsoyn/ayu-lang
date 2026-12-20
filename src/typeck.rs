@@ -7352,8 +7352,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // the program's, it has no place to write one.
         let theirs = match self.types.kind(on) {
             TyKind::Adt(a, _) => {
-                let name = &self.g.adts[*a as usize].name;
-                outside(name, self.g.prelude_types.contains(&(*a as usize)))
+                let name = &self.g.adts[*a].name;
+                outside(name, self.g.prelude_types.contains(a))
                     || BUILT_IN_TYPES.contains(&name.as_str())
             }
             _ => true,

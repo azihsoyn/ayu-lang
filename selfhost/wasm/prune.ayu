@@ -51,6 +51,8 @@ fn with_functions(m: Module, imports: Array[Import], functions: Array[Function],
   exports: exports,
   table: table,
   pages: m.pages,
+  shared: m.shared,
+  tags: m.tags,
   data: m.data,
   custom: m.custom,
 }
@@ -144,6 +146,8 @@ test "what nothing calls is left out" {
     exports: [("a", ExportFunc(2)), ("memory", ExportMemory(0))],
     table: [3],
     pages: 1,
+    shared: None,
+    tags: [],
     data: [],
     custom: [],
   }

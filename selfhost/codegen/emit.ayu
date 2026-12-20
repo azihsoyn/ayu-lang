@@ -40,6 +40,8 @@ struct Whole {
   known: Known
   known_at: Int
   small: Array[Bool]
+  // What a module with tasks has besides (`spawn.ayu`).
+  crew: Option[Crew]
   // The level that each function writes logs from, if it says so; none has
   // one in a program that never asks.
   logs: Array[Option[Int]]
@@ -82,6 +84,8 @@ struct Cx {
   land: Option[Array[Int]]
   // What the loops around have made sure of (`loops.ayu`).
   loops: Loops
+  // The local with the list of the school that a task started here is in.
+  school_list: Option[Int]
   // The parameters whose closures this is compiled for, and those.
   bodies: List[(Int, Int)]
 }
@@ -114,6 +118,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   ret: cx.ret,
   land: cx.land,
   loops: cx.loops,
+  school_list: cx.school_list,
   bodies: cx.bodies,
 }
 
@@ -137,6 +142,32 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   ret: cx.ret,
   land: cx.land,
   loops: loops,
+  school_list: cx.school_list,
+  bodies: cx.bodies,
+}
+
+// Where the tasks started are in the school whose list is in that local.
+fn in_school(cx: Cx, list: Int) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: cx.owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  shells: cx.shells,
+  scratch: cx.scratch,
+  reuse: cx.reuse,
+  depth: cx.depth,
+  out: cx.out,
+  again: cx.again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
+  ret: cx.ret,
+  land: cx.land,
+  loops: cx.loops,
+  school_list: Some(list),
   bodies: cx.bodies,
 }
 
@@ -154,6 +185,9 @@ fn put(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_set(cx.locals.at(i))
 fn dup(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   if !ir.managed(t) {
     return c
+  }
+  if cx.w.crew.is_some() {
+    return c.call(runtime(cx, "dup"))
   }
   let d = cx.scratch + 2
   let count = fn(x: wasm.Code) -> wasm.Code { x.local_get(d).i32_const(header_bytes).i32_sub() }
@@ -178,12 +212,14 @@ fn drop_owners(cx: Cx, c: wasm.Code) -> wasm.Code {
 }
 
 // An i32 that says whether nothing else holds the object on the stack.
-fn alone(c: wasm.Code) -> wasm.Code = c.i32_const(header_bytes).i32_sub().i32_load(hdr_rc).i32_const(1).i32_eq()
+fn alone(cx: Cx, c: wasm.Code) -> wasm.Code = count_in(c.i32_const(header_bytes).i32_sub(), cx.w.crew.is_some()).i32_const(1).i32_eq()
 
 // ---------------------------------------------------------------- failures
 
 // Stops the program, saying where. Site 0 is none of the program's.
 fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.w.sites.at(cx.f).at(e.id) {
+  // A task's failure is thrown, for the task that waits for it.
+  site if cx.w.crew.is_some() => c.i32_const(site).call(runtime(cx, "fail")).unreachable(),
   0 => c.unreachable(),
   site => c.i32_const(site).global_set(fail_site).unreachable(),
 }
@@ -292,12 +328,12 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     },
     None => {
       let called = call(cx, c, e, target(cx, g, xs), xs)
-      if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { called }
+      if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { adopted(cx, called, e.ty) }
     },
   },
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
-  // (A module with tasks has no code yet.)
-  ir.ETask("cancelled false", _, _) | ir.ETask("cancelled true", _, _) => c.i32_const(0),
+  ir.ESpawn(g, tmp, xs) => spawned(cx, c, g, tmp, xs),
+  ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),
   ir.EAlloc(tmp, tag, xs) => {
     let made = make(cx, c, tmp, tag, xs)
     match cx.w.drops.marks.get(key_of(e.ty)) {
@@ -349,7 +385,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     match cx.back {
       _ if cx.ret && cx.land.is_some() => now,
       Some(outside) => drop_owners(cx, now).br(cx.depth - outside),
-      None => log_leave(cx, drop_owners(cx, now)).return_(),
+      None => log_leave(cx, drop_owners(cx, end_own_school(cx, now, cx.w.p.funcs.at(cx.f).ret))).return_(),
     }
   },
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),
@@ -509,6 +545,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     ret: cx.w.pairs.at(g),
     land: land,
     loops: no_loops(),
+    school_list: None,
     bodies: Nil,
   }
 }
@@ -622,7 +659,8 @@ fn is_local(e: ir.Expr) -> Bool = match e.kind {
 // An object of `size` bytes: one that was freed, or a new one.
 fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
   let alloc = runtime(cx, "alloc")
-  if size > small_max {
+  // (Threads share the lists, which a lock guards.)
+  if size > small_max || cx.w.crew.is_some() {
     return c.i32_const(size).call(alloc)
   }
   let list = free_lists + (size + 7) / 8 * 4
@@ -664,7 +702,7 @@ fn make(cx: Cx, c: wasm.Code, tmp: Int, tag: Option[Int], xs: List[ir.Expr]) -> 
 fn take_field(cx: Cx, c: wasm.Code, x: ir.Expr, at: Int, t: typeck.Ty) -> wasm.Code {
   let holders = chain(x, Nil)
   let only = holders.to_array().enumerate().fold(c, fn(now: wasm.Code, h: (Int, ir.Expr)) -> wasm.Code {
-    let one = alone(lend(cx, now, h.1))
+    let one = alone(cx, lend(cx, now, h.1))
     if h.0 > 0 { one.i32_and() } else { one }
   })
   let out = lend(cx, load(lend(cx, only.if_(block_of(t)), x), t, at), x).i32_const(0).i32_store(at)

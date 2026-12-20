@@ -345,7 +345,7 @@ fn make_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
 // An i32 that says whether the array is the loop's own, with the room.
 fn enough_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
   let there = fetch(cx, fetch(cx, c, r.at).i64_const(0).i64_ge_s(), r.array).i32_const(0).i32_ne().i32_and().if_(wasm.OneValue(wasm.type_i32()))
-  let free = fetch(cx, alone(fetch(cx, there, r.array)), r.array).i32_load(arr_cap).local_get(len).i32_sub().i64_extend_i32_u()
+  let free = fetch(cx, alone(cx, fetch(cx, there, r.array)), r.array).i32_load(arr_cap).local_get(len).i32_sub().i64_extend_i32_u()
   let least = rounds_left(cx, free, r)
   (if r.through { least.i64_gt_s() } else { least.i64_ge_s() }).i32_and().else_().i32_const(0).end()
 }

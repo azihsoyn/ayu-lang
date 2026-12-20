@@ -1,0 +1,130 @@
+// A `match` on an Int or a Char whose arms are all constants: its value is
+// read from a table of them in the memory the program starts with, with no
+// branch among the arms.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+struct ValueTable {
+  // The least number that an arm names.
+  least: Int
+  // The values from there up, as the bits stored: where no arm names a
+  // number between two that are named, the last arm's.
+  values: Array[Int]
+  // Whether a value is 8 bytes (Int, Float) or 4 (Char, Bool).
+  wide: Bool
+}
+
+// The fewest arms with a literal that a table is made for.
+const value_arms: Int = 4
+
+// The bits of `e`, if it is a literal of type `t`.
+fn constant_bits(e: ir.Expr, t: typeck.Ty) -> Option[Int] = match e.kind {
+  _ if e.ty != t => None,
+  ir.EInt(n) if t == typeck.TyInt => Some(n),
+  ir.EChar(n) => Some(n),
+  ir.EBool(b) => Some(if b { 1 } else { 0 }),
+  ir.EFloat(text) if t == typeck.TyFloat => Some(float_bits(text.to_float().unwrap_or(0.0), 52, -1074)),
+  // `-1` is the negation of a literal.
+  ir.EUnary(_, x) if t == typeck.TyInt || t == typeck.TyFloat => match x.kind {
+    ir.EInt(n) => Some(n.wrapping_neg()),
+    ir.EFloat(text) => Some(float_bits(text.to_float().unwrap_or(0.0), 52, -1074).bit_xor(least_int())),
+    _ => None,
+  },
+  _ => None,
+}
+
+// What an arm with one number for a pattern gives.
+fn named_value(arm: ir.Arm, t: typeck.Ty) -> Option[(Int, Int)] {
+  if arm.guard.is_some() || arm.restore.is_some() {
+    return None
+  }
+  let key = match arm.pat {
+    typeck.QInt(n) => n,
+    typeck.QChar(n) => n,
+    _ => return None,
+  }
+  Some((key, constant_bits(arm.body, t)?))
+}
+
+// The table that `e` is, if it is one: the last arm takes whatever is left,
+// and the numbers of the others lie close together.
+fn value_table(e: ir.Expr) -> Option[ValueTable] {
+  let arms = match e.kind {
+    ir.EMatch(_, _, all, _) => all.to_array(),
+    _ => return None,
+  }
+  if arms.len() <= value_arms {
+    return None
+  }
+  let last = arms.at(arms.len() - 1)
+  if !always(last.pat) || last.guard.is_some() {
+    return None
+  }
+  var named: Map[Int, Int] = Map.new()
+  for arm in arms.take(arms.len() - 1) {
+    let (key, value) = named_value(arm, e.ty)?
+    // The first of two arms for one number is the one taken.
+    if !named.contains(key) {
+      named = named.insert(key, value)
+    }
+  }
+  let keys = named.keys()
+  let least = keys.fold(keys.at(0), fn(a: Int, b: Int) -> Int { if b < a { b } else { a } })
+  let most = keys.fold(keys.at(0), fn(a: Int, b: Int) -> Int { if b > a { b } else { a } })
+  // (Half of each, whose difference is always a number.)
+  if most / 2 - least / 2 > keys.len() + 4 || most - least >= 2 * keys.len() + 8 {
+    return None
+  }
+  let span = most - least + 1
+  // The numbers between that no arm names take the last arm, which must then
+  // be a constant too.
+  let rest = match constant_bits(last.body, e.ty) {
+    Some(v) => v,
+    None if span == keys.len() => 0,
+    None => return None,
+  }
+  let all = named
+  Some(ValueTable { least: least, values: Array.filled(span, rest).enumerate().map(fn(x: (Int, Int)) -> Int { all.get_or(least + x.0, x.1) }), wide: e.ty == typeck.TyInt || e.ty == typeck.TyFloat })
+}
+
+// The table's bytes, which start where the number of them before is a
+// multiple of 8.
+fn table_bytes(t: ValueTable) -> Bytes = padded_to_eight(t.values.fold(Bytes.new(), fn(b: Bytes, v: Int) -> Bytes { number_of_bytes(b, v, if t.wide { 8 } else { 4 }) }))
+
+// Reads the value from the table at `at`, and leaves the block that is
+// `done` out with it. What is outside the table goes on.
+fn from_table(cx: Cx, c: wasm.Code, t: ValueTable, at: Int, i: Int, ty: typeck.Ty, done: Int) -> wasm.Code {
+  let n = t.values.len()
+  let is_int = cx.tys.at(i) == typeck.TyInt
+  let index = fn(now: wasm.Code) -> wasm.Code { if is_int { fetch(cx, now, i).i64_const(t.least).i64_sub() } else { fetch(cx, now, i).i32_const(t.least).i32_sub() } }
+  let opened = index(c.block(wasm.NoValue))
+  let inside = index((if is_int { opened.i64_const(n).i64_ge_u() } else { opened.i32_const(n).i32_ge_u() }).br_if(0))
+  let slot = if is_int { inside.i32_wrap_i64() } else { inside }
+  let value = if !t.wide {
+    slot.i32_const(2).i32_shl().i32_load(at)
+  } else if ty == typeck.TyFloat {
+    slot.i32_const(3).i32_shl().f64_load(at)
+  } else {
+    slot.i32_const(3).i32_shl().i64_load(at)
+  }
+  value.br(done + 1).end()
+}
+
+// The number that `Statics.built` has for expression `id` of function `f`.
+fn place_key(f: Int, id: Int) -> Int = f.shift_left(32) + id
+
+fn built_at(cx: Cx, e: ir.Expr) -> Option[Int] = cx.w.statics.built.get(place_key(cx.f, e.id))
+
+// With the table of each `match` in the functions `live` that is one.
+fn tables_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(s, fn(from: Statics, i: Int) -> Statics {
+  ir.roots(p.funcs.at(i)).fold(from, fn(start: Statics, e: ir.Expr) -> Statics {
+    ir.each(e, start, fn(now: Statics, x: ir.Expr) -> Statics {
+      match value_table(x) {
+        Some(t) => with_built(now, place_key(i, x.id), statics_start + now.data.len(), now.data.concat(table_bytes(t))),
+        None => now,
+      }
+    })
+  })
+})

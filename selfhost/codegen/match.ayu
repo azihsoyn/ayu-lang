@@ -126,6 +126,15 @@ fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: Li
     expr(cx, c, scrut)
   }
   let here = deeper(cx, 1)
+  match value_table(e) {
+    Some(table) if !ret => {
+      let opened = start.block(outcome_block(cx, e.ty, ret))
+      let last = arms.to_array().at(arms.len() - 1)
+      let rest = from_table(cx, opened, table, built_at(cx, e).unwrap_or(0), i, e.ty, 0).block(wasm.NoValue)
+      return one_arm(deeper(here, 1), rest, e, scrut, i, last, false, reuse, 1, ret).end().unreachable().end()
+    },
+    _ => {},
+  }
   let all = arms.to_array()
   let chosen = match literal_start(cx, scrut.ty, i, all) {
     None => case_start(cx, scrut.ty, i, all),

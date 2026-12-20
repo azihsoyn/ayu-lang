@@ -201,7 +201,7 @@ fn find_fn(fx: Fx, name: String) -> Option[Int] = match (match own_prelude_fn(fx
   None => None,
 }
 
-fn is_const(d: parser.FnDecl) -> Bool = d.attrs.any(fn(a: parser.Attribute) -> Bool { a.name == " const" })
+pub fn is_const(d: parser.FnDecl) -> Bool = d.attrs.any(fn(a: parser.Attribute) -> Bool { a.name == " const" })
 
 // ------------------------------------------------------------------- types
 

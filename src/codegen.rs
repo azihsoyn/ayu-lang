@@ -1506,16 +1506,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             locals.push((1 + closure.locals.len() as u32, scalar));
             locals.push((1, ValType::V128));
         }
+        let lent = tail_cons::lent(f);
         let cons = (ctx.rc.is_some()
             && ctx.why.is_none()
             && ctx.school.is_none()
             && vector.is_none()
             && !unboxed[i]
-            && tail_cons::builds_forward(tys, f, i, &called_at))
+            && tail_cons::builds_forward(tys, f, i, &lent, &called_at))
         .then(|| {
             let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
             locals.push((tail_cons::CONS_LOCALS, ValType::I32));
-            tail_cons::ConsLoop::new(i, first)
+            tail_cons::ConsLoop::new(i, &lent, first)
         });
         let mut func = Function::new(locals.clone());
         {
@@ -5448,7 +5449,7 @@ struct Ctx<'a> {
     provenance: Option<Ty>,
     /// In a function that is a loop because it ends in a constructor around
     /// its own call: the loop (see [`tail_cons`]).
-    cons: Option<tail_cons::ConsLoop>,
+    cons: Option<tail_cons::ConsLoop<'a>>,
 }
 
 /// How many Wasm labels (`block`, `loop`, `if`) are open around the code

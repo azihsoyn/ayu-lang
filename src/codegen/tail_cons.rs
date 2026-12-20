@@ -31,9 +31,11 @@ use super::*;
 
 /// The locals of such a function's loop.
 #[derive(Clone, Copy)]
-pub(super) struct ConsLoop {
+pub(super) struct ConsLoop<'a> {
     /// The function.
     me: usize,
+    /// Which locals the next round may be lent (see [`lent`]).
+    lent: &'a [bool],
     /// The value to return: the first cell.
     head: u32,
     /// The address of the field to fill, or 0 before the first cell.
@@ -47,10 +49,11 @@ pub(super) struct ConsLoop {
 /// How many i32 locals it takes.
 pub(super) const CONS_LOCALS: u32 = 3;
 
-impl ConsLoop {
-    pub(super) fn new(me: usize, first: u32) -> Self {
+impl<'a> ConsLoop<'a> {
+    pub(super) fn new(me: usize, lent: &'a [bool], first: u32) -> Self {
         ConsLoop {
             me,
+            lent,
             head: first,
             hole: first + 1,
             value: first + 2,
@@ -60,12 +63,13 @@ impl ConsLoop {
 }
 
 /// Whether function `me` is to become a loop: somewhere the last thing it
-/// does is to build a value around its own call. `called` are the closures
-/// it is compiled for.
+/// does is to build a value around its own call. `lent` is what [`lent`]
+/// gives, and `called` are the closures it is compiled for.
 pub(super) fn builds_forward(
     types: &Types,
     f: &TFunc,
     me: usize,
+    lent: &[bool],
     called: &[(u32, u32, usize)],
 ) -> bool {
     if !f.requires.is_empty()
@@ -78,7 +82,7 @@ pub(super) fn builds_forward(
         return false;
     }
     let mut found = false;
-    let is_jump = |e: &TExpr| jumps(f, me, called, e);
+    let is_jump = |e: &TExpr| jumps(f, me, lent, called, e);
     tails(&f.body, &mut |e| found |= opens(e, &is_jump));
     if !found {
         // `return Cons(x, f(rest))`.
@@ -113,9 +117,62 @@ fn tails<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     }
 }
 
+/// Which locals hold what the caller lent, or a part of it, whatever way
+/// they were given it: that is there until the function returns. Not every
+/// borrowed local is one: a `match` on a variable that the function owns
+/// lends its parts too (`perceus::may_lend`), and they go with the variable.
+///
+/// A borrowed parameter is one. Any other borrowed local is, if everything
+/// it is ever given comes from one: what a `match` on one binds, and what is
+/// read from one through fields and elements (`perceus::borrowed_source`).
+pub(super) fn lent(f: &TFunc) -> Vec<bool> {
+    let mut lent = f.borrowed.clone();
+    if lent.is_empty() {
+        return lent;
+    }
+    loop {
+        let mut given = vec![false; lent.len()];
+        let mut other = vec![false; lent.len()];
+        let mut gives = |i: u32, ok: bool| {
+            if let Some(g) = given.get_mut(i as usize) {
+                *g = true;
+                other[i as usize] |= !ok;
+            }
+        };
+        each(&f.body, &mut |e| match &e.kind {
+            TExprKind::SetLocal(i, v) => gives(*i, crate::perceus::borrowed_source(v, &lent)),
+            TExprKind::Match {
+                scrut, local, arms, ..
+            } => {
+                let ok = matches!(scrut.kind, TExprKind::Local(w) if lent.get(w as usize) == Some(&true));
+                gives(*local, ok);
+                for a in arms {
+                    pattern_locals(&a.pat, &mut |i| gives(i, ok));
+                }
+            }
+            _ => {}
+        });
+        let mut changed = false;
+        for i in 0..lent.len() {
+            let keeps = !other[i] && (given[i] || i < f.params.len());
+            changed |= lent[i] && !keeps;
+            lent[i] &= keeps;
+        }
+        if !changed {
+            return lent;
+        }
+    }
+}
+
+fn pattern_locals(p: &TPat, f: &mut dyn FnMut(u32)) {
+    let mut bound = Vec::new();
+    crate::why::pattern_binds(p, &mut bound);
+    bound.into_iter().for_each(f);
+}
+
 /// Whether `e` is a call of the function itself that can be a jump to its
 /// start.
-fn jumps(f: &TFunc, me: usize, called: &[(u32, u32, usize)], e: &TExpr) -> bool {
+fn jumps(f: &TFunc, me: usize, lent: &[bool], called: &[(u32, u32, usize)], e: &TExpr) -> bool {
     let TExprKind::Call(Callee::Func(g), args) = &e.kind else {
         return false;
     };
@@ -126,9 +183,9 @@ fn jumps(f: &TFunc, me: usize, called: &[(u32, u32, usize)], e: &TExpr) -> bool 
                 TExprKind::Local(i) | TExprKind::Move(i) => Some(i),
                 _ => None,
             };
-            // What is lent to a call is dropped after it by whoever owns it.
-            // There is no "after" here, so it must be lent to this call too.
-            (!borrowed(k as u32) || variable.is_some_and(borrowed))
+            // What this function lends to a call it drops after it. There is
+            // no "after" here, so it must be the caller's.
+            (!borrowed(k as u32) || variable.is_some_and(|i| lent.get(i as usize) == Some(&true)))
                 // Compiled for a closure: the next round calls the same one.
                 && (called.iter().all(|c| c.0 != k as u32) || variable == Some(k as u32))
         })
@@ -160,7 +217,12 @@ fn opens(e: &TExpr, is_jump: &dyn Fn(&TExpr) -> bool) -> bool {
 impl Ctx<'_> {
     /// The body of a function that [`builds_forward`]: every way through it
     /// ends in a `return` or a jump to its start.
-    pub(super) fn cons_function(&self, s: &mut InstructionSink<'_>, at: ConsLoop, body: &TExpr) {
+    pub(super) fn cons_function(
+        &self,
+        s: &mut InstructionSink<'_>,
+        at: ConsLoop<'_>,
+        body: &TExpr,
+    ) {
         s.loop_(BlockType::Empty);
         self.labels.open(1);
         let ctx = Ctx {
@@ -181,7 +243,7 @@ impl Ctx<'_> {
     pub(super) fn cons_tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         let at = self.cons.expect("in a function that builds forward");
         let f = &self.funcs[at.me];
-        let is_jump = |e: &TExpr| jumps(f, at.me, self.called, e);
+        let is_jump = |e: &TExpr| jumps(f, at.me, at.lent, self.called, e);
         let mut goes_on = false;
         tails(e, &mut |t| goes_on |= is_jump(t) || opens(t, &is_jump));
         match &e.kind {
@@ -225,7 +287,7 @@ impl Ctx<'_> {
     }
 
     /// Puts the value in the empty field, or makes it the first.
-    fn cons_fill(&self, s: &mut InstructionSink<'_>, at: ConsLoop) {
+    fn cons_fill(&self, s: &mut InstructionSink<'_>, at: ConsLoop<'_>) {
         s.local_get(at.hole).if_(BlockType::Empty);
         s.local_get(at.hole)
             .local_get(at.value)
@@ -238,7 +300,7 @@ impl Ctx<'_> {
     /// The function's own call as a jump: the arguments, then what the
     /// variables own is dropped as at a return, then the next round starts
     /// with the variables empty, as a call's do.
-    fn cons_jump(&self, s: &mut InstructionSink<'_>, at: ConsLoop, args: &[TExpr]) {
+    fn cons_jump(&self, s: &mut InstructionSink<'_>, at: ConsLoop<'_>, args: &[TExpr]) {
         for (k, a) in args.iter().enumerate() {
             match a.kind {
                 TExprKind::Local(i) if self.borrowed.get(k) == Some(&true) => {

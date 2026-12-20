@@ -324,6 +324,93 @@ pub fn go(n: Int) -> Int = size(f(n))",
     }
 }
 
+/// A round may go on only with what the caller lent, or a part of it. What is
+/// lent out of a value that the function itself made is freed with it before
+/// the next round, so there the call stays one. Each is compared with a twin
+/// that puts the call's value in a variable first, which is never a loop.
+#[test]
+fn a_part_of_what_the_round_made_is_not_lent_to_the_next() {
+    let src = r#"
+struct Two { a: List[String], b: Int }
+struct Outer { two: Two, c: Int }
+
+fn made(n: Int, tag: String) -> List[String] = if n == 0 { Nil } else { Cons("${tag}-${n}", made(n - 1, tag)) }
+fn hashed(xs: List[String]) -> Int = xs.fold(7, fn(h: Int, s: String) -> Int {
+  let bytes = s.to_bytes()
+  var out = h
+  for i in 0..bytes.len() { out = (out * 31 + bytes.at(i)) % 1000003 }
+  out
+})
+// It takes the freed memory, and then reads what it was lent.
+fn next(xs: List[String], k: Int) -> List[String] {
+  let fresh = made(8, "fresh")
+  let seen = hashed(xs)
+  if k == 0 || fresh.is_empty() { Nil } else { Cons("a${seen}", Cons("b${k}", Cons("c", Nil))) }
+}
+
+fn two(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { Cons("${hashed(a) + b}", two(a, k - 1)) }
+  }
+}
+fn two_called(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { { let rest = two_called(a, k - 1); Cons("${hashed(a) + b}", rest) } }
+  }
+}
+fn option(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => Cons("${hashed(a)}", option(a, k - 1))
+    None => Nil
+  }
+}
+fn option_called(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => { let rest = option_called(a, k - 1); Cons("${hashed(a)}", rest) }
+    None => Nil
+  }
+}
+fn outer(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { Cons("${hashed(two.a) + c}", outer(two.a, k - 1)) }
+  }
+}
+fn outer_called(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { { let rest = outer_called(two.a, k - 1); Cons("${hashed(two.a) + c}", rest) } }
+  }
+}
+
+pub fn run(which: Int) -> Int {
+  let xs = made(6, "x")
+  hashed(match which {
+    0 => two(xs, 40)
+    1 => two_called(xs, 40)
+    2 => option(xs, 40)
+    3 => option_called(xs, 40)
+    4 => outer(xs, 40)
+    _ => outer_called(xs, 40)
+  })
+}
+"#;
+    for wasm in [wasm(src), wasm_no_trace(src)] {
+        for (shape, n) in [
+            ("a struct", 0),
+            ("an option", 2),
+            ("a struct in a struct", 4),
+        ] {
+            let of = |n: i64| run(&wasm, "run", &[n], false).unwrap().0;
+            assert_eq!(of(n), of(n + 1), "{shape}");
+        }
+    }
+}
+
 /// In a module with threads: the same results, nothing kept, and a task that
 /// fails or is cancelled with a list half made leaves the others' alone.
 #[test]

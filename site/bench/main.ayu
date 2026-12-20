@@ -1,4 +1,4 @@
-// The benchmarks page: what `bench/json/run.sh --keep` measured, as bars, as
+// A benchmarks page: what `bench/json/run.sh --keep` measured, as bars, as
 // two entrants against each other, and as a table, with the conditions it was
 // measured under and what makes two numbers not alike.
 //

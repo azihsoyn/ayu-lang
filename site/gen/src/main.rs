@@ -30,7 +30,7 @@ mod markdown;
 mod sitemap;
 
 use markdown::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -44,13 +44,14 @@ const LOGO: &str = r#"<p align="center">
   <img class="logo logo-dark" src="assets/ayu-dark.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
 </p>"#;
 
-const BENCHMARKS: &str = r#"# Benchmarks
-
-How long Ayu takes to read and write JSON next to libraries of other languages, from the
-programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).
-
-<div id="ayu-bench"></div>
-"#;
+/// What is said of a kind of benchmark: its `kind` in `bench/results/index.json`,
+/// its title, and what it measures. A kind that is not here has its name for a title.
+const BENCHMARKS: &[(&str, &str, &str)] = &[(
+    "json",
+    "JSON",
+    "How long Ayu takes to read and write JSON next to libraries of other languages, from the\n\
+     programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).",
+)];
 
 const PLAYGROUND: &str = r#"# Playground
 
@@ -593,8 +594,9 @@ impl Site {
         Ok(())
     }
 
-    /// The benchmarks page, and the measurements it shows: what
-    /// `bench/json/run.sh --keep` kept in `bench/results`. No page without one.
+    /// A page for each kind of benchmark (`benchmarks/json`), the list of them, and
+    /// the measurements they show: what `bench/json/run.sh --keep` kept in
+    /// `bench/results`. No page without one.
     fn benchmarks(&mut self) -> io::Result<()> {
         let results = self.root.join("bench").join("results");
         if !results.join("index.json").is_file() {
@@ -607,9 +609,25 @@ impl Site {
                 fs::copy(&path, dir.join(file_name(&path)))?;
             }
         }
-        self.write("benchmarks.md", BENCHMARKS)?;
-        self.summary
-            .insert(2, "[Benchmarks](benchmarks.md)".to_string());
+        let mut list = "# Benchmarks\n\nHow long Ayu takes, next to other languages.\n".to_string();
+        let mut summary = vec!["[Benchmarks](benchmarks/index.md)".to_string()];
+        for kind in kinds(&self.read("bench/results/index.json")?) {
+            let (title, what) = BENCHMARKS
+                .iter()
+                .find(|(of, ..)| *of == kind)
+                .map_or((kind.as_str(), ""), |(_, title, what)| (*title, *what));
+            self.write(
+                &format!("benchmarks/{kind}.md"),
+                &format!(
+                    "# Benchmarks: {title}\n\n{what}\n\n\
+                     <div id=\"ayu-bench\" data-kind=\"{kind}\"></div>\n"
+                ),
+            )?;
+            list.push_str(&format!("\n## [{title}]({kind}.md)\n\n{what}\n"));
+            summary.push(format!("[Benchmarks: {title}](benchmarks/{kind}.md)"));
+        }
+        self.write("benchmarks/index.md", &list)?;
+        self.summary.splice(2..2, summary);
         Ok(())
     }
 
@@ -631,6 +649,23 @@ impl Site {
             ),
         )
     }
+}
+
+/// The kinds of benchmark in `bench/results/index.json`, each once, by name. A
+/// kind is the end of an address, so it is lower-case letters, digits and `-`.
+fn kinds(index: &str) -> BTreeSet<String> {
+    index
+        .split("\"kind\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').nth(1))
+        .filter(|kind| {
+            !kind.is_empty()
+                && kind
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 // ------------------------------------------------------------------ Markdown
@@ -1049,6 +1084,15 @@ mod tests {
         assert_eq!(title, "Hello");
         assert_eq!(text, "Say `hi`.\n\n    ayu run x");
         assert_eq!(program, "// Greets.\nfn main() {}\n");
+    }
+
+    #[test]
+    fn each_kind_of_benchmark_is_found_once() {
+        let index = r#"{"files": [{"file": "b.json", "kind": "tasks"},
+            {"file": "a.json", "kind":"json"}, {"file": "c.json", "kind": "json"},
+            {"file": "d.json", "kind": "../up"}]}"#;
+        assert_eq!(Vec::from_iter(kinds(index)), ["json", "tasks"]);
+        assert!(kinds(r#"{"files": []}"#).is_empty());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 // The host's functions: the module and the name that each is imported by, and
 // the calls that are more than a call (`Builtin` in src/typeck.rs lists them).
 import "ir"
+import "parser"
 import "typeck"
 import "wasm"
 
@@ -13,6 +14,11 @@ const error_room: Int = 512
 // The module and the name that `name` is imported by. What follows the
 // capability's name is the function's, with exceptions.
 fn host_name(name: String) -> Option[(String, String)] {
+  match name.split_once("\t") {
+    // An `extern` function's (`extern_key`).
+    Some(own) => return Some(own),
+    None => {},
+  }
   let own = match name {
     "Print" => ("ayu:stdio", "print"),
     "PrintStr" => ("ayu:stdio", "print_str"),
@@ -36,6 +42,7 @@ fn host_name(name: String) -> Option[(String, String)] {
     // For tasks: a deadline's time, whether it has passed, a thread, and what
     // wakes every thread that waits.
     "ClockDeadline" | "ClockPassed" => after_prefix(name, "Clock", "ayu:clock"),
+    "RunCase" => ("ayu:test", "run_case"),
     "ThreadSpawn" => ("wasi", "thread-spawn"),
     "WakeAll" => ("greent", "wake_all"),
     "ClockNow" | "ClockMonotonic" | "ClockSleep" | "ClockUnique" => after_prefix(name, "Clock", "ayu:clock"),
@@ -46,6 +53,26 @@ fn host_name(name: String) -> Option[(String, String)] {
     },
   }
   Some(own)
+}
+
+// What the import of the `extern` function `f` is kept by, if it is one: the
+// parser writes the module where the function has no body.
+fn extern_key(p: ir.Program, f: ir.Fn) -> Option[String] {
+  let decl = if f.closure { return None } else { declared(p, f)? }
+  match decl.body.kind {
+    parser.EHole(h) => match h.split_once(" extern ") {
+      Some(("", module)) => Some("${module}\t${typeck.last_part(decl.name)}"),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+// A call of it with the function's own parameters.
+fn extern_body(cx: Cx, c: wasm.Code, key: String) -> wasm.Code {
+  let f = cx.w.p.funcs.at(cx.f)
+  let given = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) })
+  given.fold(c, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { fetch(cx, now, x.0) }).call(runtime(cx, key))
 }
 
 // What the module itself knows, though it is called as the host's are.

@@ -295,7 +295,7 @@ fn failure_text(line: String) -> String {
   let parts = line.trim().split("\t")
   let at = fn(i: Int) -> String { parts.get(i).unwrap_or("") }
   let (func, text, place) = (at(1), at(4), "${at(2)}:${at(3)}")
-  let name = if func.starts_with("test:") { "test \"${func.substring(5, func.len())}\"" } else { "'${func}'" }
+  let name = if func.starts_with("test ") { func } else { "'${func}'" }
   match at(0) {
     // A struct's invariant, which the function named for it requires.
     "requires" if func.starts_with("invariant ") => "invariant failed at ${place}: a '${func.substring(10, func.len())}' was built that breaks ${text}",
@@ -314,5 +314,5 @@ fn failure_text(line: String) -> String {
 
 test "the texts of failures" {
   assert_eq(failure_text("divide\tf\t3\t7\t/\n"), "division by zero at 3:7 in 'f'")
-  assert_eq(failure_text("overflow\ttest:sums\t3\t7\t+\n"), "integer overflow in `+` at 3:7 in test \"sums\"")
+  assert_eq(failure_text("overflow\ttest \"sums\"\t3\t7\t+\n"), "integer overflow in `+` at 3:7 in test \"sums\"")
 }

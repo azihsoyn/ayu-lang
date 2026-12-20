@@ -140,13 +140,12 @@ fn vector_loop(cx: Cx, c: wasm.Code, f: ir.Fn, t: typeck.Ty, first: Int) -> wasm
   let (len, out, i, x) = (first, first + 1, first + 2, first + 3)
   let vars = x + 1
   let wide = vars + f.locals.len()
-  let ws = cx.w.drops.words
   // What the closure captured, read out of it once.
   let captured = match f.body.kind {
     ir.EBlock(xs, Some(_)) => xs.fold(c, fn(now: wasm.Code, e: ir.Expr) -> wasm.Code {
       match e.kind {
         ir.ESet(k, v) => match v.kind {
-          ir.ELoad(_, at, _) => load(ws, fetch(cx, now, 1), t, at).local_set(vars + k - 2),
+          ir.ELoad(_, at, _) => load(fetch(cx, now, 1), t, at).local_set(vars + k - 2),
           _ => now.unreachable(),
         },
         _ => now.unreachable(),
@@ -167,7 +166,7 @@ fn vector_loop(cx: Cx, c: wasm.Code, f: ir.Fn, t: typeck.Ty, first: Int) -> wasm
   s = next(s, 16)
   // The ones left: one Float, up to three Float32s.
   s = end(s.block(wasm.NoValue).loop_(wasm.NoValue).local_get(i)).i32_ge_u().br_if(1)
-  s = load(ws, at(s, cx.locals.at(0)), t, arr_slots).local_set(x)
-  s = store(ws, in_lanes(at(s, out), result, Lanes { single: single, wide: false, x: x, vars: vars }), t, arr_slots)
+  s = load(at(s, cx.locals.at(0)), t, arr_slots).local_set(x)
+  s = store(in_lanes(at(s, out), result, Lanes { single: single, wide: false, x: x, vars: vars }), t, arr_slots)
   next(s, bytes).local_get(out).local_get(len).i32_store(arr_len).local_get(out)
 }

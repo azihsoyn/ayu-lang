@@ -51,13 +51,13 @@ pub fn analyze(p: ir.Program) -> Ranges {
   // instances of generic ones, which they call.
   var again = last_first(live)
   for _ in 0..return_rounds() + 1 {
-    var changed: Map[Int, Bool] = Map.new()
+    var changed = Array.filled(n, false)
     for i in again {
       let f = p.funcs.at(i)
       let out = follow_fn(f, returns, fills, [])
       if (f.ret == typeck.TyInt || carrier(f.ret) || sized(f.ret)) && out.returned != returns.at(i) {
         returns = returns.set(i, out.returned)
-        changed = changed.insert(i, true)
+        changed = changed.set(i, true)
       }
       found = found.set(i, Some(out))
     }
@@ -80,9 +80,9 @@ pub fn analyze(p: ir.Program) -> Ranges {
 }
 
 // The functions, last first, that read what one of `changed` returns.
-fn callers(found: Array[Option[Found]], changed: Map[Int, Bool]) -> List[Int] = last_first(found.map(fn(f: Option[Found]) -> Bool {
+fn callers(found: Array[Option[Found]], changed: Array[Bool]) -> List[Int] = last_first(found.map(fn(f: Option[Found]) -> Bool {
   match f {
-    Some(x) => changed.fold(false, fn(any: Bool, g: Int, _: Bool) -> Bool { any || x.calls.contains(g) }),
+    Some(x) => x.calls.fold(false, fn(any: Bool, g: Int, _: Bool) -> Bool { any || changed.at(g) }),
     None => false,
   }
 }))

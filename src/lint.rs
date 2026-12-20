@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{BinOp, Item};
 use crate::effects::{Effect, Effects};
 use crate::error::Span;
+use crate::lexer::Tok;
 use crate::typeck::AdtKind;
 use crate::typeck::{
     ArrayOp, Builtin, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref,
@@ -543,10 +544,7 @@ impl Cx<'_> {
             let start = offset(src, f.span)?;
             let end = offset(src, f.body.span).filter(|e| *e > start)?;
             let sig = &src[start..end];
-            // After the parameters: a function may be called `with`, and a
-            // parameter may be a function with a list of its own.
-            let params = params_end(sig)?;
-            let with = params + find_word(&sig[params..], "with")?;
+            let with = own_clause(sig)?;
             // The names after `with`, up to what follows them.
             let list_start = with + 4;
             let rest = &sig[list_start..];
@@ -1450,18 +1448,21 @@ fn find_name(src: &str, from: usize, name: &str) -> Option<usize> {
     Some(from + at)
 }
 
-/// Where the parameters of the signature `sig` end: after the `)` of its first `(`.
-fn params_end(sig: &str) -> Option<usize> {
+/// Where the `with` of the function itself is in its signature `sig`: the last one in no
+/// bracket. Those before it are of a type, of a parameter or of the result
+/// (`fn f() -> fn(Int) -> Int with Stdio with Net`).
+fn own_clause(sig: &str) -> Option<usize> {
     let mut depth = 0;
-    for (i, c) in sig.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 1 => return Some(i + 1),
-            ')' => depth -= 1,
+    let mut clause = None;
+    for t in crate::lexer::lex(sig).ok()? {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+            Tok::With if depth == 0 => clause = Some(t.span),
             _ => {}
         }
     }
-    None
+    offset(sig, clause?)
 }
 
 /// Where `word` appears in `s` as a whole identifier.

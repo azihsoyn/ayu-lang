@@ -1,0 +1,298 @@
+// Tasks in a module with threads: the functions that wait for a task, cancel
+// one, and end or prune a school's list of them. They are those of
+// `src/codegen.rs`, instruction by instruction, for a run that is neither
+// recorded nor under the deterministic scheduler.
+
+import "wasm"
+
+// A task's object. Its state is 0 until it ends, then 1, or 2 when it
+// failed, or 3 once `try_join` has handled the failure.
+const task_state: Int = 0
+
+const task_site: Int = 4
+
+// The next task of the school's list, or -1 for one that no school owns.
+const task_next: Int = 12
+
+const task_left: Int = 24
+
+const task_right: Int = 32
+
+// 1 once `cancel` was called on the task.
+const task_cancel: Int = 40
+
+// The task whose thread spawned this one (0 for the main thread).
+const task_parent: Int = 44
+
+// The address the task waits at, for `cancel` to wake it.
+const task_waiting: Int = 48
+
+// In the first task of a school's list: how many more spawns go by before
+// the school walks its list again (0: at the next one), and what `failures`
+// was when it last did.
+const task_budget: Int = 52
+
+const task_seen: Int = 64
+
+// An i64: when the task is cancelled, or 0 for never. It has the deadlines
+// of the tasks above it in it.
+const task_deadline: Int = 56
+
+// A school walks its list at least once in this many spawns.
+const prune_every: Int = 16
+
+// 1 once every task is cancelled, which the host sets when a shutdown's
+// grace period is over.
+const shutdown_cell: Int = free_lists + 4 * 130
+
+// How many tasks have failed so far.
+const failures: Int = free_lists + 4 * 137
+
+// Whether a wait of the module has no timeout: 0 until the first `spawn`
+// asks the host, then 1 (none) or 2 (slices of `join_wait_ns`).
+const wait_forever: Int = free_lists + 4 * 139
+
+// How long a wait sleeps between checks, in nanoseconds, on a host that
+// cannot wake every thread.
+const join_wait_ns: Int = 10000000
+
+// The tag of the exception that a failed task's thread throws.
+const fail_tag: Int = 0
+
+// How the module's waits end when nothing notifies them. On a host that can
+// wake every thread of the run (with the import `wake_all`), a wait has no
+// timeout: `cancel` calls it after setting its mark, so that the tasks below
+// the cancelled one look again. Elsewhere a wait is in slices, and so is one
+// of a task with a deadline, which nothing wakes when it passes.
+pub struct Waits {
+  wake_all: Int
+  // The global of the running task.
+  me: Int
+  // Whether the module has school deadlines.
+  deadlines: Bool
+}
+
+// Leaves whether waits have no timeout.
+fn waits_forever(s: wasm.Code) -> wasm.Code = s.i32_const(0).i32_atomic_load(wait_forever).i32_const(1).i32_eq()
+
+// Leaves the timeout of a wait. One that a cancellation ends (`cancellable`)
+// is in slices in a task with a deadline.
+fn timeout(before: wasm.Code, waits: Waits, cancellable: Bool) -> wasm.Code {
+  var s = waits_forever(before.i64_const(-1).i64_const(join_wait_ns))
+  if cancellable && waits.deadlines {
+    // The main thread (task 0) is never cancelled.
+    s = s.global_get(waits.me).if_(wasm.OneValue(wasm.type_i32()))
+    s = s.global_get(waits.me).i64_load(task_deadline).i64_eqz()
+    s = s.else_().i32_const(1).end().i32_and()
+  }
+  s.select_()
+}
+
+// `ayu.fail(site)`: records `site` as the failure and throws. The one
+// `throw` of a module's code: a function with one of its own, even one that
+// never runs, was measured several times slower under Wasmtime.
+fn fail_function() -> (wasm.Code, Array[Int]) = (wasm.no_code().local_get(0).global_set(fail_site).throw(fail_tag).end(), [])
+
+// Sets the failure globals from the failed task in local `task` and throws.
+fn rethrow(before: wasm.Code, task: Int, fail: Int) -> wasm.Code {
+  let left = before.local_get(task).i64_load(task_left).global_set(fail_left)
+  let right = left.local_get(task).i64_load(task_right).global_set(fail_left + 1)
+  right.local_get(task).i32_load(task_site).call(fail).unreachable()
+}
+
+// Leaves whether the task in local 0 has the state 2 or 3: it failed.
+fn has_failed(s: wasm.Code) -> wasm.Code = s.local_get(0).i32_atomic_load(task_state).i32_const(2).i32_ge_u()
+
+// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown
+// again.
+fn task_wait_function(waits: Waits, fail: Int) -> (wasm.Code, Array[Int]) {
+  let task = 0
+  var s = wasm.no_code().block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(task).i32_atomic_load(task_state).br_if(1)
+  s = timeout(s.local_get(task).i32_const(0), waits, false)
+  s = s.memory_atomic_wait32(task_state).drop().br(0)
+  s = s.end().end()
+  // Failed, handled by `try_join` or not.
+  s = rethrow(has_failed(s).if_(wasm.NoValue), task, fail)
+  (s.end().end(), [])
+}
+
+// Leaves 1 if the running task is cancelled and about to wait at the address
+// `at` pushes, 0 otherwise. The address is stored first, so a `cancel` that
+// comes after the check wakes it.
+fn cancel_check(before: wasm.Code, me: Int, cancelled: Int, at: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  let s = at(before.global_get(me).if_(wasm.OneValue(wasm.type_i32())).global_get(me))
+  // The main thread is never cancelled.
+  s.i32_atomic_store(task_waiting).call(cancelled).else_().i32_const(0).end()
+}
+
+// Waits until the task in local 0 has ended, or returns `answer` if the
+// running task was cancelled first.
+fn wait_or_return(waits: Waits, cancelled: Int, answer: Int) -> wasm.Code {
+  let task = 0
+  var s = wasm.no_code().block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(task).i32_atomic_load(task_state).br_if(1)
+  s = cancel_check(s, waits.me, cancelled, fn(c: wasm.Code) -> wasm.Code { c.local_get(task).i32_const(task_state).i32_add() })
+  s = s.if_(wasm.NoValue).i32_const(answer).return_().end()
+  s = timeout(s.local_get(task).i32_const(0), waits, true)
+  s.memory_atomic_wait32(task_state).drop().br(0).end().end()
+}
+
+// `ayu.task_settle(task) -> 0 | 1 | 2`: waits until the task has ended,
+// without throwing its failure: 0 if it finished, 1 if it failed, 2 if the
+// running task was cancelled first. A failure is marked as handled, so its
+// school does not throw it again.
+fn task_settle_function(waits: Waits, cancelled: Int) -> (wasm.Code, Array[Int]) {
+  var s = has_failed(wait_or_return(waits, cancelled, 2)).if_(wasm.OneValue(wasm.type_i32()))
+  s = s.local_get(0).i32_const(3).i32_atomic_store(task_state)
+  (s.i32_const(1).else_().i32_const(0).end().end(), [])
+}
+
+// `ayu.task_join(task) -> cancelled`: waits until the task has ended, and
+// throws its failure again; returns 1 instead of waiting if the running task
+// is cancelled.
+fn task_join_function(waits: Waits, cancelled: Int, fail: Int) -> (wasm.Code, Array[Int]) {
+  let s = rethrow(has_failed(wait_or_return(waits, cancelled, 1)).if_(wasm.NoValue), 0, fail)
+  (s.end().i32_const(0).end(), [])
+}
+
+// `ayu.cancelled() -> bool`: whether the running task, or a task above it,
+// is cancelled; or its deadline passed (with `passed`, the import that says
+// so, in a module with deadlines); or the host cancelled every task.
+fn cancelled_function(me: Int, passed: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let task = 0
+  let deadline = 1
+  var s = wasm.no_code().global_get(me).local_tee(task)
+  // The main thread is never cancelled.
+  s = s.i32_eqz().if_(wasm.NoValue).i32_const(0).return_().end()
+  s = s.i32_const(0).i32_atomic_load(shutdown_cell).if_(wasm.NoValue).i32_const(1).return_().end()
+  match passed {
+    Some(p) => {
+      s = s.local_get(task).i64_load(task_deadline).local_tee(deadline).i64_eqz().i32_eqz().if_(wasm.NoValue)
+      s = s.local_get(deadline).call(p).if_(wasm.NoValue).i32_const(1).return_().end().end()
+    },
+    None => {},
+  }
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(task).i32_eqz().br_if(1)
+  s = s.local_get(task).i32_atomic_load(task_cancel).if_(wasm.NoValue).i32_const(1).return_().end()
+  s = s.local_get(task).i32_load(task_parent).local_set(task).br(0)
+  (s.end().end().i32_const(0).end(), [wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.cancel(task)`: marks a task that has not ended as cancelled and wakes
+// it where it waits. On a host that can, it wakes every waiting thread
+// instead, so the tasks below it see the mark too.
+fn cancel_function(waits: Waits) -> (wasm.Code, Array[Int]) {
+  let task = 0
+  let addr = 1
+  var s = wasm.no_code().local_get(task).i32_atomic_load(task_state).if_(wasm.NoValue).return_().end()
+  s = s.local_get(task).i32_const(1).i32_atomic_store(task_cancel)
+  s = waits_forever(s).if_(wasm.NoValue).call(waits.wake_all).drop().return_().end()
+  s = s.local_get(task).i32_atomic_load(task_waiting).local_tee(addr).if_(wasm.NoValue)
+  s = s.local_get(addr).i32_const(-1).memory_atomic_notify(0).drop()
+  (s.end().end(), [wasm.type_i32()])
+}
+
+// Drops the school's reference to the task in local `task`.
+fn school_drops(s: wasm.Code, task: Int, task_drop: Option[Int]) -> wasm.Code = match task_drop {
+  Some(d) => s.local_get(task).call(d),
+  None => s,
+}
+
+// `ayu.school_end(list, keep)`: waits for every task in the list except
+// `keep` (the school's result), which is marked as unowned for the caller to
+// adopt.
+fn school_end_function(task_wait: Int, task_drop: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let task = 0
+  let keep = 1
+  let next = 2
+  var s = wasm.no_code().block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(task).i32_eqz().br_if(1)
+  s = s.local_get(task).i32_load(task_next).local_set(next)
+  s = s.local_get(task).local_get(keep).i32_eq().if_(wasm.NoValue)
+  s = s.local_get(task).i32_const(-1).i32_store(task_next)
+  s = s.else_()
+  // A failure `try_join` handled is not thrown again.
+  s = s.local_get(task).i32_atomic_load(task_state).i32_const(3).i32_ne().if_(wasm.NoValue)
+  s = s.local_get(task).call(task_wait).end()
+  s = school_drops(s, task, task_drop).end()
+  s = s.local_get(next).local_set(task).br(0)
+  (s.end().end().end(), [wasm.type_i32()])
+}
+
+// `ayu.school_prune(list) -> list`: unlinks the tasks that have finished, so
+// a long-running school only keeps live tasks, and throws the failure of any
+// task that failed and that only the school holds.
+//
+// Every `spawn` calls it, and it walks the list only when it has to:
+//
+// - when a task has failed since the last walk (`failures` changed), or the
+//   last walk left a failed task that code still held, or a task was adopted
+//   since: a failure is thrown at the same `spawn` as if every call walked;
+// - otherwise once in as many spawns as the last walk kept tasks (at least
+//   `prune_every`), so the list is at most about twice the live tasks.
+fn school_prune_function(task_wait: Int, task_drop: Option[Int]) -> (wasm.Code, Array[Int]) {
+  let task = 0
+  let head = 1
+  let prev = 2
+  let next = 3
+  let state = 4
+  let seen = 5
+  let kept = 6
+  let pending = 7
+  var s = wasm.no_code().local_get(task).i32_eqz().if_(wasm.NoValue).i32_const(0).return_().end()
+  // Read before the walk: a task that fails during it is counted after.
+  s = s.i32_const(0).i32_atomic_load(failures).local_set(seen)
+  s = s.local_get(task).i32_load(task_budget).i32_const(0).i32_ne()
+  s = s.local_get(task).i32_load(task_seen).local_get(seen).i32_eq().i32_and()
+  s = s.if_(wasm.NoValue).local_get(task).return_().end()
+  s = s.local_get(task).local_set(head)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(task).i32_eqz().br_if(1)
+  s = s.local_get(task).i32_load(task_next).local_set(next)
+  s = s.local_get(task).i32_atomic_load(task_state).local_tee(state).i32_const(2).i32_eq()
+  // Failed and (below) not thrown: the next spawn looks again.
+  s = s.if_(wasm.NoValue).i32_const(1).local_set(pending).end()
+  s = s.local_get(state).i32_const(2).i32_eq()
+  if task_drop != None {
+    // Only once the school holds the last reference: while code still has
+    // the task, it may handle the failure with `try_join`. (The end of the
+    // school throws it if nobody does.)
+    s = s.local_get(task).i32_const(header_bytes).i32_sub().i32_atomic_load(hdr_rc).i32_const(1).i32_eq().i32_and()
+  }
+  // This throws.
+  s = s.if_(wasm.NoValue).local_get(task).call(task_wait).end()
+  // Done (1), or failed and handled (3).
+  s = s.local_get(state).i32_const(1).i32_and().if_(wasm.NoValue)
+  s = s.local_get(prev).i32_eqz().if_(wasm.NoValue)
+  s = s.local_get(next).local_set(head)
+  s = s.else_()
+  s = s.local_get(prev).local_get(next).i32_store(task_next)
+  s = school_drops(s.end(), task, task_drop)
+  s = s.else_()
+  s = s.local_get(task).local_set(prev)
+  s = s.local_get(kept).i32_const(1).i32_add().local_set(kept)
+  s = s.end()
+  s = s.local_get(next).local_set(task).br(0)
+  s = s.end().end()
+  s = s.local_get(head).if_(wasm.NoValue)
+  // max(prune_every, kept), or 0 with a failed task left.
+  s = s.local_get(head).local_get(pending).if_(wasm.OneValue(wasm.type_i32())).i32_const(0).else_()
+  s = s.local_get(kept).i32_const(prune_every).local_get(kept).i32_const(prune_every).i32_gt_s().select_().end()
+  s = s.i32_store(task_budget)
+  s = s.local_get(head).local_get(seen).i32_store(task_seen)
+  (s.end().local_get(head).end(), [0, 1, 2, 3, 4, 5, 6].map(fn(_n: Int) -> Int { wasm.type_i32() }))
+}
+
+// `ayu.adopt(task, list) -> list`: links an unowned task (one returned from
+// the school that spawned it) into `list`.
+fn adopt_function() -> (wasm.Code, Array[Int]) {
+  let task = 0
+  let list = 1
+  var s = wasm.no_code().local_get(task).i32_load(task_next).i32_const(-1).i32_eq().if_(wasm.OneValue(wasm.type_i32()))
+  s = s.local_get(task).local_get(list).i32_store(task_next)
+  // It may have failed long ago: the next spawn walks the list.
+  s = s.local_get(task).i32_const(0).i32_store(task_budget)
+  (s.local_get(task).else_().local_get(list).end().end(), [])
+}

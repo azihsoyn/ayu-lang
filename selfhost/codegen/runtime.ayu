@@ -1,7 +1,8 @@
 // The functions that every program's code calls: allocation, reference
 // counting, strings, arrays and bytes. They are those of `src/codegen.rs`,
-// instruction by instruction, for a module without threads. Each gives its
-// code and the types of its locals, after its parameters.
+// instruction by instruction. Each gives its code and the types of its
+// locals, after its parameters. What a module with threads has instead or
+// besides is in `threads.ayu` and `tasks.ayu`.
 
 import "wasm"
 
@@ -151,6 +152,10 @@ fn utf8_first_low() -> Array[Int] = [231, 163, 131, 131, 139, 203, 203, 203, 203
 
 // By the high half of the second.
 fn utf8_second_high() -> Array[Int] = [1, 1, 1, 1, 1, 1, 1, 1, 230, 174, 186, 186, 1, 1, 1, 1]
+
+// Reads the count of the header whose address is pushed: in a module with
+// threads, another thread may be changing it.
+fn count_in(s: wasm.Code, atomic: Bool) -> wasm.Code = if atomic { s.i32_atomic_load(hdr_rc) } else { s.i32_load(hdr_rc) }
 
 // Stores what `value` pushes in the header of the object in local `object`,
 // where its count is.
@@ -369,11 +374,20 @@ fn free_function(wipes: Bool) -> (wasm.Code, Array[Int]) {
 }
 
 // `ayu.dup(object) -> object`: adds a reference, unless the object is static.
-fn dup_function() -> (wasm.Code, Array[Int]) {
+fn dup_function(atomic: Bool) -> (wasm.Code, Array[Int]) {
   let object = 0
   let count = 1
   var s = wasm.no_code()
   s = s.local_get(object).if_(wasm.NoValue)
+  if atomic {
+    // Static objects keep a negative count forever, so checking first is safe.
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_atomic_load(hdr_rc).i32_const(0).i32_ge_s()
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_const(1).i32_atomic_rmw_add(hdr_rc).drop()
+    s = s.end()
+    s = s.end()
+    return (s.local_get(object).end(), [wasm.type_i32()])
+  }
   s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count).i32_const(0).i32_ge_s()
   s = s.if_(wasm.NoValue)
   s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_add().i32_store(hdr_rc)
@@ -463,7 +477,7 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
 // owned array is freed after its elements move to the copy; a shared one
 // keeps them, so each gets a reference more (when `managed`, the elements
 // are reference counted).
-fn array_own_function(array_alloc: Int, free: Int, dup: Int, wipes: Bool) -> (wasm.Code, Array[Int]) {
+fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let array = 0
   let capacity = 1
   let managed = 2
@@ -488,8 +502,7 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, wipes: Bool) -> (wa
     s = s.br(0).end().end()
     s
   }
-  s = rc_cell(s, array)
-  s = s.i32_load(hdr_rc)
+  s = count_in(rc_cell(s, array), atomic)
   s = s.i32_const(1).i32_eq().local_tee(unique)
   s = s.if_(wasm.NoValue).local_get(capacity).local_get(array).i32_load(arr_cap).i32_le_u().if_(wasm.NoValue).local_get(array).return_().end().end()
   // The new capacity: the old one, or max(capacity, 2 * old, 4) to grow.
@@ -499,7 +512,9 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, wipes: Bool) -> (wa
   s = s.local_get(capacity).local_get(new_cap).local_get(capacity).local_get(new_cap).i32_gt_u().select_().local_set(new_cap)
   s = s.local_get(new_cap).i32_const(4).local_get(new_cap).i32_const(4).i32_gt_u().select_().local_set(new_cap)
   s = s.end()
-  s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy, wipes)
+  if !atomic {
+    s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy, wipes)
+  }
   s = s.local_get(new_cap).i64_extend_i32_u().local_get(shift).call(array_alloc).local_set(copy)
   s = carry_mark(s, wipes, array, copy)
   s = s.local_get(array).i32_load(arr_len).local_set(len)
@@ -512,13 +527,31 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, wipes: Bool) -> (wa
   s = s.local_get(managed).if_(wasm.NoValue)
   s = each(s, copy, fn(before: wasm.Code) -> wasm.Code { before.local_get(elem).call(dup).drop() })
   s = s.end()
-  // Shared: the count is at least 2, or negative and stays.
-  s = rc_cell(s, array)
-  s = s.i32_load(hdr_rc).local_tee(unique)
-  s = s.i32_const(0).i32_gt_s().if_(wasm.NoValue)
-  s = rc_cell(s, array)
-  s = s.local_get(unique).i32_const(1).i32_sub().i32_store(hdr_rc)
-  s = s.end()
+  if atomic {
+    // Other threads may have dropped theirs meanwhile: if this was the
+    // last reference, the copy holds every element, so each loses one
+    // reference without reaching zero, and the old array is freed. The
+    // count of a static one is left alone.
+    s = rc_cell(s, array).i32_atomic_load(hdr_rc).i32_const(0).i32_gt_s().if_(wasm.NoValue)
+    s = rc_cell(s, array).i32_const(1).i32_atomic_rmw_sub(hdr_rc).i32_const(1).i32_eq().if_(wasm.NoValue)
+    s = s.local_get(managed).if_(wasm.NoValue)
+    s = each(s, array, fn(before: wasm.Code) -> wasm.Code {
+      let counted = rc_cell(before.local_get(elem).if_(wasm.NoValue), elem).i32_atomic_load(hdr_rc).i32_const(0).i32_gt_s().if_(wasm.NoValue)
+      rc_cell(counted, elem).i32_const(1).i32_atomic_rmw_sub(hdr_rc).drop().end().end()
+    })
+    s = s.end()
+    s = s.local_get(array).call(free)
+    s = s.end()
+    s = s.end()
+  } else {
+    // Shared: the count is at least 2, or negative and stays.
+    s = rc_cell(s, array)
+    s = s.i32_load(hdr_rc).local_tee(unique)
+    s = s.i32_const(0).i32_gt_s().if_(wasm.NoValue)
+    s = rc_cell(s, array)
+    s = s.local_get(unique).i32_const(1).i32_sub().i32_store(hdr_rc)
+    s = s.end()
+  }
   s = s.end()
   s = s.local_get(copy).end()
   (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
@@ -576,7 +609,7 @@ fn copy_bytes(before: wasm.Code, tmp: Int) -> wasm.Code {
 // `str_grows` bytes or more is given half as much room again as it
 // needs, so `s = s + t` in a loop copies each byte a constant number of
 // times, where it would copy all of `s` every time round.
-fn str_concat_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (wasm.Code, Array[Int]) {
+fn str_concat_function(alloc: Int, drop_str: Option[Int], atomic: Bool, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let b = 1
   let len_a = 2
@@ -593,7 +626,7 @@ fn str_concat_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (wasm.
   // Whether `a` is this call's alone (a static string's count is
   // negative). A module that counts no references cannot tell.
   s = s.local_get(a).i32_const(header_bytes).i32_sub()
-  s = s.i32_load(hdr_rc)
+  s = count_in(s, atomic)
   s = s.i32_const(1).i32_eq().local_set(own)
   s = s.local_get(own)
   s = s.if_(wasm.NoValue)
@@ -1264,7 +1297,7 @@ fn int_to_str_function(alloc: Int) -> (wasm.Code, Array[Int]) {
 // length, where nothing reads them) and its length grows by `k`: no copy
 // of the literal and no call to let it go, which a static string needs
 // none of. Otherwise `ayu.str_concat` adds it.
-fn str_append_short_function(concat: Int, wipes: Bool) -> (wasm.Code, Array[Int]) {
+fn str_append_short_function(concat: Int, atomic: Bool, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let literal = 1
   let bytes = 2
@@ -1274,7 +1307,7 @@ fn str_append_short_function(concat: Int, wipes: Bool) -> (wasm.Code, Array[Int]
   s = s.block(wasm.NoValue)
   // $slow
   s = s.local_get(a).i32_const(header_bytes).i32_sub()
-  s = s.i32_load(hdr_rc)
+  s = count_in(s, atomic)
   s = s.i32_const(1).i32_ne().br_if(0)
   s = s.local_get(a).i32_load(str_len).local_set(len_a)
   s = unmarked(size_of(s, a), wipes)
@@ -1297,7 +1330,7 @@ fn str_append_short_function(concat: Int, wipes: Bool) -> (wasm.Code, Array[Int]
 // more, as `str_concat` gives), and `a` is let go: `"w${n}"` from a literal
 // makes one string, where it made one for the digits, another for the
 // two, and freed the first.
-fn str_append_int_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (wasm.Code, Array[Int]) {
+fn str_append_int_function(alloc: Int, drop_str: Option[Int], atomic: Bool, wipes: Bool) -> (wasm.Code, Array[Int]) {
   let a = 0
   let n = 1
   let magnitude = 2
@@ -1312,7 +1345,7 @@ fn str_append_int_function(alloc: Int, drop_str: Option[Int], wipes: Bool) -> (w
   s = s.block(wasm.NoValue)
   // $slow
   s = s.local_get(a).i32_const(header_bytes).i32_sub()
-  s = s.i32_load(hdr_rc)
+  s = count_in(s, atomic)
   s = s.i32_const(1).i32_ne().br_if(0)
   // As `int_to_str` counts: the magnitude (unsigned, so `MIN`
   // works), and its digits and the sign.
@@ -1723,6 +1756,49 @@ pub struct Places {
   str_slice: Int
   // Whether the module makes a `Secret`.
   wipes: Bool
+  // In a module with tasks or channels, what their functions need.
+  threads: Option[Threads]
+}
+
+// What a module with threads has besides.
+pub struct Threads {
+  waits: Waits
+  // The import that says whether a deadline has passed, if one is asked.
+  passed: Option[Int]
+  // The function that drops a task, in a module that spawns one.
+  task_drop: Option[Int]
+  // Where the memory that the program allocates starts.
+  heap_start: Int
+}
+
+// The functions that follow `ayu.alloc` in a module with threads, in order.
+const after_alloc: Array[String] = ["task_wait", "school_end", "school_prune", "adopt", "task_settle", "cancelled", "cancel", "task_join", "fail", "alloc_slow", "free_slow", "give_back"]
+
+// The number of the function `name` of those.
+fn after(alloc: Int, name: String) -> Int = match after_alloc.enumerate().find(fn(e: (Int, String)) -> Bool { e.1 == name }) {
+  Some((i, _)) => alloc + 1 + i,
+  None => alloc,
+}
+
+fn threads_of(at: Places, t: Threads) -> Array[Helper] {
+  let i = wasm.type_i32()
+  let wait = after(at.alloc, "task_wait")
+  let cancelled = after(at.alloc, "cancelled")
+  let fail = after(at.alloc, "fail")
+  [
+    helper("task_wait", [i], [], task_wait_function(t.waits, fail))
+    helper("school_end", [i, i], [], school_end_function(wait, t.task_drop))
+    helper("school_prune", [i], [i], school_prune_function(wait, t.task_drop))
+    helper("adopt", [i, i], [i], adopt_function())
+    helper("task_settle", [i], [i], task_settle_function(t.waits, cancelled))
+    helper("cancelled", [], [i], cancelled_function(t.waits.me, t.passed))
+    helper("cancel", [i], [], cancel_function(t.waits))
+    helper("task_join", [i], [i], task_join_function(t.waits, cancelled, fail))
+    helper("fail", [i], [], fail_function())
+    helper("alloc_slow", [i], [i], shared_alloc_function(at.alloc, t.heap_start))
+    helper("free_slow", [i], [], shared_free_function(at.alloc, at.free))
+    helper("give_back", [], [], give_back_function())
+  ]
 }
 
 // A function of this file: its name, its parameters and what it returns, as
@@ -1743,9 +1819,12 @@ pub fn helpers(at: Places) -> Array[Helper] {
   let i = wasm.type_i32()
   let l = wasm.type_i64()
   let string = Some(at.drop_str)
-  [
-    helper("alloc", [i], [i], alloc_function())
-    helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string, at.wipes))
+  let (atomic, alloc, free, first) = match at.threads {
+    Some(t) => (true, alloc_fast_function(after(at.alloc, "alloc_slow")), free_fast_function(after(at.alloc, "free_slow"), at.wipes), threads_of(at, t)),
+    None => (false, alloc_function(), free_function(at.wipes), []),
+  }
+  let rest = [
+    helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string, atomic, at.wipes))
     helper("str_eq", [i, i], [i], str_eq_function())
     helper("int_to_str", [l], [i], int_to_str_function(at.alloc))
     helper("str_find", [i, i, l], [l], str_find_function(string))
@@ -1759,20 +1838,21 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("char_to_str", [i], [i], char_to_str_function(at.alloc))
     helper("str_compare", [i, i], [l], str_compare_function(string))
     helper("str_compare_borrowed", [i, i], [l], str_compare_function(None))
-    helper("str_append_int", [i, l], [i], str_append_int_function(at.alloc, string, at.wipes))
+    helper("str_append_int", [i, l], [i], str_append_int_function(at.alloc, string, atomic, at.wipes))
     helper("str_case", [i, l], [i], str_case_function(at.alloc, string))
     helper("str_split", [i, l], [i], str_split_function(at.alloc, string))
-    helper("str_append_short", [i, i, l, i], [i], str_append_short_function(at.str_concat, at.wipes))
+    helper("str_append_short", [i, i, l, i], [i], str_append_short_function(at.str_concat, atomic, at.wipes))
     helper("str_find_borrowed", [i, i, l], [l], str_find_function(None))
     helper("str_room", [i], [i], str_room_function(at.alloc))
     helper("int_len", [l], [i], int_len_function())
-    helper("free", [i], [], free_function(at.wipes))
-    helper("dup", [i], [i], dup_function())
+    helper("free", [i], [], free)
+    helper("dup", [i], [i], dup_function(atomic))
     helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
-    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, at.wipes))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
     helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())
     helper("bytes_scan_text", [i, l, l], [l], bytes_scan_function(true))
   ]
+  [helper("alloc", [i], [i], alloc)].concat(first).concat(rest)
 }

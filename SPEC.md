@@ -10199,7 +10199,7 @@ shows what makes the language different. The features are then deepened afterwar
      - done: which checks cannot fail, so that they are left out (`selfhost/range`, §4);
      - done: writing a Wasm module's bytes (`selfhost/wasm`), with locals that are never
        live at once made one;
-     - done: the functions every program's code calls, for a module without threads (`selfhost/codegen`);
+     - done: the functions every program's code calls, with and without threads (`selfhost/codegen`);
      - done: the code of a program's functions (`selfhost/codegen`), for programs without
        tasks, `Secret` and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;

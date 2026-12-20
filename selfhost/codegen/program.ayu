@@ -258,7 +258,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
   let own = first + live.len()
   // (Their names do not depend on where they are.)
-  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false }
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: None }
   let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
   let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
   let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
@@ -277,7 +277,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     marks: marks.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), first_drop + order.len() + x.0) }),
   }
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty() })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: None })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }

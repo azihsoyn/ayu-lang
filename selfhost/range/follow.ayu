@@ -16,6 +16,9 @@ struct Found {
   calls: Map[Int, Bool]
   // The arguments that each call of a function gives, by the call's number.
   passed: Map[Int, List[Iv]]
+  // Which arms of each `if` are reached, by its number: 1 for the first, 2
+  // for the second, added up.
+  arms: Map[Int, Int]
 }
 
 struct Walk {
@@ -58,10 +61,10 @@ fn prove(w: Walk, e: ir.Expr, overflow: Bool, zero: Bool, unsigned: Bool) -> Wal
   let bits = (if overflow { 1 } else { 0 }) + (if zero { 2 } else { 0 }) + (if unsigned { 4 } else { 0 })
   let f = w.found
   let now = f.proved.at(e.id).bit_and(bits)
-  finding(w, Found { proved: f.proved.set(e.id, now), returned: f.returned, calls: f.calls, passed: f.passed })
+  finding(w, Found { proved: f.proved.set(e.id, now), returned: f.returned, calls: f.calls, passed: f.passed, arms: f.arms })
 }
 
-fn returning(w: Walk, v: Iv) -> Walk = finding(w, Found { proved: w.found.proved, returned: hull(w.found.returned, v), calls: w.found.calls, passed: w.found.passed })
+fn returning(w: Walk, v: Iv) -> Walk = finding(w, Found { proved: w.found.proved, returned: hull(w.found.returned, v), calls: w.found.calls, passed: w.found.passed, arms: w.found.arms })
 
 // The call `e` of the function `g` gives it arguments in `given`: each time
 // the call is passed, in a loop's last round or in both arms of what it is
@@ -77,7 +80,17 @@ fn calling(w: Walk, e: ir.Expr, g: Int, given: List[Iv]) -> Walk {
   } else {
     f.passed
   }
-  finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls.insert(g, true), passed: passed })
+  finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls.insert(g, true), passed: passed, arms: f.arms })
+}
+
+// The `if` `e` goes to its first arm, or its second: in this round or another.
+fn reaching(w: Walk, e: ir.Expr, first: Bool, second: Bool) -> Walk {
+  if !w.counts {
+    return w
+  }
+  let f = w.found
+  let bits = (if first { 1 } else { 0 }) + (if second { 2 } else { 0 })
+  finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls, passed: f.passed, arms: f.arms.insert(e.id, f.arms.get_or(e.id, 0).bit_or(bits)) })
 }
 
 // An array or `Bytes`, whose interval is that of its length.
@@ -160,8 +173,9 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     },
     ir.EIf(c, t, f) => {
       let (x, after, _) = follow(k, w, st, c)
-      let (y, then, a) = follow(k, x, refined(k, c, true, after), t)
+      let first = refined(k, c, true, after)
       let start = refined(k, c, false, after)
+      let (y, then, a) = follow(k, if after.live { reaching(x, e, first.live, start.live) } else { x }, first, t)
       let (z, els, b) = match f {
         Some(other) => follow(k, y, start, other),
         None => (y, start, top()),
@@ -440,7 +454,7 @@ fn follow_fn(f: ir.Fn, body: Body, returns: Array[Iv], fills: Array[Option[Int]]
       st = with_known(st, l, v)
     }
   }
-  var w = Walk { found: Found { proved: Array.filled(f.size, -1), returned: no_int(), calls: Map.new(), passed: Map.new() }, counts: true, loops: Nil, steps: 0 }
+  var w = Walk { found: Found { proved: Array.filled(f.size, -1), returned: no_int(), calls: Map.new(), passed: Map.new(), arms: Map.new() }, counts: true, loops: Nil, steps: 0 }
   // `requires` is checked before the body runs.
   for c in f.needs {
     let (x, after, _) = follow(k, w, st, c)
@@ -454,9 +468,9 @@ fn follow_fn(f: ir.Fn, body: Body, returns: Array[Iv], fills: Array[Option[Int]]
   }
   let out = w.found
   if w.steps > most_steps() {
-    return Found { proved: Array.filled(f.size, -1), returned: top(), calls: out.calls, passed: Map.new() }
+    return Found { proved: Array.filled(f.size, -1), returned: top(), calls: out.calls, passed: Map.new(), arms: Map.new() }
   }
   // One that never returns has no value to speak of.
   let nothing = is_none(out.returned) && (f.ret == typeck.TyInt || sized(f.ret))
-  Found { proved: out.proved, returned: if nothing { top() } else { out.returned }, calls: out.calls, passed: out.passed }
+  Found { proved: out.proved, returned: if nothing { top() } else { out.returned }, calls: out.calls, passed: out.passed, arms: out.arms }
 }

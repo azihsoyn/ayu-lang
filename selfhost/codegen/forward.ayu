@@ -139,6 +139,7 @@ fn leaves_early(e: ir.Expr) -> Bool = match e.kind {
 fn with_forward(cx: Cx, at: Forward) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
+  ranges: cx.ranges,
   locals: cx.locals,
   tys: cx.tys,
   owners: cx.owners,

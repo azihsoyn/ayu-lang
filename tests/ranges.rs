@@ -1155,30 +1155,24 @@ fn verdict(rng: &mut Rng, depth: usize) -> String {
     }
 }
 
-/// A small function that returns a `Result` is expanded where it is called,
-/// and an `if` in it that this call's arguments decide has one arm left. The
-/// same function is called with arguments that decide it and with others, by
-/// itself, through another small function and in a loop: the arm taken out for
-/// one call must still be there for the next.
-#[test]
-fn arms_left_out_for_one_call_are_there_for_another() {
-    let mut rng = Rng(0x5eed_1329);
-    for round in 0..120 {
-        let mut src = String::new();
-        for f in ["f", "g"] {
-            src += &format!(
-                "fn {f}(a: Int, b: Int) -> Result[Int, Int] = if {} {{ {} }} else {{ {} }}\n",
-                condition(&mut rng, 2),
-                verdict(&mut rng, 2),
-                verdict(&mut rng, 1)
-            );
-        }
+/// A program whose small functions are called with arguments that decide their
+/// `if`s and with others: by themselves, through another and in a loop.
+fn calls_of_small_functions(rng: &mut Rng) -> String {
+    let mut src = String::new();
+    for f in ["f", "g"] {
         src += &format!(
-            "fn n(a: Int, b: Int) -> Int = if {} {{ a }} else if {} {{ b }} else {{ 5 }}\n",
-            condition(&mut rng, 2),
-            condition(&mut rng, 1)
+            "fn {f}(a: Int, b: Int) -> Result[Int, Int] = if {} {{ {} }} else {{ {} }}\n",
+            condition(rng, 2),
+            verdict(rng, 2),
+            verdict(rng, 1)
         );
-        src += "fn h(a: Int, b: Int) -> Result[Int, Int] {
+    }
+    src += &format!(
+        "fn n(a: Int, b: Int) -> Int = if {} {{ a }} else if {} {{ b }} else {{ 5 }}\n",
+        condition(rng, 2),
+        condition(rng, 1)
+    );
+    src += "fn h(a: Int, b: Int) -> Result[Int, Int] {
   let x = f(a, b)?
   let y = g(b, 3)?
   Ok(x.wrapping_mul(31).wrapping_add(y))
@@ -1188,33 +1182,46 @@ fn told(r: Result[Int, Int]) -> Int = match r {
   Err(n) => n.wrapping_mul(2).wrapping_add(1)
 }
 ";
-        src += "pub fn main(x: Int, y: Int) -> Int {\n  var all = 7\n";
-        let mut calls = Vec::new();
-        for _ in 0..8 {
-            let f = ["f", "g", "h", "n"][rng.below(4)];
-            let mut arg = || match rng.below(6) {
-                0 => "x".to_string(),
-                1 => "y".to_string(),
-                2 => format!("x % {}", 1 + rng.below(12)),
-                3 => format!("y.bit_and({})", rng.below(16)),
-                _ => literal(rng.below(14) as i64 - 2),
-            };
-            let call = format!("{f}({}, {})", arg(), arg());
-            calls.push(if f == "n" {
-                format!("f({call}, x)")
-            } else {
-                call
-            });
-        }
-        for c in &calls {
-            src += &format!(
-                "  match {c} {{\n    Ok(n) => all = all.wrapping_mul(33).wrapping_add(n)\n    \
-                 Err(n) => all = all.wrapping_mul(37).wrapping_sub(n)\n  }}\n"
-            );
-        }
-        src += "  for i in 0..12 {\n    all = all.wrapping_mul(41).wrapping_add(told(h(i, x)))\n    \
-                match f(i, i) {\n      Ok(n) => all = all.wrapping_add(n)\n      \
-                Err(n) => all = all.wrapping_mul(3).wrapping_sub(n)\n    }\n  }\n  all\n}\n";
+    src += "pub fn main(x: Int, y: Int) -> Int {\n  var all = 7\n";
+    let mut calls = Vec::new();
+    for _ in 0..8 {
+        let f = ["f", "g", "h", "n"][rng.below(4)];
+        let mut arg = || match rng.below(6) {
+            0 => "x".to_string(),
+            1 => "y".to_string(),
+            2 => format!("x % {}", 1 + rng.below(12)),
+            3 => format!("y.bit_and({})", rng.below(16)),
+            _ => literal(rng.below(14) as i64 - 2),
+        };
+        let call = format!("{f}({}, {})", arg(), arg());
+        calls.push(if f == "n" {
+            format!("f({call}, x)")
+        } else {
+            call
+        });
+    }
+    for c in &calls {
+        src += &format!(
+            "  match {c} {{\n    Ok(n) => all = all.wrapping_mul(33).wrapping_add(n)\n    \
+             Err(n) => all = all.wrapping_mul(37).wrapping_sub(n)\n  }}\n"
+        );
+    }
+    src += "  for i in 0..12 {\n    all = all.wrapping_mul(41).wrapping_add(told(h(i, x)))\n    \
+            match f(i, i) {\n      Ok(n) => all = all.wrapping_add(n)\n      \
+            Err(n) => all = all.wrapping_mul(3).wrapping_sub(n)\n    }\n  }\n  all\n}\n";
+    src
+}
+
+/// A small function that returns a `Result` is expanded where it is called,
+/// and an `if` in it that this call's arguments decide has one arm left. The
+/// same function is called with arguments that decide it and with others, by
+/// itself, through another small function and in a loop: the arm taken out for
+/// one call must still be there for the next.
+#[test]
+fn arms_left_out_for_one_call_are_there_for_another() {
+    let mut rng = Rng(0x5eed_1329);
+    for round in 0..120 {
+        let src = calls_of_small_functions(&mut rng);
         let (with, without) = (
             Runner::new(&build(&src, true)).unwrap(),
             Runner::new(&build(&src, false)).unwrap(),
@@ -1231,14 +1238,9 @@ fn told(r: Result[Int, Int]) -> Int = match r {
     }
 }
 
-/// What is found for one copy of a body stays in it: the same functions are
-/// expanded with opposite literals, with a variable that another statement
-/// changes between two calls, one inside the other, and in a loop whose later
-/// rounds go the other way. `small` returns a `Result`, `sign` a number; they
-/// are expanded by different code.
-#[test]
-fn one_copy_of_a_body_does_not_take_the_ranges_of_another() {
-    let src = r#"
+/// The same functions with opposite literals, with a variable changed between
+/// two calls, one inside the other and in a loop.
+const COPIES: &str = r#"
 fn small(n: Int) -> Result[Int, Int] = if n < 10 { Ok(n) } else { Err(n) }
 fn sign(n: Int) -> Int = if n < 0 { -1 } else if n == 0 { 0 } else { 1 }
 fn sum(a: Int, b: Int) -> Result[Int, Int] {
@@ -1275,23 +1277,33 @@ pub fn rounds() -> Int {
   all
 }
 "#;
-    let calls: [(&str, &[i64], i64); 11] = [
-        ("low", &[], 3),
-        ("high", &[], -30),
-        ("both", &[9], 30000 - 3000 + 9),
-        ("both", &[10], 30000 - 3000 - 10),
-        ("stays", &[], 307),
-        ("crosses", &[], -43),
-        ("starts_past", &[], -30),
-        ("turns", &[], -9),
-        ("back", &[], 9),
-        ("to_zero", &[], 10),
-        // 8 - 1, 9 - 1, -10 + 0, -11 + 1
-        ("rounds", &[], ((7 * 100 + 8) * 100 - 10) * 100 - 10),
-    ];
+
+/// What its functions give.
+const COPIES_GIVE: [(&str, &[i64], i64); 11] = [
+    ("low", &[], 3),
+    ("high", &[], -30),
+    ("both", &[9], 30000 - 3000 + 9),
+    ("both", &[10], 30000 - 3000 - 10),
+    ("stays", &[], 307),
+    ("crosses", &[], -43),
+    ("starts_past", &[], -30),
+    ("turns", &[], -9),
+    ("back", &[], 9),
+    ("to_zero", &[], 10),
+    // 8 - 1, 9 - 1, -10 + 0, -11 + 1
+    ("rounds", &[], ((7 * 100 + 8) * 100 - 10) * 100 - 10),
+];
+
+/// What is found for one copy of a body stays in it: the same functions are
+/// expanded with opposite literals, with a variable that another statement
+/// changes between two calls, one inside the other, and in a loop whose later
+/// rounds go the other way. `small` returns a `Result`, `sign` a number; they
+/// are expanded by different code.
+#[test]
+fn one_copy_of_a_body_does_not_take_the_ranges_of_another() {
     for ranges in [true, false] {
-        let runner = Runner::new(&build(src, ranges)).unwrap();
-        for (name, args, want) in calls {
+        let runner = Runner::new(&build(COPIES, ranges)).unwrap();
+        for (name, args, want) in COPIES_GIVE {
             assert_eq!(
                 outcome(&runner, name, args),
                 Ok(Some(want)),
@@ -1301,11 +1313,7 @@ pub fn rounds() -> Int {
     }
 }
 
-/// An arm left out of one copy still fails where another call takes it, at its
-/// own place.
-#[test]
-fn a_check_in_an_arm_left_out_fails_for_the_call_that_takes_it() {
-    let src = "fn scaled(n: Int, by: Int) -> Result[Int, Int] =
+const SCALED: &str = "fn scaled(n: Int, by: Int) -> Result[Int, Int] =
   if n < 10 { Ok(n) } else { Err(n * by) }
 fn told(r: Result[Int, Int]) -> Int = match r {
   Ok(n) => n
@@ -1314,7 +1322,12 @@ fn told(r: Result[Int, Int]) -> Int = match r {
 pub fn small(by: Int) -> Int = told(scaled(3, by))
 pub fn large(by: Int) -> Int = told(scaled(30, by))
 ";
-    let runner = Runner::new(&build(src, true)).unwrap();
+
+/// An arm left out of one copy still fails where another call takes it, at its
+/// own place.
+#[test]
+fn a_check_in_an_arm_left_out_fails_for_the_call_that_takes_it() {
+    let runner = Runner::new(&build(SCALED, true)).unwrap();
     assert_eq!(outcome(&runner, "small", &[i64::MAX]), Ok(Some(3)));
     assert_eq!(outcome(&runner, "large", &[2]), Ok(Some(60)));
     let failed = outcome(&runner, "large", &[i64::MAX]).unwrap_err();
@@ -1322,33 +1335,45 @@ pub fn large(by: Int) -> Int = told(scaled(30, by))
         failed.contains("overflow in `*` at 2:36 in 'scaled'"),
         "{failed}"
     );
-    let without = Runner::new(&build(src, false)).unwrap();
+    let without = Runner::new(&build(SCALED, false)).unwrap();
     assert_eq!(outcome(&without, "large", &[i64::MAX]).unwrap_err(), failed);
 }
 
 /// How many `if`s the exported `main` has.
 fn branches(wasm: &[u8]) -> usize {
-    let mut first = None;
+    use wasmparser::{ExternalKind, Operator, Payload, TypeRef};
+    let (mut imported, mut main, mut counts) = (0, None, Vec::new());
     for part in wasmparser::Parser::new(0).parse_all(wasm) {
-        if let wasmparser::Payload::CodeSectionEntry(body) = part.unwrap() {
-            let ops = body.get_operators_reader().unwrap();
-            first.get_or_insert(
-                ops.into_iter()
-                    .filter(|op| matches!(op, Ok(wasmparser::Operator::If { .. })))
+        match part.unwrap() {
+            Payload::ImportSection(r) => {
+                let functions = r
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().unwrap().ty, TypeRef::Func(_)));
+                imported = functions.count();
+            }
+            Payload::ExportSection(r) => {
+                let found = r
+                    .into_iter()
+                    .map(|e| e.unwrap())
+                    .find(|e| e.name == "main" && e.kind == ExternalKind::Func);
+                main = found.map(|e| e.index as usize);
+            }
+            Payload::CodeSectionEntry(body) => counts.push(
+                body.get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter(|op| matches!(op, Ok(Operator::If { .. })))
                     .count(),
-            );
+            ),
+            _ => {}
         }
     }
-    first.expect("a function")
+    counts[main.expect("an exported `main`") - imported]
 }
 
-/// `digit(i % 10)` asks nothing where it is expanded, though another call
-/// gives `digit` anything.
-#[test]
-fn a_check_the_caller_made_sure_of_is_left_out() {
-    let program = |a: &str, b: &str| {
-        format!(
-            "fn digit(d: Int) -> Result[Int, Int] = if d >= 0 && d <= 9 {{ Ok(d) }} else {{ Err(d) }}
+fn digits(a: &str, b: &str) -> String {
+    format!(
+        "fn digit(d: Int) -> Result[Int, Int] = if d >= 0 && d <= 9 {{ Ok(d) }} else {{ Err(d) }}
 fn both(a: Int, b: Int) -> Result[Int, Int] {{
   let x = digit(a)?
   let y = digit(b)?
@@ -1359,11 +1384,97 @@ pub fn main(n: Int) -> Int = match both({a}, {b}) {{
   Err(n) => n
 }}
 "
-        )
-    };
-    let count = |a: &str, b: &str| branches(&build(&program(a, b), true));
+    )
+}
+
+/// `digit(i % 10)` asks nothing where it is expanded, though another call
+/// gives `digit` anything.
+#[test]
+fn a_check_the_caller_made_sure_of_is_left_out() {
+    let count = |a: &str, b: &str| branches(&build(&digits(a, b), true));
     let none = count("n", "n");
     let one = count("n.bit_and(7)", "n");
     let two = count("n.bit_and(7)", "n.bit_and(1)");
+    assert!(none > one && one > two, "{none}, {one}, {two}");
+}
+
+/// The modules that the compiler in Ayu makes of `sources`, in one run of it.
+fn by_selfhost(sources: &[String]) -> Vec<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!("ayu-selfhost-ranges-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+    command
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "selfhost/codegen", "--"]);
+    for (i, src) in sources.iter().enumerate() {
+        let path = dir.join(format!("case{i}.ayu"));
+        std::fs::write(&path, src).unwrap();
+        command.arg(path);
+    }
+    let output = command.output().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let modules: Vec<Vec<u8>> = text
+        .lines()
+        .zip(sources)
+        .map(|(line, src)| {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let numbers = line.split_whitespace();
+            numbers.map(|n| n.parse().unwrap()).collect()
+        })
+        .collect();
+    assert_eq!(modules.len(), sources.len());
+    modules
+}
+
+/// The compiler in Ayu leaves the same arms and checks out of each copy, and
+/// its programs give and fail as the Rust compiler's do.
+#[test]
+fn the_compiler_in_ayu_does_the_same_for_each_copy() {
+    let mut rng = Rng(0x5eed_1336);
+    let random: Vec<String> = (0..60)
+        .map(|_| calls_of_small_functions(&mut rng))
+        .collect();
+    let mut sources = random.clone();
+    sources.push(COPIES.to_string());
+    sources.push(SCALED.to_string());
+    sources.extend(
+        [
+            ("n", "n"),
+            ("n.bit_and(7)", "n"),
+            ("n.bit_and(7)", "n.bit_and(1)"),
+        ]
+        .map(|(a, b)| digits(a, b)),
+    );
+    let modules = by_selfhost(&sources);
+    for (src, module) in random.iter().zip(&modules) {
+        let ours = Runner::new(module).unwrap();
+        let rust = Runner::new(&build(src, false)).unwrap();
+        for x in EDGES {
+            for y in [i64::MIN, -1, 0, 3, 9, 10, i64::MAX] {
+                assert_eq!(
+                    outcome(&ours, "main", &[x, y]),
+                    outcome(&rust, "main", &[x, y]),
+                    "main({x}, {y}) of\n{src}"
+                );
+            }
+        }
+    }
+    let [copies, scaled, none, one, two] = &modules[random.len()..] else {
+        panic!("five more modules");
+    };
+    let runner = Runner::new(copies).unwrap();
+    for (name, args, want) in COPIES_GIVE {
+        assert_eq!(outcome(&runner, name, args), Ok(Some(want)), "{name}");
+    }
+    let (ours, rust) = (
+        Runner::new(scaled).unwrap(),
+        Runner::new(&build(SCALED, true)).unwrap(),
+    );
+    for (name, by) in [("small", i64::MAX), ("large", 2), ("large", i64::MAX)] {
+        assert_eq!(outcome(&ours, name, &[by]), outcome(&rust, name, &[by]));
+    }
+    let (none, one, two) = (branches(none), branches(one), branches(two));
     assert!(none > one && one > two, "{none}, {one}, {two}");
 }

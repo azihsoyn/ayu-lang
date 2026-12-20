@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 use crate::ast::{BinOp, Item};
 use crate::effects::{Effect, Effects};
 use crate::error::Span;
+use crate::lexer::Tok;
 use crate::typeck::AdtKind;
 use crate::typeck::{
     ArrayOp, Builtin, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref,
@@ -543,10 +544,7 @@ impl Cx<'_> {
             let start = offset(src, f.span)?;
             let end = offset(src, f.body.span).filter(|e| *e > start)?;
             let sig = &src[start..end];
-            // After the parameters: a function may be called `with`, and a
-            // parameter may be a function with a list of its own.
-            let params = params_end(sig)?;
-            let with = params + find_word(&sig[params..], "with")?;
+            let with = own_clause(sig)?;
             // The names after `with`, up to what follows them.
             let list_start = with + 4;
             let rest = &sig[list_start..];
@@ -1256,8 +1254,28 @@ impl Cx<'_> {
                 });
             }
         }
+        // The structs of columns that `derives Table` and `derives Row` write, which
+        // the program cannot change: no other struct can have their names.
+        let columns: HashSet<String> = ast
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(decl)
+                    if decl
+                        .derives
+                        .iter()
+                        .any(|(name, _)| name == "Table" || name == "Row") =>
+                {
+                    Some(crate::derive::columns_name(&decl.name))
+                }
+                _ => None,
+            })
+            .collect();
         for item in &ast.items {
             let Item::Struct(decl) = item else { continue };
+            if columns.contains(&decl.name) {
+                continue;
+            }
             // Another package may read a `pub` struct's fields.
             if decl.public
                 || !decl.package.is_empty()
@@ -1279,10 +1297,20 @@ impl Cx<'_> {
             if !made.contains(&adt) {
                 continue;
             }
+            // A row's field is read too where a query is a table of another one and its
+            // column is used there.
+            let column = crate::derive::columns_name(&decl.name);
+            let column = match columns.contains(&column) {
+                true => self.prog.adts.iter().position(|a| a.name == column),
+                false => None,
+            };
+            let is_read = |i: usize| {
+                read.contains(&(adt, i)) || column.is_some_and(|c| read.contains(&(c, i)))
+            };
             let unread: Vec<&str> = fields
                 .iter()
                 .enumerate()
-                .filter(|(i, (name, _))| !name.starts_with('_') && !read.contains(&(adt, *i)))
+                .filter(|(i, (name, _))| !name.starts_with('_') && !is_read(*i))
                 .map(|(_, (name, _))| name.as_str())
                 .collect();
             // A derived struct's fields are not written in it, so they
@@ -1450,18 +1478,21 @@ fn find_name(src: &str, from: usize, name: &str) -> Option<usize> {
     Some(from + at)
 }
 
-/// Where the parameters of the signature `sig` end: after the `)` of its first `(`.
-fn params_end(sig: &str) -> Option<usize> {
+/// Where the `with` of the function itself is in its signature `sig`: the last one in no
+/// bracket. Those before it are of a type, of a parameter or of the result
+/// (`fn f() -> fn(Int) -> Int with Stdio with Net`).
+fn own_clause(sig: &str) -> Option<usize> {
     let mut depth = 0;
-    for (i, c) in sig.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 1 => return Some(i + 1),
-            ')' => depth -= 1,
+    let mut clause = None;
+    for t in crate::lexer::lex(sig).ok()? {
+        match t.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+            Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+            Tok::With if depth == 0 => clause = Some(t.span),
             _ => {}
         }
     }
-    None
+    offset(sig, clause?)
 }
 
 /// Where `word` appears in `s` as a whole identifier.

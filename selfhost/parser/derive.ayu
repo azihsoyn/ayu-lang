@@ -30,10 +30,10 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String], tables: Optio
     Some(n) => {
       // A table's own struct is read from the table itself.
       let tables = RowTables { parts: [columns_name(d.name)].to_list(), from: d.fields.map(fn(f: Field) -> (Int, String) { (0, f.name) }) }
-      let with_source = push_all(own.to_array().push(columns_struct(d, n.span)), source_impl(d, marker_of(d), n.span)?)
-      Ok(push_all(with_source, row_columns(d, Some(tables))?).to_list())
+      let with_source = push_all(own.to_array().push(columns_struct(d, Nil, n.span)), source_impl(d, n.span)?)
+      Ok(push_all(push_all(with_source, row_columns(d, Some(tables))?), row_table(d)?).to_list())
     }
-    None => Ok(push_all(own.to_array(), row_columns(d, tables)?).to_list())
+    None => Ok(push_all(push_all(own.to_array(), row_columns(d, tables)?), row_table(d)?).to_list())
   }
 }
 
@@ -1772,21 +1772,26 @@ fn table_of(d: StructDecl) -> Result[(String, String), ParseError] {
   }
   let (path, item) = split_name(marker)
   let of = if marker == "" { "db.Main" } else if path == "" { item } else { "marker.${item}" }
-  let columns = d.fields.zip(column_names(d)?).map(fn(p: (Field, String)) -> String { "${p.0.name}: db.column(of, \"${literal(p.1)}\")" })
   let cols = columns_name(d.name)
   let names = name.split(".").map(fn(n: String) -> String { "\"${literal(n)}\"" })
   let public = if d.public { "pub " } else { "" }
-  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Sql) -> ${cols} { ${cols} { ${columns.join(", ")} } })\n  ${public}fn as(alias: String) -> ${cols} = ${d.name}.table().columns(alias)", marker))
+  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Alias) -> ${cols} { ${columns_of(d)?} })\n  ${public}fn as(alias: String) -> ${cols} = ${d.name}.table().columns(alias)", marker))
+}
+
+// `OrderColumns { id: db.column(of, "id"), ... }`: the columns of the table `of`.
+fn columns_of(d: StructDecl) -> Result[String, ParseError] {
+  let columns = d.fields.zip(column_names(d)?).map(fn(p: (Field, String)) -> String { "${p.0.name}: db.column(of, \"${literal(p.1)}\")" })
+  Ok("${columns_name(d.name)} { ${columns.join(", ")} }")
 }
 
 // `struct OrderColumns { id: db.Expr[Int], ... }`: each field of a table as
 // the column it is in a statement. Its types are the struct's, as the struct
 // names them, so it is built and not parsed.
-fn columns_struct(d: StructDecl, at: Span) -> Item = StructItem(StructDecl {
+fn columns_struct(d: StructDecl, generics: List[String], at: Span) -> Item = StructItem(StructDecl {
   name: columns_name(d.name)
   public: d.public
   package: ""
-  generics: Nil
+  generics: generics
   effect_params: Nil
   derives: Nil
   fields: d.fields.map(fn(f: Field) -> Field {
@@ -1816,17 +1821,62 @@ fn marker_of(d: StructDecl) -> String {
 
 // The impl of `db.Source` for a table's columns: the table they are of, as a
 // statement names it. A table of no columns has none to ask.
-fn source_impl(d: StructDecl, marker: String, at: Span) -> Result[List[Item], ParseError] {
+fn source_impl(d: StructDecl, at: Span) -> Result[List[Item], ParseError] {
   let first = match d.fields {
     Nil => return Ok(Nil)
     Cons(f, _) => f
   }
-  let (path, item) = split_name(marker)
-  let of = if marker == "" { "db.Main" } else if path == "" { item } else { "marker.${item}" }
-  let packages = Map.new().insert("db", "std/db")
-  let src = "impl db.Source[${of}] for ${columns_name(d.name)} {\n  fn source(self) -> db.Sql = db.source_of(${d.name}.table(), self.${first.name})\n}\n"
-  written(src, at, if path == "" { packages } else { packages.insert("marker", path) })
+  let (of, packages) = database_of(d)
+  let src = "impl db.Source[${of}] for ${columns_name(d.name)} {\n  fn source(self) -> db.Sql = db.source_of(self.${first.name})\n}\n"
+  written(src, at, packages)
 }
+
+// The type that marks the database of a table, as written code names it, and the
+// packages that code names.
+fn database_of(d: StructDecl) -> (String, Map[String, String]) {
+  let marker = marker_of(d)
+  let (path, item) = split_name(marker)
+  let packages = Map.new().insert("db", "std/db")
+  if marker == "" {
+    ("db.Main", packages)
+  } else if path == "" {
+    (item, packages)
+  } else {
+    ("marker.${item}", packages.insert("marker", path))
+  }
+}
+
+// What a struct that derives `Row` is as a table of another statement, one whose
+// rows are the structs: the struct of its columns, and the impl that makes it. A
+// table's own struct has the first, whose database is the table's; any other's is
+// the database of the query, its type parameter.
+fn row_table(d: StructDecl) -> Result[List[Item], ParseError] {
+  let at = match d.derives.find(fn(n: Name) -> Bool { n.text == "Row" }) {
+    Some(n) => n.span
+    None => return Ok(Nil)
+  }
+  let first = match d.fields {
+    Nil => return Ok(Nil)
+    Cons(f, _) => f
+  }
+  let made = columns_of(d)?
+  if d.derives.any(fn(n: Name) -> Bool { n.text == "Table" }) {
+    let (of, packages) = database_of(d)
+    return written(as_table(d, "", of, columns_name(d.name), made), at, packages)
+  }
+  let of = row_database()
+  let cols = "${columns_name(d.name)}[${of}]"
+  let source = "impl[${of}] db.Source[${of}] for ${cols} {\n  fn source(self) -> db.Sql = db.source_of(self.${first.name})\n}\n"
+  let impls = written(source + as_table(d, "[${of}]", of, cols, made), at, Map.new().insert("db", "std/db"))?
+  Ok(Cons(columns_struct(d, [of].to_list(), at), impls))
+}
+
+fn as_table(d: StructDecl, params: String, of: String, cols: String, made: String) -> String
+  = "impl${params} db.AsTable[${of}, ${cols}] for ${d.name} {\n  fn as_table(_of: Option[${d.name}], of: db.Alias) -> ${cols} = ${made}\n}\n"
+
+// The type parameter of a row's columns, the database of the query they are of. It
+// is no name a program gives a type, which a field's type could then not name.
+fn row_database() -> String = "DatabaseOfRow"
 
 // Where the fields of a row come from: the struct of the columns of each
 // table, and each field's table among them and its name there.

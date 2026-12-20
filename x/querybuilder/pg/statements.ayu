@@ -10,6 +10,8 @@ import "std/db"
 pub opaque struct Select[T] {
   columns: Array[db.Sql]
   distinct: Bool
+  // The queries written before it, as tables.
+  withs: Array[db.Sql]
 }
 
 /// A `select` from tables of the database `D`, whose rows are `T`s.
@@ -21,6 +23,7 @@ pub opaque struct Query[D, T] {
 
 // What a `select` has beside its columns and its tables.
 struct Parts derives With {
+  withs: Array[db.Sql]
   distinct: Bool
   wheres: Array[db.Sql]
   groups: Array[db.Sql]
@@ -35,17 +38,38 @@ struct Parts derives With {
 /// each field, `PerPlan.columns(plan: c.plan, orders: pg.count())`. For a few
 /// columns no struct is needed: `select((o.id, o.total))` reads each row as an
 /// `(Int, Int)`, and `select(o.id)` as an `Int`.
-pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false }
+pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.select(of)
 
 /// `select distinct`: each row that is the same once.
-pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true }
+pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.select_distinct(of)
+
+/// `with`: queries used as tables that are written once, before the statement, also where
+/// it has them twice or in a query inside it. Without it such a query is written where it
+/// is used, and means the same.
+pub opaque struct With {
+  tables: Array[db.Sql]
+}
+
+/// `with "spent" as (select ...)`: `let spent = pg.select(...).as("spent")`, and
+/// `pg.with(spent).select(...).from(spent)`. Its name must not be that of a table the
+/// statement has too. A table's own columns, which are no query, change nothing.
+pub fn with[D, C: db.Source[D]](table: C) -> With = With { tables: [table.source()] }
+
+impl With {
+  /// Another one, which may have those before it as tables.
+  pub fn with[D, C: db.Source[D]](self, table: C) -> With = With { tables: self.tables.push(table.source()) }
+  /// The `select` after them, as `pg.select`.
+  pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false, withs: self.tables }
+  /// The `select distinct` after them, as `pg.select_distinct`.
+  pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true, withs: self.tables }
+}
 
 impl[T] Select[T] {
   /// The first table: `let o = Order.as("o")`, and `from(o)`.
   pub fn from[D, C: db.Source[D]](self, table: C) -> Query[D, T] = Query {
     columns: self.columns,
     source: table.source(),
-    parts: Parts { distinct: self.distinct, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
+    parts: Parts { withs: self.withs, distinct: self.distinct, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
   }
 }
 
@@ -77,18 +101,27 @@ impl[D, T] Query[D, T] {
     let once: db.Sql = if p.distinct { t"distinct " } else { t"" }
     t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups, t", ")}${conditions(t" having ", p.havings)}"
   }
+  // Without what is `with` it.
+  fn body(self) -> db.Sql {
+    let p = self.parts
+    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${paged(p.limit, p.offset)}"
+  }
   /// The statement `total` runs.
-  pub fn total_sql(self) -> db.Sql = t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}"
+  pub fn total_sql(self) -> db.Sql = db.with_queries(self.parts.withs, t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}")
   /// How many rows there are without `limit` and `offset`, for a list with pages.
   pub fn total[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = on.on().one(self.total_sql())
 }
 
+impl[D, C, T: db.AsTable[D, C]] Query[D, T] {
+  /// The query as a table of another, which calls it `alias`: its columns are the fields
+  /// of the struct its rows are, as `Order.as("o")` gives a table's. A query of a tuple or
+  /// of one column is none, as its columns have no names.
+  pub fn as(self, alias: String) -> C = T.as_table(None, db.queried(self.sql(), alias))
+}
+
 impl[D, T] Query[D, T] {
   /// The statement.
-  pub fn sql(self) -> db.Sql {
-    let p = self.parts
-    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${paged(p.limit, p.offset)}"
-  }
+  pub fn sql(self) -> db.Sql = db.with_queries(self.parts.withs, self.body())
   /// A query of one column and at most one row, as a value in another: a field of
   /// its `select`, or what a column is compared with. It is null where there is no
   /// row, so one that may have none is said to be `optional()`.
@@ -149,6 +182,8 @@ impl[D, T] Part[D, T] for Combined[D, T] {
 pub opaque struct Combined[D, T] {
   // The columns of the first query, whose names those of the result are.
   columns: Array[db.Sql]
+  // What is `with` the first query, which is before them all.
+  withs: Array[db.Sql]
   queries: db.Sql
   orders: Array[db.Sql]
   limit: Option[Int]
@@ -157,53 +192,59 @@ pub opaque struct Combined[D, T] {
 
 impl[D, T] Query[D, T] {
   /// The rows of either, each that is the same once.
-  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union", other.part())
+  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"union", other.part())
   /// The rows of both, one after the other, the same ones too.
-  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union all", other.part())
+  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"union all", other.part())
   /// The rows that both have, each once.
-  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect", other.part())
+  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"intersect", other.part())
   /// The rows that both have, each as often as the one that has it less often.
-  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect all", other.part())
+  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"intersect all", other.part())
   /// The rows that the other does not have, each once.
-  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except", other.part())
+  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"except", other.part())
   /// The rows that are left when each row of the other takes one away.
-  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except all", other.part())
+  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.parts.withs, self.body(), t"except all", other.part())
 }
 
 impl[D, T] Combined[D, T] {
   /// As a query's `union`, of what there is so far.
-  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union", other.part())
+  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"union", other.part())
   /// As a query's `union_all`, of what there is so far.
-  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union all", other.part())
+  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"union all", other.part())
   /// As a query's `intersect`, of what there is so far.
-  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect", other.part())
+  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"intersect", other.part())
   /// As a query's `intersect_all`, of what there is so far.
-  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect all", other.part())
+  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"intersect all", other.part())
   /// As a query's `except`, of what there is so far.
-  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except", other.part())
+  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"except", other.part())
   /// As a query's `except_all`, of what there is so far.
-  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except all", other.part())
+  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.withs, self.body(), t"except all", other.part())
   /// What to order all the rows by, after what was given before: something the first
   /// query selects, said as it is there, `o.total.desc()`. It is written as that
   /// column's place, `order by 2 desc`, since SQL knows no table here. What the first
   /// query does not select is the database's error.
   pub fn order_by(self, order: db.Order) -> Combined[D, T] = Combined {
-    columns: self.columns, queries: self.queries, orders: self.orders.push(placed(self.columns, order)), limit: self.limit, offset: self.offset,
+    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders.push(placed(self.columns, order)), limit: self.limit, offset: self.offset,
   }
   /// At most `n` rows of all.
   pub fn limit(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
-    columns: self.columns, queries: self.queries, orders: self.orders, limit: Some(n), offset: self.offset,
+    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders, limit: Some(n), offset: self.offset,
   }
   /// Without the first `n` rows of all.
   pub fn offset(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
-    columns: self.columns, queries: self.queries, orders: self.orders, limit: self.limit, offset: n,
+    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders, limit: self.limit, offset: n,
   }
   /// The statement.
-  pub fn sql(self) -> db.Sql = t"${self.queries}${listed(t" order by ", self.orders, t", ")}${paged(self.limit, self.offset)}"
+  pub fn sql(self) -> db.Sql = db.with_queries(self.withs, self.body())
+  fn body(self) -> db.Sql = t"${self.queries}${listed(t" order by ", self.orders, t", ")}${paged(self.limit, self.offset)}"
   /// The statement `total` runs.
-  pub fn total_sql(self) -> db.Sql = t"select count(*) from (${self.queries}) ${db.ident("rows")}"
+  pub fn total_sql(self) -> db.Sql = db.with_queries(self.withs, t"select count(*) from (${self.queries}) ${db.ident("rows")}")
   /// How many rows there are without `limit` and `offset`, for a list with pages.
   pub fn total[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = on.on().one(self.total_sql())
+}
+
+impl[D, C, T: db.AsTable[D, C]] Combined[D, T] {
+  /// What they give as a table of another query, as a query's `as`.
+  pub fn as(self, alias: String) -> C = T.as_table(None, db.queried(self.sql(), alias))
 }
 
 impl[D, T: db.Row] Combined[D, T] {
@@ -215,8 +256,8 @@ impl[D, T: db.Row] Combined[D, T] {
   pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = on.on().maybe(self.sql())
 }
 
-fn combined[D, T](columns: Array[db.Sql], first: db.Sql, how: db.Sql, second: db.Sql) -> Combined[D, T] = Combined {
-  columns: columns, queries: t"(${first}) ${how} (${second})", orders: [], limit: None, offset: 0,
+fn combined[D, T](columns: Array[db.Sql], withs: Array[db.Sql], first: db.Sql, how: db.Sql, second: db.Sql) -> Combined[D, T] = Combined {
+  columns: columns, withs: withs, queries: t"(${first}) ${how} (${second})", orders: [], limit: None, offset: 0,
 }
 
 // An order by one of `columns` (each `<what> as "<name>"`), by its place among them. One

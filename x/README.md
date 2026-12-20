@@ -274,6 +274,32 @@ What they are ordered by is something the first query selects, and is written as
 there, since SQL knows no table's name at that point. One with a parameter is not found so,
 and is the database's error.
 
+**A query as a table** of another is named with `as`, as a table is. Its columns are the
+fields of the struct its rows are, so a column it does not give, or one of another type,
+does not compile:
+
+```ayu fragment
+struct Spent derives Row { customer_id: Int, orders: Int }
+
+let spent = pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count()))
+  .from(o)
+  .group_by(o.customer_id)
+  .as("spent")
+pg.select((c.plan, spent.orders)).from(c).join(spent, spent.customer_id.same(c.id))
+```
+
+It is written out where it is used. `with` writes it once, before the statement, for all
+the places that have it, a query inside the statement too:
+
+```ayu fragment
+pg.with(spent).select((c.plan, spent.orders)).from(c).join(spent, spent.customer_id.same(c.id))
+// with "spent" as (select ...) select ... from "customers" as "c" join "spent" on ...
+```
+
+`pg.with(a).with(b)` writes both, and `b` may have `a` as a table. The rows of such a query
+are a struct's: the columns of a tuple have no names. A function that takes or gives one
+says `SpentColumns[db.Main]`. Its name must not be that of a table the statement has.
+
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:
 
@@ -327,8 +353,8 @@ neither grouped nor aggregated. A null of a left join that is not read as an `Op
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: a query as a table of `from`, `with`, the tables a lock is of (`for update
-of`), and other databases' packages.
+Not there yet: `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
+with one in it, the tables a lock is of (`for update of`), and other databases' packages.
 
 ## pggen
 

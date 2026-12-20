@@ -307,6 +307,8 @@ fn reads_debug(e: ir.Expr) -> Bool = match e.kind {
 
 // How a module is built.
 pub struct Build {
+  // The module is for `ayu test`: its tasks run as the host's scheduler says.
+  tests: Bool
   // With a trace point at each function's start and end.
   traces: Bool
   // For a run that is recorded.
@@ -341,7 +343,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let checks = fs.filter(fn(f: ir.Fn) -> Bool { f.root && is_ready_check(p, f) })
   let crew = !checks.is_empty() || rare.any(uses_threads)
   // The tasks of tests run in the order that the host's scheduler decides.
-  let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) && !benchmark(p, p.funcs.at(i)) })
+  let ordered = crew && how.tests
   let targets = spawned_in(rare)
   let pairs = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { returns_pair(x.1) && !targets.contains(x.0) && !(crew && has_school(x.1)) })
   var host: Map[String, wasm.FuncType] = if crew { thread_host(ordered) } else { Map.new() }

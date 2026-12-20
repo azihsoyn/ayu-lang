@@ -71,8 +71,10 @@ pub struct Never {}
 /// The result of a function is null where an argument is.
 pub struct Maybe {}
 
-/// A type that is a `V`, or an `Option` of one. `After` says whether a result may be
-/// null once this argument is seen, and `Before` what was known before it.
+/// Where a function takes a `V` (the first in the brackets), a `V` or an `Option[V]` is passed.
+///
+/// `After` says whether a result may be null once this argument is seen, and `Before`
+/// what was known before it.
 pub trait Nul[V, Before, After] {}
 impl[V, N] Nul[V, N, Maybe] for Option[V] {}
 impl[V, N] Nul[Array[V], N, N] for Array[V] {}
@@ -113,7 +115,7 @@ pub trait Done[R, Out] {}
 impl[R] Done[R, R] for Never {}
 impl[R] Done[R, Option[R]] for Maybe {}
 
-/// An argument: an expression of the database, or a value of the program.
+/// An argument of a function: an expression of the database, or a value of the program.
 pub trait Arg[T] {
   /// Its SQL.
   fn arg(self) -> db.Sql
@@ -263,7 +265,7 @@ fn called(name: String, parts: Array[Option[db.Sql]], casts: Array[Array[String]
   t"${db.unsafe_sql(name)}(${db.join(each, between: t", ")})"
 }
 
-/// What `abbrev` gives, for the types it takes.
+/// `pg.abbrev` takes one argument: `Cidr` or `Inet`.
 pub trait OfAbbrev[R] {}
 impl OfAbbrev[String] for Cidr {}
 impl OfAbbrev[String] for Inet {}
@@ -271,7 +273,7 @@ impl OfAbbrev[String] for Inet {}
 /// `abbrev`: abbreviated display of cidr value.
 pub fn abbrev[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfAbbrev[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"abbrev(${a.arg()})")
 
-/// What `abs` gives, for the types it takes.
+/// `pg.abs` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfAbs[R] {}
 impl OfAbs[Decimal] for Decimal {}
 impl OfAbs[Float] for Float {}
@@ -289,7 +291,7 @@ pub fn acosd[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a
 /// `acosh`: inverse hyperbolic cosine.
 pub fn acosh[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"acosh(${a.arg()})")
 
-/// What `age` gives, for the types it takes.
+/// `pg.age` takes one argument: `DateTime`, `Time`, `(DateTime, DateTime)` or `(Time, Time)`.
 pub trait OfAge[U2, R] {}
 impl OfAge[Absent, Interval] for DateTime {}
 impl OfAge[Absent, Interval] for Time {}
@@ -305,7 +307,7 @@ pub fn age[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: N
 /// `any_value`, since Postgres 16: arbitrary value from among input values.
 pub fn any_value[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[T]] = db.expr(t"any_value(${a.arg()})")
 
-/// What `area` gives, for the types it takes.
+/// `pg.area` takes one argument: `Box`, `Circle` or `Path`.
 pub trait OfArea[R] {}
 impl OfArea[Option[Float]] for Box {}
 impl OfArea[Option[Float]] for Circle {}
@@ -329,7 +331,7 @@ pub fn array_lower[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul
 /// `array_ndims`: number of array dimensions.
 pub fn array_ndims[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[Option[Int], Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"array_ndims(${a.arg()})")
 
-/// What `array_position` gives, for the types it takes.
+/// `pg.array_position` takes one argument: `(Array[T], any type)` or `(Array[T], any type, Int)`.
 pub trait OfArrayPosition[U2, U3, R] {}
 impl[T] OfArrayPosition[T, Absent, Int] for Array[T] {}
 impl[T] OfArrayPosition[T, Int, Int] for Array[T] {}
@@ -361,7 +363,7 @@ pub fn array_sample[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nu
 /// `array_shuffle`, since Postgres 16: shuffle array.
 pub fn array_shuffle[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[Array[T], Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"array_shuffle(${a.arg()})")
 
-/// What `array_sort` gives, for the types it takes.
+/// `pg.array_sort` takes one argument: `Array[T]`, `(Array[T], Bool)` or `(Array[T], Bool, Bool)`.
 pub trait OfArraySort[U2, U3, R] {}
 impl[T] OfArraySort[Absent, Absent, Array[T]] for Array[T] {}
 impl[T] OfArraySort[Bool, Absent, Array[T]] for Array[T] {}
@@ -373,7 +375,7 @@ pub fn array_sort[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul
   db.expr(called("array_sort", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `array_to_json` gives, for the types it takes.
+/// `pg.array_to_json` takes one argument: `Array[T]` or `(Array[T], Bool)`.
 pub trait OfArrayToJson[U2, R] {}
 impl[T] OfArrayToJson[Absent, json.Value] for Array[T] {}
 impl[T] OfArrayToJson[Bool, json.Value] for Array[T] {}
@@ -384,7 +386,7 @@ pub fn array_to_json[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, 
   db.expr(called("array_to_json", [a.part(), b.part()], []))
 }
 
-/// What `array_to_string` gives, for the types it takes.
+/// `pg.array_to_string` takes one argument: `(Array[T], String)` or `(Array[T], String, String)`.
 pub trait OfArrayToString[U2, U3, R] {}
 impl[T] OfArrayToString[String, Absent, String] for Array[T] {}
 impl[T] OfArrayToString[String, String, String] for Array[T] {}
@@ -428,7 +430,7 @@ pub fn atand[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a
 /// `atanh`: inverse hyperbolic tangent.
 pub fn atanh[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"atanh(${a.arg()})")
 
-/// What `avg` gives, for the types it takes.
+/// `pg.avg` takes one argument: `Decimal`, `Float`, `Int` or `Interval`.
 pub trait OfAvg[R] {}
 impl OfAvg[Decimal] for Decimal {}
 impl OfAvg[Float] for Float {}
@@ -438,7 +440,7 @@ impl OfAvg[Interval] for Interval {}
 /// `avg`: the average (arithmetic mean) as numeric of all numeric values.
 pub fn avg[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfAvg[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"avg(${a.arg()})")
 
-/// What `bit_and` gives, for the types it takes.
+/// `pg.bit_and` takes one argument: `Bit` or `Int`.
 pub trait OfBitAnd[R] {}
 impl OfBitAnd[Bit] for Bit {}
 impl OfBitAnd[Int] for Int {}
@@ -446,7 +448,7 @@ impl OfBitAnd[Int] for Int {}
 /// `bit_and`: bitwise-and bit aggregate.
 pub fn bit_and[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitAnd[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"bit_and(${a.arg()})")
 
-/// What `bit_count` gives, for the types it takes.
+/// `pg.bit_count` takes one argument: `Bit` or `Bytes`.
 pub trait OfBitCount[R] {}
 impl OfBitCount[Int] for Bit {}
 impl OfBitCount[Int] for Bytes {}
@@ -454,7 +456,7 @@ impl OfBitCount[Int] for Bytes {}
 /// `bit_count`: number of set bits.
 pub fn bit_count[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitCount[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"bit_count(${a.arg()})")
 
-/// What `bit_length` gives, for the types it takes.
+/// `pg.bit_length` takes one argument: `Bit`, `Bytes` or `String`.
 pub trait OfBitLength[R] {}
 impl OfBitLength[Int] for Bit {}
 impl OfBitLength[Int] for Bytes {}
@@ -463,7 +465,7 @@ impl OfBitLength[Int] for String {}
 /// `bit_length`: length in bits.
 pub fn bit_length[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitLength[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"bit_length(${a.arg()})")
 
-/// What `bit_or` gives, for the types it takes.
+/// `pg.bit_or` takes one argument: `Bit` or `Int`.
 pub trait OfBitOr[R] {}
 impl OfBitOr[Bit] for Bit {}
 impl OfBitOr[Int] for Int {}
@@ -471,7 +473,7 @@ impl OfBitOr[Int] for Int {}
 /// `bit_or`: bitwise-or bit aggregate.
 pub fn bit_or[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitOr[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"bit_or(${a.arg()})")
 
-/// What `bit_xor` gives, for the types it takes.
+/// `pg.bit_xor` takes one argument: `Bit` or `Int`.
 pub trait OfBitXor[R] {}
 impl OfBitXor[Bit] for Bit {}
 impl OfBitXor[Int] for Int {}
@@ -485,7 +487,7 @@ pub fn bitcmp[A: Arg[V1], B: Arg[V2], V1: Nul[Bit, Never, N1], V2: Nul[Bit, N1, 
 /// `bound_box`: bounding box of two boxes.
 pub fn bound_box[A: Arg[V1], B: Arg[V2], V1: Nul[Box, Never, N1], V2: Nul[Box, N1, N2], N1, N2: Done[Box, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"bound_box(${a.arg()}, ${b.arg()})")
 
-/// What `box` gives, for the types it takes.
+/// `pg.box` takes one argument: `Circle`, `Point`, `Polygon` or `(Point, Point)`.
 pub trait OfBox[U2, R] {}
 impl OfBox[Absent, Box] for Circle {}
 impl OfBox[Absent, Box] for Point {}
@@ -528,7 +530,7 @@ pub fn cashsmaller[A: Arg[V1], B: Arg[V2], V1: Nul[Money, Never, N1], V2: Nul[Mo
 /// `cbrt`: cube root.
 pub fn cbrt[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"cbrt(${a.arg()})")
 
-/// What `ceil` gives, for the types it takes.
+/// `pg.ceil` takes one argument: `Decimal` or `Float`.
 pub trait OfCeil[R] {}
 impl OfCeil[Decimal] for Decimal {}
 impl OfCeil[Float] for Float {}
@@ -536,7 +538,7 @@ impl OfCeil[Float] for Float {}
 /// `ceil`: nearest integer >= value.
 pub fn ceil[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfCeil[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"ceil(${a.arg()})")
 
-/// What `ceiling` gives, for the types it takes.
+/// `pg.ceiling` takes one argument: `Decimal` or `Float`.
 pub trait OfCeiling[R] {}
 impl OfCeiling[Decimal] for Decimal {}
 impl OfCeiling[Float] for Float {}
@@ -544,7 +546,7 @@ impl OfCeiling[Float] for Float {}
 /// `ceiling`: nearest integer >= value.
 pub fn ceiling[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfCeiling[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"ceiling(${a.arg()})")
 
-/// What `center` gives, for the types it takes.
+/// `pg.center` takes one argument: `Box` or `Circle`.
 pub trait OfCenter[R] {}
 impl OfCenter[Point] for Box {}
 impl OfCenter[Point] for Circle {}
@@ -558,7 +560,7 @@ pub fn chr[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a: A
 /// `cidr`: convert inet to cidr.
 pub fn cidr[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Cidr, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"cidr(${a.arg()})")
 
-/// What `circle` gives, for the types it takes.
+/// `pg.circle` takes one argument: `Box`, `Polygon` or `(Point, Float)`.
 pub trait OfCircle[U2, R] {}
 impl OfCircle[Absent, Circle] for Box {}
 impl OfCircle[Absent, Circle] for Polygon {}
@@ -627,7 +629,7 @@ pub fn current_schema() -> db.Expr[String] = db.expr(t"current_schema()")
 /// `current_schemas`: current schema search list.
 pub fn current_schemas[A: Arg[V1], V1: Nul[Bool, Never, N1], N1: Done[Array[String], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"current_schemas(${a.arg()})")
 
-/// What `current_setting` gives, for the types it takes.
+/// `pg.current_setting` takes one argument: `String` or `(String, Bool)`.
 pub trait OfCurrentSetting[U2, R] {}
 impl OfCurrentSetting[Absent, String] for String {}
 impl OfCurrentSetting[Bool, String] for String {}
@@ -647,7 +649,7 @@ pub fn database_to_xml_and_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul
 /// `database_to_xmlschema`: map database structure to XML Schema.
 pub fn database_to_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[Bool, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[String, N2, N3], N1, N2, N3: Done[Xml, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"database_to_xmlschema(${a.arg()}, ${b.arg()}, ${c.arg()})")
 
-/// What `date` gives, for the types it takes.
+/// `pg.date` takes one argument: `DateTime` or `Time`.
 pub trait OfDate[R] {}
 impl OfDate[Date] for DateTime {}
 impl OfDate[Date] for Time {}
@@ -655,7 +657,7 @@ impl OfDate[Date] for Time {}
 /// `date`: convert timestamp to date.
 pub fn date[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfDate[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"date(${a.arg()})")
 
-/// What `date_add` gives, for the types it takes.
+/// `pg.date_add` takes one argument: `(Time, Interval)` or `(Time, Interval, String)`.
 pub trait OfDateAdd[U2, U3, R] {}
 impl OfDateAdd[Interval, Absent, Time] for Time {}
 impl OfDateAdd[Interval, String, Time] for Time {}
@@ -666,7 +668,7 @@ pub fn date_add[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U
   db.expr(called("date_add", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `date_bin` gives, for the types it takes.
+/// `pg.date_bin` takes 3 arguments: `Interval, DateTime, DateTime` or `Interval, Time, Time`.
 pub trait OfDateBin[U2, U3, R] {}
 impl OfDateBin[DateTime, DateTime, DateTime] for Interval {}
 impl OfDateBin[Time, Time, Time] for Interval {}
@@ -680,7 +682,7 @@ pub fn date_cmp_timestamp[A: Arg[V1], B: Arg[V2], V1: Nul[Date, Never, N1], V2: 
 /// `date_cmp_timestamptz`: less-equal-greater.
 pub fn date_cmp_timestamptz[A: Arg[V1], B: Arg[V2], V1: Nul[Date, Never, N1], V2: Nul[Time, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"date_cmp_timestamptz(${a.arg()}, ${b.arg()})")
 
-/// What `date_part` gives, for the types it takes.
+/// `pg.date_part` takes 2 arguments: `String, Date`, `String, DateTime`, `String, Interval`, `String, Time` or `String, TimeOfDay`.
 pub trait OfDatePart[U2, R] {}
 impl OfDatePart[Date, Float] for String {}
 impl OfDatePart[DateTime, Float] for String {}
@@ -691,7 +693,7 @@ impl OfDatePart[TimeOfDay, Float] for String {}
 /// `date_part`: extract field from date.
 pub fn date_part[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfDatePart[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"date_part(${a.arg()}, ${b.arg()})")
 
-/// What `date_subtract` gives, for the types it takes.
+/// `pg.date_subtract` takes one argument: `(Time, Interval)` or `(Time, Interval, String)`.
 pub trait OfDateSubtract[U2, U3, R] {}
 impl OfDateSubtract[Interval, Absent, Time] for Time {}
 impl OfDateSubtract[Interval, String, Time] for Time {}
@@ -702,7 +704,7 @@ pub fn date_subtract[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: 
   db.expr(called("date_subtract", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `date_trunc` gives, for the types it takes.
+/// `pg.date_trunc` takes one argument: `(String, DateTime)`, `(String, Interval)`, `(String, Time)` or `(String, Time, String)`.
 pub trait OfDateTrunc[U2, U3, R] {}
 impl OfDateTrunc[DateTime, Absent, DateTime] for String {}
 impl OfDateTrunc[Interval, Absent, Interval] for String {}
@@ -760,7 +762,7 @@ pub fn erfc[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a:
 /// `every`: boolean-and aggregate.
 pub fn every[A: Arg[V1], V1: Nul[Bool, Never, N1], N1](a: A) -> db.Expr[Option[Bool]] = db.expr(t"every(${a.arg()})")
 
-/// What `exp` gives, for the types it takes.
+/// `pg.exp` takes one argument: `Decimal` or `Float`.
 pub trait OfExp[R] {}
 impl OfExp[Decimal] for Decimal {}
 impl OfExp[Float] for Float {}
@@ -774,7 +776,7 @@ pub fn factorial[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[Decimal, Out], Ou
 /// `family`: address family (4 for IPv4, 6 for IPv6).
 pub fn family[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"family(${a.arg()})")
 
-/// What `floor` gives, for the types it takes.
+/// `pg.floor` takes one argument: `Decimal` or `Float`.
 pub trait OfFloor[R] {}
 impl OfFloor[Decimal] for Decimal {}
 impl OfFloor[Float] for Float {}
@@ -788,7 +790,7 @@ pub fn format[A: Arg[V1], V1: Nul[String, Never, N1], N1](a: A) -> db.Expr[Optio
 /// `gamma`, since Postgres 18: gamma function.
 pub fn gamma[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"gamma(${a.arg()})")
 
-/// What `gcd` gives, for the types it takes.
+/// `pg.gcd` takes 2 arguments: `Decimal, Decimal` or `Int, Int`.
 pub trait OfGcd[U2, R] {}
 impl OfGcd[Decimal, Decimal] for Decimal {}
 impl OfGcd[Int, Int] for Int {}
@@ -799,7 +801,7 @@ pub fn gcd[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], 
 /// `gen_random_uuid`: generate random UUID.
 pub fn gen_random_uuid() -> db.Expr[uuid.Uuid] = db.expr(t"gen_random_uuid()")
 
-/// What `get_bit` gives, for the types it takes.
+/// `pg.get_bit` takes 2 arguments: `Bit, Int` or `Bytes, Int`.
 pub trait OfGetBit[U2, R] {}
 impl OfGetBit[Int, Int] for Bit {}
 impl OfGetBit[Int, Int] for Bytes {}
@@ -831,7 +833,7 @@ pub fn hostmask[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Inet, Out], Out](
 /// `icu_unicode_version`, since Postgres 17: Unicode version used by ICU, if enabled.
 pub fn icu_unicode_version() -> db.Expr[String] = db.expr(t"icu_unicode_version()")
 
-/// What `in_range` gives, for the types it takes.
+/// `pg.in_range` takes 5 arguments: `Date, Date, Interval, Bool, Bool`, `DateTime, DateTime, Interval, Bool, Bool`, `Decimal, Decimal, Decimal, Bool, Bool`, `Float, Float, Float, Bool, Bool`, `Int, Int, Int, Bool, Bool`, `Interval, Interval, Interval, Bool, Bool`, `Time, Time, Interval, Bool, Bool` or `TimeOfDay, TimeOfDay, Interval, Bool, Bool`.
 pub trait OfInRange[U2, U3, U4, U5, R] {}
 impl OfInRange[Date, Interval, Bool, Bool, Bool] for Date {}
 impl OfInRange[DateTime, Interval, Bool, Bool, Bool] for DateTime {}
@@ -872,7 +874,7 @@ pub fn is_normalized[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul
 /// `isclosed`: path closed?.
 pub fn isclosed[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"isclosed(${a.arg()})")
 
-/// What `isfinite` gives, for the types it takes.
+/// `pg.isfinite` takes one argument: `Date`, `DateTime`, `Interval` or `Time`.
 pub trait OfIsfinite[R] {}
 impl OfIsfinite[Bool] for Date {}
 impl OfIsfinite[Bool] for DateTime {}
@@ -882,7 +884,7 @@ impl OfIsfinite[Bool] for Time {}
 /// `isfinite`: finite date?.
 pub fn isfinite[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfIsfinite[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"isfinite(${a.arg()})")
 
-/// What `ishorizontal` gives, for the types it takes.
+/// `pg.ishorizontal` takes one argument: `Line`, `Lseg` or `(Point, Point)`.
 pub trait OfIshorizontal[U2, R] {}
 impl OfIshorizontal[Absent, Bool] for Line {}
 impl OfIshorizontal[Absent, Bool] for Lseg {}
@@ -897,7 +899,7 @@ pub fn ishorizontal[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N
 /// `isopen`: path open?.
 pub fn isopen[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"isopen(${a.arg()})")
 
-/// What `isparallel` gives, for the types it takes.
+/// `pg.isparallel` takes 2 arguments: `Line, Line` or `Lseg, Lseg`.
 pub trait OfIsparallel[U2, R] {}
 impl OfIsparallel[Line, Bool] for Line {}
 impl OfIsparallel[Lseg, Bool] for Lseg {}
@@ -905,7 +907,7 @@ impl OfIsparallel[Lseg, Bool] for Lseg {}
 /// `isparallel`: parallel.
 pub fn isparallel[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfIsparallel[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"isparallel(${a.arg()}, ${b.arg()})")
 
-/// What `isperp` gives, for the types it takes.
+/// `pg.isperp` takes 2 arguments: `Line, Line` or `Lseg, Lseg`.
 pub trait OfIsperp[U2, R] {}
 impl OfIsperp[Line, Bool] for Line {}
 impl OfIsperp[Lseg, Bool] for Lseg {}
@@ -913,7 +915,7 @@ impl OfIsperp[Lseg, Bool] for Lseg {}
 /// `isperp`: perpendicular.
 pub fn isperp[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfIsperp[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"isperp(${a.arg()}, ${b.arg()})")
 
-/// What `isvertical` gives, for the types it takes.
+/// `pg.isvertical` takes one argument: `Line`, `Lseg` or `(Point, Point)`.
 pub trait OfIsvertical[U2, R] {}
 impl OfIsvertical[Absent, Bool] for Line {}
 impl OfIsvertical[Absent, Bool] for Lseg {}
@@ -940,7 +942,7 @@ pub fn json_build_array() -> db.Expr[json.Value] = db.expr(t"json_build_array()"
 /// `json_build_object`: build an empty json object.
 pub fn json_build_object() -> db.Expr[json.Value] = db.expr(t"json_build_object()")
 
-/// What `json_object` gives, for the types it takes.
+/// `pg.json_object` takes one argument: `Array[String]` or `(Array[String], Array[String])`.
 pub trait OfJsonObject[U2, R] {}
 impl OfJsonObject[Absent, json.Value] for Array[String] {}
 impl OfJsonObject[Array[String], json.Value] for Array[String] {}
@@ -954,7 +956,7 @@ pub fn json_object[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1
 /// `json_strip_nulls`, since Postgres 18: remove object fields with null values from json.
 pub fn json_strip_nulls[A: Arg[V1], B: Arg[V2], V1: Nul[json.Value, Never, N1], V2: Nul[Bool, N1, N2], N1, N2: Done[json.Value, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"json_strip_nulls(cast(${a.arg()} as json), ${b.arg()})")
 
-/// What `json_to_tsvector` gives, for the types it takes.
+/// `pg.json_to_tsvector` takes one argument: `(json.Value, json.Value)` or `(RegConfig, json.Value, json.Value)`.
 pub trait OfJsonToTsvector[U2, U3, R] {}
 impl OfJsonToTsvector[json.Value, Absent, TsVector] for json.Value {}
 impl OfJsonToTsvector[json.Value, json.Value, TsVector] for RegConfig {}
@@ -986,7 +988,7 @@ pub fn jsonb_build_object() -> db.Expr[json.Value] = db.expr(t"jsonb_build_objec
 /// `jsonb_insert`: Insert value into a jsonb.
 pub fn jsonb_insert[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[Array[String], N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_insert(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
-/// What `jsonb_object` gives, for the types it takes.
+/// `pg.jsonb_object` takes one argument: `Array[String]` or `(Array[String], Array[String])`.
 pub trait OfJsonbObject[U2, R] {}
 impl OfJsonbObject[Absent, json.Value] for Array[String] {}
 impl OfJsonbObject[Array[String], json.Value] for Array[String] {}
@@ -1033,7 +1035,7 @@ pub fn jsonb_set_lax[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5],
 /// `jsonb_strip_nulls`, since Postgres 18: remove object fields with null values from jsonb.
 pub fn jsonb_strip_nulls[A: Arg[V1], B: Arg[V2], V1: Nul[json.Value, Never, N1], V2: Nul[Bool, N1, N2], N1, N2: Done[json.Value, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"jsonb_strip_nulls(${a.arg()}, ${b.arg()})")
 
-/// What `jsonb_to_tsvector` gives, for the types it takes.
+/// `pg.jsonb_to_tsvector` takes one argument: `(json.Value, json.Value)` or `(RegConfig, json.Value, json.Value)`.
 pub trait OfJsonbToTsvector[U2, U3, R] {}
 impl OfJsonbToTsvector[json.Value, Absent, TsVector] for json.Value {}
 impl OfJsonbToTsvector[json.Value, json.Value, TsVector] for RegConfig {}
@@ -1059,7 +1061,7 @@ pub fn justify_interval[A: Arg[V1], V1: Nul[Interval, Never, N1], N1: Done[Inter
 /// `lastval`: current value from last used sequence.
 pub fn lastval() -> db.Expr[Int] = db.expr(t"lastval()")
 
-/// What `lcm` gives, for the types it takes.
+/// `pg.lcm` takes 2 arguments: `Decimal, Decimal` or `Int, Int`.
 pub trait OfLcm[U2, R] {}
 impl OfLcm[Decimal, Decimal] for Decimal {}
 impl OfLcm[Int, Int] for Int {}
@@ -1070,7 +1072,7 @@ pub fn lcm[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], 
 /// `left`: extract the first n characters.
 pub fn left[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"left(${a.arg()}, cast(${b.arg()} as integer))")
 
-/// What `length` gives, for the types it takes.
+/// `pg.length` takes one argument: `Bit`, `Bytes`, `Lseg`, `Path`, `String`, `TsVector` or `(Bytes, String)`.
 pub trait OfLength[U2, R] {}
 impl OfLength[Absent, Int] for Bit {}
 impl OfLength[Absent, Int] for Bytes {}
@@ -1089,7 +1091,7 @@ pub fn length[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2
 /// `lgamma`, since Postgres 18: natural logarithm of absolute value of gamma function.
 pub fn lgamma[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"lgamma(${a.arg()})")
 
-/// What `like` gives, for the types it takes.
+/// `pg.like` takes 2 arguments: `Bytes, Bytes` or `String, String`.
 pub trait OfLike[U2, R] {}
 impl OfLike[Bytes, Bool] for Bytes {}
 impl OfLike[String, Bool] for String {}
@@ -1097,7 +1099,7 @@ impl OfLike[String, Bool] for String {}
 /// `like`: matches LIKE expression.
 pub fn like[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfLike[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"like(${a.arg()}, ${b.arg()})")
 
-/// What `like_escape` gives, for the types it takes.
+/// `pg.like_escape` takes 2 arguments: `Bytes, Bytes` or `String, String`.
 pub trait OfLikeEscape[U2, R] {}
 impl OfLikeEscape[Bytes, Bytes] for Bytes {}
 impl OfLikeEscape[String, String] for String {}
@@ -1108,7 +1110,7 @@ pub fn like_escape[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N
 /// `line`: construct line from points.
 pub fn line[A: Arg[V1], B: Arg[V2], V1: Nul[Point, Never, N1], V2: Nul[Point, N1, N2], N1, N2: Done[Line, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"line(${a.arg()}, ${b.arg()})")
 
-/// What `ln` gives, for the types it takes.
+/// `pg.ln` takes one argument: `Decimal` or `Float`.
 pub trait OfLn[R] {}
 impl OfLn[Decimal] for Decimal {}
 impl OfLn[Float] for Float {}
@@ -1116,7 +1118,7 @@ impl OfLn[Float] for Float {}
 /// `ln`: natural logarithm.
 pub fn ln[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfLn[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"ln(${a.arg()})")
 
-/// What `log` gives, for the types it takes.
+/// `pg.log` takes one argument: `Decimal`, `Float` or `(Decimal, Decimal)`.
 pub trait OfLog[U2, R] {}
 impl OfLog[Absent, Decimal] for Decimal {}
 impl OfLog[Absent, Float] for Float {}
@@ -1128,7 +1130,7 @@ pub fn log[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: N
   db.expr(called("log", [a.part(), b.part()], []))
 }
 
-/// What `log10` gives, for the types it takes.
+/// `pg.log10` takes one argument: `Decimal` or `Float`.
 pub trait OfLog10[R] {}
 impl OfLog10[Decimal] for Decimal {}
 impl OfLog10[Float] for Float {}
@@ -1145,7 +1147,7 @@ pub fn lower[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out]
 /// `lowrite`: large object write.
 pub fn lowrite[A: Arg[V1], B: Arg[V2], V1: Nul[Int, Never, N1], V2: Nul[Bytes, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"lowrite(cast(${a.arg()} as integer), ${b.arg()})")
 
-/// What `lpad` gives, for the types it takes.
+/// `pg.lpad` takes one argument: `(String, Int)` or `(String, Int, String)`.
 pub trait OfLpad[U2, U3, R] {}
 impl OfLpad[Int, Absent, String] for String {}
 impl OfLpad[Int, String, String] for String {}
@@ -1156,7 +1158,7 @@ pub fn lpad[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, N
   db.expr(called("lpad", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", ""]]))
 }
 
-/// What `lseg` gives, for the types it takes.
+/// `pg.lseg` takes one argument: `Box` or `(Point, Point)`.
 pub trait OfLseg[U2, R] {}
 impl OfLseg[Absent, Lseg] for Box {}
 impl OfLseg[Point, Lseg] for Point {}
@@ -1167,7 +1169,7 @@ pub fn lseg[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: 
   db.expr(called("lseg", [a.part(), b.part()], []))
 }
 
-/// What `ltrim` gives, for the types it takes.
+/// `pg.ltrim` takes one argument: `String`, `(Bytes, Bytes)` or `(String, String)`.
 pub trait OfLtrim[U2, R] {}
 impl OfLtrim[Absent, String] for String {}
 impl OfLtrim[Bytes, Bytes] for Bytes {}
@@ -1197,7 +1199,7 @@ pub fn make_timestamptz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V
 /// `masklen`: netmask length.
 pub fn masklen[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"masklen(${a.arg()})")
 
-/// What `max` gives, for the types it takes.
+/// `pg.max` takes one argument: `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
 pub trait OfMax[R] {}
 impl OfMax[Bytes] for Bytes {}
 impl OfMax[Date] for Date {}
@@ -1215,7 +1217,7 @@ impl OfMax[TimeOfDay] for TimeOfDay {}
 /// `max`: maximum value of all bytea input values.
 pub fn max[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMax[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"max(${a.arg()})")
 
-/// What `md5` gives, for the types it takes.
+/// `pg.md5` takes one argument: `Bytes` or `String`.
 pub trait OfMd5[R] {}
 impl OfMd5[String] for Bytes {}
 impl OfMd5[String] for String {}
@@ -1223,7 +1225,7 @@ impl OfMd5[String] for String {}
 /// `md5`: MD5 hash.
 pub fn md5[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMd5[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"md5(${a.arg()})")
 
-/// What `min` gives, for the types it takes.
+/// `pg.min` takes one argument: `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
 pub trait OfMin[R] {}
 impl OfMin[Bytes] for Bytes {}
 impl OfMin[Date] for Date {}
@@ -1244,7 +1246,7 @@ pub fn min[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMin[R], N1, R](a: A) -> db.
 /// `min_scale`: minimum scale needed to represent the value.
 pub fn min_scale[A: Arg[V1], V1: Nul[Decimal, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"min_scale(${a.arg()})")
 
-/// What `mod` gives, for the types it takes.
+/// `pg.mod` takes 2 arguments: `Decimal, Decimal` or `Int, Int`.
 pub trait OfMod[U2, R] {}
 impl OfMod[Decimal, Decimal] for Decimal {}
 impl OfMod[Int, Int] for Int {}
@@ -1252,7 +1254,7 @@ impl OfMod[Int, Int] for Int {}
 /// `mod`: modulus.
 pub fn mod[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfMod[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"mod(${a.arg()}, ${b.arg()})")
 
-/// What `money` gives, for the types it takes.
+/// `pg.money` takes one argument: `Decimal` or `Int`.
 pub trait OfMoney[R] {}
 impl OfMoney[Money] for Decimal {}
 impl OfMoney[Money] for Int {}
@@ -1266,7 +1268,7 @@ pub fn netmask[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Inet, Out], Out](a
 /// `network`: network part of address.
 pub fn network[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Cidr, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"network(${a.arg()})")
 
-/// What `notlike` gives, for the types it takes.
+/// `pg.notlike` takes 2 arguments: `Bytes, Bytes` or `String, String`.
 pub trait OfNotlike[U2, R] {}
 impl OfNotlike[Bytes, Bool] for Bytes {}
 impl OfNotlike[String, Bool] for String {}
@@ -1277,7 +1279,7 @@ pub fn notlike[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N
 /// `now`: current transaction time.
 pub fn now() -> db.Expr[Time] = db.expr(t"now()")
 
-/// What `npoints` gives, for the types it takes.
+/// `pg.npoints` takes one argument: `Path` or `Polygon`.
 pub trait OfNpoints[R] {}
 impl OfNpoints[Int] for Path {}
 impl OfNpoints[Int] for Polygon {}
@@ -1291,7 +1293,7 @@ pub fn numnode[A: Arg[V1], V1: Nul[TsQuery, Never, N1], N1: Done[Int, Out], Out]
 /// `numrange_subdiff`: float8 difference of two numeric values.
 pub fn numrange_subdiff[A: Arg[V1], B: Arg[V2], V1: Nul[Decimal, Never, N1], V2: Nul[Decimal, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"numrange_subdiff(${a.arg()}, ${b.arg()})")
 
-/// What `octet_length` gives, for the types it takes.
+/// `pg.octet_length` takes one argument: `Bit`, `Bytes` or `String`.
 pub trait OfOctetLength[R] {}
 impl OfOctetLength[Int] for Bit {}
 impl OfOctetLength[Int] for Bytes {}
@@ -1300,7 +1302,7 @@ impl OfOctetLength[Int] for String {}
 /// `octet_length`: octet length.
 pub fn octet_length[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfOctetLength[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"octet_length(${a.arg()})")
 
-/// What `overlaps` gives, for the types it takes.
+/// `pg.overlaps` takes 4 arguments: `DateTime, DateTime, DateTime, DateTime`, `DateTime, DateTime, DateTime, Interval`, `DateTime, Interval, DateTime, DateTime`, `DateTime, Interval, DateTime, Interval`, `Time, Interval, Time, Interval`, `Time, Interval, Time, Time`, `Time, Time, Time, Interval`, `Time, Time, Time, Time`, `TimeOfDay, Interval, TimeOfDay, Interval`, `TimeOfDay, Interval, TimeOfDay, TimeOfDay`, `TimeOfDay, TimeOfDay, TimeOfDay, Interval` or `TimeOfDay, TimeOfDay, TimeOfDay, TimeOfDay`.
 pub trait OfOverlaps[U2, U3, U4, R] {}
 impl OfOverlaps[DateTime, DateTime, DateTime, Bool] for DateTime {}
 impl OfOverlaps[DateTime, DateTime, Interval, Bool] for DateTime {}
@@ -1318,7 +1320,7 @@ impl OfOverlaps[TimeOfDay, TimeOfDay, TimeOfDay, Bool] for TimeOfDay {}
 /// `overlaps`: intervals overlap?.
 pub fn overlaps[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], U1: OfOverlaps[U2, U3, U4, R], U2, U3, U4, N1, N2, N3, N4, R](a: A, b: B, c: C, d: D) -> db.Expr[Option[R]] = db.expr(t"overlaps(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
-/// What `overlay` gives, for the types it takes.
+/// `pg.overlay` takes one argument: `(Bit, Bit, Int)`, `(Bytes, Bytes, Int)`, `(String, String, Int)`, `(Bit, Bit, Int, Int)`, `(Bytes, Bytes, Int, Int)` or `(String, String, Int, Int)`.
 pub trait OfOverlay[U2, U3, U4, R] {}
 impl OfOverlay[Bit, Int, Absent, Bit] for Bit {}
 impl OfOverlay[Bytes, Int, Absent, Bytes] for Bytes {}
@@ -1342,7 +1344,7 @@ pub fn path[A: Arg[V1], V1: Nul[Polygon, Never, N1], N1: Done[Path, Out], Out](a
 /// `pclose`: close path.
 pub fn pclose[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Path, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"pclose(${a.arg()})")
 
-/// What `phraseto_tsquery` gives, for the types it takes.
+/// `pg.phraseto_tsquery` takes one argument: `String` or `(RegConfig, String)`.
 pub trait OfPhrasetoTsquery[U2, R] {}
 impl OfPhrasetoTsquery[Absent, TsQuery] for String {}
 impl OfPhrasetoTsquery[String, TsQuery] for RegConfig {}
@@ -1356,7 +1358,7 @@ pub fn phraseto_tsquery[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Neve
 /// `pi`: PI.
 pub fn pi() -> db.Expr[Float] = db.expr(t"pi()")
 
-/// What `plainto_tsquery` gives, for the types it takes.
+/// `pg.plainto_tsquery` takes one argument: `String` or `(RegConfig, String)`.
 pub trait OfPlaintoTsquery[U2, R] {}
 impl OfPlaintoTsquery[Absent, TsQuery] for String {}
 impl OfPlaintoTsquery[String, TsQuery] for RegConfig {}
@@ -1367,7 +1369,7 @@ pub fn plainto_tsquery[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never
   db.expr(called("plainto_tsquery", [a.part(), b.part()], []))
 }
 
-/// What `point` gives, for the types it takes.
+/// `pg.point` takes one argument: `Box`, `Circle`, `Lseg`, `Polygon` or `(Float, Float)`.
 pub trait OfPoint[U2, R] {}
 impl OfPoint[Absent, Point] for Box {}
 impl OfPoint[Absent, Point] for Circle {}
@@ -1381,7 +1383,7 @@ pub fn point[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2:
   db.expr(called("point", [a.part(), b.part()], []))
 }
 
-/// What `polygon` gives, for the types it takes.
+/// `pg.polygon` takes one argument: `Box`, `Circle`, `Path` or `(Int, Circle)`.
 pub trait OfPolygon[U2, R] {}
 impl OfPolygon[Absent, Polygon] for Box {}
 impl OfPolygon[Absent, Polygon] for Circle {}
@@ -1397,7 +1399,7 @@ pub fn polygon[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V
 /// `popen`: open path.
 pub fn popen[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Path, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"popen(${a.arg()})")
 
-/// What `pow` gives, for the types it takes.
+/// `pg.pow` takes 2 arguments: `Decimal, Decimal` or `Float, Float`.
 pub trait OfPow[U2, R] {}
 impl OfPow[Decimal, Decimal] for Decimal {}
 impl OfPow[Float, Float] for Float {}
@@ -1405,7 +1407,7 @@ impl OfPow[Float, Float] for Float {}
 /// `pow`: exponentiation.
 pub fn pow[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfPow[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"pow(${a.arg()}, ${b.arg()})")
 
-/// What `power` gives, for the types it takes.
+/// `pg.power` takes 2 arguments: `Decimal, Decimal` or `Float, Float`.
 pub trait OfPower[U2, R] {}
 impl OfPower[Decimal, Decimal] for Decimal {}
 impl OfPower[Float, Float] for Float {}
@@ -1449,7 +1451,7 @@ pub fn random_normal[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[
 /// `regconfigsend`: I/O.
 pub fn regconfigsend[A: Arg[V1], V1: Nul[RegConfig, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"regconfigsend(${a.arg()})")
 
-/// What `regexp_count` gives, for the types it takes.
+/// `pg.regexp_count` takes one argument: `(String, String)`, `(String, String, Int)` or `(String, String, Int, String)`.
 pub trait OfRegexpCount[U2, U3, U4, R] {}
 impl OfRegexpCount[String, Absent, Absent, Int] for String {}
 impl OfRegexpCount[String, Int, Absent, Int] for String {}
@@ -1461,7 +1463,7 @@ pub fn regexp_count[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D:
   db.expr(called("regexp_count", [a.part(), b.part(), c.part(), d.part()], [["", "", "integer"], ["", "", "integer", ""]]))
 }
 
-/// What `regexp_instr` gives, for the types it takes.
+/// `pg.regexp_instr` takes one argument: `(String, String)`, `(String, String, Int)`, `(String, String, Int, Int)`, `(String, String, Int, Int, Int)` or `(String, String, Int, Int, Int, String)`.
 pub trait OfRegexpInstr[U2, U3, U4, U5, U6, R] {}
 impl OfRegexpInstr[String, Absent, Absent, Absent, Absent, Int] for String {}
 impl OfRegexpInstr[String, Int, Absent, Absent, Absent, Int] for String {}
@@ -1475,7 +1477,7 @@ pub fn regexp_instr[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg[V
   db.expr(called("regexp_instr", [a.part(), b.part(), c.part(), d.part(), e.part(), f.part()], [["", "", "integer"], ["", "", "integer", "integer"], ["", "", "integer", "integer", "integer"], ["", "", "integer", "integer", "integer", ""]]))
 }
 
-/// What `regexp_like` gives, for the types it takes.
+/// `pg.regexp_like` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfRegexpLike[U2, U3, R] {}
 impl OfRegexpLike[String, Absent, Bool] for String {}
 impl OfRegexpLike[String, String, Bool] for String {}
@@ -1486,7 +1488,7 @@ pub fn regexp_like[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nu
   db.expr(called("regexp_like", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `regexp_match` gives, for the types it takes.
+/// `pg.regexp_match` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfRegexpMatch[U2, U3, R] {}
 impl OfRegexpMatch[String, Absent, Option[Array[String]]] for String {}
 impl OfRegexpMatch[String, String, Option[Array[String]]] for String {}
@@ -1497,7 +1499,7 @@ pub fn regexp_match[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: N
   db.expr(called("regexp_match", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `regexp_replace` gives, for the types it takes.
+/// `pg.regexp_replace` takes one argument: `(String, String, String)`, `(String, String, String, Int)`, `(String, String, String, Int, Int)` or `(String, String, String, Int, Int, String)`.
 pub trait OfRegexpReplace[U2, U3, U4, U5, U6, R] {}
 impl OfRegexpReplace[String, String, Absent, Absent, Absent, String] for String {}
 impl OfRegexpReplace[String, String, Int, Absent, Absent, String] for String {}
@@ -1510,7 +1512,7 @@ pub fn regexp_replace[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg
   db.expr(called("regexp_replace", [a.part(), b.part(), c.part(), d.part(), e.part(), f.part()], [["", "", "", "integer"], ["", "", "", "integer", "integer"], ["", "", "", "integer", "integer", ""]]))
 }
 
-/// What `regexp_split_to_array` gives, for the types it takes.
+/// `pg.regexp_split_to_array` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfRegexpSplitToArray[U2, U3, R] {}
 impl OfRegexpSplitToArray[String, Absent, Array[String]] for String {}
 impl OfRegexpSplitToArray[String, String, Array[String]] for String {}
@@ -1521,7 +1523,7 @@ pub fn regexp_split_to_array[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V
   db.expr(called("regexp_split_to_array", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `regexp_substr` gives, for the types it takes.
+/// `pg.regexp_substr` takes one argument: `(String, String)`, `(String, String, Int)`, `(String, String, Int, Int)`, `(String, String, Int, Int, String)` or `(String, String, Int, Int, String, Int)`.
 pub trait OfRegexpSubstr[U2, U3, U4, U5, U6, R] {}
 impl OfRegexpSubstr[String, Absent, Absent, Absent, Absent, Option[String]] for String {}
 impl OfRegexpSubstr[String, Int, Absent, Absent, Absent, Option[String]] for String {}
@@ -1568,7 +1570,7 @@ pub fn repeat[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N
 /// `replace`: replace all occurrences in string of old_substr with new_substr.
 pub fn replace[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], V3: Nul[String, N2, N3], N1, N2, N3: Done[String, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"replace(${a.arg()}, ${b.arg()}, ${c.arg()})")
 
-/// What `reverse` gives, for the types it takes.
+/// `pg.reverse` takes one argument: `Bytes` or `String`.
 pub trait OfReverse[R] {}
 impl OfReverse[Bytes] for Bytes {}
 impl OfReverse[String] for String {}
@@ -1579,7 +1581,7 @@ pub fn reverse[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfReverse[R], N1: Done[R,
 /// `right`: extract the last n characters.
 pub fn right[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"right(${a.arg()}, cast(${b.arg()} as integer))")
 
-/// What `round` gives, for the types it takes.
+/// `pg.round` takes one argument: `Decimal`, `Float` or `(Decimal, Int)`.
 pub trait OfRound[U2, R] {}
 impl OfRound[Absent, Decimal] for Decimal {}
 impl OfRound[Absent, Float] for Float {}
@@ -1594,7 +1596,7 @@ pub fn round[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2:
 /// `row_security_active`: row security for current context active on table by table name.
 pub fn row_security_active[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"row_security_active(${a.arg()})")
 
-/// What `rpad` gives, for the types it takes.
+/// `pg.rpad` takes one argument: `(String, Int)` or `(String, Int, String)`.
 pub trait OfRpad[U2, U3, R] {}
 impl OfRpad[Int, Absent, String] for String {}
 impl OfRpad[Int, String, String] for String {}
@@ -1605,7 +1607,7 @@ pub fn rpad[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, N
   db.expr(called("rpad", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", ""]]))
 }
 
-/// What `rtrim` gives, for the types it takes.
+/// `pg.rtrim` takes one argument: `String`, `(Bytes, Bytes)` or `(String, String)`.
 pub trait OfRtrim[U2, R] {}
 impl OfRtrim[Absent, String] for String {}
 impl OfRtrim[Bytes, Bytes] for Bytes {}
@@ -1629,7 +1631,7 @@ pub fn schema_to_xml_and_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4
 /// `schema_to_xmlschema`: map schema structure to XML Schema.
 pub fn schema_to_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xmlschema(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
-/// What `set_bit` gives, for the types it takes.
+/// `pg.set_bit` takes 3 arguments: `Bit, Int, Int` or `Bytes, Int, Int`.
 pub trait OfSetBit[U2, U3, R] {}
 impl OfSetBit[Int, Int, Bit] for Bit {}
 impl OfSetBit[Int, Int, Bytes] for Bytes {}
@@ -1643,7 +1645,7 @@ pub fn set_byte[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[Bytes, Never, N1], V
 /// `set_config`: SET X as a function.
 pub fn set_config[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], V3: Nul[Bool, N2, N3], N1, N2, N3](a: A, b: B, c: C) -> db.Expr[Option[String]] = db.expr(t"set_config(${a.arg()}, ${b.arg()}, ${c.arg()})")
 
-/// What `set_masklen` gives, for the types it takes.
+/// `pg.set_masklen` takes 2 arguments: `Cidr, Int` or `Inet, Int`.
 pub trait OfSetMasklen[U2, R] {}
 impl OfSetMasklen[Int, Cidr] for Cidr {}
 impl OfSetMasklen[Int, Inet] for Inet {}
@@ -1663,7 +1665,7 @@ pub fn sha384[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Bytes, Out], Out](
 /// `sha512`: SHA-512 hash.
 pub fn sha512[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"sha512(${a.arg()})")
 
-/// What `sign` gives, for the types it takes.
+/// `pg.sign` takes one argument: `Decimal` or `Float`.
 pub trait OfSign[R] {}
 impl OfSign[Decimal] for Decimal {}
 impl OfSign[Float] for Float {}
@@ -1674,7 +1676,7 @@ pub fn sign[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfSign[R], N1: Done[R, Out],
 /// `similar_escape`: convert SQL regexp pattern to POSIX style.
 pub fn similar_escape[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[String]] = db.expr(t"similar_escape(${a.arg()}, ${b.arg()})")
 
-/// What `similar_to_escape` gives, for the types it takes.
+/// `pg.similar_to_escape` takes one argument: `String` or `(String, String)`.
 pub trait OfSimilarToEscape[U2, R] {}
 impl OfSimilarToEscape[Absent, String] for String {}
 impl OfSimilarToEscape[String, String] for String {}
@@ -1700,7 +1702,7 @@ pub fn slope[A: Arg[V1], B: Arg[V2], V1: Nul[Point, Never, N1], V2: Nul[Point, N
 /// `split_part`: split string by field_sep and return field_num.
 pub fn split_part[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], V3: Nul[Int, N2, N3], N1, N2, N3: Done[String, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"split_part(${a.arg()}, ${b.arg()}, cast(${c.arg()} as integer))")
 
-/// What `sqrt` gives, for the types it takes.
+/// `pg.sqrt` takes one argument: `Decimal` or `Float`.
 pub trait OfSqrt[R] {}
 impl OfSqrt[Decimal] for Decimal {}
 impl OfSqrt[Float] for Float {}
@@ -1714,7 +1716,7 @@ pub fn starts_with[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[S
 /// `statement_timestamp`: current statement time.
 pub fn statement_timestamp() -> db.Expr[Time] = db.expr(t"statement_timestamp()")
 
-/// What `stddev` gives, for the types it takes.
+/// `pg.stddev` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfStddev[R] {}
 impl OfStddev[Decimal] for Decimal {}
 impl OfStddev[Float] for Float {}
@@ -1723,7 +1725,7 @@ impl OfStddev[Decimal] for Int {}
 /// `stddev`: historical alias for stddev_samp.
 pub fn stddev[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddev[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev(${a.arg()})")
 
-/// What `stddev_pop` gives, for the types it takes.
+/// `pg.stddev_pop` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfStddevPop[R] {}
 impl OfStddevPop[Decimal] for Decimal {}
 impl OfStddevPop[Float] for Float {}
@@ -1732,7 +1734,7 @@ impl OfStddevPop[Decimal] for Int {}
 /// `stddev_pop`: population standard deviation of numeric input values.
 pub fn stddev_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev_pop(${a.arg()})")
 
-/// What `stddev_samp` gives, for the types it takes.
+/// `pg.stddev_samp` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfStddevSamp[R] {}
 impl OfStddevSamp[Decimal] for Decimal {}
 impl OfStddevSamp[Float] for Float {}
@@ -1741,7 +1743,7 @@ impl OfStddevSamp[Decimal] for Int {}
 /// `stddev_samp`: sample standard deviation of numeric input values.
 pub fn stddev_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev_samp(${a.arg()})")
 
-/// What `string_agg` gives, for the types it takes.
+/// `pg.string_agg` takes 2 arguments: `Bytes, Bytes` or `String, String`.
 pub trait OfStringAgg[U2, R] {}
 impl OfStringAgg[Bytes, Bytes] for Bytes {}
 impl OfStringAgg[String, String] for String {}
@@ -1749,7 +1751,7 @@ impl OfStringAgg[String, String] for String {}
 /// `string_agg`: concatenate aggregate input into a bytea.
 pub fn string_agg[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfStringAgg[U2, R], U2, N1, N2, R](a: A, b: B) -> db.Expr[Option[R]] = db.expr(t"string_agg(${a.arg()}, ${b.arg()})")
 
-/// What `string_to_array` gives, for the types it takes.
+/// `pg.string_to_array` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfStringToArray[U2, U3, R] {}
 impl OfStringToArray[String, Absent, Array[String]] for String {}
 impl OfStringToArray[String, String, Array[String]] for String {}
@@ -1766,7 +1768,7 @@ pub fn strip[A: Arg[V1], V1: Nul[TsVector, Never, N1], N1: Done[TsVector, Out], 
 /// `strpos`: position of substring.
 pub fn strpos[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"strpos(${a.arg()}, ${b.arg()})")
 
-/// What `substr` gives, for the types it takes.
+/// `pg.substr` takes one argument: `(Bytes, Int)`, `(String, Int)`, `(Bytes, Int, Int)` or `(String, Int, Int)`.
 pub trait OfSubstr[U2, U3, R] {}
 impl OfSubstr[Int, Absent, Bytes] for Bytes {}
 impl OfSubstr[Int, Absent, String] for String {}
@@ -1779,7 +1781,7 @@ pub fn substr[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1,
   db.expr(called("substr", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", "integer"]]))
 }
 
-/// What `substring` gives, for the types it takes.
+/// `pg.substring` takes one argument: `(Bit, Int)`, `(Bytes, Int)`, `(String, Int)`, `(Bit, Int, Int)`, `(Bytes, Int, Int)` or `(String, Int, Int)`.
 pub trait OfSubstring[U2, U3, R] {}
 impl OfSubstring[Int, Absent, Bit] for Bit {}
 impl OfSubstring[Int, Absent, Bytes] for Bytes {}
@@ -1794,7 +1796,7 @@ pub fn substring[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[
   db.expr(called("substring", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", "integer"]]))
 }
 
-/// What `sum` gives, for the types it takes.
+/// `pg.sum` takes one argument: `Decimal`, `Float`, `Int`, `Interval` or `Money`.
 pub trait OfSum[R] {}
 impl OfSum[Decimal] for Decimal {}
 impl OfSum[Float] for Float {}
@@ -1823,7 +1825,7 @@ pub fn timestamp_cmp_date[A: Arg[V1], B: Arg[V2], V1: Nul[DateTime, Never, N1], 
 /// `timestamp_cmp_timestamptz`: less-equal-greater.
 pub fn timestamp_cmp_timestamptz[A: Arg[V1], B: Arg[V2], V1: Nul[DateTime, Never, N1], V2: Nul[Time, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"timestamp_cmp_timestamptz(${a.arg()}, ${b.arg()})")
 
-/// What `timestamptz` gives, for the types it takes.
+/// `pg.timestamptz` takes one argument: `Date`, `DateTime` or `(Date, TimeOfDay)`.
 pub trait OfTimestamptz[U2, R] {}
 impl OfTimestamptz[Absent, Time] for Date {}
 impl OfTimestamptz[Absent, Time] for DateTime {}
@@ -1841,7 +1843,7 @@ pub fn timestamptz_cmp_date[A: Arg[V1], B: Arg[V2], V1: Nul[Time, Never, N1], V2
 /// `timestamptz_cmp_timestamp`: less-equal-greater.
 pub fn timestamptz_cmp_timestamp[A: Arg[V1], B: Arg[V2], V1: Nul[Time, Never, N1], V2: Nul[DateTime, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"timestamptz_cmp_timestamp(${a.arg()}, ${b.arg()})")
 
-/// What `timezone` gives, for the types it takes.
+/// `pg.timezone` takes one argument: `DateTime`, `Time`, `(Interval, DateTime)`, `(Interval, Time)`, `(String, DateTime)` or `(String, Time)`.
 pub trait OfTimezone[U2, R] {}
 impl OfTimezone[Absent, Time] for DateTime {}
 impl OfTimezone[Absent, DateTime] for Time {}
@@ -1856,7 +1858,7 @@ pub fn timezone[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], 
   db.expr(called("timezone", [a.part(), b.part()], []))
 }
 
-/// What `to_ascii` gives, for the types it takes.
+/// `pg.to_ascii` takes one argument: `String` or `(String, Int)`.
 pub trait OfToAscii[U2, R] {}
 impl OfToAscii[Absent, String] for String {}
 impl OfToAscii[Int, String] for String {}
@@ -1870,7 +1872,7 @@ pub fn to_ascii[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], 
 /// `to_bin`, since Postgres 17: convert int8 number to binary.
 pub fn to_bin[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"to_bin(${a.arg()})")
 
-/// What `to_char` gives, for the types it takes.
+/// `pg.to_char` takes 2 arguments: `DateTime, String`, `Decimal, String`, `Float, String`, `Int, String`, `Interval, String` or `Time, String`.
 pub trait OfToChar[U2, R] {}
 impl OfToChar[String, Option[String]] for DateTime {}
 impl OfToChar[String, Option[String]] for Decimal {}
@@ -1903,7 +1905,7 @@ pub fn to_oct[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a
 /// `to_regtypemod`, since Postgres 17: convert type name to type modifier.
 pub fn to_regtypemod[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Option[Int], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"to_regtypemod(${a.arg()})")
 
-/// What `to_timestamp` gives, for the types it takes.
+/// `pg.to_timestamp` takes one argument: `Float` or `(String, String)`.
 pub trait OfToTimestamp[U2, R] {}
 impl OfToTimestamp[Absent, Time] for Float {}
 impl OfToTimestamp[String, Time] for String {}
@@ -1914,7 +1916,7 @@ pub fn to_timestamp[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N
   db.expr(called("to_timestamp", [a.part(), b.part()], []))
 }
 
-/// What `to_tsquery` gives, for the types it takes.
+/// `pg.to_tsquery` takes one argument: `String` or `(RegConfig, String)`.
 pub trait OfToTsquery[U2, R] {}
 impl OfToTsquery[Absent, TsQuery] for String {}
 impl OfToTsquery[String, TsQuery] for RegConfig {}
@@ -1925,7 +1927,7 @@ pub fn to_tsquery[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1]
   db.expr(called("to_tsquery", [a.part(), b.part()], []))
 }
 
-/// What `to_tsvector` gives, for the types it takes.
+/// `pg.to_tsvector` takes one argument: `String`, `json.Value`, `(RegConfig, String)` or `(RegConfig, json.Value)`.
 pub trait OfToTsvector[U2, R] {}
 impl OfToTsvector[Absent, TsVector] for String {}
 impl OfToTsvector[Absent, TsVector] for json.Value {}
@@ -1950,7 +1952,7 @@ pub fn trim_array[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[
 /// `trim_scale`: numeric with minimum scale needed to represent the value.
 pub fn trim_scale[A: Arg[V1], V1: Nul[Decimal, Never, N1], N1: Done[Decimal, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"trim_scale(${a.arg()})")
 
-/// What `trunc` gives, for the types it takes.
+/// `pg.trunc` takes one argument: `Decimal`, `Float`, `MacAddr` or `(Decimal, Int)`.
 pub trait OfTrunc[U2, R] {}
 impl OfTrunc[Absent, Decimal] for Decimal {}
 impl OfTrunc[Absent, Float] for Float {}
@@ -1963,7 +1965,7 @@ pub fn trunc[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2:
   db.expr(called("trunc", [a.part(), b.part()], [["", "integer"]]))
 }
 
-/// What `ts_delete` gives, for the types it takes.
+/// `pg.ts_delete` takes 2 arguments: `TsVector, Array[String]` or `TsVector, String`.
 pub trait OfTsDelete[U2, R] {}
 impl OfTsDelete[Array[String], TsVector] for TsVector {}
 impl OfTsDelete[String, TsVector] for TsVector {}
@@ -1971,7 +1973,7 @@ impl OfTsDelete[String, TsVector] for TsVector {}
 /// `ts_delete`: delete given lexemes.
 pub fn ts_delete[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfTsDelete[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"ts_delete(${a.arg()}, ${b.arg()})")
 
-/// What `ts_headline` gives, for the types it takes.
+/// `pg.ts_headline` takes one argument: `(String, TsQuery)`, `(json.Value, TsQuery)`, `(RegConfig, String, TsQuery)`, `(RegConfig, json.Value, TsQuery)`, `(String, TsQuery, String)`, `(json.Value, TsQuery, String)`, `(RegConfig, String, TsQuery, String)` or `(RegConfig, json.Value, TsQuery, String)`.
 pub trait OfTsHeadline[U2, U3, U4, R] {}
 impl OfTsHeadline[TsQuery, Absent, Absent, String] for String {}
 impl OfTsHeadline[TsQuery, Absent, Absent, json.Value] for json.Value {}
@@ -1988,7 +1990,7 @@ pub fn ts_headline[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: 
   db.expr(called("ts_headline", [a.part(), b.part(), c.part(), d.part()], []))
 }
 
-/// What `ts_rank` gives, for the types it takes.
+/// `pg.ts_rank` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)` or `(Array[Float], TsVector, TsQuery, Int)`.
 pub trait OfTsRank[U2, U3, U4, R] {}
 impl OfTsRank[TsQuery, Absent, Absent, Float] for TsVector {}
 impl OfTsRank[TsVector, TsQuery, Absent, Float] for Array[Float] {}
@@ -2000,7 +2002,7 @@ pub fn ts_rank[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[
   db.expr(called("ts_rank", [a.part(), b.part(), c.part(), d.part()], [["real[]", "", ""], ["real[]", "", "", "integer"]]))
 }
 
-/// What `ts_rank_cd` gives, for the types it takes.
+/// `pg.ts_rank_cd` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)` or `(Array[Float], TsVector, TsQuery, Int)`.
 pub trait OfTsRankCd[U2, U3, U4, R] {}
 impl OfTsRankCd[TsQuery, Absent, Absent, Float] for TsVector {}
 impl OfTsRankCd[TsVector, TsQuery, Absent, Float] for Array[Float] {}
@@ -2012,7 +2014,7 @@ pub fn ts_rank_cd[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: A
   db.expr(called("ts_rank_cd", [a.part(), b.part(), c.part(), d.part()], [["real[]", "", ""], ["real[]", "", "", "integer"]]))
 }
 
-/// What `ts_rewrite` gives, for the types it takes.
+/// `pg.ts_rewrite` takes one argument: `(TsQuery, String)` or `(TsQuery, TsQuery, TsQuery)`.
 pub trait OfTsRewrite[U2, U3, R] {}
 impl OfTsRewrite[String, Absent, TsQuery] for TsQuery {}
 impl OfTsRewrite[TsQuery, TsQuery, TsQuery] for TsQuery {}
@@ -2065,7 +2067,7 @@ pub fn uuidv4() -> db.Expr[uuid.Uuid] = db.expr(t"uuidv4()")
 /// `uuidv7`, since Postgres 18: generate UUID version 7.
 pub fn uuidv7() -> db.Expr[uuid.Uuid] = db.expr(t"uuidv7()")
 
-/// What `var_pop` gives, for the types it takes.
+/// `pg.var_pop` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfVarPop[R] {}
 impl OfVarPop[Decimal] for Decimal {}
 impl OfVarPop[Float] for Float {}
@@ -2074,7 +2076,7 @@ impl OfVarPop[Decimal] for Int {}
 /// `var_pop`: population variance of numeric input values (square of the population standard deviation).
 pub fn var_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"var_pop(${a.arg()})")
 
-/// What `var_samp` gives, for the types it takes.
+/// `pg.var_samp` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfVarSamp[R] {}
 impl OfVarSamp[Decimal] for Decimal {}
 impl OfVarSamp[Float] for Float {}
@@ -2083,7 +2085,7 @@ impl OfVarSamp[Decimal] for Int {}
 /// `var_samp`: sample variance of numeric input values (square of the sample standard deviation).
 pub fn var_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"var_samp(${a.arg()})")
 
-/// What `variance` gives, for the types it takes.
+/// `pg.variance` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfVariance[R] {}
 impl OfVariance[Decimal] for Decimal {}
 impl OfVariance[Float] for Float {}
@@ -2095,7 +2097,7 @@ pub fn variance[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVariance[R], N1, R](a:
 /// `version`: PostgreSQL version string.
 pub fn version() -> db.Expr[String] = db.expr(t"version()")
 
-/// What `websearch_to_tsquery` gives, for the types it takes.
+/// `pg.websearch_to_tsquery` takes one argument: `String` or `(RegConfig, String)`.
 pub trait OfWebsearchToTsquery[U2, R] {}
 impl OfWebsearchToTsquery[Absent, TsQuery] for String {}
 impl OfWebsearchToTsquery[String, TsQuery] for RegConfig {}
@@ -2109,7 +2111,7 @@ pub fn websearch_to_tsquery[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, 
 /// `width`: box width.
 pub fn width[A: Arg[V1], V1: Nul[Box, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"width(${a.arg()})")
 
-/// What `width_bucket` gives, for the types it takes.
+/// `pg.width_bucket` takes 4 arguments: `Decimal, Decimal, Decimal, Int` or `Float, Float, Float, Int`.
 pub trait OfWidthBucket[U2, U3, U4, R] {}
 impl OfWidthBucket[Decimal, Decimal, Int, Int] for Decimal {}
 impl OfWidthBucket[Float, Float, Int, Int] for Float {}
@@ -2144,7 +2146,7 @@ pub fn xmltext[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Xml, Out], Out](
 /// `xmlvalidate`: validate an XML value.
 pub fn xmlvalidate[A: Arg[V1], B: Arg[V2], V1: Nul[Xml, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Bool, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"xmlvalidate(${a.arg()}, ${b.arg()})")
 
-/// What `xpath` gives, for the types it takes.
+/// `pg.xpath` takes one argument: `(String, Xml)` or `(String, Xml, Array[String])`.
 pub trait OfXpath[U2, U3, R] {}
 impl OfXpath[Xml, Absent, Array[Xml]] for String {}
 impl OfXpath[Xml, Array[String], Array[Xml]] for String {}
@@ -2155,7 +2157,7 @@ pub fn xpath[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, 
   db.expr(called("xpath", [a.part(), b.part(), c.part()], []))
 }
 
-/// What `xpath_exists` gives, for the types it takes.
+/// `pg.xpath_exists` takes one argument: `(String, Xml)` or `(String, Xml, Array[String])`.
 pub trait OfXpathExists[U2, U3, R] {}
 impl OfXpathExists[Xml, Absent, Bool] for String {}
 impl OfXpathExists[Xml, Array[String], Bool] for String {}

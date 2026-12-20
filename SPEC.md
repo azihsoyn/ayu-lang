@@ -7545,9 +7545,11 @@ the program's lines, each with what it calls:
 
 - The numbers are exact, and the same in every run of a program that does the same: two
   versions can be compared without a quiet machine. They say nothing of time.
-- An object is counted when it is asked for, with the size the allocator rounds it to,
-  also when a freed one is given. What the compiler does without (a value held in
-  registers, an object used again in place) is not counted: it is not asked for.
+- An object is counted when it is asked for, also when a freed one is given, with the
+  size the allocator rounds it to. The 8 bytes before each object, its size and its
+  count, are not in it, so the sum is not the memory in use. What the compiler does
+  without (a value held in registers, an object used again in place) is not counted: it
+  is not asked for.
 - The module counted has a call where a reference is added, so it runs slower than the
   one `ayu run` runs. `--counts` is refused with `--sample`, `--trace`, `--profile` and
   `--record`.

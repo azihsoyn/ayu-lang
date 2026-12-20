@@ -56,7 +56,7 @@ slower.
 | --- | --- | --- |
 | `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow check of `+` (SPEC §4), which Rust's release build leaves out. `n - 1` and `n - 2` have none: in the `else` of `n < 2` the compiler proves they cannot overflow (when that was measured, `fib` took 186 ms with all three checks and 125 ms with none) |
 | `collatz` | a tight `while` loop | plain loops are within 2x |
-| `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is a linked list too (`Option<Box<Cell>>`), mapped and filtered in its own cells, as Ayu does with a list nobody else holds; Ayu's `map` and `filter` go over the list twice (built backwards, then reversed), and each call of the function they are given is a call through a table |
+| `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is a linked list too (`Option<Box<Cell>>`), mapped and filtered in its own cells, as Ayu does with a list nobody else holds; each call of the function they are given is a call through a table |
 | `arrays` | what `lists` does, on arrays: `push`, `map`, a `for` over the elements, `at` | the Rust version keeps its three `Vec`s too. Next to `lists`, it says what the linked list costs: the same work is several times faster on an `Array` |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
 | `trees` | builds and walks complete binary trees | freed cells go on a free list for their size and are reused, against a general-purpose allocator in Rust (mimalloc), and a leaf allocates nothing in either. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (when that was measured, 87 ms without them against 102 ms): `depth == 0` says nothing of a `depth` below it, and a count has no bound the compiler sees, so they stay; those of the loops' counters in `main` are proved away |
@@ -72,12 +72,13 @@ slower.
   (as a tree it took 22.1 ms and 14.5 ms). What is left is the code for a generic
   table written in Ayu, and in `words` the text around it.
 - **`lists`**: a linked list in every language, a cell for each element. Ayu's `map`
-  and `filter` each build their list backwards and then reverse it, two passes where
-  the others make one, and takes twice Rust's time. Its cells come from pages of one
-  size, so a list built after others were freed still lies together in memory (SPEC
-  §9; it took 73.2 ms before, the later rounds walking cells from all over the heap).
-  A list is not the sequence to reach for, though: `arrays` is the same work on Ayu's
-  `Array`, several times faster.
+  and `filter` build theirs front to back in one pass, as the others do (SPEC §9).
+  The table of [README.md](README.md) is from before that, when they built it
+  backwards and then reversed it: `lists` takes 23% less time since. Its cells come
+  from pages of one size, so a list built after others were freed still lies together
+  in memory (SPEC §9; it took 73.2 ms before, the later rounds walking cells from all
+  over the heap). A list is not the sequence to reach for, though: `arrays` is the same
+  work on Ayu's `Array`, several times faster.
 - **`results`**: the three small functions are expanded in place, as Rust's are, and
   each goes straight to the arm of the `?` that takes its result apart (SPEC §12.7);
   what is left is the arithmetic, the divisions and the overflow checks.

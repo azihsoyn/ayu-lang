@@ -196,9 +196,9 @@ Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain
 - The script builds Rust with link-time optimization and one codegen unit, as
   kostya/benchmarks does. The `rust` column of `ayu-bench` itself has the same functions
   with Cargo's default release settings, which are up to a sixth slower.
-- Go's JSON is `encoding/json/v2`, which Go 1.26 has behind `GOEXPERIMENT=jsonv2` (the
-  script sets it). It reads these files in about half the time of `encoding/json`, and
-  writes `json_write` about a quarter slower.
+- Go's JSON is `encoding/json/v2`, which Go has from 1.27 on ([go.mod](other/go/go.mod)
+  names the version, and an older `go` fetches it). It reads these files in about half the
+  time that `encoding/json` took in Go 1.26, and writes `json_write` about a quarter slower.
 - On Node, the count of a tree adds up the strings' lengths as JavaScript has them. The
   count in bytes, which the other languages return, is made once, outside the time.
 - Every time is the median of the program's own runs, so starting a process or a virtual

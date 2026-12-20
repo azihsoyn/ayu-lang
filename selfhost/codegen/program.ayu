@@ -200,6 +200,22 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   }
 }
 
+// `p` as it is built to run: its tests are no longer called from outside, so
+// nothing reaches what only they call.
+pub fn without_tests(p: ir.Program) -> ir.Program = ir.Program {
+  globals: p.globals, funcs: p.funcs.map(fn(f: ir.Fn) -> ir.Fn {
+    if f.root && is_test(p, f) { ir.not_a_root(f) } else { f }
+  })
+}
+
+fn is_test(p: ir.Program, f: ir.Fn) -> Bool = match before(before(f.name, "["), "#").to_int() {
+  Some(n) if n < p.globals.sigs.len() => {
+    let decl = p.globals.sigs.at(n).decl
+    decl.test_name.is_some() || typeck.is_case(decl.name)
+  },
+  _ => false,
+}
+
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
 pub fn generate(p: ir.Program) -> Result[Bytes, String] {

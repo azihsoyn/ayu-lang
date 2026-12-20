@@ -2548,6 +2548,24 @@ fn outcome(wasm: &[u8], name: &str, n: i64) -> String {
     }
 }
 
+/// The functions that a module exports, in order of their names.
+fn exported(module: &[u8]) -> Vec<String> {
+    let mut names = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        if let wasmparser::Payload::ExportSection(exports) = payload.unwrap() {
+            names.extend(
+                exports
+                    .into_iter()
+                    .map(|e| e.unwrap())
+                    .filter(|e| e.kind == wasmparser::ExternalKind::Func)
+                    .map(|e| e.name.to_string()),
+            );
+        }
+    }
+    names.sort();
+    names
+}
+
 /// The modules that `selfhost/codegen` makes are valid, and do what the Rust
 /// compiler's do: each case's `run` gives the same and prints the same, or
 /// stops for both.
@@ -2556,6 +2574,8 @@ fn generated_modules_agree() {
     let cases = [
         // Small structs in an `Option` or a `Result`, returned as their fields.
         "struct Read {\n  value: String\n  next: Int\n}\n\nstruct Wrong {\n  at: Int\n  what: String\n}\n\nstruct Name {\n  text: String\n}\n\nstruct Three {\n  a: Int\n  b: String\n  c: Int\n}\n\n// As its fields, from an object that only this has or another has too, and\n// from a call.\nfn word(s: String, i: Int, kept: Read) -> Result[Read, Wrong] {\n  if i < 0 {\n    return Err(Wrong { at: i, what: \"before ${s}\" })\n  }\n  if i == 0 {\n    return Ok(kept)\n  }\n  if i > s.len() {\n    let w = Wrong { at: i, what: s + \"!\" }\n    return Err(w)\n  }\n  let r = Read { value: s.substring(0, i), next: i + 1 }\n  Ok(r)\n}\n\nfn again(s: String, i: Int, kept: Read) -> Result[Read, Wrong] {\n  let Read { value, next } = word(s, i, kept)?\n  if next == 4 {\n    return word(value, 1, kept)\n  }\n  Ok(Read { value: value + \"+\", next: next * 2 })\n}\n\nfn named(s: String) -> Result[Int, Name] = if s.len() > 3 { Err(Name { text: \"long ${s}\" }) } else { Ok(s.len()) }\n\nfn first(xs: List[Read]) -> Option[Read] = match xs {\n  Cons(x, _) => Some(x),\n  Nil => None,\n}\n\nfn large(n: Int) -> Option[Three] = if n > 2 { Some(Three { a: n, b: \"${n}\", c: n * n }) } else { None }\n\nfn pair(n: Int) -> Option[(Int, String)] = if n % 2 == 0 { Some((n, \"even ${n}\")) } else { None }\n\nfn shown(r: Result[Read, Wrong]) -> String = match r {\n  Ok(Read { value, next }) => \"${value} ${next}\",\n  Err(Wrong { at, what }) => \"wrong ${at} ${what}\",\n}\n\npub fn run(n: Int) -> Int with Stdio {\n  let kept = Read { value: \"kept ${n}\", next: n }\n  var sum = 0\n  for i in -1..9 {\n    print(shown(again(\"abcdef\", i, kept)))\n    match word(\"xyz\", i, kept) {\n      Ok(Read { value: _, next }) => sum = sum + next,\n      Err(Wrong { at: _, what }) => print(what),\n    }\n    let whole = match again(\"stuvw\", i, kept) {\n      Ok(r) => r,\n      Err(_) => kept,\n    }\n    let other = match word(\"pqr\", i, whole) {\n      Err(w) => \"${w.at}${w.what}\",\n      _ => whole.value,\n    }\n    print(\"${whole.value} ${whole.next} ${other}\")\n    match (pair(i), large(i)) {\n      (Some((a, b)), Some(t)) => print(\"${a} ${b} ${t.b} ${t.c}\"),\n      (Some(p), None) => print(p.1),\n      _ => {},\n    }\n    match pair(i) {\n      Some((_, b)) => sum = sum + b.len(),\n      None => {},\n    }\n    match named(\"s\".repeat(i.max(0))) {\n      Ok(k) => sum = sum * 3 + k,\n      Err(Name { text }) => print(text),\n    }\n    match first(if i % 3 == 0 { Nil } else { Cons(whole, Nil) }) {\n      Some(r) => sum = sum + r.next,\n      None => {},\n    }\n  }\n  print(\"${kept.value} ${kept.next}\")\n  sum\n}",
+        // Tests, which a program that is built to run does not have.
+        "fn only_tested(n: Int) -> Int = n * 3\n\nfn used(n: Int) -> Int = n + 1\n\npub fn run(n: Int) -> Int = used(n)\n\ntest \"a plain one\" {\n  assert_eq(only_tested(2), 6)\n}\n\ntest \"with cases\" {\n  each case {\n    let m = 2\n    run case(m)\n  }\n  case \"two\" (m: Int) {\n    assert_eq(used(1), 2)\n  }\n}",
         // `+`, `-` and `*` with a number on either side.
         "fn step(a: Int) -> Int = a * 3 + 1\n\nfn small(a: Int) -> Int = 7 - a + (-5 - a) + (a + -2)\n\nfn all(a: Int) -> Int = a * 5 + a * 9 + a * 17 + a * -6 + 4 * a + a * 0 + a * 1 + a * -1\n\npub fn run(n: Int) -> Int {\n  var sum = 0\n  for i in n - 40..n + 40 {\n    sum = sum + step(i) + small(i) * all(i) % 1000\n  }\n  3074457345618258602 * 3 - (sum + n) * 0 + sum\n}",
         // The same past the ends of an Int, which stop the program.
@@ -2642,6 +2662,7 @@ fn generated_modules_agree() {
                 continue;
             }
             let rust = ayu::compile(src).unwrap();
+            assert_eq!(exported(&bytes), exported(&rust), "{src}");
             for n in 0..10 {
                 let (got, want) = (outcome(&bytes, "run", n), outcome(&rust, "run", n));
                 if got != want {

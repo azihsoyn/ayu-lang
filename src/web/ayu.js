@@ -728,7 +728,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
             (view.at ??= new Map()).set(real.__ayuAt, real);
           } else if (n.startsWith("ayu:on:")) top().events[n.slice(7)] = "@";
           else if (n === "value") top().value = str(value);
-          else setAttr(real, n, str(value), undefined);
+          else setAttr(real, n, str(value));
           return;
         }
         // `ayu:key` is no attribute's name: it is the element's key.
@@ -770,7 +770,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         }
         if (el.real) {
           if (Object.keys(el.events).length) delegate(el.real, el.events, view);
-          if (el.value !== undefined) setAttr(el.real, "value", el.value, undefined);
+          if (el.value !== undefined) setAttr(el.real, "value", el.value);
         }
       },
       commit: () => {
@@ -1235,7 +1235,7 @@ function applyOps(mount, ops, view) {
         break;
       }
       case "attr":
-        setAttr(node, op.attrs.name, op.attrs.value, undefined);
+        setAttr(node, op.attrs.name, op.attrs.value);
         break;
       case "unattr":
         unsetAttr(node, op.attrs.name);
@@ -1395,12 +1395,23 @@ function patch(parent, node, old, now, view) {
       unsetAttr(node, name);
     }
   }
+  // Only what changed, as a page whose updates are compiled does: what the
+  // user typed in an input the app does not follow stays.
   for (const [name, value] of Object.entries(now.attrs)) {
-    if (name !== "value") setAttr(node, name, value, old.attrs[name]);
+    if (name !== "value" && value !== old.attrs[name]) setAttr(node, name, value);
   }
   listen(node, now.events, view);
+  const drawn = now.attrs.value;
+  const shown = drawn !== undefined && drawn === old.attrs.value && now.tag === "select" ? node.value : undefined;
+  const has = (value) => [...(node.options ?? [])].some((o) => o.value === value);
+  const had = shown !== undefined && has(drawn);
   patchChildren(node, old.children, now.children, view);
-  if ("value" in now.attrs) setAttr(node, "value", now.attrs.value, old.attrs.value);
+  if (drawn !== undefined && drawn !== old.attrs.value) setAttr(node, "value", drawn);
+  // A select whose options are others loses what it showed.
+  else if (shown !== undefined) {
+    const kept = had && has(shown) ? shown : drawn;
+    if (node.value !== kept) node.value = kept;
+  }
   return node;
 }
 // ayu:full }
@@ -1417,14 +1428,14 @@ function create(n, view, parent) {
   }
   if (n.key !== undefined) node.__ayuKey = n.key;
   for (const [name, value] of Object.entries(n.attrs)) {
-    if (name !== "value") setAttr(node, name, value, undefined);
+    if (name !== "value") setAttr(node, name, value);
   }
   if (Object.values(n.events).some((h) => typeof h === "string")) delegate(node, n.events, view);
   else listen(node, n.events, view);
   for (const c of n.children) {
     node.appendChild(create(c, view, node));
   }
-  if ("value" in n.attrs) setAttr(node, "value", n.attrs.value, undefined);
+  if ("value" in n.attrs) setAttr(node, "value", n.attrs.value);
   return node;
 }
 
@@ -1432,21 +1443,17 @@ function create(n, view, parent) {
  * What the user edits, the `value` of an input, a textarea or a select, and
  * `checked`, are set as properties. `value` is set after the children, so
  * that a select has the option it names; elsewhere (an option, a button) it
- * is an attribute.
+ * is an attribute. What was drawn is kept beside each, for `follow` and
+ * `browser.reset`.
  */
-function setAttr(node, name, value, old) {
+function setAttr(node, name, value) {
   if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) {
     if (node.value !== value) node.value = value;
-    // ayu:full {
-    // What `browser.reset` puts back.
     node.__ayuValue = value;
-    // ayu:full }
   } else if (name === "checked") {
     node.checked = value !== "false";
-    // ayu:full {
     node.__ayuChecked = value !== "false";
-    // ayu:full }
-  } else if (value !== old) {
+  } else {
     putAttr(node, name, value);
   }
 }
@@ -1455,11 +1462,35 @@ function setAttr(node, name, value, old) {
 function unsetAttr(node, name) {
   if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) node.value = "";
   if (name === "checked") node.checked = false;
-  // ayu:full {
   if (name === "value") node.__ayuValue = undefined;
   if (name === "checked") node.__ayuChecked = undefined;
-  // ayu:full }
   node.removeAttribute(name);
+}
+
+/**
+ * Once the app was told what the user did in `node`, the element that has the
+ * handler: an input whose `value` the app draws and whose `oninput` it hears
+ * shows what the app draws, and a box its `checked`, so text or a check that
+ * `update` did not take does not stay. Text still being composed (Japanese,
+ * Chinese, Korean) is left until it is done: to set it would end that.
+ */
+function follow(node, kind, e) {
+  if (kind === "input" && node.__ayuValue !== undefined) {
+    if (e.isComposing) {
+      node.__ayuComposed ??= () => follow(node, "input", {});
+      node.addEventListener("compositionend", node.__ayuComposed, { once: true });
+    } else if (node.value !== node.__ayuValue) node.value = node.__ayuValue;
+  }
+  if (kind === "change" && node.__ayuChecked !== undefined) {
+    // A radio button picked unchecks the others of its name.
+    const group =
+      node.type === "radio" && node.name
+        ? [...node.getRootNode().querySelectorAll("input")].filter((n) => n.type === "radio" && n.name === node.name && n.form === node.form)
+        : [node];
+    for (const n of group) {
+      if (n.__ayuChecked !== undefined && n.checked !== n.__ayuChecked) n.checked = n.__ayuChecked;
+    }
+  }
 }
 
 /**
@@ -1484,6 +1515,7 @@ function listenFor(events, view) {
         if (n.__ayuOn?.[kind] !== undefined) {
           if (owned(kind, n)) e.preventDefault();
           view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
+          follow(n, kind, e);
           return;
         }
         if (n.__ayuAt === undefined) {
@@ -1491,6 +1523,7 @@ function listenFor(events, view) {
           if (shaped?.events?.[kind] !== undefined) {
             if (owned(kind, n)) e.preventDefault();
             view.dispatch(-6, `${kind}\n${shaped.at}\n${said(kind, e)}`);
+            follow(n, kind, e);
             return;
           }
         }
@@ -1577,6 +1610,7 @@ function listen(node, events, view) {
       // What the event says: whether a checkbox is checked, the key, or
       // the value of what was edited.
       view.dispatch(handler, said(kind, e));
+      follow(node, kind, e);
     });
   }
 }

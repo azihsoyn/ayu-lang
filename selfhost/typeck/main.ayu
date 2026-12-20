@@ -1,22 +1,25 @@
 // The type checker, written in Ayu: what `src/typeck.rs` does, stage by
 // stage (SPEC §14, step 15).
 //
-// So far:
-//
 // - `prepare`: the program as the type checker sees it, with the prelude's
 //   items added and its tests checked for duplicate names (`prelude.ayu`);
 // - `declare`: the declarations of the program and the packages it imports
 //   (`package.ayu`), with its derived structs resolved (`derived.ayu`):
 //   types, constructors, signatures, traits and impls (`declare.ayu`);
-// - `bodies`: the bodies of the main package's functions, as far as they
-//   are checked yet (`body.ayu`, `patterns.ayu`).
+// - `bodies`: the bodies of the main package's functions (`body.ayu`), and
+//   `all_bodies` those of every package;
+// - `instances`: the functions that the program comes to run, each with the
+//   types it is called with (`instances.ayu`);
+// - `linked`: those functions as code generation takes them (`linked.ayu`),
+//   and `built` the same without the checks of the standard packages that
+//   the verifier has proved (`proofs.ayu`);
+// - `page` and `counting_page`: the program of a page, with its updates
+//   derived.
 //
-// `ayu run selfhost/typeck -- prepare|declare|bodies file.ayu...`, from the
-// repository root (it reads `src/prelude/*.ayu`), prints for each file what
-// that stage makes of it, or the error that stops it: the program one item
-// a line as `selfhost/parser` prints it, the declarations as `dump_globals`
-// does, or the bodies as `dump_bodies` does. `tests/selfhost.rs` compares that with the Rust
-// compiler's.
+// `ayu run selfhost/typeck -- <stage> file.ayu...`, from the repository root
+// (it reads `src/prelude/*.ayu`), prints for each file what that stage makes
+// of it, or the error that stops it. `tests/selfhost.rs` compares that with
+// the Rust compiler's.
 
 import "parser"
 

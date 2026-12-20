@@ -42,6 +42,7 @@ pub fn analyze(p: ir.Program) -> Ranges {
   let live = ir.reachable(p)
   let n = p.funcs.len()
   let fills = p.funcs.map(fill_param)
+  let bodies = bodies_of(p, live)
   // What each function returns: anything, to start with, and then what
   // following it finds, which the functions followed after it use. Each was
   // found from intervals that were true, so every one is.
@@ -54,7 +55,7 @@ pub fn analyze(p: ir.Program) -> Ranges {
     var changed = Array.filled(n, false)
     for i in again {
       let f = p.funcs.at(i)
-      let out = follow_fn(f, returns, fills, [])
+      let out = follow_fn(f, bodies.at(i), returns, fills, [])
       if (f.ret == typeck.TyInt || carrier(f.ret) || sized(f.ret)) && out.returned != returns.at(i) {
         returns = returns.set(i, out.returned)
         changed = changed.set(i, true)
@@ -69,7 +70,7 @@ pub fn analyze(p: ir.Program) -> Ranges {
   // What is proved knowing the arguments that each function is given is true
   // as well: an operation is safe when either pass shows it.
   Ranges {
-    proved: found.zip(given(p, live, returns, fills)).map(fn(x: (Option[Found], Option[Array[Int]])) -> Array[Int] {
+    proved: found.zip(given(p, live, bodies, returns, fills)).map(fn(x: (Option[Found], Option[Array[Int]])) -> Array[Int] {
       match x {
         (Some(a), Some(b)) => a.proved.zip(b).map(fn(y: (Int, Int)) -> Int { if y.0 < 0 { y.1 } else if y.1 < 0 { y.0 } else { y.0.bit_or(y.1) } }),
         (Some(a), None) => a.proved,
@@ -99,7 +100,7 @@ fn last_first(which: Array[Bool]) -> List[Int] = which.enumerate().filter(fn(x: 
 // arguments of each call found in a function that is itself called, until
 // nothing grows: then no call that runs gives an argument outside. A call
 // not followed to the end gives anything.
-fn given(p: ir.Program, live: Array[Bool], returns: Array[Iv], fills: Array[Option[Int]]) -> Array[Option[Array[Int]]] {
+fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[Iv], fills: Array[Option[Int]]) -> Array[Option[Array[Int]]] {
   let n = p.funcs.len()
   let anything = fn(f: ir.Fn) -> Array[Iv] { Array.filled(f.params, top()) }
   // Each function's calls, and the functions started some other way.
@@ -127,6 +128,9 @@ fn given(p: ir.Program, live: Array[Bool], returns: Array[Iv], fills: Array[Opti
     }
   }
   var times = Array.filled(n, 0)
+  // Whether a function is yet to be followed with the arguments it has now:
+  // it is in `work` once for each time that they grew.
+  var due = Array.filled(n, true)
   var proved: Array[Option[Array[Int]]] = Array.filled(n, None)
   while true {
     let i = match work {
@@ -136,10 +140,11 @@ fn given(p: ir.Program, live: Array[Bool], returns: Array[Iv], fills: Array[Opti
       },
       Nil => break,
     }
-    if !live.at(i) {
+    if !live.at(i) || !due.at(i) {
       continue
     }
-    let out = follow_fn(p.funcs.at(i), returns, fills, args.at(i).unwrap_or([]))
+    due = due.set(i, false)
+    let out = follow_fn(p.funcs.at(i), bodies.at(i), returns, fills, args.at(i).unwrap_or([]))
     proved = proved.set(i, Some(out.proved))
     for (at, g) in calls.at(i) {
       let callee = p.funcs.at(g)
@@ -164,6 +169,7 @@ fn given(p: ir.Program, live: Array[Bool], returns: Array[Iv], fills: Array[Opti
       }
       if old != Some(new) {
         args = args.set(g, Some(new))
+        due = due.set(g, true)
         work = Cons(g, work)
       }
     }

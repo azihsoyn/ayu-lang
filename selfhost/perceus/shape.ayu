@@ -251,7 +251,7 @@ fn first_stored(st: ir.Expr) -> Option[(List[ir.Expr], ir.Expr)] = match st.kind
 
 // Gives each `match` that can reuse what it takes apart a local that keeps
 // its memory, from `next` on.
-fn add_reuse(next: Int, e: ir.Expr) -> (Int, ir.Expr) = match e.kind {
-  ir.EMatch(scrut, local, arms, _) if arms.any(fn(a: ir.Arm) -> Bool { reuse_size(a).is_some() }) => ir.rewrite(with_kind(e, ir.EMatch(scrut, local, arms, Some(next))), next + 1, add_reuse),
-  _ => ir.rewrite(e, next, add_reuse),
+fn add_reuse(ws: Map[Int, ir.Word], next: Int, e: ir.Expr) -> (Int, ir.Expr) = match e.kind {
+  ir.EMatch(scrut, local, arms, _) if arms.any(fn(a: ir.Arm) -> Bool { reuse_size(ws, a, scrut.ty).is_some() }) => ir.rewrite(with_kind(e, ir.EMatch(scrut, local, arms, Some(next))), next + 1, fn(n: Int, x: ir.Expr) -> (Int, ir.Expr) { add_reuse(ws, n, x) }),
+  _ => ir.rewrite(e, next, fn(n: Int, x: ir.Expr) -> (Int, ir.Expr) { add_reuse(ws, n, x) }),
 }

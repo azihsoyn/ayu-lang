@@ -461,3 +461,38 @@ fn why_follows_a_value_out_of_a_struct_pattern() {
         assert!(labels.iter().any(|x| x == l), "{l} in {out}");
     }
 }
+
+/// A field beside its value's tag (`src/layout.rs`) is read there, and one
+/// whose type is held in one word anywhere but here is not beside it.
+#[test]
+fn why_shows_the_fields_of_lists_tuples_and_variants() {
+    let src = r#"enum Word { Whole(Int), Part(Float), Text(String) }
+enum Shape { Dot, Named(Int, String, Float) }
+
+pub fn main() with Stdio {
+  let texts = ["a", "b"].to_list()
+  let pair = (7, "seven", 'c')
+  let held = (Text("t"), 2.5, true)
+  let shape = Named(3, "n", 1.5)
+  let (n, s, _) = pair
+  print("${texts.len()} ${s} ${n} ${held.1}")
+  match shape { Named(k, t, x) => print("${k} ${t} ${x}"), Dot => print("dot") }
+  match held.0 { Text(t) => print(t), Whole(i) => print("${i}"), Part(x) => print("${x}") }
+}
+"#;
+    let dir = Dir::new("fields");
+    std::fs::write(dir.path().join("f.ayu"), src).unwrap();
+    let (ok, out, err) = dir.ayu(&["run", "f.ayu", "--record=f.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "2 seven 7 2.5\n3 n 1.5\nt\n");
+    for (name, shown) in [
+        ("texts", r#"["a", "b"]"#),
+        ("pair", r#"(7, "seven", 'c')"#),
+        ("held", r#"(Text("t"), 2.5, true)"#),
+        ("shape", r#"Named(3, "n", 1.5)"#),
+    ] {
+        let at = format!("f.ayu:{}", line_of(src, &format!("let {name} =")));
+        let told = dir.why(&["f.ayurec", &at, name, "--depth", "1"]);
+        assert!(told.contains(&format!("why `{name}` is {shown}")), "{told}");
+    }
+}

@@ -69,7 +69,7 @@ fn carry_mark(c: wasm.Code, wipes: Bool, from: Int, to: Int) -> wasm.Code = if w
 // the tail of a list. One already marked is walked too: what it holds may have
 // been changed in place since.
 fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
-  let word = is_word(d.words, t)
+  let word = ir.is_word(d.words, t)
   let (object, next, kind, scratch) = (if word { 3 } else { 0 }, 1, 2, 4)
   var c = wasm.no_code()
   if word {
@@ -100,7 +100,7 @@ fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         }
         for (n, (i, x)) in held.enumerate() {
           c = c.local_get(object)
-          let offset = ir.field_base(tag) + ir.slot() * i
+          let offset = ir.place(d.words, t, tag, fields, i)
           c = if n + 1 == held.len() && key_of(x) == key_of(t) { next_held(d.words, c, x, offset, next, scratch) } else { load(d.words, c, x, offset).call(d.marks.get_or(key_of(x), 0)) }
         }
         if tag.is_some() {

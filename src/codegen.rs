@@ -68,6 +68,7 @@ use std::collections::{HashMap, HashSet};
 mod tail_cons;
 
 use crate::ast::{BinOp, UnOp};
+use crate::layout::BESIDE_TAG;
 use crate::lines::Remark;
 use crate::range::Ranges;
 use crate::typeck::*;
@@ -740,10 +741,10 @@ pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> 
 }
 
 fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
-    if options.why && !program.types.words.is_empty() {
+    if options.why && program.types.any_word() {
         // `ayu why` reads what a value is from memory, at its address.
         let mut cells = program.clone();
-        cells.types.words.clear();
+        cells.types.in_cells = true;
         return emit(&cells, options, ranges);
     }
     let live = reachable(program);
@@ -1154,7 +1155,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let no_slots = HashMap::new();
     let no_lens = HashMap::new();
     let no_shells = HashMap::new();
-    let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
+    let all_owners: Vec<Vec<bool>> = program
+        .funcs
+        .iter()
+        .map(|f| owners(&program.types, f))
+        .collect();
     // With trace points or `ayu why`, each function is compiled once: its
     // sites are its own.
     let known = if options.trace || options.why {
@@ -1441,7 +1446,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         locals.push((1, ValType::I32));
         // A value held in a word: its cell, its tag, then the word.
         let word = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
-        if rc.as_ref().is_some_and(|rc| !rc.types.words.is_empty()) {
+        if rc.as_ref().is_some_and(|rc| rc.types.any_word()) {
             locals.push((2, ValType::I32));
             locals.push((1, ValType::I64));
         }
@@ -4761,7 +4766,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
             .i32_add()
             .i32_load(mem(ARR_SLOTS, 2))
             .local_set(elem);
-        if rc.types.words.is_empty() {
+        if !rc.types.any_word() {
             body(s);
             s.local_get(index).i32_const(1).i32_add().local_set(index);
             s.br(0).end().end();
@@ -6709,6 +6714,16 @@ impl Ctx<'_> {
         }
     }
 
+    /// Where field `i` is of a `ty` that a pattern with `fields` takes apart.
+    fn part_place(&self, ty: Ty, base: u32, fields: &[(TPat, Ty)], i: usize) -> u32 {
+        crate::layout::place(self.types, ty, base, fields.iter().map(|(_, t)| *t), i)
+    }
+
+    /// Where the field is that a `Load` with `offset` reads out of `obj`.
+    fn load_place(&self, obj: &TExpr, offset: u32) -> u32 {
+        crate::layout::load_place(self.types, self.adts, obj.ty, offset)
+    }
+
     /// Whether `tag` of `ty` is a variant a word holds without a cell.
     fn in_word(&self, ty: Ty, tag: Option<i32>) -> bool {
         self.step(ty, tag, 0) & (STEP_INT | STEP_FLOAT | STEP_HELD) != 0
@@ -6827,7 +6842,7 @@ impl Ctx<'_> {
         for (i, (_, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) {
                 self.address(s, scrut, held);
-                self.load(s, *ty, base + SLOT * i as u32);
+                self.load(s, *ty, self.part_place(held, base, fields, i));
                 self.drop_value(s, *ty);
             }
         }
@@ -6870,10 +6885,10 @@ impl Ctx<'_> {
         let push = |s: &mut InstructionSink<'_>, k: usize| {
             s.local_get(var);
             for o in &chain[1..=k] {
-                let TExprKind::Load { offset, .. } = o.kind else {
+                let TExprKind::Load { obj, offset, .. } = &o.kind else {
                     unreachable!()
                 };
-                s.i32_load(mem(offset, 2));
+                s.i32_load(mem(self.load_place(obj, *offset), 2));
             }
         };
         for k in 0..chain.len() {
@@ -6914,7 +6929,8 @@ impl Ctx<'_> {
         scrut: u32,
     ) {
         for (i, (sub, fty)) in fields.iter().enumerate() {
-            let offset = base + SLOT * i as u32;
+            let held = self.local_ty(scrut);
+            let offset = self.part_place(held, base, fields, i);
             match sub {
                 TPat::Bind(l) if self.vt(*fty).is_some() => {
                     self.value(s, scrut, &[offset], *fty);
@@ -6956,7 +6972,7 @@ impl Ctx<'_> {
         for (i, (sub, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) && !matches!(sub, TPat::Bind(_)) {
                 self.address(s, w, held);
-                self.load(s, *ty, base + SLOT * i as u32);
+                self.load(s, *ty, self.part_place(held, base, fields, i));
                 self.drop_value(s, *ty);
             }
         }
@@ -8069,7 +8085,7 @@ impl Ctx<'_> {
             TExprKind::Str(_) => self.expr(s, e),
             TExprKind::Load { obj, offset, .. } => {
                 self.borrowed_read(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
             }
             // The array is read the same way: the borrowed variable keeps
             // it alive too.
@@ -8259,7 +8275,7 @@ impl Ctx<'_> {
             }
             TExprKind::Load { obj, offset, .. } => {
                 self.lend_element(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
             }
             _ => unreachable!("an element of an array or a field of one"),
         }
@@ -8322,7 +8338,7 @@ impl Ctx<'_> {
             }
             TExprKind::Load { obj, offset, .. } => {
                 self.lend(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
             }
             _ => unreachable!("a variable or a field of one"),
         }
@@ -9468,7 +9484,9 @@ impl Ctx<'_> {
                     if let Some(h) = held {
                         s.local_set(self.local(h));
                     }
-                    s.i32_const((ENUM_HEADER + 2 * SLOT) as i32)
+                    let parts = || [item.ty, e.ty].into_iter();
+                    let at = |i| crate::layout::place(self.types, e.ty, ENUM_HEADER, parts(), i);
+                    s.i32_const(crate::layout::size(self.types, e.ty, ENUM_HEADER, parts()) as i32)
                         .call(self.alloc_index)
                         .local_tee(t)
                         .i32_const(*cons)
@@ -9482,10 +9500,8 @@ impl Ctx<'_> {
                         // The element has no value to store.
                         (Some(_), None) => {}
                     }
-                    self.store(s, item.ty, ENUM_HEADER);
-                    s.local_get(t)
-                        .local_get(l)
-                        .i32_store(mem(ENUM_HEADER + SLOT, 2));
+                    self.store(s, item.ty, at(0));
+                    s.local_get(t).local_get(l).i32_store(mem(at(1), 2));
                     s.local_get(t).local_set(l);
                 }
                 s.local_get(l);
@@ -9494,17 +9510,17 @@ impl Ctx<'_> {
                 obj,
                 offset,
                 take: true,
-            } if self.managed(e.ty) => self.take_field(s, obj, *offset, e.ty),
+            } if self.managed(e.ty) => self.take_field(s, obj, self.load_place(obj, *offset), e.ty),
             // A field of an array's element (`xs.at(i).name`): only the field
             // gets a reference. (`ayu why` follows the element's own read.)
             TExprKind::Load { obj, offset, .. } if self.why.is_none() && self.lent_element(obj) => {
                 self.lend_element(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
                 self.dup(s, e.ty);
             }
             TExprKind::Load { obj, offset, .. } => {
                 let release = self.borrow(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
                 self.dup(s, e.ty);
                 if release {
                     s.local_get(self.rc_scratch);
@@ -10873,7 +10889,7 @@ impl Ctx<'_> {
             }
             TExprKind::Load { obj, offset, .. } => {
                 self.peek(s, obj);
-                self.load(s, e.ty, *offset);
+                self.load(s, e.ty, self.load_place(obj, *offset));
             }
             _ => unreachable!("peekable"),
         }
@@ -10911,7 +10927,9 @@ impl Ctx<'_> {
             unreachable!("a constructor")
         };
         let header = if tag.is_some() { ENUM_HEADER } else { 0 };
-        let size = header + SLOT * fields.len() as u32;
+        let parts = || fields.iter().map(|x| x.ty);
+        let size = crate::layout::size(self.types, e.ty, header, parts());
+        let at = |i| crate::layout::place(self.types, e.ty, header, parts(), i);
         let t = self.local(*tmp);
         let shell = self.shells.get(&(e as *const TExpr)).copied();
         match self.reuse {
@@ -10940,7 +10958,7 @@ impl Ctx<'_> {
                         continue;
                     }
                     s.local_get(x);
-                    self.load(s, f.ty, header + SLOT * i as u32);
+                    self.load(s, f.ty, at(i));
                     if self.vt(f.ty) == Some(ValType::I32) {
                         // Most are empty, read out by `take`: no call.
                         s.local_tee(t).if_(BlockType::Empty);
@@ -10981,7 +10999,7 @@ impl Ctx<'_> {
             } else {
                 self.expr(s, f);
             }
-            self.store(s, f.ty, header + SLOT * i as u32);
+            self.store(s, f.ty, at(i));
         }
         if let Some(rc) = self.rc
             && is_secret(self.types, self.adts, e.ty)
@@ -12015,7 +12033,13 @@ impl Ctx<'_> {
         // match does not own it (see `owners`).
         match scrut.kind {
             TExprKind::Local(w) | TExprKind::Move(w)
-                if crate::perceus::borrows_scrutinee(scrut, *local, arms, self.borrowed) =>
+                if crate::perceus::borrows_scrutinee(
+                    self.types,
+                    scrut,
+                    *local,
+                    arms,
+                    self.borrowed,
+                ) =>
             {
                 s.local_get(self.local(w));
             }
@@ -12234,14 +12258,18 @@ impl Ctx<'_> {
                 self.expr(s, g);
                 s.i32_eqz().br_if(0);
             }
-            let token = match (reuse, crate::perceus::reuse_size(arm)) {
+            let token = match (reuse, crate::perceus::reuse_size(self.types, arm, scrut.ty)) {
                 (Some(t), Some(_)) => Some(*t),
                 _ => None,
             };
             if let Some((base, fields)) = special {
                 self.release_scrutinee(s, *local, base, fields, token);
             }
-            match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
+            match (
+                reuse,
+                crate::perceus::reuse_size(self.types, arm, scrut.ty),
+                &arm.pat,
+            ) {
                 (Some(token), Some(n), TPat::Ctor { tag, fields }) if self.rc.is_some() => {
                     if special.is_none() && !self.in_word(scrut.ty, *tag) {
                         self.take_for_reuse(s, *local, *token, TPat::field_base(*tag), fields);
@@ -12718,7 +12746,7 @@ impl Ctx<'_> {
                     }
                     // Only look inside the fields once the tag is known to match.
                     s.if_(BlockType::Result(ValType::I32));
-                    path.push(base + SLOT * i as u32);
+                    path.push(self.part_place(ty, base, fields, i));
                     self.test(s, sub, local, path, *fty);
                     path.pop();
                     s.else_().i32_const(0).end();
@@ -12751,7 +12779,7 @@ impl Ctx<'_> {
             TPat::Ctor { tag, fields } => {
                 let base = self.step(ty, *tag, TPat::field_base(*tag));
                 for (i, (sub, fty)) in fields.iter().enumerate() {
-                    path.push(base + SLOT * i as u32);
+                    path.push(self.part_place(ty, base, fields, i));
                     self.bind(s, sub, local, path, *fty);
                     path.pop();
                 }
@@ -13254,8 +13282,17 @@ impl StaticLayout<'_> {
                     parts.push((self.value(x)?, x.ty));
                 }
                 let mut object = Vec::new();
+                let tys = || fields.iter().map(|x| x.ty);
+                let beside = tag.and_then(|_| crate::layout::beside_tag(types, e.ty, tys()));
                 if let Some(tag) = tag {
-                    StaticValue::I32(*tag as u32).bytes(&mut object, ENUM_HEADER as usize);
+                    let tag = StaticValue::I32(*tag as u32);
+                    match beside {
+                        Some(i) => {
+                            tag.bytes(&mut object, BESIDE_TAG as usize);
+                            parts.remove(i).0.bytes(&mut object, BESIDE_TAG as usize);
+                        }
+                        None => tag.bytes(&mut object, ENUM_HEADER as usize),
+                    }
                 }
                 for (v, _) in parts {
                     v.bytes(&mut object, SLOT as usize);
@@ -16546,7 +16583,7 @@ fn reuse_locals(e: &TExpr) -> Vec<u32> {
     out
 }
 
-pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
+pub(crate) fn owners(types: &Types, f: &TFunc) -> Vec<bool> {
     let mut owners = vec![false; f.params.len() + f.locals.len()];
     owners[..f.params.len()].fill(true);
     let borrowed = &f.borrowed;
@@ -16560,7 +16597,7 @@ pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
             _ => {}
         }
     }
-    fn walk(e: &TExpr, owners: &mut [bool], borrowed: &[bool]) {
+    fn walk(types: &Types, e: &TExpr, owners: &mut [bool], borrowed: &[bool]) {
         match &e.kind {
             TExprKind::SetLocal(i, _) => owners[*i as usize] = true,
             TExprKind::Select { arms, .. } => {
@@ -16573,16 +16610,16 @@ pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
                 scrut, local, arms, ..
             } => {
                 owners[*local as usize] =
-                    !crate::perceus::borrows_scrutinee(scrut, *local, arms, borrowed);
+                    !crate::perceus::borrows_scrutinee(types, scrut, *local, arms, borrowed);
                 arms.iter().for_each(|a| pat(&a.pat, owners));
             }
             _ => {}
         }
-        for_each_child_ref(e, &mut |c| walk(c, owners, borrowed));
+        for_each_child_ref(e, &mut |c| walk(types, c, owners, borrowed));
     }
-    walk(&f.body, &mut owners, borrowed);
+    walk(types, &f.body, &mut owners, borrowed);
     for (_, c) in f.requires.iter().chain(&f.ensures) {
-        walk(c, &mut owners, borrowed);
+        walk(types, c, &mut owners, borrowed);
     }
     for (i, b) in borrowed.iter().enumerate() {
         if *b {
@@ -16759,7 +16796,7 @@ impl RcPlan {
             .collect();
         // Those the program uses: an imported package may declare others.
         let used = |w: &crate::types::Word| {
-            let held = |t: &Ty| types.word(*t).is_some_and(|x| x.adt == w.adt);
+            let held = |t: &Ty| matches!(types.kind(*t), TyKind::Adt(a, _) if *a == w.adt);
             order.iter().any(held)
         };
         let words = types.words.iter().copied().filter(used).collect();
@@ -16991,7 +17028,7 @@ impl RcPlan {
         let (tag, fields) = cases.pop()?;
         let header = if tag.is_some() { ENUM_HEADER } else { 0 };
         if !cases.is_empty()
-            || header + SLOT * fields.len() as u32 > PAGED_MAX as u32
+            || crate::layout::size(types, ty, header, fields.iter().copied()) > PAGED_MAX as u32
             || fields.contains(&ty)
         {
             return None;
@@ -16999,7 +17036,12 @@ impl RcPlan {
         let held = fields.iter().enumerate();
         Some(
             held.filter(|(_, t)| managed(types, **t))
-                .map(|(i, t)| (header + SLOT * i as u32, *t))
+                .map(|(i, t)| {
+                    (
+                        crate::layout::place(types, ty, header, fields.iter().copied(), i),
+                        *t,
+                    )
+                })
                 .collect(),
         )
     }
@@ -17229,7 +17271,8 @@ impl RcPlan {
                     }
                     for (n, (i, fty)) in held.iter().enumerate() {
                         s.local_get(object);
-                        let at = header + SLOT * *i as u32;
+                        let at =
+                            crate::layout::place(types, ty, header, fields.iter().copied(), *i);
                         if n + 1 == held.len() && *fty == ty {
                             next_held(&mut s, types, ty, at, next, counter);
                         } else {
@@ -17359,7 +17402,8 @@ impl RcPlan {
                     let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                     for (n, (i, fty)) in held.iter().enumerate() {
                         s.local_get(object);
-                        let at = header + SLOT * *i as u32;
+                        let at =
+                            crate::layout::place(types, ty, header, fields.iter().copied(), *i);
                         if n + 1 == held.len() && *fty == ty {
                             next_held(&mut s, types, ty, at, next, scratch);
                         } else {

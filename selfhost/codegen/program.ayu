@@ -48,24 +48,24 @@ fn type_added(t: Types, f: wasm.FuncType) -> Types {
   if t.numbers.contains(key) { t } else { Types { numbers: t.numbers.insert(key, t.all.len()), all: t.all.push(f) } }
 }
 
-fn placed(ws: Map[Int, Word], ts: List[typeck.Ty]) -> Array[Int] = ts.to_array().filter(has_value).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(0) })
+fn placed(ws: Map[Int, ir.Word], ts: List[typeck.Ty]) -> Array[Int] = ts.to_array().filter(has_value).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(0) })
 
-fn results_of(ws: Map[Int, Word], t: typeck.Ty) -> Array[Int] = match value_type(ws, t) {
+fn results_of(ws: Map[Int, ir.Word], t: typeck.Ty) -> Array[Int] = match value_type(ws, t) {
   Some(v) => [v],
   None => [],
 }
 
-fn type_of(ws: Map[Int, Word], g: typeck.Globals, f: ir.Fn, pair: Bool) -> wasm.FuncType = wasm.FuncType { params: placed(ws, f.locals.take(f.params).to_list()), results: if pair { pair_results(pair_width(g, f.ret)) } else { results_of(ws, f.ret) } }
+fn type_of(ws: Map[Int, ir.Word], g: typeck.Globals, f: ir.Fn, pair: Bool) -> wasm.FuncType = wasm.FuncType { params: placed(ws, f.locals.take(f.params).to_list()), results: if pair { pair_results(pair_width(g, f.ret)) } else { results_of(ws, f.ret) } }
 
 fn pair_results(width: Int) -> Array[Int] = [wasm.type_i32()].concat(Array.filled(width, wasm.type_i64()))
 
 // The body of a closure takes the closure before its arguments.
-fn closure_type(ws: Map[Int, Word], t: typeck.Ty) -> wasm.FuncType = match t {
+fn closure_type(ws: Map[Int, ir.Word], t: typeck.Ty) -> wasm.FuncType = match t {
   typeck.TyFn(params, ret, _) => wasm.FuncType { params: [wasm.type_i32()].concat(placed(ws, params)), results: results_of(ws, ret) },
   _ => wasm.FuncType { params: [], results: [] },
 }
 
-fn closure_signature(ws: Map[Int, Word], t: typeck.Ty) -> String {
+fn closure_signature(ws: Map[Int, ir.Word], t: typeck.Ty) -> String {
   let f = closure_type(ws, t)
   signature(f.params, f.results)
 }
@@ -166,7 +166,7 @@ fn declared(p: ir.Program, f: ir.Fn) -> Option[parser.FnDecl] = match before(bef
 
 fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()].concat(Array.filled(lens_most + 2, wasm.type_i32())).push(wasm.type_i64()).push(wasm.type_i64()).push(wasm.type_i32()).push(wasm.type_i32())
 
-fn local_types(ws: Map[Int, Word], f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
+fn local_types(ws: Map[Int, ir.Word], f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
 // Where the variables of the bodies written in `f` are: after its own.
 fn frames(w: Whole, f: ir.Fn, i: Int, bodies: List[(Int, Int)], first: Int) -> Frames {
@@ -195,7 +195,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   })
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, bodies, next + scratch_types().len())
-  let owners = perceus.owners(f)
+  let owners = perceus.owners(w.drops.words, f)
   let cx = Cx { w: w, f: i, ranges: w.ranges, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies, forward: None }
   (with_owners(cx, holding(cx, f)), inside.types)
 }
@@ -363,7 +363,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
   }
-  let words = words_of(p.globals)
+  let words = ir.words_of(p.globals)
   var captured: Map[Int, List[typeck.Ty]] = Map.new()
   var held: List[typeck.Ty] = [typeck.TyStr].to_list()
   var types = Types { all: [], numbers: Map.new() }
@@ -425,7 +425,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let pointer = wasm.FuncType { params: [wasm.type_i32()], results: [] }
   types = type_added(types, pointer)
   let word = wasm.FuncType { params: [wasm.type_i64()], results: [] }
-  if order.any(fn(t: typeck.Ty) -> Bool { is_word(words, t) }) {
+  if order.any(fn(t: typeck.Ty) -> Bool { ir.is_word(words, t) }) {
     types = type_added(types, word)
   }
   let pair = [0, 1, 2].map(fn(n: Int) -> wasm.FuncType { wasm.FuncType { params: [], results: pair_results(n) } })
@@ -498,7 +498,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let copies_global = trace_global + (if traces { 1 } else { 0 })
   let copied = if how.copies { Some(copies_global) } else { None }
   let first_cell = copies_global + (if how.copies { 1 } else { 0 })
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), words: order.any(fn(t: typeck.Ty) -> Bool { is_word(words, t) }), threads: rest, counts: counts, copied: copied })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), words: order.any(fn(t: typeck.Ty) -> Bool { ir.is_word(words, t) }), threads: rest, counts: counts, copied: copied })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }

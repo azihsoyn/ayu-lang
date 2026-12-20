@@ -35,19 +35,17 @@ fn marked(flags: Array[Bool], i: Int) -> Bool = flags.get(i) == Some(true)
 // The size of the object an arm takes apart, if its body builds a value of
 // that size. A value without fields is a static object, which nothing
 // reuses.
-pub fn reuse_size(arm: ir.Arm) -> Option[Int] = match arm.pat {
+pub fn reuse_size(ws: Map[Int, ir.Word], arm: ir.Arm, t: typeck.Ty) -> Option[Int] = match arm.pat {
   typeck.QCtor(tag, fields) => {
-    let size = object_size(tag, fields.len())
-    if !fields.is_empty() && allocates(arm.body, size) { Some(size) } else { None }
+    let size = ir.size_of(ws, t, tag, fields.map(fn(f: (typeck.TPat, typeck.Ty)) -> typeck.Ty { f.1 }))
+    if !fields.is_empty() && allocates(ws, arm.body, size) { Some(size) } else { None }
   },
   _ => None,
 }
 
-fn object_size(tag: Option[Int], fields: Int) -> Int = ir.field_base(tag) + ir.slot() * fields
-
-fn allocates(e: ir.Expr, size: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+fn allocates(ws: Map[Int, ir.Word], e: ir.Expr, size: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
   match x.kind {
-    ir.EAlloc(_, tag, fields) => !fields.is_empty() && object_size(tag, fields.len()) == size,
+    ir.EAlloc(_, tag, fields) => !fields.is_empty() && ir.size_of(ws, x.ty, tag, fields.map(fn(f: ir.Expr) -> typeck.Ty { f.ty })) == size,
     _ => false,
   }
 })
@@ -55,13 +53,13 @@ fn allocates(e: ir.Expr, size: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
 // Whether a `match` on `scrut` borrows it: no arm needs to own it to reuse
 // its memory, and it is a borrowed local, or a variable that the `match`
 // lends (its own local is marked borrowed; see `may_lend`).
-pub fn borrows_scrutinee(scrut: ir.Expr, local: Int, arms: List[ir.Arm], borrowed: Array[Bool]) -> Bool {
+pub fn borrows_scrutinee(ws: Map[Int, ir.Word], scrut: ir.Expr, local: Int, arms: List[ir.Arm], borrowed: Array[Bool]) -> Bool {
   let held = var_of(scrut).map(fn(i: Int) -> Bool { marked(borrowed, i) }).unwrap_or(false)
   let lends = match scrut.kind {
     ir.ELocal(_) => marked(borrowed, local),
     _ => false,
   }
-  (held || lends) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(a) == None })
+  (held || lends) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(ws, a, scrut.ty) == None })
 }
 
 fn parts_of(a: ir.Arm) -> List[ir.Expr] = match a.guard {
@@ -73,8 +71,8 @@ fn parts_of(a: ir.Arm) -> List[ir.Expr] = match a.guard {
 // parts without references of their own. The variable holds them for as long
 // as an arm runs when no arm names it, and some part it binds is counted.
 // `demote` keeps the lending only if every part is only looked at.
-fn may_lend(scrut: ir.Expr, arms: List[ir.Arm]) -> Bool = match scrut.kind {
-  ir.ELocal(w) => arms.any(fn(a: ir.Arm) -> Bool { ir.binds_typed(a.pat, scrut.ty).any(fn(b: (Int, typeck.Ty)) -> Bool { ir.managed(b.1) }) }) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(a) == None && !parts_of(a).any(fn(e: ir.Expr) -> Bool { names(e, w) }) }),
+fn may_lend(ws: Map[Int, ir.Word], scrut: ir.Expr, arms: List[ir.Arm]) -> Bool = match scrut.kind {
+  ir.ELocal(w) => arms.any(fn(a: ir.Arm) -> Bool { ir.binds_typed(a.pat, scrut.ty).any(fn(b: (Int, typeck.Ty)) -> Bool { ir.managed(b.1) }) }) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(ws, a, scrut.ty) == None && !parts_of(a).any(fn(e: ir.Expr) -> Bool { names(e, w) }) }),
   _ => false,
 }
 
@@ -177,7 +175,7 @@ struct Uses {
   part_of: Array[Option[Int]]
 }
 
-fn uses_of(f: ir.Fn) -> Uses {
+fn uses_of(ws: Map[Int, ir.Word], f: ir.Fn) -> Uses {
   let count = f.locals.len()
   let filled = match f.result_at {
     Some(r) => none(count).set(r, true),
@@ -194,7 +192,7 @@ fn uses_of(f: ir.Fn) -> Uses {
             Some(v) => arms.fold(u.part_of, fn(all: Array[Option[Int]], a: ir.Arm) -> Array[Option[Int]] { ir.binds(a.pat).fold(all, fn(t: Array[Option[Int]], i: Int) -> Array[Option[Int]] { t.set(i, Some(v)) }) }),
             None => u.part_of,
           }
-          Uses { assigned: u.assigned, bound: bound, filled: u.filled, lending: u.lending.set(local, may_lend(scrut, arms)), times: u.times, part_of: part_of }
+          Uses { assigned: u.assigned, bound: bound, filled: u.filled, lending: u.lending.set(local, may_lend(ws, scrut, arms)), times: u.times, part_of: part_of }
         },
         ir.EOp(name, _, Cons(a, _)) if changes_first(name) => match var_of(a) {
           Some(i) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled, lending: u.lending, times: u.times.set(i, 2), part_of: u.part_of },
@@ -239,6 +237,7 @@ fn changes_first(name: String) -> Bool = match name {
 
 // What `demote` looks at, besides what it changes.
 struct Demote {
+  words: Map[Int, ir.Word]
   // Which locals of each function are borrowed, and which parameters it
   // changes in place, so far.
   all: Array[Array[Bool]]
@@ -373,7 +372,7 @@ fn demote_match(cx: Demote, m: Mine, scrut: ir.Expr, local: Int, arms: List[ir.A
   // What is borrowed needs no lending.
   let held = var_of(scrut).map(fn(w: Int) -> Bool { marked(m.borrowed, w) }).unwrap_or(false)
   let first = if held { owned(m, local) } else { m }
-  let before = if borrows_scrutinee(scrut, local, arms, first.borrowed) { first } else { own(first) }
+  let before = if borrows_scrutinee(cx.words, scrut, local, arms, first.borrowed) { first } else { own(first) }
   let now = arms.fold(before, fn(all: Mine, a: ir.Arm) -> Mine { demote_all(cx, all, parts_of(a)) })
   if !marked(now.borrowed, local) {
     return now
@@ -487,7 +486,8 @@ fn hoist_args(borrowed: Array[Bool], mine: Array[Bool], st: Hoist, xs: List[ir.E
 pub fn borrow(p: ir.Program) -> ir.Program {
   let pinned = pinned_fns(p)
   let tuples = p.globals.adts.map(fn(a: typeck.AdtDef) -> Bool { typeck.is_a_tuple(a.name) })
-  let uses = p.funcs.map(uses_of)
+  let words = ir.words_of(p.globals)
+  let uses = p.funcs.map(fn(f: ir.Fn) -> Uses { uses_of(words, f) })
   var borrowed = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Array[Bool] { candidates(x.1, uses.at(x.0), pinned.at(x.0)) })
   var updates = p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { none(f.params) })
   // A function is gone through again when it changed itself, or one that it
@@ -502,7 +502,7 @@ pub fn borrow(p: ir.Program) -> ir.Program {
         continue
       }
       stale = stale.set(i, false)
-      let cx = Demote { all: borrowed, updates: updates, tuples: tuples, updated: uses.at(i).times, part_of: uses.at(i).part_of }
+      let cx = Demote { words: words, all: borrowed, updates: updates, tuples: tuples, updated: uses.at(i).times, part_of: uses.at(i).part_of }
       let now = demote_all(cx, Mine { borrowed: borrowed.at(i), updates: updates.at(i) }, contracts_and_body(f))
       if now.borrowed != borrowed.at(i) || now.updates != updates.at(i) {
         borrowed = borrowed.set(i, now.borrowed)

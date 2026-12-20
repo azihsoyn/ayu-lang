@@ -47,7 +47,7 @@ fn in_shell(cx: Cx, c: wasm.Code, x: Int, t: Int, xs: List[ir.Expr], size: Int) 
   let i32_value = wasm.OneValue(wasm.type_i32())
   let only = alone(cx, fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
   let emptied = xs.to_array().enumerate().fold(only, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code {
-    if is_word(cx.w.drops.words, f.1.ty) {
+    if ir.is_word(cx.w.drops.words, f.1.ty) {
       let held = load(cx.w.drops.words, fetch(cx, now, x), f.1.ty, ir.slot() * f.0).local_tee(word_local(cx))
       drop_value(cx, is_cell(held).if_(wasm.NoValue).local_get(word_local(cx)), f.1.ty).end()
     } else if ir.managed(f.1.ty) {

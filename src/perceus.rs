@@ -30,7 +30,7 @@ use crate::codegen::{managed, owners};
 use crate::typeck::{
     ArrayOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
 };
-use crate::types::{TyKind, Types};
+use crate::types::{Ty, TyKind, Types};
 
 /// What is read later, at some point of a function: variables read whole,
 /// and parts of variables, each a path of field offsets from the variable
@@ -182,7 +182,7 @@ pub fn optimize(prog: &mut TProgram) {
                 f.borrowed.resize(f.params.len() + f.locals.len(), false);
             }
         }
-        let owners = owners(f);
+        let owners = owners(types, f);
         let borrowed = f.borrowed.clone();
         let candidates: Vec<bool> = (0..owners.len())
             .map(|i| {
@@ -229,7 +229,7 @@ pub fn optimize(prog: &mut TProgram) {
         pass.walk(&mut f.body, &exit, true);
         let mut next = (f.params.len() + f.locals.len()) as u32;
         let mut added = 0;
-        add_reuse(&mut f.body, &mut next, &mut added);
+        add_reuse(types, &mut f.body, &mut next, &mut added);
         f.locals
             .extend(std::iter::repeat_n(crate::types::Types::BOOL, added));
     }
@@ -517,13 +517,15 @@ fn var(e: &TExpr) -> Option<u32> {
 /// its memory, and the scrutinee is a borrowed local, or a variable the
 /// match lends (its temporary `local` is marked borrowed; see [`may_lend`]).
 pub fn borrows_scrutinee(
+    types: &Types,
     scrut: &TExpr,
     local: u32,
     arms: &[crate::typeck::TArm],
     borrowed: &[bool],
 ) -> bool {
     let is = |i: u32| borrowed.get(i as usize) == Some(&true);
-    arms.iter().all(|a| reuse_size(a).is_none())
+    arms.iter()
+        .all(|a| reuse_size(types, a, scrut.ty).is_none())
         && (var(scrut).is_some_and(is) || matches!(scrut.kind, TExprKind::Local(_)) && is(local))
 }
 
@@ -553,7 +555,8 @@ fn may_lend(scrut: &TExpr, arms: &[crate::typeck::TArm], types: &Types) -> bool 
     }
     counted
         && arms.iter().all(|a| {
-            reuse_size(a).is_none() && a.guard.iter().chain([&a.body]).all(|e| !names(e, w))
+            reuse_size(types, a, scrut.ty).is_none()
+                && a.guard.iter().chain([&a.body]).all(|e| !names(e, w))
         })
 }
 
@@ -810,7 +813,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                     binds(&a.pat, &mut |l| mine[l as usize] = false);
                 }
             };
-            if !borrows_scrutinee(scrut, local as u32, arms, mine) {
+            if !borrows_scrutinee(cx.types, scrut, local as u32, arms, mine) {
                 owned(mine);
             }
             for a in arms {
@@ -1315,44 +1318,49 @@ fn words(prog: &TProgram) -> Vec<crate::types::Word> {
 }
 
 /// Gives each `match` that can reuse its scrutinee a reuse local.
-fn add_reuse(e: &mut TExpr, next: &mut u32, added: &mut usize) {
-    if let TExprKind::Match { arms, reuse, .. } = &mut e.kind
-        && arms.iter().any(|a| reuse_size(a).is_some())
+fn add_reuse(types: &Types, e: &mut TExpr, next: &mut u32, added: &mut usize) {
+    if let TExprKind::Match {
+        scrut, arms, reuse, ..
+    } = &mut e.kind
+        && arms
+            .iter()
+            .any(|a| reuse_size(types, a, scrut.ty).is_some())
     {
         *reuse = Some(*next);
         *next += 1;
         *added += 1;
     }
-    crate::typeck::for_each_child(e, &mut |c| add_reuse(c, next, added));
+    crate::typeck::for_each_child(e, &mut |c| add_reuse(types, c, next, added));
 }
 
 /// The size in bytes of the object an arm takes apart (a constructor's, or
 /// a struct's), if its body builds a value of that size. A value without
 /// fields is a static object, which nothing reuses.
-pub fn reuse_size(arm: &crate::typeck::TArm) -> Option<u32> {
+pub fn reuse_size(types: &Types, arm: &crate::typeck::TArm, ty: Ty) -> Option<u32> {
     let TPat::Ctor { tag, fields } = &arm.pat else {
         return None;
     };
-    let size = object_size(*tag, fields.len());
-    (!fields.is_empty() && allocates(&arm.body, size)).then_some(size)
-}
-
-/// The size of a constructor's object (after its tag) or a struct's, with
-/// `fields` fields.
-pub fn object_size(tag: Option<i32>, fields: usize) -> u32 {
-    TPat::field_base(tag) + crate::typeck::SLOT * fields as u32
+    let tys = fields.iter().map(|(_, t)| *t);
+    let size = crate::layout::size(types, ty, TPat::field_base(*tag), tys);
+    (!fields.is_empty() && allocates(types, &arm.body, size)).then_some(size)
 }
 
 /// Whether `e` builds a value whose object is `size` bytes.
-pub fn allocates(e: &TExpr, size: u32) -> bool {
+pub fn allocates(types: &Types, e: &TExpr, size: u32) -> bool {
     if let TExprKind::Alloc { tag, fields, .. } = &e.kind
         && !fields.is_empty()
-        && object_size(*tag, fields.len()) == size
+        && size
+            == crate::layout::size(
+                types,
+                e.ty,
+                TPat::field_base(*tag),
+                fields.iter().map(|x| x.ty),
+            )
     {
         return true;
     }
     let mut found = false;
-    for_each_child_ref(e, &mut |c| found |= allocates(c, size));
+    for_each_child_ref(e, &mut |c| found |= allocates(types, c, size));
     found
 }
 
@@ -1654,7 +1662,7 @@ impl Pass<'_> {
                 // A match that lends its scrutinee reads it without taking
                 // its reference: the variable keeps it.
                 if let TExprKind::Local(v) = scrut.kind
-                    && borrows_scrutinee(scrut, *local, arms, self.borrowed)
+                    && borrows_scrutinee(self.types, scrut, *local, arms, self.borrowed)
                 {
                     next.insert(v);
                     return next;

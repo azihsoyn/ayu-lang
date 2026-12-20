@@ -133,9 +133,10 @@ pub fn main() with Stdio {
 "#;
     let (printed, _, [own, every]) = Program::new("freed", src).counts(None);
     assert_eq!(printed, "10000\n");
-    // Ten times a struct of two words and a cell of a tag and two.
+    // Ten times a struct of two words and a cell of a tag and two
+    // addresses, the first beside the tag.
     for rows in [&own, &every] {
-        assert_eq!(rows["main.ayu:6"], [20_000, 400_000, 0], "{rows:?}");
+        assert_eq!(rows["main.ayu:6"], [20_000, 320_000, 0], "{rows:?}");
     }
 }
 

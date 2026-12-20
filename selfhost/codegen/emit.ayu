@@ -233,7 +233,7 @@ fn dup(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   if !ir.managed(t) {
     return c
   }
-  if is_word(cx.w.drops.words, t) {
+  if ir.is_word(cx.w.drops.words, t) {
     return dup_word(cx, c)
   }
   if cx.w.crew.is_some() || cx.w.compact {
@@ -251,12 +251,12 @@ fn drop_value(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.managed(t
 // Drops what the local `i` holds, if it holds something.
 fn drop_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code {
   let held = fetch(cx, c, i)
-  let some = if is_word(cx.w.drops.words, cx.tys.at(i)) { is_cell(held) } else { held }
+  let some = if ir.is_word(cx.w.drops.words, cx.tys.at(i)) { is_cell(held) } else { held }
   drop_value(cx, fetch(cx, some.if_(wasm.NoValue), i), cx.tys.at(i)).end()
 }
 
 // What a variable of type `t` that holds nothing is.
-fn empty(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if is_word(cx.w.drops.words, t) { c.i64_const(0) } else { c.i32_const(0) }
+fn empty(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.is_word(cx.w.drops.words, t) { c.i64_const(0) } else { c.i32_const(0) }
 
 // Drops what an owner holds, before it is given something else.
 fn release_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.owners.at(i) && ir.managed(cx.tys.at(i)) { drop_local(cx, c, i) } else { c }
@@ -320,7 +320,7 @@ fn lent_over(e: ir.Expr, then: List[ir.Expr]) -> Bool = lent(e) && then.all(fn(x
 
 fn lend(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.ELocal(i) => fetch(cx, c, i),
-  ir.ELoad(x, at, _) => load(cx.w.drops.words, lend(cx, c, x), e.ty, at),
+  ir.ELoad(x, at, _) => load(cx.w.drops.words, lend(cx, c, x), e.ty, load_at(cx, x, at)),
   _ => c.unreachable(),
 }
 
@@ -342,7 +342,7 @@ fn element(e: ir.Expr, then: List[ir.Expr]) -> Bool = match e.kind {
 }
 
 fn lend_element(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
-  ir.ELoad(x, at, _) => load(cx.w.drops.words, lend_element(cx, c, x), e.ty, at),
+  ir.ELoad(x, at, _) => load(cx.w.drops.words, lend_element(cx, c, x), e.ty, load_at(cx, x, at)),
   _ => element_at(cx, c, e, false),
 }
 
@@ -402,17 +402,17 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),
   // (Not where memory waits to be used again: the value is made in that.)
   ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if cx.reuse.is_none() && built_at(cx, e).is_some() => as_word(cx, c.i32_const(built_at(cx, e).unwrap_or(0)), e.ty),
-  ir.EAlloc(_, Some(tag), Nil) if is_word(cx.w.drops.words, e.ty) => c.i32_const(cx.w.statics.empty.get_or(tag, 0)).i64_extend_i32_u(),
-  ir.EAlloc(tmp, Some(tag), Cons(x, _)) if is_word(cx.w.drops.words, e.ty) => word_alloc(cx, c, e.ty, tag, x, cx.locals.at(tmp)),
+  ir.EAlloc(_, Some(tag), Nil) if ir.is_word(cx.w.drops.words, e.ty) => c.i32_const(cx.w.statics.empty.get_or(tag, 0)).i64_extend_i32_u(),
+  ir.EAlloc(tmp, Some(tag), Cons(x, _)) if ir.is_word(cx.w.drops.words, e.ty) => word_alloc(cx, c, e.ty, tag, x, cx.locals.at(tmp)),
   ir.EAlloc(tmp, tag, xs) => {
-    let made = make(cx, c, tmp, tag, xs, false)
+    let made = make(cx, c, e.ty, tmp, tag, xs, false)
     match cx.w.drops.marks.get(key_of(e.ty)) {
       Some(mark) if is_secret(cx.w.p.globals, e.ty) => fetch(cx, made, tmp).call(mark),
       _ => made,
     }
   },
-  ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, at, e.ty),
-  ir.ELoad(x, at, _) => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { dup(cx, load(cx.w.drops.words, now, e.ty, at), e.ty) }),
+  ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, load_at(cx, x, at), e.ty),
+  ir.ELoad(x, at, _) => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { dup(cx, load(cx.w.drops.words, now, e.ty, load_at(cx, x, at)), e.ty) }),
   ir.EOp(name, tmps, xs) => operation(cx, c, e, name, tmps.to_array(), xs),
   ir.EToStr(x) => match x.ty {
     typeck.TyInt => expr(cx, c, x).call(runtime(cx, "int_to_str")),
@@ -548,7 +548,7 @@ fn borrowed_read(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.ELocal(i) => fetch(cx, c, i),
   // An argument that is a literal, which is never freed.
   ir.EStr(_) => expr(cx, c, e),
-  ir.ELoad(x, at, _) => load(cx.w.drops.words, borrowed_read(cx, c, x), e.ty, at),
+  ir.ELoad(x, at, _) => load(cx.w.drops.words, borrowed_read(cx, c, x), e.ty, load_at(cx, x, at)),
   ir.EOp("ArrayGet", tmps, Cons(a, Cons(i, _))) => {
     let (ta, ti) = (tmps.to_array().at(0), tmps.to_array().at(1))
     let now = put(cx, expr(cx, put(cx, borrowed_read(cx, c, a), ta), i), ti)
@@ -618,7 +618,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]], ranges: range.Ra
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
     tys: f.locals,
     // (One of numbers alone holds nothing.)
-    owners: if cx.w.pairs.at(g) { perceus.owners(f) } else { Array.filled(f.locals.len(), false) },
+    owners: if cx.w.pairs.at(g) { perceus.owners(cx.w.drops.words, f) } else { Array.filled(f.locals.len(), false) },
     borrowed: f.borrowed,
     kept: Nil,
     shells: Map.new(),
@@ -683,12 +683,12 @@ fn closure(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Co
   let slot = cx.w.slots.at(g)
   let made = put(cx, c.i32_const(closure_env + ir.slot() * xs.len()).call(runtime(cx, "alloc")), tmp)
   let head = fetch(cx, fetch(cx, made, tmp).i32_const(slot).i32_store(0), tmp).i32_const(cx.w.closures + slot).i32_store(4)
-  fetch(cx, fill(cx, head, tmp, closure_env, xs), tmp)
+  fetch(cx, fill(cx, head, tmp, fn(i: Int) -> Int { closure_env + ir.slot() * i }, xs), tmp)
 }
 
-// Writes `xs` into the object in the local `tmp`, from the byte `from` on.
-fn fill(cx: Cx, c: wasm.Code, tmp: Int, from: Int, xs: List[ir.Expr]) -> wasm.Code = xs.to_array().enumerate().fold(c, fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
-  store(cx.w.drops.words, expr(cx, fetch(cx, now, tmp), x.1), x.1.ty, from + ir.slot() * x.0)
+// Writes `xs` into the object in the local `tmp`, each at its `place`.
+fn fill(cx: Cx, c: wasm.Code, tmp: Int, place: fn(Int) -> Int, xs: List[ir.Expr]) -> wasm.Code = xs.to_array().enumerate().fold(c, fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
+  store(cx.w.drops.words, expr(cx, fetch(cx, now, tmp), x.1), x.1.ty, place(x.0))
 })
 
 // A call of a value. Its body borrows the closure: a variable holds it until
@@ -766,11 +766,12 @@ fn put_back(c: wasm.Code, list: Int, tmp: Int) -> wasm.Code {
 
 // The object of `tag` and `xs`. One that is `open` has nothing in its last
 // field yet (`forward.ayu`).
-fn make(cx: Cx, c: wasm.Code, tmp: Int, tag: Option[Int], xs: List[ir.Expr], open: Bool) -> wasm.Code {
+fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs: List[ir.Expr], open: Bool) -> wasm.Code {
   if xs.is_empty() {
     return c.i32_const(cx.w.statics.empty.get_or(tag.unwrap_or(-1), 0))
   }
-  let size = ir.field_base(tag) + ir.slot() * xs.len()
+  let tys = xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })
+  let size = ir.size_of(cx.w.drops.words, made_of, tag, tys)
   let t = cx.locals.at(tmp)
   let made = match (cx.shells.get(tmp), cx.reuse) {
     (Some(x), _) if tag.is_none() => in_shell(cx, c, x, t, xs, size),
@@ -785,13 +786,13 @@ fn make(cx: Cx, c: wasm.Code, tmp: Int, tag: Option[Int], xs: List[ir.Expr], ope
     Some(n) => made.local_tee(t).i32_const(n).i32_store(0),
     None => made.local_set(t),
   }
-  let base = ir.field_base(tag)
+  let place = fn(i: Int) -> Int { ir.place(cx.w.drops.words, made_of, tag, tys, i) }
   if open {
     let last = xs.to_array().at(xs.len() - 1)
-    let full = fill(cx, head, tmp, base, xs.to_array().take(xs.len() - 1).to_list())
-    return store(cx.w.drops.words, empty(cx, fetch(cx, full, tmp), last.ty), last.ty, base + ir.slot() * (xs.len() - 1)).local_get(t)
+    let full = fill(cx, head, tmp, place, xs.to_array().take(xs.len() - 1).to_list())
+    return store(cx.w.drops.words, empty(cx, fetch(cx, full, tmp), last.ty), last.ty, place(xs.len() - 1)).local_get(t)
   }
-  fill(cx, head, tmp, base, xs).local_get(t)
+  fill(cx, head, tmp, place, xs).local_get(t)
 }
 
 // A field that nothing reads again: it is moved out where nothing else holds

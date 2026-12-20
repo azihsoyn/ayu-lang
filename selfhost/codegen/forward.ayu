@@ -33,7 +33,7 @@ fn forward_locals() -> Array[Int] = Array.filled(3, wasm.type_i32())
 // its own call.
 fn forward_loop(cx: Cx, f: ir.Fn, first: Int) -> Option[Forward] {
   let enum_value = match f.ret {
-    typeck.TyAdt(_, _) => !is_word(cx.w.drops.words, f.ret),
+    typeck.TyAdt(_, _) => !ir.is_word(cx.w.drops.words, f.ret),
     _ => false,
   }
   let calls = fn(e: ir.Expr) -> Bool {
@@ -186,8 +186,8 @@ fn onward(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.forward {
       ir.ECall(_, xs) => next_round(cx, c, at, xs.to_array()),
       ir.EAlloc(tmp, tag, xs) => {
         let last = xs.len() - 1
-        let made = linked(make(cx, c, tmp, tag, xs, true).local_set(at.first + 2), at)
-        let hole = made.local_get(at.first + 2).i32_const(ir.field_base(tag) + ir.slot() * last).i32_add().local_set(at.first + 1)
+        let made = linked(make(cx, c, e.ty, tmp, tag, xs, true).local_set(at.first + 2), at)
+        let hole = made.local_get(at.first + 2).i32_const(ir.place(cx.w.drops.words, e.ty, tag, xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty }), last)).i32_add().local_set(at.first + 1)
         onward(cx, hole, xs.to_array().at(last))
       },
       _ => c,

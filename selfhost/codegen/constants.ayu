@@ -10,7 +10,7 @@ import "typeck"
 // The values laid out so far, by function: `None` while one is worked out,
 // or where it cannot be.
 struct Layout {
-  words: Map[Int, Word]
+  words: Map[Int, ir.Word]
   statics: Statics
   values: Map[Int, Option[Int]]
 }
@@ -73,11 +73,19 @@ fn laid_out(p: ir.Program, l: Layout, f: Int, e: ir.Expr) -> (Layout, Option[Int
     }
   },
   ir.EAlloc(_, tag, xs) => {
-    let head = match tag {
-      Some(n) => number_of_bytes(Bytes.new(), n, ir.field_base(tag)),
-      None => Bytes.new(),
+    let small = if tag.is_some() { ir.beside(l.words, e.ty, xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })) } else { None }
+    match (tag, small) {
+      (Some(n), Some(k)) => {
+        let (after, v) = laid_out(p, l, f, xs.to_array().at(k))
+        let others = xs.to_array().enumerate().filter(fn(x: (Int, ir.Expr)) -> Bool { x.0 != k }).map(fn(x: (Int, ir.Expr)) -> ir.Expr { x.1 }).to_list()
+        match v {
+          Some(bits) => object_of(p, after, f, e, number_of_bytes(number_of_bytes(Bytes.new(), n, ir.beside_tag()), bits, ir.beside_tag()), others, ir.slot()),
+          None => (after, None),
+        }
+      },
+      (Some(n), None) => object_of(p, l, f, e, number_of_bytes(Bytes.new(), n, ir.field_base(tag)), xs, ir.slot()),
+      (None, _) => object_of(p, l, f, e, Bytes.new(), xs, ir.slot()),
     }
-    object_of(p, l, f, e, head, xs, ir.slot())
   },
   ir.EOp("ArrayNew", _, Cons(count, xs)) if is_number(count, xs.len()) => {
     let n = xs.len()
@@ -122,7 +130,7 @@ fn object_of(p: ir.Program, l: Layout, f: Int, e: ir.Expr, head: Bytes, xs: List
 // With the cells that the functions `live` make for cases of a word whose field
 // is a `Bool`, a `Char` or an `Int` literal (`Bool(true)` of `json.Value`): one
 // for all that are equal, by the tag and the bits of the field.
-fn cells_added(s: Statics, words: Map[Int, Word], p: ir.Program, live: Array[Int]) -> Statics {
+fn cells_added(s: Statics, words: Map[Int, ir.Word], p: ir.Program, live: Array[Int]) -> Statics {
   if words.is_empty() {
     return s
   }
@@ -140,8 +148,8 @@ fn cells_added(s: Statics, words: Map[Int, Word], p: ir.Program, live: Array[Int
 }
 
 // The tag and the field of the cell that `e` makes, if it is always the same.
-fn same_cell(words: Map[Int, Word], e: ir.Expr) -> Option[(Int, Int)] = match e.kind {
-  ir.EAlloc(_, Some(tag), Cons(x, Nil)) if is_word(words, e.ty) && !in_words(words, e.ty, Some(tag)) => match x.kind {
+fn same_cell(words: Map[Int, ir.Word], e: ir.Expr) -> Option[(Int, Int)] = match e.kind {
+  ir.EAlloc(_, Some(tag), Cons(x, Nil)) if ir.is_word(words, e.ty) && !in_words(words, e.ty, Some(tag)) => match x.kind {
     ir.EBool(_) | ir.EChar(_) | ir.EInt(_) => constant_bits(x, x.ty).map(fn(bits: Int) -> (Int, Int) { (tag, bits) }),
     _ => None,
   },
@@ -161,4 +169,4 @@ fn cell_added(s: Statics, cells: Map[String, Int], key: Int, tag: Int, bits: Int
 
 // With the constants among the functions `live`, and their cells that are always
 // the same.
-fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = cells_added(live.fold(Layout { words: words_of(p.globals), statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics, words_of(p.globals), p, live)
+fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = cells_added(live.fold(Layout { words: ir.words_of(p.globals), statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics, ir.words_of(p.globals), p, live)

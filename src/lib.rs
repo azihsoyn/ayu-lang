@@ -49,6 +49,7 @@ pub mod holes;
 pub mod hot_lines;
 pub mod json;
 pub mod lang_version;
+pub mod layout;
 pub mod lexer;
 pub mod line_costs;
 pub mod linear;

@@ -29,9 +29,9 @@ fn run_case(cx: Cx, c: wasm.Code, i: Int, value: Option[ir.Expr]) -> wasm.Code {
 }
 
 // The types of the values that cases take, as Wasm has them.
-fn case_values(ws: Map[Int, Word], es: Array[ir.Expr]) -> Array[Int] = es.fold(Map.new(), fn(found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] { case_value(ws, found, e) }).keys()
+fn case_values(ws: Map[Int, ir.Word], es: Array[ir.Expr]) -> Array[Int] = es.fold(Map.new(), fn(found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] { case_value(ws, found, e) }).keys()
 
-fn case_value(ws: Map[Int, Word], found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] = match (e.kind, value_type(ws, e.ty)) {
+fn case_value(ws: Map[Int, ir.Word], found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] = match (e.kind, value_type(ws, e.ty)) {
   (ir.ECaseValue, Some(v)) => found.insert(v, true),
   _ => found,
 }

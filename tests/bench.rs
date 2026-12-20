@@ -93,7 +93,7 @@ fn a_bench_reports_one_run_of_what_it_measures() {
     let build = of("build");
     assert!(build.rounds > 1, "{build:?}");
     assert_eq!(build.objects, 100.0);
-    assert_eq!(build.bytes, 2400.0);
+    assert_eq!(build.bytes, 1600.0);
     // What comes before `measure` is not measured: the list of 10,000 that
     // `sum` walks is built outside it, and walking it allocates nothing.
     // (Where a timer has to be reset by hand, forgetting to is the usual
@@ -302,13 +302,13 @@ fn the_instructions_of_a_round_are_counted_the_same_each_time() {
     // not counted; `build` makes 100.
     assert!(sum > 20.0 * build, "{first:?}");
     assert!(add < build, "{first:?}");
-    // Building twice the cells runs about twice the instructions. (From 100
-    // to 200 cells it is about 2.2 times; from 200 to 400, 2.0.)
+    // Building twice the cells runs about twice the instructions. (A page is
+    // taken whole, so this is of enough cells to fill several.)
     let building = |n: u32| {
         let measured = format!("measure {{ build({n}) }}");
         ayu::compile_benches(&PROGRAM.replace("measure { build(100) }", &measured)).unwrap()
     };
-    let results = run_benches(&building(200), Some(&building(400)), "build", quick()).unwrap();
+    let results = run_benches(&building(1000), Some(&building(2000)), "build", quick()).unwrap();
     let (now, before) = (
         results[0].now.as_ref().unwrap(),
         results[0].before.as_ref().unwrap().as_ref().unwrap(),

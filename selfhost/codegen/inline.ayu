@@ -94,7 +94,7 @@ fn frame_key(depth: Int, g: Int) -> Int = g * (inline_depth + 1) + depth
 
 // With the frames of the calls in `e`, which is inside the bodies of
 // `within`: the function being compiled last.
-fn frames_of(ws: Map[Int, Word], p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
+fn frames_of(ws: Map[Int, ir.Word], p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
   match x.kind {
     ir.ECall(g, _) if inline.at(g) => frame_added(ws, p, inline, g, within, first, now),
     _ => now,
@@ -103,7 +103,7 @@ fn frames_of(ws: Map[Int, Word], p: ir.Program, inline: Array[Bool], e: ir.Expr,
 
 // With the frame of `g`, called inside the bodies of `within`, and those of
 // the calls in it.
-fn frame_added(ws: Map[Int, Word], p: ir.Program, inline: Array[Bool], g: Int, within: List[Int], first: Int, now: Frames) -> Frames {
+fn frame_added(ws: Map[Int, ir.Word], p: ir.Program, inline: Array[Bool], g: Int, within: List[Int], first: Int, now: Frames) -> Frames {
   let f = p.funcs.at(g)
   let key = frame_key(within.len(), g)
   if within.len() > inline_depth || within.contains(g) || now.at.contains(key) || now.types.len() + f.locals.len() > inline_locals {

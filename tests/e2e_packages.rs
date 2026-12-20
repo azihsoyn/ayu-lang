@@ -16,6 +16,43 @@ fn programs_may_define_prelude_names() {
     assert_eq!(call(src, "f", &[]), Some(9));
 }
 
+/// A constructor is no trait: one of a trait's name leaves the trait, in the
+/// program and in the packages it imports.
+#[test]
+fn a_constructor_may_have_a_traits_name() {
+    for name in [
+        "Eq",
+        "Ord",
+        "Show",
+        "Detailed",
+        "Add",
+        "Neg",
+        "Template",
+        "Hole",
+        "PIIFree",
+        "Hash",
+        "Arbitrary",
+    ] {
+        let src = format!(
+            r#"import "std/json"
+import "std/browser"
+enum Msg derives Eq {{ {name}(Int), Other }}
+struct P derives Eq, Ord, Show, Hash {{ a: Int }}
+pub fn main() with Stdio {{
+  let p = P {{ a: 1 }}
+  print("${{p}} ${{p == p}} ${{p < P {{ a: 2 }}}} ${{Map.new().insert(p, 5).get(p)}}")
+  print("${{{name}(2) == {name}(2)}} ${{{name}(2) == Other}}")
+}}
+"#
+        );
+        assert_eq!(
+            lines(&src),
+            ["P { a: 1 } true true Some(5)", "true false"],
+            "{name}"
+        );
+    }
+}
+
 /// The prelude's trait of a name the program takes is left out, with what
 /// uses it. What needs that is an error that says so; the rest works.
 #[test]

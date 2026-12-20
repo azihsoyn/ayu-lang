@@ -369,7 +369,7 @@ fn bound(k: Known, st: State, p: typeck.TPat, t: typeck.Ty, s: Iv, matched: Opti
 fn follow_loop(k: Known, before: Walk, entry: State, cond: ir.Expr, body: ir.Expr) -> (Walk, State) {
   // A counter that comes in below `run_steps` stays below what it came in
   // with plus `run_steps`: each step adds at most 1.
-  let caps = counters(cond, body).filter(fn(l: Int) -> Bool { tracked(k, l) && entry.vars.contains(l) && known(entry, l).hi < run_steps() }).map(fn(l: Int) -> (Int, Int) { (l, known(entry, l).hi + (run_steps() - 1)) })
+  let caps = k.counts.get_or(cond.id, Nil).filter(fn(l: Int) -> Bool { tracked(k, l) && entry.vars.contains(l) && known(entry, l).hi < run_steps() }).map(fn(l: Int) -> (Int, Int) { (l, known(entry, l).hi + (run_steps() - 1)) })
   var w = counting(before, false)
   var head = entry
   var settled = false
@@ -410,7 +410,7 @@ fn round(k: Known, w: Walk, head: State, cond: ir.Expr, body: ir.Expr) -> (Walk,
 
 // Follows `f`, with its arguments in `given` where that is known.
 fn follow_fn(f: ir.Fn, body: Body, returns: Array[Iv], fills: Array[Option[Int]], given: Array[Iv]) -> Found {
-  let k = Known { returns: returns, fills: fills, hidden: body.hidden, writes: body.writes }
+  let k = Known { returns: returns, fills: fills, hidden: body.hidden, writes: body.writes, counts: body.counts }
   var st = knows_nothing()
   for (l, v) in given.enumerate() {
     if (f.locals.at(l) == typeck.TyInt || sized(f.locals.at(l))) && tracked(k, l) {

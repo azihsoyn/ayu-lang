@@ -122,18 +122,27 @@ fn last_of(e: ir.Expr) -> ir.Expr = match e.kind {
 }
 
 // What is the same each time a function is followed: its locals that the
-// compiler writes by itself, and whether the expression of each number writes
-// one.
+// compiler writes by itself, whether the expression of each number writes
+// one, and the counters of each loop, by the number of its condition.
 struct Body {
   hidden: Array[Bool]
   writes: Array[Bool]
+  counts: Map[Int, List[Int]]
 }
+
+// The counters of the loops in `e`, added to `all`.
+fn counted(all: Map[Int, List[Int]], e: ir.Expr) -> Map[Int, List[Int]] = ir.each(e, all, fn(now: Map[Int, List[Int]], x: ir.Expr) -> Map[Int, List[Int]] {
+  match x.kind {
+    ir.EWhile(c, body) => now.insert(c.id, counters(c, body)),
+    _ => now,
+  }
+})
 
 fn bodies_of(p: ir.Program, live: Array[Bool]) -> Array[Body] = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Body {
   let (i, f) = x
   if live.at(i) {
-    Body { hidden: hidden(f), writes: ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 }) }
+    Body { hidden: hidden(f), writes: ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 }), counts: ir.roots(f).fold(Map.new(), counted) }
   } else {
-    Body { hidden: [], writes: [] }
+    Body { hidden: [], writes: [], counts: Map.new() }
   }
 })

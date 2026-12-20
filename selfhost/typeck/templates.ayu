@@ -498,6 +498,9 @@ fn with_origins(fx: Fx, origins: Option[List[parser.Expr]]) -> Fx =
 
 // Which type each literal makes, and that its holes fit it.
 fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {
+  if st.templates.is_empty() {
+    return Ok(st)
+  }
   let tt = match template_traits(fx) {
     Some(t) => t,
     None => return Ok(st),

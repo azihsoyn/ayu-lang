@@ -76,6 +76,8 @@ struct Known {
   hidden: Array[Bool]
   // Whether the expression of each number writes a local.
   writes: Array[Bool]
+  // What each loop only counts up, by the number of its condition.
+  counts: Map[Int, List[Int]]
 }
 
 fn tracked(c: Known, l: Int) -> Bool = !c.hidden.at(l)

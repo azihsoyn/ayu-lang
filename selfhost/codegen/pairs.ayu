@@ -71,14 +71,16 @@ fn pair_callee(cx: Cx, e: ir.Expr) -> Bool = match e.kind {
 }
 
 // The value of type `t` on the stack, if it takes a place, as an i64.
-fn widen(c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+fn widen(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  _ if is_word(ws, t) => c,
   typeck.TyInt => c,
   typeck.TyFloat => c.i64_reinterpret_f64(),
   typeck.TyFloat32 => c.i32_reinterpret_f32().i64_extend_i32_u(),
   _ => if has_value(t) { c.i64_extend_i32_u() } else { c.i64_const(0) },
 }
 
-fn narrow(c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+fn narrow(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  _ if is_word(ws, t) => c,
   typeck.TyInt => c,
   typeck.TyFloat => c.f64_reinterpret_i64(),
   typeck.TyFloat32 => c.i32_wrap_i64().f32_reinterpret_i32(),
@@ -97,7 +99,7 @@ fn set_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   (if width(cx, t) > 1 { first.local_set(pair_value(cx, 1)) } else { first }).local_set(pair_value(cx, 0)).local_set(pair_tag(cx))
 }
 
-fn held_value(cx: Cx, c: wasm.Code, k: Int, t: typeck.Ty) -> wasm.Code = narrow(c.local_get(pair_value(cx, k)), t)
+fn held_value(cx: Cx, c: wasm.Code, k: Int, t: typeck.Ty) -> wasm.Code = narrow(cx.w.drops.words, c.local_get(pair_value(cx, k)), t)
 
 // `f` on each counted value of `held`, the types of what the locals have.
 fn each_counted(cx: Cx, c: wasm.Code, held: List[typeck.Ty], f: fn(wasm.Code, typeck.Ty) -> wasm.Code) -> wasm.Code = held.enumerate().fold(c, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { if ir.managed(x.1) { f(held_value(cx, now, x.0, x.1), x.1) } else { now } })
@@ -200,7 +202,7 @@ fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       _ => (xs, None),
     }
     let n = given.len()
-    let held = fn(now: wasm.Code) -> wasm.Code { given.fold(now, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, before, x), x.ty) }) }
+    let held = fn(now: wasm.Code) -> wasm.Code { given.fold(now, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { widen(cx.w.drops.words, expr(cx, before, x), x.ty) }) }
     let in_locals = fn(now: wasm.Code) -> wasm.Code { places(0, n).fold(now, fn(before: wasm.Code, k: Int) -> wasm.Code { before.local_set(pair_value(cx, n - 1 - k)) }) }
     let parts = fn(now: wasm.Code) -> wasm.Code {
       match apart {
@@ -238,7 +240,7 @@ fn called(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.C
 fn outcome(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty, ret: Bool) -> wasm.Code = if ret { tail(cx, c, e) } else { branch(cx, c, e, t) }
 
 // (Where the body lands in an arm, each way through it goes there itself.)
-fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if !ret { block_of(t) } else if cx.land.is_some() || cx.forward.is_some() { wasm.NoValue } else { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) }
+fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if !ret { block_of(cx.w.drops.words, t) } else if cx.land.is_some() || cx.forward.is_some() { wasm.NoValue } else { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) }
 
 // The statements of a block and what it gives. `let v = f(x)` and then a
 // `match` that moves `v` (as `f(x)?` is) is a `match` on the call.

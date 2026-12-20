@@ -26,9 +26,9 @@ fn module_of(p: ir.Program, how: Build) -> Result[Bytes, String] with Fs {
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {
     // Those of a module without threads, then those of one with them.
-    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, threads: None, counts: None, copied: None }
+    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, words: false, threads: None, counts: None, copied: None }
     let threads = Threads { waits: Waits { wake_all: 10, me: 5, deadlines: true, sched: None, replay: None }, passed: Some(11), task_drop: Some(12), heap_start: 4096 }
-    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, threads: Some(threads), counts: None, copied: None })) {
+    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, words: true, threads: Some(threads), counts: None, copied: None })) {
       let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
       print("${h.name}\t${numbers(wasm.body_of(f))}")
     }

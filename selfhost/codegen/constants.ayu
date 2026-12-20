@@ -10,6 +10,7 @@ import "typeck"
 // The values laid out so far, by function: `None` while one is worked out,
 // or where it cannot be.
 struct Layout {
+  words: Map[Int, Word]
   statics: Statics
   values: Map[Int, Option[Int]]
 }
@@ -22,12 +23,12 @@ fn constant_value(p: ir.Program, l: Layout, i: Int) -> (Layout, Option[Int]) {
   }
   let f = p.funcs.at(i)
   let fixed = !f.closure && f.params == 0 && declared(p, f).map(typeck.is_const).unwrap_or(false)
-  let begun = Layout { statics: l.statics, values: l.values.insert(i, None) }
+  let begun = Layout { words: l.words, statics: l.statics, values: l.values.insert(i, None) }
   if !fixed {
     return (begun, None)
   }
   let (after, v) = laid_out(p, begun, i, f.body)
-  (Layout { statics: after.statics, values: after.values.insert(i, v) }, v)
+  (Layout { words: l.words, statics: after.statics, values: after.values.insert(i, v) }, v)
 }
 
 // The value of `e`, in constant `f`.
@@ -54,6 +55,23 @@ fn laid_out(p: ir.Program, l: Layout, f: Int, e: ir.Expr) -> (Layout, Option[Int
     }
   },
   ir.EAlloc(_, tag, Nil) => (l, l.statics.empty.get(tag.unwrap_or(-1))),
+  ir.EAlloc(_, tag, Cons(x, Nil)) if held_high(l.words, e.ty, tag).is_some() => {
+    let (after, v) = laid_out(p, l, f, x)
+    let high = held_high(l.words, e.ty, tag).unwrap_or(0).shift_left(32)
+    (after, v.map(fn(at: Int) -> Int { at.bit_or(high) }))
+  },
+  // A number that a word holds is worked out where it is read.
+  ir.EAlloc(_, Some(tag), Cons(x, Nil)) if in_words(l.words, e.ty, Some(tag)) => {
+    let (after, v) = laid_out(p, l, f, x)
+    match v {
+      None => (after, None),
+      Some(bits) => match word_bits(bits, x.ty == typeck.TyFloat) {
+        // (An Int that does not fit has a cell.)
+        None => object_of(p, after, f, e, number_of_bytes(Bytes.new(), tag, ir.field_base(Some(tag))), Cons(x, Nil), ir.slot()),
+        whole => (after, whole),
+      },
+    }
+  },
   ir.EAlloc(_, tag, xs) => {
     let head = match tag {
       Some(n) => number_of_bytes(Bytes.new(), n, ir.field_base(tag)),
@@ -98,8 +116,8 @@ fn object_of(p: ir.Program, l: Layout, f: Int, e: ir.Expr, head: Bytes, xs: List
   // (A free object of a list has to hold a number.)
   let whole = padded_to_eight(if object.len() == 0 { number_of_bytes(object, 0, 8) } else { object })
   let (before, at) = opened(now.statics.data, whole.len())
-  (Layout { statics: with_built(now.statics, place_key(f, e.id), at, before.concat(whole)), values: now.values }, Some(at))
+  (Layout { words: l.words, statics: with_built(now.statics, place_key(f, e.id), at, before.concat(whole)), values: now.values }, Some(at))
 }
 
 // With the constants among the functions `live`.
-fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(Layout { statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics
+fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(Layout { words: words_of(p.globals), statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics

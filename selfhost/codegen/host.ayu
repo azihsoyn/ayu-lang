@@ -100,7 +100,7 @@ fn snake(name: String) -> String {
 fn takes(name: String) -> Bool = name.ends_with("Take") || name == "FsTakeBytes"
 
 // The type that the host's function has as an import, from a call of it.
-fn host_type(name: String, e: ir.Expr, xs: List[ir.Expr]) -> wasm.FuncType {
+fn host_type(ws: Map[Int, Word], name: String, e: ir.Expr, xs: List[ir.Expr]) -> wasm.FuncType {
   let i = wasm.type_i32()
   if takes(name) {
     return wasm.FuncType { params: [i, i], results: [] }
@@ -108,7 +108,7 @@ fn host_type(name: String, e: ir.Expr, xs: List[ir.Expr]) -> wasm.FuncType {
   match name {
     "Read" | "ReadBytes" => wasm.FuncType { params: [i, i, i], results: [i] },
     "DomValue" | "NetError" => wasm.FuncType { params: [i, i], results: [i] },
-    _ => wasm.FuncType { params: placed(xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })), results: results_of(e.ty) },
+    _ => wasm.FuncType { params: placed(ws, xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })), results: results_of(ws, e.ty) },
   }
 }
 

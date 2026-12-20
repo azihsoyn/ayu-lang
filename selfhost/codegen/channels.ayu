@@ -160,7 +160,7 @@ fn receive(cx: Cx, c: wasm.Code, ch: Int, n: Int, t: typeck.Ty, keep: fn(wasm.Co
 
 // The next value, of a channel that has one and is locked here.
 fn next_value(cx: Cx, c: wasm.Code, ch: Int, n: Int, t: typeck.Ty, keep: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
-  let value = if has_value(t) { keep(load(slot_at(c, ch, chan_head), t, chan_values)) } else { c }
+  let value = if has_value(t) { keep(load(cx.w.drops.words, slot_at(c, ch, chan_head), t, chan_values)) } else { c }
   wake(cx, release_lock(cx, bump_counter(value, ch, chan_head, n), ch), ch, chan_head)
 }
 
@@ -176,9 +176,9 @@ fn waited_ok(cx: Cx, c: wasm.Code, e: ir.Expr, value: Int, object: Int, pair: Bo
   let read = fn(now: wasm.Code) -> wasm.Code { if has_value(is) { fetch(cx, now, value) } else { now } }
   if !pair {
     let made = allocate(cx, c, ir.field_base(Some(0)) + ir.slot(), object).local_tee(object).i32_const(0).i32_store(0)
-    return (if has_value(is) { store(read(made.local_get(object)), is, ir.field_base(Some(0))) } else { made }).local_get(object)
+    return (if has_value(is) { store(cx.w.drops.words, read(made.local_get(object)), is, ir.field_base(Some(0))) } else { made }).local_get(object)
   }
-  let first = widen(read(c), is).local_set(pair_value(cx, 0))
+  let first = widen(cx.w.drops.words, read(c), is).local_set(pair_value(cx, 0))
   let apart = match split_by(cx, e.ty, 0) {
     Some((s, fields)) => parted(cx, first, s, fields),
     None => first,
@@ -224,7 +224,7 @@ fn send(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], 
   // Fewer values than slots: there is room.
   s = empty_or_not(s, ch).i64_sub().local_get(ch).i64_load32_u(chan_slots).i64_lt_u().if_(wasm.NoValue)
   if sent {
-    s = store(slot_at(s, ch, chan_tail).local_get(value), x.ty, chan_values)
+    s = store(cx.w.drops.words, slot_at(s, ch, chan_tail).local_get(value), x.ty, chan_values)
   }
   s = wake_selects(cx, wake(cx, release_lock(cx, bump_counter(s, ch, chan_tail, n), ch), ch, chan_tail)).br(2).end()
   // Full: sleeps until something is received or the channel is closed.
@@ -370,7 +370,7 @@ fn select_arm(cx: Cx, c: wasm.Code, e: ir.Expr, numbers: Array[Int], xs: Array[i
   let last = bodies.len() - 1
   for (k, body) in bodies.enumerate() {
     if k < last {
-      s = branch(deeper(cx, k + 1), s.local_get(chosen).i32_const(k).i32_eq().if_(block_of(e.ty)), body, e.ty).else_()
+      s = branch(deeper(cx, k + 1), s.local_get(chosen).i32_const(k).i32_eq().if_(block_of(cx.w.drops.words, e.ty)), body, e.ty).else_()
     } else {
       s = branch(deeper(cx, k), s, body, e.ty)
     }

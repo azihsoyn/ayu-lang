@@ -1492,6 +1492,7 @@ function composing(kind, e) {
  */
 function said(kind, e) {
   const target = e.target;
+  if (kind === "submit") return formSaid(target, e.submitter);
   const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
   return checkable
     ? String(Boolean(target.checked))
@@ -1500,6 +1501,24 @@ function said(kind, e) {
       : typeof target?.value === "string"
         ? target.value
         : "";
+}
+
+/**
+ * What a form holds, for `html.form_of`: each input's name with its value, as
+ * the browser would send it, and with `null` one it would leave out (a box
+ * not checked), so that the app can tell it from an input the form has not.
+ * Files are `onfile`'s.
+ */
+function formSaid(form, button) {
+  if (typeof FormData !== "function" || !form?.elements) return "[]";
+  const said = [...new FormData(form, button)].filter(([, v]) => typeof v === "string");
+  const names = new Set(said.map(([n]) => n));
+  for (const { name, type } of form.elements) {
+    if (!name || names.has(name) || /^(submit|button|reset|image|file|fieldset)$/.test(type)) continue;
+    names.add(name);
+    said.push([name, null]);
+  }
+  return JSON.stringify(said);
 }
 
 /** Points the element's events at their handlers, listening once per kind. */

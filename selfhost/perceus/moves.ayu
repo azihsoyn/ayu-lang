@@ -131,14 +131,11 @@ fn through_types(e: ir.Expr) -> Bool = match e.kind {
 }
 
 // `xs`, run in order.
-fn walk_all(p: Pass, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) = match xs {
-  Cons(x, rest) => {
-    let (ys, live) = walk_all(p, rest, after, mark)
-    let (y, before) = walk(p, x, live, mark)
-    (Cons(y, ys), before)
-  },
-  Nil => (Nil, after),
-}
+fn walk_all(p: Pass, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) = xs.reverse().fold((Nil, after), fn(done: (List[ir.Expr], Live), x: ir.Expr) -> (List[ir.Expr], Live) {
+  let (ys, live) = done
+  let (y, before) = walk(p, x, live, mark)
+  (Cons(y, ys), before)
+})
 
 fn walk_some(p: Pass, x: Option[ir.Expr], after: Live, mark: Bool) -> (Option[ir.Expr], Live) = match x {
   Some(e) => {

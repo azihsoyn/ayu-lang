@@ -932,6 +932,19 @@ fn name_len(b: Bytes, i: Int) -> Int {
   k - i
 }
 
+// The length of an attribute's name at `i`: a markup name, after `ayu:` when it
+// is a word of Ayu's own (`ayu:onform`).
+fn attr_name_len(b: Bytes, i: Int) -> Int {
+  if !starts(b, i, "ayu:") {
+    return name_len(b, i)
+  }
+  var k = i + 4
+  while is_alnum(at(b, k)) || at(b, k) == code('-') {
+    k = k + 1
+  }
+  k - i
+}
+
 fn has_upper(s: String) -> Bool {
   let b = s.to_bytes()
   var k = 0
@@ -997,7 +1010,7 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
     }
     return Ok(m)
   }
-  let n = name_len(b, m.i)
+  let n = attr_name_len(b, m.i)
   if n == 0 {
     return if at(b, m.i) == -1 {
       fail(m.line, m.col, "<${tag}> is not closed")

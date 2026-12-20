@@ -133,7 +133,7 @@ fn lean_app(items: List[parser.Item], loaded: Array[parser.Item]) -> Bool {
 
 // What the program says of the app whose state is `state`, of the type
 // `state_type`.
-fn about(items: List[parser.Item], state: parser.Param, state_type: String, msg_type: String) -> About {
+fn about(items: List[parser.Item], loaded: Array[parser.Item], state: parser.Param, state_type: String, msg_type: String) -> About {
   var fields: Option[Array[(String, parser.TypeExpr)]] = None
   var eq_types = ["Int", "Float", "Bool", "Char", "String"]
   var structs: Array[(String, Array[(String, String)])] = []
@@ -162,8 +162,16 @@ fn about(items: List[parser.Item], state: parser.Param, state_type: String, msg_
       _ => {},
     }
   }
+  for i in loaded {
+    match i {
+      parser.FnItem(f) => if f.ret.map(fn(t: parser.TypeExpr) -> Bool { mentions_type(t, "std/html.Html") }).unwrap_or(false) {
+        html_fns = html_fns.push(f.name)
+      },
+      _ => {},
+    }
+  }
   // Any other state is one field, read and changed as a whole.
-  About { state: state.name, state_type: state_type, msg_type: msg_type, fields: fields.unwrap_or([("", state.ty)]), eq_types: eq_types, structs: structs, html_fns: html_fns }
+  About { state: state.name, state_type: state_type, msg_type: msg_type, fields: fields.unwrap_or([("", state.ty)]), eq_types: eq_types, structs: structs, html_fns: html_fns, event_fns: event_fns(items, loaded) }
 }
 
 // The `let`s of `view` and its markup, with the loops they call read as
@@ -244,8 +252,19 @@ fn arm_masks(a: About, arms: Array[parser.Arm], commands: Bool) -> Array[Int] {
   masks
 }
 
+// `a`, with the `let`s of `view` that make an event.
+fn with_event_lets(a: About, env: Env, holes: Array[parser.Expr]) -> About {
+  var marked = a.event_fns
+  for l in env.lets {
+    if makes_events(holes.at(l.hole), "", marked) {
+      marked = marked.insert(l.name, true)
+    }
+  }
+  About { state: a.state, state_type: a.state_type, msg_type: a.msg_type, fields: a.fields, eq_types: a.eq_types, structs: a.structs, html_fns: a.html_fns, event_fns: marked }
+}
+
 // The page derived from the program, or why it is of no shape this knows.
-fn derive(items: List[parser.Item], lean: Bool, counts: Bool) -> Result[Page, String] {
+fn derive(items: List[parser.Item], loaded: Array[parser.Item], lean: Bool, counts: Bool) -> Result[Page, String] {
   let app = find_program(find_fn(items, "main").ok_or("no main")?.body).ok_or("main makes no browser.program(init, update, view)")?
   let view = find_fn(items, app.view).ok_or("view is not a function")?
   let update = find_fn(items, app.update).ok_or("update is not a function")?
@@ -258,11 +277,12 @@ fn derive(items: List[parser.Item], lean: Bool, counts: Bool) -> Result[Page, St
     Some(parser.TNamed("std/html.Html", Cons(m, Nil), _)) => type_text(m).ok_or("a message type of an unknown shape")?,
     _ => return Err("view returns no html.Html"),
   }
-  let a = about(items, state, state_type, msg_type)
-  if a.fields.len() > list_bits {
+  let said = about(items, loaded, state, state_type, msg_type)
+  if said.fields.len() > list_bits {
     return Err("a state of too many fields")
   }
-  let v = read_view(a, items, view.body)?
+  let v = read_view(said, items, view.body)?
+  let a = with_event_lets(said, v.env, v.holes)
   let markup = as_markup(plain(v.markup)).ok_or("a page that is neither markup nor std/html's functions")?
   // Whether the lets follow a list by its changes.
   let planned = v.env.types.map(fn(ts: Array[String]) -> (Plan, Bool) { plan_of(a, v.env, v.holes, ts, markup) })
@@ -312,7 +332,7 @@ fn derive(items: List[parser.Item], lean: Bool, counts: Bool) -> Result[Page, St
     parser.EMatch(on, arms) if is_var(on, umsg) => arms.to_array(),
     _ => return Err("update is not a match on the message"),
   }
-  let ua = About { state: ustate, state_type: "", msg_type: "", fields: a.fields, eq_types: [], structs: [], html_fns: [] }
+  let ua = About { state: ustate, state_type: "", msg_type: "", fields: a.fields, eq_types: [], structs: [], html_fns: [], event_fns: Map.new() }
   let masks = arm_masks(ua, arms, app.commands)
   let bare = !app.commands
   let in_words = fn(lists: Array[Int]) -> Update {
@@ -413,7 +433,7 @@ fn changes_body(arms: Array[parser.Arm], masks: Array[Int], span: parser.Span) -
 // each message what its lets did.
 pub fn add(items: List[parser.Item], loaded: Array[parser.Item], counts: Bool) -> Derived {
   let lean = lean_app(items, loaded)
-  match derive(items, lean, counts) {
+  match derive(items, loaded, lean, counts) {
     Ok(page) => {
       var main = false
       var out: Array[parser.Item] = []

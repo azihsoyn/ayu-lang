@@ -26,9 +26,12 @@ struct About {
   // The program's structs, with each field's type as the program writes it:
   // what a function given to `map` gives is read from its body.
   structs: Array[(String, Array[(String, String)])]
-  // The program's functions that return a page, whose events a hole could
-  // not reach.
+  // The functions that return a page's part, of the program and of the
+  // packages it imports.
   html_fns: Array[String]
+  // What makes events, which a hole could not reach: functions (see
+  // `event_fns`) and `view`'s lets.
+  event_fns: Map[String, Bool]
 }
 
 // A `let` of `view` before its markup.

@@ -494,6 +494,99 @@ fn a_part_takes_its_message_type_from_the_page() {
     commutes("parts", &src);
 }
 
+/// A page with a button that a hole gives: through a function, one that
+/// calls another, a method, a let, or a function given to `map`.
+fn given_buttons() -> Vec<(&'static str, String)> {
+    let page = |hole: &str| {
+        APP.replace(
+            "fn view(m: Model) -> html.Html[Msg] =",
+            r#"fn more(m: Model) -> html.Html[Msg] = <button onclick=${Add}>more than ${m.items.len()}</button>
+
+fn through(m: Model) -> html.Html[Msg] = more(m)
+
+impl Model { fn own(self) -> html.Html[Msg] = <button onclick=${Add}>add to ${self.items.len()}</button> }
+
+fn view(m: Model) -> html.Html[Msg] ="#,
+        )
+        .replace("    <ul>\n", &format!("    ${{{hole}}}\n    <ul>\n"))
+    };
+    vec![
+        ("given-function", page("more(m)")),
+        ("given-through", page("through(m)")),
+        ("given-method", page("m.own()")),
+        ("given-map", page("[m].map(more)")),
+        ("given-let", given_let()),
+    ]
+}
+
+/// The same through a let of `view`.
+fn given_let() -> String {
+    r#"import "std/browser"
+import "std/html"
+
+struct Model { n: Int }
+
+enum Msg { Up }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Up => Model { n: m.n + 1 }
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let b: html.Html[Msg] = <button onclick=${Up}>${m.n}</button>
+  <div><p>${m.n}</p>${b}</div>
+}
+
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { n: 0 }, update, view)
+"#
+    .to_string()
+}
+
+/// A button that a function gives was drawn on a page with compiled updates
+/// and did nothing when it was pressed: the page could not find its message.
+/// Such a page is drawn by `view`, and says so.
+#[test]
+fn a_button_that_a_hole_gives_does_what_it_says() {
+    for (label, src) in given_buttons() {
+        assert!(src.contains("onclick"), "{label}");
+        let said = report(label, &src);
+        assert!(
+            said.contains("not derived")
+                && said.contains("events in what a function or a value gives"),
+            "{label}: {said}"
+        );
+    }
+}
+
+/// The same, from a package of the program's: its functions name each other
+/// without its path. One without a button keeps the updates compiled, and
+/// takes its message type from the page as a function of the page's own does.
+#[test]
+fn a_button_that_another_package_gives_does_what_it_says() {
+    let part = r#"import "std/html"
+
+pub struct Foot { n: Int }
+
+impl Foot { pub fn show[M](self, m: M) -> html.Html[M] = button(m, self.n) }
+
+pub fn foot[M](m: M, n: Int) -> html.Html[M] = button(m, n)
+
+fn button[M](m: M, n: Int) -> html.Html[M] = <button onclick=${m}>${n}</button>
+
+pub fn plain[M](n: Int) -> html.Html[M] = <b>${n}</b>
+"#;
+    for (hole, derived) in [
+        ("part.foot(Add, m.clicks)", false),
+        ("part.Foot { n: m.clicks }.show(Add)", false),
+        ("part.plain(m.clicks)", true),
+    ] {
+        let src = format!("import \"part\"\n{APP}")
+            .replace("    <ul>\n", &format!("    ${{{hole}}}\n    <ul>\n"));
+        let said = report_with("given-package", &src, &[("part/part.ayu", part)]);
+        assert_eq!(!said.contains("not derived"), derived, "{hole}: {said}");
+    }
+}
+
 /// The compiler's `data-pii` is in a page with compiled updates and in one
 /// drawn by `view` (`commutes` holds them to the same elements), and not in
 /// a page that shows no personal data.
@@ -1676,6 +1769,11 @@ fn reported_json() -> String {
 
 /// What `ayu build` says of a derived page (its lines `updates: ...`).
 fn report(label: &str, src: &str) -> String {
+    report_with(label, src, &[])
+}
+
+/// The same for a program with `files` of its own packages beside it.
+fn report_with(label: &str, src: &str, files: &[(&str, &str)]) -> String {
     let dir = std::env::temp_dir().join(format!("ayu-report-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1685,6 +1783,11 @@ fn report(label: &str, src: &str) -> String {
     )
     .unwrap();
     std::fs::write(dir.join("app.ayu"), src).unwrap();
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
     let out = dir.join("out");
     let (ok, _, err) = ayu_cli(&[
         "build",
@@ -1872,6 +1975,7 @@ fn the_compiler_in_ayu_derives_the_same_pages() {
         pages.push((bench, file(&format!("bench/frontend/{bench}.ayu"))));
     }
     pages.extend(edges());
+    pages.extend(given_buttons());
     let dir = std::env::temp_dir().join(format!("ayu-pages-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();

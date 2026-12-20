@@ -108,7 +108,8 @@ fn digits_read_several_at_a_time_are_those_read_one_by_one() {
 /// A number of up to 15 digits with up to 22 after its point is one division
 /// by a power of ten from a table. `to_float` looks up the same powers, so
 /// here each is compared with what Rust reads, as its 17 digits, on both
-/// sides of both limits.
+/// sides of both limits. So are those with the 16 to 18 digits an `Int` has
+/// room for, and with one more.
 #[test]
 fn every_power_of_ten_divides_to_the_nearest_float() {
     let mut texts = Vec::new();
@@ -122,6 +123,11 @@ fn every_power_of_ten_divides_to_the_nearest_float() {
             "999999999999999",
             "1234567890123456",
             "9007199254740993",
+            // (Eighteen digits are all an `Int` has room for. The zeros
+            // before them are not counted, however many there are.)
+            "11574074074074073",
+            "999999999999999999",
+            "1234567890123456789",
         ] {
             let padded = format!("{digits:0>width$}", width = places + 1);
             let (whole, part) = padded.split_at(padded.len() - places);

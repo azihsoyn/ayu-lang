@@ -4784,7 +4784,11 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
     if atomic {
         // Other threads may have dropped theirs meanwhile: if this was the
         // last reference, the copy holds every element, so each loses one
-        // reference without reaching zero, and the old array is freed.
+        // reference without reaching zero, and the old array is freed. The
+        // count of a static one is left alone.
+        rc_cell(&mut s, array);
+        s.i32_atomic_load(mem(HDR_RC, 2));
+        s.i32_const(0).i32_gt_s().if_(BlockType::Empty);
         rc_cell(&mut s, array);
         s.i32_const(1)
             .i32_atomic_rmw_sub(mem(HDR_RC, 2))
@@ -4809,14 +4813,18 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         s.end();
         s.local_get(array).call(rc.free_index());
         s.end();
+        s.end();
     } else {
-        // Shared: the count is at least 2.
+        // Shared: the count is at least 2, or negative and stays.
         rc_cell(&mut s, array);
+        s.i32_load(mem(HDR_RC, 2)).local_tee(unique);
+        s.i32_const(0).i32_gt_s().if_(BlockType::Empty);
         rc_cell(&mut s, array);
-        s.i32_load(mem(HDR_RC, 2))
+        s.local_get(unique)
             .i32_const(1)
             .i32_sub()
             .i32_store(mem(HDR_RC, 2));
+        s.end();
     }
     s.end();
     s.local_get(copy).end();
@@ -7141,6 +7149,9 @@ impl Ctx<'_> {
             self.remark(Remark::Copy);
         }
         match op {
+            ArrayOp::New if matches!(args, [n] if matches!(n.kind, TExprKind::Int(0))) => {
+                s.i32_const(self.strings.no_items as i32);
+            }
             ArrayOp::New => {
                 self.expr(s, &args[0]);
                 s.i32_const(shift(info(ty).1)).call(rc.array_alloc_index());
@@ -12855,6 +12866,9 @@ struct Strings {
     /// struct without fields: one static object each, whatever the type, as
     /// such a value is only its tag. So building one allocates nothing.
     nullary: HashMap<Option<i32>, u32>,
+    /// The empty array, whatever its elements: a static object without room,
+    /// so that the first `push` makes the array.
+    no_items: u32,
     /// Closures without captured values, by function: one static object
     /// each, as such a value is only its function. So making one allocates
     /// nothing, and dropping it frees nothing.
@@ -13231,6 +13245,11 @@ impl Strings {
             nullary.insert(tag, STATIC_START + data.len() as u32);
             data.extend_from_slice(&(tag.unwrap_or(0) as i64).to_le_bytes());
         }
+        // Its length and its capacity.
+        data.extend_from_slice(&8u32.to_le_bytes());
+        data.extend_from_slice(&(-1i32).to_le_bytes());
+        let no_items = STATIC_START + data.len() as u32;
+        data.extend_from_slice(&[0; 8]);
         // A closure's object is its function's table slot and, with
         // reference counting, the slot of the function that drops what it
         // captured (here nothing: a static object is never dropped).
@@ -13316,6 +13335,7 @@ impl Strings {
             used,
             addrs,
             nullary,
+            no_items,
             closures,
             data,
             heap_start,

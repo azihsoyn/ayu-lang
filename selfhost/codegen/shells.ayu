@@ -1,0 +1,57 @@
+// Structs built in the memory of a variable of the same type that nothing
+// reads again: `Map { index: index, ... }` in `insert`, which has read the
+// fields of `self` before. Where nothing else holds what the variable has,
+// its memory is the new struct's, in place of being freed where the function
+// returns and allocated again (src/codegen.rs, `shells_in`).
+import "ir"
+import "typeck"
+import "wasm"
+
+// The structs of `f` for which there is such a variable: the local of each,
+// and the variable. It owns its value, and only statements of the body before
+// the one that builds the struct name it: they run once, in order. The first
+// such struct takes the memory; the variable is empty after, and the others
+// are allocated.
+fn shells_in(f: ir.Fn, owners: Array[Bool]) -> Map[Int, Int] {
+  let top = match f.body.kind {
+    ir.EBlock(xs, Some(last)) => xs.append(last),
+    _ => return Map.new(),
+  }
+  let last = top.enumerate().fold(Map.new(), fn(all: Map[Int, Int], x: (Int, ir.Expr)) -> Map[Int, Int] {
+    ir.each(x.1, all, fn(now: Map[Int, Int], e: ir.Expr) -> Map[Int, Int] {
+      match e.kind {
+        ir.ELocal(i) => now.insert(i, x.0),
+        ir.EMove(i) => now.insert(i, x.0),
+        ir.ESet(i, _) => now.insert(i, x.0),
+        _ => now,
+      }
+    })
+  })
+  top.enumerate().fold(Map.new(), fn(all: Map[Int, Int], x: (Int, ir.Expr)) -> Map[Int, Int] {
+    ir.each(x.1, all, fn(now: Map[Int, Int], e: ir.Expr) -> Map[Int, Int] {
+      match e.kind {
+        ir.EAlloc(tmp, None, Cons(_, Cons(_, _))) => match last.entries().find(fn(v: (Int, Int)) -> Bool { v.1 < x.0 && owners.at(v.0) && f.locals.at(v.0) == e.ty }) {
+          Some((v, _)) => now.insert(tmp, v),
+          None => now,
+        },
+        _ => now,
+      }
+    })
+  })
+}
+
+// Memory of `size` bytes for a struct of `xs`: that of the variable `x`, if
+// nothing else holds it, without what is left in its fields. (Most are empty:
+// they were read out of it.)
+fn in_shell(cx: Cx, c: wasm.Code, x: Int, t: Int, xs: List[ir.Expr], size: Int) -> wasm.Code {
+  let i32_value = wasm.OneValue(wasm.type_i32())
+  let only = alone(fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
+  let emptied = xs.to_array().enumerate().fold(only, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code {
+    if ir.managed(f.1.ty) {
+      drop_value(cx, load(fetch(cx, now, x), f.1.ty, ir.slot() * f.0).local_tee(t).if_(wasm.NoValue).local_get(t), f.1.ty).end()
+    } else {
+      now
+    }
+  })
+  allocate(cx, put(cx, fetch(cx, emptied, x).i32_const(0), x).else_(), size, t).end()
+}

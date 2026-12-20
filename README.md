@@ -123,29 +123,29 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 
 `cargo run --release -p ayu-bench` runs the programs in `bench/` and the same algorithms
 in idiomatic Rust, and checks that they agree. Some of them, in milliseconds on an arm64
-laptop (less is faster):
+laptop (less is faster, the fastest in bold):
 
-| benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | ayu next to rust |
-| --- | --- | ---: | ---: | ---: | --- |
-| `trees` | allocating and freeing | 79.5 | 233.0 | 116.8 | 2.9x faster |
-| `csvcheck` | 100,000 CSV rows checked | 11.9 | 15.1 | 18.8 | 1.3x faster |
-| `strings` | building and splitting text | 2.9 | 3.2 | 3.3 | 1.1x faster |
-| `lists` | a linked list mapped, filtered, reversed | 34.4 | 35.5 | 32.5 | the same |
-| `arrays` | arrays built, mapped, filtered | 3.9 | 3.6 | 7.4 | 1.1x slower |
-| `words` | words counted in a map | 3.3 | 2.8 | 2.7 | 1.2x slower |
-| `maps` | a map of numbers | 4.2 | 3.0 | 2.8 | 1.4x slower |
-| `fib` | function calls | 83.4 | 53.9 | 80.8 | 1.5x slower |
-| `sha256` | bit operations | 15.3 | 10.4 |  | 1.5x slower |
-| `routes` | an HTTP router, 203 routes | 8.0 | 4.1 |  | 2.0x slower |
-| `results` | errors passed up with `?` | 2.5 | 1.2 | 3.5 | 2.1x slower |
+| benchmark | what it does | ayu (ms) | rust (ms) | go (ms) |
+| --- | --- | ---: | ---: | ---: |
+| `trees` | allocating and freeing | 78.9 | **64.5** | 85.7 |
+| `csvcheck` | 100,000 CSV rows checked | 11.6 | 10.9 | **8.1** |
+| `strings` | building and splitting text | 2.8 | **2.5** | 3.3 |
+| `lists` | a linked list mapped, filtered, reversed | 33.9 | **15.9** | 24.0 |
+| `arrays` | arrays built, mapped, filtered | **4.0** | 4.6 | 7.1 |
+| `words` | words counted in a map | 3.1 | **2.2** | 2.7 |
+| `maps` | a map of numbers | 4.3 | 2.9 | **2.7** |
+| `fib` | function calls | 82.5 | **53.9** | 81.6 |
+| `sha256` | bit operations | 15.8 | **9.8** |  |
+| `routes` | an HTTP router, 203 routes | 7.6 | **3.2** |  |
+| `results` | errors passed up with `?` | 2.5 | **1.2** | 3.5 |
 
-Allocating is nearly three times as fast as in Rust, and linked lists are level. Most of the
-others are within about 1.5x; the router and passing errors up are about 2x behind. The
-milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
+Rust is the fastest in most of them, and Ayu is within about 1.5x of it in most: passing
+errors up, linked lists and the router are 2x behind or a little more. The milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
 says where each stands and why.
 
-Reading JSON takes less time than `serde_json` on every file measured, and starting a task
-takes 1.8 times as long as in Go. [bench/README.md](bench/README.md) has all the tables.
+Reading JSON takes less time than `serde_json` on nine of eleven files, about the same on
+one and more on one, and less than Go on all of them; simd-json is faster on most.
+Starting a task takes 1.9 times as long as in Go. [bench/README.md](bench/README.md) has all the tables.
 Tasks are green threads that `ayu run` schedules on
 [greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs
 wasi-threads M:N, so a task that waits on a channel or on blocking I/O parks only itself, not

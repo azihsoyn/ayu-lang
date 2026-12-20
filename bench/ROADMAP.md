@@ -14,28 +14,34 @@ Three parts:
   written alongside Ayu, so they cannot carry a claim of being fast on their own.
 - **A check in CI that a change makes nothing slower** *(planned)*: see below.
 
-Where the rows stood on 2026-12-11 (main with #683, an arm64 laptop, 11 runs, the
-median):
+Where the rows stood on 2026-12-20 (main with #1225, an arm64 laptop, the median of three
+rounds of 15 runs; Rust with mimalloc, link-time optimization and one codegen unit, as
+[NOTES.md](NOTES.md) says, which is faster than what earlier tables here compared with):
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `trees` | 87.6 ms | 247.3 ms | 2.8x faster |
-| `lists` | 36.9 ms | 37.4 ms | the same |
-| `csvcheck` | 16.0 ms | 16.3 ms | the same |
-| `strings` | 3.5 ms | 3.3 ms | 1.1x slower |
-| `sieve` | 5.3 ms | 4.5 ms | 1.2x slower |
-| `arrays` | 4.5 ms | 3.4 ms | 1.3x slower |
-| `words` | 4.0 ms | 3.1 ms | 1.3x slower |
-| `topk` | 19.4 ms | 13.7 ms | 1.4x slower |
-| `fib` | 84.5 ms | 57.3 ms | 1.5x slower |
-| `maps` | 4.7 ms | 3.1 ms | 1.5x slower |
-| `collatz` | 154.8 ms | 97.5 ms | 1.6x slower |
-| `sha256` | 15.8 ms | 10.1 ms | 1.6x slower |
-| `routes` | 7.4 ms | 4.3 ms | 1.7x slower |
-| `results` | 2.6 ms | 1.3 ms | 2.1x slower |
+| `arrays` | 4.0 ms | 4.6 ms | 1.1x faster |
+| `csvcheck` | 11.6 ms | 10.9 ms | 1.1x slower |
+| `strings` | 2.8 ms | 2.5 ms | 1.1x slower |
+| `trees` | 78.9 ms | 64.5 ms | 1.2x slower |
+| `topk` | 16.8 ms | 13.0 ms | 1.3x slower |
+| `words` | 3.1 ms | 2.2 ms | 1.4x slower |
+| `maps` | 4.3 ms | 2.9 ms | 1.5x slower |
+| `fib` | 82.5 ms | 53.9 ms | 1.5x slower |
+| `sha256` | 15.8 ms | 9.8 ms | 1.6x slower |
+| `collatz` | 147.9 ms | 90.9 ms | 1.6x slower |
+| `sieve` | 4.2 ms | 2.5 ms | 1.7x slower |
+| `results` | 2.5 ms | 1.2 ms | 2.1x slower |
+| `lists` | 33.9 ms | 15.9 ms | 2.1x slower |
+| `routes` | 7.6 ms | 3.2 ms | 2.4x slower |
 
 Above 1.5x, and what is known of why:
 
+- **`lists`**: Ayu's `map` and `filter` go over a list twice, where Rust's version makes
+  one pass ([NOTES.md](NOTES.md)). Rust took 35.5 ms with the system's
+  allocator, which hid it.
+- **`sieve`**: not looked into yet. Rust took 4.4 ms before it was built with link-time
+  optimization and one codegen unit.
 - **`collatz` and `results`**: the machine code Cranelift (wasmtime's compiler) makes,
   next to LLVM's. Cranelift keeps a multiply where LLVM finds one shift and add. It
   loads a 64-bit constant again for each use inside a loop, where LLVM loads it once.

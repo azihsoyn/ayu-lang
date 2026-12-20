@@ -24,10 +24,10 @@ bench/data/fetch.sh                             # the JSON files of the json_val
 ## What is measured
 
 The tables of README.md are the median of rounds of `--runs 15` on an arm64 laptop with 18
-cores, with no other builds or tests of ours running (2026-12-19): three rounds of the
-programs, six of JSON and seven of the tasks. The versions were Go 1.26.1, Node 26.6.0,
-MoonBit 0.1.20260629, Rust 1.100.1, serde_json 1.0.157, simd-json 0.17.3, and the
-`wasmtime` command 51.0.1. A round runs one language after the other, so a busy moment
+cores, with no other builds or tests of ours running (2026-12-20): three rounds of the
+programs, six of JSON and seven of the tasks. The versions were Go 1.27.5, Node 26.15.1,
+MoonBit 0.1.20261207, Rust 1.100.1, serde_json 1.0.157, simd-json 0.19.0, mimalloc
+0.1.52, and the `wasmtime` command 51.0.2. A round runs one language after the other, so a busy moment
 falls on one of them; the rounds are there for that.
 
 The runner prints these columns:
@@ -76,7 +76,7 @@ slower.
   table written in Ayu, and in `words` the text around it.
 - **`lists`**: a linked list in every language, a cell for each element. Ayu's `map`
   and `filter` each build their list backwards and then reverse it, two passes where
-  the others make one, and it is level all the same: its cells come from pages of one
+  the others make one, and takes twice Rust's time. Its cells come from pages of one
   size, so a list built after others were freed still lies together in memory (SPEC
   §9; it took 73.2 ms before, the later rounds walking cells from all over the heap).
   A list is not the sequence to reach for, though: `arrays` is the same work on Ayu's
@@ -227,13 +227,13 @@ compiled to Wasm and run by it. Rust is built for
 `GOOS=wasip1`, and MoonBit for its `wasm` target, which like Ayu keeps its objects in
 linear memory and counts references.
 
-- `collatz` is within about 15% in all four, and `fib` in Ayu and in Rust too: for loops
-  and calls the engine decides.
+- `collatz` is within about 10% in all four, and `fib` within about 15% in Ayu and in
+  Rust: for loops and calls the engine decides.
 - `trees` is where Ayu's allocator shows: a free list for each size, in the module,
   against the general allocators that Rust's and MoonBit's modules carry and Go's
   garbage collector.
-- `maps` and `results` are behind Rust on the same engine too, so those are Ayu's own:
-  its maps, and the code it generates for them.
+- `maps`, `results`, `lists`, `sha256` and `routes` are behind Rust on the same engine
+  too, so those are Ayu's own: its library, and the code it generates.
 
 ## Other languages' Wasm on greent
 
@@ -287,10 +287,10 @@ what the experiment has to reach without the program changing.
 Building the input (the rows, the vectors) is part of each run and is not split. Next
 to Go's hand-split versions:
 
-| benchmark | what it does | ayu (ms) | go by hand (ms) | go (ms) | ayu next to go by hand |
-| --- | --- | ---: | ---: | ---: | --- |
-| `csvcheck` | 100,000 CSV rows checked | 11.9 | 15.6 | 18.8 | 1.3x faster |
-| `topk` | the nearest of 50,000 vectors | 16.1 | 10.8 | 17.0 | 1.5x slower |
+| benchmark | what it does | ayu (ms) | go by hand (ms) | go (ms) |
+| --- | --- | ---: | ---: | ---: |
+| `csvcheck` | 100,000 CSV rows checked | 11.6 | **4.6** | 8.1 |
+| `topk` | the nearest of 50,000 vectors | 16.8 | **11.2** | 17.6 |
 
 ## Tasks and channels
 

@@ -19,6 +19,8 @@ usage:
                                                 (function defaults to `main`)
           [--sample[=file]]                     (the lines the time goes to, by samples of the
                                                  run; the stacks go to a file, sample.folded)
+          [--counts]                            (the objects and bytes each line allocates, and
+                                                 the references it adds)
           [--debug | --release]                 (debug by default: a failed assert_eq and a log
                                                  line show a Detailed value's detailed text;
                                                  what the program computes is the same)

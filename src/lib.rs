@@ -22,6 +22,7 @@ pub mod compat;
 pub mod cost;
 #[cfg(feature = "runner")]
 pub mod counterfactual;
+pub mod counts;
 #[cfg(feature = "run")]
 pub mod db;
 #[cfg(feature = "runner")]

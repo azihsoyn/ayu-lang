@@ -6372,7 +6372,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | Command | Purpose |
 | --- | --- |
 | `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
-| `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced or sampled (§12.7); a debug run unless `--release` (§12.12) |
+| `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
@@ -7348,6 +7348,7 @@ without changing its source, and the output is OpenTelemetry.
 ayu run app.ayu --trace                     # writes trace.json; open it in Perfetto
 ayu run app.ayu --profile                   # time per function, as a flame graph
 ayu run app.ayu --sample                    # time per line, by samples
+ayu run app.ayu --counts                    # objects, bytes and references per line
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a collector
 ```
 
@@ -7523,6 +7524,29 @@ every line, the standard library's too, by itself:
   it is traced. `--sample` is refused with `--trace`, `--profile` and `--record`, whose
   hooks would be measured too.
 - It works on macOS and Linux, on arm64 and x86-64.
+
+**What a run allocates.** `ayu run --counts` counts, for each line, the objects it
+allocates, their bytes, and the references it adds to objects that are there already. It
+prints two tables on stderr, as `--sample` does: the program's lines, each with what it
+calls, and every line by itself:
+
+```text
+counts: 2,019 objects allocated, 48,480 bytes; 3,001 references added
+the program's lines, each with what it calls:
+       objects            bytes     references
+         1,001           16,008          1,000  main.ayu:10  let names = all.map(fn(p: P) -> String { "${p.x}" })
+             0                0          2,001  main.ayu:12  for n in names {
+         1,000           16,000              0  main.ayu:3   fn pair(n: Int) -> P = P { x: n, y: n + 1 }
+```
+
+- The numbers are exact, and the same in every run of a program that does the same: two
+  versions can be compared without a quiet machine. They say nothing of time.
+- An object is counted when it is asked for, with the size the allocator rounds it to,
+  also when a freed one is given. What the compiler does without (a value held in
+  registers, an object used again in place) is not counted: it is not asked for.
+- The module counted has a call where a reference is added, so it runs slower than the
+  one `ayu run` runs. `--counts` is refused with `--sample`, `--trace`, `--profile` and
+  `--record`.
 
 **What a line still costs.** `ayu check --costs` compiles the program as `ayu build` does,
 without running it, and prints the lines of the program where the code it wrote does

@@ -66,6 +66,7 @@ mod benching;
 mod cache;
 mod cancel;
 pub mod cases;
+mod counting;
 mod crypto;
 mod db;
 mod dom;
@@ -1078,6 +1079,7 @@ impl Runner {
         crypto::link(&mut linker)?;
         bench::link(&mut linker)?;
         scale::link(&mut linker)?;
+        counting::link(&mut linker)?;
         inputs::link(&mut linker)?;
         fs::link(&mut linker)?;
         db::link(&mut linker)?;

@@ -10,6 +10,8 @@
 /// the page of an app and hands its messages to the app's `update`. `render`
 /// writes a page as HTML text, which needs no browser.
 
+import "std/json"
+
 /// What a page shows: an element, with its tag, attributes and children, or
 /// text. `M` is the message its events send. Text is escaped wherever it is
 /// written, so a value never becomes markup.
@@ -19,7 +21,7 @@ pub enum Html[M] {
 }
 
 /// An element's attribute (`Prop`), or what one of its events sends
-/// (`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`), or its `Key` in a list.
+/// (`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
 pub enum Attr[M] {
   // An attribute or property, such as `class` or `value`.
   Prop(String, String)
@@ -36,6 +38,9 @@ pub enum Attr[M] {
   // A file input's `change`: each file picked sends the message made of it,
   // in order (`<input type="file" onfile=${Picked}>`).
   OnFile(fn(File) -> M)
+  // A form's `submit`, whose message is made from what its inputs hold, as
+  // the page writes it (see `form_of`).
+  OnForm(fn(String) -> M)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
@@ -153,6 +158,218 @@ pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { S
 
 /// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
+
+// ------------------------------------------------------------ forms
+
+/// Why a field of a form does not hold what its type asks (`FormError`). It
+/// shows as a sentence for a developer; a page says it in its own words:
+///
+///   match e.at("age") {
+///     Some(html.Missing) => "Please give your age"
+///     Some(_) => "Your age is a number, such as 42"
+///     None => ""
+///   }
+pub enum Problem derives Eq {
+  // Nothing was given, and the type needs something.
+  Missing
+  // An `Int`, or a number, is asked for, and the text is not one.
+  NotWhole
+  NotNumber
+  // Not one of the names of an enum.
+  NotChoice
+  // Why the field's own type does not read the text.
+  Refused(String)
+  // The form has no input of the field's name: a mistake in the page.
+  NoInput
+  // The form has an input of this name, and the type no field: a mistake in
+  // the page.
+  NoField
+}
+
+impl Show for Problem {
+  fn to_string(self) -> String = match self {
+    Missing => "nothing was given"
+    NotWhole => "not a whole number"
+    NotNumber => "not a number"
+    NotChoice => "not one of the choices"
+    Refused(why) => why
+    NoInput => "the form has no input with this name"
+    NoField => "the type has no field with this name"
+  }
+}
+
+/// The fields of a form that do not hold what its type asks, in the order of
+/// the type's fields, each with why. What was typed is not in it.
+pub struct FormError derives Eq, Show {
+  fields: Array[(String, Problem)]
+}
+
+impl FormError {
+  /// What is wrong with the field `name`, if anything.
+  pub fn at(self, name: String) -> Option[Problem] {
+    for f in self.fields {
+      if f.0 == name {
+        return Some(f.1)
+      }
+    }
+    None
+  }
+
+  /// The name of the first field with something wrong, to put the focus on
+  /// (`browser.focus(e.first())`, where an input's `id` is its name).
+  pub fn first(self) -> String = match self.fields.get(0) {
+    Some(f) => f.0
+    None => ""
+  }
+}
+
+/// A form's `submit`: `make` gets what its inputs hold, read as the type it
+/// takes, or which fields do not hold what the type asks. Markup's
+/// `ayu:onform=${Sent}`:
+///
+///   struct NewUser derives Json { name: String, age: Int }
+///   enum Msg { Sent(Result[NewUser, html.FormError]) }
+///
+///   <form ayu:onform=${Sent}>
+///     <input name="name" aria-label="Name" />
+///     <input name="age" aria-label="Age" />
+///     <button>Add</button>
+///   </form>
+///
+/// An input is read as the field of its `name`: text as it is, a number
+/// without the spaces around it, a checkbox as whether it is checked (or, for
+/// an array, the `value`s of those checked), and an `Option` as `None` when it
+/// is empty. An empty text is a `String`, so whether one may be empty is for
+/// `update` to say. `address.city` is the field `city` of the field `address`.
+/// The browser does not send the form. Files are `on_file`'s.
+pub fn on_form[M, T: json.FromJson](make: fn(Result[T, FormError]) -> M) -> Attr[M] = OnForm(fn(sent: String) -> M { make(form_of(sent)) })
+
+/// What a form holds, read as a `T` (see `on_form`). `sent` is what the page
+/// says of it: a JSON array of each input's name with its value, or with
+/// `null` where it gives none (an unchecked box), as
+/// `[["name", "Ada"], ["news", null]]`.
+pub fn form_of[T: json.FromJson](sent: String) -> Result[T, FormError] {
+  let said: Array[Array[Option[String]]] = json.read(sent).unwrap_or([])
+  let inputs = said.map(fn(i: Array[Option[String]]) -> (String, Option[String]) {
+    match i {
+      [Some(name), text] => (name, text)
+      _ => ("", None)
+    }
+  })
+  let shape = json.shape_of(fn(_: T) -> () {})
+  let (value, problems) = form_value(shape, "", inputs)
+  let wrong = inputs.fold(problems, fn(all: Array[(String, Problem)], i: (String, Option[String])) -> Array[(String, Problem)] {
+    if names_field(shape, i.0) || all.any(fn(p: (String, Problem)) -> Bool { p.0 == i.0 }) { all } else { all.push((i.0, NoField)) }
+  })
+  // What a field's own type asks (a date, a rule of the program's) is said by
+  // reading it; the fields that are wrong already hold a stand-in.
+  match json.from(value) {
+    Ok(x) => if wrong.is_empty() { Ok(x) } else { Err(FormError { fields: wrong }) }
+    Err(e) => if wrong.any(fn(p: (String, Problem)) -> Bool { p.0 == e.path }) {
+      Err(FormError { fields: wrong })
+    } else {
+      Err(FormError { fields: wrong.push((e.path, Refused(e.message))) })
+    }
+  }
+}
+
+// What the inputs hold for a value of this shape called `name`, as JSON, and
+// what is wrong with it: then the value is one the type takes, where the
+// shape says which. Loops, not closures: a page keeps a place for each closure
+// here, with a form or without.
+fn form_value(shape: json.Shape, name: String, inputs: Array[(String, Option[String])]) -> (json.Value, Array[(String, Problem)]) {
+  var given = false
+  var inside = false
+  var texts: Array[String] = []
+  for i in inputs {
+    if i.0 == name {
+      given = true
+      match i.1 {
+        Some(t) => texts = texts.push(t)
+        None => {}
+      }
+    }
+    inside = inside || i.0.starts_with(name + ".")
+  }
+  let text = texts.get(0).unwrap_or("")
+  let blank = text.trim() == ""
+  let read = match json.bare(shape) {
+    json.Fields(fields) => {
+      var object = json.Object([])
+      var problems: Array[(String, Problem)] = []
+      for f in fields() {
+        let (value, wrong) = form_value(f.1, json.path_field(name, f.0), inputs)
+        object = with_field(object, f.0, value)
+        problems = problems.concat(wrong)
+      }
+      return (object, problems)
+    }
+    json.Hidden(inner) => return form_value(inner, name, inputs)
+    json.Maybe(inner) => {
+      if inside || given && !blank {
+        return form_value(inner, name, inputs)
+      }
+      (json.Null, None)
+    }
+    json.Items(inner) => {
+      var items: Array[json.Value] = []
+      for t in texts {
+        let (value, wrong) = form_value(inner, name, [(name, Some(t))])
+        if !wrong.is_empty() {
+          return (json.Array([]), wrong)
+        }
+        items = items.push(value)
+      }
+      (json.Array(items), None)
+    }
+    json.Truth => match text {
+      "" | "false" => (json.Bool(false), None)
+      // A checkbox without a `value` says `on`.
+      "on" | "true" => (json.Bool(true), None)
+      _ => (json.Bool(false), Some(NotChoice))
+    }
+    json.Whole => match text.trim().to_int() {
+      Some(n) => (json.Int(n), None)
+      None => (json.Int(0), Some(if blank { Missing } else { NotWhole }))
+    }
+    json.Number => match text.trim().to_float() {
+      Some(x) => (json.Float(x), None)
+      None => (json.Int(0), Some(if blank { Missing } else { NotNumber }))
+    }
+    json.Choice(names) => if names.contains(text) {
+      (json.String(text), None)
+    } else {
+      (json.String(names.get(0).unwrap_or("")), Some(if text == "" { Missing } else { NotChoice }))
+    }
+    _ => (json.String(text), if texts.is_empty() { Some(Missing) } else { None })
+  }
+  match read.1 {
+    _ if !given => (read.0, [(name, NoInput)])
+    Some(why) => (read.0, [(name, why)])
+    None => (read.0, [])
+  }
+}
+
+fn with_field(object: json.Value, name: String, value: json.Value) -> json.Value = match object {
+  json.Object(fields) => json.Object(fields.push((name, value)))
+  other => other
+}
+
+// Whether an input called `name` is a field of this shape, or of one in it.
+fn names_field(shape: json.Shape, name: String) -> Bool = match json.bare(shape) {
+  json.Fields(fields) => {
+    for f in fields() {
+      let own = json.path_field("", f.0)
+      if name == own || name.starts_with(own + ".") && names_field(f.1, name.substring(own.len() + 1, name.len())) {
+        return true
+      }
+    }
+    false
+  }
+  json.Maybe(inner) => names_field(inner, name)
+  json.Hidden(inner) => names_field(inner, name)
+  _ => false
+}
 
 // ------------------------------------------------------------ markup
 //

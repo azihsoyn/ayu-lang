@@ -139,7 +139,7 @@ leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures
 returns Ayu's number:
 
 ```sh
-python3 bench/other/compare.py              # uses `go`, `moon` and `wasmtime`; one that is missing is left out
+python3 bench/other/compare.py              # uses `go`, `moon` and `wasmtime`; says which is missing or too old
 python3 bench/other/compare.py --runs 15 maps words
 ```
 

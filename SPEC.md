@@ -4737,6 +4737,12 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
   input keeps its focus and caret; `value` and `checked` are set as properties.
+- **What an input shows.** One with a `value` and an `oninput` follows the app: once
+  `update` has had what was typed, it shows the `value` that `view` draws, so text the app
+  did not take (a letter in a number) does not stay. One with a `value` alone starts with
+  it, and what is typed in it stays, since the app was not told; it changes when `value`
+  does. `checked` and `ayu:oncheck` are the same. A page drawn with `--vdom` shows the
+  same. Text an input method is still composing is left until it is done.
 - **Events.** Handlers are numbered in the order they are drawn. The page keeps the `App`
   that `main` returned. For an event it calls `ayu_dispatch(app, handler)`, which the
   compiler generates for `main`'s types. That finds the handler's message, calls `update`

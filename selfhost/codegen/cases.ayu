@@ -1,6 +1,7 @@
 // A test's cases (SPEC §12.2): `run case(v)` keeps `v` in a global while the
 // host runs the case, which is a function of its own, and drops it after.
 import "ir"
+import "parser"
 import "typeck"
 import "wasm"
 
@@ -66,6 +67,17 @@ fn export_name(p: ir.Program, f: ir.Fn) -> String = match (mark_of(p, f), declar
     None => decl.name,
   },
   (None, None) => f.name,
+}
+
+fn is_ready_check(p: ir.Program, f: ir.Fn) -> Bool = !f.closure && declared(p, f).map(typeck.ready_check).unwrap_or(false)
+
+// What the host finds the function `at` by. It calls the readiness check
+// in an instance of its own, so it has a name that no function can have.
+fn exports_of(p: ir.Program, f: ir.Fn, at: Int) -> List[(String, wasm.Exported)] {
+  let code = wasm.ExportFunc(at)
+  let check = if is_ready_check(p, f) { [("ayu_ready", code)].to_list() } else { Nil }
+  let public = declared(p, f).map(fn(d: parser.FnDecl) -> Bool { d.public }).unwrap_or(false)
+  if check.is_empty() || public { Cons((export_name(p, f), code), check) } else { check }
 }
 
 // The lines of `ayu:cases`, one for each case.

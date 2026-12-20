@@ -3157,7 +3157,7 @@ impl[e] Routes[e] {
     var nodes = [route_node()]
     var handlers: Array[fn(Request) -> Response with e] = []
     var patterns: Array[String] = []
-    var shapes: Array[Array[String]] = []
+    var shapes: Array[Array[(String, Int)]] = []
     for entry in self.entries {
       let method = entry.method
       let path = entry.path
@@ -3180,7 +3180,8 @@ impl[e] Routes[e] {
             Some(next) => at = next
             None => {
               nodes = nodes.push(route_node())
-              nodes = nodes.set(at, RouteNode { fixed: node.fixed.insert(part, nodes.len() - 1), param: node.param, ends: node.ends })
+              let next = nodes.len() - 1
+              nodes = nodes.set(at, RouteNode { fixed: node.fixed.insert(part, next), param: node.param, ends: node.ends })
               at = nodes.len() - 1
             }
           }
@@ -3205,10 +3206,9 @@ impl[e] Routes[e] {
       }
       handlers = handlers.push(wrap(handle, joined(around, entry.around)))
       patterns = patterns.push("${method} ${path}")
-      // The name each part gives a value to, or "".
-      shapes = shapes.push(parts.map(fn(part: String) -> String { if part.starts_with(":") { part.substring(1, part.len()) } else { "" } }))
+      shapes = shapes.push(route_params(parts))
     }
-    let tree = nodes
+    let tree = nodes.map(route_place)
     let found = handlers
     let named = patterns
     let shaped = shapes
@@ -3219,8 +3219,8 @@ impl[e] Routes[e] {
     let under = scopes
     let pages = self.pages
     Ok(fn(req: Request) -> Response with e {
-      let parts = req.path.split("/")
-      let at = route_walk(tree, 0, parts, 1)
+      let start = first_part(req.path)
+      let at = route_walk(tree, 0, req.path, start)
       if at >= 0 {
         let ends = tree.at(at).ends
         let want = req.method
@@ -3232,11 +3232,12 @@ impl[e] Routes[e] {
         }
         if chosen >= 0 {
           let handle = found.at(chosen)
-          return handle(routed(req, named.at(chosen), shaped.at(chosen), parts))
+          return handle(routed(req, named.at(chosen), shaped.at(chosen), start))
         }
       }
       // No route: answered inside the middlewares the path is under, the
       // deepest `Routes` it is under deciding which.
+      let parts = req.path.split("/")
       var inner: Array[fn(Request, fn(Request) -> Response with e) -> Response with e] = []
       var depth = 0
       for (prefix, scoped) in under {
@@ -3327,9 +3328,9 @@ fn page_at(req: Request, is_page: fn(urls.Url) -> Bool) -> Bool =
     Err(_) => false
   }
 
-// A place in the tree of the routes' paths: what follows each part that
-// is written out, what follows a `:name` (or -1), and the routes that end
-// here, each with its method.
+// A place in the tree of the routes' paths, as the routes are added: what
+// follows each part that is written out, what follows a `:name` (or -1), and
+// the routes that end here, each with its method.
 struct RouteNode {
   fixed: Map[String, Int]
   param: Int
@@ -3338,25 +3339,177 @@ struct RouteNode {
 
 fn route_node() -> RouteNode = RouteNode { fixed: Map.new(), param: -1, ends: [] }
 
-// The place the parts from `i` end at, if routes end there, or -1: a part
+// The same place as a request looks at it. A part's name is looked up by its
+// key (see `part_at`): `slots` has the number of a name, or -1, where the
+// key says (see `slot_of`) or at the first free slot after, and at least half
+// of them are free. The names are the program's, so no request can make them
+// share a slot.
+struct RoutePlace {
+  names: Array[String]
+  keys: Array[Int]
+  nexts: Array[Int]
+  slots: Array[Int]
+  param: Int
+  ends: Array[(String, Int)]
+}
+
+fn route_place(node: RouteNode) -> RoutePlace {
+  var size = 2
+  while size < node.fixed.len() * 2 {
+    size = size * 2
+  }
+  var names: Array[String] = []
+  var keys: Array[Int] = []
+  var nexts: Array[Int] = []
+  var slots = Array.filled(size, -1)
+  for (name, next) in node.fixed.entries() {
+    let key = part_at(name, 0).key
+    var slot = slot_of(key, size)
+    while slots.at(slot) >= 0 {
+      slot = (slot + 1) % size
+    }
+    slots = slots.set(slot, names.len())
+    names = names.push(name)
+    keys = keys.push(key)
+    nexts = nexts.push(next)
+  }
+  RoutePlace { names: names, keys: keys, nexts: nexts, slots: slots, param: node.param, ends: node.ends }
+}
+
+// Where among `size` slots, a power of two, a key is looked for first: the
+// high half of a product, which every bit of the key has a part in.
+fn slot_of(key: Int, size: Int) -> Int = key.wrapping_mul(-7046029254386353131).shift_right_unsigned(32).bit_and(size - 1)
+
+// A request's path is not cut into its parts: a place in it is where a part
+// starts, and past its end there are no more. Only what a `:name` stands for
+// is made a string of its own.
+
+// Where the first part after a `/` starts.
+fn first_part(path: String) -> Int where result >= 0 = match path.find("/") {
+  Some(i) => i + 1
+  None => path.len() + 1
+}
+
+// The eight bytes of `path` from `i`, the first the lowest, with zeros for
+// those past its end.
+fn path_word(path: String, i: Int where i >= 0) -> Int {
+  let n = path.len()
+  if i + 8 <= n {
+    return path.raw_word(i, 8)
+  }
+  if i >= n {
+    return 0
+  }
+  if n >= 8 {
+    return path.raw_word(n - 8, 8).shift_right_unsigned((i + 8 - n) * 8)
+  }
+  var w = 0
+  var k = n - 1
+  while k >= i {
+    w = w.shift_left(8).bit_or(path.byte_at(k))
+    k = k - 1
+  }
+  w
+}
+
+// A part of a path: where it ends, and its key, a number for its bytes. Two
+// parts may have one key.
+struct PartAt {
+  end: Int
+  key: Int
+}
+
+// The part that starts at `from`, read eight bytes at a time.
+fn part_at(path: String, from: Int where from >= 0) -> PartAt {
+  var key = 0
+  var i = from
+  while i < path.len()
+    invariant i >= 0
+  {
+    let w = path_word(path, i)
+    // The high bit of the first byte that is `/`, and of none before it.
+    let x = w.bit_xor(3399988123389603631)
+    let found = x.wrapping_sub(72340172838076673).bit_and(x.bit_xor(-1)).bit_and(-9187201950435737472)
+    if found != 0 {
+      let n = found.trailing_zeros().shift_right_unsigned(3)
+      if n > 0 {
+        // Without the `/` and what is after it.
+        let rest = (8 - n) * 8
+        key = key.wrapping_mul(31).wrapping_add(w.shift_left(rest).shift_right_unsigned(rest))
+      }
+      return PartAt { end: i + n, key: key }
+    }
+    key = key.wrapping_mul(31).wrapping_add(w)
+    i = i + 8
+  }
+  PartAt { end: if from > path.len() { from } else { path.len() }, key: key }
+}
+
+// Whether the part of `path` that starts at `from` is `name`, in which there
+// is no `/`.
+fn part_is(path: String, from: Int where from >= 0, name: String) -> Bool {
+  let n = name.len()
+  let end = from + n
+  if end > path.len() || end < path.len() && path.byte_at(end) != 47 {
+    return false
+  }
+  // Eight bytes at a time, or four, the last ones with some before them.
+  var j = 0
+  if n >= 8 {
+    while j + 8 <= n
+      invariant j >= 0
+    {
+      if path.raw_word(from + j, 8) != name.raw_word(j, 8) {
+        return false
+      }
+      j = j + 8
+    }
+    return path.raw_word(end - 8, 8) == name.raw_word(n - 8, 8)
+  }
+  if n >= 4 {
+    return path.raw_word(from, 4) == name.raw_word(0, 4) && path.raw_word(end - 4, 4) == name.raw_word(n - 4, 4)
+  }
+  while j < n
+    invariant j >= 0
+  {
+    if path.byte_at(from + j) != name.byte_at(j) {
+      return false
+    }
+    j = j + 1
+  }
+  true
+}
+
+// The place the parts from `from` end at, if routes end there, or -1: a part
 // that is written out before a `:name`, which is tried when the first
 // leads nowhere.
-fn route_walk(tree: Array[RouteNode], at: Int, parts: Array[String], i: Int) -> Int {
+fn route_walk(tree: Array[RoutePlace], at: Int, path: String, from: Int where from >= 0) -> Int {
   let node = tree.at(at)
-  if i >= parts.len() {
+  if from > path.len() {
     return if node.ends.is_empty() { -1 } else { at }
   }
-  let part = parts.at(i)
-  match node.fixed.get(part) {
-    Some(next) => {
-      let found = route_walk(tree, next, parts, i + 1)
-      if found >= 0 {
-        return found
+  let PartAt { end: end, key: key } = part_at(path, from)
+  var next = -1
+  if !node.names.is_empty() {
+    let size = node.slots.len()
+    var slot = slot_of(key, size)
+    var k = node.slots.at(slot)
+    while k >= 0 {
+      if node.keys.at(k) == key && part_is(path, from, node.names.at(k)) {
+        next = node.nexts.at(k)
+        break
       }
+      slot = (slot + 1).bit_and(size - 1)
+      k = node.slots.at(slot)
     }
-    None => {}
   }
-  if node.param >= 0 && part != "" { route_walk(tree, node.param, parts, i + 1) } else { -1 }
+  if next >= 0 {
+    let found = route_walk(tree, next, path, end + 1)
+    if found >= 0 {
+      return found
+    }
+  }
+  if node.param >= 0 && end > from { route_walk(tree, node.param, path, end + 1) } else { -1 }
 }
 
 // The methods a path answers, a HEAD with its GET.
@@ -3368,17 +3521,38 @@ fn route_methods(ends: Array[(String, Int)]) -> Array[String] {
   if out.contains("GET") && !out.contains("HEAD") { out.push("HEAD") } else { out }
 }
 
-// The request, with the route it is answered by.
-fn routed(req: Request, pattern: String, shape: Array[String], parts: Array[String]) -> Request {
-  var params: Array[(String, String)] = []
+// The names of a route's path, each with how many bytes are between what it
+// stands for and what the name before it does (or the first part's start).
+fn route_params(parts: Array[String]) -> Array[(String, Int)] {
+  var out: Array[(String, Int)] = []
+  var between = 0
   var i = 1
-  while i < shape.len() {
-    let name = shape.at(i)
-    if name != "" {
-      let part = parts.at(i)
-      params = params.push((name, if part.contains("%") { decoded(part, false) } else { part }))
+  while i < parts.len()
+    invariant i >= 1
+  {
+    let part = parts.at(i)
+    if part.starts_with(":") {
+      out = out.push((part.substring(1, part.len()), between))
+      between = 1
+    } else {
+      between = between + part.len() + 1
     }
     i = i + 1
+  }
+  out
+}
+
+// The request, with the route it is answered by, whose path its own matches
+// from `start`.
+fn routed(req: Request, pattern: String, shape: Array[(String, Int)], start: Int where start >= 0) -> Request {
+  var params: Array[(String, String)] = []
+  var from = start
+  for (name, between) in shape {
+    let at = from + between
+    let end = part_at(req.path, at).end
+    let part = req.path.substring(at, end)
+    params = params.push((name, if part.contains("%") { decoded(part, false) } else { part }))
+    from = end
   }
   Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: req.peer, route: Route { pattern: pattern, params: params, allowed: [] } }
 }

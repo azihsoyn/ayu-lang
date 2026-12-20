@@ -309,6 +309,7 @@ pg.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
   from its arguments: where one may be null, it is an `Option`.
 - Ayu has no overloading, so a function that Postgres has with several numbers of arguments
   takes them as a tuple: `pg.round(o.total)`, and `pg.round((o.total, 2))`.
+- The error for an argument of another type says which the function takes.
 - A function newer than Postgres 15 says so in its comment.
 - A type Ayu has none for (`interval`, `tsvector`) is a type of the package: it goes from one
   function to another, and cannot be read by the program.

@@ -2341,6 +2341,8 @@ fn bodies_agree_on_edge_cases() {
         "struct P { x: Int }\nfn f(p: P) -> Int = p.nothing()\nfn g(p: P) -> Bool = p.eq(p)\nfn h(p: P) -> Int = p.compare(p)\nfn i(t: Task[Int]) -> Int = t.nothing()\nfn j(c: Chan[Int]) -> Int = c.nothing()\nfn k(l: Listener) -> Int = l.nothing()\nfn l(c: Conn) -> Int = c.nothing()\nfn m(b: Bool) -> String = b.to_string()",
         "trait Named[T] { fn named(self) -> T }\nstruct P { x: Int }\nfn f(p: P) -> Int = p.named()",
         "fn f(b: Bytes) -> Bool = rsa_verify_sha256(b, b, b)\nfn g(s: String) -> Bool with Fs = file_exists(s)\nfn h(n: Int) -> String with Env = env_take(n)\nfn i(b: Bytes) -> Int with Net = http_send(b)",
+        // a constructor called as a trait of the prelude, which it does not hide
+        "enum Msg derives Eq { Show(Int), Eq, Hash(Msg) }\nstruct P derives Show, Eq, Hash { a: Int }\nfn f(p: P) -> String = \"${p}\"\nfn g(p: P) -> Bool = p == p\nfn h() -> Msg = Hash(Show(1))\nfn i(m: Msg) -> Bool = m == Eq",
         // tasks and channels
         "fn work(n: Int) -> Int = n\nfn f() -> Int with Spawn = school {\n let t = spawn work(1)\n match t.join() { Ok(n) => n, Err(_) => 0 }\n}\nfn g() with Spawn { let t = spawn work(1)\n t.cancel() }\nfn h() -> Result[Int, String] with Spawn { let t = spawn work(1)\n t.try_join() }\nfn i() with Spawn { let _ = spawn print(1) }\nfn j() { let _ = spawn work(1) }",
         "fn work(n: Int) -> Result[Int, String] = Ok(n)\nfn f() -> Result[Result[Int, String], String] with Spawn { let t = spawn work(1)\n t.join() }\nfn g() -> Result[Result[Int, String], String] with Spawn { let t = spawn work(1)\n t.try_join() }",

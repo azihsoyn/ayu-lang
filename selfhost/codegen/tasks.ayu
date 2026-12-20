@@ -80,6 +80,55 @@ pub struct Waits {
   me: Int
   // Whether the module has school deadlines.
   deadlines: Bool
+  // What decides who runs, in a module of tests.
+  sched: Option[Sched]
+}
+
+// The imports of the deterministic scheduler, in a module of tests: one
+// thread runs at a time, and only a wait, a notice and a yield let another
+// run. With `idle`, time may pass too.
+pub struct Sched {
+  wait: Int
+  notify: Int
+  yield_now: Int
+  idle: Int
+}
+
+// What a thread waits for, which the scheduler says where all of them wait.
+const for_task: Int = 0
+
+const for_lock: Int = 1
+
+const for_recv: Int = 2
+
+const for_send: Int = 3
+
+const for_handoff: Int = 4
+
+const for_select: Int = 5
+
+// Waits as `memory.atomic.wait32` does, or `wait64` if `wide`, with the
+// address, what is there and a timeout on the stack. Leaves nothing.
+fn wait_at(s: wasm.Code, waits: Waits, offset: Int, wide: Bool, what: Int) -> wasm.Code = match waits.sched {
+  Some(sched) => {
+    // The scheduler has no clock.
+    let seen = if wide { s.drop() } else { s.drop().i64_extend_i32_u() }
+    seen.i32_const(offset).i32_const(if wide { 1 } else { 0 }).i32_const(what).call(sched.wait)
+  },
+  None => (if wide { s.memory_atomic_wait64(offset) } else { s.memory_atomic_wait32(offset) }).drop(),
+}
+
+// Wakes as many as the count on the stack says of those that wait at the
+// address before it. Leaves nothing.
+fn wake_at(s: wasm.Code, waits: Waits, offset: Int) -> wasm.Code = match waits.sched {
+  Some(sched) => s.drop().i32_const(offset).call(sched.notify),
+  None => s.memory_atomic_notify(offset).drop(),
+}
+
+// Where the scheduler may let another thread run.
+fn may_switch(s: wasm.Code, waits: Waits) -> wasm.Code = match waits.sched {
+  Some(sched) => s.call(sched.yield_now),
+  None => s,
 }
 
 // Leaves whether waits have no timeout.
@@ -88,6 +137,9 @@ fn waits_forever(s: wasm.Code) -> wasm.Code = s.i32_const(0).i32_atomic_load(wai
 // Leaves the timeout of a wait. One that a cancellation ends (`cancellable`)
 // is in slices in a task with a deadline.
 fn timeout(before: wasm.Code, waits: Waits, cancellable: Bool) -> wasm.Code {
+  if waits.sched.is_some() {
+    return before.i64_const(join_wait_ns)
+  }
   var s = waits_forever(before.i64_const(-1).i64_const(join_wait_ns))
   if cancellable && waits.deadlines {
     // The main thread (task 0) is never cancelled.
@@ -101,6 +153,9 @@ fn timeout(before: wasm.Code, waits: Waits, cancellable: Bool) -> wasm.Code {
 // At a `spawn`: asks the host whether it can wake every thread, the first
 // time.
 fn ask_host(before: wasm.Code, waits: Waits) -> wasm.Code {
+  if waits.sched.is_some() {
+    return before
+  }
   var s = before.i32_const(0).i32_atomic_load(wait_forever).i32_eqz().if_(wasm.NoValue)
   s = s.i32_const(0).i32_const(1).i32_const(2)
   s = s.call(waits.wake_all).i32_const(0).i32_ge_s().select_()
@@ -129,7 +184,7 @@ fn task_wait_function(waits: Waits, fail: Int) -> (wasm.Code, Array[Int]) {
   var s = wasm.no_code().block(wasm.NoValue).loop_(wasm.NoValue)
   s = s.local_get(task).i32_atomic_load(task_state).br_if(1)
   s = timeout(s.local_get(task).i32_const(0), waits, false)
-  s = s.memory_atomic_wait32(task_state).drop().br(0)
+  s = wait_at(s, waits, task_state, false, for_task).br(0)
   s = s.end().end()
   // Failed, handled by `try_join` or not.
   s = rethrow(has_failed(s).if_(wasm.NoValue), task, fail)
@@ -154,7 +209,7 @@ fn wait_or_return(waits: Waits, cancelled: Int, answer: Int) -> wasm.Code {
   s = cancel_check(s, waits.me, cancelled, fn(c: wasm.Code) -> wasm.Code { c.local_get(task).i32_const(task_state).i32_add() })
   s = s.if_(wasm.NoValue).i32_const(answer).return_().end()
   s = timeout(s.local_get(task).i32_const(0), waits, true)
-  s.memory_atomic_wait32(task_state).drop().br(0).end().end()
+  wait_at(s, waits, task_state, false, for_task).br(0).end().end()
 }
 
 // `ayu.task_settle(task) -> 0 | 1 | 2`: waits until the task has ended,
@@ -207,6 +262,10 @@ fn cancel_function(waits: Waits) -> (wasm.Code, Array[Int]) {
   let addr = 1
   var s = wasm.no_code().local_get(task).i32_atomic_load(task_state).if_(wasm.NoValue).return_().end()
   s = s.local_get(task).i32_const(1).i32_atomic_store(task_cancel)
+  if waits.sched.is_some() {
+    // At the address -1: every thread that waits.
+    return (wake_at(s.i32_const(-1).i32_const(-1), waits, 0).end(), [wasm.type_i32()])
+  }
   s = waits_forever(s).if_(wasm.NoValue).call(waits.wake_all).drop().return_().end()
   s = s.local_get(task).i32_atomic_load(task_waiting).local_tee(addr).if_(wasm.NoValue)
   s = s.local_get(addr).i32_const(-1).memory_atomic_notify(0).drop()

@@ -48,6 +48,78 @@ pub fn cards(n: Int) -> Int {
 }
 "#;
 
+/// Fields of an array's element, read where they are (`element_fields.rs` asks
+/// more of the Rust compiler's). Each case makes other objects after, which
+/// would take memory that was freed too early.
+const FIELDS: &str = r#"
+struct Inner { text: String, n: Int }
+struct Deep { inner: Inner }
+struct Item { name: String, deep: Deep }
+struct Two { items: Array[Item], names: Array[String], other: String }
+
+fn long(tag: String, i: Int) -> String = "${tag}-${i % 10}-0123456789012345678901234567890123456789"
+
+fn item(i: Int) -> Item = Item { name: long("name", i), deep: Deep { inner: Inner { text: long("text", i), n: i } } }
+
+fn two(i: Int) -> Two = Two { items: [item(i), item(i + 1)], names: [long("a", i), long("b", i)], other: long("other", i) }
+
+fn one(ok: Bool) -> Int = if ok { 1 } else { 0 }
+
+fn others(i: Int) -> Int = [long("over", i), long("over", i + 1), long("over", i + 2)].len()
+
+fn eat[T](xs: Array[T], x: T) -> Int = xs.push(x).len()
+
+// The array is gone when the fields are used.
+pub fn gone(n: Int) -> Int {
+  var good = 0
+  for i in 0..n {
+    var xs = [item(i), item(i + 1)]
+    let (name, text) = (xs.at(0).name, xs.at(1).deep.inner.text)
+    let inner = xs.at(0).deep.inner
+    xs = []
+    let _ = others(i)
+    good = good + one(name == long("name", i) && text == long("text", i + 1))
+    good = good + one(inner.text == long("text", i) && xs.len() == 0)
+  }
+  good
+}
+
+// The index assigns the variable, or takes the array out of it.
+pub fn lets_go(n: Int) -> Int {
+  var good = 0
+  for i in 0..n {
+    var xs = [item(i), item(i + 1)]
+    let name = xs.at({
+      xs = []
+      others(i) - 2
+    }).name
+    good = good + one(name == long("name", i + 1) && xs.len() == 0)
+    let a = two(i)
+    let plain = a.names.at({
+      let taken = a.names
+      let k = eat(taken, "x")
+      others(i) + k - 5
+    })
+    good = good + one(plain == long("b", i) && a.other == long("other", i))
+    let b = two(i)
+    let whole = b.items.at({
+      let taken = b.items
+      let k = eat(taken, item(0))
+      others(i) + k - 5
+    })
+    good = good + one(whole.name == long("name", i + 1) && b.other == long("other", i))
+    let c = two(i)
+    let same = c.items.at({
+      let taken = c.items
+      let k = eat(taken, item(0))
+      others(i) + k - 5
+    }).deep.inner.text == long("text", i + 1)
+    good = good + one(same && c.other == long("other", i))
+  }
+  good
+}
+"#;
+
 /// Runs `func(n)`, and returns what it gave and the memory after.
 fn memory_after(wasm: &[u8], func: &str, n: i64) -> (i64, Vec<u8>) {
     let engine = wasmtime::Engine::default();
@@ -79,6 +151,22 @@ fn arrays_free_what_they_hold() {
         }
         let (few, many) = (of(&made, 200).1, of(&made, 20_000).1);
         assert_eq!(few, many, "{name}: memory grew with the iterations");
+    }
+}
+
+#[test]
+fn fields_of_elements_outlive_their_array() {
+    let made = by_selfhost("element-fields", FIELDS);
+    wasmparser::validate(&made).expect("generated module must validate");
+    for (name, each) in [("gone", 2), ("lets_go", 4)] {
+        let of = |n: i64| {
+            let (value, host) = run(&made, name, &[n], false).unwrap();
+            (value, host.memory_pages)
+        };
+        let (few, many) = (of(200), of(4_000));
+        assert_eq!(few.0, Some(each * 200), "{name}");
+        assert_eq!(many.0, Some(each * 4_000), "{name}");
+        assert_eq!(few.1, many.1, "{name}: memory grew with the iterations");
     }
 }
 

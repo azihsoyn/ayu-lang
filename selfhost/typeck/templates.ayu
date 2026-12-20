@@ -115,7 +115,7 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
       wrong(c.span, "${what} is ambiguous: type ${n} implements trait '${fx.g.traits.at(u.app.trait_index).name}' more than one way (${listed}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: ${first}]`")
     },
     _ => {
-      if d.name.starts_with("std/html.") || d.name == "gen_input" {
+      if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
         return todo("a value that markup or a test's input cannot be")
       }
       let who = match d.owner {

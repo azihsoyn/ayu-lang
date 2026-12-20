@@ -122,6 +122,27 @@ test "t" for p: P {
     );
 }
 
+/// The inputs are the prelude's to make, whatever the program calls its own
+/// functions.
+#[test]
+fn a_program_may_have_a_function_of_that_name() {
+    let src = r#"
+fn gen_input(n: Int) -> Int = n + 1
+
+test "t" for x: Int {
+  assert(gen_input(x) != x)
+}
+
+test "u" {
+  each case { run case() }
+  case "c" for x: Int { assert(gen_input(x) != x) }
+}
+"#;
+    let found = outcomes(src);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found.iter().all(|o| o.1.is_none()), "{found:?}");
+}
+
 #[test]
 fn strings_and_chars_are_written_as_a_program_would() {
     let src = "test \"t\" for s: String {\n  assert(!s.contains(\"\\\"\"))\n}\n";

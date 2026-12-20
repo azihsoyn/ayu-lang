@@ -2390,6 +2390,7 @@ fn bodies_agree_on_edge_cases() {
         "struct P { x: Int }\nimpl P { fn me(self) -> P = self\n fn one() -> Int = 1 }",
         "test \"a\" { let x = 1 }",
         "test \"a\" { 1 }",
+        "fn gen_input(n: Int) -> Int = n\ntest \"a\" for x: Int { assert(gen_input(x) == x) }\ntest \"b\" {\n  each case { run case() }\n  case \"c\" for x: Int { assert(gen_input(x) == x) }\n}",
         // not done yet
         "fn f(xs: List[Int]) -> Int = xs.len()",
     ];

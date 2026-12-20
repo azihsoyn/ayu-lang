@@ -114,7 +114,7 @@ fn inputs_first(f: parser.FnDecl) -> parser.FnDecl {
 }
 
 fn made_input(p: parser.Param) -> parser.Stmt =
-  input(p, parser.ECall("gen_input", Cons(parser.Expr { kind: parser.EStr(p.name), span: p.span }, Nil)))
+  input(p, parser.ECall(prefix() + "gen_input", Cons(parser.Expr { kind: parser.EStr(p.name), span: p.span }, Nil)))
 
 fn input(p: parser.Param, kind: parser.ExprKind) -> parser.Stmt =
   parser.SLet(parser.LetStmt { name: p.name, mutable: false, ty: Some(p.ty), value: parser.Expr { kind: kind, span: p.span }, span: p.span })

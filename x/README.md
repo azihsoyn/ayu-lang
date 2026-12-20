@@ -18,6 +18,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | [jsonschema](jsonschema) | JSON Schemas of Ayu types, for a model asked to write values of them |
 | [querybuilder](querybuilder) | SQL statements built from tables and structs, checked by their types: a package over `std/db` |
 | [pggen](pggen) | Postgres's functions as a package for `querybuilder`, written from the catalogs in Postgres's source |
+| [pgtables](pgtables) | The tables of a Postgres as structs, and the names of its constraints as constants |
 | [otelview](otelview) | The runs of `ayu test` and `ayu bench`, sent over OpenTelemetry, in the terminal |
 
 ## openapi
@@ -329,6 +330,76 @@ know, above all. The second is
 what CI asks a Postgres of each function: that it is there, for the types Ayu sends, and
 gives the type that is written. That a function may give null for arguments that are not is
 not in the catalogs: the list of those is in `pggen/main.ayu`, found by calling each.
+
+## pgtables
+
+```sh
+DATABASE_URL=... ayu run x/pgtables/main.ayu              # writes the file
+DATABASE_URL=... ayu run x/pgtables/main.ayu -- --check   # fails if it would change
+```
+
+What a program says twice, once to the database and once in Ayu, is written from the
+database: each table as a struct for `std/db` and the [query builder](#querybuilder), and
+the names of its unique, foreign key and check constraints.
+
+```ayu fragment
+@table("customers")
+pub struct Customer derives Table, Row {
+  id: Int
+  email: PII[String]
+  plan: plan.Plan
+}
+
+// customers: unique (email)
+pub const customers_email: String = "customers_email"
+```
+
+An error of the database is matched as any `db.Error` is. The name in it is compared with
+the constant, so a name mistyped, or of a constraint that is gone, does not compile:
+
+```ayu fragment
+match signup(pool, form) {
+  Ok(id) => Done(id)
+  Err(db.Unique(name)) if name == tables.customers_email => EmailTaken
+  Err(e) => Failed(e)
+}
+```
+
+What a person decides is in the project's `ayu.toml` (`--config` names another), and the
+file is not edited:
+
+```toml
+[tool.pgtables]
+file = "tables/tables.ayu"     # the file to write, from the directory of the ayu.toml
+
+[tool.pgtables.types]          # for every column of a type of the database
+citext = "String"
+
+[tool.pgtables.tables.customers]
+struct = "Customer"            # where the name made from the table's is not the one wanted
+pii = ["email"]                # the type that the column has, as a PII
+types = { plan = "app/plan.Plan" }
+```
+
+- A type of a package is written with the package's path, and is imported. The package
+  cannot import the tables itself. The type is read from a column by its `FromJson`, and is
+  a value of a statement if it implements `Hole[db.Part]`, with the text the database has:
+  `fn hole(self) -> db.Part = match self { Free => "free".hole(), Pro => "pro".hole() }`.
+- A table in a schema other than `public` is `[tool.pgtables.tables."billing.invoices"]`.
+- A table, a column or a type that the database does not have is an error, as is a key
+  that is not one of these: a column mistyped under `pii` is not written without it.
+- A column under `pii` follows the type it has in the database. One under `types` is what
+  you say it is: `ayu check --db` compares it with the column, and `--check` does not.
+- A name Ayu does not allow is changed to one it does: `"Customers Plan"` is
+  `customers_plan`. Where two would be the same, or nothing is left, a comment says so and
+  there is no constant.
+- A unique constraint of a partitioned table has no constant: Postgres's error names the
+  index of the partition. So does the error of deleting a row of a partitioned table that
+  is still referred to, which a comment at that foreign key says.
+- `not null` has no constant, as its error does not name one (`db.NotNull`), nor has an
+  exclusion constraint, whose error is a `db.Other`.
+- One database, so far: a program of several ([`@database`](../SPEC.md)) writes the others'
+  tables by hand.
 
 ## otelview
 

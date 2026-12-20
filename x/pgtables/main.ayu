@@ -1,0 +1,447 @@
+// Writes the tables of a Postgres as Ayu: a struct for each, and the names of its
+// constraints, which `db.Unique`, `db.ForeignKey` and `db.Check` hold, as constants.
+//
+//   DATABASE_URL=... ayu run x/pgtables/main.ayu
+//
+// `[tool.pgtables]` of the project's `ayu.toml` says which file it writes, and what a
+// person decides of the tables: a struct's name, the columns that are `PII`, and the
+// types of columns. The file is the database's and these, and is not changed by hand.
+// With `--check` it writes nothing, and fails where the file is not what it would write.
+import "std/args"
+import "std/config"
+import "std/db"
+import "std/json"
+import "std/toml"
+
+@arg(name: "pgtables", about: "Writes the tables of DATABASE_URL as Ayu, as [tool.pgtables] of ayu.toml says.")
+struct Options derives Args {
+  @arg(help: "the project's ayu.toml, if it is not the one here")
+  config: Option[String]
+  @arg(help: "fail if the file is not what would be written, and write nothing")
+  check: Bool
+}
+
+struct Connection derives FromJson {
+  url: Secret[String]
+}
+
+// What is read of an `ayu.toml`: the rest of it is not this tool's.
+struct Project derives FromJson {
+  tool: Option[Tools]
+}
+
+struct Tools derives FromJson {
+  pgtables: Option[Settings]
+}
+
+// `[tool.pgtables]`: what it does not know is an error.
+@json(strict)
+struct Settings derives FromJson {
+  // The file to write, from the directory of the `ayu.toml`.
+  file: String
+  // The Ayu type of a type of the database, for every column of it.
+  types: Option[Map[String, String]]
+  // By the table's name, with its schema where that is not `public`.
+  tables: Option[Map[String, Table]]
+}
+
+@json(strict)
+struct Table derives FromJson {
+  @json(name: "struct")
+  name: Option[String]
+  // The columns that are personal data.
+  pii: Option[Array[String]]
+  // The Ayu types of columns.
+  types: Option[Map[String, String]]
+}
+
+struct Column {
+  table: String
+  name: String
+  ty: String
+  nullable: Bool
+}
+
+// What may refuse a change of a table.
+struct Rule {
+  table: String
+  // The constraint or the index, as the error names it.
+  name: String
+  kind: Kind
+}
+
+enum Kind {
+  // Of these columns; of none for an index of an expression.
+  Key(Array[String])
+  // The same of a partitioned table, whose errors name the index of a partition.
+  PartitionedKey(Array[String])
+  // These columns refer to a row of a table, which may be partitioned.
+  Reference(Array[String], String, Bool)
+  Checked
+}
+
+// ------------------------------------------------------- what the database says
+
+fn columns(pool: db.Pool[db.Main]) -> Result[Array[Column], db.Error] with Db {
+  let rows: Array[(String, String, String, Bool)] = pool.rows(t"select (case when n.nspname = 'public' then c.relname::text else n.nspname || '.' || c.relname end) collate \"C\" as of_table, a.attname::text as name, coalesce(b.typname, y.typname)::text as ty, not a.attnotnull as nullable from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace join pg_catalog.pg_attribute a on a.attrelid = c.oid join pg_catalog.pg_type y on y.oid = a.atttypid left join pg_catalog.pg_type b on b.oid = nullif(y.typbasetype, 0) where c.relkind in ('r', 'p') and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' and a.attnum > 0 and not a.attisdropped order by 1, a.attnum")?
+  Ok(rows.map(fn((table, name, ty, nullable)) -> Column { Column { table: table, name: name, ty: ty, nullable: nullable } }))
+}
+
+// The names are ordered by their bytes, so two databases of the same tables give the same
+// file whatever their locales are.
+fn rules(pool: db.Pool[db.Main]) -> Result[Array[Rule], db.Error] with Db {
+  let keys: Array[(String, String, Bool, Option[Array[String]])] = pool.rows(t"select (case when n.nspname = 'public' then c.relname::text else n.nspname || '.' || c.relname end) collate \"C\" as of_table, i.relname::text collate \"C\" as name, c.relkind = 'p' as partitioned, case when x.indexprs is null then (select array_agg(a.attname::text order by k.at) from unnest(x.indkey::int2[]) with ordinality k(num, at) join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum = k.num where k.at <= x.indnkeyatts) end as cols from pg_catalog.pg_index x join pg_catalog.pg_class i on i.oid = x.indexrelid join pg_catalog.pg_class c on c.oid = x.indrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where x.indisunique and c.relkind in ('r', 'p') and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg_toast%' order by 1, 2")?
+  let references: Array[(String, String, Array[String], String, Bool)] = pool.rows(t"select (case when n.nspname = 'public' then c.relname::text else n.nspname || '.' || c.relname end) collate \"C\" as of_table, o.conname::text collate \"C\" as name, (select array_agg(a.attname::text order by k.at) from unnest(o.conkey) with ordinality k(num, at) join pg_catalog.pg_attribute a on a.attrelid = c.oid and a.attnum = k.num) as cols, case when fn.nspname = 'public' then f.relname::text else fn.nspname || '.' || f.relname end as refers_to, f.relkind = 'p' as partitioned from pg_catalog.pg_constraint o join pg_catalog.pg_class c on c.oid = o.conrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace join pg_catalog.pg_class f on f.oid = o.confrelid join pg_catalog.pg_namespace fn on fn.oid = f.relnamespace where o.contype = 'f' and o.conparentid = 0 and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema') order by 1, 2")?
+  let checks: Array[(String, String)] = pool.rows(t"select (case when n.nspname = 'public' then c.relname::text else n.nspname || '.' || c.relname end) collate \"C\" as of_table, o.conname::text collate \"C\" as name from pg_catalog.pg_constraint o join pg_catalog.pg_class c on c.oid = o.conrelid join pg_catalog.pg_namespace n on n.oid = c.relnamespace where o.contype = 'c' and not c.relispartition and n.nspname not in ('pg_catalog', 'information_schema') order by 1, 2")?
+  var out: Array[Rule] = []
+  for (table, name, partitioned, of) in keys {
+    let cols = of.unwrap_or([])
+    out = out.push(Rule { table: table, name: name, kind: if partitioned { PartitionedKey(cols) } else { Key(cols) } })
+  }
+  for (table, name, cols, to, partitioned) in references {
+    out = out.push(Rule { table: table, name: name, kind: Reference(cols, to, partitioned) })
+  }
+  for (table, name) in checks {
+    out = out.push(Rule { table: table, name: name, kind: Checked })
+  }
+  Ok(out)
+}
+
+// ----------------------------------------------------------- what is written
+
+// `tenant_id` as `TenantId`.
+fn camel(name: String) -> String = name.replace(".", "_").replace("-", "_").split("_").map(fn(w: String) -> String { if w == "" { w } else { w.substring(0, 1).to_upper() + w.substring(1, w.len()) } }).join("")
+
+// One of them: `companies` is of `Company`s. A name that comes out wrong is changed in
+// the file, and stays.
+fn one_of(name: String) -> String {
+  let last = name.split(".").last().unwrap_or(name)
+  let single = if last.ends_with("ies") {
+    last.substring(0, last.len() - 3) + "y"
+  } else if last.ends_with("sses") || last.ends_with("xes") || last.ends_with("ches") {
+    last.substring(0, last.len() - 2)
+  } else if last.ends_with("s") && !last.ends_with("ss") && !last.ends_with("us") {
+    last.substring(0, last.len() - 1)
+  } else {
+    last
+  }
+  camel(single)
+}
+
+// A type of the database as one of Ayu's, as the settings say or as it comes: a type of a
+// package has the package's path before it (`std/uuid.Uuid`).
+fn ayu_type(of: String, types: Map[String, String]) -> String = match types.get(of) {
+  Some(ty) => ty
+  None => if of.starts_with("_") { "Array[${ayu_type(of.substring(1, of.len()), types)}]" } else { built_in(of) }
+}
+
+fn built_in(of: String) -> String = match of {
+  "bool" => "Bool"
+  "int2" | "int4" | "int8" => "Int"
+  "float4" | "float8" => "Float"
+  "numeric" => "Decimal"
+  "bytea" => "Bytes"
+  "uuid" => "std/uuid.Uuid"
+  "date" => "Date"
+  "timestamp" => "DateTime"
+  "timestamptz" => "Time"
+  "json" | "jsonb" => "std/json.Value"
+  _ => "String"
+}
+
+// A name of the database as one of Ayu's: in small letters, with `_` for what a name may
+// not have, and after a word that Ayu has for itself.
+fn ayu_name(of: String) -> String {
+  let kept = "abcdefghijklmnopqrstuvwxyz0123456789_"
+  let name = of.to_lower().chars().map(fn(c: Char) -> String { if kept.contains("${c}") { "${c}" } else { "_" } }).join("")
+  let reserved = ["fn", "pub", "let", "var", "const", "if", "else", "match", "while", "return", "with", "requires", "ensures", "invariant", "decreases", "where", "spawn", "school", "select", "for", "break", "continue", "in", "true", "false", "struct", "enum", "trait", "impl", "import", "test", "extern", "db", "json", "uuid"]
+  if reserved.contains(name) {
+    name + "_"
+  } else if name.len() > 0 && "0123456789".contains(name.substring(0, 1)) {
+    "n" + name
+  } else {
+    name
+  }
+}
+
+// Text as a literal of Ayu.
+fn literal(text: String) -> String = "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$").replace("\n", "\\n") + "\""
+
+// A type with the packages it is of: `Array[app/plan.Plan]` is `Array[plan.Plan]`, and
+// imports `app/plan`.
+fn with_imports(ty: String) -> (String, Array[String]) {
+  var out = ""
+  var imports: Array[String] = []
+  var word = ""
+  for c in (ty + " ").chars() {
+    if "[](), ".contains("${c}") {
+      let parts = word.split(".")
+      if parts.len() > 1 {
+        let name = parts.last().unwrap_or("")
+        let path = word.substring(0, word.len() - name.len() - 1)
+        imports = imports.push(path)
+        word = "${package_of(path)}.${name}"
+      }
+      out = out + word + "${c}"
+      word = ""
+    } else {
+      word = word + "${c}"
+    }
+  }
+  (out.trim(), imports)
+}
+
+fn package_of(path: String) -> String = path.split("/").last().unwrap_or(path)
+
+// What a rule is, for a person to read beside its name.
+fn about(rule: Rule) -> String {
+  let of = fn(cols: Array[String]) -> String { if cols.is_empty() { "" } else { " (${cols.join(", ")})" } }
+  let what = match rule.kind {
+    Key(cols) => "unique${of(cols)}"
+    PartitionedKey(cols) => "unique${of(cols)}"
+    Reference(cols, to, _) => "${cols.join(", ")} refers to ${to}"
+    Checked => "check"
+  }
+  "${rule.table}: ${what}".replace("\n", " ")
+}
+
+// The names of a table's constraints. A name that several tables have is one constant, as
+// an error does not say which table it is of: it is written with the first.
+fn constants(table: String, rules: Array[Rule]) -> String {
+  var out = ""
+  for rule in rules.filter(fn(r: Rule) -> Bool { r.table == table }) {
+    let name = ayu_name(rule.name)
+    let same = rules.filter(fn(r: Rule) -> Bool { r.name == rule.name && !partitioned_key(r) })
+    // Two names of the database may be one of Ayu's. Numbering them would let a constant
+    // change what it names when another is added.
+    let shared = name != rule.name && rules.any(fn(r: Rule) -> Bool { r.name != rule.name && !partitioned_key(r) && ayu_name(r.name) == name })
+    if partitioned_key(rule) {
+      out = out + "// ${about(rule)}, without a constant: an error names the index of the partition.\n"
+    } else if shared || name.replace("_", "") == "" {
+      out = out + "// ${about(rule)}, without a constant: ${literal(rule.name)} has no name of its own in Ayu.\n"
+    } else if same.at(0).table == table {
+      out = out + "// ${same.map(about).join("; ")}\n"
+      match rule.kind {
+        Reference(_, to, true) => { out = out + "// (An error of a row of ${to.replace("\n", " ")} that is still referred to may have another name, of a partition.)\n" }
+        _ => {}
+      }
+      out = out + "pub const ${name}: String = ${literal(rule.name)}\n"
+    }
+  }
+  if out == "" { "" } else { "\n" + out }
+}
+
+fn partitioned_key(rule: Rule) -> Bool = match rule.kind {
+  PartitionedKey(_) => true
+  _ => false
+}
+
+fn tables_of(all: Array[Column]) -> Array[String] {
+  // The columns come table by table.
+  var tables: Array[String] = []
+  for c in all {
+    if tables.last() != Some(c.table) {
+      tables = tables.push(c.table)
+    }
+  }
+  tables
+}
+
+fn struct_of(table: String, by: Map[String, Table]) -> String = match by.get(table) {
+  Some(t) => t.name.unwrap_or(one_of(table))
+  None => one_of(table)
+}
+
+// What the settings say of what the database does not have. A column that was to be `PII`
+// and is mistyped must not be written as one that is not.
+fn mistaken(all: Array[Column], settings: Settings) -> Option[String] {
+  let by = settings.tables.unwrap_or(Map.new())
+  for (ty, _) in settings.types.unwrap_or(Map.new()) {
+    if !all.any(fn(c: Column) -> Bool { c.ty == ty || c.ty == "_" + ty }) {
+      return Some("[tool.pgtables.types]: no column is of the type ${literal(ty)}")
+    }
+  }
+  for (table, t) in by {
+    let at = "[tool.pgtables.tables.${if table.contains(".") { literal(table) } else { table }}]"
+    let has = all.filter(fn(c: Column) -> Bool { c.table == table })
+    if has.is_empty() {
+      return Some("${at}: the database has no such table")
+    }
+    let typed = t.types.unwrap_or(Map.new()).keys()
+    for name in t.pii.unwrap_or([]).concat(typed) {
+      if !has.any(fn(c: Column) -> Bool { c.name == name }) {
+        return Some("${at}: the table has no column ${literal(name)}")
+      }
+    }
+  }
+  var seen: Map[String, String] = Map.new()
+  for table in tables_of(all) {
+    let name = struct_of(table, by)
+    match seen.get(name) {
+      Some(other) => return Some("the tables ${literal(other)} and ${literal(table)} would both be `${name}`: say the `struct` of one of them, under [tool.pgtables.tables.${literal(table)}]")
+      None => {}
+    }
+    seen = seen.insert(name, table)
+  }
+  None
+}
+
+fn written(all: Array[Column], rules: Array[Rule], settings: Settings) -> Result[String, String] {
+  match mistaken(all, settings) {
+    Some(why) => return Err(why)
+    None => {}
+  }
+  let by = settings.tables.unwrap_or(Map.new())
+  let types = settings.types.unwrap_or(Map.new())
+  var imports = Map.new().insert("db", "std/db")
+  var body = ""
+  for table in tables_of(all) {
+    let said = by.get(table)
+    let own = match said {
+      Some(t) => t.types.unwrap_or(Map.new())
+      None => Map.new()
+    }
+    let pii = match said {
+      Some(t) => t.pii.unwrap_or([])
+      None => []
+    }
+    body = body + "\n@table(${literal(table)})\npub struct ${struct_of(table, by)} derives Table, Row {\n"
+    for c in all.filter(fn(c: Column) -> Bool { c.table == table }) {
+      let (bare, from) = with_imports(own.get_or(c.name, ayu_type(c.ty, types)))
+      for path in from {
+        let package = package_of(path)
+        if imports.get_or(package, path) != path {
+          return Err("the types of ${literal(table)} are of two packages called `${package}`: ${imports.get_or(package, path)} and ${path}")
+        }
+        imports = imports.insert(package, path)
+      }
+      let shown = if pii.contains(c.name) { "PII[${bare}]" } else { bare }
+      let field = ayu_name(c.name)
+      if field != c.name {
+        body = body + "  @column(${literal(c.name)})\n"
+      }
+      body = body + "  ${field}: ${if c.nullable { "Option[${shown}]" } else { shown }}\n"
+    }
+    body = body + "}\n" + constants(table, rules)
+  }
+  let lines = imports.values().map(fn(path: String) -> String { "import \"${path}\"\n" }).sort().join("")
+  Ok("// Written by x/pgtables from the database and [tool.pgtables] of ayu.toml: do not edit.\n${lines}${body}")
+}
+
+// --------------------------------------------------------------- the program
+
+pub fn main() -> Int with Env, Stdio, Fs, Db = args.run(pull)
+
+fn pull(o: Options) -> Result[(), String] with Env, Fs, Db {
+  let path = o.config.unwrap_or("ayu.toml")
+  let settings = settings_of(read_file(path)?).map_err(fn(why: String) -> String { "${path}: ${why}" })?
+  let connection: Connection = config.read_prefixed("DATABASE_").map_err(fn(e: json.Error) -> String { "${e}" })?
+  let (all, of) = from_database(connection.url).map_err(fn(e: db.Error) -> String { "${e}" })?
+  let now = written(all, of, settings).map_err(fn(why: String) -> String { "${path}: ${why}" })?
+  let file = beside(path, settings.file)
+  if o.check {
+    return if read_file(file).unwrap_or("") == now { Ok(()) } else { Err("${file} is not what the database and ${path} say now: write it again, without --check") }
+  }
+  write_file(file, now)
+}
+
+fn settings_of(text: String) -> Result[Settings, String] {
+  let project: Result[Project, json.Error] = toml.read(text)
+  match project {
+    Ok(p) => p.tool.and_then(fn(t: Tools) -> Option[Settings] { t.pgtables }).ok_or("there is no [tool.pgtables]; it says at least which file to write: file = \"tables/tables.ayu\"")
+    Err(e) => Err("${e}")
+  }
+}
+
+// A file named in the file at `path`.
+fn beside(path: String, file: String) -> String = match path.split("/").last() {
+  Some(name) if name != path && !file.starts_with("/") => path.substring(0, path.len() - name.len()) + file
+  _ => file
+}
+
+fn from_database(url: Secret[String]) -> Result[(Array[Column], Array[Rule]), db.Error] with Db {
+  let pool = db.open(url)?
+  Ok((columns(pool)?, rules(pool)?))
+}
+
+// --------------------------------------------------------------------- tests
+
+fn column(table: String, name: String, ty: String) -> Column = Column { table: table, name: name, ty: ty, nullable: false }
+
+fn rule(table: String, name: String, kind: Kind) -> Rule = Rule { table: table, name: name, kind: kind }
+
+const least: String = "[tool.pgtables]\nfile = \"tables.ayu\"\n"
+
+// What is written by these settings, or why not.
+fn wrote(all: Array[Column], of: Array[Rule], more: String) -> String = match settings_of(least + more).and_then(fn(s: Settings) -> Result[String, String] { written(all, of, s) }) {
+  Ok(text) => text
+  Err(why) => why
+}
+
+fn by(all: Array[Column], more: String) -> String = wrote(all, [], more)
+
+test "a table, and the names of its constraints" {
+  let all = [column("customers", "id", "int8"), Column { table: "customers", name: "type", ty: "text", nullable: true }, column("customers", "select", "_text")]
+  let of = [rule("customers", "customers_email", Key([])), rule("customers", "customers_pkey", Key(["id"])), rule("customers", "customers_tenant_id_fkey", Reference(["tenant_id"], "tenants", false)), rule("customers", "customers_plan_check", Checked)]
+  let text = wrote(all, of, "")
+  assert(text.ends_with("\n\n@table(\"customers\")\npub struct Customer derives Table, Row {\n  id: Int\n  type: Option[String]\n  @column(\"select\")\n  select_: Array[String]\n}\n\n// customers: unique\npub const customers_email: String = \"customers_email\"\n// customers: unique (id)\npub const customers_pkey: String = \"customers_pkey\"\n// customers: tenant_id refers to tenants\npub const customers_tenant_id_fkey: String = \"customers_tenant_id_fkey\"\n// customers: check\npub const customers_plan_check: String = \"customers_plan_check\"\n"))
+}
+
+test "what the settings say of a table" {
+  let all = [column("people", "id", "int8"), Column { table: "people", name: "email", ty: "citext", nullable: true }, column("people", "plan", "text"), column("people", "plans", "_text"), column("people", "key", "uuid")]
+  let text = by(all, "[tool.pgtables.types]\nuuid = \"app/ids.Id\"\n[tool.pgtables.tables.people]\nstruct = \"Person\"\npii = [\"email\"]\ntypes = { plan = \"app/plan.Plan\", plans = \"Array[app/plan.Plan]\" }\n")
+  assert(text.contains("\nimport \"app/ids\"\nimport \"app/plan\"\nimport \"std/db\"\n\n@table(\"people\")\npub struct Person derives Table, Row {\n  id: Int\n  email: Option[PII[String]]\n  plan: plan.Plan\n  plans: Array[plan.Plan]\n  key: ids.Id\n}\n"))
+}
+
+test "what the settings say of nothing is an error" {
+  let all = [column("people", "email", "text")]
+  assert(by(all, "[tool.pgtables.tables.people]\npii = [\"emial\"]\n").contains("no column \"emial\""))
+  assert(by(all, "[tool.pgtables.tables.people.types]\nplan = \"Int\"\n").contains("no column \"plan\""))
+  assert(by(all, "[tool.pgtables.tables.person]\npii = []\n").contains("[tool.pgtables.tables.person]: the database has no such table"))
+  assert(by(all, "[tool.pgtables.types]\ncitext = \"String\"\n").contains("no column is of the type \"citext\""))
+  assert(by(all, "[tool.pgtables.tables.people]\npi = [\"email\"]\n").contains("pi"))
+  assert(!by(all, "[tool.pgtables.tables.people]\npi = [\"email\"]\n").contains("pub struct"))
+}
+
+test "two tables or two packages of one name" {
+  let all = [column("a.users", "id", "int8"), column("users", "id", "int8")]
+  assert(by(all, "").contains("would both be `User`"))
+  assert(by(all, "[tool.pgtables.tables.\"a.users\"]\nstruct = \"Admin\"\n").contains("pub struct Admin"))
+  assert(by([column("t", "a", "text"), column("t", "b", "text")], "[tool.pgtables.tables.t.types]\na = \"x/plan.A\"\nb = \"y/plan.B\"\n").contains("two packages called `plan`"))
+}
+
+test "the rest of an ayu.toml is not read" {
+  assert(settings_of("[package]\nname = \"a\"\n[tool.other]\nx = 1\n" + least).is_ok())
+  assert(settings_of("[package]\nname = \"a\"\n").is_err())
+  assert_eq(beside("ayu.toml", "tables/tables.ayu"), "tables/tables.ayu")
+  assert_eq(beside("app/ayu.toml", "tables/tables.ayu"), "app/tables/tables.ayu")
+}
+
+test "a name that several tables have is one constant" {
+  let of = [rule("a", "positive", Checked), rule("b", "positive", Checked)]
+  assert_eq(constants("a", of), "\n// a: check; b: check\npub const positive: String = \"positive\"\n")
+  assert_eq(constants("b", of), "")
+}
+
+test "names that are not names of Ayu" {
+  let one = fn(name: String) -> String { constants("t", [rule("t", name, Checked)]) }
+  assert_eq(one("IX_T_Email"), "\n// t: check\npub const ix_t_email: String = \"IX_T_Email\"\n")
+  assert_eq(one("match"), "\n// t: check\npub const match_: String = \"match\"\n")
+  assert_eq(one("2fa $\"x\\"), "\n// t: check\npub const n2fa___x_: String = \"2fa \\$\\\"x\\\\\"\n")
+  assert_eq(one("重複"), "\n// t: check, without a constant: \"重複\" has no name of its own in Ayu.\n")
+}
+
+test "two names that would be one constant" {
+  let both = constants("t", [rule("t", "a-b", Checked), rule("t", "a.b", Checked)])
+  assert(!both.contains("pub const"))
+  // The one that is written so in the database has it.
+  let exact = constants("t", [rule("t", "a-b", Checked), rule("t", "a_b", Checked)])
+  assert(exact.contains("pub const a_b: String = \"a_b\""))
+  assert(!exact.contains("= \"a-b\""))
+}
+
+test "a partitioned table" {
+  let of = [rule("events", "events_key", PartitionedKey(["id"])), rule("notes", "notes_event", Reference(["event_id"], "events", true))]
+  assert(!constants("events", of).contains("pub const"))
+  assert(constants("notes", of).contains("of a partition.)\npub const notes_event: String"))
+}

@@ -2044,6 +2044,8 @@ struct ImplDef {
     /// The type, and the trait's arguments, which may mention them.
     self_ty: Ty,
     args: Vec<Ty>,
+    /// The bounds of each type parameter.
+    bounds: Vec<Vec<TraitApp>>,
     /// The trait as written, with its arguments: `Hole[Part]`.
     shown: String,
     span: Span,
@@ -2673,6 +2675,25 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
             continue;
         };
         let app = resolve_trait(g, types, &imp.package, &imp.generics, &[], &ptys, tref)?;
+        // (One that is wrong is an error of the block's methods.)
+        let bounds = imp
+            .bounds
+            .iter()
+            .map(|traits| {
+                let of = |t| {
+                    resolve_trait(
+                        g,
+                        types,
+                        &imp.package,
+                        &imp.generics,
+                        &imp.effect_params,
+                        &ptys,
+                        t,
+                    )
+                };
+                traits.iter().map(of).filter_map(Result::ok).collect()
+            })
+            .collect();
         let tname = show(types, &g.adts, &imp.generics, self_ty);
         let shown = show_trait(types, &g.adts, &g.traits, &imp.generics, &app);
         // One type may implement a generic trait more than once, with
@@ -2704,6 +2725,7 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
             generics: imp.generics.len(),
             self_ty,
             args: app.args,
+            bounds,
             shown,
             span: imp.span,
             methods: Vec::new(),
@@ -5057,14 +5079,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // decides.
         let calls = self.pending.clone();
         let mut left = usize::MAX;
+        // The first bound that cannot hold, whatever is decided yet.
+        let mut unmet_bound = None;
         loop {
             let mut open = 0;
             let mut unclear = None;
             for (fi, args, span) in &calls {
                 let (unmet, undecided) = self.bound_fits(*fi, args);
                 open += undecided;
-                if let Some((i, app, fit @ Fit::Many(_))) = unmet {
-                    unclear.get_or_insert((*fi, args, i, app, fit, *span));
+                match unmet {
+                    Some((i, app, fit @ Fit::Many(_))) => {
+                        unclear.get_or_insert((*fi, args, i, app, fit, *span));
+                    }
+                    Some((i, app, fit)) => {
+                        unmet_bound.get_or_insert((*fi, args, i, app, fit, *span));
+                    }
+                    None => {}
                 }
             }
             if open > 0 && open < left {
@@ -5077,7 +5107,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             break;
         }
-        self.finish(&mut body)?;
+        if let Err(open) = self.finish(&mut body) {
+            // A type may be left open because of a bound that does not
+            // hold: then that is what is wrong.
+            let Some((fi, args, i, app, fit, span)) = unmet_bound else {
+                return Err(open);
+            };
+            let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+            return self.bound_error(fi, &args, i, &app, fit, span);
+        }
         for (_, c) in requires
             .iter_mut()
             .chain(ensures.iter_mut())
@@ -5201,6 +5239,25 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                             format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),
                         );
+                    }
+                }
+            }
+            // An instance's calls are those of the function it is made of,
+            // which are checked here.
+            if !self.concrete || self.decl.generics.is_empty() {
+                let g = self.g;
+                for (i, traits) in g.sigs[fi].bounds.iter().enumerate() {
+                    for b in traits {
+                        if personal::pii_free(g) == Some(b.trait_) {
+                            continue;
+                        }
+                        let app = TraitApp {
+                            trait_: b.trait_,
+                            args: b.args.iter().map(|a| self.types.subst(*a, &args)).collect(),
+                        };
+                        if let Some(found) = self.unmet_inside(args[i], &app, 0) {
+                            return self.inside_error(fi, &args, i, &app, found, span);
+                        }
                     }
                 }
             }
@@ -7114,6 +7171,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// so they are read again as long as that number falls.
     fn bound_fits(&mut self, fi: usize, targs: &[Ty]) -> (Option<(usize, TraitApp, Fit)>, usize) {
         let bounds = self.g.sigs[fi].bounds.clone();
+        self.solve_bounds(&bounds, targs)
+    }
+
+    /// The same for `bounds`, those of a function or of an impl.
+    fn solve_bounds(
+        &mut self,
+        bounds: &[Vec<TraitApp>],
+        targs: &[Ty],
+    ) -> (Option<(usize, TraitApp, Fit)>, usize) {
         let mut left = usize::MAX;
         loop {
             let mut open = 0;
@@ -7149,6 +7215,101 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             left = open;
         }
+    }
+
+    /// `ty` implements the trait of `app` by an impl that asks something of
+    /// its own type parameters: `impl[T: Name] Name for List[T]`. The first
+    /// type in it that lacks what is asked, at any depth, and that trait.
+    fn unmet_inside(&mut self, ty: Ty, app: &TraitApp, depth: usize) -> Option<(Ty, TraitApp)> {
+        let [k] = self.fitting_impls(app.trait_, ty, &app.args)[..] else {
+            return None;
+        };
+        let bounds = self.g.impls[k].bounds.clone();
+        // (A type that holds itself in a larger one has no end.)
+        if depth > 16 || bounds.iter().all(Vec::is_empty) {
+            return None;
+        }
+        let targs = self.fit_impl(k, ty, &app.args)?;
+        if let (Some((i, app, Fit::No)), _) = self.solve_bounds(&bounds, &targs) {
+            return Some((self.zonk(targs[i]), app));
+        }
+        for (i, traits) in bounds.iter().enumerate() {
+            let t = self.zonk(targs[i]);
+            if matches!(self.types.kind(t), TyKind::Var(_)) {
+                continue;
+            }
+            for b in traits {
+                // What holds a `PII` or a `Secret` has its own error.
+                if personal::pii_free(self.g) == Some(b.trait_) {
+                    continue;
+                }
+                let args: Vec<Ty> = b
+                    .args
+                    .iter()
+                    .map(|a| self.types.subst(*a, &targs))
+                    .collect();
+                let app = TraitApp {
+                    trait_: b.trait_,
+                    args: args.iter().map(|a| self.zonk(*a)).collect(),
+                };
+                if app.args.is_empty() && !self.implements(t, app.trait_) {
+                    return Some((t, app));
+                }
+                if let Some(found) = self.unmet_inside(t, &app, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// The error for what [`Self::unmet_inside`] found in the type argument
+    /// `args[i]` of a call, whose bound is `app`.
+    fn inside_error<T>(
+        &mut self,
+        fi: usize,
+        args: &[Ty],
+        i: usize,
+        app: &TraitApp,
+        (lacks, asked): (Ty, TraitApp),
+        span: Span,
+    ) -> Result<T, CompileError> {
+        let callee = &self.g.sigs[fi].decl;
+        let n = self.name(lacks);
+        if let Some(m) =
+            markup_value_error(&callee.name, &n).or_else(|| for_input_error(&callee.name, &n))
+        {
+            return self.err(span, m);
+        }
+        let who = match &callee.owner {
+            Some(o) => format!("the method '{}'", o.method),
+            None => format!("'{}'", callee.name),
+        };
+        let param = &callee.generics[i];
+        let whole = self.name(args[i]);
+        let shown = |app: &TraitApp| {
+            show_trait(
+                self.types,
+                &self.g.adts,
+                &self.g.traits,
+                &self.decl.generics,
+                app,
+            )
+        };
+        let (tr, outer) = (shown(&asked), shown(app));
+        let hint = match self.secret_hint(lacks) {
+            Some(h) => format!(": {h}"),
+            None if matches!(self.types.kind(lacks), TyKind::Param(_)) => {
+                format!("; add the bound to this function's type parameter: `[{n}: {tr}]`")
+            }
+            None => format!("; add `impl {tr} for {n} {{ ... }}`"),
+        };
+        self.err(
+            span,
+            format!(
+                "type {n} does not implement trait '{tr}', so {whole} does not implement '{outer}', which {who} needs for {param}{hint}"
+            ),
+        )
     }
 
     /// The error for a bound on a generic trait that a call's type argument

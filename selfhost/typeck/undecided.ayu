@@ -178,3 +178,17 @@ fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
   XAssert(c, shown) => Cons(c, shown),
   _ => Nil,
 }
+
+// Whether every type of a function's body, contracts and closures is known.
+fn all_decided(fx: Fx, done: St, body: TExpr, contracts: List[(String, TExpr)]) -> Result[(), Stop] {
+  decided_locals(fx, done, done.locals, done.named, Cons(body, contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 })))?
+  decided_expr(fx, done, body)?
+  for (_, c) in contracts {
+    decided_expr(fx, done, c)?
+  }
+  for c in done.cx.closures {
+    decided_locals(fx, done, c.locals, c.named, Cons(c.body, Nil))?
+    decided_expr(fx, done, c.body)?
+  }
+  Ok(())
+}

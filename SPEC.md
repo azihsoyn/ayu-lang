@@ -2708,7 +2708,8 @@ Rules:
     - `db_begin(pool)` gives a transaction, with a connection of its own until
       `db_commit(tx)` or `db_rollback(tx)`; `query` and `exec` take a pool's handle or a
       transaction's. `db_close(pool)` closes the pool. A handle used after it was closed
-      gives an error of kind `closed`, not a trap.
+      gives an error of kind `closed`, not a trap. `db_commit` of a transaction that
+      a statement failed, which Postgres rolls back, gives that statement's error.
     - In a cancelled task (§8.2), `query`, `exec` and `begin` give an error of kind
       `cancelled` instead of waiting, for a connection or for the server: a statement
       running when the cancellation comes is stopped on the server (Postgres's cancel

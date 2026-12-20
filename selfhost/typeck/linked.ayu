@@ -124,7 +124,7 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
     XReturn(x) => XReturn(x.map(one)),
     XAssert(c, shown) => XAssert(one(c), all(shown)),
-    XInt(_) | XFloat | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
+    XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
   }
   TExpr { kind: kind, ty: linked_type(k, e.ty), span: e.span }
 }

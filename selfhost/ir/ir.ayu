@@ -16,7 +16,8 @@ pub struct Expr {
 pub enum Node {
   EInt(Int)
   // (Not which: Ayu cannot read a Float from text yet.)
-  EFloat
+  // The literal's text.
+  EFloat(String)
   EChar(Int)
   EBool(Bool)
   EUnit
@@ -246,7 +247,7 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
       let (b, ys) = each_of(shown, a, f)
       (b, EAssert(x, ys))
     },
-    EInt(_) | EFloat | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
+    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
   }
   (after, Expr { id: e.id, kind: kind, ty: e.ty, span: e.span })
 }
@@ -282,7 +283,7 @@ pub fn over[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S {
     EMatch(x, _, arms, _) => arms.fold(f(st, x), fn(now: S, a: Arm) -> S { f(some(a.guard, now), a.body) }),
     EApply(x, _, xs) => all(xs, f(st, x)),
     EAssert(c, shown) => all(shown, f(st, c)),
-    EInt(_) | EFloat | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
+    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
   }
 }
 

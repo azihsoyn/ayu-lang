@@ -222,7 +222,7 @@ impl Site {
                 .map(|(_, text)| text.as_str())
         };
         let prose = |line: &str| {
-            let line = line.replace("](SPEC.md)", "](spec/index.md)");
+            let line = repository_links(&line.replace("](SPEC.md)", "](spec/index.md)"));
             section_links(&line, &self.sections, "spec/")
         };
 
@@ -373,8 +373,10 @@ impl Site {
     fn spec(&mut self, preamble: &str, pages: &[SpecPage]) -> io::Result<()> {
         // Its pages are in spec/; the reference made in docs/ (`docs/std/json.md`)
         // is one directory up on the site (`../std/json.md`).
-        let links =
-            |line: &str| section_links(&line.replace("](docs/", "](../"), &self.sections, "");
+        let links = |line: &str| {
+            let line = repository_links(&line.replace("](docs/", "](../"));
+            section_links(&line, &self.sections, "")
+        };
         let (title, rest) = preamble.trim().split_once('\n').unwrap_or((preamble, ""));
         let contents: Vec<String> = pages
             .iter()
@@ -681,6 +683,16 @@ fn own_page(text: &str, default: &str, prose: impl Fn(&str) -> String) -> (Strin
     (title, page)
 }
 
+/// Links to what the site has no page for (`bench/README.md`, `x/querybuilder`)
+/// go to the repository. GitHub sends a `blob` address of a folder on to it.
+fn repository_links(line: &str) -> String {
+    ["bench", "selfhost", "src", "tests", "tools", "x"]
+        .iter()
+        .fold(line.to_string(), |line, dir| {
+            line.replace(&format!("]({dir}/"), &format!("]({REPO}/blob/main/{dir}/"))
+        })
+}
+
 fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -910,6 +922,19 @@ mod tests {
             "([§7.9](spec/07-contracts.md), [§7](spec/07-contracts.md).)"
         );
         assert_eq!(section_links("§99 and §", &s, ""), "§99 and §");
+    }
+
+    #[test]
+    fn links_to_files_without_a_page_go_to_the_repository() {
+        assert_eq!(
+            repository_links(
+                "[a](bench/README.md#tasks), [b](x/querybuilder), [c](examples/x/y.md)"
+            ),
+            format!(
+                "[a]({REPO}/blob/main/bench/README.md#tasks), \
+                 [b]({REPO}/blob/main/x/querybuilder), [c](examples/x/y.md)"
+            )
+        );
     }
 
     #[test]

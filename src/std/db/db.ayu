@@ -1250,6 +1250,207 @@ impl[A, B, C, D, E, F] Choice[(A, B, C, D, E, F)] for (Expr[A], Expr[B], Expr[C]
   fn selected(self) -> Selected[(A, B, C, D, E, F)] = Selected { columns: [self.0.named("c0"), self.1.named("c1"), self.2.named("c2"), self.3.named("c3"), self.4.named("c4"), self.5.named("c5")] }
 }
 
+// ------------------------------------------------- what a statement says of columns
+
+/// What a column, or any `Expr[V]`, is compared with: a value of its type.
+pub trait Compare[V] {
+  /// `=`; with `None`, `is null`.
+  fn eq(self, value: V) -> Expr[Bool]
+  /// `<>`; with `None`, `is not null`. As in SQL, a null is not `<>` a value.
+  fn ne(self, value: V) -> Expr[Bool]
+  /// `<`
+  fn lt(self, value: V) -> Expr[Bool]
+  /// `<=`
+  fn le(self, value: V) -> Expr[Bool]
+  /// `>`
+  fn gt(self, value: V) -> Expr[Bool]
+  /// `>=`
+  fn ge(self, value: V) -> Expr[Bool]
+  /// The column set to a value, for an `insert` or an `update`.
+  fn to(self, value: V) -> Assignment
+}
+
+impl[V: Hole[Part]] Compare[V] for Expr[V] {
+  fn eq(self, value: V) -> Expr[Bool] {
+    let v: Sql = t"${value}"
+    if is_null_value(v) { self.is_null() } else { expr(t"${self.sql()} = ${v}") }
+  }
+  fn ne(self, value: V) -> Expr[Bool] {
+    let v: Sql = t"${value}"
+    if is_null_value(v) { self.is_not_null() } else { expr(t"${self.sql()} <> ${v}") }
+  }
+  fn lt(self, value: V) -> Expr[Bool] = expr(t"${self.sql()} < ${value}")
+  fn le(self, value: V) -> Expr[Bool] = expr(t"${self.sql()} <= ${value}")
+  fn gt(self, value: V) -> Expr[Bool] = expr(t"${self.sql()} > ${value}")
+  fn ge(self, value: V) -> Expr[Bool] = expr(t"${self.sql()} >= ${value}")
+  fn to(self, value: V) -> Assignment = Assignment { column: bare(self), value: t"${value}" }
+}
+
+/// `in`: one of the values of a list, `c.id.in([1, 2])`. None is in an empty list.
+/// A library that writes queries has it for those of one column.
+pub trait In[L] {
+  /// `in`
+  fn in(self, of: L) -> Expr[Bool]
+}
+
+impl[V: Hole[Part]] In[Array[V]] for Expr[V] {
+  fn in(self, of: Array[V]) -> Expr[Bool] {
+    let each = of.map(fn(v: V) -> Sql { t"${v}" })
+    if each.is_empty() { expr(t"1 = 0") } else { expr(t"${self.sql()} in (${join(each, between: t", ")})") }
+  }
+}
+
+fn is_null_value(v: Sql) -> Bool = match statement_as(v, fn(_: Int) -> String { "" }, fn(n: String) -> String { n }).params.get(0) {
+  Some(Null) => true
+  _ => false
+}
+
+/// A column's name without its table's, as an `insert` and `on conflict` write it.
+/// What is not a column is written as it is, which the database refuses. (For a
+/// library that writes statements.)
+pub fn bare[V](e: Expr[V]) -> Sql = match e.column_name() {
+  Some(name) => t"${name}"
+  None => e.sql()
+}
+
+/// What every `Expr[V]` has, whatever `V` is.
+pub trait Column[V] {
+  /// `=` another expression of the same type: the `on` of a join.
+  fn same(self, other: Expr[V]) -> Expr[Bool]
+  /// `is null`
+  fn is_null(self) -> Expr[Bool]
+  /// `is not null`
+  fn is_not_null(self) -> Expr[Bool]
+  /// The same SQL, read as an `Option`: for a column of a table that is joined by
+  /// a left join, which is null where no row matches.
+  fn optional(self) -> Expr[Option[V]]
+  /// The column set to another expression, for an `insert` or an `update`:
+  /// `c.plan.to_expr(new.plan)`.
+  fn to_expr(self, value: Expr[V]) -> Assignment
+  /// The smallest first, for `order_by`.
+  fn asc(self) -> Order
+  /// The largest first, for `order_by`.
+  fn desc(self) -> Order
+}
+
+impl[V] Column[V] for Expr[V] {
+  fn same(self, other: Expr[V]) -> Expr[Bool] = expr(t"${self.sql()} = ${other.sql()}")
+  fn is_null(self) -> Expr[Bool] = expr(t"${self.sql()} is null")
+  fn is_not_null(self) -> Expr[Bool] = expr(t"${self.sql()} is not null")
+  fn optional(self) -> Expr[Option[V]] = expr(self.sql())
+  fn to_expr(self, value: Expr[V]) -> Assignment = Assignment { column: bare(self), value: value.sql() }
+  fn asc(self) -> Order = Order { sql: self.sql() }
+  fn desc(self) -> Order = Order { sql: t"${self.sql()} desc" }
+}
+
+/// Which rows come first.
+pub opaque struct Order {
+  sql: Sql
+}
+
+impl Order {
+  /// Its SQL: `"o"."total" desc`.
+  pub fn sql(self) -> Sql = self.sql
+}
+
+/// Conditions put together.
+pub trait Logic {
+  /// Both hold.
+  fn and(self, other: Expr[Bool]) -> Expr[Bool]
+  /// One of them holds.
+  fn or(self, other: Expr[Bool]) -> Expr[Bool]
+}
+
+impl Logic for Expr[Bool] {
+  fn and(self, other: Expr[Bool]) -> Expr[Bool] = expr(t"(${self.sql()} and ${other.sql()})")
+  fn or(self, other: Expr[Bool]) -> Expr[Bool] = expr(t"(${self.sql()} or ${other.sql()})")
+}
+
+/// `not`: the condition does not hold.
+pub fn not(condition: Expr[Bool]) -> Expr[Bool] = expr(t"not (${condition.sql()})")
+
+/// Text, which is also searched in.
+pub trait OfText[V] {
+  /// `like`: a `%` in the pattern is any text and a `_` any character. What a
+  /// person typed goes through `db.like_exact`, so that it stands for itself:
+  /// `c.email.like("%" + db.like_exact(typed) + "%")`.
+  fn like(self, pattern: String) -> Expr[Bool]
+  /// It begins with `text`, each character standing for itself.
+  fn starts_with(self, text: String) -> Expr[Bool]
+  /// In small letters, to compare without regard to case. It is of the column's type:
+  /// that of a `PII` is one too.
+  fn lower(self) -> Expr[V]
+}
+
+/// A type whose values are text in the database.
+pub trait Textual {}
+
+impl Textual for String {}
+impl Textual for PII[String] {}
+impl[T: Textual] Textual for Option[T] {}
+
+impl[V: Textual] OfText[V] for Expr[V] {
+  fn like(self, pattern: String) -> Expr[Bool] = expr(t"${self.sql()} like ${pattern}")
+  fn starts_with(self, text: String) -> Expr[Bool] = self.like(like_exact(text) + "%")
+  fn lower(self) -> Expr[V] = expr(t"lower(${self.sql()})")
+}
+
+/// A column and what it is set to: `c.plan.to("pro")`.
+pub opaque struct Assignment {
+  column: Sql
+  value: Sql
+}
+
+impl Assignment {
+  /// The column's name, without its table's.
+  pub fn column(self) -> Sql = self.column
+  /// What it is set to.
+  pub fn value(self) -> Sql = self.value
+}
+
+/// Where a statement runs: a pool, or a transaction.
+pub enum On[D] {
+  Pool(Pool[D])
+  Tx(Tx[D])
+}
+
+/// What a statement is run on: a `Pool[D]`, or a `Tx[D]` in a transaction.
+pub trait Connection[D] {
+  /// Which of the two it is.
+  fn on(self) -> On[D]
+}
+
+impl[D] Connection[D] for Pool[D] {
+  fn on(self) -> On[D] = Pool(self)
+}
+
+impl[D] Connection[D] for Tx[D] {
+  fn on(self) -> On[D] = Tx(self)
+}
+
+impl[D] On[D] {
+  /// As the pool's, or the transaction's.
+  pub fn rows[T: Row](self, q: Sql) -> Result[Array[T], Error] with Db = match self {
+    Pool(p) => p.rows(q)
+    Tx(t) => t.rows(q)
+  }
+  /// As the pool's, or the transaction's.
+  pub fn one[T: Row](self, q: Sql) -> Result[T, Error] with Db = match self {
+    Pool(p) => p.one(q)
+    Tx(t) => t.one(q)
+  }
+  /// As the pool's, or the transaction's.
+  pub fn maybe[T: Row](self, q: Sql) -> Result[Option[T], Error] with Db = match self {
+    Pool(p) => p.maybe(q)
+    Tx(t) => t.maybe(q)
+  }
+  /// As the pool's, or the transaction's.
+  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = match self {
+    Pool(p) => p.run(q)
+    Tx(t) => t.run(q)
+  }
+}
+
 /// One row as the database gives it, its columns by name.
 pub opaque struct Cells {
   row: json.Value

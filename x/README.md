@@ -175,10 +175,12 @@ text before text or a list is not noted.
 ayu run x/querybuilder/main.ayu      # some statements, and what they are in SQL
 ```
 
-The package is [querybuilder/qb/qb.ayu](querybuilder/qb/qb.ayu), imported as
-`"github.com/azihsoyn/ayu-lang/x/querybuilder/qb"`. `std/db` has what every database has
-(`derives Table`, `derives Row`, a pool and its statements as templates); this writes
-statements with them, in SQL's words and SQL's order. It writes Postgres's SQL.
+Each database has a package of its own, as each has its own SQL. There is one so far,
+[querybuilder/pg](querybuilder/pg) for Postgres, imported as
+`"github.com/azihsoyn/ayu-lang/x/querybuilder/pg"`. `std/db` has what every database has:
+`derives Table`, `derives Row`, a pool and its statements as templates, and what is said of
+a column (`eq`, `in`, `and`, `desc`). This writes statements with them, in SQL's words and
+SQL's order.
 
 ```ayu fragment
 struct Line = Order pick(id, total) + Customer pick(email) derives Row
@@ -186,7 +188,7 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
 fn lines(pool: db.Pool[db.Main], plan: String) -> Result[Array[Line], db.Error] with Db {
   let o = Order.as("o")
   let c = Customer.as("c")
-  qb.select(Line.columns(o, c))
+  pg.select(Line.columns(o, c))
     .from(o)
     .join(c, o.customer_id.same(c.id))
     .where(c.plan.eq(plan).and(o.total.gt(100)))
@@ -200,9 +202,9 @@ What is selected is the fields of `Line`, from the tables given. Where a field i
 column, the query says what each is:
 
 ```ayu fragment
-struct PerPlan derives Row { plan: String, orders: Int, total: Option[Int] }
+struct PerPlan derives Row { plan: String, orders: Int, total: Option[Decimal] }
 
-qb.select(PerPlan.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total)))
+pg.select(PerPlan.columns(plan: c.plan, orders: pg.count(), total: pg.sum(o.total)))
   .from(o)
   .join(c, o.customer_id.same(c.id))
   .group_by(c.plan)
@@ -215,7 +217,7 @@ that order, and one column as its value.
 ```ayu fragment
 fn totals(pool: db.Pool[db.Main]) -> Result[Array[(Int, Int)], db.Error] with Db {
   let o = Order.as("o")
-  qb.select((o.id, o.total)).from(o).rows(pool)
+  pg.select((o.id, o.total)).from(o).rows(pool)
 }
 ```
 
@@ -234,9 +236,9 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `select`, `select_distinct`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
-| `same`, `is_null`, `is_not_null`, `and`, `or`, `qb.not(...)` | a column and a column; conditions |
-| `like`, `starts_with`, `lower` | text. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
-| `count`, `sum`, `min`, `max` | of a group |
+| `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |
+| `like`, `starts_with`, `lower` | text, also a `PII`. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
+| `pg.count()`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
 | `db.expr(t"...")` | anything else SQL has, in any of these places, such as a computed column: `let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")`. Its type is what you say, and is not checked |
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
@@ -245,14 +247,14 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 **A query in a query.** Its conditions may name the tables of the one it is in:
 
 ```ayu fragment
-let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
-qb.select(Customer.columns(c)).from(c).where(qb.exists(theirs))
+let theirs = pg.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
+pg.select(Customer.columns(c)).from(c).where(pg.exists(theirs))
 
-qb.select(c.id).from(c).where(c.id.in(qb.select(o.customer_id).from(o)))
+pg.select(c.id).from(c).where(c.id.in(pg.select(o.customer_id).from(o)))
 
 // As a value: one column, and at most one row.
-let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
-qb.select((c.id, most.value())).from(c)      // (Int, Option[Int])
+let most = pg.select(pg.max(o.total)).from(o).where(o.customer_id.same(c.id))
+pg.select((c.id, most.value())).from(c)      // (Int, Option[Int])
 ```
 
 **A row that may be there.** `Customer.as("excluded")` is what was to be inserted, as SQL
@@ -260,7 +262,7 @@ calls it:
 
 ```ayu fragment
 let new = Customer.as("excluded")
-qb.insert(c)
+pg.insert(c)
   .values([[c.email.to(email), c.plan.to("pro")]])
   .on_conflict(c.email)
   .do_update([c.plan.to_expr(new.plan)])     // or .do_nothing()
@@ -270,21 +272,16 @@ qb.insert(c)
 The key is a column or a tuple of them, `on_conflict((c.tenant_id, c.email))`. That the
 database has a unique index of it is the database's to say.
 
-**What a screen asks for.** `.search(asked, fields)` adds the filters and the order a
-person chose, sent as JSON, to a query. `fields` lists what they may use, and the query's
-own conditions (a tenant's rows) hold whatever is asked:
+**Conditions a person chose** are added one by one, as each `where` gives a query:
 
 ```ayu fragment
-orders_of(tenant).search(asked, [qb.field("total", o.total), qb.text_field("email", c.email)])?
+var found = pg.select(Line.columns(o, c)).from(o).join(c, o.customer_id.same(c.id))
+match plan {
+  Some(p) => { found = found.where(c.plan.eq(p)) }
+  None => {}
+}
+found.order_by(o.id.asc()).rows(pool)
 ```
-
-```json
-{"filter": {"any": [{"field": "total", "op": "gt", "value": 100}, {"field": "email", "op": "contains", "value": "ann"}]},
- "sort": [{"field": "total", "desc": true}]}
-```
-
-A field that is not listed, an operator it does not have or a value of another type is an
-`Err` that says where (`filter.any[1]: no such field`) and not what was sent.
 
 **What its types do not find**, and the database does: a table whose columns are used and
 which is not joined, a required column an `insert` does not set, and a column that is
@@ -293,8 +290,7 @@ an error when the row is read. `ayu check --db` compares the tables with the dat
 but not the statements built here, which are not written out in the program.
 
 Not there yet: `union`, a query as a table of `from`, `with`, locks (`for update`), and other databases'
-SQL. What differs between them is a `qb.Dialect`, and a database with a name says which it
-speaks with `impl qb.Speaks`.
+packages.
 
 ## pggen
 
@@ -303,7 +299,7 @@ types it takes and gives. This writes them as Ayu, for the query builder:
 [querybuilder/pg/functions.ayu](querybuilder/pg/functions.ayu).
 
 ```ayu fragment
-qb.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
+pg.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
   .from(c)
   .join(o, o.customer_id.same(c.id))
   .where(pg.starts_with(c.email, "a").and(pg.strpos(c.email, "@").gt(3)))

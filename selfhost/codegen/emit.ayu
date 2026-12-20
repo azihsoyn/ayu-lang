@@ -280,6 +280,8 @@ fn kept_over(e: ir.Expr, then: ir.Expr) -> Bool = match root(e) {
     match x.kind {
       ir.EMove(i) => i == v,
       ir.ESet(i, _) => i == v,
+      // A field's reference that moves out of it.
+      ir.ELoad(y, _, true) => root(y) == Some(v),
       _ => false,
     }
   }),
@@ -299,16 +301,21 @@ fn lend(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
 fn look(cx: Cx, c: wasm.Code, e: ir.Expr, then: List[ir.Expr]) -> (wasm.Code, Bool) = match e.kind {
   ir.EStr(_) => (expr(cx, c, e), false),
   _ if lent_over(e, then) => (lend(cx, c, e), false),
-  // An element that the array keeps, which a variable keeps, and a field of
-  // such an element.
-  ir.ELoad(x, at, false) if element(x, then) => (load(element_at(cx, c, x, false), e.ty, at), false),
-  _ if element(e, then) => (element_at(cx, c, e, false), false),
+  _ if element(e, then) => (lend_element(cx, c, e), false),
   _ => (expr(cx, c, e), ir.managed(e.ty)),
 }
 
+// An element that the array keeps, which a variable keeps, or a field of such
+// an element (`xs.at(i).a.b`), which the element keeps.
 fn element(e: ir.Expr, then: List[ir.Expr]) -> Bool = match e.kind {
   ir.EOp("ArrayGet", _, Cons(a, i)) => lent_over(a, i) && lent_over(a, then),
+  ir.ELoad(x, _, false) => ir.managed(e.ty) && element(x, then),
   _ => false,
+}
+
+fn lend_element(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  ir.ELoad(x, at, _) => load(lend_element(cx, c, x), e.ty, at),
+  _ => element_at(cx, c, e, false),
 }
 
 // Looks at `x`, which `f` works with, and drops it after if that is due.
@@ -677,7 +684,6 @@ fn all_lent(xs: List[ir.Expr]) -> Bool = match xs {
   Nil => true,
   Cons(x, rest) => (!ir.managed(x.ty) || match x.kind {
     ir.EStr(_) => true,
-    ir.ELoad(y, _, false) if element(y, rest) => true,
     _ => lent_over(x, rest) || element(x, rest),
   }) && all_lent(rest),
 }

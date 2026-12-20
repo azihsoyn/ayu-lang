@@ -72,10 +72,18 @@ fn own_school(w: Whole, f: ir.Fn, scratch: Int) -> Option[Int] = if w.crew.is_so
 fn thread_type() -> wasm.FuncType = wasm.FuncType { params: [wasm.type_i32(), wasm.type_i32()], results: [] }
 
 // What every module with tasks asks of its host.
-fn thread_host() -> Map[String, wasm.FuncType] {
+fn thread_host(tests: Bool) -> Map[String, wasm.FuncType] {
   let i = wasm.type_i32()
-  Map.new().insert("ThreadSpawn", wasm.FuncType { params: [i], results: [i] }).insert("WakeAll", wasm.FuncType { params: [], results: [i] })
+  let starts = Map.new().insert("ThreadSpawn", wasm.FuncType { params: [i], results: [i] })
+  if !tests {
+    return starts.insert("WakeAll", wasm.FuncType { params: [], results: [i] })
+  }
+  let plain = wasm.FuncType { params: [], results: [] }
+  let sched = starts.insert("SchedYield", plain).insert("SchedIdle", plain).insert("SchedNotify", wasm.FuncType { params: [i, i], results: [] })
+  sched.insert("SchedWait", wasm.FuncType { params: [i, wasm.type_i64(), i, i, i], results: [] })
 }
+
+fn sched_of(hosts: Array[String]) -> Sched = Sched { wait: host_number(hosts, "SchedWait"), notify: host_number(hosts, "SchedNotify"), yield_now: host_number(hosts, "SchedYield"), idle: host_number(hosts, "SchedIdle") }
 
 fn host_number(hosts: Array[String], name: String) -> Int = hosts.enumerate().find(fn(x: (Int, String)) -> Bool { x.1 == name }).map(fn(x: (Int, String)) -> Int { x.0 }).unwrap_or(0)
 
@@ -173,7 +181,7 @@ fn spawned(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Co
     s = s.local_get(t).local_get(list).i32_store(task_next).local_get(t).local_set(list)
     // A negative number means that the host could not start a thread.
     s = ask_host(s, crew.waits).local_get(t).call(crew.start).i32_const(0).i32_lt_s().if_(wasm.NoValue).unreachable().end()
-    s.local_get(t)
+    may_switch(s, crew.waits).local_get(t)
   },
   _ => c.unreachable(),
 }
@@ -190,13 +198,13 @@ fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   "select" => select_arm(cx, c, e, tmps, xs),
   "join" => {
     let t = cx.locals.at(tmps.at(0))
-    result_of(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs.at(0).ty)
+    result_of(cx, may_switch(expr(cx, c, xs.at(0)), waits_of(cx)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs.at(0).ty)
   },
   "cancel" => {
     let t = cx.locals.at(tmps.at(0))
     drop_value(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "cancel")).local_get(t), xs.at(0).ty)
   },
-  "settle" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code { x.call(runtime(cx, "task_settle")).i64_extend_i32_u() }),
+  "settle" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code { may_switch(x, waits_of(cx)).call(runtime(cx, "task_settle")).i64_extend_i32_u() }),
   // The text of the failed site, or a general one for a site that the table
   // does not have.
   "failure" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code {
@@ -204,8 +212,19 @@ fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let found = x.i32_load(task_site).local_tee(site).i32_const(0).local_get(site).i32_const(cx.w.statics.sites).i32_le_u().select_()
     found.i32_const(4).i32_mul().i32_load(cx.w.statics.failures)
   }),
-  // `cancelled()`; without tasks, nothing is cancelled.
-  _ => if cx.w.crew.is_some() { c.call(runtime(cx, "cancelled")) } else { c.i32_const(0) },
+  // `cancelled()`; without tasks, nothing is cancelled. A loop that only asks
+  // it must let the task run that cancels it or, if none can run, let its
+  // deadline come.
+  _ => match cx.w.crew {
+    Some(crew) => {
+      let asked = match crew.waits.sched {
+        Some(sched) if name == "cancelled true" => c.call(sched.idle),
+        _ => may_switch(c, crew.waits),
+      }
+      asked.call(runtime(cx, "cancelled"))
+    },
+    None => c.i32_const(0),
+  },
 }
 
 // The result of the task in local `t`, which has ended. The task keeps it, so
@@ -221,7 +240,7 @@ fn join(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], 
   let (t, value) = (cx.locals.at(tmps.at(0)), tmps.at(1))
   let task = xs.at(0)
   let is = cx.tys.at(value)
-  let stopped = expr(cx, c, task).local_tee(t).call(runtime(cx, "task_join")).if_(result_block(cx, e, pair))
+  let stopped = may_switch(expr(cx, c, task), waits_of(cx)).local_tee(t).call(runtime(cx, "task_join")).if_(result_block(cx, e, pair))
   let err = waited_err(cx, drop_value(cx, stopped.local_get(t), task.ty), e, xs.at(1), pair)
   let got = result_of(cx, err.else_(), t, is, task.ty)
   waited_ok(cx, if has_value(is) { put(cx, got, value) } else { got }, e, value, cx.locals.at(tmps.at(2)), pair).end()
@@ -249,7 +268,7 @@ fn task_drop_function(p: ir.Program, d: Drops, order: Array[Int]) -> (wasm.Code,
 // `wasi_thread_start(tid, task)`: runs the task's function with its
 // arguments, keeps what it gives, says that the task has ended and wakes who
 // waits for it.
-fn thread_start(w: Whole, order: Array[Int]) -> (wasm.Code, Array[Int]) {
+fn thread_start(w: Whole, order: Array[Int], waits: Waits) -> (wasm.Code, Array[Int]) {
   let (task, cache, head, cell, object, size) = (1, 2, 3, 4, 5, 6)
   let of = fn(name: String) -> Int { w.named.get_or(name, 0) }
   var s = enter_cache(wasm.no_code().local_get(task).global_set(task_global), of("alloc"), cache, head)
@@ -272,7 +291,7 @@ fn thread_start(w: Whole, order: Array[Int]) -> (wasm.Code, Array[Int]) {
     s = store(s.call(w.at.at(g)), f.ret, task_result).end()
   }
   let ended = fn(x: wasm.Code) -> wasm.Code {
-    let woken = x.local_get(task).i32_const(-1).memory_atomic_notify(task_state).drop()
+    let woken = wake_at(x.local_get(task).i32_const(-1), waits, task_state)
     let dropped = woken.local_get(task).call(drop_number(w.drops, typeck.TyAdt(task_type, Nil)))
     leave_cache(give_back(dropped, cell, object, size, true), cache, head)
   }

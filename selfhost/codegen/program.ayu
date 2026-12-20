@@ -268,12 +268,11 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let slots = bodies.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, x.0) })
   // The functions that run as tasks, whose threads call them.
   let crew = fs.any(uses_threads)
-  if crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) }) {
-    return Err("no code for a test with tasks yet")
-  }
+  // The tasks of tests run in the order that the host's scheduler decides.
+  let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) })
   let targets = spawned_in(fs)
   let pairs = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { returns_pair(x.1) && !targets.contains(x.0) && !(crew && has_school(x.1)) })
-  var host: Map[String, wasm.FuncType] = if crew { thread_host() } else { Map.new() }
+  var host: Map[String, wasm.FuncType] = if crew { thread_host(ordered) } else { Map.new() }
   if fs.any(runs_cases) {
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
@@ -328,7 +327,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let first = hosts.len()
   let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
   let own = first + live.len()
-  let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline") }
+  let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None } }
   let threads = Threads { waits: waits, passed: None, task_drop: None, heap_start: 0 }
   // (Their names do not depend on where they are.)
   let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None } }
@@ -476,7 +475,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let starts = if targets.is_empty() {
     []
   } else {
-    let (code, locals) = thread_start(w, targets)
+    let (code, locals) = thread_start(w, targets, waits)
     [wasm.Function { of: kind(thread_type()), locals: locals, code: code, name: "wasi_thread_start" }]
   }
   let started_at = w.known_at + again.len()

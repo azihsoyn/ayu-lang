@@ -373,6 +373,25 @@ It moves at once, unless the page's CSS says `scroll-behavior: smooth`.
 Where there is no such element nothing happens, and the browser's console
 says so.
 
+### reset
+
+```ayu fragment
+fn browser.reset[M](id: String) -> browser.Cmd[M]
+```
+
+A command that puts the form of the app whose `id` is `id` back as `view`
+draws it: what was typed, checked and picked in it is gone. An input with a
+`value` has that again, and any other is empty. For a form read when it is
+sent (`ayu:onform`), once what it held is saved:
+
+```ayu fragment
+Saved(Ok(_)) => (m, [browser.reset("new-user")])
+```
+
+Sending a form does not do it, so what was typed is still there when the
+save fails. The page is drawn first, as for `focus`. Where there is no such
+form nothing happens, and the browser's console says so.
+
 ### call
 
 ```ayu fragment

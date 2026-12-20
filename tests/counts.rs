@@ -109,6 +109,36 @@ fn each_line_has_what_it_allocates() {
     }
 }
 
+/// Wrong at first: an object taken from the freed ones was not counted, as
+/// the code that makes it does that itself, without a call.
+#[test]
+fn an_object_in_a_freed_ones_memory_is_counted() {
+    let src = r#"struct P { x: Int, y: Int }
+
+fn once(n: Int) -> List[P] {
+  var xs: List[P] = Nil
+  for i in 0..n {
+    xs = Cons(P { x: i, y: i }, xs)
+  }
+  xs
+}
+
+pub fn main() with Stdio {
+  var sum = 0
+  for _ in 0..10 {
+    sum = sum + once(1000).len()
+  }
+  print("${sum}")
+}
+"#;
+    let (printed, _, [own, every]) = Program::new("freed", src).counts(None);
+    assert_eq!(printed, "10000\n");
+    // Ten times a struct of two words and a cell of a tag and two.
+    for rows in [&own, &every] {
+        assert_eq!(rows["main.ayu:6"], [20_000, 400_000, 0], "{rows:?}");
+    }
+}
+
 #[test]
 fn the_counts_are_the_same_in_every_run() {
     let p = Program::new("same", PAIRS);

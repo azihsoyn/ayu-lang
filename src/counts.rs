@@ -3,7 +3,7 @@
 //!
 //! The module is rewritten, not compiled another way: it has the marks of
 //! [`crate::lines`], and each reference added is a call of `ayu.dup`
-//! ([`crate::codegen::Options::compact`]). Before each call, a function of
+//! ([`crate::codegen::Options::counted`]). Before each call, a function of
 //! Ayu leaves the number of its line in a global, and the helpers that
 //! allocate and add references tell the host that number as they start.
 //! A second global has the last line of the program's own on the way there,
@@ -409,7 +409,7 @@ mod tests {
     fn a_module_made_to_count_is_valid() {
         let options = crate::codegen::Options {
             lines: true,
-            compact: true,
+            counted: true,
             trace: false,
             ..Default::default()
         };

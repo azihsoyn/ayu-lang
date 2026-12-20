@@ -1486,7 +1486,7 @@ fn real_main() -> Result<()> {
                     trace: tracing || record.is_some(),
                     lines: sample_file.is_some() || counts,
                     // Each reference added is a call, which is counted.
-                    compact: counts,
+                    counted: counts,
                     ..codegen::Options::default()
                 };
                 let wasm = compile_file(input, options, verify)?;

@@ -507,6 +507,10 @@ pub struct Options {
     /// call to `ayu.dup`, not written out where it is. For pages, which are
     /// downloaded before they run and whose engine inlines a call so small.
     pub compact: bool,
+    /// Every object is asked for by a call of `ayu.alloc`, and every
+    /// reference added by one of `ayu.dup`, for `ayu run --counts`, which
+    /// counts those calls ([`crate::counts`]).
+    pub counted: bool,
     /// Count the elements copied because an array to change was shared, in
     /// the exported global `ayu_copied`. For pages built to count what a
     /// message costs (`ayu build --target web --debug`).
@@ -533,6 +537,7 @@ impl Default for Options {
             record: false,
             why: false,
             compact: false,
+            counted: false,
             count_copies: false,
             plain_cases: false,
             lines: false,
@@ -1196,6 +1201,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         locals: &[],
         rc_scratch: 0,
         dup_scratch: None,
+        counted: options.counted,
         word: 0,
         arith: &arith,
         ranges: &ranges,
@@ -1478,7 +1484,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             owners,
             reuse_locals: &reuse_locals,
             borrowed: &f.borrowed,
-            dup_scratch: (!options.compact).then_some(dup_scratch),
+            dup_scratch: (!options.compact && !options.counted).then_some(dup_scratch),
+            counted: options.counted,
             word,
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
@@ -5324,6 +5331,8 @@ struct Ctx<'a> {
     /// A scratch i32 that only [`Ctx::dup`] uses, where it adds the
     /// reference itself.
     dup_scratch: Option<u32>,
+    /// Whether each allocation is a call ([`Options::counted`]).
+    counted: bool,
     /// The scratch locals of values held in a word (see [`crate::types::Word`]):
     /// an i32 for a cell, an i32 for the tag of a `match`, an i64.
     word: u32,
@@ -5542,9 +5551,10 @@ impl Ctx<'_> {
     /// The allocator's first case is written out here, without the call: a
     /// freed object of this size is taken off its list (see
     /// `alloc_function`, which this must agree with). An empty list, and a
-    /// module with threads, calls the allocator.
+    /// module with threads, calls the allocator, and so does a module whose
+    /// allocations are counted.
     fn alloc(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32) {
-        if self.threaded || size > SMALL_MAX as u32 {
+        if self.threaded || self.counted || size > SMALL_MAX as u32 {
             s.i32_const(size as i32).call(self.alloc_index);
             return;
         }

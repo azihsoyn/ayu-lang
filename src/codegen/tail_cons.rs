@@ -305,6 +305,7 @@ impl Ctx<'_> {
     /// variables own is dropped as at a return, then the next round starts
     /// with the variables empty, as a call's do.
     fn cons_jump(&self, s: &mut InstructionSink<'_>, at: ConsLoop<'_>, args: &[TExpr]) {
+        self.remark(Remark::Loop);
         for (k, a) in args.iter().enumerate() {
             match a.kind {
                 TExprKind::Local(i) if self.borrowed.get(k) == Some(&true) => {

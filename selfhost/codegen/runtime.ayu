@@ -505,10 +505,13 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int) -> (wasm.Code, Arra
   s = s.local_get(managed).if_(wasm.NoValue)
   s = each(s, copy, fn(before: wasm.Code) -> wasm.Code { before.local_get(elem).call(dup).drop() })
   s = s.end()
-  // Shared: the count is at least 2.
+  // Shared: the count is at least 2, or negative and stays.
   s = rc_cell(s, array)
+  s = s.i32_load(hdr_rc).local_tee(unique)
+  s = s.i32_const(0).i32_gt_s().if_(wasm.NoValue)
   s = rc_cell(s, array)
-  s = s.i32_load(hdr_rc).i32_const(1).i32_sub().i32_store(hdr_rc)
+  s = s.local_get(unique).i32_const(1).i32_sub().i32_store(hdr_rc)
+  s = s.end()
   s = s.end()
   s = s.local_get(copy).end()
   (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])

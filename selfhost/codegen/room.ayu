@@ -1,0 +1,75 @@
+// Strings made with `+` (an interpolation is one) whose length can be read
+// before they are: one string with room for all, where each `+` would make a
+// string of its own (src/codegen.rs, `sized_parts`).
+import "ir"
+import "typeck"
+import "wasm"
+
+// The parts of `e`, if there are three or more and the length of each can be
+// read before it is added: a literal, a variable or a field of one, or such
+// an Int written out. Reading a variable twice changes nothing, so the parts
+// are still evaluated once each, in order.
+fn sized_parts(e: ir.Expr) -> Option[List[ir.Expr]] = match parts_of(e, Nil) {
+  Cons(a, Cons(b, Cons(c, rest))) if sized(a) && sized(b) && sized(c) && rest.all(sized) => Some(Cons(a, Cons(b, Cons(c, rest)))),
+  _ => None,
+}
+
+fn parts_of(e: ir.Expr, after: List[ir.Expr]) -> List[ir.Expr] = match e.kind {
+  ir.EBinary("+", l, r) if l.ty == typeck.TyStr => parts_of(l, parts_of(r, after)),
+  _ => Cons(e, after),
+}
+
+fn sized(p: ir.Expr) -> Bool = match p.kind {
+  ir.EStr(_) => true,
+  ir.EToStr(n) if n.ty == typeck.TyInt => known_length(n) > 0 || readable(n),
+  _ => p.ty == typeck.TyStr && readable(p),
+}
+
+// A variable, or a field of one.
+fn readable(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELoad(x, _, _) => readable(x),
+  _ => variable(e).is_some(),
+}
+
+// The bytes of a number that is written in the source, or 0.
+fn known_length(e: ir.Expr) -> Int = match e.kind {
+  ir.EInt(n) => "${n}".len(),
+  _ => 0,
+}
+
+// An empty string with room for `parts`, and for seven bytes more where a
+// short literal is added with a store of eight.
+fn room_for(cx: Cx, c: wasm.Code, parts: List[ir.Expr]) -> wasm.Code {
+  let fixed = parts.fold(0, fn(n: Int, p: ir.Expr) -> Int {
+    match p.kind {
+      ir.EStr(t) => n + t.len(),
+      ir.EToStr(x) => n + known_length(x),
+      _ => n,
+    }
+  })
+  let short = parts.any(fn(p: ir.Expr) -> Bool {
+    match p.kind {
+      ir.EStr(t) => t.len() >= 1 && t.len() <= 8,
+      _ => false,
+    }
+  })
+  let start = c.i32_const(if short { fixed + 7 } else { fixed })
+  let size = parts.fold(start, fn(now: wasm.Code, p: ir.Expr) -> wasm.Code {
+    match p.kind {
+      ir.EStr(_) => now,
+      ir.EToStr(x) if known_length(x) > 0 => now,
+      ir.EToStr(x) => peek(cx, now, x).call(runtime(cx, "int_len")).i32_add(),
+      _ => peek(cx, now, p).i32_load(str_len).i32_add(),
+    }
+  })
+  size.call(runtime(cx, "str_room"))
+}
+
+// The value of `e`, which is `readable`, with no reference taken and without
+// moving it.
+fn peek(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  ir.ELoad(x, at, _) => load(peek(cx, c, x), e.ty, at),
+  ir.ELocal(i) => fetch(cx, c, i),
+  ir.EMove(i) => fetch(cx, c, i),
+  _ => c.unreachable(),
+}

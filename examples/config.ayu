@@ -204,6 +204,8 @@ test "what settings did to other programs" {
   // Two variables that differ only in their case are one setting: which
   // of them is read is not left to the order of the environment.
   assert_eq(settings([("PORT", "1"), ("port", "2")]), "port: is the same setting as `PORT`, in another case: set one of them")
+  // Two that are no setting of the program are not its business.
+  assert_eq(settings([("ALL_PROXY", "a"), ("PORT", "1"), ("all_proxy", "b")]), settings([("PORT", "1")]))
   // What a variable holds is in no error, whatever it is.
   assert_eq(database([("DB_POOL", "s3cret")]), "DB_POOL: expected an Int")
   assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "s3cret,")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")

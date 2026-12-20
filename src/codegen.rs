@@ -68,6 +68,7 @@ use std::collections::{HashMap, HashSet};
 mod tail_cons;
 
 use crate::ast::{BinOp, UnOp};
+use crate::lines::Remark;
 use crate::range::Ranges;
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types, WORD_FLOAT, WORD_INT, WORD_NAN};
@@ -2242,6 +2243,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         module.section(&CustomSection {
             name: crate::lines::SECTION.into(),
             data: marks.section().into(),
+        });
+        module.section(&CustomSection {
+            name: crate::lines::REMARKS.into(),
+            data: marks.remarks().into(),
         });
     }
     // Of the program's sites, those no code written uses are idle too: the
@@ -4782,7 +4787,11 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
     if atomic {
         // Other threads may have dropped theirs meanwhile: if this was the
         // last reference, the copy holds every element, so each loses one
-        // reference without reaching zero, and the old array is freed.
+        // reference without reaching zero, and the old array is freed. The
+        // count of a static one is left alone.
+        rc_cell(&mut s, array);
+        s.i32_atomic_load(mem(HDR_RC, 2));
+        s.i32_const(0).i32_gt_s().if_(BlockType::Empty);
         rc_cell(&mut s, array);
         s.i32_const(1)
             .i32_atomic_rmw_sub(mem(HDR_RC, 2))
@@ -4807,14 +4816,18 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         s.end();
         s.local_get(array).call(rc.free_index());
         s.end();
+        s.end();
     } else {
-        // Shared: the count is at least 2.
+        // Shared: the count is at least 2, or negative and stays.
         rc_cell(&mut s, array);
+        s.i32_load(mem(HDR_RC, 2)).local_tee(unique);
+        s.i32_const(0).i32_gt_s().if_(BlockType::Empty);
         rc_cell(&mut s, array);
-        s.i32_load(mem(HDR_RC, 2))
+        s.local_get(unique)
             .i32_const(1)
             .i32_sub()
             .i32_store(mem(HDR_RC, 2));
+        s.end();
     }
     s.end();
     s.local_get(copy).end();
@@ -6233,6 +6246,25 @@ impl Ctx<'_> {
     /// Notes that the code uses `site` (see `used_sites`).
     fn site(&self, site: u32) {
         self.used_sites.borrow_mut().insert(site);
+        self.remark(Remark::Check(site));
+    }
+
+    /// Runs `write`, which writes a loop as it is for when the copy before
+    /// it, without the checks, cannot run: what it costs is not told, as
+    /// the other is the one that runs.
+    fn unsaid(&self, write: impl FnOnce()) {
+        match self.marks {
+            Some(marks) => marks.unsaid(write),
+            None => write(),
+        }
+    }
+
+    /// Notes `remark` of the line the code is from, in a module that has
+    /// the marks.
+    fn remark(&self, remark: Remark) {
+        if let Some(marks) = self.marks {
+            marks.remark(remark);
+        }
     }
 
     fn helper(&self, h: u32) -> u32 {
@@ -7119,7 +7151,25 @@ impl Ctx<'_> {
     ) {
         let rc = self.rc.expect("arrays are reference counted");
         let info = |arr: Ty| self.array_info(arr);
+        if matches!(
+            op,
+            ArrayOp::Set(_)
+                | ArrayOp::Push(_)
+                | ArrayOp::Pop
+                | ArrayOp::Fill
+                | ArrayOp::Append(_)
+                | ArrayOp::AppendStr(_)
+                | ArrayOp::AppendWord(_)
+        ) && matches!(
+            args[0].kind,
+            TExprKind::Local(_) | TExprKind::Load { take: false, .. }
+        ) {
+            self.remark(Remark::Copy);
+        }
         match op {
+            ArrayOp::New if matches!(args, [n] if matches!(n.kind, TExprKind::Int(0))) => {
+                s.i32_const(self.strings.no_items as i32);
+            }
             ArrayOp::New => {
                 self.expr(s, &args[0]);
                 s.i32_const(shift(info(ty).1)).call(rc.array_alloc_index());
@@ -9523,7 +9573,7 @@ impl Ctx<'_> {
                     self.labels.open(1);
                     rounds(s, &fast);
                     s.else_();
-                    rounds(s, &inner);
+                    self.unsaid(|| rounds(s, &inner));
                     self.labels.close(1);
                     s.end();
                 } else if let Some(c) = counted {
@@ -9558,7 +9608,7 @@ impl Ctx<'_> {
                     self.labels.open(1);
                     rounds(s, &fast);
                     s.else_();
-                    rounds(s, &inner);
+                    self.unsaid(|| rounds(s, &inner));
                     self.labels.close(1);
                     s.end();
                 } else {
@@ -12855,6 +12905,9 @@ struct Strings {
     /// struct without fields: one static object each, whatever the type, as
     /// such a value is only its tag. So building one allocates nothing.
     nullary: HashMap<Option<i32>, u32>,
+    /// The empty array, whatever its elements: a static object without room,
+    /// so that the first `push` makes the array.
+    no_items: u32,
     /// Closures without captured values, by function: one static object
     /// each, as such a value is only its function. So making one allocates
     /// nothing, and dropping it frees nothing.
@@ -13241,6 +13294,11 @@ impl Strings {
             nullary.insert(tag, STATIC_START + data.len() as u32);
             data.extend_from_slice(&(tag.unwrap_or(0) as i64).to_le_bytes());
         }
+        // Its length and its capacity.
+        data.extend_from_slice(&8u32.to_le_bytes());
+        data.extend_from_slice(&(-1i32).to_le_bytes());
+        let no_items = STATIC_START + data.len() as u32;
+        data.extend_from_slice(&[0; 8]);
         // A closure's object is its function's table slot and, with
         // reference counting, the slot of the function that drops what it
         // captured (here nothing: a static object is never dropped).
@@ -13326,6 +13384,7 @@ impl Strings {
             used,
             addrs,
             nullary,
+            no_items,
             closures,
             data,
             heap_start,

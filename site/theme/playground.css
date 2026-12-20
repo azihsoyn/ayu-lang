@@ -71,3 +71,57 @@ html.coal .ayu-output .ayu-problem, html.navy .ayu-output .ayu-problem, html.ayu
 }
 .ayu-preview button, .ayu-preview input { font: inherit; padding: 0.2em 0.6em; margin: 0.15em; }
 .ayu-preview.ayu-ended { opacity: 0.5; pointer-events: none; }
+
+/* The benchmarks page (site/bench). Ayu's bars have the accent, the others are gray; every bar is named beside it. */
+.ayu-bench {
+  --bench-ours: #257de0; --bench-other: #a9a9a9; --bench-left: #257de0; --bench-right: #ec4647; --bench-line: #c2c2c2;
+  font-size: 0.9em;
+}
+html.coal .ayu-bench, html.navy .ayu-bench, html.ayu .ayu-bench {
+  --bench-ours: #338ced; --bench-other: #6f7580; --bench-left: #338ced; --bench-right: #eb6263; --bench-line: #5a6270;
+}
+.ayu-bench button, .ayu-bench select {
+  font: inherit; padding: 0.2em 0.8em; border-radius: 4px; cursor: pointer; max-width: 100%;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
+}
+.ayu-bench-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6em 1.4em; margin: 1em 0 1.5em; }
+.ayu-bench-tabs, .ayu-bench-pair, .ayu-bench-entrants { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4em; }
+.ayu-bench-tabs button[aria-pressed=true] { background: #1b5586; border-color: #1b5586; color: #fff; }
+.ayu-bench-entrants button[aria-pressed=true]::before { content: "✓ "; }
+.ayu-bench-entrants button[aria-pressed=false] { opacity: 0.6; }
+.ayu-bench-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24em), 1fr)); gap: 1.6em 2.4em; }
+.ayu-bench figure { margin: 0; }
+.ayu-bench figcaption { margin-bottom: 0.5em; }
+.ayu-bench-unit { display: block; font-size: 0.85em; opacity: 0.75; }
+.ayu-bench-row { position: relative; display: grid; grid-template-columns: 12em minmax(0, 1fr); align-items: center; gap: 0.7em; min-height: 24px; }
+.ayu-bench-name { text-align: right; overflow-wrap: anywhere; line-height: 1.2; }
+.ayu-bench-track { display: flex; align-items: center; gap: 6px; height: 100%; border-left: 1px solid var(--bench-line); }
+.ayu-bench-bar { height: 14px; border-radius: 0 4px 4px 0; background: var(--bench-other); }
+.ayu-bench-bar.ayu-bench-ours { background: var(--bench-ours); }
+.ayu-bench-value { font-variant-numeric: tabular-nums; }
+.ayu-bench-none { padding-left: 6px; opacity: 0.7; font-style: italic; }
+.ayu-bench-row:hover .ayu-bench-bar, .ayu-bench-row:focus .ayu-bench-bar,
+.ayu-bench-row:hover .ayu-bench-lead, .ayu-bench-row:focus .ayu-bench-lead { filter: brightness(1.15); }
+.ayu-bench-tip {
+  display: none; position: absolute; z-index: 2; left: 12.7em; bottom: 100%; padding: 0.3em 0.7em; border-radius: 4px;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg); pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+}
+.ayu-bench-row:hover .ayu-bench-tip, .ayu-bench-row:focus .ayu-bench-tip { display: block; }
+/* Two against each other: the middle is the same speed. */
+.ayu-bench-versus { max-width: 60em; }
+.ayu-bench-sides { display: grid; grid-template-columns: 12em 1fr 1fr; gap: 0.7em; margin: 0.8em 0 0.3em; opacity: 0.8; }
+.ayu-bench-sides :last-child { text-align: right; }
+.ayu-bench-middle { position: relative; height: 24px; background: linear-gradient(var(--bench-line), var(--bench-line)) 50% 0 / 1px 100% no-repeat; }
+.ayu-bench-lead { position: absolute; top: 5px; height: 14px; }
+.ayu-bench-lead.ayu-bench-left { left: 50%; border-radius: 0 4px 4px 0; background: var(--bench-left); }
+.ayu-bench-lead.ayu-bench-right { right: 50%; border-radius: 4px 0 0 4px; background: var(--bench-right); }
+.ayu-bench-middle .ayu-bench-value { position: absolute; line-height: 24px; }
+.ayu-bench td:not(:first-child), .ayu-bench th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .ayu-bench-row { grid-template-columns: 8em minmax(0, 1fr); }
+  .ayu-bench-sides { grid-template-columns: 8em 1fr 1fr; }
+  .ayu-bench-tip { left: 0; right: 0; }
+}
+.ayu-bench-hint { font-size: 0.85em; opacity: 0.75; }
+.ayu-bench-conditions { margin-top: 2em; }

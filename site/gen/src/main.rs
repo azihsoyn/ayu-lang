@@ -25,6 +25,7 @@
 
 mod blog;
 mod head;
+mod links;
 mod markdown;
 mod sitemap;
 
@@ -42,6 +43,14 @@ const LOGO: &str = r#"<p align="center">
   <img class="logo logo-light" src="assets/ayu.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
   <img class="logo logo-dark" src="assets/ayu-dark.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
 </p>"#;
+
+const BENCHMARKS: &str = r#"# Benchmarks
+
+How long Ayu takes to read and write JSON next to libraries of other languages, from the
+programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).
+
+<div id="ayu-bench"></div>
+"#;
 
 const PLAYGROUND: &str = r#"# Playground
 
@@ -138,6 +147,7 @@ fn main() -> io::Result<()> {
     site.assets(&site_dir)?;
     site.keywords(&site_dir)?;
     site.playground(&site_dir)?;
+    site.benchmarks()?;
     let summary = format!("# Summary\n\n{}", site.summary.join("\n"));
     site.write("SUMMARY.md", &summary)?;
     println!("site/src: {} pages", count_pages(&site.out)? - 1);
@@ -212,7 +222,7 @@ impl Site {
                 .map(|(_, text)| text.as_str())
         };
         let prose = |line: &str| {
-            let line = line.replace("](SPEC.md)", "](spec/index.md)");
+            let line = repository_links(&line.replace("](SPEC.md)", "](spec/index.md)"));
             section_links(&line, &self.sections, "spec/")
         };
 
@@ -363,8 +373,10 @@ impl Site {
     fn spec(&mut self, preamble: &str, pages: &[SpecPage]) -> io::Result<()> {
         // Its pages are in spec/; the reference made in docs/ (`docs/std/json.md`)
         // is one directory up on the site (`../std/json.md`).
-        let links =
-            |line: &str| section_links(&line.replace("](docs/", "](../"), &self.sections, "");
+        let links = |line: &str| {
+            let line = repository_links(&line.replace("](docs/", "](../"));
+            section_links(&line, &self.sections, "")
+        };
         let (title, rest) = preamble.trim().split_once('\n').unwrap_or((preamble, ""));
         let contents: Vec<String> = pages
             .iter()
@@ -543,6 +555,19 @@ impl Site {
             );
         }
 
+        // The benchmarks page's app, built by `site/build.sh`:
+        // `ayu build site/bench --target web`.
+        let bench = target.join("site-bench").join("bench.wasm");
+        if bench.is_file() {
+            fs::copy(&bench, dir.join("bench.wasm"))?;
+        } else {
+            println!(
+                "site/src: no app for the benchmarks page at {} (site/build.sh builds it); \
+                 the page will show nothing",
+                bench.display()
+            );
+        }
+
         let mut examples = Vec::new();
         for path in sorted_entries(&self.root.join("examples"))? {
             if !has_extension(&path, "ayu") {
@@ -565,6 +590,26 @@ impl Site {
         self.write("playground.md", PLAYGROUND)?;
         self.summary
             .insert(1, "[Playground](playground.md)".to_string());
+        Ok(())
+    }
+
+    /// The benchmarks page, and the measurements it shows: what
+    /// `bench/json/run.sh --keep` kept in `bench/results`. No page without one.
+    fn benchmarks(&mut self) -> io::Result<()> {
+        let results = self.root.join("bench").join("results");
+        if !results.join("index.json").is_file() {
+            return Ok(());
+        }
+        let dir = self.out.join("bench-results");
+        fs::create_dir_all(&dir)?;
+        for path in sorted_entries(&results)? {
+            if has_extension(&path, "json") {
+                fs::copy(&path, dir.join(file_name(&path)))?;
+            }
+        }
+        self.write("benchmarks.md", BENCHMARKS)?;
+        self.summary
+            .insert(2, "[Benchmarks](benchmarks.md)".to_string());
         Ok(())
     }
 
@@ -636,6 +681,16 @@ fn own_page(text: &str, default: &str, prose: impl Fn(&str) -> String) -> (Strin
         .to_string();
     let page = map_prose(text, |line| prose(&line.replace("](../", "](")));
     (title, page)
+}
+
+/// Links to what the site has no page for (`bench/README.md`, `x/querybuilder`)
+/// go to the repository. GitHub sends a `blob` address of a folder on to it.
+fn repository_links(line: &str) -> String {
+    ["bench", "selfhost", "src", "tests", "tools", "x"]
+        .iter()
+        .fold(line.to_string(), |line, dir| {
+            line.replace(&format!("]({dir}/"), &format!("]({REPO}/blob/main/{dir}/"))
+        })
 }
 
 fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) -> String {
@@ -867,6 +922,19 @@ mod tests {
             "([§7.9](spec/07-contracts.md), [§7](spec/07-contracts.md).)"
         );
         assert_eq!(section_links("§99 and §", &s, ""), "§99 and §");
+    }
+
+    #[test]
+    fn links_to_files_without_a_page_go_to_the_repository() {
+        assert_eq!(
+            repository_links(
+                "[a](bench/README.md#tasks), [b](x/querybuilder), [c](examples/x/y.md)"
+            ),
+            format!(
+                "[a]({REPO}/blob/main/bench/README.md#tasks), \
+                 [b]({REPO}/blob/main/x/querybuilder), [c](examples/x/y.md)"
+            )
+        );
     }
 
     #[test]

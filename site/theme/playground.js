@@ -13,7 +13,8 @@
 // did) is itself an Ayu app, site/controls, made with `browser.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
 // do; this script tells it what happened. The tour's navigation
-// (site/lessons) and the playground page (site/play) are two more.
+// (site/lessons), the playground page (site/play) and the benchmarks page
+// (site/bench) are three more.
 (function () {
   "use strict";
 
@@ -401,9 +402,12 @@
     var lessons = fetch(new URL("playground/lessons.json", root)).then(function (response) {
       return response.ok ? response.json() : [];
     });
+    // The built site's links have no `.html`, and its pages say their address;
+    // mdBook's own server (site/build.sh serve) needs the files' names.
+    var ending = document.querySelector('link[rel="canonical"]') ? "" : ".html";
     var tour = startApp("lessons", nav, function (message) {
       if (message.type === "Open") {
-        location.href = new URL(message.value.page + ".html", location.href).href;
+        location.href = new URL(message.value.page + ending, location.href).href;
       } else if (message.type === "Remember") {
         try {
           localStorage.setItem(DONE, JSON.stringify(message.value.pages));
@@ -414,7 +418,7 @@
     });
     lessons
       .then(function (listed) {
-        tour.send("Opened", { lessons: listed, page: nav.dataset.page, runs: editors.length > 0, done: done });
+        tour.send("Opened", { lessons: listed, page: nav.dataset.page, ending: ending, runs: editors.length > 0, done: done });
       })
       .catch(function () {});
     editors.forEach(function (e) {
@@ -423,6 +427,39 @@
       };
     });
     tour.ready.catch(function () {});
+  }
+
+  // The benchmarks page: the app site/bench, given the list of measurements
+  // (bench-results/index.json) and each one it asks for.
+  var measured = document.getElementById("ayu-bench");
+  if (measured) {
+    var read = function (file) {
+      return fetch(new URL("bench-results/" + file, root)).then(function (response) {
+        if (!response.ok) throw new Error("no " + file);
+        return response.json();
+      });
+    };
+    var bench = startApp("bench", measured, function (message) {
+      if (message.type !== "Fetch") return;
+      var file = message.value.file;
+      read(file)
+        .then(function (report) {
+          bench.send("Measured", { file: file, report: report });
+        })
+        .catch(function () {
+          bench.send("Unread", { file: file });
+        });
+    });
+    bench.ready.catch(function (e) {
+      measured.textContent = "the benchmarks could not be shown: " + e.message;
+    });
+    read("index.json")
+      .catch(function () {
+        return { files: [] };
+      })
+      .then(function (index) {
+        bench.send("Index", { files: index.files });
+      });
   }
 
   // The playground page: an editor, the examples, and a link to the code.

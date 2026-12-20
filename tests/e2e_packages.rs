@@ -637,13 +637,15 @@ console.log(lines.join("\n"));
 fn web_apps_draw_pages_and_handle_events() {
     // The logic of a web app runs under `ayu test`, without a page.
     // The site's apps are too: the editors' bar (site/controls), the tour's
-    // navigation (site/lessons) and the playground page (site/play).
+    // navigation (site/lessons), the playground page (site/play) and the
+    // benchmarks page (site/bench).
     for example in [
         "examples/counter.ayu",
         "examples/todo",
         "site/controls",
         "site/lessons",
         "site/play",
+        "site/bench",
     ] {
         let (ok, out, err) = ayu_cli(&["test", example]);
         assert!(ok, "{example}: {out}{err}");

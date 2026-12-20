@@ -30,9 +30,10 @@ pub enum ToPage derives Eq, Show, Json {
 
 // What the page's JavaScript tells the app.
 pub enum FromPage derives Eq, Show, Json {
-  // The tour's lessons, the page shown, whether its program can run in the
-  // page, and the pages of the lessons done before.
-  Opened(lessons: Array[Lesson], page: String, runs: Bool, done: Array[String])
+  // The tour's lessons, the page shown, what a page's address ends with after
+  // its name ("" or ".html"), whether its program can run in the page, and the
+  // pages of the lessons done before.
+  Opened(lessons: Array[Lesson], page: String, ending: String, runs: Bool, done: Array[String])
   // This lesson's program ran to its end.
   Ran
 }
@@ -43,6 +44,8 @@ pub struct Tour derives With {
   at: Int
   // The pages of the lessons done.
   done: Array[String]
+  // What a page's address ends with after its name.
+  ending: String
 }
 
 pub enum Msg derives Eq, Show {
@@ -50,15 +53,15 @@ pub enum Msg derives Eq, Show {
   Heard(FromPage)
 }
 
-pub fn start() -> Tour = Tour { lessons: [], at: -1, done: [] }
+pub fn start() -> Tour = Tour { lessons: [], at: -1, done: [], ending: "" }
 
 fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
 
 pub fn update(t: Tour, msg: Msg) -> (Tour, Array[browser.Cmd[Msg]]) = match msg {
-  Heard(Opened(lessons, page, runs, done)) => {
+  Heard(Opened(lessons, page, ending, runs, done)) => {
     // A page no longer in the tour is forgotten.
     let known = done.filter(fn(p: String) -> Bool { place(lessons, p) >= 0 })
-    let t = Tour { lessons: lessons, at: place(lessons, page), done: known }
+    let t = Tour { lessons: lessons, at: place(lessons, page), done: known, ending: ending }
     // Read is done, for a lesson whose program cannot run here.
     if runs { (t, []) } else { finish(t) }
   }
@@ -100,7 +103,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
   <nav class="ayu-tour" aria-label="Tour">
     $if t.at >= 0 {
       $match before {
-        Some(l) => <a class="ayu-tour-prev" rel="prev" href=${"${l.page}.html"}>← ${l.title}</a>
+        Some(l) => <a class="ayu-tour-prev" rel="prev" href=${"${l.page}${t.ending}"}>← ${l.title}</a>
         None => <span class="ayu-tour-prev"></span>
       }
       <select aria-label="Go to a lesson" value=${page} oninput=${Go}>
@@ -109,7 +112,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
         }
       </select>
       $match after {
-        Some(l) => <a class="ayu-tour-next" rel="next" href=${"${l.page}.html"}>${l.title} →</a>
+        Some(l) => <a class="ayu-tour-next" rel="next" href=${"${l.page}${t.ending}"}>${l.title} →</a>
         None => <span class="ayu-tour-next"></span>
       }
       <span class="ayu-tour-count">${t.done.len()} of ${t.lessons.len()} done</span>
@@ -125,7 +128,7 @@ fn three() -> Array[Lesson] = [
   Lesson { title: "Types", page: "03-types" }
 ]
 
-fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(lessons: three(), page, runs: true, done))).0
+fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(lessons: three(), page, ending: "", runs: true, done))).0
 
 test "the page shown is found among the lessons" {
   assert_eq(opened("02-values", []).at, 1)
@@ -146,7 +149,7 @@ test "a lesson run is remembered once" {
 }
 
 test "a lesson whose program cannot run here is done once read" {
-  let (t, asked) = update(start(), Heard(Opened(lessons: three(), page: "03-types", runs: false, done: [])))
+  let (t, asked) = update(start(), Heard(Opened(lessons: three(), page: "03-types", ending: "", runs: false, done: [])))
   assert_eq(t.done, ["03-types"])
   assert_eq(asked, [ask(Remember(pages: ["03-types"]))])
 }
@@ -170,6 +173,6 @@ test "a lesson done is marked in the list" {
 
 test "what is said, as JSON" {
   assert_eq(json.write(Open(page: "03-types")), "{\"type\":\"Open\",\"value\":{\"page\":\"03-types\"}}")
-  let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Opened\",\"value\":{\"lessons\":[{\"title\":\"Values\",\"page\":\"02-values\"}],\"page\":\"02-values\",\"runs\":true,\"done\":[]}}")
-  assert_eq(heard.ok(), Some(Opened(lessons: [Lesson { title: "Values", page: "02-values" }], page: "02-values", runs: true, done: [])))
+  let heard: Result[FromPage, json.Error] = json.read("{\"type\":\"Opened\",\"value\":{\"lessons\":[{\"title\":\"Values\",\"page\":\"02-values\"}],\"page\":\"02-values\",\"ending\":\".html\",\"runs\":true,\"done\":[]}}")
+  assert_eq(heard.ok(), Some(Opened(lessons: [Lesson { title: "Values", page: "02-values" }], page: "02-values", ending: ".html", runs: true, done: [])))
 }

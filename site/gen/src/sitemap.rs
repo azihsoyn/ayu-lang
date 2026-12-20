@@ -1,7 +1,10 @@
 //! The last step of a build, once everything is written (the book, the landing
-//! page and the articles): each page's head tags (`head.rs`), and
+//! page and the articles): each page's head tags (`head.rs`), its links without
+//! `.html` (`links.rs`), and
 //! `sitemap.xml` and `robots.txt`, every page a search engine should find.
 
+use crate::links;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -15,6 +18,7 @@ const LEFT_OUT: [&str; 3] = ["print.html", "toc.html", "404.html"];
 pub fn build(site: &Path) -> io::Result<()> {
     let mut pages = Vec::new();
     collect(site, site, &mut pages)?;
+    let known: BTreeSet<String> = pages.iter().cloned().collect();
     for page in &pages {
         let path = site.join(page);
         let html = fs::read_to_string(&path)?;
@@ -23,7 +27,20 @@ pub fn build(site: &Path) -> io::Result<()> {
         } else {
             crate::head::fill(&html, page, !LEFT_OUT.contains(&page.as_str()))
         };
-        fs::write(&path, html)?;
+        fs::write(&path, links::shorten(&html, page, &known))?;
+    }
+    // mdBook's sidebar and search are scripts that hold the pages' addresses.
+    for entry in fs::read_dir(site)? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let shorten = match name.ends_with(".js") {
+            true if name.starts_with("toc") => {
+                |text: &str, known: &_| links::shorten(text, "", known)
+            }
+            true if name.starts_with("searchindex") => links::shorten_index,
+            _ => continue,
+        };
+        fs::write(&path, shorten(&fs::read_to_string(&path)?, &known))?;
     }
     pages.retain(|p| !LEFT_OUT.contains(&p.as_str()));
     pages.sort();
@@ -52,10 +69,10 @@ fn collect(site: &Path, dir: &Path, pages: &mut Vec<String>) -> io::Result<()> {
     Ok(())
 }
 
-/// Where a page is served: a folder's `index.html` is the folder.
+/// Where a page is served: without `.html`, and a folder's `index.html` is the
+/// folder.
 pub fn address(page: &str) -> String {
-    let path = page.strip_suffix("index.html").unwrap_or(page);
-    format!("{}{path}", crate::SITE)
+    format!("{}{}", crate::SITE, links::short(page))
 }
 
 fn sitemap(pages: &[String]) -> String {
@@ -111,13 +128,13 @@ mod tests {
             locs,
             [
                 "https://ayu-lang.org/blog/",
-                "https://ayu-lang.org/blog/introducing-ayu.html",
+                "https://ayu-lang.org/blog/introducing-ayu",
                 "https://ayu-lang.org/",
-                "https://ayu-lang.org/tour/01-hello.html",
+                "https://ayu-lang.org/tour/01-hello",
             ]
         );
         assert!(robots().contains("Sitemap: https://ayu-lang.org/sitemap.xml"));
-        assert!(sitemap(&["a&b'c\".html".to_string()]).contains("a&amp;b&apos;c&quot;.html"));
+        assert!(sitemap(&["a&b'c\".html".to_string()]).contains("a&amp;b&apos;c&quot;<"));
     }
 
     #[test]
@@ -125,13 +142,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ayu-sitemap-{}", std::process::id()));
         fs::create_dir_all(dir.join("blog")).unwrap();
         fs::write(dir.join("index.html"), "").unwrap();
+        fs::write(dir.join("a.html"), r#"<a href="blog/index.html">"#).unwrap();
+        fs::write(dir.join("toc-1.js"), r#"'<a href="a.html">'"#).unwrap();
         fs::write(dir.join("blog/index.html"), "").unwrap();
         fs::write(dir.join("style.css"), "").unwrap();
         build(&dir).unwrap();
         let xml = fs::read_to_string(dir.join("sitemap.xml")).unwrap();
+        let page = fs::read_to_string(dir.join("a.html")).unwrap();
+        let sidebar = fs::read_to_string(dir.join("toc-1.js")).unwrap();
         fs::remove_dir_all(&dir).unwrap();
         assert!(xml.contains("<loc>https://ayu-lang.org/</loc>"));
         assert!(xml.contains("<loc>https://ayu-lang.org/blog/</loc>"));
         assert!(!xml.contains("style.css"));
+        assert!(page.contains(r#"<a href="blog/">"#));
+        assert_eq!(sidebar, r#"'<a href="a">'"#);
     }
 }

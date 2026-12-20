@@ -1,0 +1,9 @@
+# The benchmarks page (site/theme/playground.js), written in Ayu:
+# `ayu build site/bench --target web`, which site/build.sh runs.
+[package]
+name = "bench"
+version = "0.1.0"
+ayu = "0.1"
+
+[standards]
+otel = "1.45"

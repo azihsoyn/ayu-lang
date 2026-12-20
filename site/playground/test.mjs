@@ -5,7 +5,7 @@
 // the ways a program can go wrong must be reported as the page shows them.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -339,9 +339,9 @@ const nav = await ayu.start(readFileSync(join(built, "lessons.wasm")), null, {
 });
 const listed = JSON.parse(readFileSync(join(built, "lessons.json"), "utf8"));
 assert.ok(listed.length > 2, "lessons.json lists the tour");
-nav.send({ type: "Opened", value: { lessons: listed, page: listed[1].page, runs: true, done: [listed[0].page] } });
-assert.match(nav.html(), new RegExp(`<a class="ayu-tour-prev" rel="prev" href="${listed[0].page}.html">`));
-assert.match(nav.html(), new RegExp(`<a class="ayu-tour-next" rel="next" href="${listed[2].page}.html">`));
+nav.send({ type: "Opened", value: { lessons: listed, page: listed[1].page, ending: "", runs: true, done: [listed[0].page] } });
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-prev" rel="prev" href="${listed[0].page}">`));
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-next" rel="next" href="${listed[2].page}">`));
 assert.match(nav.html(), new RegExp(`1\\. ${listed[0].title.replace(/[?()]/g, "\\$&")} ✓</option>`));
 assert.match(nav.html(), new RegExp(`1 of ${listed.length} done`));
 nav.send({ type: "Ran" });
@@ -351,6 +351,26 @@ assert.deepEqual(opened, [
   JSON.stringify({ type: "Open", value: { page: listed[2].page } }),
 ]);
 console.log("ok  the tour's navigation, an Ayu app");
+
+// The benchmarks page (site/bench) reads every measurement the site has.
+const results = join(built, "..", "bench-results");
+if (existsSync(join(results, "index.json"))) {
+  const wanted = [];
+  const board = await ayu.start(readFileSync(join(built, "bench.wasm")), null, {
+    onEmit: (message) => wanted.push(message),
+  });
+  const { files } = JSON.parse(readFileSync(join(results, "index.json"), "utf8"));
+  board.send({ type: "Index", value: { files } });
+  assert.deepEqual(wanted, [{ type: "Fetch", value: { file: files[0].file } }]);
+  for (const { file } of files) {
+    const each = await ayu.start(readFileSync(join(built, "bench.wasm")), null, { onEmit: () => {} });
+    const report = JSON.parse(readFileSync(join(results, file), "utf8"));
+    each.send({ type: "Index", value: { files: [{ file, kind: report.kind, date: report.date, commit: report.commit }] } });
+    each.send({ type: "Measured", value: { file, report } });
+    for (const b of report.benchmarks) assert.ok(each.html().includes(`<b>${b.name}</b>`), `${file}: ${b.name}`);
+  }
+  console.log("ok  the benchmarks page, an Ayu app");
+}
 
 // And the playground page (site/play): it says which program the editor
 // starts with, keeps the address a link to the program, and loads examples.

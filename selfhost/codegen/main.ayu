@@ -46,7 +46,7 @@ pub fn main() with Stdio, Fs, Env {
   let records = args().contains("--record")
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept))), traces, records),
+      Ok((g, linked)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize(built_for(ir.lower(g, linked), kept)))), traces, records),
       Err(e) => Err(e),
     }
     match made {

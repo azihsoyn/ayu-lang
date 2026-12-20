@@ -140,7 +140,7 @@ fn get(o: Opaque) -> Int
   same as get_reference
 = o.n
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let results: Vec<(String, Option<String>, Option<Vec<String>>)> =
         ayu::runtime::run_tests(&wasm, "")
             .into_iter()

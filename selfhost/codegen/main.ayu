@@ -44,7 +44,7 @@ pub fn main() with Stdio, Fs, Env {
   // after `--compact` smaller, and after `--count-copies` with that count.
   // After `--page`, a page with its updates derived.)
   let how = Build { traces: args().contains("--trace"), records: args().contains("--record"), compact: args().contains("--compact"), copies: args().contains("--count-copies") }
-  let loaded = if !args().contains("--page") { typeck.Plain } else if how.copies { typeck.CountingPage } else { typeck.Page }
+  let loaded = if args().contains("--tests") { typeck.Testing } else if !args().contains("--page") { typeck.Plain } else if how.copies { typeck.CountingPage } else { typeck.Page }
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let made = match typeck.built_at(path, prelude, loaded) {
       Ok((g, linked)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize(built_for(ir.lower(g, linked), kept)))), how),

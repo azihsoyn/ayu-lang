@@ -329,6 +329,7 @@ fn failure_text(line: String) -> String {
     "requires" if func.starts_with("invariant ") => "invariant failed at ${place}: a '${func.substring(10, func.len())}' was built that breaks ${text}",
     "requires" => "precondition failed at ${place}: '${func}' requires ${text}; the caller passed arguments that break it",
     "ensures" => "postcondition failed at ${place}: ${name} ensures ${text}, but its result breaks it",
+    "same" => "not the same at ${place}: ${name} gave another result than '${text}' does for its arguments",
     "assert_eq" => "assertion failed at ${place} in ${name}: the two sides differ",
     "invariant" => "loop invariant failed at ${place} in ${name}: ${text} does not hold",
     "decreases" => "loop measure failed at ${place} in ${name}: decreases ${text}, but it went below 0 or did not decrease",

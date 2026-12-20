@@ -5,7 +5,7 @@ mod common;
 use common::check_err;
 
 fn results(src: &str) -> Vec<ayu::runtime::TestResult> {
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     ayu::runtime::run_tests(&wasm, "")
 }
 
@@ -83,7 +83,7 @@ test "pairs" for p: (Option[Bool], Char) {
 #[test]
 fn the_seed_fixes_the_inputs() {
     let src = "test \"t\" for xs: Array[Int] {\n  assert(xs.len() < 3)\n}\n";
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let run = |seed| {
         let options = ayu::runtime::TestOptions {
             seed,

@@ -34,11 +34,23 @@ says why and how.
 
 ## Install
 
-Ayu has no releases yet: it is built from source, with a recent stable Rust (`rustup update`).
+With [Homebrew](https://brew.sh), on macOS (Apple silicon) and Linux (x86-64 and arm64):
+
+```sh
+brew install azihsoyn/tap/ayu
+```
+
+These are alphas, made now and then from `main`. The newest Ayu, and Ayu on an Intel Mac,
+is built from source, with a recent stable Rust (`rustup update`):
 
 ```sh
 git clone https://github.com/azihsoyn/ayu-lang && cd ayu-lang
 cargo install --locked --path .
+```
+
+In a clone of this repository, which has the examples:
+
+```sh
 ayu run examples/fib.ayu
 ```
 

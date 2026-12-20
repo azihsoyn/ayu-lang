@@ -7,32 +7,16 @@ import "range"
 import "typeck"
 import "wasm"
 
-// A function of the host's: its module, its name there, and its type.
-fn host_function(name: String) -> Option[(String, String, wasm.FuncType)] {
-  let (i, l) = (wasm.type_i32(), wasm.type_i64())
-  let f = fn(module: String, own: String, params: Array[Int], results: Array[Int]) -> Option[(String, String, wasm.FuncType)] { Some((module, own, wasm.FuncType { params: params, results: results })) }
-  match name {
-    "PrintStr" => f("ayu:stdio", "print_str", [i], []),
-    "Eprint" => f("ayu:stdio", "eprint", [i], []),
-    "FsExists" => f("ayu:fs", "exists", [i], [i]),
-    "FsRead" => f("ayu:fs", "read", [i], [l]),
-    "FsList" => f("ayu:fs", "list", [i], [l]),
-    "FsTake" => f("ayu:fs", "take", [i, i], []),
-    "EnvArgCount" => f("ayu:env", "arg_count", [], [l]),
-    "EnvArg" => f("ayu:env", "arg", [l], [l]),
-    "EnvTake" => f("ayu:env", "take", [i, i], []),
-    _ => None,
-  }
-}
-
 // What of `e` this package has no code for yet.
 fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
   ir.EDebug => Some("the debug switch"),
   ir.ESpawn(_, _, _) => Some("a task"),
+  // Without tasks, nothing is cancelled.
+  ir.ETask("cancelled false", _, _) | ir.ETask("cancelled true", _, _) => None,
   ir.ETask(name, _, _) => Some("a task's ${name}"),
   ir.ECaseRun(_, _, _) | ir.ECaseValue => Some("a test's case"),
   ir.EBench(_, _) => Some("a benchmark"),
-  ir.EBuiltin(name, _) if name != "HashSeed" && host_function(name).is_none() => Some("the host's ${name}"),
+  ir.EBuiltin(name, _) if name != "HashSeed" && host_name(name).is_none() => Some("the host's ${name}"),
   ir.EOp(name, _, _) if !known_operations().contains(name) && string_helper(name).is_none() => Some("the operation ${name}"),
   _ => None,
 }
@@ -42,7 +26,7 @@ fn missing_type(g: typeck.Globals, t: typeck.Ty) -> Option[String] = match t {
   typeck.TyAdt(a, args) => match g.adts.at(a) {
     d if d.name == "Secret" || d.name.ends_with(":Secret") => Some("a Secret"),
     d => match d.kind {
-      typeck.KTask | typeck.KChan | typeck.KHandle => Some("a ${d.name}"),
+      typeck.KTask | typeck.KChan => Some("a ${d.name}"),
       _ => args.fold(None, fn(found: Option[String], x: typeck.Ty) -> Option[String] { if found.is_some() { found } else { missing_type(g, x) } }),
     },
   },
@@ -230,7 +214,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   // The table: the bodies of the closures, then what drops their values.
   let bodies = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).closure })
   let slots = bodies.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, x.0) })
-  var host: Map[String, Bool] = Map.new()
+  var host: Map[String, wasm.FuncType] = Map.new()
   var captured: Map[Int, List[typeck.Ty]] = Map.new()
   var held: List[typeck.Ty] = [typeck.TyStr].to_list()
   var types = Types { all: [], numbers: Map.new() }
@@ -243,8 +227,8 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
       for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
         held = Cons(x.ty, held)
         match x.kind {
-          ir.EBuiltin(name, _) if name != "HashSeed" && !host.contains(name) => {
-            host = host.insert(name, true)
+          ir.EBuiltin(name, xs) if name != "HashSeed" && !host.contains(name) => {
+            host = host.insert(name, host_type(name, x, xs))
           },
           ir.EClosure(g, _, xs) => {
             captured = captured.insert(g, xs.map(fn(y: ir.Expr) -> typeck.Ty { y.ty }))
@@ -288,7 +272,11 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }
-  let imports = hosts.map(fn(name: String) -> (String, String, wasm.FuncType) { host_function(name).unwrap_or(("", name, pointer)) })
+  let typed = host
+  let imports = hosts.map(fn(name: String) -> (String, String, wasm.FuncType) {
+    let (module, own) = host_name(name).unwrap_or(("", name))
+    (module, own, typed.get_or(name, pointer))
+  })
   for f in imports {
     types = type_added(types, f.2)
   }

@@ -298,7 +298,13 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   // (A module with tasks has no code yet.)
   ir.ETask("cancelled false", _, _) | ir.ETask("cancelled true", _, _) => c.i32_const(0),
-  ir.EAlloc(tmp, tag, xs) => make(cx, c, tmp, tag, xs),
+  ir.EAlloc(tmp, tag, xs) => {
+    let made = make(cx, c, tmp, tag, xs)
+    match cx.w.drops.marks.get(key_of(e.ty)) {
+      Some(mark) if is_secret(cx.w.p.globals, e.ty) => fetch(cx, made, tmp).call(mark),
+      _ => made,
+    }
+  },
   ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, at, e.ty),
   ir.ELoad(x, at, _) => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { dup(cx, load(now, e.ty, at), e.ty) }),
   ir.EOp(name, tmps, xs) => operation(cx, c, e, name, tmps.to_array(), xs),

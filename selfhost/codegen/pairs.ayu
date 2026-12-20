@@ -29,6 +29,8 @@ const pair_most: Int = 2
 // The struct that a case with the fields `held` has as its fields, and their
 // types: its first, of few enough fields that each take a place.
 fn split(g: typeck.Globals, held: List[typeck.Ty]) -> Option[(typeck.Ty, List[typeck.Ty])] = match held {
+  // (What a `Secret` holds is marked where its object is made.)
+  Cons(first, _) if is_secret(g, first) => None,
   Cons(first, others) => match cases_of(g, first) {
     Cons((None, fields), Nil) if !fields.is_empty() && fields.len() + others.len() <= pair_most && fields.all(has_value) => Some((first, fields)),
     _ => None,

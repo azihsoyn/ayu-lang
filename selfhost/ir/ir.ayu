@@ -121,6 +121,20 @@ pub fn unit_at(s: parser.Span) -> Expr = Expr { id: 0, kind: EUnit, ty: typeck.T
 
 // What `rewrite` gives for a node: the state after it, and the node.
 fn each_of[S](xs: List[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, List[Expr]) {
+  // (Most have one or two.)
+  match xs {
+    Nil => return (st, Nil),
+    Cons(x, Nil) => {
+      let (a, y) = f(st, x)
+      return (a, Cons(y, Nil))
+    },
+    Cons(x, Cons(next, Nil)) => {
+      let (a, y) = f(st, x)
+      let (b, z) = f(a, next)
+      return (b, Cons(y, Cons(z, Nil)))
+    },
+    _ => {},
+  }
   var now = st
   var out: Array[Expr] = []
   for x in xs {

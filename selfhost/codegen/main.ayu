@@ -13,7 +13,7 @@ fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Ar
 
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {
-    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306 }
+    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false }
     for h in helpers(at) {
       let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
       print("${h.name}\t${numbers(wasm.body_of(f))}")

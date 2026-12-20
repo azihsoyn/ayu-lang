@@ -1,0 +1,573 @@
+// The benchmarks page: what `bench/json/run.sh --keep` measured, as bars, as
+// two entrants against each other, and as a table, with the conditions it was
+// measured under and what makes two numbers not alike.
+//
+// The page's JavaScript (site/theme/playground.js) fetches the list of
+// measurements (bench/results/index.json) and the one this app asks for. Both
+// ways go as JSON (SPEC §10.4, "An app and the page's JavaScript").
+
+import "std/browser"
+import "std/html"
+import "std/json"
+
+// A measurement in the list: its file, and when and at which commit it was made.
+pub struct Listed derives Eq, Show, Json {
+  file: String
+  kind: String
+  date: String
+  commit: String
+}
+
+// What is compared: a library, or a language's own way.
+pub struct Entrant derives Eq, Show, Json {
+  id: String
+  name: String
+  language: String
+  source: String
+  build: Option[String]
+  // Where it does something else than the others.
+  note: Option[String]
+  // Why it was not measured.
+  missing: Option[String]
+}
+
+// The time one entrant took for a benchmark: the median of its runs.
+pub struct Timed derives Eq, Show, Json {
+  @json(name: "in")
+  entrant: String
+  median_ns: Option[Float]
+  missing: Option[String]
+  note: Option[String]
+}
+
+pub struct Benchmark derives Eq, Show, Json, With {
+  id: String
+  name: String
+  group: String
+  what: String
+  // How much text it reads or writes, where that is what it does.
+  bytes: Option[Float]
+  note: Option[String]
+  times: Array[Timed]
+}
+
+pub struct Cpu derives Eq, Show, Json {
+  model: String
+  arch: String
+  cores: Int
+}
+
+pub struct Machine derives Eq, Show, Json {
+  cpu: Cpu
+  os: String
+}
+
+pub struct Report derives Eq, Show, Json, With {
+  format: Int
+  date: String
+  commit: String
+  uncommitted_changes: Bool
+  machine: Machine
+  versions: Map[String, String]
+  builds: Map[String, String]
+  rounds: Int
+  runs: Int
+  entrants: Array[Entrant]
+  benchmarks: Array[Benchmark]
+}
+
+// What the page's JavaScript is asked to do.
+pub enum ToPage derives Eq, Show, Json {
+  // Fetch this measurement.
+  Fetch(file: String)
+}
+
+// What the page's JavaScript tells the app.
+pub enum FromPage derives Eq, Show, Json {
+  // The measurements there are, the newest first.
+  Index(files: Array[Listed])
+  Measured(file: String, report: Report)
+  // A file could not be fetched.
+  Unread(file: String)
+}
+
+pub enum Look derives Eq, Show {
+  Bars
+  Versus
+  Numbers
+}
+
+pub struct Board derives With {
+  files: Array[Listed]
+  // The measurement asked for.
+  file: String
+  report: Option[Report]
+  // What went wrong, or "".
+  problem: String
+  look: Look
+  // Whether the table has times, as README's tables do, in place of speeds.
+  timed: Bool
+  // The entrants not shown, by id.
+  hidden: Array[String]
+  // The two compared, by id.
+  left: String
+  right: String
+}
+
+pub enum Msg derives Eq, Show {
+  Heard(FromPage)
+  Turn(Look)
+  InTimes(Bool)
+  Toggle(String)
+  Pick(String)
+  Left(String)
+  Right(String)
+  Swap
+}
+
+pub fn start() -> Board =
+  Board { files: [], file: "", report: None, problem: "", look: Bars, timed: false, hidden: [], left: "", right: "" }
+
+pub fn update(b: Board, msg: Msg) -> (Board, Array[browser.Cmd[Msg]]) = match msg {
+  Heard(Index(files)) => match files.get(0) {
+    Some(newest) => open(b.with_files(files), newest.file)
+    None => (b.with_problem("Nothing has been measured yet."), [])
+  }
+  // One asked for before another was picked comes too late.
+  Heard(Measured(file, report)) => if file == b.file { (shown(b, report), []) } else { (b, []) }
+  Heard(Unread(file)) =>
+    (if file == b.file { b.with_problem("The measurement could not be read.") } else { b }, [])
+  Turn(look) => (b.with_look(look), [])
+  InTimes(timed) => (b.with_timed(timed), [])
+  Toggle(id) =>
+    (
+      b.with_hidden(
+        if b.hidden.contains(id) { b.hidden.filter(fn(h: String) -> Bool { h != id }) } else { b.hidden.push(id) }
+      )
+      []
+    )
+  Pick(file) => if file == b.file { (b, []) } else { open(b, file) }
+  Left(id) => (if id == b.right { swap(b) } else { b.with_left(id) }, [])
+  Right(id) => (if id == b.left { swap(b) } else { b.with_right(id) }, [])
+  Swap => (swap(b), [])
+}
+
+fn open(b: Board, file: String) -> (Board, Array[browser.Cmd[Msg]]) = (b.with_file(file), [browser.to_js(Fetch(file))])
+
+fn swap(b: Board) -> Board = b.with_left(b.right).with_right(b.left)
+
+// `report` on the board. The two compared stay as they were where it has both,
+// and are the first two measured where it does not.
+fn shown(b: Board, report: Report) -> Board {
+  if report.format != 1 {
+    return b.with_problem("This measurement is in a newer format than the page reads.")
+  }
+  let ids = measured(report).map(fn(e: Entrant) -> String { e.id })
+  let b = b.with_report(Some(report)).with_problem("")
+  if ids.contains(b.left) && ids.contains(b.right) {
+    b
+  } else {
+    b.with_left(ids.get(0).unwrap_or("")).with_right(ids.get(1).unwrap_or(""))
+  }
+}
+
+pub fn measured(r: Report) -> Array[Entrant] = r.entrants.filter(fn(e: Entrant) -> Bool { e.missing.is_none() })
+
+fn time_of(b: Benchmark, id: String) -> Option[Float] = match b.times.find(fn(t: Timed) -> Bool { t.entrant == id }) {
+  Some(t) => match t.median_ns {
+    Some(ns) if ns > 0.0 => Some(ns)
+    _ => None
+  }
+  None => None
+}
+
+// What a bar shows: megabytes a second where the benchmark goes through text,
+// and milliseconds where it does not.
+pub fn amount(b: Benchmark, ns: Float) -> Float = match b.bytes {
+  Some(bytes) => bytes / ns * 1000.0
+  None => ns / 1000000.0
+}
+
+pub fn unit(b: Benchmark) -> String = if b.bytes.is_some() { "MB/s" } else { "ms" }
+
+// `x` with the decimals its size leaves worth reading: 812, 46.1, 3.25.
+pub fn short(x: Float) -> String = if x >= 100.0 { x.to_fixed(0) } else if x >= 10.0 { x.to_fixed(1) } else { x.to_fixed(2) }
+
+// The largest amount among all that were measured, hidden ones too, so that
+// hiding one leaves the other bars as long as they were.
+fn longest(b: Benchmark) -> Float = b.times.fold(0.0, fn(most: Float, t: Timed) -> Float {
+  match time_of(b, t.entrant) {
+    Some(ns) if amount(b, ns) > most => amount(b, ns)
+    _ => most
+  }
+})
+
+// How many times as fast `left` is as `right` (0.5: it takes twice as long).
+pub fn ratio(b: Benchmark, left: String, right: String) -> Option[Float] = match (time_of(b, left), time_of(b, right)) {
+  (Some(l), Some(r)) => Some(r / l)
+  _ => None
+}
+
+// Closer than this is called level: runs of the same program differ by as much.
+fn level() -> Float = 1.03
+
+pub enum Won derives Eq, Show {
+  LeftWon
+  RightWon
+  Level
+}
+
+pub fn won(ratio: Float) -> Won =
+  if ratio >= level() { LeftWon } else if ratio <= 1.0 / level() { RightWon } else { Level }
+
+// "1.32x" the faster one's lead, whichever it is.
+pub fn lead(ratio: Float) -> String = "${(if ratio >= 1.0 { ratio } else { 1.0 / ratio }).to_fixed(2)}×"
+
+fn name_of(r: Report, id: String) -> String = match r.entrants.find(fn(e: Entrant) -> Bool { e.id == id }) {
+  Some(e) => e.name
+  None => id
+}
+
+fn group_name(group: String) -> String = match group {
+  "read" => "Reading"
+  "write" => "Writing"
+  g => g
+}
+
+fn groups(r: Report) -> Array[String] = r.benchmarks.fold([], fn(seen: Array[String], b: Benchmark) -> Array[String] {
+  if seen.contains(b.group) { seen } else { seen.push(b.group) }
+})
+
+pub fn view(b: Board) -> html.Html[Msg] =
+  <div class="ayu-bench">
+    $if b.problem != "" { <p role="status">${b.problem}</p> }
+    $match b.report {
+      Some(r) => <div>
+        ${controls(b, r)}
+        $match b.look {
+          Bars => { ${bars(b, r)} }
+          Versus => { ${versus(b, r)} }
+          Numbers => { ${numbers(b, r)} }
+        }
+        ${conditions(r)}
+      </div>
+      None => { $if b.problem == "" { <p role="status">Loading the measurements…</p> } }
+    }
+  </div>
+
+fn tab(b: Board, look: Look, name: String) -> html.Html[Msg] =
+  <button type="button" aria-pressed=${if b.look == look { "true" } else { "false" }} onclick=${Turn(look)}>${name}</button>
+
+fn unit_tab(b: Board, timed: Bool, name: String) -> html.Html[Msg] =
+  <button type="button" aria-pressed=${if b.timed == timed { "true" } else { "false" }} onclick=${InTimes(timed)}>${name}</button>
+
+fn controls(b: Board, r: Report) -> html.Html[Msg] =
+  <div class="ayu-bench-controls">
+    <div class="ayu-bench-tabs" role="group" aria-label="How to show it">
+      ${tab(b, Bars, "Bars")}
+      ${tab(b, Versus, "Compare two")}
+      ${tab(b, Numbers, "Table")}
+    </div>
+    $if b.files.len() > 1 {
+      <label>Measured <select value=${b.file} oninput=${Pick}>
+          $for f in b.files { <option value=${f.file}>${f.date} (${f.commit.substring(0, 8)})</option> }
+        </select></label>
+    }
+    $if b.look == Numbers {
+      <div class="ayu-bench-tabs" role="group" aria-label="The table's unit">
+        ${unit_tab(b, false, "MB/s")}
+        ${unit_tab(b, true, "ms")}
+      </div>
+    }
+    $if b.look == Versus {
+      <div class="ayu-bench-pair">
+        ${choice(r, "Compare", b.left, Left)}
+        <button type="button" aria-label="Swap the two" onclick=${Swap}>⇄</button>
+        ${choice(r, "with", b.right, Right)}
+      </div>
+    } else {
+      <div class="ayu-bench-entrants" role="group" aria-label="What to show">
+        $for e in measured(r) {
+          <button type="button" aria-pressed=${if b.hidden.contains(e.id) { "false" } else { "true" }} onclick=${Toggle(e.id)}>${title(e)}</button>
+        }
+      </div>
+    }
+  </div>
+
+// An entrant's name, with its language where the name does not say it.
+fn title(e: Entrant) -> String = if e.name.to_lower() == e.language.to_lower() { e.language } else { "${e.name} (${e.language})" }
+
+fn choice(r: Report, says: String, now: String, pick: fn(String) -> Msg) -> html.Html[Msg] =
+  <label>${says} <select value=${now} oninput=${pick}>
+      $for e in measured(r) { <option value=${e.id}>${title(e)}</option> }
+    </select></label>
+
+fn seen(b: Board, r: Report) -> Array[Entrant] = measured(r).filter(fn(e: Entrant) -> Bool { !b.hidden.contains(e.id) })
+
+fn bars(b: Board, r: Report) -> html.Html[Msg] =
+  <div>
+    $for g in groups(r) {
+      <section>
+        <h2>${group_name(g)}</h2>
+        <div class="ayu-bench-cards">
+          $for m in r.benchmarks.filter(fn(m: Benchmark) -> Bool { m.group == g }) { ${card(m, seen(b, r))} }
+        </div>
+      </section>
+    }
+    <p class="ayu-bench-hint">Each chart has a scale of its own, from 0 to the fastest one measured.</p>
+  </div>
+
+fn card(m: Benchmark, entrants: Array[Entrant]) -> html.Html[Msg] =
+  <figure>
+    <figcaption><b>${m.name}</b> ${m.what}<span class="ayu-bench-unit">${unit(m)}, ${if m.bytes.is_some() { "longer" } else { "shorter" }} is better</span></figcaption>
+    $for e in entrants {
+      $match time_of(m, e.id) {
+        Some(ns) => <div class="ayu-bench-row" tabindex="0">
+          <span class="ayu-bench-name">${e.name}$if has_note(m, e) { <span title="Not measured alike: see the notes below">*</span> }</span>
+          <span class="ayu-bench-track"><span class=${if e.id == "ayu" { "ayu-bench-bar ayu-bench-ours" } else { "ayu-bench-bar" }} style=${"width:${(amount(m, ns) / longest(m) * 80.0).to_fixed(1)}%"}></span><span class="ayu-bench-value">${short(amount(m, ns))}</span></span>
+          <span class="ayu-bench-tip"><b>${short(amount(m, ns))} ${unit(m)}</b> ${e.name}, ${(ns / 1000000.0).to_fixed(2)} ms a run (median)</span>
+        </div>
+        None => <div class="ayu-bench-row"><span class="ayu-bench-name">${e.name}</span><span class="ayu-bench-track ayu-bench-none">not measured</span></div>
+      }
+    }
+    $match m.note {
+      Some(n) => <p class="ayu-bench-hint">${n}</p>
+      None => {}
+    }
+  </figure>
+
+fn has_note(m: Benchmark, e: Entrant) -> Bool =
+  e.note.is_some() || m.times.any(fn(t: Timed) -> Bool { t.entrant == e.id && t.note.is_some() })
+
+// Half of the chart's width, as a power of two: the widest lead, and 2× at least.
+fn reach(b: Board, r: Report) -> Float = r.benchmarks.fold(1.0, fn(most: Float, m: Benchmark) -> Float {
+  match ratio(m, b.left, b.right) {
+    Some(x) if x.log2().abs() > most => x.log2().abs()
+    _ => most
+  }
+})
+
+pub fn tally(b: Board, r: Report, w: Won) -> Int = r.benchmarks.filter(fn(m: Benchmark) -> Bool {
+  match ratio(m, b.left, b.right) {
+    Some(x) => won(x) == w
+    None => false
+  }
+}).len()
+
+fn versus(b: Board, r: Report) -> html.Html[Msg] {
+  let (left, right) = (name_of(r, b.left), name_of(r, b.right))
+  let most = reach(b, r)
+  <figure class="ayu-bench-versus">
+    <figcaption>
+      <b>${left}</b> is faster in ${tally(b, r, LeftWon)}, <b>${right}</b> in ${tally(b, r, RightWon)}, and they are level (within 3%) in ${tally(b, r, Level)}.
+    </figcaption>
+    <div class="ayu-bench-sides"><span></span><span>← ${right} faster</span><span>${left} faster →</span></div>
+    $for m in r.benchmarks {
+      $match ratio(m, b.left, b.right) {
+        Some(x) => { ${against(m, x, most, left, right)} }
+        None => <div class="ayu-bench-row"><span class="ayu-bench-name">${m.name}</span><span class="ayu-bench-track ayu-bench-none">not measured in both</span></div>
+      }
+    }
+    $for e in r.entrants.filter(fn(e: Entrant) -> Bool { e.note.is_some() && (e.id == b.left || e.id == b.right) }) {
+      <p class="ayu-bench-hint">Not measured alike. ${e.name}${remark(e)}</p>
+    }
+    <p class="ayu-bench-hint">The middle is the same speed. The scale is logarithmic: 2× to one side is as long as 2× to the other.</p>
+  </figure>
+}
+
+fn against(m: Benchmark, x: Float, most: Float, left: String, right: String) -> html.Html[Msg] {
+  let width = (x.log2().abs() / most * 38.0).to_fixed(1)
+  let side = if x >= 1.0 { "left" } else { "right" }
+  let says = match won(x) {
+    LeftWon => "${left} is ${lead(x)} as fast as ${right}"
+    RightWon => "${right} is ${lead(x)} as fast as ${left}"
+    Level => "level, ${lead(x)} apart"
+  }
+  <div class="ayu-bench-row" tabindex="0">
+    <span class="ayu-bench-name">${m.name}</span>
+    <span class="ayu-bench-middle">
+      <span class=${"ayu-bench-lead ayu-bench-" + side} style=${"width:${width}%"}></span>
+      <span class=${"ayu-bench-value ayu-bench-" + side} style=${if x >= 1.0 { "left:calc(50% + ${width}% + 6px)" } else { "right:calc(50% + ${width}% + 6px)" }}>${lead(x)}</span>
+    </span>
+    <span class="ayu-bench-tip"><b>${says}</b> ${m.what}</span>
+  </div>
+}
+
+// A cell of the table. Times have one decimal, as in README's tables, unless
+// that would leave less than two digits.
+pub fn cell(m: Benchmark, ns: Float, timed: Bool) -> String {
+  let ms = ns / 1000000.0
+  if !timed { short(amount(m, ns)) } else if ms >= 1.0 { ms.to_fixed(1) } else { ms.to_fixed(2) }
+}
+
+// Whether every benchmark is in the same unit, which is then said once.
+fn alike(b: Board, r: Report) -> Bool = b.timed || r.benchmarks.all(fn(m: Benchmark) -> Bool { m.bytes.is_some() })
+
+// The times themselves, the fastest of each benchmark in bold.
+fn numbers(b: Board, r: Report) -> html.Html[Msg] {
+  let entrants = seen(b, r)
+  <table>
+    <thead><tr><th>$if alike(b, r) { <span>${if b.timed { "ms, less is better" } else { "MB/s, more is better" }}</span> } else { <span>benchmark</span> }</th>$for e in entrants { <th>${e.name}</th> }</tr></thead>
+    <tbody>
+      $for m in r.benchmarks {
+        <tr>
+          <td>${m.name}: ${m.what}$if !alike(b, r) { <span> (${unit(m)})</span> }</td>
+          $for e in entrants {
+            <td>$match time_of(m, e.id) {
+                Some(ns) if is_fastest(m, ns, entrants) => <b>${cell(m, ns, b.timed)}</b>
+                Some(ns) => { ${cell(m, ns, b.timed)} }
+                None => { – }
+              }</td>
+          }
+        </tr>
+      }
+    </tbody>
+  </table>
+}
+
+fn is_fastest(m: Benchmark, ns: Float, entrants: Array[Entrant]) -> Bool = entrants.all(fn(e: Entrant) -> Bool {
+  match time_of(m, e.id) {
+    Some(other) => ns <= other
+    None => true
+  }
+})
+
+fn conditions(r: Report) -> html.Html[Msg] =
+  <section class="ayu-bench-conditions">
+    <h2>How it was measured</h2>
+    <p>${r.machine.cpu.model} (${r.machine.cpu.arch}, ${r.machine.cpu.cores} cores), ${r.machine.os}, on ${r.date}, at commit <a href=${"https://github.com/azihsoyn/ayu-lang/commit/${r.commit}"}>${r.commit.substring(0, 8)}</a>$if r.uncommitted_changes { <span> with uncommitted changes</span> }. Each number is the median of ${r.rounds} rounds of ${r.runs} runs.</p>
+    <ul>
+      $for e in r.entrants {
+        <li><a href=${"https://github.com/azihsoyn/ayu-lang/tree/main/${e.source}"}>${title(e)}</a>${remark(e)}</li>
+      }
+    </ul>
+    $for m in r.benchmarks {
+      $for t in m.times {
+        $match t.note {
+          Some(n) => <p>${m.name}, ${name_of(r, t.entrant)}: ${n}</p>
+          None => {}
+        }
+      }
+    }
+    <p>Versions: ${listed(r.versions)}.</p>
+    $if !r.builds.is_empty() { <p>Build settings: ${listed(r.builds)}.</p> }
+  </section>
+
+// What is to be known of an entrant, after its name: why it was not measured,
+// and where it does something else than the others.
+fn remark(e: Entrant) -> String = match (e.missing, e.note) {
+  (Some(why), _) => ": not measured, ${why}"
+  (None, Some(n)) => ": ${n}"
+  (None, None) => ""
+}
+
+fn listed(m: Map[String, String]) -> String = m.entries().map(fn(e: (String, String)) -> String { "${e.0} ${e.1}" }).join(", ")
+
+pub fn main() -> browser.App[Board, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
+
+fn entrant(id: String, missing: Option[String]) -> Entrant =
+  Entrant { id: id, name: id, language: "Rust", source: "bench/json/langs/${id}", build: None, note: None, missing: missing }
+
+fn timed(id: String, ns: Float) -> Timed = Timed { entrant: id, median_ns: Some(ns), missing: None, note: None }
+
+fn measure(id: String, times: Array[Timed]) -> Benchmark =
+  Benchmark { id: id, name: id, group: "read", what: "text", bytes: Some(2000000.0), note: None, times: times }
+
+// Two measured and one not; `a` is twice as fast as `b` in one, half as fast in
+// another, and level in the third.
+fn sample() -> Report = Report {
+  format: 1,
+  date: "2026-01-02",
+  commit: "0123456789abcdef",
+  uncommitted_changes: false,
+  machine: Machine { cpu: Cpu { model: "a CPU", arch: "arm64", cores: 8 }, os: "an OS" },
+  versions: Map.new(),
+  builds: Map.new(),
+  rounds: 3,
+  runs: 9,
+  entrants: [entrant("a", None), entrant("b", None), entrant("c", Some("not installed"))],
+  benchmarks: [
+    measure("one", [timed("a", 1000000.0), timed("b", 2000000.0)])
+    measure("two", [timed("a", 2000000.0), timed("b", 1000000.0)])
+    measure("three", [timed("a", 1000000.0), timed("b", 1010000.0)])
+    measure("four", [timed("a", 1000000.0)])
+  ],
+}
+
+fn listed_file(file: String) -> Listed = Listed { file: file, kind: "json", date: "2026-01-02", commit: "0123456789abcdef" }
+
+fn opened() -> Board {
+  let b = update(start(), Heard(Index(files: [listed_file("new.json"), listed_file("old.json")]))).0
+  update(b, Heard(Measured(file: "new.json", report: sample()))).0
+}
+
+test "the newest measurement is asked for" {
+  let (b, asked) = update(start(), Heard(Index(files: [listed_file("new.json"), listed_file("old.json")])))
+  assert_eq(b.file, "new.json")
+  assert_eq(asked, [browser.to_js(Fetch(file: "new.json"))])
+}
+
+test "a list with nothing in it is said" {
+  assert(update(start(), Heard(Index(files: []))).0.problem != "")
+}
+
+test "one that comes after another was picked is not shown" {
+  let b = update(opened(), Pick("old.json")).0
+  let late = update(b, Heard(Measured(file: "new.json", report: sample().with_date("late")))).0
+  assert_eq(late.report.map(fn(r: Report) -> String { r.date }), Some("2026-01-02"))
+}
+
+test "a newer format is refused, not misread" {
+  let b = update(opened(), Heard(Measured(file: "new.json", report: sample().with_format(2)))).0
+  assert(b.problem != "")
+}
+
+test "megabytes a second, and milliseconds where there is no text" {
+  let m = measure("one", [])
+  assert_eq(amount(m, 1000000.0), 2000.0)
+  assert_eq(amount(m.with_bytes(None), 2500000.0), 2.5)
+}
+
+test "the table in milliseconds, as README has them" {
+  let m = measure("one", [])
+  assert_eq((cell(m, 15480000.0, true), cell(m, 250000.0, true)), ("15.5", "0.25"))
+  let b = update(update(opened(), Turn(Numbers)).0, InTimes(true)).0
+  assert(html.render(view(b)).contains("ms, less is better"))
+}
+
+test "the first two measured are compared, and each lead is counted" {
+  let b = opened()
+  assert_eq((b.left, b.right), ("a", "b"))
+  assert_eq(tally(b, sample(), LeftWon), 1)
+  assert_eq(tally(b, sample(), RightWon), 1)
+  assert_eq(tally(b, sample(), Level), 1)
+}
+
+test "a lead is the faster one's, whichever side it is on" {
+  assert_eq(ratio(measure("one", [timed("a", 1.0), timed("b", 2.0)]), "a", "b"), Some(2.0))
+  assert_eq((lead(2.0), lead(0.5)), ("2.00×", "2.00×"))
+  assert_eq((won(2.0), won(0.5), won(1.02), won(0.98)), (LeftWon, RightWon, Level, Level))
+}
+
+test "picking the other side's entrant swaps the two" {
+  let b = update(opened(), Left("b")).0
+  assert_eq((b.left, b.right), ("b", "a"))
+}
+
+test "hiding an entrant leaves the other bars as long as they were" {
+  let b = update(opened(), Toggle("a")).0
+  let shown = html.render(view(b))
+  assert(!shown.contains("ayu-bench-ours"))
+  assert(shown.contains("width:40.0%"))
+  assert_eq(update(b, Toggle("a")).0.hidden, [])
+}
+
+test "what was not measured is said, in the notes" {
+  assert(html.render(view(opened())).contains("not installed"))
+}
+
+test "a measurement as the script writes it" {
+  let text = "{\"in\":\"ayu\",\"median_ns\":1500000.5,\"rounds_ns\":[[1,2]]}"
+  let t: Result[Timed, json.Error] = json.read(text)
+  assert_eq(t.ok(), Some(Timed { entrant: "ayu", median_ns: Some(1500000.5), missing: None, note: None }))
+}

@@ -13,7 +13,8 @@
 // did) is itself an Ayu app, site/controls, made with `browser.program(...).js(...)`:
 // it decides what the bar offers and says, and emits what this script is to
 // do; this script tells it what happened. The tour's navigation
-// (site/lessons) and the playground page (site/play) are two more.
+// (site/lessons), the playground page (site/play) and the benchmarks page
+// (site/bench) are three more.
 (function () {
   "use strict";
 
@@ -423,6 +424,39 @@
       };
     });
     tour.ready.catch(function () {});
+  }
+
+  // The benchmarks page: the app site/bench, given the list of measurements
+  // (bench-results/index.json) and each one it asks for.
+  var measured = document.getElementById("ayu-bench");
+  if (measured) {
+    var read = function (file) {
+      return fetch(new URL("bench-results/" + file, root)).then(function (response) {
+        if (!response.ok) throw new Error("no " + file);
+        return response.json();
+      });
+    };
+    var bench = startApp("bench", measured, function (message) {
+      if (message.type !== "Fetch") return;
+      var file = message.value.file;
+      read(file)
+        .then(function (report) {
+          bench.send("Measured", { file: file, report: report });
+        })
+        .catch(function () {
+          bench.send("Unread", { file: file });
+        });
+    });
+    bench.ready.catch(function (e) {
+      measured.textContent = "the benchmarks could not be shown: " + e.message;
+    });
+    read("index.json")
+      .catch(function () {
+        return { files: [] };
+      })
+      .then(function (index) {
+        bench.send("Index", { files: index.files });
+      });
   }
 
   // The playground page: an editor, the examples, and a link to the code.

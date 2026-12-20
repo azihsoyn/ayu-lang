@@ -21,6 +21,9 @@ cargo run --quiet --locked -p ayu-lang --bin ayu -- build lessons --target web \
 # And the playground page (site/play).
 cargo run --quiet --locked -p ayu-lang --bin ayu -- build play --target web \
   -o "${CARGO_TARGET_DIR:-../target}/site-play" >/dev/null
+# And the benchmarks page (site/bench).
+cargo run --quiet --locked -p ayu-lang --bin ayu -- build bench --target web \
+  -o "${CARGO_TARGET_DIR:-../target}/site-bench" >/dev/null
 cargo run --quiet --locked -p ayu-site-gen
 command=${1:-build}
 [ $# -gt 0 ] && shift

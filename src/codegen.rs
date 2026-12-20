@@ -68,6 +68,7 @@ use std::collections::{HashMap, HashSet};
 mod tail_cons;
 
 use crate::ast::{BinOp, UnOp};
+use crate::lines::Remark;
 use crate::range::Ranges;
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types, WORD_FLOAT, WORD_INT, WORD_NAN};
@@ -1529,6 +1530,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             let mut sink = func.instructions();
             if let Some(marks) = &marks {
                 marks.function(&mut sink, f.prelude, f.span);
+                if cons.is_some() {
+                    marks.remark(Remark::Loop);
+                }
             }
             ctx.trace_point(&mut sink, true);
             ctx.log_enter(&mut sink);
@@ -2239,6 +2243,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         module.section(&CustomSection {
             name: crate::lines::SECTION.into(),
             data: marks.section().into(),
+        });
+        module.section(&CustomSection {
+            name: crate::lines::REMARKS.into(),
+            data: marks.remarks().into(),
         });
     }
     // Of the program's sites, those no code written uses are idle too: the
@@ -6230,6 +6238,25 @@ impl Ctx<'_> {
     /// Notes that the code uses `site` (see `used_sites`).
     fn site(&self, site: u32) {
         self.used_sites.borrow_mut().insert(site);
+        self.remark(Remark::Check(site));
+    }
+
+    /// Runs `write`, which writes a loop as it is for when the copy before
+    /// it, without the checks, cannot run: what it costs is not told, as
+    /// the other is the one that runs.
+    fn unsaid(&self, write: impl FnOnce()) {
+        match self.marks {
+            Some(marks) => marks.unsaid(write),
+            None => write(),
+        }
+    }
+
+    /// Notes `remark` of the line the code is from, in a module that has
+    /// the marks.
+    fn remark(&self, remark: Remark) {
+        if let Some(marks) = self.marks {
+            marks.remark(remark);
+        }
     }
 
     fn helper(&self, h: u32) -> u32 {
@@ -7101,6 +7128,21 @@ impl Ctx<'_> {
     ) {
         let rc = self.rc.expect("arrays are reference counted");
         let info = |arr: Ty| self.array_info(arr);
+        if matches!(
+            op,
+            ArrayOp::Set(_)
+                | ArrayOp::Push(_)
+                | ArrayOp::Pop
+                | ArrayOp::Fill
+                | ArrayOp::Append(_)
+                | ArrayOp::AppendStr(_)
+                | ArrayOp::AppendWord(_)
+        ) && matches!(
+            args[0].kind,
+            TExprKind::Local(_) | TExprKind::Load { take: false, .. }
+        ) {
+            self.remark(Remark::Copy);
+        }
         match op {
             ArrayOp::New => {
                 self.expr(s, &args[0]);
@@ -9505,7 +9547,7 @@ impl Ctx<'_> {
                     self.labels.open(1);
                     rounds(s, &fast);
                     s.else_();
-                    rounds(s, &inner);
+                    self.unsaid(|| rounds(s, &inner));
                     self.labels.close(1);
                     s.end();
                 } else if let Some(c) = counted {
@@ -9540,7 +9582,7 @@ impl Ctx<'_> {
                     self.labels.open(1);
                     rounds(s, &fast);
                     s.else_();
-                    rounds(s, &inner);
+                    self.unsaid(|| rounds(s, &inner));
                     self.labels.close(1);
                     s.end();
                 } else {

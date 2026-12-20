@@ -20,6 +20,7 @@ pub mod coalesce;
 pub mod codegen;
 pub mod compat;
 pub mod cost;
+pub mod costs;
 #[cfg(feature = "runner")]
 pub mod counterfactual;
 #[cfg(feature = "run")]

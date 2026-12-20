@@ -6376,6 +6376,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [[<name>=]<url>]]...` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
+| `ayu check --costs` | Print which lines copy a whole array or make a check that the compiler could not leave out, and which recursions became loops (§12.7) |
 | `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows, the directories `[fs]` allows (§12.5), and the endpoints the program makes (§10.6) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
@@ -7520,6 +7521,28 @@ every line, the standard library's too, by itself:
   it is traced. `--sample` is refused with `--trace`, `--profile` and `--record`, whose
   hooks would be measured too.
 - It works on macOS and Linux, on arm64 and x86-64.
+
+**What a line still costs.** `ayu check --costs` compiles the program as `ayu build` does,
+without running it, and prints the lines of the program where the code it wrote does
+something the compiler often leaves out:
+
+```text
+main.ayu:5  let ys = xs.set(i, 1)
+    checked each time: 0 <= index < len()
+    copies the whole array: it is still used after
+main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n - 1)) }
+    a loop: the call of itself takes no stack
+```
+
+- The notes are made where the code is written, so they say what is in the module. A test
+  compares the copies with those counted in a run.
+- A copy is told where it is certain: the array is used again after the change. An array
+  that something else may hold is copied only if it is held when the line runs, which the
+  report does not say. *(later)*
+- A loop that is compiled twice, without its checks for when its bounds fit and as it is
+  written otherwise, is told by the first.
+- Only the program's own lines are in it, not those of the standard library. An `assert`
+  is not told: the program asks for it.
 
 **Sampling profilers and eBPF.** Trace points are for spans: they know Ayu's semantics
 (which call spawned which task, which contract failed). For finding where time goes,

@@ -430,6 +430,7 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut verify = false;
             let mut coverage = false;
+            let mut costs = false;
             // `--db`, and the URLs after it: `<url>`, or `name=<url>` for a
             // database with a name.
             let mut db: Option<ayu::dbcheck::Urls> = None;
@@ -440,6 +441,7 @@ fn real_main() -> Result<()> {
                     "--json" => json = true,
                     "--verify" => verify = true,
                     "--coverage" => coverage = true,
+                    "--costs" => costs = true,
                     "--db" => {
                         let urls = db.get_or_insert_default();
                         if let Some((name, url)) = rest.peek().and_then(|a| database_url(a)) {
@@ -464,6 +466,22 @@ fn real_main() -> Result<()> {
             let [input] = inputs[..] else {
                 bail!("{USAGE}")
             };
+            if costs {
+                if json || verify || coverage || db.is_some() {
+                    bail!("--costs is a report of its own: run it without other flags");
+                }
+                // The module `ayu build` makes, with the lines.
+                let program = load_to_compile(input, ayu::Mode::Build)?;
+                let options = codegen::Options {
+                    trace: false,
+                    lines: true,
+                    ..Default::default()
+                };
+                let wasm = ayu::generate_with(&program, options);
+                let sources = ayu::hot_lines::Sources::load(Path::new(input));
+                print!("{}", ayu::costs::report(&sources, &program.sites, &wasm));
+                return Ok(());
+            }
             let mut files = Vec::new();
             let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {

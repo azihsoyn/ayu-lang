@@ -8,11 +8,25 @@
 //! another size with the marks, by 28 bytes at most. No other code has a `nop`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use wasm_encoder::InstructionSink;
 
 pub const SECTION: &str = "ayu:lines";
+
+/// What the compiler could not leave out, by line (see [`Remark`]).
+pub const REMARKS: &str = "ayu:remarks";
+
+/// Something a line costs each time it runs, or no longer does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Remark {
+    /// The check of this site ([`crate::typeck::Site`]) is made.
+    Check(u32),
+    /// The array to change is still used after, so all of it is copied.
+    Copy,
+    /// The function, which calls itself last, is a loop.
+    Loop,
+}
 
 /// The file of a line of the prelude, whose lines are those of
 /// [`crate::PRELUDE`].
@@ -39,6 +53,10 @@ pub struct Marks {
     call: Cell<u32>,
     /// Whether the function is the prelude's, whose spans do not say so.
     prelude: Cell<bool>,
+    /// By the number of the line.
+    remarks: RefCell<BTreeSet<(u32, Remark)>>,
+    /// Whether remarks are left out (see [`Marks::unsaid`]).
+    quiet: Cell<bool>,
 }
 
 impl Marks {
@@ -98,6 +116,33 @@ impl Marks {
         }
     }
 
+    /// Notes `remark` of the line the code is from.
+    pub fn remark(&self, remark: Remark) {
+        if self.at.get() != 0 && !self.quiet.get() {
+            self.remarks.borrow_mut().insert((self.at.get(), remark));
+        }
+    }
+
+    /// Runs `write`, of whose code no remark is made.
+    pub fn unsaid(&self, write: impl FnOnce()) {
+        let before = self.quiet.replace(true);
+        write();
+        self.quiet.set(before);
+    }
+
+    /// A line for each remark: the number of its line, and what it is.
+    pub fn remarks(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (at, remark) in self.remarks.borrow().iter() {
+            out += &match remark {
+                Remark::Check(site) => format!("{at}\tcheck\t{site}\n"),
+                Remark::Copy => format!("{at}\tcopy\t0\n"),
+                Remark::Loop => format!("{at}\tloop\t0\n"),
+            };
+        }
+        out.into_bytes()
+    }
+
     /// A line for each number: the file, the line, and the number of the
     /// call it is expanded in.
     pub fn section(&self) -> Vec<u8> {
@@ -115,12 +160,14 @@ pub struct Lines {
     /// Where each run of instructions starts, sorted, and its line's number.
     starts: Vec<(u32, u32)>,
     lines: Vec<(Line, u32)>,
+    remarks: Vec<(u32, Remark)>,
 }
 
 impl Lines {
     pub fn of_module(wasm: &[u8]) -> Option<Lines> {
         let mut starts = Vec::new();
         let mut lines = None;
+        let mut remarks = Vec::new();
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             match payload.ok()? {
                 wasmparser::Payload::CodeSectionEntry(body) => {
@@ -145,20 +192,42 @@ impl Lines {
                     let text = std::str::from_utf8(c.data()).ok()?;
                     lines = Some(text.lines().map(line).collect::<Option<_>>()?);
                 }
+                wasmparser::Payload::CustomSection(c) if c.name() == REMARKS => {
+                    for l in std::str::from_utf8(c.data()).ok()?.lines() {
+                        let mut f = l.split('\t');
+                        let (at, what, site) = (f.next()?, f.next()?, f.next()?);
+                        let remark = match what {
+                            "check" => Remark::Check(site.parse().ok()?),
+                            "copy" => Remark::Copy,
+                            _ => Remark::Loop,
+                        };
+                        remarks.push((at.parse().ok()?, remark));
+                    }
+                }
                 _ => {}
             }
         }
         Some(Lines {
             starts,
             lines: lines?,
+            remarks,
         })
+    }
+
+    /// The remarks, each with its line and those of the calls it is
+    /// expanded in, the innermost first.
+    pub fn remarks(&self) -> impl Iterator<Item = (Vec<Line>, Remark)> + '_ {
+        self.remarks.iter().map(|(id, r)| (self.of(*id), *r))
     }
 
     /// The lines of the instruction at `offset` in the module: its own, then
     /// those of the calls it is expanded in, the innermost first.
     pub fn at(&self, offset: u32) -> Vec<Line> {
         let i = self.starts.partition_point(|(at, _)| *at <= offset);
-        let mut id = i.checked_sub(1).map_or(0, |i| self.starts[i].1);
+        self.of(i.checked_sub(1).map_or(0, |i| self.starts[i].1))
+    }
+
+    fn of(&self, mut id: u32) -> Vec<Line> {
         let mut found = Vec::new();
         // A call's number is smaller than those of the lines in it.
         while let Some(&(line, call)) = (id as usize).checked_sub(1).and_then(|i| self.lines.get(i))

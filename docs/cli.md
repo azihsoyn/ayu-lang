@@ -121,6 +121,9 @@ ayu check <program> [--json] [--verify] [--coverage] [--db [[<name>=]<url>]]...
                                                DATABASE_URL, without running it; one that
                                                has a name is <name>=<url>, or at
                                                <NAME>_DATABASE_URL)
+ayu check <program> --costs                   (which lines copy a whole array or make a
+                                               check that the compiler could not leave
+                                               out, and which recursions became loops)
 ```
 
 ## ayu diff

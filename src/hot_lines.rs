@@ -46,7 +46,7 @@ impl Sources {
     }
 
     /// Whether the line is the program's, not the standard library's.
-    fn ours(&self, l: &Line) -> bool {
+    pub(crate) fn ours(&self, l: &Line) -> bool {
         l.file != PRELUDE_FILE
             && self
                 .files
@@ -55,7 +55,7 @@ impl Sources {
     }
 
     /// The line as `file:line`, and its text.
-    fn show(&self, l: &Line) -> (String, &str) {
+    pub(crate) fn show(&self, l: &Line) -> (String, &str) {
         let at = l.line as usize;
         if l.file == PRELUDE_FILE {
             let (name, line) = crate::prelude_place(at).unwrap_or(("?", 0));

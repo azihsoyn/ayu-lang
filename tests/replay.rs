@@ -322,6 +322,8 @@ pub fn main() with Stdio, Db, Env {
       Ok(n) => print("inserted ${n}")
       Err(db.Unique(c)) => print("taken: ${c}")
       Err(db.Cancelled) => print("cancelled")
+      Err(db.Connect(why)) => print("not sent: ${why}")
+      Err(db.Lost(why)) => print("may have run: ${why}")
       Err(e) => print("failed: ${e}")
     }
     Err(e) => print("no database: ${e}")
@@ -382,6 +384,39 @@ fn a_unique_violation_takes_the_unique_branch() {
         report.contains(r#"| failed: relation "users" does not exist (42P01)"#),
         "{report}"
     );
+    // A connection lost under a statement is not one that could not be made:
+    // the statement may have run. The server's word that it is going away is
+    // the same.
+    for (error, said) in [
+        (
+            r#"{"kind":"connect","message":"refused"}"#,
+            "| not sent: refused",
+        ),
+        (
+            r#"{"kind":"connect","code":"57P03","message":"starting up"}"#,
+            "| not sent: starting up",
+        ),
+        (
+            r#"{"kind":"connection","message":"connection closed"}"#,
+            "| may have run: connection closed",
+        ),
+        (
+            r#"{"kind":"query","code":"57P01","message":"shutting down"}"#,
+            "| may have run: shutting down",
+        ),
+        (
+            r#"{"kind":"query","code":"08006","message":"failure"}"#,
+            "| may have run: failure",
+        ),
+    ] {
+        let report = dir.ok(&[
+            "replay",
+            &rec,
+            "--inject",
+            &format!("db.exec=error:{error}"),
+        ]);
+        assert!(report.contains(said), "{error}: {report}");
+    }
     let err = dir.fails(&["replay", &rec, "--inject", "db.open=unique"]);
     assert!(err.contains("db.open cannot return `unique`"), "{err}");
     let err = dir.fails(&["replay", &rec, "--override", "db.exec=many"]);

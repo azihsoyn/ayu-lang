@@ -352,7 +352,8 @@ assert.deepEqual(opened, [
 ]);
 console.log("ok  the tour's navigation, an Ayu app");
 
-// The benchmarks page (site/bench) reads every measurement the site has.
+// The benchmarks pages (site/bench) read every measurement the site has, and
+// each kind has its page.
 const results = join(built, "..", "bench-results");
 if (existsSync(join(results, "index.json"))) {
   const wanted = [];
@@ -362,7 +363,9 @@ if (existsSync(join(results, "index.json"))) {
   const { files } = JSON.parse(readFileSync(join(results, "index.json"), "utf8"));
   board.send({ type: "Index", value: { files } });
   assert.deepEqual(wanted, [{ type: "Fetch", value: { file: files[0].file } }]);
-  for (const { file } of files) {
+  for (const { file, kind } of files) {
+    const page = readFileSync(join(built, "..", "benchmarks", `${kind}.md`), "utf8");
+    assert.ok(page.includes(`data-kind="${kind}"`), `${file}: no page for ${kind}`);
     const each = await ayu.start(readFileSync(join(built, "bench.wasm")), null, { onEmit: () => {} });
     const report = JSON.parse(readFileSync(join(results, file), "utf8"));
     each.send({ type: "Index", value: { files: [{ file, kind: report.kind, date: report.date, commit: report.commit }] } });

@@ -226,6 +226,35 @@ test "every length" {
   assert_eq(wrong, "")
 }
 
+// `json.parse` looks at eight bytes of a whole number where they are there:
+// with enough after it, and with one byte too few.
+test "parse reads the same with room for a word and without" {
+  var wrong = ""
+  for n in 1..23 {
+    for of in ["9999999999999999999999", "1234567890123456789012", "1000000000000000000000", "0123456789012345678901"] {
+      for sign in ["", "-"] {
+        for end in ["", ".5", "e2", "E2", ".", "e", "/", ":", "x", "-", "é"] {
+          let t = sign + of.substring(0, n) + end
+          let want = json.parse(t).ok()
+          for after in 0..10 {
+            let got = match json.parse("[" + t + " ".repeat(after) + "]") {
+              Ok(json.Array(xs)) => xs.get(0)
+              _ => None
+            }
+            if got != want {
+              wrong = wrong + " " + t
+            }
+          }
+          if end == "" && n < 19 && (n == 1 || !of.starts_with("0")) && want != t.to_int().map(fn(x: Int) -> json.Value { json.Int(x) }) {
+            wrong = wrong + " " + t
+          }
+        }
+      }
+    }
+  }
+  assert_eq(wrong, "")
+}
+
 test "what is not a whole number, or not a number" {
   var wrong = ""
   for t in ["0", "-0", "00", "-00", "01", "-01", "0000001", "1e2", "1E2", "12e0", "123456e1", "1.0", "1.5", "0.0", "1234567.0", "-", "--1", "+1", "1-", "1_0", "1 2", "", "1e", "1.", ".5", "9223372036854775807", "9223372036854775808", "-9223372036854775808", "-9223372036854775809"] {
@@ -268,7 +297,7 @@ test "a byte that is no digit, at each place" {
 }
 "#,
     );
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 5);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

@@ -1547,6 +1547,33 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
   }
   var i = first + 1
   var n = one
+  // Two digits and then a point are told without the loop too (`-65.6136`).
+  let third = byte(b, first + 2)
+  if third == 46 && one > 0 && is_digit(after) {
+    return fraction(b, start, first + 2, one * 10 + after - 48, negative)
+  }
+  // From three digits on, up to seven at once, with what follows them, or the
+  // first eight, where there is room for a word (see `digit_run` and
+  // `digits_of`).
+  if is_digit(third) && first + 8 <= b.len() {
+    let w = b.raw_word(first)
+    let k = digit_run(w)
+    if k > 0 && k < 8 {
+      let c = w.shift_right_unsigned(8 * k).bit_and(255)
+      if one == 0 || c == 101 || c == 69 {
+        return any_number(b, start)
+      }
+      let m = digits_of(w, k)
+      if c == 46 {
+        return fraction(b, start, first + k, m, negative)
+      }
+      return Ok(Parsed { value: Int(if negative { -m } else { m }), next: first + k })
+    }
+    if k == 8 {
+      n = digits_of(w, 8)
+      i = first + 8
+    }
+  }
   // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
   while i - first < 18 && n < 100000000000000000
     invariant first <= i && i <= b.len() && 0 <= n

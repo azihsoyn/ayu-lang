@@ -104,12 +104,12 @@ fn fixes_are_applied_until_none_is_left() {
 }
 
 /// The `with` clause is found after the parameters: a function may be called `with`
-/// (SPEC §3), and a parameter's type may have a clause of its own.
+/// (SPEC §3), and the type of a parameter or of the result may have a clause of its own.
 #[test]
 fn the_fix_of_an_unused_capability_is_in_its_own_clause() {
     let dir = project(
         "with",
-        "fn with(x: Int) -> Int with Net = x\n\nfn twice(f: fn(Int) -> Int with Stdio) -> Int with Stdio, Net = f(f(1))\n\npub fn main() with Stdio, Net {\n  print(with_one())\n  print(twice(fn(n) {\n    print(n)\n    n\n  }))\n}\n\nfn with_one() -> Int with Net = 1\n",
+        "fn with(x: Int) -> Int with Net = x\n\nfn twice(f: fn(Int) -> Int with Stdio) -> Int with Stdio, Net = f(f(1))\n\npub fn main() with Stdio, Net {\n  print(with_one())\n  print(twice(fn(n) {\n    print(n)\n    n\n  }))\n}\n\nfn with_one() -> Int with Net = 1\n\nfn made() -> (fn(Int) -> Int with Stdio) with Net = fn(n) { n }\n\nfn bare() -> fn(Int) -> Int with Stdio with Stdio, Net {\n  // with a comment\n  print(1)\n  fn(n) { n }\n}\n\nfn last() -> Int with Stdio, Net = bare()(made()(1))\n",
         None,
     );
     let findings = lint::lint(&dir).unwrap();
@@ -119,6 +119,8 @@ fn the_fix_of_an_unused_capability_is_in_its_own_clause() {
         "fn with(x: Int) -> Int = x\n",
         "fn twice(f: fn(Int) -> Int with Stdio) -> Int with Stdio = f(f(1))\n",
         "fn with_one() -> Int = 1\n",
+        "fn made() -> (fn(Int) -> Int with Stdio) = fn(n) { n }\n",
+        "fn bare() -> fn(Int) -> Int with Stdio with Stdio {\n",
     ] {
         assert!(fixed.contains(line), "{line}\n{fixed}");
     }

@@ -20,5 +20,8 @@ simd-json = "0.17"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 mimalloc = { version = "0.1.52", default-features = false }
 
+# As kostya/benchmarks builds its Rust programs.
 [profile.release]
 opt-level = 3
+lto = true
+codegen-units = 1

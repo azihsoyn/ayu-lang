@@ -6,7 +6,7 @@ bench/README.md.
     python3 bench/other/compare.py [--runs N] [name...]
 
 The first tables, of the programs and of JSON, have each language as it is
-usually run: Ayu and Rust from `ayu-bench`, Go from `go/`, MoonBit from
+usually run: Ayu from `ayu-bench`, Rust from `rust/`, Go from `go/`, MoonBit from
 `moonbit/`, built for native. The last is the same programs compiled to Wasm
 and run by the `wasmtime` command: Rust (`rust/`, for wasm32-wasip1), Go
 (GOOS=wasip1) and MoonBit (its `wasm` target, which always runs every
@@ -125,7 +125,10 @@ def main():
     programs = [b for b in ayu if not b["name"].startswith("json_")]
     documents = [b for b in ayu if b["name"].startswith("json_")]
     ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
-    rust = {b["name"]: (b["result"], b["native_ms"]) for b in ayu}
+    # The same functions as `ayu-bench` runs, built with Rust's best settings.
+    if not build(["cargo", "build", "--release", "--quiet"], HERE / "rust"):
+        sys.exit("the Rust versions did not build")
+    rust = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
     go = lines(["go", "run", ".", *args], HERE / "go") if shutil.which("go") else {}
     moonbit = {}
     if programs and shutil.which("moon"):

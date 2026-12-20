@@ -400,7 +400,8 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.ESpawn(g, tmp, xs) => spawned(cx, c, g, tmp, xs),
   ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),
-  ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if built_at(cx, e).is_some() => as_word(cx, c.i32_const(built_at(cx, e).unwrap_or(0)), e.ty),
+  // (Not where memory waits to be used again: the value is made in that.)
+  ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if cx.reuse.is_none() && built_at(cx, e).is_some() => as_word(cx, c.i32_const(built_at(cx, e).unwrap_or(0)), e.ty),
   ir.EAlloc(_, Some(tag), Nil) if is_word(cx.w.drops.words, e.ty) => c.i32_const(cx.w.statics.empty.get_or(tag, 0)).i64_extend_i32_u(),
   ir.EAlloc(tmp, Some(tag), Cons(x, _)) if is_word(cx.w.drops.words, e.ty) => word_alloc(cx, c, e.ty, tag, x, cx.locals.at(tmp)),
   ir.EAlloc(tmp, tag, xs) => {

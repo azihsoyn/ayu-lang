@@ -15,7 +15,7 @@ fn example_tests_pass() {
 fn tests_are_left_out_of_normal_builds() {
     let src = "pub fn one() -> Int = 1\ntest \"one\" { assert_eq(one(), 1) }";
     assert!(test_names(&wasm(src)).is_empty());
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     assert_eq!(test_names(&wasm), ["one"]);
     // `test` starts an item, so it is no name (SPEC §3).
     let err = ayu::compile("pub fn test(x: Int) -> Int = x").unwrap_err();

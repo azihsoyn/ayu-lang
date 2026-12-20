@@ -51,7 +51,7 @@ fn shout(s: String) -> String
 
 #[test]
 fn ayu_test_measures_each_cost() {
-    let wasm = ayu::compile_tests(SRC).unwrap();
+    let wasm = common::tests_wasm(SRC);
     let results: Vec<(String, bool)> = ayu::runtime::run_tests(&wasm, "")
         .into_iter()
         .map(|r| (r.name, r.failure.is_none()))

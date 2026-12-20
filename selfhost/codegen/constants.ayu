@@ -119,5 +119,46 @@ fn object_of(p: ir.Program, l: Layout, f: Int, e: ir.Expr, head: Bytes, xs: List
   (Layout { words: l.words, statics: with_built(now.statics, place_key(f, e.id), at, before.concat(whole)), values: now.values }, Some(at))
 }
 
-// With the constants among the functions `live`.
-fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(Layout { words: words_of(p.globals), statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics
+// With the cells that the functions `live` make for cases of a word whose field
+// is a `Bool`, a `Char` or an `Int` literal (`Bool(true)` of `json.Value`): one
+// for all that are equal, by the tag and the bits of the field.
+fn cells_added(s: Statics, words: Map[Int, Word], p: ir.Program, live: Array[Int]) -> Statics {
+  if words.is_empty() {
+    return s
+  }
+  let start: (Statics, Map[String, Int]) = (s, Map.new())
+  live.fold(start, fn(from: (Statics, Map[String, Int]), i: Int) -> (Statics, Map[String, Int]) {
+    ir.roots(p.funcs.at(i)).fold(from, fn(begun: (Statics, Map[String, Int]), e: ir.Expr) -> (Statics, Map[String, Int]) {
+      ir.each(e, begun, fn(now: (Statics, Map[String, Int]), x: ir.Expr) -> (Statics, Map[String, Int]) {
+        match same_cell(words, x) {
+          Some((tag, bits)) => cell_added(now.0, now.1, place_key(i, x.id), tag, bits),
+          None => now,
+        }
+      })
+    })
+  }).0
+}
+
+// The tag and the field of the cell that `e` makes, if it is always the same.
+fn same_cell(words: Map[Int, Word], e: ir.Expr) -> Option[(Int, Int)] = match e.kind {
+  ir.EAlloc(_, Some(tag), Cons(x, Nil)) if is_word(words, e.ty) && !in_words(words, e.ty, Some(tag)) => match x.kind {
+    ir.EBool(_) | ir.EChar(_) | ir.EInt(_) => constant_bits(x, x.ty).map(fn(bits: Int) -> (Int, Int) { (tag, bits) }),
+    _ => None,
+  },
+  _ => None,
+}
+
+fn cell_added(s: Statics, cells: Map[String, Int], key: Int, tag: Int, bits: Int) -> (Statics, Map[String, Int]) {
+  let name = "${tag} ${bits}"
+  match cells.get(name) {
+    Some(at) => return (with_built(s, key, at, s.data), cells),
+    None => {},
+  }
+  let object = number_of_bytes(number_of_bytes(Bytes.new(), tag, ir.field_base(Some(tag))), bits, ir.slot())
+  let (before, at) = opened(s.data, object.len())
+  (with_built(s, key, at, before.concat(object)), cells.insert(name, at))
+}
+
+// With the constants among the functions `live`, and their cells that are always
+// the same.
+fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = cells_added(live.fold(Layout { words: words_of(p.globals), statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics, words_of(p.globals), p, live)

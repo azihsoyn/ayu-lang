@@ -184,7 +184,7 @@ test "an unbuffered send nobody takes gives Err" with Spawn {
   assert(t.join().unwrap_or(Ok(())).is_err())
 }
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     for preemptions in [None, Some(2)] {
         let results = ayu::runtime::run_tests_with(
             &wasm,
@@ -276,7 +276,7 @@ test "a deadline cancels a select" with Spawn, Clock {
   assert_eq(r, Ok("cancelled"))
 }
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let start = std::time::Instant::now();
     for preemptions in [None, Some(2)] {
         let results = ayu::runtime::run_tests_with(
@@ -319,7 +319,7 @@ test "without threads" with Clock, Stdio {
   print("${start} ${Time.now().since(start)} ${m.elapsed()}")
 }
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let start = std::time::Instant::now();
     let run = |seed| {
         ayu::runtime::run_tests_with(
@@ -604,7 +604,7 @@ fn systematic_runs_find_the_fewest_preemptions_and_replay_them() {
     let key = r.schedule.expect("a failing path");
     assert_eq!(r.complete, None);
     // The path replays the failure.
-    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let wasm = common::tests_wasm(SCHEDULED);
     let again = ayu::runtime::run_tests_with(
         &wasm,
         "order",
@@ -629,7 +629,7 @@ test "sum" with Spawn {
   assert_eq(c.recv().unwrap_or(0) + c.recv().unwrap_or(0), 3)
 }
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let run = |preemptions, explore| {
         ayu::runtime::run_tests_with(
             &wasm,
@@ -657,7 +657,7 @@ test "sum" with Spawn {
 fn normal_builds_do_not_use_the_scheduler() {
     let src = "pub fn f() -> Int with Spawn { let c = chan(1); let _ = c.send(1); c.recv().unwrap_or(0) }";
     assert!(!imports(&wasm(src)).iter().any(|(m, _)| m == "ayu:sched"));
-    let test_build = ayu::compile_tests(src).unwrap();
+    let test_build = common::tests_wasm(src);
     assert!(imports(&test_build).iter().any(|(m, _)| m == "ayu:sched"));
 }
 
@@ -741,7 +741,7 @@ fn reference_counting_across_threads() {
 #[test]
 fn reference_counting_on_explored_schedules() {
     let src = std::fs::read_to_string("tests/data/rc_threads.ayu").unwrap();
-    let wasm = ayu::compile_tests(&src).unwrap();
+    let wasm = common::tests_wasm(&src);
     let r = ayu::runtime::run_tests_with(
         &wasm,
         "",
@@ -904,7 +904,7 @@ test "waits for a failed task" with Spawn {
   assert_eq(c.recv(), Ok(1))
 }
 "#;
-    let wasm = ayu::compile_tests(src).unwrap();
+    let wasm = common::tests_wasm(src);
     let r = ayu::runtime::run_tests_with(
         &wasm,
         "",
@@ -931,7 +931,7 @@ fn select_receives_from_whichever_channel_is_ready() {
     let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
     assert_eq!(out, ["306", "nothing", "got 7", "6"]);
     // The same under many schedules of the deterministic scheduler.
-    let test_build = ayu::compile_tests(&src).unwrap();
+    let test_build = common::tests_wasm(&src);
     let results = ayu::runtime::run_tests_with(
         &test_build,
         "",
@@ -1145,7 +1145,7 @@ fn closing_channels() {
     let src = std::fs::read_to_string("tests/data/close.ayu").unwrap();
     let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
     assert_eq!(out, ["5050", "30", "ayu koi ", "ayu", "koi"]);
-    let test_build = ayu::compile_tests(&src).unwrap();
+    let test_build = common::tests_wasm(&src);
     let results = ayu::runtime::run_tests_with(
         &test_build,
         "",

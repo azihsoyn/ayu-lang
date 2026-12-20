@@ -81,6 +81,42 @@ test "cases" {
 }
 "#;
 
+// The tests that `ayu test` writes itself, for `same as` and `cost`.
+const OWN: &str = r#"
+enum Side { Left, Right }
+impl Arbitrary for Side {
+  fn arbitrary() -> Side = if Bool.arbitrary() { Left } else { Right }
+  fn written(self) -> String = match self { Left => "Left", Right => "Right" }
+}
+
+fn clamp_reference(x: Int) -> Int = if x < 0 { 0 } else if x > 100 { 100 } else { x }
+fn clamp(x: Int) -> Int
+  same as clamp_reference
+= if x < 0 { 0 } else if x >= 100 { 99 } else { x }
+
+fn half_reference(x: Float, s: Side) -> Float = match s { Left => x / 2.0, Right => x }
+fn half(x: Float, s: Side) -> Float
+  same as half_reference
+= match s { Left => x * 0.5, Right => x }
+
+fn down_reference(x: Int) -> Int = x - 1
+fn down(x: Int) -> Int
+  requires x > 10
+  requires x < 1000
+  same as down_reference
+= if x > 10 && x < 1000 { x - 1 } else { 0 }
+
+fn above[T: Ord](xs: List[T], by: T) -> Int
+  cost n where n = xs.len()
+= xs.fold(0, fn(a: Int, x: T) -> Int { if x > by { a + 1 } else { a } })
+
+// The program's own, not the prelude's that the test of a `cost` calls.
+fn gen_run_once(n: Int) -> Int = n
+
+test "below" { assert_eq(clamp(-5), gen_run_once(0)) }
+test "at the top" { assert_eq(clamp(100), 99) }
+"#;
+
 const HELPERS: &str = r#"
 test "sets the environment" with Env, Clock, Test {
   each case {
@@ -235,6 +271,7 @@ fn tests_agree() {
         ("plain", PLAIN, 6),
         ("cases", CASES, 11),
         ("inputs", INPUTS, 6),
+        ("own", OWN, 6),
         ("helpers", HELPERS, 3),
     ] {
         let made = tests_by_selfhost(name, src);

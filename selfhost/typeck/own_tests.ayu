@@ -1,0 +1,154 @@
+// The tests that `ayu test` writes itself (SPEC §7.1): one for each `same
+// as f` and each `cost` of the main package, as `add_same_as_tests` and
+// `add_cost_tests` in `src/lib.rs` write them.
+
+import "parser"
+
+// The types the program gives `Arbitrary`, by name.
+fn arbitrary_types(items: List[parser.Item]) -> Map[String, Bool] = items.fold(Map.new(), fn(own: Map[String, Bool], it: parser.Item) -> Map[String, Bool] {
+  match it {
+    parser.ImplItem(i) => match (i.trait_ref, i.self_ty) {
+      (Some(t), parser.TNamed(name, Nil, _)) if t.name == "Arbitrary" => own.insert(name, true),
+      _ => own,
+    },
+    _ => own,
+  }
+})
+
+// Whether a test can make a value of the type: the prelude gives it
+// `Arbitrary`, or the program does.
+fn generated_type(t: parser.TypeExpr, own: Map[String, Bool]) -> Bool = match t {
+  parser.TNamed(name, args, _) => match (name, args.len()) {
+    ("Int", 0) | ("Float", 0) | ("Float32", 0) | ("Bool", 0) | ("Char", 0) | ("String", 0) => true,
+    ("Array", 1) | ("List", 1) | ("Option", 1) | ("Result", 2) | ("Tuple2", 2) | ("Tuple3", 3) => args.all(fn(a: parser.TypeExpr) -> Bool { generated_type(a, own) }),
+    (_, 0) => own.contains(name),
+    _ => false,
+  },
+  _ => false,
+}
+
+// `items` with those tests after them.
+fn with_own_tests(items: List[parser.Item]) -> List[parser.Item] {
+  let own = arbitrary_types(items)
+  let mine = items.fold(Map.new(), fn(names: Map[String, Bool], it: parser.Item) -> Map[String, Bool] {
+    match it {
+      parser.FnItem(f) if f.package == "" && f.owner.is_none() => names.insert(f.name, true),
+      _ => names,
+    }
+  })
+  let same = made_for(items, "same", fn(f: parser.FnDecl, c: parser.Contract) -> Option[parser.Item] { same_as_test(f, c, own) })
+  let cost = made_for(items, "cost", fn(f: parser.FnDecl, c: parser.Contract) -> Option[parser.Item] { cost_test(f, c, own, mine) })
+  cat(items, cat(same, cost))
+}
+
+// What `test` makes of each function of the main package that has a
+// contract of that kind.
+fn made_for(items: List[parser.Item], kind: String, test_of: fn(parser.FnDecl, parser.Contract) -> Option[parser.Item]) -> List[parser.Item] {
+  var out: Array[parser.Item] = []
+  for it in items {
+    match it {
+      parser.FnItem(f) if f.package == "" && f.owner.is_none() => match f.contracts.find(fn(c: parser.Contract) -> Bool { c.kind == kind }).and_then(fn(c: parser.Contract) -> Option[parser.Item] { test_of(f, c) }) {
+        Some(made) => out = out.push(made),
+        None => {},
+      },
+      _ => {},
+    }
+  }
+  out.to_list()
+}
+
+// The test `name`, with `params` as its inputs.
+fn own_test(name: String, params: List[parser.Param], stmts: List[parser.Stmt], span: parser.Span) -> parser.Item = parser.FnItem(parser.FnDecl {
+  name: "test ${parser.quote(name)}",
+  generics: Nil,
+  bounds: Nil,
+  owner: None,
+  effect_params: Nil,
+  public: false,
+  package: "",
+  params: params,
+  ret: None,
+  effects: Nil,
+  contracts: Nil,
+  test_name: Some(name),
+  cases: Nil,
+  attrs: Nil,
+  body: parser.Expr { kind: parser.EBlock(parser.Block { stmts: stmts, tail: None, span: span }), span: span },
+  span: span,
+})
+
+// Calls the function with inputs that its `requires` allow, which compares
+// it with the other one.
+fn same_as_test(f: parser.FnDecl, same: parser.Contract, own: Map[String, Bool]) -> Option[parser.Item] {
+  let made = f.params.all(fn(p: parser.Param) -> Bool { p.name.chars().get(0).map(fn(c: Char) -> Bool { c >= 'a' && c <= 'z' }).unwrap_or(false) && generated_type(p.ty, own) })
+  if !f.generics.is_empty() || !f.effects.is_empty() || !made {
+    return None
+  }
+  let span = same.span
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: span } }
+  let value = ex(parser.ECall(f.name, f.params.map(fn(p: parser.Param) -> parser.Expr { ex(parser.EVar(p.name)) })))
+  let call = parser.SLet(parser.LetStmt { name: "_", mutable: false, ty: None, value: value, span: span })
+  let allowed = f.contracts.fold(None, fn(all: Option[parser.Expr], c: parser.Contract) -> Option[parser.Expr] {
+    if c.kind != "requires" {
+      return all
+    }
+    match all {
+      Some(before) => Some(ex(parser.EBinary("&&", before, c.expr))),
+      None => Some(c.expr),
+    }
+  })
+  let stmt = match allowed {
+    Some(cond) => parser.SExpr(ex(parser.EIf(cond, parser.Block { stmts: Cons(call, Nil), tail: None, span: span }, None))),
+    None => call,
+  }
+  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: p.ty, span: span, labelled: p.labelled } })
+  Some(own_test("same as ${same.text}: ${f.name}", params, Cons(stmt, Nil), span))
+}
+
+// `t` with `Int` for each type parameter.
+fn with_ints(t: parser.TypeExpr, generics: List[String]) -> parser.TypeExpr = match t {
+  parser.TNamed(name, Nil, span) if generics.any(fn(g: String) -> Bool { g == name }) => parser.TNamed("Int", Nil, span),
+  parser.TNamed(name, args, span) => parser.TNamed(name, args.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { with_ints(a, generics) }), span),
+  other => other,
+}
+
+// Calls the function with inputs of three sizes: `assert_scales` decides
+// whether its work grows as the clause says. `mine` has the functions of the
+// program, which the prelude's of such a name are not.
+fn cost_test(f: parser.FnDecl, c: parser.Contract, own: Map[String, Bool], mine: Map[String, Bool]) -> Option[parser.Item] {
+  let (growth, param) = match cost_of(f, c) {
+    Ok(found) => found,
+    Err(_) => return None,
+  }
+  let types = f.params.map(fn(p: parser.Param) -> parser.TypeExpr { with_ints(p.ty, f.generics) })
+  if !types.all(fn(t: parser.TypeExpr) -> Bool { generated_type(t, own) }) {
+    return None
+  }
+  let span = c.span
+  let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: span } }
+  let prelude = fn(name: String, args: List[parser.Expr]) -> parser.Expr { ex(parser.ECall(if mine.contains(name) { prefix() + name } else { name }, args)) }
+  let inputs = f.params.zip(types).filter(fn(x: (parser.Param, parser.TypeExpr)) -> Bool { x.0.name != param }).map(fn(x: (parser.Param, parser.TypeExpr)) -> parser.Stmt {
+    parser.SLet(parser.LetStmt { name: x.0.name, mutable: false, ty: Some(x.1), value: prelude("gen_input", Cons(ex(parser.EStr(x.0.name)), Nil)), span: span })
+  })
+  let int = parser.TNamed("Int", Nil, span)
+  let sized_type = f.params.zip(types).find(fn(x: (parser.Param, parser.TypeExpr)) -> Bool { x.0.name == param }).map(fn(x: (parser.Param, parser.TypeExpr)) -> parser.TypeExpr { x.1 }).unwrap_or(int)
+  let size = ex(parser.EVar("size"))
+  let made = match sized_type {
+    parser.TNamed("Array", _, _) => prelude("gen_sized_array", Cons(size, Nil)),
+    parser.TNamed("List", _, _) => prelude("gen_sized_list", Cons(size, Nil)),
+    parser.TNamed("String", _, _) => prelude("gen_sized_string", Cons(size, Nil)),
+    _ => size,
+  }
+  let closure = fn(name: String, takes: parser.TypeExpr, gives: Option[parser.TypeExpr], body: parser.Expr) -> parser.Expr {
+    ex(parser.ELambda(Cons(parser.LambdaParam { name: name, ty: Some(takes), span: span }, Nil), gives, Nil, body))
+  }
+  let call = ex(parser.ECall(f.name, f.params.map(fn(p: parser.Param) -> parser.Expr { ex(parser.EVar(p.name)) })))
+  let args = [
+    ex(parser.ECtor(growth, Nil))
+    ex(parser.ELabelled("from", ex(parser.EInt(64))))
+    ex(parser.ELabelled("make", closure("size", int, Some(sized_type), made)))
+    ex(parser.ELabelled("run", closure(param, sized_type, None, call)))
+  ]
+  let measured = parser.SExpr(prelude("assert_scales", args.to_list()))
+  Some(own_test("cost ${c.text}: ${f.name}", Nil, Cons(parser.SExpr(prelude("gen_run_once", Nil)), inputs.append(measured)), span))
+}

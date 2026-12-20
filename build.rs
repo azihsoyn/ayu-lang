@@ -1,9 +1,10 @@
 //! What a runner says about itself (`src/exe.rs`): the target it is built for,
 //! and the Wasmtime version, whose compiled code only that version loads.
-//! And the prelude, written in pieces (`src/prelude/*.ayu`), as one text.
+//! The version that `ayu version` prints. And the prelude, written in pieces (`src/prelude/*.ayu`), as one text.
 
 fn main() {
     prelude();
+    version();
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
     let target = std::env::var("TARGET").unwrap_or_default();
@@ -23,6 +24,23 @@ fn main() {
         .map(|(_, c)| format!("+{}", &c[..c.len().min(8)]))
         .unwrap_or_default();
     println!("cargo:rustc-env=AYU_WASMTIME={version}{commit}");
+}
+
+/// `AYU_VERSION`: the package's version with what `AYU_RELEASE` says, the
+/// date and the commit of a release (`0.0.1-20261220-abc1234`,
+/// .github/workflows/release.yml), or with `dev`.
+fn version() {
+    println!("cargo:rerun-if-env-changed=AYU_RELEASE");
+    let release = std::env::var("AYU_RELEASE").unwrap_or_default();
+    let release = if release.is_empty() { "dev" } else { &release };
+    assert!(
+        release
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        "AYU_RELEASE is letters, digits and `-`: {release}"
+    );
+    let package = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    println!("cargo:rustc-env=AYU_VERSION={package}-{release}");
 }
 
 /// `src/prelude/*.ayu` in the order of their names, a blank line between

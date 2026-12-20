@@ -71,7 +71,7 @@ pub fn compiler() -> String {
             .map_or(0, |d| d.as_nanos());
         (m.len(), time)
     });
-    format!("{} {len} {time}", env!("CARGO_PKG_VERSION"))
+    format!("{} {len} {time}", env!("AYU_VERSION"))
 }
 
 fn key(unit: &Path) -> String {

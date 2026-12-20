@@ -5010,7 +5010,7 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
 **Markup.** A view can be written in the shape of HTML, as an expression. Ayu goes inside
 with `$`, as `${...}` does in a string: a value is `${...}`, and Ayu's own `if`, `for` and
 `match` are `$if`, `$for` and `$match`, whose bodies are markup. It was the experimental
-feature `markup` (§13.9) until 0.1.0; naming it now only warns.
+feature `markup` (§13.9) until 0.0.1; naming it now only warns.
 
 ```ayu run
 import "std/html"
@@ -5150,7 +5150,7 @@ pub fn main() with Stdio {
   never loads: `app.tree` and `app.html()` describe the page as `view` would, and
   `app.dispatch(n, value)` sends the event that is n-th on the page, in the order of
   the page, as `view` numbers them. It was the experimental
-  feature `updates` (§13.9) until 0.1.0.
+  feature `updates` (§13.9) until 0.0.1.
   A `let` of `view` that filters, maps, sums, sorts and takes,
   or calls a function of the program whose loop does one of those, follows its list by
   the changes. A sorted list's `window(from, n)` (a page of it) keeps the list sorted,
@@ -8097,7 +8097,7 @@ the file to put in a container image, with nothing else to install.
   before anything runs. Wasmtime then checks that the code was compiled by its own
   version, for this architecture and operating system, with these settings and CPU
   features no greater than the machine's, and the runner refuses it otherwise
-  (`error: the program's precompiled code does not fit this runner (0.1.0 on
+  (`error: the program's precompiled code does not fit this runner (0.0.1-dev on
   aarch64-apple-darwin, Wasmtime 53.0.0-dev+ccb23819): Module was compiled for architecture
   'x86_64'`).
   The hash finds damage, not tampering: whoever can change the file can change the runner
@@ -8106,7 +8106,7 @@ the file to put in a container image, with nothing else to install.
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;fs=1;modules=1;`:
+  `AYU-RUNNER-INFO:version=0.0.1-dev;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;fs=1;modules=1;`:
   greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
   are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
@@ -9772,6 +9772,10 @@ ayu = "0.1"
 
 - **The format** is `MAJOR.MINOR`, without a `v` and without a patch number. The first
   version is `0.1`. `ayu version` prints the versions the compiler compiles.
+- **The compiler's own version** is another number. A release before 0.1.0 is named by
+  the day and the commit it is made from, `0.0.1-20261220-abc1234`: the day (UTC) says
+  which of two is newer, and `ayu version` prints the whole name. One built from source
+  says `0.0.1-dev`.
 - **Each package is compiled with its own version.** The project's packages take the one
   in its `ayu.toml`; the packages of a dependency (§13.2) take the one in that module's
   own `ayu.toml`, whatever the project's says. A program updates the compiler without
@@ -9891,7 +9895,7 @@ features = ["otel-development"]
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
   - Ended: `markup` (§10.4) and `updates` (§10.4, "Compiled updates") became stable in
-    0.1.0.
+    0.0.1.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` or `@experimental(...)` does nothing but warn that it is no longer
   needed. Or it is removed,

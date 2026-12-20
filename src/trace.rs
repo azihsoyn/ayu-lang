@@ -917,7 +917,7 @@ pub fn otlp_json(
     format!(
         "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"spans\":[{out}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
         attr(Name::ServiceName, &Attr::Str(service.to_string())).trim_start_matches(','),
-        env!("CARGO_PKG_VERSION"),
+        env!("AYU_VERSION"),
         schema = quote(&otel.version.schema_url()),
     )
 }
@@ -1110,7 +1110,7 @@ fn otlp_runs_json(
     format!(
         "{{\"resourceSpans\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeSpans\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"spans\":[{}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
         attr(Name::ServiceName, &Attr::Str(service.to_string())).trim_start_matches(','),
-        env!("CARGO_PKG_VERSION"),
+        env!("AYU_VERSION"),
         out.join(","),
         schema = quote(&otel.version.schema_url()),
     )

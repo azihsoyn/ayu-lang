@@ -66,7 +66,7 @@ pub fn handle(line: &str) -> Option<String> {
             format!(
                 r#"{{"protocolVersion":{},"capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"ayu","version":{}}},"instructions":{}}}"#,
                 quote(version),
-                quote(env!("CARGO_PKG_VERSION")),
+                quote(env!("AYU_VERSION")),
                 quote(INSTRUCTIONS)
             )
         }

@@ -68,7 +68,7 @@ pub const FEATURES: &[Feature] = &[
         name: OTEL_DEVELOPMENT,
         covers: "names that OpenTelemetry has in development, in what a program exports: \
                  `thread.id` under [standards] otel = \"1.45\" (SPEC §12.7)",
-        since: "0.1.0",
+        since: "0.0.1",
         state: State::Experimental,
         in_a_file: false,
     },
@@ -76,16 +76,16 @@ pub const FEATURES: &[Feature] = &[
         name: MARKUP,
         covers: "syntax: markup in Ayu code, `<p>${x}</p>` with `$if`, `$for` and `$match`, \
                  read into calls of std/html (SPEC §10.4)",
-        since: "0.1.0",
-        state: State::Stable { since: "0.1.0" },
+        since: "0.0.1",
+        state: State::Stable { since: "0.0.1" },
         in_a_file: true,
     },
     Feature {
         name: UPDATES,
         covers: "an app's page updated from what each message changes, as the compiler \
                  works it out from `update` and `view` (SPEC §10.4)",
-        since: "0.1.0",
-        state: State::Stable { since: "0.1.0" },
+        since: "0.0.1",
+        state: State::Stable { since: "0.0.1" },
         in_a_file: false,
     },
 ];
@@ -369,6 +369,6 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), FEATURES.len());
-        assert!(describe(FEATURES).contains("otel-development  (experimental, since 0.1.0)"));
+        assert!(describe(FEATURES).contains("otel-development  (experimental, since 0.0.1)"));
     }
 }

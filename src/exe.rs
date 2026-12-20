@@ -461,7 +461,7 @@ macro_rules! jit_flag {
 /// --runner-info` and `ayu --runner-info` print it.
 pub const RUNNER_INFO: &str = concat!(
     "AYU-RUNNER-INFO:version=",
-    env!("CARGO_PKG_VERSION"),
+    env!("AYU_VERSION"),
     ";target=",
     env!("AYU_TARGET"),
     ";wasmtime=",
@@ -881,7 +881,7 @@ mod tests {
     #[test]
     fn finds_the_runner_info_in_a_binary() {
         let this = RunnerInfo::this();
-        assert_eq!(this.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(this.version, env!("AYU_VERSION"));
         let mut binary = b"\x7fELF...".to_vec();
         binary.extend_from_slice(info_tag().as_bytes());
         binary.extend_from_slice(b"garbage");

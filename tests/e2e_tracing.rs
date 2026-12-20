@@ -181,7 +181,7 @@ fn otlp_exports_are_snapshots() {
     ];
     for (name, otel) in cases {
         let got = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 1_000_000_000, 7, otel)
-            .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+            .replace(env!("AYU_VERSION"), "<ayu version>")
             + "\n";
         let path = format!("tests/data/otlp/{name}.json");
         if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {

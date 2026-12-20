@@ -39,6 +39,9 @@ struct Tx {
     /// open rolls back ([`end_task`]). The runtime names its tasks: under
     /// greent, a task is not an OS thread of its own.
     owner: u64,
+    /// The last error of its statements, without those the server gave only
+    /// because the transaction had failed: what failed it, if it has ([`end`]).
+    failed: Option<DbError>,
 }
 
 /// Whether the calling task is cancelled (SPEC §8.2); `None` in a thread
@@ -76,6 +79,7 @@ struct PoolState {
 }
 
 /// An error, as the JSON text the guest receives.
+#[derive(Clone)]
 pub struct DbError {
     text: String,
     /// The connection the statement ran on cannot be used again: the
@@ -86,6 +90,9 @@ pub struct DbError {
     /// then is it run again, on another connection: one that may have run
     /// is not, as it could change the rows twice.
     unsent: bool,
+    /// A statement before it failed the transaction it is in (`25P02`), so
+    /// the server refused this one.
+    after_failure: bool,
 }
 
 impl DbError {
@@ -98,6 +105,7 @@ impl DbError {
             ),
             broken: false,
             unsent: false,
+            after_failure: false,
         }
     }
 
@@ -153,6 +161,7 @@ impl DbError {
             // (`admin_shutdown`, `crash_shutdown`, `cannot_connect_now`).
             broken: code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03"),
             unsent: false,
+            after_failure: code == "25P02",
         }
     }
 
@@ -546,7 +555,14 @@ fn with_client<T>(
                 f(c, &statement, &pool)
             });
             match DBS.lock().unwrap().txs.get_mut(&h) {
-                Some(tx) => tx.client = Some(*c),
+                Some(tx) => {
+                    tx.client = Some(*c);
+                    if let Err(e) = &r
+                        && !e.after_failure
+                    {
+                        tx.failed = Some(e.clone());
+                    }
+                }
                 // Ended meanwhile (a rollback from another task, or its
                 // task's end): the connection goes back, out of the
                 // transaction.
@@ -671,6 +687,7 @@ pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
             pool,
             client: Some(c),
             owner,
+            failed: None,
         },
     );
     Ok(t)
@@ -678,6 +695,13 @@ pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
 
 /// `db_commit(tx)` (`commit`) and `db_rollback(tx)`: ends the transaction;
 /// its connection goes back to the pool, and the handle is closed.
+///
+/// Postgres answers the `COMMIT` of a transaction that a statement failed by
+/// rolling it back, and says so only in the command's name, which the driver
+/// does not give: a program that ignored the statement's error would be told
+/// that its changes are kept. So where a statement failed, the server is asked
+/// first whether the transaction still stands (it does after a `rollback to` a
+/// savepoint), and one that does not is rolled back and gives that error.
 pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     let tx = DBS.lock().unwrap().txs.remove(&h);
     if tx.is_some() {
@@ -686,14 +710,25 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     let Some(Tx {
         pool,
         client: Some(mut c),
+        failed,
         ..
     }) = tx
     else {
         return Err(DbError::closed());
     };
-    let r = c.batch_execute(if commit { "COMMIT" } else { "ROLLBACK" });
+    let mut run = |sql| c.batch_execute(sql).map_err(|e| DbError::from_pg(e, false));
+    let r = match failed {
+        Some(why) if commit => match run("SELECT 1") {
+            Ok(()) => run("COMMIT"),
+            Err(e) => {
+                let _ = run("ROLLBACK");
+                Err(if e.after_failure { why } else { e })
+            }
+        },
+        _ => run(if commit { "COMMIT" } else { "ROLLBACK" }),
+    };
     pool.give(c);
-    r.map(|()| 0).map_err(|e| DbError::from_pg(e, false))
+    r.map(|()| 0)
 }
 
 /// Whether task `owner` has a transaction open, which [`end_task`] would

@@ -1,11 +1,10 @@
-// Statements built from tables and structs: what the package `qb/` writes for
+// Statements built from tables and structs: what the package `pg/` writes for
 // each, with no database. A program imports the package, and runs them on its
 // pool.
 //
 //   ayu run x/querybuilder/main.ayu
-import "qb"
+import "pg"
 import "std/db"
-import "std/json"
 
 @table("orders")
 struct Order derives Table, Row {
@@ -35,49 +34,52 @@ struct Activity = Customer pick(id) + Ordered derives Row
 struct PerPlan derives Row {
   plan: String
   orders: Int
-  total: Option[Int]
+  total: Option[Decimal]
 }
 
-fn orders_of(tenant: Int) -> qb.Query[db.Main, Line] {
+fn orders_of(tenant: Int) -> pg.Query[db.Main, Line] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  qb.select(Line.columns(o, c))
+  pg.select(Line.columns(o, c))
     .from(o)
     .join(c, o.customer_id.same(c.id))
     .where(c.tenant_id.eq(tenant))
 }
 
-// The list of a screen: what it asks for, among the orders of one tenant, a
-// page at a time. The last order is by id, so that no row is on two pages.
-fn page(tenant: Int, asked: qb.Search, n: Int where n >= 0 && n < 1000000) -> Result[db.Sql, qb.SearchError] {
+// The list of a screen, a page at a time, with the conditions a person chose: an app adds
+// those it was sent. The last order is by id, so that no row is on two pages.
+fn page(tenant: Int, plan: Option[String], least: Option[Int], n: Int where n >= 0 && n < 1000000) -> pg.Query[db.Main, Line] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  let found = orders_of(tenant).search(asked, [
-    qb.field("total", o.total)
-    qb.text_field("note", o.note)
-    qb.text_field("email", c.email)
-    qb.text_field("plan", c.plan)
-  ])?
-  Ok(found.order_by(o.id.asc()).limit(20).offset(n * 20).sql())
+  var found = orders_of(tenant)
+  match plan {
+    Some(p) => { found = found.where(c.plan.eq(p)) }
+    None => {}
+  }
+  match least {
+    Some(total) => { found = found.where(o.total.ge(total)) }
+    None => {}
+  }
+  found.order_by(o.total.desc()).order_by(o.id.asc()).limit(20).offset(n * 20)
 }
 
-fn activities() -> qb.Query[db.Main, Activity] {
+fn activities() -> pg.Query[db.Main, Activity] {
   let (c, o) = (Customer.as("c"), Order.as("o"))
-  qb.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id))
+  pg.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id))
 }
 
-fn by_plan() -> qb.Query[db.Main, PerPlan] {
+fn by_plan() -> pg.Query[db.Main, PerPlan] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  qb.select(PerPlan.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total)))
+  pg.select(PerPlan.columns(plan: c.plan, orders: pg.count(), total: pg.sum(o.total)))
     .from(o)
     .join(c, o.customer_id.same(c.id))
     .group_by(c.plan)
-    .having(qb.count().gt(1))
-    .order_by(qb.count().desc())
+    .having(pg.count().gt(1))
+    .order_by(pg.count().desc())
 }
 
 // A few columns need no struct: a row is a tuple of them, in this order.
-fn totals() -> qb.Query[db.Main, (Int, Option[String], String)] {
+fn totals() -> pg.Query[db.Main, (Int, Option[String], String)] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  qb.select((o.id, o.note, c.plan)).from(o).join(c, o.customer_id.same(c.id))
+  pg.select((o.id, o.note, c.plan)).from(o).join(c, o.customer_id.same(c.id))
 }
 
 // How a program runs them: the rows are the structs.
@@ -87,7 +89,7 @@ pub fn report(pool: db.Pool[db.Main], tenant: Int) -> Result[Array[String], db.E
   let idle = activities().where(Order.as("o").id.is_null()).rows(pool)?
   let lines = [
     newest.map(fn(l: Line) -> String { "order ${l.id} of ${l.email}: ${l.total}" })
-    plans.map(fn(p: PerPlan) -> String { "${p.plan}: ${p.orders} orders, ${p.total.unwrap_or(0)}" })
+    plans.map(fn(p: PerPlan) -> String { "${p.plan}: ${p.orders} orders, ${p.total.unwrap_or(Decimal.from(0))}" })
     idle.map(fn(a: Activity) -> String { "customer ${a.id} has no order: ${a.total.is_none()}" })
   ]
   Ok(lines.at(0).concat(lines.at(1)).concat(lines.at(2)))
@@ -95,7 +97,7 @@ pub fn report(pool: db.Pool[db.Main], tenant: Int) -> Result[Array[String], db.E
 
 pub fn main() with Stdio {
   print(orders_of(7).sql().text())
-  print(shown("{\"filter\": {\"field\": \"plan\", \"op\": \"eq\", \"value\": \"pro\"}, \"sort\": [{\"field\": \"total\", \"desc\": true}]}"))
+  print(written(page(7, Some("pro"), None, 0).sql()))
   print(by_plan().sql().text())
 }
 
@@ -119,26 +121,6 @@ fn maybe_written(q: Option[db.Sql]) -> String = match q {
   None => "nothing"
 }
 
-fn shown(search: String) -> String {
-  let read: Result[qb.Search, json.Error] = json.read(search)
-  match read {
-    Ok(asked) => match page(7, asked, 0) {
-      Ok(q) => written(q)
-      Err(why) => "${why}"
-    }
-    Err(why) => "not a search: ${why}"
-  }
-}
-
-// What a search adds to the query: its `where` after the tenant's, and its order.
-fn added(search: String) -> String {
-  let all = shown(search)
-  match all.split("(c.tenant_id = $1)") {
-    [_, rest] => rest
-    _ => all
-  }
-}
-
 test "a join, and the columns its struct takes" {
   assert_eq(
     written(orders_of(7).sql())
@@ -154,31 +136,31 @@ test "a tuple of columns, and one column" {
   assert_eq(written(totals().sql()), "select o.id as c0, o.note as c1, c.plan as c2 from orders as o join crm.customers as c on o.customer_id = c.id")
   let (o, c) = (Order.as("o"), Customer.as("c"))
   // Two columns of one name.
-  let both: qb.Query[db.Main, (Int, Int)] = qb.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id))
+  let both: pg.Query[db.Main, (Int, Int)] = pg.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id))
   assert_eq(written(both.sql()), "select o.id as c0, c.id as c1 from orders as o join crm.customers as c on o.customer_id = c.id")
-  let counted: qb.Query[db.Main, (String, Int)] = qb.select((c.plan, qb.count())).from(c).group_by(c.plan)
+  let counted: pg.Query[db.Main, (String, Int)] = pg.select((c.plan, pg.count())).from(c).group_by(c.plan)
   assert_eq(written(counted.sql()), "select c.plan as c0, count(*) as c1 from crm.customers as c group by c.plan")
-  let left: qb.Query[db.Main, (Int, Option[Int])] = qb.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id))
+  let left: pg.Query[db.Main, (Int, Option[Int])] = pg.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id))
   assert_eq(written(left.sql()), "select c.id as c0, o.total as c1 from crm.customers as c left join orders as o on o.customer_id = c.id")
   // What is computed is SQL, of the type it is said to have.
   let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")
-  assert_eq(written(qb.select((o.id, with_tax)).from(o).where(with_tax.gt(1000)).sql()), "select o.id as c0, o.total * 110 / 100 as c1 from orders as o where ((o.total * 110 / 100 > $1)) [1000]")
-  let ids: qb.Query[db.Main, Int] = qb.select(o.id).from(o)
+  assert_eq(written(pg.select((o.id, with_tax)).from(o).where(with_tax.gt(1000)).sql()), "select o.id as c0, o.total * 110 / 100 as c1 from orders as o where ((o.total * 110 / 100 > $1)) [1000]")
+  let ids: pg.Query[db.Main, Int] = pg.select(o.id).from(o)
   assert_eq(written(ids.sql()), "select o.id as c0 from orders as o")
-  assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1)).returning((o.id, o.total)).sql()), "delete from orders as o where ((o.id = $1)) returning o.id as c0, o.total as c1 [1]")
+  assert_eq(maybe_written(pg.delete(o).where(o.id.eq(1)).returning((o.id, o.total)).sql()), "delete from orders as o where ((o.id = $1)) returning o.id as c0, o.total as c1 [1]")
 }
 
 test "distinct rows, and a sum of decimals" {
   let c = Customer.as("c")
-  assert_eq(written(qb.select_distinct(c.plan).from(c).sql()), "select distinct c.plan as c0 from crm.customers as c")
+  assert_eq(written(pg.select_distinct(c.plan).from(c).sql()), "select distinct c.plan as c0 from crm.customers as c")
   let price: db.Expr[Decimal] = db.expr(t"price")
-  assert_eq(qb.sum(price).sql().text(), "sum(price)")
+  assert_eq(pg.sum(price).sql().text(), "sum(price)")
 }
 
 test "groups" {
   assert_eq(
     written(by_plan().sql())
-    "select c.plan as plan, count(*) as orders, cast(sum(o.total) as bigint) as total from orders as o join crm.customers as c on o.customer_id = c.id group by c.plan having ((count(*) > $1)) order by count(*) desc [1]"
+    "select c.plan as plan, count(*) as orders, sum(o.total) as total from orders as o join crm.customers as c on o.customer_id = c.id group by c.plan having ((count(*) > $1)) order by count(*) desc [1]"
   )
 }
 
@@ -190,7 +172,7 @@ test "how many rows there are does not regard the page" {
 
 fn one_table(condition: db.Expr[Bool]) -> String {
   let o = Order.as("o")
-  match written(qb.select(Order.columns(o)).from(o).where(condition).sql()).split(" where ") {
+  match written(pg.select(Order.columns(o)).from(o).where(condition).sql()).split(" where ") {
     [_, rest] => rest
     _ => "?"
   }
@@ -199,7 +181,7 @@ fn one_table(condition: db.Expr[Bool]) -> String {
 test "conditions" {
   let o = Order.as("o")
   assert_eq(one_table(o.total.ge(1).and(o.total.lt(9)).or(o.id.ne(3))), "((((o.total >= $1 and o.total < $2) or o.id <> $3))) [1, 9, 3]")
-  assert_eq(one_table(qb.not(o.id.eq(1))), "((not (o.id = $1))) [1]")
+  assert_eq(one_table(db.not(o.id.eq(1))), "((not (o.id = $1))) [1]")
   assert_eq(one_table(o.id.in([1, 2])), "((o.id in ($1, $2))) [1, 2]")
   // `in ()` is not SQL, and no value is one of none.
   assert_eq(one_table(o.id.in([])), "((1 = 0))")
@@ -218,66 +200,43 @@ test "text that is searched for is not a pattern" {
   assert_eq(one_table(o.note.lower().starts_with("a")), "((lower(o.note) like $1)) ['a%']")
 }
 
-test "what a screen asks for is added to the query's own condition" {
-  assert_eq(
-    added("{\"filter\": {\"any\": [{\"field\": \"total\", \"op\": \"gt\", \"value\": 100}, {\"all\": [{\"field\": \"plan\", \"op\": \"in\", \"value\": [\"pro\", \"team\"]}, {\"field\": \"note\", \"op\": \"null\", \"value\": true}]}]}, \"sort\": [{\"field\": \"total\", \"desc\": true}]}")
-    " and (((o.total > $2) or (((c.plan in ($3, $4)) and (o.note is null)))))) order by o.total desc, o.id limit $5 [7, 100, 'pro', 'team', 20]"
-  )
-  assert_eq(added("{\"filter\": {\"field\": \"email\", \"op\": \"contains\", \"value\": \"Ann@\"}}"), " and (lower(c.email) like $2)) order by o.id limit $3 [7, '%ann@%', 20]")
-  assert_eq(added("{}"), ") order by o.id limit $2 [7, 20]")
-}
-
-test "a filter that holds for no rows keeps the query's own condition" {
-  assert_eq(added("{\"filter\": {\"any\": []}}"), " and (false)) order by o.id limit $2 [7, 20]")
-  assert_eq(added("{\"filter\": {\"all\": []}}"), " and (true)) order by o.id limit $2 [7, 20]")
-}
-
-test "what a screen may not ask for" {
-  let no = "{\"filter\": {\"all\": [{\"field\": \"total\", \"op\": \"gt\", \"value\": 1}, {\"field\": \"tenant_id\", \"op\": \"eq\", \"value\": 8}]}}"
-  assert_eq(shown(no), "filter.all[1]: no such field")
-  assert_eq(shown("{\"filter\": {\"field\": \"total\", \"op\": \"gt\", \"value\": \"many\"}}"), "filter: the value is not of the field's type")
-  assert_eq(shown("{\"filter\": {\"field\": \"total\", \"op\": \"; drop\", \"value\": 1}}"), "filter: the field has no such operator")
-  assert_eq(shown("{\"filter\": {\"field\": \"total\", \"op\": \"contains\", \"value\": \"1\"}}"), "filter: the field has no such operator")
-  assert_eq(shown("{\"filter\": {\"field\": \"total\", \"op\": \"gt\", \"value\": 1, \"any\": []}}"), "filter: a filter is a field, an op and a value, or all, or any")
-  assert_eq(shown("{\"sort\": [{\"field\": \"id; drop\"}]}"), "sort[0]: no such field")
-  // A comparison with nothing is not one with null.
-  assert_eq(shown("{\"filter\": {\"field\": \"total\", \"op\": \"eq\"}}"), "filter: the value is not of the field's type")
-  let many = Array.filled(101, "{\"field\": \"total\", \"op\": \"gt\", \"value\": 1}")
-  assert_eq(shown("{\"filter\": {\"all\": [${many.join(", ")}]}}"), "filter: too many conditions")
+test "the conditions a person chose are added to the query's own" {
+  assert(written(page(7, Some("pro"), Some(100), 1).sql()).ends_with("where ((c.tenant_id = $1) and (c.plan = $2) and (o.total >= $3)) order by o.total desc, o.id limit $4 offset $5 [7, 'pro', 100, 20, 20]"))
+  assert(written(page(7, None, None, 0).sql()).ends_with("where ((c.tenant_id = $1)) order by o.total desc, o.id limit $2 [7, 20]"))
 }
 
 test "an insert names the columns that are set, without their table's name" {
   let c = Customer.as("c")
-  let one = qb.insert(c).values([[c.email.to(PII.new("a@example.com")), c.plan.to("free")]])
+  let one = pg.insert(c).values([[c.email.to(PII.new("a@example.com")), c.plan.to("free")]])
   assert_eq(maybe_written(one.sql()), "insert into crm.customers as c (email, plan) values ($1, $2) ['a@example.com', 'free']")
-  assert_eq(maybe_written(qb.insert(c).values([[]]).sql()), "insert into crm.customers as c default values")
+  assert_eq(maybe_written(pg.insert(c).values([[]]).sql()), "insert into crm.customers as c default values")
 }
 
 test "an insert of many rows" {
   let o = Order.as("o")
   let totals = [(1, Some("a")), (2, None)]
-  let many = qb.insert(o).values(totals.map(fn((total, note)) {
+  let many = pg.insert(o).values(totals.map(fn((total, note)) {
     match note {
       Some(text) => [o.total.to(total), o.note.to(Some(text))]
       None => [o.total.to(total)]
     }
   }))
   assert_eq(maybe_written(many.sql()), "insert into orders as o (total, note) values ($1, $2), ($3, default) [1, 'a', 2]")
-  assert_eq(maybe_written(qb.insert(o).values([]).sql()), "nothing")
+  assert_eq(maybe_written(pg.insert(o).values([]).sql()), "nothing")
 }
 
 test "an update and a delete" {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  let changed = qb.update(c).set([c.plan.to("pro")]).where(c.id.eq(1))
+  let changed = pg.update(c).set([c.plan.to("pro")]).where(c.id.eq(1))
   assert_eq(maybe_written(changed.sql()), "update crm.customers as c set plan = $1 where ((c.id = $2)) ['pro', 1]")
   assert_eq(
     maybe_written(changed.returning(Customer.columns(c)).sql())
     "update crm.customers as c set plan = $1 where ((c.id = $2)) returning c.id as id, c.tenant_id as tenant_id, c.email as email, c.plan as plan ['pro', 1]"
   )
-  assert_eq(maybe_written(qb.update(o).set([o.note.to(None)]).every_row().sql()), "update orders as o set note = $1 [null]")
+  assert_eq(maybe_written(pg.update(o).set([o.note.to(None)]).every_row().sql()), "update orders as o set note = $1 [null]")
   // A change where no field was given is no statement.
-  assert_eq(maybe_written(qb.update(o).set([]).where(o.id.eq(1)).sql()), "nothing")
-  assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1).and(o.total.eq(0))).sql()), "delete from orders as o where (((o.id = $1 and o.total = $2))) [1, 0]")
+  assert_eq(maybe_written(pg.update(o).set([]).where(o.id.eq(1)).sql()), "nothing")
+  assert_eq(maybe_written(pg.delete(o).where(o.id.eq(1).and(o.total.eq(0))).sql()), "delete from orders as o where (((o.id = $1 and o.total = $2))) [1, 0]")
 }
 
 test "an insert of a row that may be there" {
@@ -285,23 +244,23 @@ test "an insert of a row that may be there" {
   let row = [c.tenant_id.to(1), c.email.to(PII.new("a@example.com")), c.plan.to("pro")]
   let insert = "insert into crm.customers as c (tenant_id, email, plan) values ($1, $2, $3) on conflict"
   assert_eq(
-    maybe_written(qb.insert(c).values([row]).on_conflict((c.tenant_id, c.email)).do_update([c.plan.to_expr(new.plan)]).sql())
+    maybe_written(pg.insert(c).values([row]).on_conflict((c.tenant_id, c.email)).do_update([c.plan.to_expr(new.plan)]).sql())
     "${insert} (tenant_id, email) do update set plan = excluded.plan [1, 'a@example.com', 'pro']"
   )
-  assert_eq(maybe_written(qb.insert(c).values([row]).on_conflict(c.email).do_nothing().sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
-  assert_eq(maybe_written(qb.insert(c).values([row]).on_conflict(c.email).do_update([]).sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
-  assert_eq(maybe_written(qb.insert(c).values([]).on_conflict(c.email).do_nothing().sql()), "nothing")
+  assert_eq(maybe_written(pg.insert(c).values([row]).on_conflict(c.email).do_nothing().sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
+  assert_eq(maybe_written(pg.insert(c).values([row]).on_conflict(c.email).do_update([]).sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
+  assert_eq(maybe_written(pg.insert(c).values([]).on_conflict(c.email).do_nothing().sql()), "nothing")
 }
 
 test "a query in a query" {
   let (o, c) = (Order.as("o"), Customer.as("c"))
-  let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
+  let theirs = pg.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
   let of = "select c.id as c0 from crm.customers as c where"
   let inner = "select o.id as c0 from orders as o where ((o.customer_id = c.id) and (o.total > "
-  assert_eq(written(qb.select(c.id).from(c).where(c.plan.eq("pro")).where(qb.exists(theirs)).sql()), "${of} ((c.plan = $1) and (exists (${inner}$2))))) ['pro', 100]")
-  assert_eq(written(qb.select(c.id).from(c).where(qb.not(qb.exists(theirs))).sql()), "${of} ((not (exists (${inner}$1)))))) [100]")
-  assert_eq(written(qb.select(c.id).from(c).where(c.id.in(qb.select(o.customer_id).from(o))).sql()), "${of} ((c.id in (select o.customer_id as c0 from orders as o)))")
-  let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
-  let rows: qb.Query[db.Main, (Int, Option[Int])] = qb.select((c.id, most.value())).from(c)
+  assert_eq(written(pg.select(c.id).from(c).where(c.plan.eq("pro")).where(pg.exists(theirs)).sql()), "${of} ((c.plan = $1) and (exists (${inner}$2))))) ['pro', 100]")
+  assert_eq(written(pg.select(c.id).from(c).where(db.not(pg.exists(theirs))).sql()), "${of} ((not (exists (${inner}$1)))))) [100]")
+  assert_eq(written(pg.select(c.id).from(c).where(c.id.in(pg.select(o.customer_id).from(o))).sql()), "${of} ((c.id in (select o.customer_id as c0 from orders as o)))")
+  let most = pg.select(pg.max(o.total)).from(o).where(o.customer_id.same(c.id))
+  let rows: pg.Query[db.Main, (Int, Option[Int])] = pg.select((c.id, most.value())).from(c)
   assert_eq(written(rows.sql()), "select c.id as c0, (select max(o.total) as c0 from orders as o where ((o.customer_id = c.id))) as c1 from crm.customers as c")
 }

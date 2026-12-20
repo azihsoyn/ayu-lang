@@ -193,7 +193,18 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
 // own, at `inner`, whose result they look at.
 fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> Array[wasm.Function] {
   let f = w.p.funcs.at(i)
-  let (cx, more) = context(w, i, bodies)
+  let (cx, frames) = context(w, i, bodies)
+  // `map` over Floats with a closure of arithmetic, which has a loop of its
+  // own (`vectors.ayu`), with locals after the function's.
+  let vector = match bodies {
+    Cons((_, c), Nil) if w.traced.is_none() => vector_map(w.p, f, w.p.funcs.at(c)).map(fn(of: typeck.Ty) -> (ir.Fn, typeck.Ty) { (w.p.funcs.at(c), of) }),
+    _ => None,
+  }
+  let first = cx.scratch + scratch_types().len() + frames.len()
+  let more = match vector {
+    Some((c, of)) => frames.concat(vector_locals(c, of)),
+    None => frames,
+  }
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(way_in(cx, wasm.no_code()), held)
   let t = type_of(w.p.globals, f, w.pairs.at(i))
@@ -204,7 +215,12 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
     Some(key) => return [made(name_of(w.p, f), extern_body(cx, wasm.no_code(), key).end())],
     None => {},
   }
-  let whole = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { end_own_school(cx, expr(cx, now, f.body), f.ret) }) }
+  let whole = fn(now: wasm.Code) -> wasm.Code {
+    drop_owners(cx, match vector {
+      Some((c, of)) => vector_loop(cx, now, c, of, first),
+      None => if cx.ret { tail(cx, now, f.body) } else { end_own_school(cx, expr(cx, now, f.body), f.ret) },
+    })
+  }
   match (inner, f.result_at) {
     (Some(target), Some(result)) => {
       let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {

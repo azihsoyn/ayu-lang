@@ -247,11 +247,34 @@ fn position(xs: List[String], x: String) -> Option[Int] {
   None
 }
 
+// A level of `Log[...]`, as `log_write` numbers them.
+pub fn log_level_of(name: String) -> Option[Int] = match name {
+  "Debug" => Some(0),
+  "Info" => Some(1),
+  "Warn" => Some(2),
+  "Error" => Some(3),
+  _ => None,
+}
+
 // A capability, one the program declares (seen from package `pkg`), or one
 // of the function's capability variables.
 fn resolve_effect(type_names: Map[String, Int], pkg: String, name: String, effect_params: List[String], s: parser.Span) -> Result[List[Int], TypeError] {
   match position(effect_params, name) {
     Some(i) => return Ok([variables_from() + i].to_list()),
+    None => {},
+  }
+  // `Log[Warn]`: the level is the function's.
+  match name.split_once("[") {
+    Some((base, arg)) => {
+      let level = arg.drop_last(1)
+      if base != "Log" {
+        return err(s, "'${base}' takes no argument: only `Log` does, a level (`Log[Warn]`)")
+      }
+      if log_level_of(level).is_none() {
+        return err(s, "'${level}' is not a level of `Log`: write Debug, Info, Warn or Error")
+      }
+      return resolve_effect(type_names, pkg, base, Nil, s)
+    },
     None => {},
   }
   let keys = if pkg != "" && !name.contains(".") {

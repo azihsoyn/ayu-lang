@@ -264,3 +264,58 @@ test "a query in a query" {
   let rows: pg.Query[db.Main, (Int, Option[Int])] = pg.select((c.id, most.value())).from(c)
   assert_eq(written(rows.sql()), "select c.id as c0, (select max(o.total) as c0 from orders as o where ((o.customer_id = c.id))) as c1 from crm.customers as c")
 }
+
+test "queries put together" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let (cheap, dear) = (pg.select((o.id, o.total)).from(o).where(o.total.lt(10)), pg.select((o.id, o.total)).from(o).where(o.total.gt(90)))
+  let (low, high) = ("(select o.id as c0, o.total as c1 from orders as o where ((o.total < $1)))", "(select o.id as c0, o.total as c1 from orders as o where ((o.total > $2)))")
+  // What to order by is said as in the first query, and is its place there.
+  let both = cheap.union(dear).order_by(o.total.desc()).order_by(o.id.asc()).limit(20).offset(40)
+  assert_eq(written(both.sql()), "${low} union ${high} order by 2 desc, 1 limit $3 offset $4 [10, 90, 20, 40]")
+  assert_eq(written(both.total_sql()), "select count(*) from (${low} union ${high}) rows [10, 90]")
+  for (found, word) in [
+    (cheap.union_all(dear), "union all")
+    (cheap.intersect(dear), "intersect")
+    (cheap.intersect_all(dear), "intersect all")
+    (cheap.except(dear), "except")
+    (cheap.except_all(dear), "except all")
+  ] {
+    assert_eq(written(found.sql()), "${low} ${word} ${high} [10, 90]")
+  }
+  // In the order written, where SQL by itself takes `intersect` first.
+  let (a, b, d) = (pg.select(o.id).from(o), pg.select(c.id).from(c), pg.select(o.customer_id).from(o))
+  let (x, y, z) = ("select o.id as c0 from orders as o", "select c.id as c0 from crm.customers as c", "select o.customer_id as c0 from orders as o")
+  assert_eq(written(a.union(b).intersect(d).sql()), "((${x}) union (${y})) intersect (${z})")
+  assert_eq(written(a.union(b.intersect(d)).sql()), "(${x}) union ((${y}) intersect (${z}))")
+  // Each part keeps its own order and limit.
+  assert_eq(written(a.order_by(o.id.desc()).limit(1).union(b).sql()), "(${x} order by o.id desc limit $1) union (${y}) [1]")
+  assert_eq(written(pg.select(c.id).from(c).where(c.id.in(a.union(d))).sql()), "${y} where ((c.id in ((${x}) union (${z}))))")
+}
+
+test "what queries put together are ordered by" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let plans = by_plan()
+  assert(written(plans.union_all(plans).order_by(pg.sum(o.total).desc()).sql()).ends_with(") order by 3 desc [1, 1]"))
+  // What is not selected, or has a parameter, is left for the database to refuse.
+  let ids = pg.select(o.id).from(o)
+  assert(written(ids.union(ids).order_by(c.plan.asc()).sql()).ends_with(") order by c.plan"))
+  // `o.id` is not the beginning of another column's name.
+  let similar = pg.select((db.column(t"o", "id_old"), o.id)).from(o)
+  let ordered: pg.Combined[db.Main, (Int, Int)] = similar.union(similar)
+  assert(written(ordered.order_by(o.id.asc()).sql()).ends_with(") order by 2"))
+}
+
+test "rows that are locked" {
+  let o = Order.as("o")
+  let next = pg.select(o.id).from(o).order_by(o.id.asc()).limit(1)
+  let of = "select o.id as c0 from orders as o order by o.id limit $1 for"
+  assert_eq(written(next.for_update().sql()), "${of} update [1]")
+  assert_eq(written(next.for_update().skip_locked().sql()), "${of} update skip locked [1]")
+  assert_eq(written(next.for_no_key_update().nowait().sql()), "${of} no key update nowait [1]")
+  assert_eq(written(next.for_share().sql()), "${of} share [1]")
+  assert_eq(written(next.for_key_share().nowait().skip_locked().sql()), "${of} key share skip locked [1]")
+  assert_eq(
+    maybe_written(pg.update(o).set([o.total.to(0)]).where(o.id.in(next.for_update().skip_locked())).sql())
+    "update orders as o set total = $1 where ((o.id in (select o.id as c0 from orders as o order by o.id limit $2 for update skip locked))) [0, 1]"
+  )
+}

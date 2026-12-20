@@ -258,6 +258,43 @@ let most = pg.select(pg.max(o.total)).from(o).where(o.customer_id.same(c.id))
 pg.select((c.id, most.value())).from(c)      // (Int, Option[Int])
 ```
 
+**Queries put together**, whose rows are of one type: `union`, `union_all`, `intersect`,
+`intersect_all`, `except` and `except_all`, in the order they are written.
+
+```ayu fragment
+let sizes = pg.select((o.id, o.total)).from(o)
+sizes.where(o.total.lt(10))
+  .union(sizes.where(o.total.gt(90)))
+  .order_by(o.total.desc())                // order by 2 desc
+  .limit(20)
+  .rows(pool)
+```
+
+What they are ordered by is something the first query selects, and is written as its place
+there, since SQL knows no table's name at that point. One with a parameter is not found so,
+and is the database's error.
+
+**Rows that are locked** stay so until the transaction ends, so such a query runs on a
+`db.Tx`, and not on a pool:
+
+```ayu fragment
+pool.transaction(fn(tx) {
+  let owed = pg.select(o.total).from(o).where(o.id.eq(id)).for_update().one(tx)?
+  pg.update(o).set([o.total.to(owed - paid)]).where(o.id.eq(id)).run(tx)
+})
+
+// One statement is a transaction of its own: a worker takes the next job.
+let next = pg.select(j.id).from(j).where(j.state.eq("new")).order_by(j.id.asc()).limit(1)
+pg.update(j)
+  .set([j.state.to("taken")])
+  .where(j.id.in(next.for_update().skip_locked()))
+  .returning(Job.columns(j))
+  .maybe(pool)
+```
+
+There are `for_update`, `for_no_key_update`, `for_share` and `for_key_share`, each alone or
+with `skip_locked` or `nowait`.
+
 **A row that may be there.** `Customer.as("excluded")` is what was to be inserted, as SQL
 calls it:
 
@@ -290,8 +327,8 @@ neither grouped nor aggregated. A null of a left join that is not read as an `Op
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `union`, a query as a table of `from`, `with`, locks (`for update`), and other databases'
-packages.
+Not there yet: a query as a table of `from`, `with`, the tables a lock is of (`for update
+of`), and other databases' packages.
 
 ## pggen
 

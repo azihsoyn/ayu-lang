@@ -217,7 +217,9 @@ fn alone(cx: Cx, c: wasm.Code) -> wasm.Code = count_in(c.i32_const(header_bytes)
 // ---------------------------------------------------------------- failures
 
 // Stops the program, saying where. Site 0 is none of the program's.
-fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.w.sites.at(cx.f).at(e.id) {
+fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = fail_at(cx, c, cx.w.sites.at(cx.f).at(e.id))
+
+fn fail_at(cx: Cx, c: wasm.Code, at: Int) -> wasm.Code = match at {
   // A task's failure is thrown, for the task that waits for it.
   site if cx.w.crew.is_some() => c.i32_const(site).call(runtime(cx, "fail")).unreachable(),
   0 => c.unreachable(),
@@ -391,14 +393,13 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),
   ir.EClosure(g, tmp, xs) => closure(cx, c, g, tmp, xs),
   ir.EApply(f, tmp, xs) => apply(cx, c, f, tmp, xs),
-  ir.EAssert(cond, shown) => {
+  ir.EAssert(cond, shown, _) => {
     let now = shown.to_array().enumerate().fold(expr(cx, c, cond).i32_eqz().if_(wasm.NoValue), fn(before: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
-      let value = expr(deeper(cx, 1), before, x.1)
-      (if x.1.ty == typeck.TyInt { value } else { value.i64_extend_i32_u() }).global_set(fail_left + x.0)
+      widen(expr(deeper(cx, 1), before, x.1), x.1.ty).global_set(fail_left + x.0)
     })
     fail(cx, now, e).end()
   },
-  ir.EHole => fail(cx, c, e),
+  ir.EHole(_) => fail(cx, c, e),
   // (`missing` has turned these down.)
   _ => c.unreachable(),
 }
@@ -974,11 +975,15 @@ fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
   }
   let (a, b) = (cx.scratch + 3, cx.scratch + 4)
   let kept = both.local_set(b).local_set(a)
-  let nonzero = if range.nonzero_divisor(cx.w.ranges, cx.f, e) { kept } else { fail_if(cx, kept.local_get(b).i64_eqz(), e) }
+  let site = cx.w.sites.at(cx.f).at(e.id)
+  let sure = range.nonzero_divisor(cx.w.ranges, cx.f, e)
+  let nonzero = if sure { kept } else { fail_if(cx, kept.local_get(b).i64_eqz(), e) }
   let fits = if proved(cx, e) {
     nonzero
   } else {
-    fail_if(cx, nonzero.local_get(b).i64_const(-1).i64_eq().local_get(a).i64_const(least_int()).i64_eq().i32_and(), e)
+    // (Its line is after the one for a divisor of 0, if that has one.)
+    let least = nonzero.local_get(b).i64_const(-1).i64_eq().local_get(a).i64_const(least_int()).i64_eq().i32_and()
+    fail_at(cx, least.if_(wasm.NoValue), if sure || site == 0 { site } else { site + 1 }).end()
   }
   divided(fits.local_get(a).local_get(b))
 }

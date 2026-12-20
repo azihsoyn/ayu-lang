@@ -66,6 +66,7 @@ fn returns_pair(f: ir.Fn) -> Bool = pair_type(f.ret) && !f.closure && !f.root &&
 
 fn pair_callee(cx: Cx, e: ir.Expr) -> Bool = match e.kind {
   ir.ECall(g, _) => cx.w.pairs.at(g),
+  ir.ETask(name, tmps, _) => waits_for_result(name, tmps),
   _ => false,
 }
 
@@ -221,6 +222,7 @@ fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
   ir.ECall(g, xs) if cx.w.pairs.at(g) => leave(cx, called(cx, c, e, g, xs), e.ty),
+  ir.ETask(name, tmps, xs) if waits_for_result(name, tmps) => leave(cx, waited(cx, c, e, name, tmps.to_array(), xs.to_array(), true), e.ty),
   _ => leave(cx, unboxed(cx, expr(cx, c, e), e.ty), e.ty),
 }
 
@@ -325,6 +327,7 @@ fn match_pair(cx: Cx, c: wasm.Code, e: ir.Expr, from: ir.Expr, arms: List[ir.Arm
   })
   let chosen = match from.kind {
     ir.ECall(g, xs) => landing(here, opened, from, g, xs, starts),
+    ir.ETask(name, tmps, xs) => jump(here, set_pair(here, waited(here, opened, from, name, tmps.to_array(), xs.to_array(), true), from.ty), starts),
     _ => opened.unreachable(),
   }
   // What a pattern does with the value that is `k`th in the locals.

@@ -736,6 +736,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     Ok(html.On(_, msg)) => step(app, msg)
     Ok(html.OnInput(make)) => step(app, make(dom_value()))
     Ok(html.OnCheck(make)) => step(app, make(dom_value() == "true"))
+    Ok(html.OnForm(make)) => step(app, make(dom_value()))
     Ok(html.OnKey(_, msg)) => step(app, msg)
     // A file picked: how many bytes, `\n`, its type, `\n`, its name (last,
     // as it may hold anything); the host holds the bytes, which `dom_take`
@@ -833,6 +834,10 @@ fn draw_attrs[M](attrs: Array[html.Attr[M]], next: Int) -> Int with Dom {
       }
       html.OnCheck(_) => {
         dom_on("change", after)
+        after = after + 1
+      }
+      html.OnForm(_) => {
+        dom_on("submit", after)
         after = after + 1
       }
       // One handler for each key: ayu.js listens to `keydown` and hands
@@ -999,6 +1004,12 @@ fn actions[M](h: html.Html[M], texts: Array[String]) -> Array[(M, String)] = mat
           out = out.push((make(true), "check ${tag} \"${name}\""))
           out = out.push((make(false), "uncheck ${tag} \"${name}\""))
         }
+        // Every input filled in with the same text, as a person might.
+        html.OnForm(make) => {
+          for t in texts {
+            out = out.push((make(json.write(filled(children, t))), "submit ${tag} \"${name}\" with \"${t}\" in its inputs"))
+          }
+        }
         html.OnKey(key, msg) => {
           out = out.push((msg, "press ${key} in ${tag} \"${name}\""))
         }
@@ -1012,6 +1023,36 @@ fn actions[M](h: html.Html[M], texts: Array[String]) -> Array[(M, String)] = mat
     }
     out
   }
+}
+
+// Each named input in `children` holding `text`, as a form says it
+// (`html.form_of`): a checkbox or a radio button, its `value`.
+fn filled[M](children: Array[html.Html[M]], text: String) -> Array[Array[String]] {
+  var out: Array[Array[String]] = []
+  for c in children {
+    match c {
+      html.Text(_) => {}
+      html.Element(tag, attrs, inside) => {
+        let said = fn(name: String) -> Option[String] {
+          attrs.fold(None, fn(found: Option[String], a: html.Attr[M]) -> Option[String] {
+            match a {
+              html.Prop(n, v) if n == name => Some(v)
+              _ => found
+            }
+          })
+        }
+        match said("name") {
+          Some(name) if ["input", "textarea", "select"].contains(tag) => {
+            let box = ["checkbox", "radio"].contains(said("type").unwrap_or(""))
+            out = out.push([name, if box { said("value").unwrap_or("on") } else { text }])
+          }
+          _ => {}
+        }
+        out = out.concat(filled(inside, text))
+      }
+    }
+  }
+  out
 }
 
 // What names an element for a person: its `aria-label`, its text, or its

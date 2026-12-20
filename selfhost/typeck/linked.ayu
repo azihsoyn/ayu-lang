@@ -75,6 +75,22 @@ fn unwrapped(k: Link, t: Ty) -> Ty = match t {
   _ => t,
 }
 
+// `g` as code sees it: what a struct or an enum holds has what each newtype
+// wraps in its place, as the trees have.
+pub fn without_newtypes(g: Globals) -> Globals {
+  let k = Link { g: g, vars: [], wraps: wrapped_types(g), gone: Map.new(), proved: none_proved() }
+  let one = fn(t: Ty) -> Ty { unwrapped(k, t) }
+  let adts = g.adts.map(fn(a: AdtDef) -> AdtDef {
+    let kind = match a.kind {
+      KStruct(fields) => KStruct(fields.map(fn(f: (String, Ty)) -> (String, Ty) { (f.0, one(f.1)) })),
+      KEnum(variants) => KEnum(variants.map(fn(v: VariantDef) -> VariantDef { VariantDef { name: v.name, names: v.names, fields: v.fields.map(one) } })),
+      _ => a.kind,
+    }
+    AdtDef { name: a.name, params: a.params, kind: kind }
+  })
+  Globals { adts: adts, type_names: g.type_names, facts: g.facts, ctors: g.ctors, fn_names: g.fn_names, sigs: g.sigs, traits: g.traits, trait_names: g.trait_names, methods: g.methods, impls: g.impls, ways: g.ways, caps: g.caps }
+}
+
 fn linked_type(k: Link, t: Ty) -> Ty = unwrapped(k, decided_type(k, t))
 
 fn is_wrapper(k: Link, t: Ty) -> Bool = match settled(k.vars, t) {
@@ -130,9 +146,9 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XClosure(i, tmp, xs) => XClosure(i, tmp, all(xs)),
     XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
     XReturn(x) => XReturn(x.map(one)),
-    XAssert(_, _, clause) if clause != "" && k.proved.holds.contains(place_of(e.span)) => XUnit,
+    XAssert(_, _, clause) if is_loop_clause(clause) && k.proved.holds.contains(place_of(e.span)) => XUnit,
     XAssert(c, shown, clause) => XAssert(one(c), all(shown), clause),
-    XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
+    XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole(_) | XCaseValue | XBreak | XContinue => e.kind,
   }
   TExpr { kind: kind, ty: linked_type(k, e.ty), span: e.span }
 }

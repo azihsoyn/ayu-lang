@@ -114,7 +114,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.ELocal(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EMove(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
-    ir.EHole => (w, not_reached(), top()),
+    ir.EHole(_) => (w, not_reached(), top()),
     ir.ESet(l, v) => {
       let (x, after, value) = follow(k, w, st, v)
       (x, if after.live { with_known(after, l, if follows(k, l, v.ty) { value } else { top() }) } else { after }, top())
@@ -181,7 +181,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.EContinue => (at_loop(w, fn(l: (State, State)) -> (State, State) { (l.0, join(l.1, st)) }), not_reached(), top()),
     ir.ECaseRun(_, _, None) => (w, st, top()),
     ir.ECaseRun(_, _, Some(v)) => ignored(follow(k, w, st, v)),
-    ir.EAssert(cond, values) => {
+    ir.EAssert(cond, values, _) => {
       let (x, after, _) = follow(k, w, st, cond)
       // The values are read on the way to failing.
       let (y, _, _) = follow_all(k, x, refined(k, cond, false, after), values)
@@ -238,13 +238,12 @@ fn ignored(x: (Walk, State, Iv)) -> (Walk, State, Iv) = (x.0, x.1, top())
 fn no_writes(k: Known, xs: List[ir.Expr]) -> Bool = xs.all(fn(x: ir.Expr) -> Bool { !k.writes.at(x.id) })
 
 // `xs` in order, and the interval of each.
-fn follow_all(k: Known, w: Walk, st: State, xs: List[ir.Expr]) -> (Walk, State, List[Iv]) = match xs {
-  Cons(x, rest) => {
-    let (one, after, v) = follow(k, w, st, x)
-    let (all, end, vs) = follow_all(k, one, after, rest)
-    (all, end, Cons(v, vs))
-  },
-  Nil => (w, st, Nil),
+fn follow_all(k: Known, w: Walk, st: State, xs: List[ir.Expr]) -> (Walk, State, List[Iv]) {
+  let (all, end, vs) = xs.fold((w, st, Nil), fn(done: (Walk, State, List[Iv]), x: ir.Expr) -> (Walk, State, List[Iv]) {
+    let (one, after, v) = follow(k, done.0, done.1, x)
+    (one, after, Cons(v, done.2))
+  })
+  (all, end, vs.reverse())
 }
 
 fn at_loop(w: Walk, f: fn((State, State)) -> (State, State)) -> Walk = match w.loops {

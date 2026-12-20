@@ -131,14 +131,11 @@ fn through_types(e: ir.Expr) -> Bool = match e.kind {
 }
 
 // `xs`, run in order.
-fn walk_all(p: Pass, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) = match xs {
-  Cons(x, rest) => {
-    let (ys, live) = walk_all(p, rest, after, mark)
-    let (y, before) = walk(p, x, live, mark)
-    (Cons(y, ys), before)
-  },
-  Nil => (Nil, after),
-}
+fn walk_all(p: Pass, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) = xs.reverse().fold((Nil, after), fn(done: (List[ir.Expr], Live), x: ir.Expr) -> (List[ir.Expr], Live) {
+  let (ys, live) = done
+  let (y, before) = walk(p, x, live, mark)
+  (Cons(y, ys), before)
+})
 
 fn walk_some(p: Pass, x: Option[ir.Expr], after: Live, mark: Bool) -> (Option[ir.Expr], Live) = match x {
   Some(e) => {
@@ -174,7 +171,7 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       let (y, live) = walk(p, v, killed(after, i), mark)
       (put(ir.ESet(i, y)), live)
     },
-    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole | ir.EDebug | ir.ECaseValue => (e, after),
+    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole(_) | ir.EDebug | ir.ECaseValue => (e, after),
     ir.ECall(g, xs) => {
       let (ys, live) = walk_args(p, borrowed_args(e, p.params), counted, xs, after, mark)
       (put(ir.ECall(g, ys)), live)
@@ -301,7 +298,7 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
     },
     // Everything else (tasks, `select`, a channel's `for`, assertions) keeps
     // every variable it reads, and nothing inside it becomes a move.
-    ir.ESpawn(_, _, _) | ir.ETask(_, _, _) | ir.ECaseRun(_, _, _) | ir.EAssert(_, _) => (e, with_reads(after, e)),
+    ir.ESpawn(_, _, _) | ir.ETask(_, _, _) | ir.ECaseRun(_, _, _) | ir.EAssert(_, _, _) => (e, with_reads(after, e)),
   }
 }
 

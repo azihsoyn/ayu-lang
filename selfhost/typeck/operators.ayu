@@ -158,7 +158,13 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
       _ => {},
     }
   }
-  Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list(), ""), TyUnit))), TyUnit)))
+  // What the values it keeps are: numbers of this type, texts, or none.
+  let sides_are = match (eq, show) {
+    (None, _) => ty_named(fx, t),
+    (Some(_), Some(_)) => "shown",
+    _ => "unshown",
+  }
+  Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list(), "assert_eq ${sides_are}"), TyUnit))), TyUnit)))
 }
 
 // What a debug run shows a `t` by, if that is more than its `to_string()`.

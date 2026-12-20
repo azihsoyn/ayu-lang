@@ -67,6 +67,8 @@ const result_type: Int = 5
 
 const task_type: Int = 0
 
+const chan_type: Int = 1
+
 // The type of an array's elements, and how many bytes one takes as a power
 // of two: 0 for those of `Bytes` and for a `Bool`, 2 for a `Float32`.
 fn elements(t: typeck.Ty) -> (typeck.Ty, Int) = match t {
@@ -140,7 +142,7 @@ fn counted_under(g: typeck.Globals, from: List[typeck.Ty], wanted: fn(typeck.Ty)
         seen = seen.insert(key, true)
         out = out.push((key, t))
         match t {
-          typeck.TyAdt(a, args) if a == array_type => for x in args {
+          typeck.TyAdt(a, args) if a == array_type || a == chan_type => for x in args {
             work = Cons(x, work)
           },
           _ => {},
@@ -177,6 +179,7 @@ fn let_go_shared(c: wasm.Code, object: Int) -> wasm.Code {
 // long list does not exhaust the stack.
 fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
   let (object, count, next, kind, page) = (0, 1, 2, 3, 4)
+  let at = 5
   let again = holds_itself_last(g, t)
   var c = wasm.no_code()
   if again {
@@ -210,6 +213,15 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
         c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).call(drop_number(d, x))
         c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
+      }
+    },
+    typeck.TyAdt(a, Cons(x, _)) if a == chan_type => {
+      // What was sent and never received.
+      if ir.managed(x) {
+        c = c.local_get(object).i64_load(chan_head).local_set(at).block(wasm.NoValue).loop_(wasm.NoValue)
+        c = c.local_get(at).local_get(object).i64_load(chan_tail).i64_ge_u().br_if(1)
+        c = c.local_get(object).local_get(at).local_get(object).i64_load32_u(chan_slots).i64_rem_u().i32_wrap_i64().i32_const(3).i32_shl().i32_add()
+        c = c.i32_load(chan_values).call(drop_number(d, x)).local_get(at).i64_const(1).i64_add().local_set(at).br(0).end().end()
       }
     },
     _ => {
@@ -261,7 +273,12 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
   if again {
     c = c.local_get(next).local_set(object).br(0).end()
   }
-  (c.end(), [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+  let locals = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()]
+  let is_chan = match t {
+    typeck.TyAdt(a, _) => a == chan_type,
+    _ => false,
+  }
+  (c.end(), if is_chan { locals.push(wasm.type_i64()) } else { locals })
 }
 
 // Whether the last field that an object of type `t` counts is another `t`.

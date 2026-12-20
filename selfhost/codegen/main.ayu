@@ -11,6 +11,18 @@ import "wasm"
 
 fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
 
+fn module_of(p: ir.Program) -> Result[Bytes, String] with Fs {
+  if !needs_zones(p) {
+    return generate(p, None)
+  }
+  let path = "src/tzdata/zones.bin"
+  let (size, version) = file_size(path)?
+  if size < 0 {
+    return Err("${path} has no size")
+  }
+  generate(p, Some(read_range(path, 0, size, version: version)?))
+}
+
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {
     // Those of a module without threads, then those of one with them.
@@ -28,7 +40,7 @@ pub fn main() with Stdio, Fs, Env {
   }
   for path in args() {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => generate(ir.numbered(perceus.optimize(without_tests(ir.lower(g, linked))))),
+      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(without_tests(ir.lower(g, linked))))),
       Err(e) => Err(e),
     }
     match made {

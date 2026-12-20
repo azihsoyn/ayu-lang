@@ -1,0 +1,160 @@
+// The time zones a module carries (SPEC §4, "Time zones"): those the program
+// names, or all of them if it can look for a name that it learns when it
+// runs, in the form of `src/tzdata/zones.bin` (`tools/tzdata/README.md`).
+
+import "ir"
+
+// The names written in `Zone.named("...")`, each with where it is, or none if
+// all zones are needed.
+enum Wanted {
+  EveryZone
+  Named(Map[String, String])
+}
+
+fn reads_zones(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
+  ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool {
+    found || match x.kind {
+      ir.EBuiltin("TzData", _) => true,
+      _ => false,
+    }
+  })
+})
+
+// Whether the program `p`, as it is compiled, reads time zones.
+pub fn needs_zones(p: ir.Program) -> Bool = ir.reachable(p).enumerate().any(fn(x: (Int, Bool)) -> Bool { x.1 && reads_zones(p.funcs.at(x.0)) })
+
+fn wanted(p: ir.Program, fs: Array[ir.Fn]) -> Result[Wanted, String] {
+  var names: Map[String, String] = Map.new()
+  for f in fs {
+    for e in ir.roots(f) {
+      for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
+        match x.kind {
+          ir.ECall(i, xs) if p.funcs.at(i).shared => match (name_of(p, p.funcs.at(i)), xs) {
+            ("Zone.find", _) => return Ok(EveryZone),
+            ("Zone.named", Cons(name, _)) => match name.kind {
+              ir.EStr(t) => {
+                names = names.insert(t, "${name.span.line}:${name.span.col}")
+              },
+              _ if f.shared => {},
+              _ => return Err("${name.span.line}:${name.span.col}: `Zone.named` takes the zone's name written as a literal, so that only that zone goes into the program; for a name known when it runs, use `Zone.find(name)`, which carries every zone"),
+            },
+            _ => {},
+          },
+          _ => {},
+        }
+      }
+    }
+  }
+  Ok(Named(names))
+}
+
+// ------------------------------------------------------------- zones.bin
+
+struct Database {
+  version: Bytes
+  // In the order of the file, each with the number of its zone.
+  names: Array[(String, Int)]
+  zones: Array[Bytes]
+}
+
+// The number at `at`, and where it ends.
+fn number_at(b: Bytes, at: Int) -> Result[(Int, Int), String] {
+  var n = 0
+  for k in 0..9 {
+    if at + k < 0 || at + k >= b.len() {
+      return Err("zones.bin ends early")
+    }
+    let x = b.at(at + k)
+    n = n.bit_or(x.bit_and(127).shift_left(7 * k))
+    if x < 128 {
+      return Ok((n, at + k + 1))
+    }
+  }
+  Err("a number in zones.bin is too long")
+}
+
+// The bytes at `at`, which their length is before, and where they end.
+fn piece_at(b: Bytes, at: Int) -> Result[(Bytes, Int), String] {
+  let (n, from) = number_at(b, at)?
+  if n < 0 || from < 0 || n > b.len() - from {
+    return Err("zones.bin ends early")
+  }
+  Ok((b.subbytes(from, from + n), from + n))
+}
+
+fn database(b: Bytes) -> Result[Database, String] {
+  if b.len() < 5 || b.subbytes(0, 5) != form() {
+    return Err("not zones.bin of form 1")
+  }
+  let (version, after) = piece_at(b, 5)?
+  let (count, first) = number_at(b, after)?
+  var at = first
+  var names: Array[(String, Int)] = []
+  for _i in 0..count {
+    let (name, then) = piece_at(b, at)?
+    let (zone, next) = number_at(b, then)?
+    names = names.push((name.decode_utf8().unwrap_or(""), zone))
+    at = next
+  }
+  let (many, start) = number_at(b, at)?
+  at = start
+  var zones: Array[Bytes] = []
+  for _i in 0..many {
+    let (zone, next) = piece_at(b, at)?
+    zones = zones.push(zone)
+    at = next
+  }
+  Ok(Database { version: version, names: names, zones: zones })
+}
+
+// "AYTZ" and the number of the form.
+fn form() -> Bytes = "AYTZ".to_bytes().push(1)
+
+fn number_added(b: Bytes, n: Int) -> Bytes {
+  var out = b
+  var left = n
+  while left > 127 {
+    out = out.push(left.bit_and(127).bit_or(128))
+    left = left.shift_right(7)
+  }
+  out.push(left.bit_and(127))
+}
+
+fn piece_added(b: Bytes, x: Bytes) -> Bytes = number_added(b, x.len()).concat(x)
+
+// The same form with these names alone, and the zones they point to,
+// numbered in the order they are first named.
+fn written(d: Database, names: Array[(String, Int)]) -> Bytes {
+  var numbers: Map[Int, Int] = Map.new()
+  var zones: Array[Bytes] = []
+  var out = number_added(piece_added(form(), d.version), names.len())
+  for (name, zone) in names {
+    if !numbers.contains(zone) {
+      numbers = numbers.insert(zone, zones.len())
+      zones = zones.push(d.zones.get(zone).unwrap_or(Bytes.new()))
+    }
+    out = number_added(piece_added(out, name.to_bytes()), numbers.get_or(zone, 0))
+  }
+  zones.fold(number_added(out, zones.len()), piece_added)
+}
+
+// What the functions `fs` need of `all`, the whole of zones.bin.
+fn zones_for(p: ir.Program, fs: Array[ir.Fn], all: Bytes) -> Result[Bytes, String] {
+  let d = database(all)?
+  match wanted(p, fs)? {
+    EveryZone => Ok(written(d, d.names)),
+    Named(names) => {
+      for name in names.keys() {
+        if !d.names.any(fn(x: (String, Int)) -> Bool { x.0 == name }) {
+          let folded = fn(s: String) -> String { s.to_lower().replace(" ", "_") }
+          let hint = match d.names.find(fn(x: (String, Int)) -> Bool { folded(x.0) == folded(name) }) {
+            Some(x) => "; did you mean \"${x.0}\"?",
+            None => "",
+          }
+          return Err("${names.get_or(name, "")}: no time zone \"${name}\" in the database (tzdata ${d.version.decode_utf8().unwrap_or("")})${hint}")
+        }
+      }
+      Ok(written(d, d.names.filter(fn(x: (String, Int)) -> Bool { names.contains(x.0) })))
+    },
+  }
+}

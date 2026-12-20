@@ -14,7 +14,8 @@ use std::collections::HashSet;
 use crate::ast::{Expr, ExprKind, Item, Program};
 use crate::error::Span;
 use crate::lang_version::Versions;
-use crate::typeck::{self, Callee, TExpr, TExprKind, TProgram, for_each_child_ref};
+use crate::typeck::{self, AdtKind, Callee, TExpr, TExprKind, TProgram, for_each_child_ref};
+use crate::types::{Ty, TyKind};
 
 /// The attribute's name.
 pub const ATTR: &str = "data-pii";
@@ -35,11 +36,17 @@ pub fn elements(program: &TProgram) -> HashSet<Span> {
         .map(|f| match f.name.strip_prefix("std/html.") {
             Some(n) => (
                 n == "element" || n.starts_with("element["),
-                n.ends_with(", PII[String]]")
+                (n.ends_with(", PII[String]]")
                     && HOLES.iter().any(|h| {
                         n.strip_prefix(h)
                             .is_some_and(|targs| targs.starts_with('['))
-                    }),
+                    }))
+                    // A form read as a type that holds a `PII`: which input
+                    // takes it is the page's to say, so the form is marked.
+                    || (n.starts_with("on_form[")
+                        && f.params
+                            .iter()
+                            .any(|t| takes_personal(program, *t, &mut HashSet::new()))),
             ),
             None => (false, false),
         })
@@ -51,6 +58,33 @@ pub fn elements(program: &TProgram) -> HashSet<Span> {
         }
     }
     found
+}
+
+/// Whether a value of type `ty`, or what a function of that type takes,
+/// holds a `PII`.
+fn takes_personal(program: &TProgram, ty: Ty, seen: &mut HashSet<Ty>) -> bool {
+    if !seen.insert(ty) {
+        return false;
+    }
+    match program.types.kind(ty) {
+        TyKind::Fn(params, _, _) => params.iter().any(|t| takes_personal(program, *t, seen)),
+        TyKind::Adt(a, args) => {
+            let def = &program.adts[*a];
+            def.name == "PII"
+                || args.iter().any(|t| takes_personal(program, *t, seen))
+                || match &def.kind {
+                    AdtKind::Struct { fields } => fields
+                        .iter()
+                        .any(|(_, t)| takes_personal(program, *t, seen)),
+                    AdtKind::Enum { variants } => variants
+                        .iter()
+                        .flat_map(|v| &v.fields)
+                        .any(|t| takes_personal(program, *t, seen)),
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
 }
 
 /// Walks `e`, which is in the element at `inside`, up to the elements in it.

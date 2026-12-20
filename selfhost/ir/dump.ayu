@@ -37,7 +37,7 @@ fn dump(p: Program, e: Expr) -> String {
     EChar(c) => ("char", " ${c}"),
     EBool(b) => ("bool", " ${b}"),
     EUnit => ("unit", ""),
-    EHole => ("hole", ""),
+    EHole(_) => ("hole", ""),
     ECaseRun(i, j, x) => ("case_run", " ${i} ${j}${opt(x)}"),
     ECaseValue => ("case_value", ""),
     EBench(op, xs) => ("bench", " ${op}${all(xs)}"),
@@ -73,7 +73,7 @@ fn dump(p: Program, e: Expr) -> String {
     },
     EApply(f, tmp, xs) => ("apply", " ${tmp} ${one(f)}${all(xs)}"),
     EReturn(x) => ("return", opt(x)),
-    EAssert(c, shown) => ("assert", " ${one(c)}${all(shown)}"),
+    EAssert(c, shown, _) => ("assert", " ${one(c)}${all(shown)}"),
     EBreak => ("break", ""),
     EContinue => ("continue", ""),
   }

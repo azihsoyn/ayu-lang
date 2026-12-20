@@ -8,7 +8,7 @@ pub fn lower(g: typeck.Globals, linked: Array[typeck.Linked]) -> Program {
     numbers = numbers.insert(f.name, i)
   }
   let at = numbers
-  Program { globals: g, funcs: linked.map(fn(f: typeck.Linked) -> Fn { lower_fn(Names { g: g, numbers: at, within: f.owner }, f) }) }
+  Program { globals: typeck.without_newtypes(g), funcs: linked.map(fn(f: typeck.Linked) -> Fn { lower_fn(Names { g: g, numbers: at, within: f.owner }, f) }) }
 }
 
 struct Names {
@@ -72,7 +72,7 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
     typeck.XBlock(xs, tail) => EBlock(all(xs), tail.map(one)),
     typeck.XIf(c, t, f) => EIf(one(c), one(t), f.map(one)),
     typeck.XWhile(c, b) => EWhile(one(c), one(b)),
-    typeck.XHole => EHole,
+    typeck.XHole(name) => EHole(name),
     typeck.XCaseRun(i, j, x) => ECaseRun(i, j, x.map(one)),
     typeck.XCaseValue => ECaseValue,
     typeck.XBench(op, xs) => EBench(op, all(xs)),
@@ -80,7 +80,7 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
     typeck.XClosure(i, tmp, xs) => EClosure(n.numbers.get_or("${n.within}#${i}", 0), tmp, all(xs)),
     typeck.XApply(f, tmp, xs) => EApply(one(f), tmp, all(xs)),
     typeck.XReturn(x) => EReturn(x.map(one)),
-    typeck.XAssert(c, shown, _) => EAssert(one(c), all(shown)),
+    typeck.XAssert(c, shown, clause) => EAssert(one(c), all(shown), clause),
     typeck.XBreak => EBreak,
     typeck.XContinue => EContinue,
   }

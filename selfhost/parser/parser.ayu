@@ -3362,8 +3362,12 @@ fn is_address(name: String) -> Bool = ["href", "xlink:href", "src", "data", "act
 // An attribute, after its name (at `s`): an `Option[Attr[M]]`.
 fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), ParseError] {
   let some = fn(e: Expr) -> Expr { ex(ECtor("Some", [e].to_list()), s) }
-  let event = name.starts_with("on")
-  let ev = if event { name.substring(2, name.len()) } else { "" }
+  // `ayu:` marks a word of Ayu's own, which HTML does not have.
+  if name == "onform" || name.starts_with("ayu:") && name != "ayu:onform" {
+    return fail(s, "markup has no '${name}': Ayu's own attribute is `ayu:onform=\${...}`, a form read as a type when it is sent")
+  }
+  let event = name.starts_with("on") || name == "ayu:onform"
+  let ev = if name == "ayu:onform" { "form" } else if event { name.substring(2, name.len()) } else { "" }
   if !punct(c, i, "=") {
     if event {
       return fail(s, "${name} takes a message: ${name}=\${...}")
@@ -3381,6 +3385,8 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
       some(ex(ECall("std/html.on_typed", [value].to_list()), value.span))
     } else if event && ev == "check" {
       some(ex(ECtor("std/html.OnCheck", [value].to_list()), value.span))
+    } else if event && ev == "form" {
+      some(ex(ECall("std/html.on_form", [value].to_list()), value.span))
     } else if event && ev == "file" {
       some(ex(ECtor("std/html.OnFile", [value].to_list()), value.span))
     } else if event && ev == "keydown" {

@@ -290,6 +290,7 @@ const EVENTS: &[&str] = &[
     "std/html.on_typed",
     "std/html.OnCheck",
     "std/html.on_keydown",
+    "std/html.on_form",
 ];
 
 /// Generated source, or why the shape is not known.
@@ -664,6 +665,15 @@ impl Gen {
                                 "input",
                                 format!(
                                     "let ayu_env_make = {{\n {h}\n }}\n ayu_env_make(html.typed(ayu_value))"
+                                ),
+                            ))
+                        }
+                        ExprKind::Call(c, args) if c == "std/html.on_form" && args.len() == 1 => {
+                            let h = self.hole(&args[0]);
+                            Some(Event::sure(
+                                "submit",
+                                format!(
+                                    "let ayu_env_make = {{\n {h}\n }}\n ayu_env_make(html.form_of(ayu_value))"
                                 ),
                             ))
                         }

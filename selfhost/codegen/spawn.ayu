@@ -27,9 +27,6 @@ const most_shared_pages: Int = 16384
 
 const trapped: String = "the task stopped on a Wasm trap (such as running out of stack)"
 
-// What a task does that there is code for.
-fn known_task(name: String) -> Bool = ["cancelled false", "cancelled true", "school", "join", "cancel", "settle", "failure"].contains(name)
-
 fn uses_threads(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
   ir.has(e, fn(x: ir.Expr) -> Bool {
     match x.kind {
@@ -185,7 +182,12 @@ fn place_of(crew: Crew, g: Int) -> Int = crew.order.enumerate().find(fn(x: (Int,
 
 fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code = match name {
   "school" => school_block(cx, c, tmps, xs),
-  "join" if tmps.len() > 1 => join(cx, c, tmps, xs),
+  "send" | "recv" => waited(cx, c, e, name, tmps, xs, false),
+  "join" if tmps.len() > 1 => join(cx, c, e, tmps, xs, false),
+  "chan" => new_chan(cx, c, e, tmps, xs.at(0)),
+  "close" => close_chan(cx, c, e, tmps, xs.at(0)),
+  "each" => each_value(cx, c, tmps, xs),
+  "select" => select_arm(cx, c, e, tmps, xs),
   "join" => {
     let t = cx.locals.at(tmps.at(0))
     result_of(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs.at(0).ty)
@@ -215,17 +217,14 @@ fn result_of(cx: Cx, c: wasm.Code, t: Int, is: typeck.Ty, task: typeck.Ty) -> wa
 
 // `Ok(...)` of the task's result, or the `Err` if the running task was
 // cancelled first.
-fn join(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
-  let (t, value, object) = (cx.locals.at(tmps.at(0)), tmps.at(1), cx.locals.at(tmps.at(2)))
+fn join(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
+  let (t, value) = (cx.locals.at(tmps.at(0)), tmps.at(1))
   let task = xs.at(0)
   let is = cx.tys.at(value)
-  let stopped = expr(cx, c, task).local_tee(t).call(runtime(cx, "task_join")).if_(wasm.OneValue(wasm.type_i32()))
-  let err = expr(deeper(cx, 1), drop_value(cx, stopped.local_get(t), task.ty), xs.at(1))
+  let stopped = expr(cx, c, task).local_tee(t).call(runtime(cx, "task_join")).if_(result_block(cx, e, pair))
+  let err = waited_err(cx, drop_value(cx, stopped.local_get(t), task.ty), e, xs.at(1), pair)
   let got = result_of(cx, err.else_(), t, is, task.ty)
-  let kept = if has_value(is) { put(cx, got, value) } else { got }
-  let made = allocate(cx, kept, ir.field_base(Some(0)) + ir.slot(), object).local_tee(object).i32_const(0).i32_store(0)
-  let filled = if has_value(is) { store(fetch(cx, made.local_get(object), value), is, ir.field_base(Some(0))) } else { made }
-  filled.local_get(object).end()
+  waited_ok(cx, if has_value(is) { put(cx, got, value) } else { got }, e, value, cx.locals.at(tmps.at(2)), pair).end()
 }
 
 // `ayu.drop[Task](task)`: at the last reference, drops the result of a task
@@ -302,6 +301,9 @@ fn failure_text(line: String) -> String {
     "requires" if func.starts_with("invariant ") => "invariant failed at ${place}: a '${func.substring(10, func.len())}' was built that breaks ${text}",
     "requires" => "precondition failed at ${place}: '${func}' requires ${text}; the caller passed arguments that break it",
     "ensures" => "postcondition failed at ${place}: ${name} ensures ${text}, but its result breaks it",
+    "assert_eq" => "assertion failed at ${place} in ${name}: the two sides differ",
+    "invariant" => "loop invariant failed at ${place} in ${name}: ${text} does not hold",
+    "decreases" => "loop measure failed at ${place} in ${name}: decreases ${text}, but it went below 0 or did not decrease",
     "assert" => "assertion failed at ${place} in ${name}",
     "divide" => "division by zero at ${place} in ${name}",
     "overflow" => "integer overflow in `${text}` at ${place} in ${name}",

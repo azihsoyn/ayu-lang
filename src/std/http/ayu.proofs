@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "094ce41a9ec99740"
+hash = "5468517523c8a4fa"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -190,10 +190,7 @@ proved = [
   { fn = "std/http:feed", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/http:feed", kind = "overflow", nth = 10, check = "+" },
   { fn = "std/http:feed", kind = "overflow", nth = 11, check = "+" },
-  { fn = "std/http:feed", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http:feed", kind = "overflow", nth = 1, check = "-" },
-  { fn = "std/http:feed", kind = "overflow", nth = 2, check = "-" },
-  { fn = "std/http:feed", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/http:feed", kind = "overflow", nth = 4, check = "-" },
   { fn = "std/http:field", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:field", kind = "overflow", nth = 4, check = "+" },

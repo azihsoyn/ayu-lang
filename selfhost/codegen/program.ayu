@@ -11,7 +11,6 @@ import "wasm"
 // What of `e` this package has no code for yet.
 fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
   ir.EDebug => Some("the debug switch"),
-  ir.ETask(name, _, _) if !known_task(name) => Some("a channel's ${name}"),
   ir.ECaseRun(_, _, _) | ir.ECaseValue => Some("a test's case"),
   ir.EBench(_, _) => Some("a benchmark"),
   ir.EBuiltin(name, _) if !own_value(name) && host_name(name).is_none() => Some("the host's ${name}"),
@@ -19,23 +18,12 @@ fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
   _ => None,
 }
 
-fn missing_type(g: typeck.Globals, t: typeck.Ty) -> Option[String] = match t {
-  typeck.TyAdt(a, args) => match g.adts.at(a) {
-    d => match d.kind {
-      typeck.KChan => Some("a ${d.name}"),
-      _ => args.fold(None, fn(found: Option[String], x: typeck.Ty) -> Option[String] { if found.is_some() { found } else { missing_type(g, x) } }),
-    },
-  },
-  _ => None,
-}
-
 // What of the program this package has no code for yet, if anything.
-fn missing(g: typeck.Globals, fs: Array[ir.Fn]) -> Option[String] = fs.fold(None, fn(found: Option[String], f: ir.Fn) -> Option[String] {
+fn missing(fs: Array[ir.Fn]) -> Option[String] = fs.fold(None, fn(found: Option[String], f: ir.Fn) -> Option[String] {
   if found.is_some() {
     return found
   }
-  let typed = f.locals.fold(missing_type(g, f.ret), fn(now: Option[String], t: typeck.Ty) -> Option[String] { if now.is_some() { now } else { missing_type(g, t) } })
-  ir.roots(f).fold(typed, fn(from: Option[String], e: ir.Expr) -> Option[String] {
+  ir.roots(f).fold(None, fn(from: Option[String], e: ir.Expr) -> Option[String] {
     ir.each(e, from, fn(now: Option[String], x: ir.Expr) -> Option[String] { if now.is_some() { now } else { missing_in(x) } })
   })
 })
@@ -81,10 +69,15 @@ fn closure_signature(t: typeck.Ty) -> String {
 // The line of `ayu:sites` for an expression that can stop the program.
 fn site_of(w: ir.Program, ranges: range.Ranges, i: Int, e: ir.Expr) -> Option[String] {
   let line = fn(kind: String, text: String) -> Option[String] { Some("${kind}\t${name_of(w, w.funcs.at(i))}\t${e.span.line}\t${e.span.col}\t${text}\n") }
+  // (As if it were a function that requires it.)
+  let asks = fn(name: String, text: String) -> Option[String] { Some("requires\t${name}\t${e.span.line}\t${e.span.col}\t${text}\n") }
   let may = !range.cannot_fail(ranges, i, e)
   match e.kind {
     ir.EAssert(_, _) => line("assert", "assert"),
     ir.EHole => line("hole", "hole"),
+    ir.ETask("chan", _, _) => asks("chan", "0 <= capacity <= ${largest_capacity}"),
+    ir.ETask("recv", _, _) => asks("recv", "the channel is open or has values"),
+    ir.ETask(name, _, _) if name == "send" || name == "close" => asks(name, "the channel is open"),
     ir.EBinary(op, l, _) if l.ty == typeck.TyInt && (op == "/" || op == "%") => line("divide", op),
     ir.EBinary(op, l, _) if l.ty == typeck.TyInt && may && ["+", "-", "*"].contains(op) => line("overflow", op),
     ir.EUnary("-", _) if may => line("overflow", "-"),
@@ -223,7 +216,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
   let fs = live.map(fn(i: Int) -> ir.Fn { p.funcs.at(i) })
-  match missing(p.globals, fs) {
+  match missing(fs) {
     Some(what) => return Err("no code for ${what} yet"),
     None => {},
   }

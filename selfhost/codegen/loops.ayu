@@ -165,7 +165,7 @@ fn pushes_to(a: Int, v: ir.Expr) -> Bool = match change(a, v) {
 }
 
 fn is_loop(e: ir.Expr) -> Bool = match e.kind {
-  ir.EWhile(_, _) => true,
+  ir.EWhile(_, _) | ir.ETask("each", _, _) => true,
   _ => false,
 }
 

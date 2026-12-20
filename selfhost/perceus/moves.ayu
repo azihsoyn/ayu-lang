@@ -1,0 +1,398 @@
+// Last uses become moves, as `Pass::walk` in `src/perceus.rs` makes them: a
+// read after which a variable is never read again takes the variable's
+// reference instead of adding one.
+
+import "ir"
+import "typeck"
+
+// What is read later, at some point of a function: the variables read whole,
+// one bit each, and parts of variables, each a path of field offsets from
+// the variable, for those read only through fields there.
+struct Live {
+  whole: Array[Int]
+  parts: List[(Int, List[Int])]
+}
+
+// The bits of a word that are used.
+fn word_bits() -> Int = 63
+
+fn nothing_live(locals: Int) -> Live = Live { whole: Array.filled(locals / word_bits() + 1, 0), parts: Nil }
+
+fn bit_of(i: Int) -> Int = 1.shift_left(i % word_bits())
+
+fn whole_live(l: Live, i: Int) -> Bool = l.whole.at(i / word_bits()).bit_and(bit_of(i)) != 0
+
+// Whether the variable `i` is read later, whole or through a field.
+fn is_live(l: Live, i: Int) -> Bool = whole_live(l, i) || l.parts.any(fn(p: (Int, List[Int])) -> Bool { p.0 == i })
+
+fn with_live(l: Live, i: Int) -> Live {
+  let w = i / word_bits()
+  Live { whole: l.whole.set(w, l.whole.at(w).bit_or(bit_of(i))), parts: l.parts }
+}
+
+fn with_part(l: Live, i: Int, path: List[Int]) -> Live = if l.parts.contains((i, path)) { l } else { Live { whole: l.whole, parts: Cons((i, path), l.parts) } }
+
+// The variable `i` is assigned or bound here: nothing read later reads what
+// it holds before.
+fn killed(l: Live, i: Int) -> Live {
+  let w = i / word_bits()
+  let whole = if whole_live(l, i) { l.whole.set(w, l.whole.at(w) - bit_of(i)) } else { l.whole }
+  Live { whole: whole, parts: l.parts.filter(fn(p: (Int, List[Int])) -> Bool { p.0 != i }) }
+}
+
+fn starts_with(path: List[Int], start: List[Int]) -> Bool = match (path, start) {
+  (_, Nil) => true,
+  (Cons(a, xs), Cons(b, ys)) => a == b && starts_with(xs, ys),
+  _ => false,
+}
+
+// Whether nothing read later reads the field at `path` of the variable `i`,
+// whole or in part, or `i` whole: then the field can move out of it.
+fn untouched(l: Live, i: Int, path: List[Int]) -> Bool = !whole_live(l, i) && !l.parts.any(fn(p: (Int, List[Int])) -> Bool { p.0 == i && (starts_with(p.1, path) || starts_with(path, p.1)) })
+
+fn either_live(a: Live, b: Live) -> Live = Live {
+  whole: a.whole.zip(b.whole).map(fn(x: (Int, Int)) -> Int { x.0.bit_or(x.1) }),
+  parts: b.parts.fold(a.parts, fn(all: List[(Int, List[Int])], p: (Int, List[Int])) -> List[(Int, List[Int])] { if all.contains(p) { all } else { Cons(p, all) } }),
+}
+
+fn same_live(a: Live, b: Live) -> Bool = a.whole == b.whole && a.parts.len() == b.parts.len() && a.parts.all(fn(p: (Int, List[Int])) -> Bool { b.parts.contains(p) })
+
+// Every variable that `e` reads is live too.
+fn with_reads(l: Live, e: ir.Expr) -> Live = ir.each(e, l, fn(now: Live, x: ir.Expr) -> Live {
+  match var_of(x) {
+    Some(i) => with_live(now, i),
+    None => now,
+  }
+})
+
+struct Pass {
+  // The locals whose reads may become moves: owners of counted values.
+  candidates: Array[Bool]
+  // Those that the program named; the others are the compiler's own.
+  named: Array[Bool]
+  // Those of the compiler's own that hold only a field of a variable (an
+  // argument such as `b.items`, kept for a call).
+  parts: Array[Bool]
+  // Inside a `send` or a `recv`: only the compiler's own locals move.
+  temps_only: Bool
+  // What is live when the function returns.
+  exit: Live
+  borrowed: Array[Bool]
+  // Which parameters of each function are borrowed.
+  params: Array[Array[Bool]]
+  // For each `while` around, the innermost first: what is live after it
+  // (where `break` goes) and at its head (where `continue` goes).
+  loops: List[(Live, Live)]
+}
+
+fn temps(p: Pass) -> Pass = Pass { candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: p.loops }
+
+fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: Cons((after, head), p.loops) }
+
+// Whether a read of the variable `i` may become a move here.
+fn may_move(p: Pass, i: Int) -> Bool = marked(p.candidates, i) && !(p.temps_only && marked(p.named, i))
+
+// Whether a read of the variable `i` is its last, and can take its
+// reference.
+fn last_use(p: Pass, i: Int, after: Live) -> Bool = may_move(p, i) && !is_live(after, i)
+
+// The variable and the path of offsets that a field read reads, if it is a
+// field of a variable or of its fields (`s.a.b` is `s` and `[a, b]`).
+fn field_path(e: ir.Expr, rest: List[Int]) -> Option[(Int, List[Int])] = match e.kind {
+  ir.ELoad(x, at, _) => field_path(x, Cons(at, rest)),
+  ir.ELocal(i) if !rest.is_empty() => Some((i, rest)),
+  _ => None,
+}
+
+// Whether every object that a field read goes through is of a type of its
+// own (a closure's are not).
+fn through_types(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELoad(x, _, _) => match x.ty {
+    typeck.TyAdt(_, _) => through_types(x),
+    _ => false,
+  },
+  _ => true,
+}
+
+// `xs`, run in order.
+fn walk_all(p: Pass, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) = match xs {
+  Cons(x, rest) => {
+    let (ys, live) = walk_all(p, rest, after, mark)
+    let (y, before) = walk(p, x, live, mark)
+    (Cons(y, ys), before)
+  },
+  Nil => (Nil, after),
+}
+
+fn walk_some(p: Pass, x: Option[ir.Expr], after: Live, mark: Bool) -> (Option[ir.Expr], Live) = match x {
+  Some(e) => {
+    let (y, live) = walk(p, e, after, mark)
+    (Some(y), live)
+  },
+  None => (None, after),
+}
+
+// `e` and the variables live before it, given those live after it. With
+// `mark`, last uses in it become moves.
+fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
+  let counted = ir.managed(e.ty)
+  let put = fn(kind: ir.Node) -> ir.Expr { with_kind(e, kind) }
+  // A field of a variable that is read again only through other fields, if
+  // at all, moves out of it when the variable owns it. (At the variable's
+  // last use, the read takes the variable instead: see below.)
+  match field_path(e, Nil) {
+    Some((i, path)) if !(mark && path.len() == 1 && counted && last_use(p, i, after)) => {
+      let takes = mark && counted && may_move(p, i) && untouched(after, i, path) && through_types(e)
+      let done = match e.kind {
+        ir.ELoad(x, at, _) if takes => put(ir.ELoad(x, at, true)),
+        _ => e,
+      }
+      return (done, with_part(after, i, path))
+    },
+    _ => {},
+  }
+  match e.kind {
+    ir.ELocal(i) => (if mark && last_use(p, i, after) { put(ir.EMove(i)) } else { e }, with_live(after, i)),
+    ir.EMove(i) => (e, with_live(after, i)),
+    ir.ESet(i, v) => {
+      let (y, live) = walk(p, v, killed(after, i), mark)
+      (put(ir.ESet(i, y)), live)
+    },
+    ir.EInt(_) | ir.EFloat | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole | ir.EDebug | ir.ECaseValue => (e, after),
+    ir.ECall(g, xs) => {
+      let (ys, live) = walk_args(p, borrowed_args(e, p.params), counted, xs, after, mark)
+      (put(ir.ECall(g, ys)), live)
+    },
+    ir.EBuiltin(name, xs) => {
+      let (ys, live) = walk_args(p, borrowed_args(e, p.params), counted, xs, after, mark)
+      (put(ir.EBuiltin(name, ys)), live)
+    },
+    // The array is read after the index: it stays alive while the index is
+    // worked out (`a.get(f(a))` must not move `a`).
+    ir.EOp(name, tmps, Cons(x, rest)) if looks_at_first(name) && is_read(x) => {
+      let held = with_reads(after, x)
+      let (ys, live) = walk_all(p, rest, held, mark)
+      (put(ir.EOp(name, tmps, Cons(x, ys))), with_reads(live, x))
+    },
+    ir.EOp("StrCompare", _, xs) if xs.all(is_read) => (e, xs.fold(after, with_reads)),
+    // What is added to bytes is copied after the other arguments are worked
+    // out, so it stays alive past them.
+    ir.EOp(name, tmps, Cons(x, Cons(from, rest))) if appends(name) && is_read(from) => {
+      let (ys, live) = walk_all(p, Cons(x, rest), with_reads(after, from), mark)
+      let all = match ys {
+        Cons(y, more) => Cons(y, Cons(from, more)),
+        Nil => Nil,
+      }
+      (put(ir.EOp(name, tmps, all)), with_reads(live, from))
+    },
+    // A length or a look at a task's end borrows a variable.
+    ir.EOp("StrLen", _, Cons(x, Nil)) if is_read(x) => (e, with_reads(after, x)),
+    ir.ETask("settle", _, Cons(x, Nil)) if is_read(x) => (e, with_reads(after, x)),
+    ir.ETask("failure", _, Cons(x, Nil)) if is_read(x) => (e, with_reads(after, x)),
+    ir.EOp(name, tmps, xs) => {
+      let (ys, live) = walk_all(p, xs, after, mark)
+      (put(ir.EOp(name, tmps, ys)), live)
+    },
+    ir.EAlloc(tmp, tag, xs) => {
+      let (ys, live) = walk_all(p, xs, after, mark)
+      (put(ir.EAlloc(tmp, tag, ys)), live)
+    },
+    ir.EBench(op, xs) => {
+      let (ys, live) = walk_all(p, xs, after, mark)
+      (put(ir.EBench(op, ys)), live)
+    },
+    ir.EClosure(i, tmp, xs) => {
+      let (ys, live) = walk_all(p, xs, after, mark)
+      (put(ir.EClosure(i, tmp, ys)), live)
+    },
+    ir.EApply(f, tmp, xs) => {
+      // A variable called through holds the closure until the call returns:
+      // `f(f(x))` must not move `f` into the inner call.
+      let held = match f.kind {
+        ir.ELocal(v) if !xs.any(fn(x: ir.Expr) -> Bool { assigns(x, v) }) && xs.any(fn(x: ir.Expr) -> Bool { reads_local(x, v) }) => with_live(after, v),
+        _ => after,
+      }
+      let (ys, live) = walk_all(p, xs, held, mark)
+      let (g, before) = walk(p, f, live, mark)
+      (put(ir.EApply(g, tmp, ys)), before)
+    },
+    ir.EUnary(op, x) => {
+      let (y, live) = walk(p, x, after, mark)
+      (put(ir.EUnary(op, y)), live)
+    },
+    ir.EToStr(x) => {
+      let (y, live) = walk(p, x, after, mark)
+      (put(ir.EToStr(y)), live)
+    },
+    // A field read at the variable's last use takes the variable's
+    // reference: the field is read, and the object dropped.
+    ir.ELoad(x, at, take) => match x.kind {
+      ir.ELocal(i) if mark && counted && last_use(p, i, after) => (put(ir.ELoad(with_kind(x, ir.EMove(i)), at, take)), with_part(after, i, Cons(at, Nil))),
+      ir.ELocal(i) => (e, with_live(after, i)),
+      _ => {
+        let (y, live) = walk(p, x, after, mark)
+        (put(ir.ELoad(y, at, take)), live)
+      },
+    },
+    ir.EBinary(op, l, r) => {
+      let (y, r_in) = walk(p, r, after, mark)
+      // The right side of `&&` and `||` runs only sometimes.
+      let held = if op == "&&" || op == "||" { either_live(r_in, after) } else { r_in }
+      let (x, live) = walk(p, l, held, mark)
+      (put(ir.EBinary(op, x, y)), live)
+    },
+    ir.EBlock(stmts, tail) => {
+      let (t, end) = walk_some(p, tail, after, mark)
+      let (ys, live) = walk_all(p, stmts, end, mark)
+      (put(ir.EBlock(ys, t)), live)
+    },
+    ir.EIf(c, t, els) => {
+      let (y, t_in) = walk(p, t, after, mark)
+      let (z, e_in) = walk_some(p, els, after, mark)
+      let (x, live) = walk(p, c, either_live(t_in, e_in), mark)
+      (put(ir.EIf(x, y, z)), live)
+    },
+    ir.EWhile(c, body) => walk_while(p, e, c, body, after, mark),
+    ir.EMatch(scrut, local, arms, reuse) => {
+      let (m, live) = walk_match(p, scrut, local, arms, reuse, after, mark)
+      (put(m), live)
+    },
+    ir.EReturn(x) => {
+      let (y, live) = walk_some(p, x, p.exit, mark)
+      (put(ir.EReturn(y)), live)
+    },
+    ir.EBreak => (e, p.loops.get(0).map(fn(l: (Live, Live)) -> Live { l.0 }).unwrap_or(after)),
+    ir.EContinue => (e, p.loops.get(0).map(fn(l: (Live, Live)) -> Live { l.1 }).unwrap_or(after)),
+    ir.ETask("school", tmps, Cons(body, at)) => {
+      let (y, live) = walk(p, body, after, mark)
+      let (d, before) = walk_all(p, at, live, mark)
+      (put(ir.ETask("school", tmps, Cons(y, d))), before)
+    },
+    // A `send` takes its channel and then its value, and owns both; a `recv`
+    // takes its channel. The `Err` of a cancelled one is made on one way
+    // out only, so nothing in it moves.
+    ir.ETask("send", tmps, Cons(chan, Cons(value, rest))) => {
+      let (ys, live) = walk_all(temps(p), Cons(chan, Cons(value, Nil)), rest.fold(after, with_reads), mark)
+      (put(ir.ETask("send", tmps, joined(ys, rest))), live)
+    },
+    ir.ETask("recv", tmps, Cons(chan, rest)) => {
+      let (y, live) = walk(temps(p), chan, rest.fold(after, with_reads), mark)
+      (put(ir.ETask("recv", tmps, Cons(y, rest))), live)
+    },
+    ir.ETask(name, tmps, Cons(x, Nil)) if name == "settle" || name == "failure" => {
+      let (y, live) = walk(p, x, after, mark)
+      (put(ir.ETask(name, tmps, Cons(y, Nil))), live)
+    },
+    // Everything else (tasks, `select`, a channel's `for`, assertions) keeps
+    // every variable it reads, and nothing inside it becomes a move.
+    ir.ESpawn(_, _, _) | ir.ETask(_, _, _) | ir.ECaseRun(_, _, _) | ir.EAssert(_, _) => (e, with_reads(after, e)),
+  }
+}
+
+fn is_read(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELocal(_) => true,
+  _ => false,
+}
+
+fn joined(xs: List[ir.Expr], ys: List[ir.Expr]) -> List[ir.Expr] = xs.reverse().fold(ys, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) })
+
+// A call's arguments. A variable passed to a borrowed parameter is read when
+// the call is made, after every argument: `f(b, g(b))` must not move `b`
+// into `g`. One is let go when the call returns, if nothing after it reads
+// it again, where the result may be a part of it, or where it only holds a
+// field for this call.
+fn walk_args(p: Pass, borrowed: Array[Bool], gives_counted: Bool, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) {
+  let lent = fn(k: Int, a: ir.Expr) -> Bool { marked(borrowed, k) && is_var(a) }
+  let early = fn(k: Int, a: ir.Expr) -> Bool { lent(k, a) && (gives_counted || var_of(a).map(fn(v: Int) -> Bool { marked(p.parts, v) }).unwrap_or(false)) }
+  let given = xs.to_array()
+  let n = given.len()
+  var out = given
+  var live = after
+  for j in 0..n {
+    let k = n - 1 - j
+    let x = given.at(k)
+    if early(k, x) {
+      let (y, before) = walk(p, x, live, mark)
+      out = out.set(k, y)
+      live = before
+    }
+  }
+  for j in 0..n {
+    let k = n - 1 - j
+    let x = given.at(k)
+    if early(k, x) {
+      continue
+    }
+    // Those lent before this one are held while it runs.
+    var held = live
+    for i in 0..k {
+      let a = given.at(i)
+      if lent(i, a) && !early(i, a) {
+        held = with_reads(held, a)
+      }
+    }
+    let (y, before) = walk(p, x, held, mark)
+    out = out.set(k, y)
+    live = before
+  }
+  (out.to_list(), live)
+}
+
+// The live set at a loop's head is what the condition needs, given that the
+// body may run again: found by going round until it stops growing.
+fn walk_while(p: Pass, e: ir.Expr, c: ir.Expr, body: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
+  var head = nothing_live(p.candidates.len())
+  var grows = true
+  while grows {
+    let (_, b) = walk(in_loop(p, after, head), body, head, false)
+    let (_, next) = walk(p, c, either_live(after, b), false)
+    if same_live(next, head) {
+      grows = false
+    } else {
+      head = either_live(head, next)
+    }
+  }
+  if !mark {
+    return (e, head)
+  }
+  let (y, b) = walk(in_loop(p, after, head), body, head, true)
+  let (x, _) = walk(p, c, either_live(after, b), true)
+  (with_kind(e, ir.EWhile(x, y)), head)
+}
+
+fn walk_match(p: Pass, scrut: ir.Expr, local: Int, arms: List[ir.Arm], reuse: Option[Int], after: Live, mark: Bool) -> (ir.Node, Live) {
+  // A pattern or a guard that fails falls through to the next arm.
+  var next = nothing_live(p.candidates.len())
+  var done: List[(ir.Arm, Live)] = Nil
+  for a in arms.reverse() {
+    let (body, in_body) = walk(p, a.body, after, mark)
+    let (guard, before) = match a.guard {
+      Some(g) => walk_some(p, Some(g), either_live(in_body, next), mark),
+      None => (None, in_body),
+    }
+    let live = ir.binds(a.pat).fold(before, killed)
+    next = either_live(live, next)
+    done = Cons((ir.Arm { pat: a.pat, guard: guard, body: body, restore: a.restore }, live), done)
+  }
+  let start = killed(next, local)
+  let walked = done.map(fn(x: (ir.Arm, Live)) -> ir.Arm { x.0 })
+  match scrut.kind {
+    // A match that lends what it matches on leaves the variable its
+    // reference.
+    ir.ELocal(v) if borrows_scrutinee(scrut, local, walked, p.borrowed) => (ir.EMatch(scrut, local, walked, reuse), with_live(start, v)),
+    // A variable that only some arms read again moves into the match, so
+    // that the others own it; the arms that read it give it a reference
+    // back.
+    ir.ELocal(v) if mark && may_move(p, v) && is_live(start, v) && done.any(fn(x: (ir.Arm, Live)) -> Bool { !is_live(x.1, v) }) => {
+      let back = done.map(fn(x: (ir.Arm, Live)) -> ir.Arm {
+        let (a, live) = x
+        if is_live(live, v) { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: Some(v) } } else { a }
+      })
+      (ir.EMatch(with_kind(scrut, ir.EMove(v)), local, back, reuse), start)
+    },
+    _ => {
+      let (x, live) = walk(p, scrut, start, mark)
+      (ir.EMatch(x, local, walked, reuse), live)
+    },
+  }
+}

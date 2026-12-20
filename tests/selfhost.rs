@@ -2496,3 +2496,117 @@ fn runtime_functions_agree() {
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
 }
+
+/// What running `main` of `wasm` with `n` prints, and how it ends.
+fn outcome(wasm: &[u8], name: &str, n: i64) -> String {
+    match ayu::runtime::run(wasm, name, &[n], false) {
+        Ok((value, host)) => format!("{value:?} {:?}", host.output),
+        // Where it stopped: the Rust compiler's message says it in words.
+        Err(_) => "stopped".into(),
+    }
+}
+
+/// The modules that `selfhost/codegen` makes are valid, and do what the Rust
+/// compiler's do: each case's `run` gives the same and prints the same, or
+/// stops for both.
+#[test]
+fn generated_modules_agree() {
+    let cases = [
+        // Numbers, and every way that arithmetic stops.
+        "pub fn run(n: Int) -> Int {\n  var sum = 0\n  var i = 0\n  while i < 10 {\n    i = i + 1\n    if i % 2 == 0 {\n      continue\n    }\n    sum = sum + i * n - i / 3\n  }\n  sum\n}",
+        "pub fn run(n: Int) -> Int = 100 / (n - 3) + 100 % (n - 5)",
+        "pub fn run(n: Int) -> Int = n * 1000000000000 * 10000000 + 1.shift_left(n * 9)",
+        "pub fn run(n: Int) -> Int = -(-9223372036854775807 - n)",
+        "pub fn run(n: Int) -> Int = 9223372036854775800 + n * n",
+        // Strings: made, compared, taken apart.
+        "fn word(n: Int) -> String = match n {\n  0 => \"zero\",\n  1 => \"one and more\",\n  _ => \"n${n}\",\n}\n\npub fn run(n: Int) -> Int with Stdio {\n  var text = \"\"\n  for i in 0..n {\n    text = text + word(i) + \",\" + \"${i == 2}\"\n  }\n  print(text)\n  print(text.split(\",\").map(fn(s: String) -> String { s.trim() }).join(\"|\"))\n  match text.find(\"one\") {\n    Some(at) => at,\n    None => -1,\n  }\n}",
+        "fn kind(s: String) -> Int = match s {\n  \"\" => 0,\n  \"a\" => 1,\n  \"ab\" => 2,\n  \"abc\" => 3,\n  \"abcd\" => 4,\n  \"abcde\" => 5,\n  \"abcdefgh\" => 8,\n  \"abcdefghi\" => 9,\n  _ => -1,\n}\n\npub fn run(n: Int) -> Int = kind(\"abcdefghij\".substring(0, n))",
+        // Lists, options and recursive values, shared and not.
+        "enum Tree {\n  Leaf\n  Node(Tree, Int, Tree)\n}\n\nfn add(t: Tree, x: Int) -> Tree = match t {\n  Leaf => Node(Leaf, x, Leaf),\n  Node(l, y, r) => if x < y { Node(add(l, x), y, r) } else { Node(l, y, add(r, x)) },\n}\n\nfn sum(t: Tree) -> Int = match t {\n  Leaf => 0,\n  Node(l, x, r) => sum(l) + x + sum(r),\n}\n\npub fn run(n: Int) -> Int {\n  var t = Leaf\n  for i in 0..n * 20 {\n    t = add(t, i * 37 % 101)\n  }\n  let before = t\n  sum(add(t, 1000)) * 10000 + sum(before)\n}",
+        "pub fn run(n: Int) -> Int {\n  let xs = [5, 3, 8, 1].to_list().append(n)\n  let ys = xs.map(fn(x: Int) -> Int { x * n }).filter(fn(x: Int) -> Bool { x % 2 == 0 })\n  ys.fold(0, fn(a: Int, b: Int) -> Int { a * 10 + b }) + xs.len()\n}",
+        // Arrays and maps: changed in place, copied where shared, and read
+        // past the end.
+        "pub fn run(n: Int) -> Int {\n  var xs = [1, 2, 3]\n  let kept = xs\n  xs = xs.set(n, 50).push(n)\n  var ys = [\"a\", \"b\"]\n  ys = ys.push(\"c${n}\").set(0, \"z\")\n  xs.fold(0, fn(a: Int, b: Int) -> Int { a + b }) * 100 + kept.at(n) + ys.join(\"\").len()\n}",
+        "pub fn run(n: Int) -> Int with Stdio {\n  var m: Map[String, Int] = Map.new()\n  for i in 0..n * 30 {\n    m = m.insert(\"k${i % 17}\", m.get_or(\"k${i % 17}\", 0) + i)\n  }\n  print(m.entries().map(fn(e: (String, Int)) -> Int { e.1 }).sort().map(fn(x: Int) -> String { \"${x}\" }).join(\" \"))\n  m.len()\n}",
+        "pub fn run(n: Int) -> Int = Bytes.new().push(n).push(200).push(n * 60).concat(\"h\u{e9}\".to_bytes()).to_list().fold(0, fn(a: Int, b: Int) -> Int { a * 3 + b })",
+        // Closures that capture, and contracts and asserts that stop.
+        "fn twice(f: fn(Int) -> Int, x: Int) -> Int = f(f(x))\n\npub fn run(n: Int) -> Int {\n  let names = [\"x\", \"yy\", \"zzz\"]\n  let f = fn(x: Int) -> Int { x * n + names.at(n % 3).len() }\n  twice(f, 3) + twice(fn(x: Int) -> Int { x + 1 }, n)\n}",
+        "fn half(n: Int) -> Int\n  requires n >= 2\n  ensures result * 2 == n\n= n / 2\n\npub fn run(n: Int) -> Int {\n  let h = half(n)\n  assert(h != 3)\n  h\n}",
+        // Floats: everything but a literal.
+        "pub fn run(n: Int) -> Int {\n  let x = n.to_float() / 3.to_float()\n  let y = -x * x + n.to_float().sqrt()\n  let more = if x < y || x >= 2.to_float() { 1000 } else { 0 }\n  (y * 100.to_float()).floor().to_int() + x.max(y).ceil().to_int() + more + [x, y].len()\n}",
+        // A way out of a loop and of a match, with values still held.
+        "fn first(xs: List[String], n: Int) -> Option[String] {\n  var rest = xs\n  while true {\n    match rest {\n      Cons(x, more) if x.len() > n => return Some(\"${x}!\"),\n      Cons(_, more) => {\n        rest = more\n      },\n      Nil => break,\n    }\n  }\n  None\n}\n\npub fn run(n: Int) -> Int with Stdio {\n  let found = first([\"a\", \"bbb\", \"ccccc\"].to_list(), n)\n  print(found.unwrap_or(\"none\"))\n  found.map(fn(s: String) -> Int { s.len() }).unwrap_or(0)\n}",
+    ];
+    with_case_files("codegen", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        let mut wrong = Vec::new();
+        for (line, src) in text.lines().zip(cases) {
+            if line.starts_with("error") {
+                wrong.push(format!("{line}\n{src}"));
+                continue;
+            }
+            let bytes = bytes_of(line);
+            if let Err(e) = wasmparser::Validator::new().validate_all(&bytes) {
+                wrong.push(format!("not valid: {e}\n{src}"));
+                continue;
+            }
+            let rust = ayu::compile(src).unwrap();
+            for n in 0..10 {
+                let (got, want) = (outcome(&bytes, "run", n), outcome(&rust, "run", n));
+                if got != want {
+                    wrong.push(format!("run({n}): {got}, not {want}\n{src}"));
+                    break;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+    });
+}
+
+/// What the generated modules make they also free: a loop that makes and
+/// drops values of each shape takes no more memory than the Rust compiler's.
+#[test]
+fn generated_modules_free_what_they_make() {
+    let cases = [
+        // Errors, each with the path it took.
+        "fn half(n: Int) -> Result[Int, String] = if n % 2 == 0 { Ok(n / 2) } else { Err(\"odd ${n}\") }\n\nfn quarter(n: Int) -> Result[Int, String] {\n  let h = half(n).note(t\"halving ${n}\")?\n  half(h)\n}\n\npub fn run(n: Int) -> Int {\n  var bad = 0\n  for i in 0..n {\n    match quarter(i) {\n      Ok(_) => {},\n      Err(_) => {\n        bad = bad + 1\n      },\n    }\n    let _unused = quarter(i)\n    let kept = quarter(i)\n    let again = kept\n    bad = bad + again.unwrap_or(0) % 2\n  }\n  bad\n}",
+        // Lists, closures, strings, arrays and maps, shared and not.
+        "fn pick(xs: List[String], n: Int) -> Option[String] = match xs {\n  Nil => None,\n  Cons(x, _) if x.len() > n => Some(x),\n  Cons(_, rest) => pick(rest, n),\n}\n\npub fn run(n: Int) -> Int {\n  var sum = 0\n  for i in 0..n {\n    let xs = [\"a${i}\", \"bc${i}\", \"d\"]\n    let more = xs.set(0, \"z\").push(\"${i}\")\n    let f = fn(s: String) -> String { s + xs.at(i % 3) }\n    let m = Map.new().insert(\"k${i % 5}\", more)\n    sum = sum + f(\"x\").len() + m.len() + more.len()\n    sum = sum + pick(more.to_list(), 2).map(fn(s: String) -> Int { s.len() }).unwrap_or(0)\n  }\n  sum\n}",
+    ];
+    with_case_files("codegen-memory", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        for (line, src) in text.lines().zip(cases) {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let run = |wasm: &[u8]| ayu::runtime::run(wasm, "run", &[100_000], false).unwrap();
+            let (got, mine) = run(&bytes_of(line));
+            let (want, rust) = run(&ayu::compile(src).unwrap());
+            assert_eq!(got, want, "{src}");
+            // (Where the texts of the program lie may take a page more.)
+            let (mine, rust) = (mine.memory_pages, rust.memory_pages);
+            assert!(mine <= rust + 1, "{mine} pages, not {rust}:\n{src}");
+        }
+    });
+}
+
+/// The compiler written in Ayu compiles itself: what the Rust compiler makes
+/// of it gives a module, and that module gives the same one again.
+#[test]
+fn the_compiler_compiles_itself() {
+    let program = "selfhost/codegen";
+    let text = printed(program, &[program]);
+    assert!(!text.starts_with("error"), "{text}");
+    let first = bytes_of(&text);
+    wasmparser::Validator::new().validate_all(&first).unwrap();
+    let options = ayu::runtime::RunOptions {
+        args: std::sync::Arc::new(vec![program.to_string()]),
+        ..Default::default()
+    };
+    let (_, host) = ayu::runtime::run_with(&first, "main", &[], options).unwrap();
+    let again: String = host.output.iter().map(|v| v.to_string()).collect();
+    // (Not with `assert_eq`, which would write out megabytes.)
+    assert!(first == bytes_of(&again), "the two modules differ");
+}

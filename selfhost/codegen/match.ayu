@@ -1,0 +1,197 @@
+// The code of a `match`: the arms tried in turn, or, where many name the
+// cases of an enum or are literals, the one chosen at once.
+
+import "ir"
+import "perceus"
+import "typeck"
+import "wasm"
+
+// From how many arms on a table chooses where to start.
+const table_arms: Int = 32
+
+// The value at `path` inside what the local `i` holds: each step but the
+// last loads an object.
+fn part(cx: Cx, c: wasm.Code, i: Int, path: List[Int], t: typeck.Ty) -> wasm.Code = match path {
+  Nil => fetch(cx, c, i),
+  _ => {
+    let steps = path.to_array()
+    let last = steps.len() - 1
+    steps.enumerate().fold(fetch(cx, c, i), fn(now: wasm.Code, s: (Int, Int)) -> wasm.Code { if s.0 == last { load(now, t, s.1) } else { now.i32_load(s.1) } })
+  },
+}
+
+fn always(p: typeck.TPat) -> Bool = match p {
+  typeck.QWild | typeck.QBind(_) => true,
+  typeck.QCtor(None, fields) => fields.all(fn(f: (typeck.TPat, typeck.Ty)) -> Bool { always(f.0) }),
+  _ => false,
+}
+
+// An i32 that says whether the value at `path` fits `p`.
+fn fits(cx: Cx, c: wasm.Code, p: typeck.TPat, i: Int, path: List[Int], t: typeck.Ty) -> wasm.Code = match p {
+  typeck.QWild | typeck.QBind(_) => c.i32_const(1),
+  typeck.QInt(n) => part(cx, c, i, path, t).i64_const(n).i64_eq(),
+  typeck.QChar(n) => part(cx, c, i, path, t).i32_const(n).i32_eq(),
+  typeck.QStr(s) => str_is(cx, c, s, fn(x: wasm.Code) -> wasm.Code { part(cx, x, i, path, t) }),
+  typeck.QBool(true) => part(cx, c, i, path, t),
+  typeck.QBool(false) => part(cx, c, i, path, t).i32_eqz(),
+  typeck.QCtor(tag, fields) => {
+    let first = match tag {
+      Some(n) => part(cx, c, i, path, t).i32_load(0).i32_const(n).i32_eq(),
+      None => c.i32_const(1),
+    }
+    // Only where the case is the one: its fields are there.
+    fields.to_array().enumerate().filter(fn(f: (Int, (typeck.TPat, typeck.Ty))) -> Bool { !always(f.1.0) }).fold(first, fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+      let at = ir.field_base(tag) + ir.slot() * f.0
+      fits(cx, now.if_(wasm.OneValue(wasm.type_i32())), f.1.0, i, path.append(at), f.1.1).else_().i32_const(0).end()
+    })
+  },
+}
+
+// Gives the names in `p` the values they stand for.
+fn bind(cx: Cx, c: wasm.Code, p: typeck.TPat, i: Int, path: List[Int], t: typeck.Ty) -> wasm.Code = match p {
+  typeck.QBind(l) if has_value(t) => {
+    let value = part(cx, c, i, path, t)
+    // A borrowed name holds a part of a borrowed value.
+    let owned = if cx.owners.at(l) { dup(cx, value, t) } else { value }
+    put(cx, release_local(cx, owned, l), l)
+  },
+  typeck.QCtor(tag, fields) => fields.to_array().enumerate().fold(c, fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code { bind(cx, now, f.1.0, i, path.append(ir.field_base(tag) + ir.slot() * f.0), f.1.1) }),
+  _ => c,
+}
+
+// The same for an arm that takes an owned value apart: a name that a whole
+// field goes to gets the field's reference, which `let_go` settles.
+fn bind_moving(cx: Cx, c: wasm.Code, base: Int, fields: List[(typeck.TPat, typeck.Ty)], i: Int) -> wasm.Code = fields.to_array().enumerate().fold(c, fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+  let path = Cons(base + ir.slot() * f.0, Nil)
+  match f.1.0 {
+    typeck.QBind(l) if has_value(f.1.1) => put(cx, release_local(cx, part(cx, now, i, path, f.1.1), l), l),
+    p => bind(cx, now, p, i, path, f.1.1),
+  }
+})
+
+fn is_name(p: typeck.TPat) -> Bool = match p {
+  typeck.QBind(_) => true,
+  _ => false,
+}
+
+// After `bind_moving`: where nothing else holds the object its references
+// have moved, so that only the fields with no name are dropped, and its
+// memory is freed or kept in `token`. Where something does, each name gets a
+// reference of its own.
+fn let_go(cx: Cx, c: wasm.Code, i: Int, base: Int, fields: List[(typeck.TPat, typeck.Ty)], token: Option[Int]) -> wasm.Code {
+  let all = fields.to_array().enumerate()
+  let unnamed = all.fold(alone(fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+    if ir.managed(f.1.1) && !is_name(f.1.0) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
+  })
+  let memory = match token {
+    Some(t) => put(cx, fetch(cx, unnamed, i), t),
+    None => fetch(cx, unnamed, i).call(runtime(cx, "free")),
+  }
+  let named = all.fold(memory.else_(), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+    match f.1.0 {
+      typeck.QBind(l) if ir.managed(f.1.1) => dup(cx, fetch(cx, now, l), f.1.1).drop(),
+      _ => now,
+    }
+  })
+  put(cx, drop_value(cx, fetch(cx, named, i), cx.tys.at(i)).end().i32_const(0), i)
+}
+
+// Where an arm has bound its names with references of their own, and what it
+// matched is of the size that it builds: its memory, if nothing else holds
+// it.
+fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, base: Int, fields: List[(typeck.TPat, typeck.Ty)]) -> wasm.Code {
+  let dropped = fields.to_array().enumerate().fold(alone(fetch(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
+    if ir.managed(f.1.1) { drop_value(cx, load(fetch(cx, now, i), f.1.1, base + ir.slot() * f.0), f.1.1) } else { now }
+  })
+  put(cx, put(cx, fetch(cx, dropped, i), token).i32_const(0), i).end()
+}
+
+fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: List[ir.Arm], reuse: Option[Int]) -> wasm.Code {
+  let start = if perceus.borrows_scrutinee(scrut, i, arms, cx.borrowed) {
+    match scrut.kind {
+      ir.ELocal(w) => put(cx, fetch(cx, c, w), i),
+      ir.EMove(w) => put(cx, fetch(cx, c, w), i),
+      _ => c.unreachable(),
+    }
+  } else if has_value(scrut.ty) {
+    put(cx, release_local(cx, expr(cx, c, scrut), i), i)
+  } else {
+    expr(cx, c, scrut)
+  }
+  let here = deeper(cx, 1)
+  let all = arms.to_array()
+  let tried = match choose(cx, scrut.ty, all) {
+    Some((from, otherwise)) => {
+      // A block for each arm, the first innermost, ends where the arm
+      // starts, so that one that does not fit goes on to the next.
+      let opened = all.fold(start.block(block_of(e.ty)).block(wasm.NoValue), fn(now: wasm.Code, _a: ir.Arm) -> wasm.Code { now.block(wasm.NoValue) })
+      let jump = fetch(cx, opened, i).i32_load(0).br_table(from, otherwise)
+      let n = all.len()
+      all.enumerate().fold(jump, fn(now: wasm.Code, a: (Int, ir.Arm)) -> wasm.Code {
+        // (Left open here: the blocks of the arms after this one, and the
+        // one after them all.)
+        one_arm(deeper(here, n - a.0), now.end(), e, scrut, i, a.1, reuse, n - a.0)
+      }).end()
+    },
+    None => all.fold(start.block(block_of(e.ty)), fn(now: wasm.Code, a: ir.Arm) -> wasm.Code { one_arm(deeper(here, 1), now.block(wasm.NoValue), e, scrut, i, a, reuse, 1).end() }),
+  }
+  // The type checker proved that some arm fits.
+  tried.unreachable().end()
+}
+
+// For a `match` with many cases of an enum: the arm to start at for each tag
+// up to the last named, and for the others.
+fn choose(cx: Cx, t: typeck.Ty, arms: Array[ir.Arm]) -> Option[(Array[Int], Int)] {
+  let tags = arms.map(fn(a: ir.Arm) -> Int {
+    match a.pat {
+      typeck.QCtor(Some(n), _) => n,
+      _ => -1,
+    }
+  })
+  if tags.filter(fn(n: Int) -> Bool { n >= 0 }).len() < table_arms || cases_of(cx.w.p.globals, t).is_empty() {
+    return None
+  }
+  let top = tags.fold(0, fn(a: Int, b: Int) -> Int { if b > a { b } else { a } })
+  let open = tags.enumerate().find(fn(x: (Int, Int)) -> Bool { x.1 < 0 }).map(fn(x: (Int, Int)) -> Int { x.0 }).unwrap_or(arms.len())
+  // (From the last arm back, so that the first of a tag is the one kept.)
+  let from = tags.enumerate().reverse().fold(Array.filled(top + 1, open), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { if x.1 >= 0 && x.0 < open { now.set(x.1, x.0) } else { now } })
+  Some((from, open))
+}
+
+// One arm: `done` blocks out is where the `match` ends, and 0 out is where
+// the next arm starts.
+fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm, reuse: Option[Int], done: Int) -> wasm.Code {
+  let t = scrut.ty
+  let tested = if always(arm.pat) { c } else { fits(cx, c, arm.pat, i, Nil, t).i32_eqz().br_if(0) }
+  // The variable that was moved here and that this arm still reads gets a
+  // reference back. (It may hold one, where an arm's guard failed.)
+  let restored = match arm.restore {
+    Some(v) => put(cx, dup(cx, fetch(cx, drop_value(cx, fetch(cx, tested, v), cx.tys.at(v)), i), cx.tys.at(v)), v),
+    None => tested,
+  }
+  // An arm that takes an owned value apart, and has no guard that could
+  // still send it to the next, lets it go at once.
+  let apart = match arm.pat {
+    typeck.QCtor(tag, fields) if cx.owners.at(i) && ir.managed(t) && arm.guard.is_none() => Some((ir.field_base(tag), fields)),
+    _ => None,
+  }
+  let size = perceus.reuse_size(arm)
+  let token = if size.is_some() { reuse } else { None }
+  let bound = match apart {
+    Some((base, fields)) => let_go(cx, bind_moving(cx, restored, base, fields, i), i, base, fields, token),
+    None => bind(cx, restored, arm.pat, i, Nil, t),
+  }
+  let guarded = match arm.guard {
+    Some(g) => expr(cx, bound, g).i32_eqz().br_if(0),
+    None => bound,
+  }
+  let body = match (token, size, arm.pat) {
+    (Some(k), Some(n), typeck.QCtor(tag, fields)) => {
+      let taken = if apart.is_some() { guarded } else { take_for_reuse(cx, guarded, i, k, ir.field_base(tag), fields) }
+      // (Memory that this way through the arm did not use is freed.)
+      free_kept(cx, branch(with_places(cx, Some((k, n)), cx.depth, cx.out, cx.again), taken, arm.body, e.ty), k)
+    },
+    _ => branch(cx, guarded, arm.body, e.ty),
+  }
+  body.br(done)
+}

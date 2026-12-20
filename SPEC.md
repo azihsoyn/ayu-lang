@@ -10086,8 +10086,11 @@ shows what makes the language different. The features are then deepened afterwar
      - done: which checks cannot fail, so that they are left out (`selfhost/range`, §4);
      - done: writing a Wasm module's bytes (`selfhost/wasm`);
      - done: the functions every program's code calls, for a module without threads (`selfhost/codegen`);
-     - remaining: those errors, the code generator with the rest of what makes its programs
-       fast, and then the compiler compiling itself.
+     - done: the code of a program's functions (`selfhost/codegen`), for programs without
+       tasks, `Secret`, float literals and benchmarks. The compiler compiles itself, and the
+       compiler it makes so makes the same bytes again;
+     - remaining: those errors and programs, and the rest of what makes a program fast
+       (inlining, values without a box, loops over arrays).
 
 ## 15. Open questions
 

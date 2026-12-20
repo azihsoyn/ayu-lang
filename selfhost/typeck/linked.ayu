@@ -254,3 +254,7 @@ fn dump_one(g: Globals, f: Linked) -> String {
   let contracts = f.contracts.map(fn(c: (String, TExpr)) -> String { "${c.0} ${dump(g, [], c.1)} " }).join("")
   "${f.name}\t${f.params} -> ${shown(g, f.ret)} [${locals}] ${result_at} ${contracts}${dump(g, [], f.body)}"
 }
+
+// `t`, a type in a declaration, with the declaration's type parameters as
+// they are in a use of it.
+pub fn with_args(t: Ty, args: List[Ty]) -> Ty = subst(t, args)

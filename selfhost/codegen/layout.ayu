@@ -1,0 +1,207 @@
+// How values are laid out, and the functions that drop them: one for each
+// type whose values are counted, and one for each closure that drops what it
+// captured. They are those of `src/codegen.rs` for a module without threads.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// The value type of a `t`, or `None` for one that takes no place.
+fn value_type(t: typeck.Ty) -> Option[Int] = match t {
+  typeck.TyInt => Some(wasm.type_i64()),
+  typeck.TyFloat => Some(wasm.type_f64()),
+  typeck.TyFloat32 => Some(wasm.type_f32()),
+  typeck.TyUnit | typeck.TyNever => None,
+  _ => Some(wasm.type_i32()),
+}
+
+fn has_value(t: typeck.Ty) -> Bool = value_type(t).is_some()
+
+fn block_of(t: typeck.Ty) -> wasm.Block = match value_type(t) {
+  Some(v) => wasm.OneValue(v),
+  None => wasm.NoValue,
+}
+
+// What tells the types of values apart, as far as code goes: the functions a
+// value may call do not matter, and neither do a function's types.
+fn key_of(t: typeck.Ty) -> String = match t {
+  typeck.TyInt => "i",
+  typeck.TyFloat => "f",
+  typeck.TyFloat32 => "g",
+  typeck.TyChar => "c",
+  typeck.TyBool => "b",
+  typeck.TyStr => "s",
+  typeck.TyAdt(a, args) => "${a}[${args.map(key_of).join(",")}]",
+  typeck.TyFn(_, _, _) => "fn",
+  typeck.TyEff(_) => "e",
+  _ => "u",
+}
+
+fn load(c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+  typeck.TyInt => c.i64_load(offset),
+  typeck.TyFloat => c.f64_load(offset),
+  typeck.TyFloat32 => c.f32_load(offset),
+  typeck.TyUnit | typeck.TyNever => c.drop(),
+  _ => c.i32_load(offset),
+}
+
+// (Of a value that takes no place, only the address is on the stack.)
+fn store(c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+  typeck.TyInt => c.i64_store(offset),
+  typeck.TyFloat => c.f64_store(offset),
+  typeck.TyFloat32 => c.f32_store(offset),
+  typeck.TyUnit | typeck.TyNever => c.drop(),
+  _ => c.i32_store(offset),
+}
+
+// Where a closure keeps what it captured: after its function's slot in the
+// table, and that of the function that drops it.
+const closure_env: Int = 8
+
+// `Array` and `Result`, by their numbers among the types (`builtin_adts` of
+// `selfhost/typeck/declare.ayu`).
+const array_type: Int = 6
+
+const result_type: Int = 5
+
+// The type of an array's elements, and how many bytes one takes as a power
+// of two: 0 for those of `Bytes` and for a `Bool`, 2 for a `Float32`.
+fn elements(t: typeck.Ty) -> (typeck.Ty, Int) = match t {
+  typeck.TyAdt(a, Cons(x, _)) if a == array_type => match x {
+    typeck.TyBool => (x, 0),
+    typeck.TyFloat32 => (x, 2),
+    _ => (x, 3),
+  },
+  _ => (typeck.TyInt, 0),
+}
+
+// The cases of a struct (one, without a tag) or an enum, with the types of
+// their fields; none for what is laid out in a way of its own.
+fn cases_of(g: typeck.Globals, t: typeck.Ty) -> List[(Option[Int], List[typeck.Ty])] = match t {
+  typeck.TyAdt(a, args) => match g.adts.at(a).kind {
+    typeck.KStruct(fields) => Cons((None, fields.map(fn(f: (String, typeck.Ty)) -> typeck.Ty { typeck.with_args(f.1, args) })), Nil),
+    typeck.KEnum(variants) => variants.to_array().enumerate().map(fn(v: (Int, typeck.VariantDef)) -> (Option[Int], List[typeck.Ty]) {
+      let fields = v.1.fields.map(fn(x: typeck.Ty) -> typeck.Ty { typeck.with_args(x, args) })
+      // An `Err` has the path it took after the error (SPEC §5).
+      match typeck.path_type(g) {
+        Some(path) if a == result_type && v.0 == 1 => (Some(v.0), fields.append(path)),
+        _ => (Some(v.0), fields),
+      }
+    }).to_list(),
+    _ => Nil,
+  },
+  _ => Nil,
+}
+
+// ------------------------------------------------------------------- drops
+
+// The counted types of the program, in the order of their drop functions.
+pub struct Drops {
+  order: Array[typeck.Ty]
+  numbers: Map[String, Int]
+  // The number of the first one's function.
+  first: Int
+  // The type of a closure's drop function, for a call through the table.
+  pointer_type: Int
+}
+
+// The counted types among `from`, and those that their values hold.
+fn counted_types(g: typeck.Globals, from: List[typeck.Ty]) -> Array[typeck.Ty] {
+  var work = from
+  var seen: Map[String, Bool] = Map.new()
+  var out: Array[(String, typeck.Ty)] = []
+  while true {
+    let t = match work {
+      Cons(first, rest) => {
+        work = rest
+        first
+      },
+      Nil => break,
+    }
+    if ir.managed(t) {
+      let key = key_of(t)
+      if !seen.contains(key) {
+        seen = seen.insert(key, true)
+        out = out.push((key, t))
+        match t {
+          typeck.TyAdt(a, args) if a == array_type => for x in args {
+            work = Cons(x, work)
+          },
+          _ => {},
+        }
+        for (_, fields) in cases_of(g, t) {
+          for x in fields {
+            work = Cons(x, work)
+          }
+        }
+      }
+    }
+  }
+  // (One order, whatever the walk was.)
+  out.sort_by(fn(a: (String, typeck.Ty), b: (String, typeck.Ty)) -> Int { a.0.compare(b.0) }).map(fn(x: (String, typeck.Ty)) -> typeck.Ty { x.1 })
+}
+
+fn drop_number(d: Drops, t: typeck.Ty) -> Int = d.first + d.numbers.get_or(key_of(t), 0)
+
+// The function that drops one reference to a `t`: at the last, what the
+// object holds is dropped and its memory freed. The last field of the
+// object's own type (the tail of a list) is dropped by looping, so that a
+// long list does not exhaust the stack.
+fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
+  let (object, count, next, kind, page) = (0, 1, 2, 3, 4)
+  var c = wasm.no_code().loop_(wasm.NoValue)
+  c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
+  c = c.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
+  c = c.i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+  c = c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)
+  c = c.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc).return_().end()
+  c = c.i32_const(0).local_set(next)
+  var paged = false
+  match t {
+    typeck.TyFn(_, _, _) => {
+      c = c.local_get(object).local_get(object).i32_load(4).call_indirect(0, d.pointer_type)
+    },
+    typeck.TyAdt(a, Cons(x, _)) if a == array_type => {
+      if ir.managed(x) {
+        c = c.i32_const(0).local_set(kind).block(wasm.NoValue).loop_(wasm.NoValue)
+        c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
+        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).call(drop_number(d, x))
+        c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
+      }
+    },
+    _ => {
+      let cases = cases_of(g, t)
+      let own = key_of(t)
+      paged = !cases.is_empty() && cases.all(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { ir.field_base(x.0) + ir.slot() * x.1.len() <= paged_max })
+      if cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { x.0.is_some() }) {
+        c = c.local_get(object).i32_load(0).local_set(kind)
+      }
+      for (tag, fields) in cases {
+        let held = fields.to_array().enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) })
+        if !held.is_empty() {
+          match tag {
+            Some(n) => {
+              c = c.local_get(kind).i32_const(n).i32_eq().if_(wasm.NoValue)
+            },
+            None => {},
+          }
+          for (n, (i, x)) in held.enumerate() {
+            c = c.local_get(object).i32_load(ir.field_base(tag) + ir.slot() * i)
+            c = if n + 1 == held.len() && key_of(x) == own { c.local_set(next) } else { c.call(drop_number(d, x)) }
+          }
+          if tag.is_some() {
+            c = c.end()
+          }
+        }
+      }
+    },
+  }
+  c = free_object(c, paged, object, count, page)
+  (c.local_get(next).local_set(object).br(0).end().end(), [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// What drops the captured values of a closure, of these types, when the
+// closure is dropped.
+fn captured_drop(d: Drops, captured: List[typeck.Ty]) -> wasm.Code = captured.to_array().enumerate().fold(wasm.no_code(), fn(c: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
+  if ir.managed(x.1) { c.local_get(0).i32_load(closure_env + ir.slot() * x.0).call(drop_number(d, x.1)) } else { c }
+}).end()

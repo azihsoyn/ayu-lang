@@ -1,0 +1,93 @@
+// What the memory holds at the start: the program's texts, one object for
+// each case without fields, and one for each closure that captures nothing.
+// Each has a negative count, so nothing adds to it or frees it.
+
+import "ir"
+import "typeck"
+
+struct Statics {
+  texts: Map[String, Int]
+  // By the case's tag, or -1 for a struct.
+  empty: Map[Int, Int]
+  // By the closure's number in the program.
+  closures: Map[Int, Int]
+  data: Bytes
+}
+
+// The first address after the allocator's lists.
+const statics_start: Int = pages_free + 4 * 129
+
+fn number_of_bytes(b: Bytes, n: Int, count: Int) -> Bytes {
+  var out = b
+  for k in 0..count {
+    out = out.push(n.shift_right(8 * k).bit_and(255))
+  }
+  out
+}
+
+// The header of an object of `size` bytes that is never freed, and where the
+// object is.
+fn opened(b: Bytes, size: Int) -> (Bytes, Int) {
+  let head = number_of_bytes(number_of_bytes(b, size, 4), -1, 4)
+  let at = statics_start + head.len()
+  (head, at)
+}
+
+fn padded_to_eight(b: Bytes) -> Bytes {
+  var out = b
+  while out.len() % 8 != 0 {
+    out = out.push(0)
+  }
+  out
+}
+
+fn text_added(s: Statics, t: String) -> Statics {
+  if s.texts.contains(t) {
+    return s
+  }
+  let (head, at) = opened(s.data, (str_bytes + t.len() + 7) / 8 * 8)
+  let data = padded_to_eight(number_of_bytes(head, t.len(), 4).concat(t.to_bytes()))
+  Statics { texts: s.texts.insert(t, at), empty: s.empty, closures: s.closures, data: data }
+}
+
+fn empty_added(s: Statics, tag: Int) -> Statics {
+  if s.empty.contains(tag) {
+    return s
+  }
+  let (head, at) = opened(s.data, 8)
+  Statics { texts: s.texts, empty: s.empty.insert(tag, at), closures: s.closures, data: number_of_bytes(head, if tag < 0 { 0 } else { tag }, 8) }
+}
+
+// A closure's object is the slots of its body and of what drops its values.
+fn closure_added(s: Statics, g: Int, slot: Int, closures: Int) -> Statics {
+  if s.closures.contains(g) {
+    return s
+  }
+  let (head, at) = opened(s.data, closure_env)
+  Statics { texts: s.texts, empty: s.empty, closures: s.closures.insert(g, at), data: number_of_bytes(number_of_bytes(head, slot, 4), closures + slot, 4) }
+}
+
+fn texts_in(s: Statics, p: typeck.TPat) -> Statics = match p {
+  typeck.QStr(t) => text_added(s, t),
+  typeck.QCtor(_, fields) => fields.fold(s, fn(now: Statics, f: (typeck.TPat, typeck.Ty)) -> Statics { texts_in(now, f.0) }),
+  _ => s,
+}
+
+// The statics of the functions that are compiled.
+fn collect(fs: Array[ir.Fn], slots: Array[Int], closures: Int) -> Statics {
+  let none = Statics { texts: Map.new(), empty: Map.new(), closures: Map.new(), data: Bytes.new() }
+  fs.fold(none, fn(from: Statics, f: ir.Fn) -> Statics {
+    ir.roots(f).fold(from, fn(start: Statics, e: ir.Expr) -> Statics {
+      ir.each(e, start, fn(now: Statics, x: ir.Expr) -> Statics {
+        match x.kind {
+          ir.EStr(t) => text_added(now, t),
+          ir.EAlloc(_, tag, Nil) => empty_added(now, tag.unwrap_or(-1)),
+          ir.EClosure(g, _, Nil) => closure_added(now, g, slots.at(g), closures),
+          ir.EToStr(y) if y.ty == typeck.TyBool => text_added(text_added(now, "true"), "false"),
+          ir.EMatch(_, _, arms, _) => arms.fold(now, fn(s: Statics, a: ir.Arm) -> Statics { texts_in(s, a.pat) }),
+          _ => now,
+        }
+      })
+    })
+  })
+}

@@ -21,9 +21,21 @@ fn provenance(fx: Fx) -> Option[Provenance] =
   }
 
 // The type the prelude calls `name`, whatever the program calls its own.
-fn prelude_type(fx: Fx, name: String) -> Option[Int] = match fx.g.type_names.get("prelude:${name}") {
+fn prelude_type(fx: Fx, name: String) -> Option[Int] = type_of_prelude(fx.g, name)
+
+fn type_of_prelude(g: Globals, name: String) -> Option[Int] = match g.type_names.get("prelude:${name}") {
   Some(i) => Some(i),
-  None => fx.g.type_names.get(name),
+  None => g.type_names.get(name),
+}
+
+// The type of the hidden field of an `Err`, for code generation; `None` where
+// `provenance` is.
+pub fn path_type(g: Globals) -> Option[Ty] {
+  let has = fn(name: String) -> Bool { g.fn_names.contains("prelude:${name}") || g.fn_names.contains(name) }
+  match (type_of_prelude(g, "List"), type_of_prelude(g, "ErrorStep")) {
+    (Some(list), Some(step)) if has("error_made") && has("error_passed") => Some(TyAdt(list, one(TyAdt(step, Nil)))),
+    _ => None,
+  }
 }
 
 // `Err(value)` of the type `ty`, from the expressions `args`. Its provenance

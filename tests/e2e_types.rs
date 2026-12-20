@@ -656,6 +656,47 @@ pub fn main() with Stdio {
     assert_eq!(lines(src), ["a?b 1,2", "x<3>", "n (a?b 1,2)", "z w"]);
 }
 
+/// What one bound decides of a call's type arguments is known to the others,
+/// whatever the order in which the function lists them.
+#[test]
+fn bounds_decide_in_any_order() {
+    for generics in [
+        "A: Arg[V], V: Nul[String, Never, N], N: Done[String, Out], Out",
+        "Out, N: Done[String, Out], V: Nul[String, Never, N], A: Arg[V]",
+        "N: Done[String, Out], A: Arg[V], Out, V: Nul[String, Never, N]",
+    ] {
+        let src = format!(
+            "{}fn low[{generics}]{}",
+            r#"
+struct Box[T] { v: T }
+struct Never {}
+struct Maybe {}
+trait Nul[V, B, A] {}
+impl[N] Nul[String, N, N] for String {}
+impl[V, N] Nul[V, N, Maybe] for Option[V] {}
+trait Done[R, Out] { fn out(_n: Option[Self], r: R) -> Out }
+impl[R] Done[R, R] for Never { fn out(_n: Option[Never], r: R) -> R = r }
+impl[R] Done[R, Option[R]] for Maybe { fn out(_n: Option[Maybe], r: R) -> Option[R] = Some(r) }
+trait Arg[T] { fn arg(self) -> String }
+impl[T] Arg[T] for Box[T] { fn arg(self) -> String = "x" }
+fn open[T](b: Box[T]) -> T = b.v
+"#,
+            r#"(a: A) -> Box[Out] {
+  let n: Option[N] = None
+  Box { v: N.out(n, a.arg()) }
+}
+pub fn main() with Stdio {
+  let s = Box { v: "s" }
+  let n: Box[Option[String]] = Box { v: None }
+  print(open(low(s)))
+  print(open(low(n)).unwrap_or("none"))
+}
+"#
+        );
+        assert_eq!(lines(&src), ["x", "x"], "{generics}");
+    }
+}
+
 #[test]
 fn generic_trait_errors() {
     let err = |rest: &str| compile_err(&format!("{GENERIC_TRAITS}{rest}"));

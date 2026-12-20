@@ -72,9 +72,24 @@ struct Unmet {
 }
 
 // What the bounds of `callee` on generic traits decide of its type
-// arguments, and the first that does not hold.
-fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet]) {
+// arguments, the first that does not hold, and how many decide nothing yet.
+// One bound may decide what another needs, in whatever order the function
+// lists them, so they are read again as long as that number falls.
+fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) {
+  var now = bounds_once(fx, before, callee, targs)
+  var left = now.2 + 1
+  while now.2 > 0 && now.2 < left {
+    left = now.2
+    now = bounds_once(fx, now.0, callee, targs)
+  }
+  now
+}
+
+// The same, each bound read once.
+fn bounds_once(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) {
   var vars = before
+  var open = 0
+  var unclear: Option[Unmet] = None
   for (i, (traits, on)) in fx.g.sigs.at(callee).bounds.zip(targs).enumerate() {
     for b in traits {
       if b.args.is_empty() {
@@ -83,20 +98,28 @@ fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -
       let args = b.args.map(fn(a: Ty) -> Ty { subst(a, targs) })
       let (now, how) = fit(fx, vars, b.trait_index, on, args)
       vars = now
+      let unmet = Some(Unmet { place: i, app: TraitApp { trait_index: b.trait_index, args: args }, how: how })
       match how {
         FitOne => {},
-        FitOpen => {},
-        _ => return (vars, Some(Unmet { place: i, app: TraitApp { trait_index: b.trait_index, args: args }, how: how })),
+        FitOpen => open = open + 1,
+        // (Nothing decided later makes one fit.)
+        FitNo => return (vars, unmet, 0),
+        FitMany(_) => {
+          open = open + 1
+          if unclear.is_none() {
+            unclear = unmet
+          }
+        },
       }
     }
   }
-  (vars, None)
+  (vars, unclear, open)
 }
 
 // A call whose bounds are checked once the body's types are known; what
 // those on generic traits decide already is used from here on.
 fn bounded_call(fx: Fx, st: St, c: Bounded) -> St {
-  let (vars, _) = bound_fits(fx, as_decided(fx, st.vars, c), c.callee, c.targs)
+  let (vars, _, _) = bound_fits(fx, as_decided(fx, st.vars, c), c.callee, c.targs)
   with_bounded(with_vars(st, vars), c)
 }
 

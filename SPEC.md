@@ -9935,10 +9935,11 @@ ayu = "0.1"
 
 - **The format** is `MAJOR.MINOR`, without a `v` and without a patch number. The first
   version is `0.1`. `ayu version` prints the versions the compiler compiles.
-- **The compiler's own version** is another number. A release before 0.1.0 is named by
-  the day and the commit it is made from, `0.0.1-20261220-abc1234`: the day (UTC) says
-  which of two is newer, and `ayu version` prints the whole name. One built from source
-  says `0.0.1-dev`.
+- **The compiler's own version** is another number. A build released on the way to a
+  version is an alpha of it, named by the day and the commit it is made from,
+  `0.0.1-alpha.20261220-abc1234`: the day (UTC) says which of two is newer, and all of
+  them are older than `0.0.1`, for Semantic Versioning and for Homebrew. `ayu version`
+  prints the whole name. One built from source says `0.0.1-dev`.
 - **Each package is compiled with its own version.** The project's packages take the one
   in its `ayu.toml`; the packages of a dependency (§13.2) take the one in that module's
   own `ayu.toml`, whatever the project's says. A program updates the compiler without

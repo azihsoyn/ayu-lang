@@ -35,7 +35,8 @@ jobs:
         run: |
           package=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           day=$(TZ=UTC git log -1 --date=format-local:%Y%m%d --format=%cd)
-          release="$day-$(git rev-parse --short=7 HEAD)"
+          # (`alpha` is a word that Homebrew puts before the version itself.)
+          release="alpha.$day-$(git rev-parse --short=7 HEAD)"
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "version=$package-$release" >> "$GITHUB_OUTPUT"
 
@@ -121,5 +122,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
+          # (Not `--generate-notes`: it lists every pull request since the last
+          # release, and all of them before the first, more than a release holds.)
+          page="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 1 --json tagName --jq '.[].tagName')
+          {
+            echo "An alpha of Ayu, made from $GITHUB_SHA."
+            echo
+            echo '```sh'
+            echo "brew install azihsoyn/tap/ayu"
+            echo '```'
+            if [ -n "$last" ]; then
+              echo
+              echo "[What changed since $last]($page/compare/$last...v$VERSION)"
+            fi
+          } > notes.md
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "Ayu $VERSION" --draft --prerelease --generate-notes
+            --target "$GITHUB_SHA" --title "Ayu $VERSION" --draft --prerelease --notes-file notes.md

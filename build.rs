@@ -27,7 +27,7 @@ fn main() {
 }
 
 /// `AYU_VERSION`: the package's version with what `AYU_RELEASE` says, the
-/// date and the commit of a release (`0.0.1-20261220-abc1234`,
+/// date and the commit of an alpha (`0.0.1-alpha.20261220-abc1234`,
 /// .github/workflows/release.yml), or with `dev`.
 fn version() {
     println!("cargo:rerun-if-env-changed=AYU_RELEASE");
@@ -36,8 +36,8 @@ fn version() {
     assert!(
         release
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-'),
-        "AYU_RELEASE is letters, digits and `-`: {release}"
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
+        "AYU_RELEASE is letters, digits, `.` and `-`: {release}"
     );
     let package = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
     println!("cargo:rustc-env=AYU_VERSION={package}-{release}");

@@ -239,11 +239,34 @@ fn no_writes(k: Known, xs: List[ir.Expr]) -> Bool = xs.all(fn(x: ir.Expr) -> Boo
 
 // `xs` in order, and the interval of each.
 fn follow_all(k: Known, w: Walk, st: State, xs: List[ir.Expr]) -> (Walk, State, List[Iv]) {
-  let (all, end, vs) = xs.fold((w, st, Nil), fn(done: (Walk, State, List[Iv]), x: ir.Expr) -> (Walk, State, List[Iv]) {
-    let (one, after, v) = follow(k, done.0, done.1, x)
-    (one, after, Cons(v, done.2))
-  })
-  (all, end, vs.reverse())
+  var now = w
+  var here = st
+  var vs: List[Iv] = Nil
+  for x in xs {
+    match if here.live && now.steps < most_steps() { at_once(k, here, x) } else { None } {
+      Some(v) => {
+        now = stepped(now)
+        vs = Cons(v, vs)
+      },
+      None => {
+        let (one, after, v) = follow(k, now, here, x)
+        now = one
+        here = after
+        vs = Cons(v, vs)
+      },
+    }
+  }
+  (now, here, vs.reverse())
+}
+
+// The interval of `e` where that takes no following: a literal or a local,
+// which most operands are.
+fn at_once(k: Known, st: State, e: ir.Expr) -> Option[Iv] = match e.kind {
+  ir.EInt(n) => Some(exact(n)),
+  ir.ELocal(l) => Some(if follows(k, l, e.ty) { known(st, l) } else { top() }),
+  ir.EMove(l) => Some(if follows(k, l, e.ty) { known(st, l) } else { top() }),
+  ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) => Some(top()),
+  _ => None,
 }
 
 fn at_loop(w: Walk, f: fn((State, State)) -> (State, State)) -> Walk = match w.loops {

@@ -229,7 +229,7 @@ export async function start(source, mount, options = {}) {
         go(text, kind === "replace");
         continue;
       }
-      if (kind === "focus" || kind === "scroll") {
+      if (kind === "focus" || kind === "scroll" || kind === "reset") {
         reach(kind, text);
         continue;
       }
@@ -289,16 +289,32 @@ export async function start(source, mount, options = {}) {
     if (part) part.scrollIntoView();
     else w.scrollTo?.({ top: 0, left: 0, behavior: "instant" });
   };
-  // Puts the focus on the app's element with this `id` (`browser.focus`), or
-  // scrolls to it (`browser.scroll_to`). Only an element of the app is
-  // looked for, so the rest of the page is left alone.
+  // Puts the focus on the app's element with this `id` (`browser.focus`),
+  // scrolls to it (`browser.scroll_to`), or puts the form it is back as drawn
+  // (`browser.reset`). Only an element of the app is looked for, so the rest
+  // of the page is left alone.
   const reach = (kind, id) => {
     if (!mount) return;
     const el = mount.querySelector(`[id="${CSS.escape(id)}"]`);
     if (!el) {
-      console.warn(`browser.${kind === "focus" ? "focus" : "scroll_to"}: the app shows no element with the id ${JSON.stringify(id)}`);
+      console.warn(`browser.${kind === "scroll" ? "scroll_to" : kind}: the app shows no element with the id ${JSON.stringify(id)}`);
     } else if (kind === "scroll") {
       el.scrollIntoView();
+    } else if (kind === "reset") {
+      const Form = win()?.HTMLFormElement;
+      if (!Form || !(el instanceof Form)) {
+        console.warn(`browser.reset: the element with the id ${JSON.stringify(id)} is not a form`);
+        return;
+      }
+      // Asked of the prototype: an input named "reset" or "elements" hides
+      // the form's own.
+      Form.prototype.reset.call(el);
+      // The browser puts back what attributes say; what the app drew as a
+      // property (`setAttr`) it does not know.
+      for (const n of Reflect.get(Form.prototype, "elements", el)) {
+        if (n.__ayuValue !== undefined) n.value = n.__ayuValue;
+        if (n.__ayuChecked !== undefined) n.checked = n.__ayuChecked;
+      }
     } else {
       el.focus();
       if (!el.matches(":focus") && el.getRootNode().activeElement !== el) {
@@ -1421,8 +1437,15 @@ function create(n, view, parent) {
 function setAttr(node, name, value, old) {
   if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) {
     if (node.value !== value) node.value = value;
+    // ayu:full {
+    // What `browser.reset` puts back.
+    node.__ayuValue = value;
+    // ayu:full }
   } else if (name === "checked") {
     node.checked = value !== "false";
+    // ayu:full {
+    node.__ayuChecked = value !== "false";
+    // ayu:full }
   } else if (value !== old) {
     putAttr(node, name, value);
   }
@@ -1432,6 +1455,10 @@ function setAttr(node, name, value, old) {
 function unsetAttr(node, name) {
   if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) node.value = "";
   if (name === "checked") node.checked = false;
+  // ayu:full {
+  if (name === "value") node.__ayuValue = undefined;
+  if (name === "checked") node.__ayuChecked = undefined;
+  // ayu:full }
   node.removeAttribute(name);
 }
 

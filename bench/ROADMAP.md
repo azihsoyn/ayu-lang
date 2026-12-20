@@ -14,32 +14,32 @@ Three parts:
   written alongside Ayu, so they cannot carry a claim of being fast on their own.
 - **A check in CI that a change makes nothing slower** *(planned)*: see below.
 
-Where the rows stood on 2026-12-20 (main with #1225, an arm64 laptop, the median of three
+Where the rows stood on 2026-12-20 (main at c9e3b736, an arm64 laptop, the median of three
 rounds of 15 runs; Rust with mimalloc, link-time optimization and one codegen unit, as
 [NOTES.md](NOTES.md) says, which is faster than what earlier tables here compared with):
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `arrays` | 4.0 ms | 4.6 ms | 1.1x faster |
-| `csvcheck` | 11.6 ms | 10.9 ms | 1.1x slower |
-| `strings` | 2.8 ms | 2.5 ms | 1.1x slower |
-| `trees` | 78.9 ms | 64.5 ms | 1.2x slower |
-| `topk` | 16.8 ms | 13.0 ms | 1.3x slower |
-| `words` | 3.1 ms | 2.2 ms | 1.4x slower |
-| `maps` | 4.3 ms | 2.9 ms | 1.5x slower |
-| `fib` | 82.5 ms | 53.9 ms | 1.5x slower |
-| `sha256` | 15.8 ms | 9.8 ms | 1.6x slower |
-| `collatz` | 147.9 ms | 90.9 ms | 1.6x slower |
-| `sieve` | 4.2 ms | 2.5 ms | 1.7x slower |
-| `results` | 2.5 ms | 1.2 ms | 2.1x slower |
-| `lists` | 33.9 ms | 15.9 ms | 2.1x slower |
-| `routes` | 7.6 ms | 3.2 ms | 2.4x slower |
+| `arrays` | 3.9 ms | 4.5 ms | 1.2x faster |
+| `strings` | 2.7 ms | 2.4 ms | 1.1x slower |
+| `csvcheck` | 11.6 ms | 10.3 ms | 1.1x slower |
+| `trees` | 75.2 ms | 61.5 ms | 1.2x slower |
+| `topk` | 15.9 ms | 12.3 ms | 1.3x slower |
+| `words` | 3.0 ms | 2.1 ms | 1.4x slower |
+| `maps` | 4.1 ms | 2.8 ms | 1.5x slower |
+| `sha256` | 14.6 ms | 9.6 ms | 1.5x slower |
+| `sieve` | 4.1 ms | 2.6 ms | 1.6x slower |
+| `fib` | 83.2 ms | 52.6 ms | 1.6x slower |
+| `collatz` | 142.8 ms | 89.9 ms | 1.6x slower |
+| `lists` | 25.6 ms | 15.1 ms | 1.7x slower |
+| `routes` | 5.1 ms | 3.0 ms | 1.7x slower |
+| `results` | 2.4 ms | 1.2 ms | 2.0x slower |
 
 Above 1.5x, and what is known of why:
 
-- **`lists`**: Ayu's `map` and `filter` go over a list twice, where Rust's version makes
-  one pass ([NOTES.md](NOTES.md)). Rust took 35.5 ms with the system's
-  allocator, which hid it.
+- **`lists`**: Ayu's `map` and `filter` make one pass since #1284, as Rust's version does;
+  it was 2.1x before. A cell takes 32 bytes with its header, and Rust's 16: smaller cells
+  are being tried. Rust took 35.5 ms with the system's allocator, which hid all this.
 - **`sieve`**: not looked into yet. Rust took 4.4 ms before it was built with link-time
   optimization and one codegen unit.
 - **`collatz` and `results`**: the machine code Cranelift (wasmtime's compiler) makes,

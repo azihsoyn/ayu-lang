@@ -26,6 +26,9 @@ fn whole_live(l: Live, i: Int) -> Bool = l.whole.at(i / word_bits()).bit_and(bit
 fn is_live(l: Live, i: Int) -> Bool = whole_live(l, i) || l.parts.any(fn(p: (Int, List[Int])) -> Bool { p.0 == i })
 
 fn with_live(l: Live, i: Int) -> Live {
+  if whole_live(l, i) {
+    return l
+  }
   let w = i / word_bits()
   Live { whole: l.whole.set(w, l.whole.at(w).bit_or(bit_of(i))), parts: l.parts }
 }
@@ -35,6 +38,9 @@ fn with_part(l: Live, i: Int, path: List[Int]) -> Live = if l.parts.contains((i,
 // The variable `i` is assigned or bound here: nothing read later reads what
 // it holds before.
 fn killed(l: Live, i: Int) -> Live {
+  if !is_live(l, i) {
+    return l
+  }
   let w = i / word_bits()
   let whole = if whole_live(l, i) { l.whole.set(w, l.whole.at(w) - bit_of(i)) } else { l.whole }
   Live { whole: whole, parts: l.parts.filter(fn(p: (Int, List[Int])) -> Bool { p.0 != i }) }
@@ -51,8 +57,18 @@ fn starts_with(path: List[Int], start: List[Int]) -> Bool = match (path, start) 
 fn untouched(l: Live, i: Int, path: List[Int]) -> Bool = !whole_live(l, i) && !l.parts.any(fn(p: (Int, List[Int])) -> Bool { p.0 == i && (starts_with(p.1, path) || starts_with(path, p.1)) })
 
 fn either_live(a: Live, b: Live) -> Live = Live {
-  whole: a.whole.zip(b.whole).map(fn(x: (Int, Int)) -> Int { x.0.bit_or(x.1) }),
+  whole: either_word(a.whole, b.whole),
   parts: b.parts.fold(a.parts, fn(all: List[(Int, List[Int])], p: (Int, List[Int])) -> List[(Int, List[Int])] { if all.contains(p) { all } else { Cons(p, all) } }),
+}
+
+fn either_word(a: Array[Int], b: Array[Int]) -> Array[Int] {
+  var out = a
+  for w in 0..b.len() {
+    if b.at(w) != 0 {
+      out = out.set(w, a.at(w).bit_or(b.at(w)))
+    }
+  }
+  out
 }
 
 fn same_live(a: Live, b: Live) -> Bool = a.whole == b.whole && a.parts.len() == b.parts.len() && a.parts.all(fn(p: (Int, List[Int])) -> Bool { b.parts.contains(p) })

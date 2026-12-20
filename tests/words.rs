@@ -56,10 +56,10 @@ fn keywords_are_not_names() {
     }
 }
 
-/// `select`, `where` and `in` are names right after a `.` or `fn` (SPEC §3), and
+/// `select`, `where`, `in` and `with` are names right after a `.` or `fn` (SPEC §3), and
 /// themselves everywhere else.
 #[test]
-fn select_where_and_in_are_names_after_a_dot_and_fn() {
+fn select_where_in_and_with_are_names_after_a_dot_and_fn() {
     let source = r#"
 struct Query { text: String }
 fn from(table: String) -> Query = Query { text: table }
@@ -74,6 +74,7 @@ impl Query {
     }
     false
   }
+  fn with[e](self, f: fn(Query) -> Query with e) -> Query with e = f(self)
   fn size(self) -> Int where result > 0 = self.text.len() + 1
 }
 fn received(c: Chan[Int]) -> Int with Spawn {
@@ -87,7 +88,7 @@ pub fn main() -> Int {
     .where(1)
   for n in [1, 2] { if q.in(["${n}"]) { return n } }
   for found in [q].map(fn(one) { one.in(["a"]) }) { if found { return 3 } }
-  q.where(2).size()
+  q.with(fn(q) { q.where(2) }).size()
 }
 "#;
     assert_eq!(
@@ -103,7 +104,7 @@ pub fn main() -> Int {
     assert_eq!(ayu::fmt::format(&laid_out).unwrap(), laid_out);
 }
 
-/// Only those three, and only there.
+/// Only those four, and only there.
 #[test]
 fn the_other_keywords_are_not_names_after_a_dot() {
     for w in ayu::lexer::KEYWORDS {

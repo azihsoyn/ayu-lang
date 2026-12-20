@@ -103,6 +103,27 @@ fn fixes_are_applied_until_none_is_left() {
     assert_eq!(ayu::fmt::format(&fixed).unwrap(), fixed);
 }
 
+/// The `with` clause is found after the parameters: a function may be called `with`
+/// (SPEC §3), and a parameter's type may have a clause of its own.
+#[test]
+fn the_fix_of_an_unused_capability_is_in_its_own_clause() {
+    let dir = project(
+        "with",
+        "fn with(x: Int) -> Int with Net = x\n\nfn twice(f: fn(Int) -> Int with Stdio) -> Int with Stdio, Net = f(f(1))\n\npub fn main() with Stdio, Net {\n  print(with_one())\n  print(twice(fn(n) {\n    print(n)\n    n\n  }))\n}\n\nfn with_one() -> Int with Net = 1\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    lint::fix(&findings).unwrap();
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for line in [
+        "fn with(x: Int) -> Int = x\n",
+        "fn twice(f: fn(Int) -> Int with Stdio) -> Int with Stdio = f(f(1))\n",
+        "fn with_one() -> Int = 1\n",
+    ] {
+        assert!(fixed.contains(line), "{line}\n{fixed}");
+    }
+}
+
 #[test]
 fn allow_turns_rules_off_for_a_function() {
     let dir = project(

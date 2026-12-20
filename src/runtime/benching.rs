@@ -164,9 +164,42 @@ fn calibrate(
         if m.time >= goal || rounds >= 1_000_000_000 {
             return Ok(rounds);
         }
-        let per = (m.time.as_nanos() as f64 / rounds as f64).max(0.5);
-        let want = (goal.as_nanos() as f64 / per * 1.2) as i64;
-        rounds = want.clamp(rounds + 1, rounds.saturating_mul(100));
+        rounds = next_rounds(rounds, m.time, goal);
+    }
+}
+
+/// How many rounds to try after `rounds`, which took `time`, less than
+/// `goal`: a fifth more than would take the goal, so at least a fifth more
+/// than now, however short a round is, and at most 100 times as many.
+fn next_rounds(rounds: i64, time: Duration, goal: Duration) -> i64 {
+    let per = time.as_nanos() as f64 / rounds as f64;
+    // (No time at all gives infinity, which becomes the largest `i64`.)
+    let want = (goal.as_nanos() as f64 / per * 1.2) as i64;
+    want.clamp(rounds + 1, rounds.saturating_mul(100))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body of nothing takes a third of a nanosecond a round, or less: the
+    /// count still reaches the goal in a few steps.
+    #[test]
+    fn a_round_of_no_time_is_calibrated_in_a_few_steps() {
+        let goal = Duration::from_millis(10);
+        for picos in [0, 1, 50, 300, 499, 500, 2_000, 3_000_000] {
+            let mut rounds = 1i64;
+            let mut steps = 0;
+            loop {
+                let time = Duration::from_nanos(rounds as u64 * picos / 1000);
+                if time >= goal || rounds >= 1_000_000_000 {
+                    break;
+                }
+                rounds = next_rounds(rounds, time, goal);
+                steps += 1;
+                assert!(steps < 10, "{picos} ps: still at {rounds} rounds");
+            }
+        }
     }
 }
 

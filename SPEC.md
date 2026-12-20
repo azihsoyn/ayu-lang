@@ -662,7 +662,7 @@ true
 A `Float32` is four bytes in an `Array[Float32]` (a million of them, four megabytes: half
 an `Array[Float]`'s) and a Wasm `f32` in a variable, so a loop over one is as fast as the
 loop over Floats: 200 dot products of a million elements take 0.14 s either way. In a
-struct or a variant it has a field of eight bytes, as every value has. `map` over one with
+struct or a variant it has a field of eight bytes, as every number has. `map` over one with
 a closure of arithmetic takes four elements an instruction (§5): a million through
 `fn(x) { x * k + 1.0 }` take 0.1 ms, half a `Float`'s time. `s.to_float32()` reads what
 `s.to_float()` reads, as the `Float32` nearest to the number written (Rust's
@@ -4088,6 +4088,13 @@ Ordinary builds do not include the shim and pay nothing for it.
     count`. A negative count marks a static object. The size is a multiple of 8, and its
     low bit marks an object to fill with zeros when it is freed: what a `Secret` holds
     (§4).
+  - A struct has a field of eight bytes for each of its own, in order. A value of an
+    enum, or a tuple, has its tag in four bytes and then its fields. The first that needs
+    only four bytes (a `String`, a `Bool`, a `Char`, another object) is beside the tag,
+    which would have four empty bytes after it otherwise, so a cell of a `List` takes 16
+    bytes and not 24, and so does an `(Int, String)`. `Option` and `Result` are without it:
+    functions return them as their parts, and the host reads them (`src/layout.rs`,
+    `tests/beside_tag.rs`).
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
     share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
     list, except, in a module without threads, an object of more than 128 bytes that is
@@ -8620,7 +8627,7 @@ sum a list    15.36 µs    2.6%          1          8        390063        14611
   ```text
   bench            before       after   change          objects              bytes               instructions
   sum a list     15.36 µs     9.02 µs   -41.3%           1 -> 0             8 -> 0          390063 -> 230045
-  build a list    1.58 µs     1.60 µs    +1.2%              100               2400                      9214  within the samples' spread
+  build a list    1.58 µs     1.60 µs    +1.2%              100               1600                      9214  within the samples' spread
   parse           3.10 µs     2.95 µs    -4.8%         12 -> 9         304 -> 232              4120 -> 3871
   ```
 

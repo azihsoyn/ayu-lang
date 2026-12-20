@@ -82,6 +82,7 @@ fn with_reads(l: Live, e: ir.Expr) -> Live = ir.each(e, l, fn(now: Live, x: ir.E
 })
 
 struct Pass {
+  words: Map[Int, ir.Word]
   // The locals whose reads may become moves: owners of counted values.
   candidates: Array[Bool]
   // Those that the program named; the others are the compiler's own.
@@ -101,9 +102,9 @@ struct Pass {
   loops: List[(Live, Live)]
 }
 
-fn temps(p: Pass) -> Pass = Pass { candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: p.loops }
+fn temps(p: Pass) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: p.loops }
 
-fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: Cons((after, head), p.loops) }
+fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, loops: Cons((after, head), p.loops) }
 
 // Whether a read of the variable `i` may become a move here.
 fn may_move(p: Pass, i: Int) -> Bool = marked(p.candidates, i) && !(p.temps_only && marked(p.named, i))
@@ -392,7 +393,7 @@ fn walk_match(p: Pass, scrut: ir.Expr, local: Int, arms: List[ir.Arm], reuse: Op
   match scrut.kind {
     // A match that lends what it matches on leaves the variable its
     // reference.
-    ir.ELocal(v) if borrows_scrutinee(scrut, local, walked, p.borrowed) => (ir.EMatch(scrut, local, walked, reuse), with_live(start, v)),
+    ir.ELocal(v) if borrows_scrutinee(p.words, scrut, local, walked, p.borrowed) => (ir.EMatch(scrut, local, walked, reuse), with_live(start, v)),
     // A variable that only some arms read again moves into the match, so
     // that the others own it; the arms that read it give it a reference
     // back.

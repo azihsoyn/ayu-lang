@@ -270,7 +270,13 @@ impl Ctx<'_> {
                 self.cons_fill(s, at);
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                 s.local_get(at.value)
-                    .i32_const((header + SLOT * (fields.len() as u32 - 1)) as i32)
+                    .i32_const(crate::layout::place(
+                        self.types,
+                        e.ty,
+                        header,
+                        fields.iter().map(|x| x.ty),
+                        fields.len() - 1,
+                    ) as i32)
                     .i32_add()
                     .local_set(at.hole);
                 self.cons_tail(s, fields.last().expect("a field"));

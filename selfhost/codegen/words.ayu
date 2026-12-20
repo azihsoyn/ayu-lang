@@ -11,25 +11,14 @@ import "ir"
 import "typeck"
 import "wasm"
 
-// The tags of the Int and the Float of such an enum, and for each tag whether
-// its words are the address of its one field, an object without a cell.
-struct Word {
-  int: Int
-  float: Int
-  held: Array[Bool]
-}
-
-// The cases that such words can name, from the first.
-const held_most: Int = 64
-
 // The high half of the words of case `tag`, if they are the address of its
 // field.
-fn high_of(w: Word, tag: Option[Int]) -> Option[Int] = match tag {
+fn high_of(w: ir.Word, tag: Option[Int]) -> Option[Int] = match tag {
   Some(n) if n >= 0 && n < w.held.len() && w.held.at(n) => Some(n + 1),
   _ => None,
 }
 
-fn holds_objects(w: Word) -> Bool = w.held.contains(true)
+fn holds_objects(w: ir.Word) -> Bool = w.held.contains(true)
 
 // Words from here on (unsigned) are Ints.
 const word_int: Int = -2251799813685248
@@ -44,54 +33,8 @@ const infinity_bits: Int = 9218868437227405312
 
 fn most_int() -> Int = 9223372036854775807
 
-fn words_of(g: typeck.Globals) -> Map[Int, Word] {
-  let found = g.adts.enumerate().fold(Map.new(), fn(now: Map[Int, Word], x: (Int, typeck.AdtDef)) -> Map[Int, Word] {
-    match word_in(x.1) {
-      Some(w) => now.insert(x.0, w),
-      None => now,
-    }
-  })
-  found.entries().fold(found, fn(now: Map[Int, Word], x: (Int, Word)) -> Map[Int, Word] { now.insert(x.0, Word { int: x.1.int, float: x.1.float, held: held_in(found, x.0, g.adts.at(x.0)) }) })
-}
-
-// The cases of one object, which is not itself a word. Dropping a value with
-// one of its own type in it goes from cell to cell, so a type with such a case
-// has a cell for each.
-fn held_in(ws: Map[Int, Word], a: Int, d: typeck.AdtDef) -> Array[Bool] = match d.kind {
-  typeck.KEnum(variants) if !variants.any(fn(v: typeck.VariantDef) -> Bool { v.fields.any(fn(f: typeck.Ty) -> Bool { is_adt(f, a) }) }) => {
-    variants.to_array().slice(0, held_most.min(variants.len())).map(fn(v: typeck.VariantDef) -> Bool { v.fields.any(fn(f: typeck.Ty) -> Bool { ir.managed(f) && !is_word(ws, f) }) })
-  },
-  _ => [],
-}
-
-fn is_adt(t: typeck.Ty, a: Int) -> Bool = match t {
-  typeck.TyAdt(b, _) => a == b,
-  _ => false,
-}
-
-fn word_in(d: typeck.AdtDef) -> Option[Word] = match d.kind {
-  typeck.KEnum(variants) if variants.all(fn(v: typeck.VariantDef) -> Bool { v.fields.len() < 2 }) => Some(Word { int: only(variants, typeck.TyInt)?, float: only(variants, typeck.TyFloat)?, held: [] }),
-  _ => None,
-}
-
-// The one case that holds a `t`.
-fn only(variants: List[typeck.VariantDef], t: typeck.Ty) -> Option[Int] {
-  let tags = variants.to_array().enumerate().filter(fn(v: (Int, typeck.VariantDef)) -> Bool { v.1.fields.any(fn(f: typeck.Ty) -> Bool { f == t }) })
-  if tags.len() == 1 { Some(tags.at(0).0) } else { None }
-}
-
-fn held_word(ws: Map[Int, Word], t: typeck.Ty) -> Option[Word] = match t {
-  typeck.TyAdt(a, _) => ws.get(a),
-  _ => None,
-}
-
-fn is_word(ws: Map[Int, Word], t: typeck.Ty) -> Bool = match t {
-  typeck.TyAdt(a, _) => ws.contains(a),
-  _ => false,
-}
-
 // Whether `tag` of `t` is a case that a word holds without a cell.
-fn in_words(ws: Map[Int, Word], t: typeck.Ty, tag: Option[Int]) -> Bool = match held_word(ws, t) {
+fn in_words(ws: Map[Int, ir.Word], t: typeck.Ty, tag: Option[Int]) -> Bool = match ir.held_word(ws, t) {
   Some(w) => tag == Some(w.int) || tag == Some(w.float) || high_of(w, tag).is_some(),
   None => false,
 }
@@ -110,7 +53,7 @@ fn word_bits(bits: Int, float: Bool) -> Option[Int] {
 
 // The high half of the words of case `tag` of `t`, if they are the address of
 // its field.
-fn held_high(ws: Map[Int, Word], t: typeck.Ty, tag: Option[Int]) -> Option[Int] = match held_word(ws, t) {
+fn held_high(ws: Map[Int, ir.Word], t: typeck.Ty, tag: Option[Int]) -> Option[Int] = match ir.held_word(ws, t) {
   Some(w) => high_of(w, tag),
   None => None,
 }
@@ -122,9 +65,9 @@ fn is_cell(c: wasm.Code) -> wasm.Code = c.i64_const(1).i64_sub().i64_const(word_
 // Sets the local `next` to the object of the `t` at `offset` of the address on
 // the stack, or to 0 for a number held in a word. `scratch` is an i64, which
 // only a word uses.
-fn next_held(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, offset: Int, next: Int, scratch: Int) -> wasm.Code {
+fn next_held(ws: Map[Int, ir.Word], c: wasm.Code, t: typeck.Ty, offset: Int, next: Int, scratch: Int) -> wasm.Code {
   let held = load(ws, c, t, offset)
-  (if is_word(ws, t) { is_cell(held.local_tee(scratch).i32_wrap_i64().i32_const(0).local_get(scratch)).select_() } else { held }).local_set(next)
+  (if ir.is_word(ws, t) { is_cell(held.local_tee(scratch).i32_wrap_i64().i32_const(0).local_get(scratch)).select_() } else { held }).local_set(next)
 }
 
 // ---------------------------------------------------------- in the program
@@ -138,12 +81,12 @@ fn tag_local(cx: Cx) -> Int = cx.scratch + 11 + lens_most
 fn word_local(cx: Cx) -> Int = cx.scratch + 12 + lens_most
 
 // The address on the stack as a `t` is held.
-fn as_word(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if is_word(cx.w.drops.words, t) { c.i64_extend_i32_u() } else { c }
+fn as_word(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.is_word(cx.w.drops.words, t) { c.i64_extend_i32_u() } else { c }
 
 // The address that the variable `i` holds.
 fn address(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code {
   let held = fetch(cx, c, i)
-  if is_word(cx.w.drops.words, cx.tys.at(i)) { held.i32_wrap_i64() } else { held }
+  if ir.is_word(cx.w.drops.words, cx.tys.at(i)) { held.i32_wrap_i64() } else { held }
 }
 
 // Adds a reference to the object of the word on the stack, which stays there.
@@ -159,7 +102,7 @@ fn dup_word(cx: Cx, c: wasm.Code) -> wasm.Code {
 }
 
 // The tag of the enum on the stack.
-fn tag_of(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match held_word(cx.w.drops.words, t) {
+fn tag_of(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match ir.held_word(cx.w.drops.words, t) {
   None => c.i32_load(0),
   Some(word) => {
     let w = word_local(cx)
@@ -195,10 +138,16 @@ enum Step {
   InWordHeld,
 }
 
+// Where field `k` of a `t` of case `tag` is, that a pattern takes apart.
+fn place_in(cx: Cx, t: typeck.Ty, tag: Option[Int], fields: List[(typeck.TPat, typeck.Ty)], k: Int) -> Int = ir.place(cx.w.drops.words, t, tag, fields.map(fn(f: (typeck.TPat, typeck.Ty)) -> typeck.Ty { f.1 }), k)
+
+// Where the field is that an `ELoad` with the offset `at` reads out of `x`.
+fn load_at(cx: Cx, x: ir.Expr, at: Int) -> Int = ir.load_place(cx.w.p.globals, cx.w.drops.words, x.ty, at)
+
 // The step to field `k` of a `t` of case `tag`.
-fn step_to(cx: Cx, t: typeck.Ty, tag: Option[Int], k: Int) -> Step {
-  let at = ir.field_base(tag) + ir.slot() * k
-  match held_word(cx.w.drops.words, t) {
+fn step_to(cx: Cx, t: typeck.Ty, tag: Option[Int], fields: List[(typeck.TPat, typeck.Ty)], k: Int) -> Step {
+  let at = place_in(cx, t, tag, fields, k)
+  match ir.held_word(cx.w.drops.words, t) {
     None => Field(at),
     Some(w) if tag == Some(w.int) => InWordInt(at),
     Some(w) if tag == Some(w.float) => InWordFloat,
@@ -226,7 +175,7 @@ fn word_alloc(cx: Cx, c: wasm.Code, t: typeck.Ty, tag: Int, x: ir.Expr, tmp: Int
     made.local_tee(cell).i32_const(tag).i32_store(0).local_get(cell).local_get(tmp).i64_store(ir.field_base(Some(tag))).local_get(cell).i64_extend_i32_u()
   }
   let given = widen(cx.w.drops.words, expr(cx, c, x), x.ty).local_set(tmp)
-  match held_word(cx.w.drops.words, t) {
+  match ir.held_word(cx.w.drops.words, t) {
     Some(w) if w.int == tag => {
       let fits_in = given.local_get(tmp).i64_const(13).i64_shl().i64_const(13).i64_shr_s().local_get(tmp).i64_eq().if_(wasm.OneValue(wasm.type_i64()))
       make(fits_in.local_get(tmp).i64_const(word_int).i64_or().else_()).end()

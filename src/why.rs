@@ -42,7 +42,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 
-use crate::typeck::{AdtDef, AdtKind, TExpr, TExprKind, TPat};
+use crate::typeck::{AdtDef, AdtKind, ENUM_HEADER, TExpr, TExprKind, TPat};
 use crate::types::{Ty, TyKind, Types};
 
 /// The import module of the instrumentation.
@@ -163,7 +163,8 @@ pub enum Shape {
     /// Shown as its type's name only (a function, a task, a channel).
     Opaque(String),
     Struct(String, Vec<(String, u32)>),
-    Enum(String, Vec<(String, Vec<u32>)>),
+    /// Each variant's name, and its fields: their shapes and where they are.
+    Enum(String, Vec<(String, Vec<(u32, u32)>)>),
     Array(u32),
     Bytes,
 }
@@ -256,7 +257,18 @@ impl<'a> Gen<'a> {
                     .iter()
                     .map(|v| {
                         let name = v.name.trim_start_matches(crate::PRELUDE_PREFIX).to_string();
-                        (name, v.fields.iter().map(|t| sub(*t)).collect())
+                        let tys: Vec<Ty> = v
+                            .fields
+                            .iter()
+                            .map(|t| self.types.borrow_mut().subst(*t, &args))
+                            .collect();
+                        let at = |i| {
+                            let types = self.types.borrow();
+                            let fields = tys.iter().copied();
+                            crate::layout::place(&types, ty, ENUM_HEADER, fields, i)
+                        };
+                        let fields = tys.iter().enumerate();
+                        (name, fields.map(|(i, t)| (self.shape(*t), at(i))).collect())
                     })
                     .collect(),
             ),
@@ -333,7 +345,8 @@ pub fn encode(sites: &[Site], shapes: &[Shape]) -> String {
                     s.push_str(&word(v));
                     if !ts.is_empty() {
                         s.push(':');
-                        s.push_str(&ids(ts));
+                        let field = |(t, at): &(u32, u32)| format!("{t}@{at}");
+                        s.push_str(&ts.iter().map(field).collect::<Vec<_>>().join(","));
                     }
                 }
                 s
@@ -400,7 +413,14 @@ pub fn decode(text: &str) -> Option<(Vec<Site>, Vec<Shape>)> {
                         let name = w.next()?.to_string();
                         let variants = w
                             .map(|p| match p.split_once(':') {
-                                Some((n, ts)) => Some((n.to_string(), ids(ts)?)),
+                                Some((n, ts)) => {
+                                    let field = |x: &str| {
+                                        let (t, at) = x.split_once('@')?;
+                                        Some((t.parse().ok()?, at.parse().ok()?))
+                                    };
+                                    let fields = ts.split(',').map(field);
+                                    Some((n.to_string(), fields.collect::<Option<_>>()?))
+                                }
                                 None => Some((p.to_string(), Vec::new())),
                             })
                             .collect::<Option<Vec<_>>>()?;
@@ -1017,11 +1037,12 @@ fn show(
                     if n > 0 {
                         out.push_str(", ");
                     }
-                    match slot(at + 8, fields[0]) {
-                        Some(v) => show(shapes, fields[0], v, read, depth + 1, out),
+                    let [(item, first), (rest, next)] = [fields[0], fields[1]];
+                    match slot(at + first, item) {
+                        Some(v) => show(shapes, item, v, read, depth + 1, out),
                         None => out.push('?'),
                     }
-                    match slot(at + 16, fields[1]) {
+                    match slot(at + next, rest) {
                         Some(next) => at = next as u32,
                         None => break,
                     }
@@ -1041,11 +1062,11 @@ fn show(
                 return;
             }
             out.push('(');
-            for (i, t) in fields.iter().enumerate() {
+            for (i, (t, at)) in fields.iter().enumerate() {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                match slot(ptr + 8 + 8 * i as u32, *t) {
+                match slot(ptr + at, *t) {
                     Some(v) => show(shapes, *t, v, read, depth + 1, out),
                     None => out.push('?'),
                 }
@@ -1604,7 +1625,7 @@ mod tests {
             Shape::Str,
             Shape::Enum(
                 "Option".into(),
-                vec![("None".into(), vec![]), ("Some".into(), vec![2])],
+                vec![("None".into(), vec![]), ("Some".into(), vec![(2, 8)])],
             ),
             Shape::Struct("P".into(), vec![("x".into(), 1), ("s".into(), 4)]),
             Shape::Secret,
@@ -1630,7 +1651,7 @@ mod tests {
             Shape::Str,
             Shape::Enum(
                 "Option".into(),
-                vec![("None".into(), vec![]), ("Some".into(), vec![1])],
+                vec![("None".into(), vec![]), ("Some".into(), vec![(1, 8)])],
             ),
             Shape::Secret,
         ];

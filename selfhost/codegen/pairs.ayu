@@ -72,16 +72,16 @@ fn pair_callee(cx: Cx, e: ir.Expr) -> Bool = match e.kind {
 }
 
 // The value of type `t` on the stack, if it takes a place, as an i64.
-fn widen(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
-  _ if is_word(ws, t) => c,
+fn widen(ws: Map[Int, ir.Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  _ if ir.is_word(ws, t) => c,
   typeck.TyInt => c,
   typeck.TyFloat => c.i64_reinterpret_f64(),
   typeck.TyFloat32 => c.i32_reinterpret_f32().i64_extend_i32_u(),
   _ => if has_value(t) { c.i64_extend_i32_u() } else { c.i64_const(0) },
 }
 
-fn narrow(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
-  _ if is_word(ws, t) => c,
+fn narrow(ws: Map[Int, ir.Word], c: wasm.Code, t: typeck.Ty) -> wasm.Code = match t {
+  _ if ir.is_word(ws, t) => c,
   typeck.TyInt => c,
   typeck.TyFloat => c.f64_reinterpret_i64(),
   typeck.TyFloat32 => c.i32_wrap_i64().f32_reinterpret_i32(),

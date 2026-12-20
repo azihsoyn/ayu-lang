@@ -9,12 +9,12 @@ import "wasm"
 // The address of the element in `ti`, less where the first one is.
 fn slot_of(cx: Cx, c: wasm.Code, ta: Int, ti: Int, size: Int) -> wasm.Code = fetch(cx, fetch(cx, c, ta), ti).i32_wrap_i64().i32_const(size).i32_shl().i32_add()
 
-fn element_load(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, size: Int) -> wasm.Code = match size {
+fn element_load(ws: Map[Int, ir.Word], c: wasm.Code, t: typeck.Ty, size: Int) -> wasm.Code = match size {
   0 => if t == typeck.TyBool { c.i32_load8_u(arr_slots) } else { c.i64_load8_u(arr_slots) },
   _ => load(ws, c, t, arr_slots),
 }
 
-fn element_store(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = match size {
+fn element_store(ws: Map[Int, ir.Word], c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = match size {
   0 => if t == typeck.TyBool { c.i32_store8(arr_slots + at) } else { c.i64_store8(arr_slots + at) },
   _ => store(ws, c, t, arr_slots + at),
 }
@@ -54,7 +54,7 @@ fn element_at(cx: Cx, c: wasm.Code, e: ir.Expr, own: Bool) -> wasm.Code = match 
 
 // How `ayu.array_own` copies the elements: a reference more for each, or not
 // (2 where they are words, which may hold numbers).
-fn counted(cx: Cx, t: typeck.Ty) -> Int = if !ir.managed(t) { 0 } else if is_word(cx.w.drops.words, t) { 2 } else { 1 }
+fn counted(cx: Cx, t: typeck.Ty) -> Int = if !ir.managed(t) { 0 } else if ir.is_word(cx.w.drops.words, t) { 2 } else { 1 }
 
 // Makes the array in `ta` one that nothing else holds.
 fn array_own(cx: Cx, c: wasm.Code, ta: Int, t: typeck.Ty, size: Int) -> wasm.Code {

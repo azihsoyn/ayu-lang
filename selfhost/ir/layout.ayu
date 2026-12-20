@@ -1,0 +1,130 @@
+// Where the fields of an object are in its memory (`src/layout.rs`). A
+// struct's fields take eight bytes each, in order. A value of an enum, as a
+// tuple is too, has its tag first, in four bytes, and its fields from 8 on.
+// The first field that needs only four bytes is beside the tag instead, and
+// those after it move up: a cell of a `List[Int]` takes 16 bytes and not 24.
+//
+// The trees do not say any of it: the offset of an `ELoad` is the field's
+// number in slots, after `field_base`, and `load_place` gives the place.
+
+import "typeck"
+
+// An enum held in one 64-bit word wherever it is (`selfhost/codegen/words.ayu`
+// has what is in the word): the tags of its Int and its Float, and for each
+// tag whether its words are the address of its one field, an object without a
+// cell.
+pub struct Word {
+  int: Int
+  float: Int
+  held: Array[Bool]
+}
+
+// The cases that such words can name, from the first.
+const held_most: Int = 64
+
+// Those enums of the program, by their numbers.
+pub fn words_of(g: typeck.Globals) -> Map[Int, Word] {
+  let found = g.adts.enumerate().fold(Map.new(), fn(now: Map[Int, Word], x: (Int, typeck.AdtDef)) -> Map[Int, Word] {
+    match word_in(x.1) {
+      Some(w) => now.insert(x.0, w),
+      None => now,
+    }
+  })
+  found.entries().fold(found, fn(now: Map[Int, Word], x: (Int, Word)) -> Map[Int, Word] { now.insert(x.0, Word { int: x.1.int, float: x.1.float, held: held_in(found, x.0, g.adts.at(x.0)) }) })
+}
+
+// The cases of one object, which is not itself a word. Dropping a value with
+// one of its own type in it goes from cell to cell, so a type with such a case
+// has a cell for each.
+fn held_in(ws: Map[Int, Word], a: Int, d: typeck.AdtDef) -> Array[Bool] = match d.kind {
+  typeck.KEnum(variants) if !variants.any(fn(v: typeck.VariantDef) -> Bool { v.fields.any(fn(f: typeck.Ty) -> Bool { is_adt(f, a) }) }) => {
+    variants.to_array().slice(0, held_most.min(variants.len())).map(fn(v: typeck.VariantDef) -> Bool { v.fields.any(fn(f: typeck.Ty) -> Bool { managed(f) && !is_word(ws, f) }) })
+  },
+  _ => [],
+}
+
+fn is_adt(t: typeck.Ty, a: Int) -> Bool = match t {
+  typeck.TyAdt(b, _) => a == b,
+  _ => false,
+}
+
+fn word_in(d: typeck.AdtDef) -> Option[Word] = match d.kind {
+  typeck.KEnum(variants) if variants.all(fn(v: typeck.VariantDef) -> Bool { v.fields.len() < 2 }) => Some(Word { int: only(variants, typeck.TyInt)?, float: only(variants, typeck.TyFloat)?, held: [] }),
+  _ => None,
+}
+
+// The one case that holds a `t`.
+fn only(variants: List[typeck.VariantDef], t: typeck.Ty) -> Option[Int] {
+  let tags = variants.to_array().enumerate().filter(fn(v: (Int, typeck.VariantDef)) -> Bool { v.1.fields.any(fn(f: typeck.Ty) -> Bool { f == t }) })
+  if tags.len() == 1 { Some(tags.at(0).0) } else { None }
+}
+
+pub fn held_word(ws: Map[Int, Word], t: typeck.Ty) -> Option[Word] = match t {
+  typeck.TyAdt(a, _) => ws.get(a),
+  _ => None,
+}
+
+pub fn is_word(ws: Map[Int, Word], t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => ws.contains(a),
+  _ => false,
+}
+
+// Where the field beside the tag is.
+pub fn beside_tag() -> Int = 4
+
+// `Option` and `Result`, whose numbers the type checker fixes.
+const option_type: Int = 2
+
+const result_type: Int = 5
+
+// Which of these fields of a case of `t` is beside its tag. None in an
+// `Option` or a `Result`, which functions return without an object, a slot for
+// each field, and which the host reads; and none in an enum held in one word,
+// whose cells hold the one number that has no room in it.
+pub fn beside(ws: Map[Int, Word], t: typeck.Ty, fields: List[typeck.Ty]) -> Option[Int] = match t {
+  typeck.TyAdt(a, _) if a != option_type && a != result_type && !ws.contains(a) => first_small(ws, fields, 0),
+  _ => None,
+}
+
+fn first_small(ws: Map[Int, Word], fields: List[typeck.Ty], i: Int) -> Option[Int] = match fields {
+  Nil => None,
+  Cons(t, _) if four_bytes(ws, t) => Some(i),
+  Cons(_, rest) => first_small(ws, rest, i + 1),
+}
+
+fn four_bytes(ws: Map[Int, Word], t: typeck.Ty) -> Bool = match t {
+  typeck.TyChar | typeck.TyBool | typeck.TyStr | typeck.TyFn(_, _, _) => true,
+  typeck.TyAdt(a, _) => !ws.contains(a),
+  _ => false,
+}
+
+// Where field `i` of an object of type `t` and case `tag` is, if its fields
+// are `fields`.
+pub fn place(ws: Map[Int, Word], t: typeck.Ty, tag: Option[Int], fields: List[typeck.Ty], i: Int) -> Int {
+  let at = field_base(tag) + slot() * i
+  if tag.is_none() {
+    return at
+  }
+  match beside(ws, t, fields) {
+    Some(k) if k == i => beside_tag(),
+    Some(k) if k < i => at - slot(),
+    _ => at,
+  }
+}
+
+// How many bytes an object of type `t` and case `tag` with these fields takes.
+pub fn size_of(ws: Map[Int, Word], t: typeck.Ty, tag: Option[Int], fields: List[typeck.Ty]) -> Int {
+  let whole = field_base(tag) + slot() * fields.len()
+  if tag.is_some() && beside(ws, t, fields).is_some() { whole - slot() } else { whole }
+}
+
+// Where the field is that an `ELoad` with the offset `at` reads out of a `t`.
+// (A tuple is the only enum that one reads, and its fields are its arguments.)
+pub fn load_place(g: typeck.Globals, ws: Map[Int, Word], t: typeck.Ty, at: Int) -> Int = match t {
+  typeck.TyAdt(a, args) => match g.adts.at(a).kind {
+    typeck.KEnum(Cons(v, _)) => place(ws, t, Some(0), v.fields.map(fn(x: typeck.Ty) -> typeck.Ty { typeck.with_args(x, args) }), (at - field_base(Some(0))) / slot()),
+    _ => at,
+  },
+  // A closure's captured values.
+  _ => at,
+}

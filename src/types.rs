@@ -45,6 +45,9 @@ pub struct Types {
     ids: HashMap<TyKind, Ty>,
     /// The enums held in one 64-bit word (see [`Word`]).
     pub words: Vec<Word>,
+    /// The values of [`Self::words`] are in cells all the same, as `ayu why`
+    /// reads them. Where the fields of other objects are stays as it was.
+    pub in_cells: bool,
 }
 
 /// An enum of variants with at most one field, one an Int and one a Float,
@@ -99,6 +102,7 @@ impl Types {
             kinds: Vec::new(),
             ids: HashMap::new(),
             words: Vec::new(),
+            in_cells: false,
         };
         for k in [
             TyKind::Int,
@@ -135,13 +139,31 @@ impl Types {
 
     /// How values of `ty` are held in one word, if they are.
     pub fn word(&self, ty: Ty) -> Option<Word> {
+        if self.in_cells {
+            return None;
+        }
+        self.word_of(ty).copied()
+    }
+
+    /// Whether `ty` is an enum of [`Self::words`], be its values in cells or
+    /// not.
+    pub fn has_word(&self, ty: Ty) -> bool {
+        self.word_of(ty).is_some()
+    }
+
+    /// Whether any value is held in one word.
+    pub fn any_word(&self) -> bool {
+        !self.in_cells && !self.words.is_empty()
+    }
+
+    fn word_of(&self, ty: Ty) -> Option<&Word> {
         if self.words.is_empty() {
             return None;
         }
         let TyKind::Adt(adt, _) = self.kind(ty) else {
             return None;
         };
-        self.words.iter().find(|w| w.adt == *adt).copied()
+        self.words.iter().find(|w| w.adt == *adt)
     }
 
     pub fn kind(&self, ty: Ty) -> &TyKind {

@@ -1,0 +1,379 @@
+// What the derived updates ask of a program's syntax tree, and how they
+// change it.
+
+import "parser"
+
+fn at(kind: parser.ExprKind, span: parser.Span) -> parser.Expr = parser.Expr { kind: kind, span: span }
+
+fn var_at(name: String, span: parser.Span) -> parser.Expr = at(parser.EVar(name), span)
+
+fn int_at(n: Int, span: parser.Span) -> parser.Expr = at(parser.EInt(n), span)
+
+fn method(recv: parser.Expr, name: String, args: Array[parser.Expr], span: parser.Span) -> parser.Expr = at(parser.EMethod(recv, name, args.to_list()), span)
+
+fn pair(a: parser.Expr, b: parser.Expr, span: parser.Span) -> parser.Expr = at(parser.ECtor("Tuple2", [a, b].to_list()), span)
+
+fn let_at(name: String, mutable: Bool, value: parser.Expr, span: parser.Span) -> parser.Stmt = parser.SLet(parser.LetStmt { name: name, mutable: mutable, ty: None, value: value, span: span })
+
+fn block_at(stmts: Array[parser.Stmt], tail: parser.Expr, span: parser.Span) -> parser.Expr = at(parser.EBlock(parser.Block { stmts: stmts.to_list(), tail: Some(tail), span: span }), span)
+
+fn named_type(name: String, args: List[parser.TypeExpr], span: parser.Span) -> parser.TypeExpr = parser.TNamed(name, args, span)
+
+// ----------------------------------------------------------------- walking
+
+fn one[T](x: Option[T]) -> Array[T] = match x {
+  Some(v) => [v],
+  None => [],
+}
+
+fn stmt_expr(s: parser.Stmt) -> parser.Expr = match s {
+  parser.SLet(l) => l.value,
+  parser.SExpr(x) => x,
+}
+
+fn block_exprs(b: parser.Block) -> Array[parser.Expr] = b.stmts.map(stmt_expr).to_array().concat(one(b.tail))
+
+// The expressions directly inside `e`.
+fn children(e: parser.Expr) -> Array[parser.Expr] = match e.kind {
+  parser.ECtor(_, xs) => xs.to_array(),
+  parser.EList(xs) => xs.to_array(),
+  parser.ECall(_, xs) => xs.to_array(),
+  parser.ESpawn(_, xs) => xs.to_array(),
+  parser.ETemplate(xs) => xs.to_array(),
+  parser.ETemplateLit(_, xs) => xs.to_array(),
+  parser.EStruct(_, fs) => fs.map(fn(f: parser.FieldInit) -> parser.Expr { f.value }).to_array(),
+  parser.EField(x, _) => [x],
+  parser.EUnary(_, x) => [x],
+  parser.EAssign(_, x) => [x],
+  parser.ETry(x) => [x],
+  parser.EMeasure(x) => [x],
+  parser.ELabelled(_, x) => [x],
+  parser.ELambda(_, _, _, x) => [x],
+  parser.EApply(x, xs) => [x].concat(xs.to_array()),
+  parser.EMethod(x, _, xs) => [x].concat(xs.to_array()),
+  parser.EBinary(_, a, b) => [a, b],
+  parser.EBlock(b) => block_exprs(b),
+  parser.EIf(c, then, other) => [c].concat(block_exprs(then)).concat(one(other)),
+  parser.EMatch(x, arms) => arms.fold([x], fn(all: Array[parser.Expr], a: parser.Arm) -> Array[parser.Expr] { all.concat(one(a.guard)).push(a.body) }),
+  parser.EWhile(c, _, b) => [c].concat(block_exprs(b)),
+  parser.EFor(_, x, b) => [x].concat(block_exprs(b)),
+  parser.EReturn(x) => one(x),
+  parser.ERunCase(x) => one(x),
+  parser.ECaseRun(_, _, x, _) => one(x),
+  parser.ESelect(arms, default, cancelled) => arms.fold([], fn(all: Array[parser.Expr], a: parser.SelectArm) -> Array[parser.Expr] { all.push(a.chan).push(a.body) }).concat(one(default)).concat(one(cancelled)),
+  parser.ESchool(x, d) => [x].concat(one(d)),
+  _ => [],
+}
+
+// Whether `holds` is true of `e` or of anything in it.
+fn anywhere(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Bool = holds(e) || children(e).any(fn(c: parser.Expr) -> Bool { anywhere(c, holds) })
+
+// Whether `e` names `x` anywhere.
+fn names(e: parser.Expr, x: String) -> Bool = anywhere(e, fn(s: parser.Expr) -> Bool { is_var(s, x) })
+
+// ---------------------------------------------------------------- changing
+
+fn over_list[S](xs: List[parser.Expr], s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, List[parser.Expr]) {
+  var now = s
+  var out: Array[parser.Expr] = []
+  for x in xs {
+    let (next, y) = f(now, x)
+    now = next
+    out = out.push(y)
+  }
+  (now, out.to_list())
+}
+
+fn over_option[S](x: Option[parser.Expr], s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, Option[parser.Expr]) = match x {
+  Some(v) => {
+    let (now, y) = f(s, v)
+    (now, Some(y))
+  },
+  None => (s, None),
+}
+
+fn over_stmt[S](st: parser.Stmt, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Stmt) = match st {
+  parser.SLet(l) => {
+    let (now, v) = f(s, l.value)
+    (now, parser.SLet(parser.LetStmt { name: l.name, mutable: l.mutable, ty: l.ty, value: v, span: l.span }))
+  },
+  parser.SExpr(x) => {
+    let (now, y) = f(s, x)
+    (now, parser.SExpr(y))
+  },
+}
+
+fn over_block[S](b: parser.Block, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Block) {
+  var now = s
+  var stmts: Array[parser.Stmt] = []
+  for st in b.stmts {
+    let (next, made) = over_stmt(st, now, f)
+    now = next
+    stmts = stmts.push(made)
+  }
+  let (last, tail) = over_option(b.tail, now, f)
+  (last, parser.Block { stmts: stmts.to_list(), tail: tail, span: b.span })
+}
+
+// `e` with each expression directly inside it through `f`, in order, which
+// hands `s` on from one to the next.
+fn over_children[S](e: parser.Expr, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Expr) {
+  let list = fn(xs: List[parser.Expr], make: fn(List[parser.Expr]) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, ys) = over_list(xs, s, f)
+    (now, at(make(ys), e.span))
+  }
+  let single = fn(x: parser.Expr, make: fn(parser.Expr) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, y) = f(s, x)
+    (now, at(make(y), e.span))
+  }
+  let maybe = fn(x: Option[parser.Expr], make: fn(Option[parser.Expr]) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, y) = over_option(x, s, f)
+    (now, at(make(y), e.span))
+  }
+  match e.kind {
+    parser.ECtor(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ECtor(n, ys) }),
+    parser.EList(xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.EList(ys) }),
+    parser.ECall(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ECall(n, ys) }),
+    parser.ESpawn(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ESpawn(n, ys) }),
+    parser.ETemplate(xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ETemplate(ys) }),
+    parser.ETemplateLit(t, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ETemplateLit(t, ys) }),
+    parser.EStruct(n, fs) => {
+      var now = s
+      var out: Array[parser.FieldInit] = []
+      for field in fs {
+        let (next, v) = f(now, field.value)
+        now = next
+        out = out.push(parser.FieldInit { name: field.name, value: v, span: field.span })
+      }
+      (now, at(parser.EStruct(n, out.to_list()), e.span))
+    },
+    parser.EField(x, n) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EField(y, n) }),
+    parser.EUnary(op, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EUnary(op, y) }),
+    parser.EAssign(n, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EAssign(n, y) }),
+    parser.ETry(x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ETry(y) }),
+    parser.EMeasure(x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EMeasure(y) }),
+    parser.ELabelled(n, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ELabelled(n, y) }),
+    parser.ELambda(ps, ret, es, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ELambda(ps, ret, es, y) }),
+    parser.EApply(x, xs) => {
+      let (first, y) = f(s, x)
+      let (now, ys) = over_list(xs, first, f)
+      (now, at(parser.EApply(y, ys), e.span))
+    },
+    parser.EMethod(x, m, xs) => {
+      let (first, y) = f(s, x)
+      let (now, ys) = over_list(xs, first, f)
+      (now, at(parser.EMethod(y, m, ys), e.span))
+    },
+    parser.EBinary(op, a, b) => {
+      let (first, x) = f(s, a)
+      let (now, y) = f(first, b)
+      (now, at(parser.EBinary(op, x, y), e.span))
+    },
+    parser.EBlock(b) => {
+      let (now, made) = over_block(b, s, f)
+      (now, at(parser.EBlock(made), e.span))
+    },
+    parser.EIf(c, then, other) => {
+      let (first, x) = f(s, c)
+      let (second, made) = over_block(then, first, f)
+      let (now, y) = over_option(other, second, f)
+      (now, at(parser.EIf(x, made, y), e.span))
+    },
+    parser.EMatch(x, arms) => {
+      let (first, on) = f(s, x)
+      var now = first
+      var out: Array[parser.Arm] = []
+      for a in arms {
+        let (guarded, guard) = over_option(a.guard, now, f)
+        let (next, body) = f(guarded, a.body)
+        now = next
+        out = out.push(parser.Arm { pat: a.pat, guard: guard, body: body, span: a.span })
+      }
+      (now, at(parser.EMatch(on, out.to_list()), e.span))
+    },
+    parser.EWhile(c, contracts, b) => {
+      let (first, x) = f(s, c)
+      let (now, made) = over_block(b, first, f)
+      (now, at(parser.EWhile(x, contracts, made), e.span))
+    },
+    parser.EFor(p, x, b) => {
+      let (first, y) = f(s, x)
+      let (now, made) = over_block(b, first, f)
+      (now, at(parser.EFor(p, y, made), e.span))
+    },
+    parser.EReturn(x) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.EReturn(y) }),
+    parser.ERunCase(x) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.ERunCase(y) }),
+    parser.ECaseRun(t, c, x, ty) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.ECaseRun(t, c, y, ty) }),
+    parser.ESelect(arms, default, cancelled) => {
+      var now = s
+      var out: Array[parser.SelectArm] = []
+      for a in arms {
+        let (asked, chan) = f(now, a.chan)
+        let (next, body) = f(asked, a.body)
+        now = next
+        out = out.push(parser.SelectArm { bind: a.bind, closed: a.closed, chan: chan, body: body, span: a.span })
+      }
+      let (second, d) = over_option(default, now, f)
+      let (last, c) = over_option(cancelled, second, f)
+      (last, at(parser.ESelect(out.to_list(), d, c), e.span))
+    },
+    parser.ESchool(x, d) => {
+      let (first, y) = f(s, x)
+      let (now, z) = over_option(d, first, f)
+      (now, at(parser.ESchool(y, z), e.span))
+    },
+    _ => (s, e),
+  }
+}
+
+// `e` with each expression directly inside it through `f`.
+fn map_children(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr = over_children(e, 0, fn(s: Int, x: parser.Expr) -> (Int, parser.Expr) { (s, f(x)) }).1
+
+// ----------------------------------------------------------------- reading
+
+// The tail of a block, through blocks without statements.
+fn plain(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EBlock(b) => match (b.stmts, b.tail) {
+    (Nil, Some(t)) => plain(t),
+    _ => e,
+  },
+  _ => e,
+}
+
+fn is_var(e: parser.Expr, x: String) -> Bool = match e.kind {
+  parser.EVar(v) => v == x,
+  _ => false,
+}
+
+// Whether `e` is the variable `x`, through blocks.
+fn gives(e: parser.Expr, x: String) -> Bool = is_var(plain(e), x)
+
+// `state.field`, through blocks: the field.
+fn field_of(e: parser.Expr, state: String) -> Option[String] = match plain(e).kind {
+  parser.EField(of, f) if gives(of, state) => Some(f),
+  _ => None,
+}
+
+// `state.field` as it is written: the field.
+fn own_field(e: parser.Expr, state: String) -> Option[String] = match e.kind {
+  parser.EField(of, f) if is_var(of, state) => Some(f),
+  _ => None,
+}
+
+// Whether two expressions are the same name or chain of fields (`r.id`).
+// A key written `key r.id` is the text `"${r.id}"`, which, for the types a
+// key can be (`String`, `Int`), is the key `r.id` makes.
+fn same_path(a: parser.Expr, b: parser.Expr) -> Bool {
+  let bare = fn(e: parser.Expr) -> parser.Expr {
+    let p = plain(e)
+    match p.kind {
+      parser.ETemplate(Cons(x, Nil)) => x,
+      _ => p,
+    }
+  }
+  match (bare(a).kind, bare(b).kind) {
+    (parser.EVar(x), parser.EVar(y)) => x == y,
+    (parser.EField(x, f), parser.EField(y, g)) => f == g && same_path(x, y),
+    _ => false,
+  }
+}
+
+// Whether the pattern `p` binds `name`.
+fn binds(p: parser.Pattern, name: String) -> Bool = match p.kind {
+  parser.PBind(n) => n == name,
+  parser.PCtor(_, ps) => ps.any(fn(q: parser.Pattern) -> Bool { binds(q, name) }),
+  parser.PStruct(_, fs) => fs.any(fn(f: parser.FieldPat) -> Bool { binds(f.pat, name) }),
+  parser.PSeq(before, _, after) => before.any(fn(q: parser.Pattern) -> Bool { binds(q, name) }) || after.any(fn(q: parser.Pattern) -> Bool { binds(q, name) }),
+  parser.PLabelled(_, q) => binds(q, name),
+  _ => false,
+}
+
+// Whether `e` binds `name` anew somewhere: a closure's parameter, a let of
+// a block, a loop's or an arm's pattern.
+fn rebinds(e: parser.Expr, name: String) -> Bool {
+  let lets = fn(b: parser.Block) -> Bool {
+    b.stmts.any(fn(s: parser.Stmt) -> Bool {
+      match s {
+        parser.SLet(l) => l.name == name,
+        _ => false,
+      }
+    })
+  }
+  anywhere(e, fn(x: parser.Expr) -> Bool {
+    match x.kind {
+      parser.ELambda(ps, _, _, _) => ps.any(fn(p: parser.LambdaParam) -> Bool { p.name == name }),
+      parser.EBlock(b) => lets(b),
+      parser.EIf(_, b, _) => lets(b),
+      parser.EWhile(_, _, b) => lets(b),
+      parser.EFor(p, _, b) => lets(b) || binds(p, name),
+      parser.EMatch(_, arms) => arms.any(fn(a: parser.Arm) -> Bool { binds(a.pat, name) }),
+      _ => false,
+    }
+  })
+}
+
+// ------------------------------------------------------------------- types
+
+// `t` as the program writes it: a standard package's type by the name its
+// import gives it (`std/html.Html` is `html.Html`). `None` for a type the
+// program cannot name (a package's private one).
+fn type_text(t: parser.TypeExpr) -> Option[String] = match t {
+  parser.TNamed(n, args, _) if !n.contains(":") => {
+    let own = if n.starts_with("std/") {
+      n.split("/").last().unwrap_or(n)
+    } else if n.contains("/") {
+      return None
+    } else {
+      n
+    }
+    if args.is_empty() {
+      return Some(own)
+    }
+    var shown: Array[String] = []
+    for a in args {
+      shown = shown.push(type_text(a)?)
+    }
+    Some("${own}[${shown.join(", ")}]")
+  },
+  _ => None,
+}
+
+// The type `text` writes: the inverse of `type_text`.
+fn type_of(text: String) -> Option[parser.TypeExpr] = match parser.parse("fn ayu_t(x: ${text}) {}") {
+  Ok(p) => match p.items {
+    Cons(parser.FnItem(f), _) => match f.params {
+      Cons(x, _) => Some(x.ty),
+      Nil => None,
+    },
+    _ => None,
+  },
+  Err(_) => None,
+}
+
+// What the list type `Array[T]` is of.
+fn array_of(t: parser.TypeExpr) -> Option[parser.TypeExpr] = match t {
+  parser.TNamed("Array", Cons(item, Nil), _) => Some(item),
+  _ => None,
+}
+
+fn is_array(t: parser.TypeExpr) -> Bool = match t {
+  parser.TNamed(n, _, _) => n == "Array",
+  _ => false,
+}
+
+// Whether `t` names the type `name` anywhere.
+fn mentions_type(t: parser.TypeExpr, name: String) -> Bool = match t {
+  parser.TNamed(n, args, _) => n.contains(name) || args.any(fn(a: parser.TypeExpr) -> Bool { mentions_type(a, name) }),
+  parser.TFn(ps, ret, _, _) => ps.any(fn(a: parser.TypeExpr) -> Bool { mentions_type(a, name) }) || ret.map(fn(a: parser.TypeExpr) -> Bool { mentions_type(a, name) }).unwrap_or(false),
+  _ => false,
+}
+
+fn find_fn(items: List[parser.Item], name: String) -> Option[parser.FnDecl] {
+  for i in items {
+    match i {
+      parser.FnItem(f) if f.name == name && f.owner.is_none() => return Some(f),
+      _ => {},
+    }
+  }
+  None
+}

@@ -1,0 +1,325 @@
+// What each expression of `view` reads of the state, and of which type it is
+// where its form says: a bit for each field, and for each loop's element.
+
+import "parser"
+
+// Where the bits of a list field's elements start: field `i`'s is
+// `1 << (list_bits + i)`.
+const list_bits: Int = 20
+
+fn bit(n: Int) -> Int = 1.shift_left(n)
+
+// The bit of a loop's element, at depth `d` (1 for the outermost loop).
+fn item_bit(d: Int) -> Int = bit(40 + d)
+
+// The app, as the program says it.
+struct About {
+  state: String
+  state_type: String
+  msg_type: String
+  // The state's fields, by bit.
+  fields: Array[(String, parser.TypeExpr)]
+  // The types that compare (the built-in ones, and the program's structs and
+  // enums that derive `Eq`): a loop over one skips the elements equal to
+  // what they were.
+  eq_types: Array[String]
+  // The program's structs, with each field's type as the program writes it:
+  // what a function given to `map` gives is read from its body.
+  structs: Array[(String, Array[(String, String)])]
+  // The program's functions that return a page, whose events a hole could
+  // not reach.
+  html_fns: Array[String]
+}
+
+// A `let` of `view` before its markup.
+struct Let {
+  name: String
+  // Its value.
+  hole: Int
+  // What it reads.
+  reads: Int
+  // The type written on it, as the program writes it, which a `let` worked
+  // out again where it is read keeps.
+  written: Option[String]
+  // The element type, if it is a list, as far as its type or value says.
+  item: Option[String]
+}
+
+// The `let`s, and what the page's environment holds of them.
+struct Env {
+  lets: Array[Let]
+  // Their types, when each is known: then they are worked out once for a
+  // state and are part of the environment, `((state, a), b)`, before any
+  // loop's element.
+  types: Option[Array[String]]
+  // When they follow a list by its changes (`plan.ayu`): the environment's
+  // parts after the state, by name and type.
+  slots: Option[Array[(String, String)]]
+  // The filter lets a `$for` goes through, kept as lists with their places.
+  positional: Array[String]
+}
+
+// A loop the code is in: its element's pattern, the names it binds, and its
+// type when it is known.
+struct Loop {
+  pat: String
+  names: Array[String]
+  ty: Option[String]
+}
+
+fn last_index[T](xs: Array[T], holds: fn(T) -> Bool) -> Option[Int] {
+  var i = xs.len() - 1
+  while i >= 0 {
+    if holds(xs.at(i)) {
+      return Some(i)
+    }
+    i = i - 1
+  }
+  None
+}
+
+fn index[T](xs: Array[T], holds: fn(T) -> Bool) -> Option[Int] {
+  for (i, x) in xs.enumerate() {
+    if holds(x) {
+      return Some(i)
+    }
+  }
+  None
+}
+
+fn find_let(env: Env, name: String) -> Option[Int] = last_index(env.lets, fn(l: Let) -> Bool { l.name == name })
+
+fn field_index(a: About, name: String) -> Option[Int] = index(a.fields, fn(f: (String, parser.TypeExpr)) -> Bool { f.0 == name })
+
+// Every field's bit, and every list field's elements' bit.
+fn all_fields(a: About) -> Int {
+  let own = bit(a.fields.len()) - 1
+  own.bit_or(own.shift_left(list_bits))
+}
+
+// The bits `e` reads: a field of the state, the whole state, a `let` of
+// `view`, or a loop's element.
+fn reads(a: About, env: Env, e: parser.Expr, loops: Array[Loop]) -> Int = match (own_field(e, a.state), e.kind) {
+  (Some(f), _) => field_index(a, f).map(bit).unwrap_or(all_fields(a)),
+  (None, parser.EVar(v)) => match last_index(loops, fn(l: Loop) -> Bool { l.names.contains(v) }) {
+    Some(d) => item_bit(d + 1),
+    None => if v == a.state {
+      all_fields(a)
+    } else {
+      find_let(env, v).map(fn(i: Int) -> Int { env.lets.at(i).reads }).unwrap_or(0)
+    },
+  },
+  _ => children(e).fold(0, fn(all: Int, c: parser.Expr) -> Int { all.bit_or(reads(a, env, c, loops)) }),
+}
+
+// The `let`s of `view` that `e` uses, and those they use.
+fn lets_in(env: Env, holes: Array[parser.Expr], e: parser.Expr, used: Array[Int]) -> Array[Int] {
+  let here = match e.kind {
+    parser.EVar(v) => match find_let(env, v) {
+      Some(i) if !used.contains(i) => lets_in(env, holes, holes.at(env.lets.at(i).hole), used.push(i)),
+      _ => used,
+    },
+    _ => used,
+  }
+  children(e).fold(here, fn(all: Array[Int], c: parser.Expr) -> Array[Int] { lets_in(env, holes, c, all) })
+}
+
+// `parts` as a tuple of pairs, balanced: `((a, b), (c, d))`. Its depth grows
+// as the log of how many there are, under the type checker's limit.
+fn balanced(parts: Array[String]) -> String {
+  if parts.len() == 1 {
+    return parts.at(0)
+  }
+  let half = parts.len() / 2
+  "(${balanced(parts.take(half))}, ${balanced(parts.window(half, parts.len()))})"
+}
+
+// The environment's type, if every loop's is known, and how a closure takes
+// it apart, at `loops`.
+fn env_at(a: About, env: Env, loops: Array[Loop]) -> (Option[String], String) {
+  let parts = match (env.slots, env.types) {
+    (Some(slots), _) => slots,
+    (None, Some(ts)) => env.lets.zip(ts).map(fn(x: (Let, String)) -> (String, String) { (x.0.name, x.1) }),
+    _ => [],
+  }
+  var ty = Some(balanced([a.state_type].concat(parts.map(fn(p: (String, String)) -> String { p.1 }))))
+  var pat = balanced([a.state].concat(parts.map(fn(p: (String, String)) -> String { p.0 })))
+  for l in loops {
+    ty = match (ty, l.ty) {
+      (Some(t), Some(of)) => Some("(${t}, ${of})"),
+      _ => None,
+    }
+    pat = "(${pat}, ${l.pat})"
+  }
+  (ty, pat)
+}
+
+// A closure of the environment returning `ret` (if given), with `body`.
+fn closure(a: About, env: Env, loops: Array[Loop], ret: Option[String], body: String) -> String {
+  let (ty, pat) = env_at(a, env, loops)
+  let gives = ret.map(fn(r: String) -> String { " -> ${r}" }).unwrap_or("")
+  if loops.is_empty() && env.types.is_none() {
+    return "fn(${a.state}: ${a.state_type})${gives} {\n ${body}\n}"
+  }
+  "fn(${typed_param("ayu_env", ty)})${gives} {\n let ${pat} = ayu_env\n ${body}\n}"
+}
+
+fn typed_param(name: String, ty: Option[String]) -> String = match ty {
+  Some(t) => "${name}: ${t}",
+  None => name,
+}
+
+// ------------------------------------------------------------------- types
+
+// What `list.map(f)` makes of each element: the type `f` says it returns
+// (`fn(r: Row) -> Int { ... }`), or, without one, what its body gives, where
+// the body's form says.
+fn map_item(a: About, env: Env, list: parser.Expr, f: parser.Expr) -> Option[String] = match plain(f).kind {
+  parser.ELambda(_, Some(t), _, _) => type_text(t),
+  parser.ELambda(Cons(p, Nil), None, _, body) => {
+    let ty = match p.ty {
+      Some(t) => type_text(t)?,
+      None => item_type(a, env, list)?,
+    }
+    body_type(a, body, [(p.name, ty)])
+  },
+  _ => None,
+}
+
+// The type of the elements of `list`, when it is a field of the state
+// written `Array[T]`, or such a field through `enumerate`, `filter`,
+// `reverse`, `sort_by` ...
+fn item_type(a: About, env: Env, list: parser.Expr) -> Option[String] {
+  let e = plain(list)
+  match (own_field(e, a.state), e.kind) {
+    (Some(f), _) => type_text(array_of(a.fields.at(field_index(a, f)?).1)?),
+    (None, parser.EMethod(recv, m, args)) => if m == "enumerate" {
+      Some("(Int, ${item_type(a, env, recv)?})")
+    } else if m == "map" {
+      match args {
+        Cons(f, Nil) => map_item(a, env, recv, f),
+        _ => None,
+      }
+    } else if ["filter", "reverse", "sort", "sort_by", "take", "skip", "window"].contains(m) {
+      item_type(a, env, recv)
+    } else {
+      None
+    },
+    // (The last of that name that is a list.)
+    (None, parser.EVar(v)) => env.lets.at(last_index(env.lets, fn(l: Let) -> Bool { l.name == v && l.item.is_some() })?).item,
+    _ => None,
+  }
+}
+
+// The type of a let of `view` written without one, where its value says:
+// `len()` is an Int, a filter of a list an Array of its elements.
+fn infer_let(a: About, env: Env, value: parser.Expr) -> Option[String] = match plain(value).kind {
+  parser.EMethod(_, "len", Nil) => Some("Int"),
+  parser.EMethod(_, "any", Cons(_, Nil)) => Some("Bool"),
+  parser.EMethod(_, "all", Cons(_, Nil)) => Some("Bool"),
+  parser.EMethod(_, "sum_by", _) => Some("Array[Int]"),
+  parser.EMethod(recv, "map", Cons(f, Nil)) => Some("Array[${map_item(a, env, recv, f)?}]"),
+  parser.EMethod(recv, m, _) if ["filter", "sort_by", "sort", "take", "window", "reverse"].contains(m) => Some("Array[${item_type(a, env, recv)?}]"),
+  _ => None,
+}
+
+// The type of `e`, where its form says: a literal, text, a comparison,
+// arithmetic, a struct, a field of one, a tuple, or `len()`. `scope` are the
+// names in scope with their types.
+fn body_type(a: About, e: parser.Expr, scope: Array[(String, String)]) -> Option[String] = match plain(e).kind {
+  parser.EInt(_) => Some("Int"),
+  parser.EFloat(_) => Some("Float"),
+  parser.EBool(_) => Some("Bool"),
+  parser.EStr(_) => Some("String"),
+  parser.ETemplate(_) => Some("String"),
+  parser.EVar(v) => Some(scope.at(last_index(scope, fn(s: (String, String)) -> Bool { s.0 == v })?).1),
+  parser.EUnary("!", _) => Some("Bool"),
+  parser.EUnary(_, x) => body_type(a, x, scope),
+  parser.EBinary(op, l, r) => if ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains(op) {
+    Some("Bool")
+  } else {
+    body_type(a, l, scope).or(body_type(a, r, scope))
+  },
+  parser.EStruct(n, _) if !n.contains("/") => Some(n),
+  parser.EField(of, f) => struct_field(a, body_type(a, of, scope)?, f),
+  parser.ECtor(t, xs) if t.starts_with("Tuple") => {
+    var parts: Array[String] = []
+    for x in xs {
+      parts = parts.push(body_type(a, x, scope)?)
+    }
+    Some("(${parts.join(", ")})")
+  },
+  parser.EMethod(_, "len", Nil) => Some("Int"),
+  _ => None,
+}
+
+// The type of the field `f` of the program's struct `of`, as it writes it.
+fn struct_field(a: About, of: String, f: String) -> Option[String] =
+  a.structs.find(fn(s: (String, Array[(String, String)])) -> Bool { s.0 == of }).and_then(fn(s: (String, Array[(String, String)])) -> Option[String] {
+    s.1.find(fn(x: (String, String)) -> Bool { x.0 == f }).map(fn(x: (String, String)) -> String { x.1 })
+  })
+
+fn is_text(t: String) -> Bool = t == "String" || t == "Int"
+
+// Whether a hole is always text: a text literal or template, a whole
+// number, a `len()`, or a `String` or `Int` field of the state or of a
+// loop's item.
+fn always_text(a: About, e: parser.Expr, loops: Array[Loop]) -> Bool = match plain(e).kind {
+  parser.EStr(_) => true,
+  parser.ETemplate(_) => true,
+  parser.EInt(_) => true,
+  parser.EMethod(_, "len", Nil) => true,
+  parser.EField(of, f) => match plain(of).kind {
+    parser.EVar(v) if v == a.state => field_index(a, f).and_then(fn(i: Int) -> Option[String] { type_text(a.fields.at(i).1) }).map(is_text).unwrap_or(false),
+    parser.EVar(v) => match last_index(loops, fn(l: Loop) -> Bool { l.names.contains(v) }) {
+      Some(d) => loops.at(d).pat == v && loops.at(d).ty.and_then(fn(t: String) -> Option[String] { struct_field(a, t, f) }).map(is_text).unwrap_or(false),
+      None => false,
+    },
+    _ => false,
+  },
+  _ => false,
+}
+
+// ------------------------------------------------- what a message changes
+
+// Whether the new value `v` of the list field `field` holds only elements
+// its old value had, unchanged (`filter`, `reverse`, `push`, ...): then no
+// element's part needs working out again.
+fn keeps_items(a: About, v: parser.Expr, field: String) -> Bool {
+  let e = plain(v)
+  match (own_field(e, a.state), e.kind) {
+    (Some(f), _) => f == field,
+    (None, parser.EList(xs)) => xs.is_empty(),
+    (None, parser.EMethod(recv, m, _)) => ["filter", "reverse", "push", "sort", "sort_by"].contains(m) && keeps_items(a, recv, field),
+    _ => false,
+  }
+}
+
+// What an arm's value changes of the state: the state, or with `commands`,
+// `(state, commands)`.
+fn changes(a: About, e: parser.Expr, commands: Bool) -> Int {
+  let all = all_fields(a)
+  let tail = fn(t: Option[parser.Expr]) -> Int {
+    match t {
+      Some(x) => changes(a, x, commands),
+      None => all,
+    }
+  }
+  match plain(e).kind {
+    parser.EBlock(b) => tail(b.tail),
+    parser.EIf(_, then, other) => tail(then.tail).bit_or(tail(other)),
+    parser.EMatch(_, arms) => arms.fold(0, fn(now: Int, x: parser.Arm) -> Int { now.bit_or(changes(a, x.body, commands)) }),
+    parser.ECtor("Tuple2", Cons(s, Cons(_, Nil))) if commands => changes(a, s, false),
+    parser.EVar(v) if v == a.state && !commands => 0,
+    parser.EStruct(_, fs) if !commands => a.fields.enumerate().fold(0, fn(now: Int, x: (Int, (String, parser.TypeExpr))) -> Int {
+      let (i, (name, ty)) = x
+      let value = fs.to_array().find(fn(f: parser.FieldInit) -> Bool { f.name == name }).map(fn(f: parser.FieldInit) -> parser.Expr { f.value })
+      if value.and_then(fn(v: parser.Expr) -> Option[String] { own_field(v, a.state) }) == Some(name) {
+        return now
+      }
+      let kept = value.map(fn(v: parser.Expr) -> Bool { keeps_items(a, v, name) }).unwrap_or(false)
+      now.bit_or(bit(i)).bit_or(if is_array(ty) && !kept { bit(list_bits + i) } else { 0 })
+    }),
+    _ => all,
+  }
+}

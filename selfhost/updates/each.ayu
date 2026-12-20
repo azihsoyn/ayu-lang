@@ -1,0 +1,261 @@
+// The code of a `$for pattern in list [key k] { <element> }` in a derived
+// page: its rows made, moved, patched and asked for their messages.
+
+import "parser"
+
+// A pattern of names, `_` and tuples, as written, with the names it binds.
+fn pattern_text(p: parser.Pattern) -> Option[(String, Array[String])] = match p.kind {
+  parser.PWild => Some(("_", [])),
+  parser.PBind(n) => Some((n, [n])),
+  parser.PCtor(t, ps) if t.starts_with("Tuple") => {
+    var parts: Array[String] = []
+    var bound: Array[String] = []
+    for q in ps {
+      let (text, more) = pattern_text(q)?
+      parts = parts.push(text)
+      bound = bound.concat(more)
+    }
+    Some(("(${parts.join(", ")})", bound))
+  },
+  _ => None,
+}
+
+// A `$for`'s element pattern, the names it binds, its key and its element.
+struct Row {
+  pat: String
+  names: Array[String]
+  key: Option[parser.Expr]
+  body: parser.Expr
+}
+
+fn row_of(f: parser.Expr) -> Result[Row, String] {
+  let (param, whole) = match f.kind {
+    parser.ELambda(Cons(p, Nil), _, _, body) if p.ty.is_none() => (p.name, body),
+    _ => return Err("a $for of an unknown shape"),
+  }
+  // A pattern is matched in the body: `match param { pattern => ... }`.
+  let (pat, bound, body) = match plain(whole).kind {
+    parser.EMatch(on, Cons(arm, Nil)) if param.starts_with(" param ") && is_var(on, param) => {
+      let (pat, bound) = pattern_text(arm.pat).ok_or("a $for pattern of an unknown shape")?
+      (pat, bound, arm.body)
+    },
+    _ => (param, [param], whole),
+  }
+  // `html.keyed(k, { html.children([[<element>]]) })`, or the children.
+  let (key, content) = match plain(body).kind {
+    parser.ECall("std/html.keyed", Cons(k, Cons(c, Nil))) => (Some(k), c),
+    _ => (None, body),
+  }
+  let parts = match plain(content).kind {
+    parser.ECall("std/html.children", Cons(parts, Nil)) => match parts.kind {
+      parser.EList(xs) => xs,
+      _ => return Err("a $for body of an unknown shape"),
+    },
+    _ => return Err("a $for body of an unknown shape"),
+  }
+  match parts {
+    Cons(p, Nil) => Ok(Row { pat: pat, names: bound, key: key, body: only(p).ok_or("a $for body that is not one element")? }),
+    _ => Err("a $for body that is not one element"),
+  }
+}
+
+// What the holes of a loop's body read of the state: as `x == state.field`
+// with `x` reading only the loop's element, and whether otherwise.
+struct Joins {
+  found: Array[(String, parser.Expr)]
+  other: Bool
+}
+
+fn joins_in(a: About, env: Env, e: parser.Expr, loops: Array[Loop], now: Joins) -> Joins {
+  match e.kind {
+    parser.EBinary("==", l, r) => for (x, s) in [(l, r), (r, l)] {
+      match own_field(s, a.state) {
+        Some(f) if reads(a, env, x, loops) == item_bit(loops.len()) => return Joins { found: now.found.push((f, x)), other: now.other },
+        _ => {},
+      }
+    },
+    _ => {},
+  }
+  // The state read otherwise, directly or through a `let`.
+  let otherwise = own_field(e, a.state).is_some() || match e.kind {
+    parser.EVar(v) => v == a.state || env.lets.any(fn(l: Let) -> Bool { l.name == v && l.reads != 0 }),
+    _ => false,
+  }
+  if otherwise {
+    return Joins { found: now.found, other: true }
+  }
+  children(e).fold(now, fn(all: Joins, c: parser.Expr) -> Joins { joins_in(a, env, c, loops, all) })
+}
+
+// The one field of the state the holes from `first` read, each time so, with
+// that `x`.
+fn join(a: About, env: Env, holes: Array[parser.Expr], loops: Array[Loop]) -> Option[(String, parser.Expr)] {
+  let all = holes.fold(Joins { found: [], other: false }, fn(now: Joins, h: parser.Expr) -> Joins { joins_in(a, env, h, loops, now) })
+  if all.other || all.found.len() != 1 { None } else { all.found.get(0) }
+}
+
+// Where `update` says what it did to the list, when it is the field `field`
+// and only the state is around it: its place among those lists, or -1.
+fn hint_of(m: Made, field: Option[Int], loops: Array[Loop]) -> (Made, Int) = match field {
+  Some(f) if loops.is_empty() => match index(m.hinted, fn(x: Int) -> Bool { x == f }) {
+    Some(k) => (m, k),
+    None => (Made { holes: m.holes, sites: m.sites, hinted: m.hinted.push(f), placed: m.placed }, m.hinted.len()),
+  },
+  _ => (m, -1),
+}
+
+// `Some(x)` as source, or `None`.
+fn option_text(x: Option[String]) -> String = match x {
+  Some(v) => "Some(${v})",
+  None => "None",
+}
+
+// The loop's part.
+fn each(a: About, env: Env, before: Made, list: parser.Expr, f: parser.Expr, loops: Array[Loop]) -> Result[(Made, String), String] {
+  let row = row_of(f)?
+  let field = own_field(list, a.state).and_then(fn(n: String) -> Option[Int] { field_index(a, n) })
+  let (m, hint) = hint_of(before, field, loops)
+  let item = item_type(a, env, list)
+  let site = m.sites
+  let list_reads = reads(a, env, list, loops)
+  let inner = loops.push(Loop { pat: row.pat, names: row.names, ty: item })
+  let (listed, list_hole) = hole(env, Made { holes: m.holes, sites: site + 1, hinted: m.hinted, placed: m.placed }, list)
+  // A filter kept with its places: the list the environment keeps, and what
+  // the step did to it.
+  let placed = match plain(list).kind {
+    parser.EVar(n) if env.positional.contains(n) => Some(n),
+    _ => None,
+  }
+  var now = match placed {
+    Some(n) => Made { holes: listed.holes, sites: listed.sites, hinted: listed.hinted, placed: listed.placed.push((listed.holes.len() - 1, n)) },
+    None => listed,
+  }
+  let list_type = item.map(fn(t: String) -> String { "Array[${t}]" })
+  let list_fn = closure(a, env, loops, list_type, list_hole)
+  let key_fn = match row.key {
+    Some(k) => {
+      // A loop keeps its keys from one message to the next, so a key reads
+      // its element alone.
+      if reads(a, env, k, inner).bit_and(item_bit(inner.len()).bit_not()) != 0 {
+        return Err("a $for key that reads more than its element")
+      }
+      let (next, h) = hole(env, now, k)
+      now = next
+      Some(closure(a, env, inner, Some("String"), "browser.key_of(${h})"))
+    },
+    None => None,
+  }
+  let first = now.holes.len()
+  let (filled, el) = element(a, env, now, row.body, inner, true)?
+  now = filled
+  let body = part(a, env, now, el, inner)
+  // A field the body reads only as `x == state.field` (x reading the element
+  // alone): when only it changes, only the elements whose `x` is its old or
+  // new value are worked out again.
+  let joined = match (join(a, env, now.holes.window(first, now.holes.len()), inner), item) {
+    (Some((of, x)), Some(t)) if loops.is_empty() && env.types.is_none() => Some((of, x, t)),
+    _ => None,
+  }
+  let (join_bits, touched, join_key) = match joined {
+    Some((of, x, t)) => {
+      let (next, h) = hole(env, now, x)
+      now = next
+      let s = a.state_type
+      let at = field_index(a, of).ok_or("a join on no field")?
+      // When `x` is the key, the elements are found by their keys.
+      let by_key = if row.key.map(fn(k: parser.Expr) -> Bool { same_path(k, x) }).unwrap_or(false) {
+        Some("fn(ayu_s: ${s}) -> String { browser.key_of(ayu_s.${of}) }")
+      } else {
+        None
+      }
+      let touched = "fn(ayu_old: ${s}, ayu_new: ${s}, ${row.pat}: ${t}) -> Bool {\n let ayu_x = {\n ${h}\n }\n ayu_x == ayu_old.${of} || ayu_x == ayu_new.${of}\n}"
+      (bit(at), Some(touched), by_key)
+    },
+    None => (0, None, None),
+  }
+  let own = item_bit(inner.len())
+  // The elements may change when the field's do, or, for a list worked out
+  // from the state, when anything it reads does.
+  let items = match field {
+    Some(i) => bit(list_bits + i),
+    None => list_reads.bit_or(list_reads.bit_and(bit(list_bits) - 1).shift_left(list_bits)),
+  }
+  let same = match item {
+    Some(t) if a.eq_types.contains(t) => Some("fn(a: ${t}, b: ${t}) -> Bool { a == b }"),
+    _ => None,
+  }
+  match placed {
+    Some(n) => {
+      let kept = closure(a, env, loops, Some("Array[Int]"), "ayu_h_${n}")
+      Ok((now, "browser.d_each(${site}, ${hint}, ${list_reads}, ${items}, ${own}, ${option_text(same)}, ${join_bits}, ${option_text(touched)}, ${option_text(join_key)}, Some(${kept}), ${list_fn}, ${option_text(key_fn)}, ${body})"))
+    },
+    None => {
+      let e = Rows { site: site, hint: hint, list_reads: list_reads, items: items, own: own, same: same, join_bits: join_bits, touched: touched, list_fn: list_fn, key_fn: key_fn, body: body, item: item, msg: a.msg_type, ty: env_at(a, env, loops).0 }
+      Ok((now, rows(e)))
+    },
+  }
+}
+
+// What the code of a loop is made of.
+struct Rows {
+  site: Int
+  hint: Int
+  list_reads: Int
+  // The bits of the list's elements, and of the loop's own element.
+  items: Int
+  own: Int
+  same: Option[String]
+  join_bits: Int
+  touched: Option[String]
+  list_fn: String
+  key_fn: Option[String]
+  body: String
+  item: Option[String]
+  msg: String
+  ty: Option[String]
+}
+
+fn bound(name: String, value: Option[String]) -> String = match value {
+  Some(v) => "let ${name} = ${v}\n",
+  None => "",
+}
+
+fn rows(r: Rows) -> String {
+  let memo = "memo0: browser.Memo) -> browser.Memo with Dom {\nvar memo = memo0\n"
+  let here = "let here = browser.g_join(at, \"${r.site}\")\n"
+  let typed_items = r.item.map(fn(t: String) -> String { ": Array[${t}]" }).unwrap_or("")
+  let typed_item = r.item.map(fn(t: String) -> String { ": ${t}" }).unwrap_or("")
+  let key = if r.key_fn.is_some() { "ayu_kf((ayu_e, ayu_x))" } else { "\"\${ayu_i}\"" }
+  let mask = if r.same.is_some() {
+    "match ayu_same {\nSome(eq) => if inner != changed && eq(old, x) { changed } else { inner }\nNone => inner\n}"
+  } else {
+    "inner"
+  }
+  // What `update` said it did to the list, when it says.
+  let hinted = if r.hint < 0 {
+    ""
+  } else {
+    let others = "body_reads.bit_and(${r.items}.bit_or(${r.list_reads}).bit_or(${r.own}).bit_not())"
+    let set = "let h = browser.g_hint(memo, ${r.hint})\nlet set = if h.get(0) == Some(1) && olds.len() == news.len() && changed.bit_and(${others}) == 0 { browser.g_sets(h, news.len()) } else { [-1] }\n"
+    let in_place = "let in_place = set.get(0) != Some(-1) && (h.len() == 1 || set.len() > 0) && {\nvar same_keys = true\nfor i in set {\nif ayu_key1(e0, olds.at(i), i) != ayu_key1(e1, news.at(i), i) {\nsame_keys = false\n}\n}\nsame_keys\n}\n"
+    let fixes = "if in_place {\nlet inner = changed.bit_or(${r.own})\nfor i in set {\nlet (old, x) = (olds.at(i), news.at(i))\nlet mask = ${mask}\nif mask.bit_and(body_reads) != 0 {\nmemo = fix((e0, old), (e1, x), mask, browser.g_join(here, ayu_key1(e1, x, i)), parent, memo)\n}\n}\n} else "
+    set + in_place + fixes
+  }
+  // With a join, only the elements it touches.
+  let (join, open, close) = if r.touched.is_some() {
+    ("let joined = changed.bit_and(body_reads).bit_and(${r.join_bits}.bit_not()) == 0\n", "if !joined || ayu_touched(e0, e1, x) {\n", "}\n")
+  } else {
+    ("", "", "")
+  }
+  let head = "{\nlet ayu_body = ${r.body}\nlet ayu_list = ${r.list_fn}\n${bound("ayu_kf", r.key_fn)}${bound("ayu_same", r.same.map(fn(s: String) -> String { "Some(${s})" }))}${bound("ayu_touched", r.touched)}"
+  let keys = "let ayu_key1 = fn(${typed_param("ayu_e", r.ty)}, ayu_x${typed_item}, ayu_i: Int) -> String {\nlet _ = ayu_e\nlet _ = ayu_x\nlet _ = ayu_i\n${key}\n}\nlet ayu_keys = fn(${typed_param("ayu_e", r.ty)}, ayu_xs${typed_items}) -> Array[String] {\nvar ayu_ks: Array[String] = Array.with_capacity(ayu_xs.len())\nfor ayu_x in ayu_xs {\nayu_ks = ayu_ks.push(ayu_key1(ayu_e, ayu_x, ayu_ks.len()))\n}\nayu_ks\n}\n"
+  let create = "let ayu_create = fn(${typed_param("e", r.ty)}, at: String, unused: String, ${memo}${here}let xs = ayu_list(e)\nlet ks = ayu_keys(e, xs)\nvar batch: Array[String] = []\nvar i = 0\nfor x in xs {\nlet k = ks.at(i)\nlet (b, m) = browser.g_row(batch, ayu_body, (e, x), browser.g_join(here, k), k, memo)\nbatch = b\nmemo = m\ni = i + 1\n}\nbrowser.g_flush(batch, ayu_body.template)\nlet _ = unused\nmemo\n}\n"
+  let all = "let ayu_reads = ${r.list_reads}.bit_or(ayu_body.reads.bit_and(${r.own}.bit_not()))\n"
+  let patch = "let ayu_patch = fn(${typed_param("e0", r.ty)}, ${typed_param("e1", r.ty)}, changed: Int, at: String, parent: String, ${memo}if changed.bit_and(ayu_reads) != 0 {\n${here}let olds = ayu_list(e0)\nlet news = ayu_list(e1)\nlet fix = ayu_body.patch\nlet body_reads = ayu_body.reads\n"
+  let moved = "${hinted}if changed.bit_and(${r.list_reads}) != 0 {\nlet k0 = ayu_keys(e0, olds)\nlet k1 = ayu_keys(e1, news)\nlet from = browser.g_from(k0, k1)\nif browser.g_moved(from, k0.len()) && browser.g_order(parent, from, k0.len(), k1) {\n\nvar batch: Array[String] = []\nvar q = 0\nfor x in news {\nif from.at(q) < 0 {\nlet k = k1.at(q)\nlet (b, m) = browser.g_row(batch, ayu_body, (e1, x), browser.g_join(here, k), k, memo)\nbatch = b\nmemo = m\n}\nq = q + 1\n}\nbrowser.g_flush(batch, ayu_body.template)\ndom_close()\n}\n"
+  let fixed = "let inner = if ${r.key_fn.is_none()} || changed.bit_and(${r.items}) != 0 { changed.bit_or(${r.own}) } else { changed }\nif inner.bit_and(body_reads) != 0 {\nvar n = 0\nfor x in news {\nlet o = from.at(n)\nif o >= 0 {\nlet old = olds.at(o)\nlet mask = ${mask}\nif mask.bit_and(body_reads) != 0 {\nmemo = fix((e0, old), (e1, x), mask, browser.g_join(here, k1.at(n)), parent, memo)\n}\n}\nn = n + 1\n}\n}\n"
+  let kept = "} else if changed.bit_and(body_reads) != 0 {\n${join}var n = 0\nfor x in news {\n${open}match olds.get(n) {\nSome(old) => {\nmemo = fix((e0, old), (e1, x), changed, browser.g_join(here, ayu_key1(e1, x, n)), parent, memo)\n}\nNone => {}\n}\n${close}n = n + 1\n}\n}\n}\nmemo\n}\n"
+  let says = "let ayu_message = fn(${typed_param("e", r.ty)}, at: String, segs: Array[String], event: String, said: String, memo: browser.Memo) -> Option[${r.msg}] {\nif segs.len() >= 2 && segs.get(0) == Some(\"${r.site}\") {\n${here}let k = segs.get(1).unwrap_or(\"\")\nlet ask = ayu_body.message\nlet xs = ayu_list(e)\nvar i = 0\nfor x in xs {\nif ayu_key1(e, x, i) == k {\nreturn ask((e, x), browser.g_join(here, k), browser.g_rest(segs, 2), event, said, memo)\n}\ni = i + 1\n}\n}\nNone\n}\n"
+  let held = "let ayu_values = fn(${typed_param("e", r.ty)}) -> String {\nlet _ = e\n\"\"\n}\nbrowser.Part { reads: ayu_reads, site: \"\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: \"\", values: ayu_values }\n}"
+  head + keys + create + all + patch + moved + fixed + kept + says + held
+}

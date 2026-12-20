@@ -33,6 +33,8 @@ pub fn main() with Stdio, Fs, Env {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
+    } else if stage == "page" || stage == "counting_page" {
+      print(page_at(path, if stage == "page" { Page } else { CountingPage }))
     } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" || stage == "linked" || stage == "built" {
       let t = bodies_at(path, prelude, stage)
       if t != "" {
@@ -72,6 +74,15 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 
+// The program of the page at `path` with its updates derived
+// (`selfhost/updates`), what is said of it, and its `updates.json`.
+fn page_at(path: String, how: Build) -> String with Fs =
+  match load_for(path, how) {
+    Ok((p, Some(d))) => parser.dump_program(p) + "\n" + d.report.map(fn(l: String) -> String { "updates: ${l}\n" }).join("") + d.json.drop_last(1),
+    Ok((p, None)) => parser.dump_program(p),
+    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+  }
+
 // The bodies of the program at `path`: in the stage `all_bodies` those of the
 // packages it imports and the prelude's too, and in `instances` the generic
 // functions' with the types they are called with. `linked` is the whole
@@ -84,15 +95,15 @@ fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String wit
 
 // The program at `path` as the later stages take it, with its declarations,
 // or the error that stops it as it is printed.
-pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, false)
+pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, false)
 
 // The same without the checks of the standard packages that the verifier has
 // proved: what a build makes code of.
-pub fn built_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, true)
+pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true)
 
-fn linked_with(path: String, prelude: parser.Program, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
-  let p = match load(path) {
-    Ok(p) => p,
+fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
+  let p = match load_for(path, how) {
+    Ok((p, _)) => p,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
   match duplicate_test(p) {

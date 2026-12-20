@@ -4,6 +4,7 @@
 // the feature, the same random clicks go to both, and the pages are compared
 // after each: patch(view(s), msg) == view(update(s, msg)).
 mod common;
+mod tree;
 use common::*;
 
 const APP: &str = r#"
@@ -1450,6 +1451,12 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
 /// Builds `app` with and without derived updates and drives both with the
 /// same 400 random events.
 fn commutes(label: &str, app_src: &str) {
+    commutes_as(label, app_src, false);
+}
+
+/// The same; with `in_ayu`, the derived page's module is the one that the
+/// compiler written in Ayu makes.
+fn commutes_as(label: &str, app_src: &str, in_ayu: bool) {
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -1477,6 +1484,11 @@ fn commutes(label: &str, app_src: &str) {
         args.extend(["-o", out.to_str().unwrap()]);
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
+    }
+    if in_ayu {
+        let module = derived_by_selfhost(label, app_src);
+        wasmparser::validate(&module).expect("generated module must validate");
+        std::fs::write(dir.join("derived/app.wasm"), module).unwrap();
     }
     std::fs::write(dir.join("drive.mjs"), DRIVE).unwrap();
     // As under a content security policy without 'unsafe-eval': no code is
@@ -1743,6 +1755,193 @@ fn lets_keep_their_types_and_follow_without_written_ones() {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
     commutes("lettypes", LET_TYPES);
+}
+
+/// A page of no shape that is derived, and some of its edges.
+fn edges() -> Vec<(&'static str, String)> {
+    let of = |from: &str, to: &str| {
+        assert!(APP.contains(from), "{from}");
+        APP.replace(from, to)
+    };
+    vec![
+        (
+            "statement",
+            of(
+                "fn view(m: Model) -> html.Html[Msg] =",
+                "fn shown(m: Model) -> html.Html[Msg] = html.text(\"a\")\n\nfn view(m: Model) -> html.Html[Msg] = shown(m)\n\nfn other(m: Model) -> html.Html[Msg] =",
+            ),
+        ),
+        (
+            "guarded",
+            DASH_OPS.replace(
+                "  Add => {",
+                "  Add if m.edits > 100 => (m, [])\n  Add => {",
+            ),
+        ),
+        (
+            "untyped",
+            DASH_OPS
+                .replace("  let counts: Array[Int] = ", "  let counts = ")
+                .replace("  let best: Array[Row] = ", "  let best = "),
+        ),
+        (
+            "no-eq",
+            DASH_OPS.replace("derives Eq, Show", "derives Show"),
+        ),
+    ]
+}
+
+/// The compiler written in Ayu (`selfhost/updates`) derives each page here
+/// as this one does: the same program, the same lines said of it, and the
+/// same `updates.json`.
+#[test]
+fn the_compiler_in_ayu_derives_the_same_pages() {
+    let file = |path: &str| std::fs::read_to_string(path).unwrap();
+    let mut pages = vec![
+        ("rows", APP.to_string()),
+        ("form", FORM.to_string()),
+        ("links", links()),
+        ("link-fns", LINK_FNS.to_string()),
+        ("charts", charts()),
+        ("parts", parts()),
+        ("dash", DASH.to_string()),
+        ("dashops", DASH_OPS.to_string()),
+        ("shapes", dash_shapes()),
+        ("windows", dash_windows()),
+        ("split", dash_split()),
+        ("whole", dash_whole()),
+        ("places", dash_places()),
+        ("todo-eq", todo_eq()),
+        ("lettypes", LET_TYPES.to_string()),
+        ("todo", file("examples/todo/main.ayu")),
+        ("counter", file("examples/counter.ayu")),
+        ("pages", file("examples/pages.ayu")),
+        ("genui", file("examples/genui.ayu")),
+        ("lesson", file("tour/13-web-app.ayu")),
+    ];
+    for bench in [
+        "dash/dash",
+        "dashfast/dash",
+        "dashops/dash",
+        "derived/rows",
+        "rows/rows",
+        "orders/orders",
+        "pages/pages",
+    ] {
+        pages.push((bench, file(&format!("bench/frontend/{bench}.ayu"))));
+    }
+    pages.extend(edges());
+    let dir = std::env::temp_dir().join(format!("ayu-pages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<String> = pages
+        .iter()
+        .map(|(name, src)| {
+            let path = dir.join(format!("{}.ayu", name.replace('/', "-")));
+            std::fs::write(&path, src).unwrap();
+            path.to_str().unwrap().to_string()
+        })
+        .collect();
+    // (No other test here compiles in this process.)
+    ayu::updates::derive_pages(true);
+    let mut differ = Vec::new();
+    let mut derived = 0;
+    for (stage, counts) in [("page", false), ("counting_page", true)] {
+        ayu::updates::count_costs(counts);
+        let mut args = vec!["run", "selfhost/typeck", "--", stage];
+        args.extend(files.iter().map(String::as_str));
+        let (ok, out, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        // (Each file's part starts with a line `== path`.)
+        let head = format!("== {}", dir.display());
+        let mut ours = out.split(&head).skip(1);
+        for path in &files {
+            let got = ours.next().unwrap_or("").split_once('\n').unwrap().1;
+            let program = ayu::package::load(std::path::Path::new(path), &mut Vec::new()).unwrap();
+            let json = ayu::updates::last_report().unwrap();
+            derived += usize::from(json.contains("\"derived\": true"));
+            let want = format!("{}{json}", tree::dump_program(&program));
+            // What is said of it is compared with what `ayu build` prints.
+            let mine: Vec<&str> = got
+                .lines()
+                .filter(|l| !l.starts_with("updates: "))
+                .collect();
+            let theirs: Vec<&str> = want.lines().collect();
+            if let Some(n) =
+                (0..mine.len().max(theirs.len())).find(|n| mine.get(*n) != theirs.get(*n))
+            {
+                let at = |xs: &[&str]| xs.get(n).map_or("(end)".to_string(), |l| l.to_string());
+                let (m, t) = (at(&mine), at(&theirs));
+                let same = m.bytes().zip(t.bytes()).take_while(|(a, b)| a == b).count();
+                let around = |s: &str| {
+                    String::from_utf8_lossy(
+                        &s.as_bytes()[same.saturating_sub(200)..s.len().min(same + 200)],
+                    )
+                    .into_owned()
+                };
+                differ.push(format!(
+                    "{stage} {path}: line {n}:\n  rust: {}\n  ayu:  {}",
+                    around(&t),
+                    around(&m)
+                ));
+            }
+            if !counts
+                && (path.ends_with("whole.ayu")
+                    || path.ends_with("places.ayu")
+                    || path.ends_with("statement.ayu"))
+            {
+                let said: Vec<&str> = got.lines().filter(|l| l.starts_with("updates: ")).collect();
+                let label = path.rsplit('/').next().unwrap();
+                let src = std::fs::read_to_string(path).unwrap();
+                let theirs = report(label, &src);
+                if said.join(
+                    "
+",
+                ) != theirs
+                {
+                    differ.push(format!(
+                        "{path}: said:
+  rust: {theirs}
+  ayu:  {}",
+                        said.join(
+                            "
+"
+                        )
+                    ));
+                }
+            }
+        }
+    }
+    ayu::updates::derive_pages(false);
+    ayu::updates::count_costs(false);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        differ.is_empty(),
+        "{} differ:\n{}",
+        differ.len(),
+        differ.join("\n")
+    );
+    assert!(derived >= 2 * 20, "{derived} derived");
+}
+
+/// And the modules it makes of them run: the page each draws is the one
+/// `view` draws, after every event.
+#[test]
+fn pages_built_by_the_compiler_in_ayu_are_the_pages_view_draws() {
+    for (label, src) in [
+        ("ayu-rows", APP.to_string()),
+        ("ayu-form", FORM.to_string()),
+        ("ayu-charts", charts()),
+        ("ayu-windows", dash_windows()),
+        ("ayu-whole", dash_whole()),
+        ("ayu-places", dash_places()),
+        (
+            "ayu-todo",
+            include_str!("../examples/todo/main.ayu").to_string(),
+        ),
+    ] {
+        commutes_as(label, &src, true);
+    }
 }
 
 /// Lists a `$for` goes through besides the state's own: what a function

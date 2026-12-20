@@ -1222,7 +1222,7 @@ function applyOps(mount, ops, view) {
         setAttr(node, op.attrs.name, op.attrs.value, undefined);
         break;
       case "unattr":
-        node.removeAttribute(op.attrs.name);
+        unsetAttr(node, op.attrs.name);
         break;
       case "text":
         node.childNodes[Number(op.attrs.index)].data = op.attrs.value;
@@ -1376,9 +1376,7 @@ function patch(parent, node, old, now, view) {
   }
   for (const name of Object.keys(old.attrs)) {
     if (!(name in now.attrs)) {
-      node.removeAttribute(name);
-      if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) node.value = "";
-      if (name === "checked") node.checked = false;
+      unsetAttr(node, name);
     }
   }
   for (const [name, value] of Object.entries(now.attrs)) {
@@ -1428,6 +1426,13 @@ function setAttr(node, name, value, old) {
   } else if (value !== old) {
     putAttr(node, name, value);
   }
+}
+
+/** Takes an attribute away, and what `setAttr` set as a property for it. */
+function unsetAttr(node, name) {
+  if (name === "value" && /^(input|textarea|select)$/i.test(node.tagName ?? "")) node.value = "";
+  if (name === "checked") node.checked = false;
+  node.removeAttribute(name);
 }
 
 /**
@@ -1510,10 +1515,11 @@ function said(kind, e) {
  * Files are `ayu:onfile`'s.
  */
 function formSaid(form, button) {
-  if (typeof FormData !== "function" || !form?.elements) return "[]";
+  if (typeof FormData !== "function" || typeof HTMLFormElement !== "function") return "[]";
   const said = [...new FormData(form, button)].filter(([, v]) => typeof v === "string");
   const names = new Set(said.map(([n]) => n));
-  for (const { name, type } of form.elements) {
+  // Asked of the prototype: an input named "elements" hides the form's own.
+  for (const { name, type } of Reflect.get(HTMLFormElement.prototype, "elements", form)) {
     if (!name || names.has(name) || /^(submit|button|reset|image|file|fieldset)$/.test(type)) continue;
     names.add(name);
     said.push([name, null]);

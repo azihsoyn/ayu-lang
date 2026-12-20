@@ -1,0 +1,129 @@
+// A Wasm module as bytes, from its sections' contents.
+
+// A function type: its parameters and what it returns, as the bytes of value
+// types.
+pub struct FuncType derives Eq {
+  params: Array[Int]
+  results: Array[Int]
+}
+
+pub struct Import {
+  module: String
+  name: String
+  // The number of its function type.
+  of: Int
+}
+
+pub struct Function {
+  // The number of its function type.
+  of: Int
+  // The types of its locals, after its parameters.
+  locals: Array[Int]
+  code: Code
+  // For the name section.
+  name: String
+}
+
+pub struct Global {
+  ty: Int
+  changes: Bool
+  start: Code
+}
+
+pub enum Exported {
+  ExportFunc(Int)
+  ExportMemory(Int)
+  ExportGlobal(Int)
+}
+
+// A module with one memory, and at most one table, of the functions that are
+// called through a value.
+pub struct Module {
+  types: Array[FuncType]
+  imports: Array[Import]
+  functions: Array[Function]
+  globals: Array[Global]
+  exports: Array[(String, Exported)]
+  // The functions of the table, from its slot 0.
+  table: Array[Int]
+  // The pages of 64 KiB that the memory has at the start.
+  pages: Int
+  // Bytes of the memory at the start, each with its address.
+  data: Array[(Int, Bytes)]
+  // Custom sections, by name.
+  custom: Array[(String, Bytes)]
+}
+
+fn text(b: Bytes, s: String) -> Bytes {
+  let t = s.to_bytes()
+  unsigned(b, t.len()).concat(t)
+}
+
+// A vector: how many there are, and each as `f` writes it.
+fn each_of[T](b: Bytes, xs: Array[T], f: fn(Bytes, T) -> Bytes) -> Bytes = xs.fold(unsigned(b, xs.len()), f)
+
+// A section, left out when it has nothing.
+fn section(out: Bytes, id: Int, count: Int, contents: Bytes) -> Bytes = if count == 0 { out } else { unsigned(out.push(id), contents.len()).concat(contents) }
+
+fn one_of[T](out: Bytes, id: Int, xs: Array[T], f: fn(Bytes, T) -> Bytes) -> Bytes = section(out, id, xs.len(), each_of(Bytes.new(), xs, f))
+
+fn value_types(b: Bytes, ts: Array[Int]) -> Bytes = ts.fold(unsigned(b, ts.len()), fn(now: Bytes, t: Int) -> Bytes { now.push(t) })
+
+// The locals in runs of one type.
+fn local_runs(ts: Array[Int]) -> List[(Int, Int)] = ts.reverse().fold(Nil, fn(runs: List[(Int, Int)], t: Int) -> List[(Int, Int)] {
+  match runs {
+    Cons((n, same), rest) if same == t => Cons((n + 1, t), rest),
+    _ => Cons((1, t), runs),
+  }
+})
+
+fn function_body(b: Bytes, f: Function) -> Bytes {
+  let runs = local_runs(f.locals)
+  let start = runs.fold(unsigned(Bytes.new(), runs.len()), fn(now: Bytes, r: (Int, Int)) -> Bytes { unsigned(now, r.0).push(r.1) })
+  unsigned(b, start.len() + f.code.code.len()).concat(start).concat(f.code.code)
+}
+
+// An expression that a global or the data starts from.
+fn starting(b: Bytes, c: Code) -> Bytes = b.concat(c.end().code)
+
+fn named(b: Bytes, id: Int, contents: Bytes) -> Bytes = unsigned(b.push(id), contents.len()).concat(contents)
+
+pub fn encode(m: Module) -> Bytes {
+  let head = Bytes.new().push(0).push(97).push(115).push(109).push(1).push(0).push(0).push(0)
+  let types = one_of(head, 1, m.types, fn(b: Bytes, t: FuncType) -> Bytes { value_types(value_types(b.push(96), t.params), t.results) })
+  let imports = one_of(types, 2, m.imports, fn(b: Bytes, i: Import) -> Bytes { unsigned(text(text(b, i.module), i.name).push(0), i.of) })
+  let functions = one_of(imports, 3, m.functions, fn(b: Bytes, f: Function) -> Bytes { unsigned(b, f.of) })
+  let slots = m.table.len()
+  let tables = section(functions, 4, slots, unsigned(unsigned(Bytes.new().push(1).push(112).push(1), slots), slots))
+  let memory = section(tables, 5, 1, unsigned(Bytes.new().push(1).push(0), m.pages))
+  let globals = one_of(memory, 6, m.globals, fn(b: Bytes, g: Global) -> Bytes { starting(b.push(g.ty).push(if g.changes { 1 } else { 0 }), g.start) })
+  let exports = one_of(globals, 7, m.exports, fn(b: Bytes, e: (String, Exported)) -> Bytes {
+    let (kind, i) = match e.1 {
+      ExportFunc(f) => (0, f),
+      ExportMemory(x) => (2, x),
+      ExportGlobal(g) => (3, g),
+    }
+    unsigned(text(b, e.0).push(kind), i)
+  })
+  let elements = section(exports, 9, slots, each_of(starting(Bytes.new().push(1).push(0), no_code().i32_const(0)), m.table, unsigned))
+  let code = one_of(elements, 10, m.functions, function_body)
+  let data = one_of(code, 11, m.data, fn(b: Bytes, d: (Int, Bytes)) -> Bytes { unsigned(starting(b.push(0), no_code().i32_const(d.0)), d.1.len()).concat(d.1) })
+  // The names of the functions, for a stack trace.
+  let first = m.imports.len()
+  let names = each_of(Bytes.new(), m.functions.enumerate(), fn(b: Bytes, f: (Int, Function)) -> Bytes { text(unsigned(b, first + f.0), f.1.name) })
+  let all = m.custom.push(("name", named(Bytes.new(), 1, names)))
+  all.fold(data, fn(out: Bytes, c: (String, Bytes)) -> Bytes { section(out, 0, 1, text(Bytes.new(), c.0).concat(c.1)) })
+}
+
+test "numbers are written 7 bits a byte" {
+  let hex = fn(b: Bytes) -> Array[Int] { b.to_list().to_array() }
+  assert_eq(hex(unsigned(Bytes.new(), 624485)), [229, 142, 38])
+  assert_eq(hex(signed(Bytes.new(), -123456)), [192, 187, 120])
+  assert_eq(hex(signed(Bytes.new(), 64)), [192, 0])
+  assert_eq(hex(signed(Bytes.new(), -64)), [64])
+  assert_eq(signed(Bytes.new(), -9223372036854775807 - 1).len(), 10)
+}
+
+test "locals of one type are one run" {
+  assert(local_runs([126, 126, 127, 126]).to_array() == [(2, 126), (1, 127), (1, 126)])
+}

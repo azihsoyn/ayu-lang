@@ -1,0 +1,35 @@
+// `ayu run selfhost/wasm` prints each instruction and its bytes, and
+// `ayu run selfhost/wasm -- small` the bytes of a small module.
+// `tests/selfhost.rs` reads both with the Rust compiler's reader, and runs
+// the module.
+
+fn numbers(b: Bytes) -> String = b.to_list().map(fn(x: Int) -> String { "${x}" }).join(" ")
+
+// Two functions, one that calls the other through the table, text in the
+// memory, and a global that counts.
+fn small_module() -> Module {
+  let int = type_i64()
+  let double = no_code().local_get(0).i64_const(2).i64_mul().end()
+  let twice = no_code().local_get(0).i32_const(0).call_indirect(0, 0).local_set(1).local_get(1).i32_const(0).i32_load8_u(16).i64_extend_i32_u().i64_add().global_get(0).i64_add().end()
+  Module {
+    types: [FuncType { params: [int], results: [int] }],
+    imports: [],
+    functions: [Function { of: 0, locals: [], code: double, name: "double" }, Function { of: 0, locals: [int, int, type_i32()], code: twice, name: "twice" }],
+    globals: [Global { ty: int, changes: false, start: no_code().i64_const(1000) }],
+    exports: [("twice", ExportFunc(1)), ("memory", ExportMemory(0))],
+    table: [0],
+    pages: 1,
+    data: [(16, "*".to_bytes())],
+    custom: [],
+  }
+}
+
+pub fn main() with Stdio, Env {
+  if args().get(0) == Some("small") {
+    print(numbers(encode(small_module())))
+  } else {
+    for (name, c) in every_instruction() {
+      print("${name}\t${numbers(c.code)}")
+    }
+  }
+}

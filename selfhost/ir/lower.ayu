@@ -1,0 +1,85 @@
+// From the type checker's trees to this package's.
+
+import "typeck"
+
+pub fn lower(g: typeck.Globals, linked: Array[typeck.Linked]) -> Program {
+  var numbers: Map[String, Int] = Map.new()
+  for (i, f) in linked.enumerate() {
+    numbers = numbers.insert(f.name, i)
+  }
+  let at = numbers
+  Program { globals: g, funcs: linked.map(fn(f: typeck.Linked) -> Fn { lower_fn(Names { g: g, numbers: at, within: f.owner }, f) }) }
+}
+
+struct Names {
+  g: typeck.Globals
+  numbers: Map[String, Int]
+  // The function whose closures these are.
+  within: String
+}
+
+fn lower_fn(n: Names, f: typeck.Linked) -> Fn {
+  let of = fn(word: String) -> List[Expr] {
+    f.contracts.filter(fn(c: (String, typeck.TExpr)) -> Bool { c.0 == word }).map(fn(c: (String, typeck.TExpr)) -> Expr { lower_expr(n, c.1) })
+  }
+  Fn {
+    name: f.name,
+    closure: f.closure.is_some(),
+    root: f.root,
+    params: f.params,
+    locals: f.locals,
+    named: f.named,
+    ret: f.ret,
+    needs: of("requires"),
+    promises: of("ensures"),
+    result_at: f.result_at,
+    body: lower_expr(n, f.body),
+    borrowed: [],
+  }
+}
+
+fn number_of(n: Names, f: Int, targs: List[typeck.Ty]) -> Int = n.numbers.get_or(typeck.linked_name(n.g, f, targs), 0)
+
+fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
+  let one = fn(x: typeck.TExpr) -> Expr { lower_expr(n, x) }
+  let all = fn(xs: List[typeck.TExpr]) -> List[Expr] { xs.map(one) }
+  let kind = match e.kind {
+    typeck.XInt(i) => EInt(i),
+    typeck.XFloat => EFloat,
+    typeck.XDebug => EDebug,
+    typeck.XChar(c) => EChar(c),
+    typeck.XBool(b) => EBool(b),
+    typeck.XUnit => EUnit,
+    typeck.XStr(t) => EStr(t),
+    typeck.XLocal(i) => ELocal(i),
+    typeck.XSet(i, x) => ESet(i, one(x)),
+    typeck.XCall(f, targs, xs) => ECall(number_of(n, f, targs), all(xs)),
+    // (Linking leaves none.)
+    typeck.XVia(_, f, targs, xs) => ECall(number_of(n, f, targs), all(xs)),
+    typeck.XBuiltin(name, xs) => EBuiltin(name, all(xs)),
+    typeck.XAlloc(tmp, xs) => EAlloc(tmp, None, all(xs)),
+    typeck.XCtor(tag, tmp, xs) => EAlloc(tmp, Some(tag), all(xs)),
+    typeck.XLoad(x, i) => ELoad(one(x), i * slot(), false),
+    typeck.XOp(name, tmps, xs) => EOp(name, tmps, all(xs)),
+    typeck.XSpawn(f, targs, tmp, xs) => ESpawn(number_of(n, f, targs), tmp, all(xs)),
+    typeck.XTask(name, tmps, xs) => ETask(name, tmps, all(xs)),
+    typeck.XToStr(x) => EToStr(one(x)),
+    typeck.XUnary(op, x) => EUnary(op, one(x)),
+    typeck.XBinary(op, l, r) => EBinary(op, one(l), one(r)),
+    typeck.XBlock(xs, tail) => EBlock(all(xs), tail.map(one)),
+    typeck.XIf(c, t, f) => EIf(one(c), one(t), f.map(one)),
+    typeck.XWhile(c, b) => EWhile(one(c), one(b)),
+    typeck.XHole => EHole,
+    typeck.XCaseRun(i, j, x) => ECaseRun(i, j, x.map(one)),
+    typeck.XCaseValue => ECaseValue,
+    typeck.XBench(op, xs) => EBench(op, all(xs)),
+    typeck.XMatch(x, tmp, arms) => EMatch(one(x), tmp, arms.map(fn(a: typeck.TArm) -> Arm { Arm { pat: a.pat, guard: a.guard.map(one), body: one(a.body), restore: None } }), None),
+    typeck.XClosure(i, tmp, xs) => EClosure(n.numbers.get_or("${n.within}#${i}", 0), tmp, all(xs)),
+    typeck.XApply(f, tmp, xs) => EApply(one(f), tmp, all(xs)),
+    typeck.XReturn(x) => EReturn(x.map(one)),
+    typeck.XAssert(c, shown) => EAssert(one(c), all(shown)),
+    typeck.XBreak => EBreak,
+    typeck.XContinue => EContinue,
+  }
+  Expr { kind: kind, ty: e.ty, span: e.span }
+}

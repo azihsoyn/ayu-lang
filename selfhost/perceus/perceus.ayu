@@ -1,0 +1,96 @@
+// Reference-counting optimizations in the style of Perceus, as
+// `src/perceus.rs` makes them (SPEC §9): code generation adds a reference
+// whenever a variable is read, and drops what a function's variables own when
+// it returns. This pass finds what can be borrowed (`borrow.ayu`), turns the
+// last reads of the others into moves (`moves.ayu`), and lets a `match` that
+// takes a value apart and builds one of its size keep its memory.
+
+import "ir"
+import "typeck"
+
+pub fn optimize(p: ir.Program) -> ir.Program {
+  let plain = ir.Program {
+    globals: p.globals,
+    funcs: p.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_body(f, f.locals, read_fields(f.body), f.needs.map(read_fields), f.promises.map(read_fields)) }),
+  }
+  let lent = borrow(plain)
+  let params = lent.funcs.map(fn(f: ir.Fn) -> Array[Bool] { f.borrowed.take(f.params) })
+  ir.Program { globals: p.globals, funcs: lent.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_moves(params, f) }) }
+}
+
+fn with_body(f: ir.Fn, locals: Array[typeck.Ty], body: ir.Expr, needs: List[ir.Expr], promises: List[ir.Expr]) -> ir.Fn {
+  let borrowed = if f.borrowed.is_empty() { f.borrowed } else { padded(f.borrowed, locals.len()) }
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, borrowed: borrowed }
+}
+
+// Which locals own their value: parameters, variables, what patterns bind,
+// what a `match` keeps and the result that `ensures` reads. The compiler's
+// other locals only pass values along.
+pub fn owners(f: ir.Fn) -> Array[Bool] {
+  let start = none(f.locals.len()).enumerate().map(fn(x: (Int, Bool)) -> Bool { x.0 < f.params || Some(x.0) == f.result_at })
+  let own = contracts_and_body(f).fold(start, fn(from: Array[Bool], e: ir.Expr) -> Array[Bool] {
+    ir.each(e, from, fn(now: Array[Bool], x: ir.Expr) -> Array[Bool] {
+      match x.kind {
+        ir.ESet(i, _) => now.set(i, true),
+        ir.ETask("each", Cons(i, _), _) => now.set(i, true),
+        ir.ETask("select", numbers, _) => setting(now, received(numbers)),
+        ir.EMatch(scrut, local, arms, _) => arms.fold(now.set(local, !borrows_scrutinee(scrut, local, arms, f.borrowed)), fn(all: Array[Bool], a: ir.Arm) -> Array[Bool] { setting(all, ir.binds(a.pat)) }),
+        _ => now,
+      }
+    })
+  })
+  own.enumerate().map(fn(x: (Int, Bool)) -> Bool { x.1 && !marked(f.borrowed, x.0) })
+}
+
+// The locals of the values that the arms of a `select` receive. An arm has
+// four numbers: whether it waits for the close, and the locals of its
+// channel, its value and a count. After the arms come four more.
+fn received(numbers: List[Int]) -> List[Int] {
+  let all = numbers.to_array()
+  var out: Array[Int] = []
+  for k in 0..(all.len() - 4) / 4 {
+    if all.at(4 * k) == 0 {
+      out = out.push(all.at(4 * k + 2))
+    }
+  }
+  out.to_list()
+}
+
+fn with_moves(params: Array[Array[Bool]], before: ir.Fn) -> ir.Fn {
+  // What `ensures` reads stays live to the end.
+  let (a, kept) = keep_before_exits(before.locals, before.body)
+  let (locals, deferred) = defer_reads(a, kept)
+  let f = with_body(before, locals, store_before(deferred), before.needs, before.promises)
+  let n = locals.len()
+  let read = f.promises.fold(nothing_live(n), with_reads)
+  let exit = match f.result_at {
+    Some(r) => with_live(read, r),
+    None => read,
+  }
+  let own = owners(f)
+  let named = none(n).enumerate().map(fn(x: (Int, Bool)) -> Bool { f.named.contains(x.0) })
+  // Those of the compiler's own that are given a field and nothing else.
+  let parts = ir.each(f.body, none(n).map(fn(_: Bool) -> Bool { true }), fn(now: Array[Bool], e: ir.Expr) -> Array[Bool] {
+    match e.kind {
+      ir.ESet(i, v) if field_path(v, Nil) == None => now.set(i, false),
+      _ => now,
+    }
+  })
+  let p = Pass {
+    candidates: own.zip(locals).map(fn(x: (Bool, typeck.Ty)) -> Bool { x.0 && ir.managed(x.1) }),
+    named: named,
+    parts: parts.enumerate().map(fn(x: (Int, Bool)) -> Bool { x.1 && x.0 >= f.params && !named.at(x.0) }),
+    temps_only: false,
+    exit: exit,
+    borrowed: f.borrowed,
+    params: params,
+    loops: Nil,
+  }
+  let (next, body) = add_reuse(n, walk(p, f.body, exit, true).0)
+  var all = locals
+  for _ in n..next {
+    all = all.push(typeck.TyBool)
+  }
+  // (The locals added here are not in `borrowed`, which says nothing of them.)
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: all, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: body, borrowed: f.borrowed }
+}

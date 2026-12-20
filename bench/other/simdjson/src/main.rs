@@ -127,7 +127,7 @@ fn json_value(borrowed: bool, text: &[u8]) -> i64 {
     total
 }
 
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, &str); 11] = [
     ("json_twitter", "twitter.json"),
     ("json_citm", "citm_catalog.json"),
     ("json_canada", "canada.json"),
@@ -136,6 +136,9 @@ const FILES: [(&str, &str); 8] = [
     ("json_marine", "marine_ik.json"),
     ("json_instruments", "instruments.json"),
     ("json_random", "random.json"),
+    ("json_fhir", "synthea_fhir.json"),
+    ("json_gosource", "golang_source.json"),
+    ("json_unicode", "string_unicode.json"),
 ];
 
 fn main() {

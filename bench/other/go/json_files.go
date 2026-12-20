@@ -18,6 +18,9 @@ var jsonFiles = []struct{ name, file string }{
 	{"json_marine", "marine_ik.json"},
 	{"json_instruments", "instruments.json"},
 	{"json_random", "random.json"},
+	{"json_fhir", "synthea_fhir.json"},
+	{"json_gosource", "golang_source.json"},
+	{"json_unicode", "string_unicode.json"},
 }
 
 func countValue(v any) int64 {

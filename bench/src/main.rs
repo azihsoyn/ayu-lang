@@ -94,6 +94,9 @@ const BENCHES: &[Bench] = &[
     json_file!("json_marine", "marine_ik.json"),
     json_file!("json_instruments", "instruments.json"),
     json_file!("json_random", "random.json"),
+    json_file!("json_fhir", "synthea_fhir.json"),
+    json_file!("json_gosource", "golang_source.json"),
+    json_file!("json_unicode", "string_unicode.json"),
 ];
 
 /// The line of a program that reads a file which the runner fills in.

@@ -559,6 +559,62 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// A row that is still referred to is a `ForeignKey` with the constraint's name,
+/// however the constraint refuses it: Postgres 18 has a code of its own for
+/// `restrict` (23001). On a real Postgres, when `AYU_DB_TEST_URL` names one.
+#[test]
+fn std_db_a_restricted_row_is_a_foreign_key_error() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why(r: Result[Int, db.Error]) -> String = match r {{
+  Ok(n) => "ok ${{n}}"
+  Err(db.ForeignKey(constraint)) => "foreign key ${{constraint}}"
+  Err(e) => "other: ${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let _ = pool.run(t"drop table if exists ayu_db_kept_by, ayu_db_kept")?
+  let _ = pool.run(t"create table ayu_db_kept (id bigint primary key)")?
+  let _ = pool.run(t"create table ayu_db_kept_by (a bigint constraint ayu_db_restrict references ayu_db_kept on delete restrict on update restrict, b bigint constraint ayu_db_no_action references ayu_db_kept)")?
+  let _ = pool.run(t"insert into ayu_db_kept values (1), (2), (3)")?
+  let _ = pool.run(t"insert into ayu_db_kept_by values (1, null), (null, 2)")?
+  print(why(pool.run(t"delete from ayu_db_kept where id = 1")))
+  print(why(pool.run(t"update ayu_db_kept set id = 9 where id = 1")))
+  print(why(pool.run(t"delete from ayu_db_kept where id = 2")))
+  print(why(pool.run(t"insert into ayu_db_kept_by values (7, null)")))
+  print(why(pool.run(t"delete from ayu_db_kept where id = 3")))
+  let _ = pool.run(t"drop table ayu_db_kept_by, ayu_db_kept")?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  match go() {{
+    Ok(_) => ()
+    Err(e) => print("failed: ${{e}}")
+  }}
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "foreign key ayu_db_restrict",
+            "foreign key ayu_db_restrict",
+            "foreign key ayu_db_no_action",
+            "foreign key ayu_db_restrict",
+            "ok 1",
+        ]
+    );
+}
+
 /// Exact numbers to and from `numeric` columns of a real Postgres (when
 /// `AYU_DB_TEST_URL` names one), and what money did elsewhere: an amount
 /// that went through a float.

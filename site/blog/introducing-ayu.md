@@ -110,7 +110,7 @@ Ayu's other aim is speed: the speed of native code, from WebAssembly. It is
 measured against Rust versions of the same programs in `bench/`, and it is not
 there yet. The Rust side is native code; Ayu runs as Wasm, compiled by
 Wasmtime's Cranelift. As of 2026-12-20, one of 14 programs is faster than Rust
-(arrays, about 1.1x), the other 13 are between 1.1x and 2.4x slower, and the
+(arrays, about 1.2x), the other 13 are between 1.1x and 2.0x slower, and the
 next milestone is within about 1.5x for all of them.
 
 *Corrected on 2026-12-20: this paragraph said that allocation-heavy trees were

@@ -69,8 +69,15 @@ fn carry_mark(c: wasm.Code, wipes: Bool, from: Int, to: Int) -> wasm.Code = if w
 // the tail of a list. One already marked is walked too: what it holds may have
 // been changed in place since.
 fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
-  let (object, next, kind) = (0, 1, 2)
-  var c = wasm.no_code().loop_(wasm.NoValue)
+  let word = is_word(d.words, t)
+  let (object, next, kind, scratch) = (if word { 3 } else { 0 }, 1, 2, 4)
+  var c = wasm.no_code()
+  if word {
+    // A number held in the word is wiped with what holds the word.
+    c = c.local_get(0).i64_const(word_float).i64_ge_u().if_(wasm.NoValue).return_().end().local_get(0).i32_wrap_i64().local_set(object)
+    c = held_in_word(g, d, c, t, object, kind, fn(x: typeck.Ty) -> Option[Int] { d.marks.get(key_of(x)) })
+  }
+  c = c.loop_(wasm.NoValue)
   c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
   c = count_in(header_of(c, object), d.shared.is_some()).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
   c = mark_object(c, object).i32_const(0).local_set(next)
@@ -79,7 +86,7 @@ fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       Some(mark) => {
         c = c.i32_const(0).local_set(kind).block(wasm.NoValue).loop_(wasm.NoValue)
         c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
-        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).call(mark)
+        c = load(d.words, c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add(), x, arr_slots).call(mark)
         c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
       },
       None => {},
@@ -92,8 +99,9 @@ fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
           None => c,
         }
         for (n, (i, x)) in held.enumerate() {
-          c = c.local_get(object).i32_load(ir.field_base(tag) + ir.slot() * i)
-          c = if n + 1 == held.len() && key_of(x) == key_of(t) { c.local_set(next) } else { c.call(d.marks.get_or(key_of(x), 0)) }
+          c = c.local_get(object)
+          let offset = ir.field_base(tag) + ir.slot() * i
+          c = if n + 1 == held.len() && key_of(x) == key_of(t) { next_held(d.words, c, x, offset, next, scratch) } else { load(d.words, c, x, offset).call(d.marks.get_or(key_of(x), 0)) }
         }
         if tag.is_some() {
           c = c.end()
@@ -101,5 +109,5 @@ fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       }
     },
   }
-  (c.local_get(next).local_tee(object).br_if(0).end().end(), [wasm.type_i32(), wasm.type_i32()])
+  (c.local_get(next).local_tee(object).br_if(0).end().end(), if word { [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()] } else { [wasm.type_i32(), wasm.type_i32()] })
 }

@@ -48,7 +48,7 @@ fn bench_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code 
     if ir.managed(x.ty) {
       return drop_value(cx, made, x.ty)
     }
-    if has_value(x.ty) { widen(made, x.ty).global_get(word).i64_xor().global_set(word) } else { made }
+    if has_value(x.ty) { widen(cx.w.drops.words, made, x.ty).global_get(word).i64_xor().global_set(word) } else { made }
   },
   (Some(first), Nil) => {
     let shared = cx.w.crew.is_some()

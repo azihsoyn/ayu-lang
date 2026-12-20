@@ -2444,6 +2444,117 @@ fn generated_modules_free_what_they_make() {
     });
 }
 
+/// Values held in one word, with an object of a variant in its low half: they
+/// give and print the same as the Rust compiler's, and free what they make.
+#[test]
+fn objects_in_words_agree() {
+    let many = |own: &str| {
+        let names: String = (0..70).map(|k| format!(", V{k}(String)")).collect();
+        let arms: String = (0..70)
+            .map(|k| format!("  V{k}(s) => \"{k}\" + s\n"))
+            .collect();
+        let made: String = (0..70)
+            .map(|k| format!("V{k}(\"-\" + (n + {k}).to_string()), "))
+            .collect();
+        let (arm, value) = if own.is_empty() {
+            ("", "")
+        } else {
+            ("  Me(x) => \"me \" + show(x)\n", "Me(Me(V3(\"${n}\"))), ")
+        };
+        format!(
+            "enum M {{ I(Int), F(Float){names}{own} }}\nfn show(m: M) -> String = match m {{\n  I(n) => \"i${{n}}\"\n  F(x) => \"f${{x}}\"\n{arms}{arm}}}\npub fn run(n: Int) -> Int with Stdio {{\n  var sum = 0\n  for i in 0..n / 500 + 1 {{\n    let all = [{made}{value}I(5), F(0.5)]\n    let text = all.map(show).join(\" \")\n    if i == 0 {{\n      print(text)\n    }}\n    sum = sum + text.len()\n  }}\n  sum\n}}\n"
+        )
+    };
+    let (apart, own) = (many(""), many(", Me(M)"));
+    let cases = [
+        r#"enum N derives Eq { Nil0, I(Int), F(Float), S(String), L(Array[N]), O(Option[N]) }
+
+const fixed: N = L([S("in the module"), I(3), F(0.25), Nil0, L([S("deep")])])
+
+fn show(v: N) -> String = match v {
+  Nil0 => "nil"
+  I(n) => "i${n}"
+  F(x) => "f${x}"
+  S("plain") => "the plain one"
+  S(s) => "s${s}"
+  L(xs) => "[" + xs.map(show).join(" ") + "]"
+  O(Some(x)) => "some " + show(x)
+  O(None) => "none"
+}
+
+fn more(v: N) -> N = match v {
+  L(xs) => L(xs.push(I(xs.len())))
+  S(s) => S(s + "+")
+  other => other
+}
+
+fn other_case(v: N) -> N = match v {
+  S(s) if s.len() > 4 => L([S(s), S(s)])
+  S(s) => O(Some(S(s)))
+  L(xs) => if xs.len() == 0 { Nil0 } else { xs.at(0) }
+  _ => v
+}
+
+fn size(v: N) -> Int = match v {
+  L(_) => 1000
+  S(_) => 100
+  O(_) => 10
+  _ => 1
+}
+
+fn round(n: Int) -> String {
+  var xs = [I(n)]
+  let v = L(xs)
+  xs = xs.push(S("x" + n.to_string()))
+  let w = more(v)
+  let again = more(more(w))
+  let name = "n" + n.to_string()
+  let s = S(name)
+  let both = other_case(s)
+  var parts = [show(v), show(L(xs)), show(w), show(again), show(more(s)), show(s), name, show(both), show(other_case(both))]
+  match v {
+    L(ys) if ys.len() > 5 => parts = parts.push("no")
+    L(ys) => parts = parts.push("${ys.push(I(9)).len()} ${show(v)}")
+    _ => parts = parts.push("no")
+  }
+  parts = parts.push(show(fixed)).push(show(more(fixed))).push(show(S("plain"))).push("${v == L([I(n)])} ${s == v}")
+  let held = xs
+  xs = xs.set(0, S("set")).push(O(Some(S(name))))
+  parts = parts.push("${xs.fold(0, fn(a: Int, x: N) -> Int { a + size(x) })} ${show(L(held))} ${show(L(xs))}")
+  parts.join(" / ")
+}
+
+pub fn run(n: Int) -> Int with Stdio {
+  print(round(n))
+  var sum = 0
+  for i in 0..n {
+    sum = sum + round(i % 10).len()
+  }
+  sum
+}
+"#,
+        &apart,
+        &own,
+    ];
+    with_case_files("codegen-words", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        for (line, src) in text.lines().zip(cases) {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let (mine, rust) = (bytes_of(line), ayu::compile(src).unwrap());
+            for n in [0, 3, 10] {
+                assert_eq!(outcome(&mine, "run", n), outcome(&rust, "run", n), "{src}");
+            }
+            let pages = |wasm: &[u8], n: i64| {
+                let (_, host) = ayu::runtime::run(wasm, "run", &[n], false).unwrap();
+                host.memory_pages
+            };
+            assert_eq!(pages(&mine, 1_000), pages(&mine, 20_000), "{src}");
+        }
+    });
+}
+
 /// Functions that build a list front to back are loops, as the Rust
 /// compiler's are: they give, print and keep the same, and take a list that
 /// is longer than the stack.

@@ -477,8 +477,8 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
 // otherwise a copy, with the capacity doubled if it must grow. A uniquely
 // owned array is freed after its elements move to the copy; a shared one
 // keeps them, so each gets a reference more (when `managed`, the elements
-// are reference counted).
-fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool, copied: Option[Int]) -> (wasm.Code, Array[Int]) {
+// are reference counted: 1, or 2 where each is a word that may hold a number).
+fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool, words: Bool, copied: Option[Int]) -> (wasm.Code, Array[Int]) {
   let array = 0
   let capacity = 1
   let managed = 2
@@ -498,7 +498,14 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes
     s = s.block(wasm.NoValue).loop_(wasm.NoValue)
     s = s.local_get(index).local_get(len).i32_ge_u().br_if(1)
     s = s.local_get(arr).local_get(index).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).local_set(elem)
-    s = body(s)
+    if words {
+      // A word from 2^49 on holds a number, not an object.
+      s = s.block(wasm.NoValue).local_get(managed).i32_const(1).i32_shr_u()
+      s = s.local_get(arr).local_get(index).i32_const(3).i32_shl().i32_add().i32_load(arr_slots + 4).i32_const(word_float / 4294967296).i32_ge_u().i32_and().br_if(0)
+      s = body(s).end()
+    } else {
+      s = body(s)
+    }
     s = s.local_get(index).i32_const(1).i32_add().local_set(index)
     s = s.br(0).end().end()
     s
@@ -1766,6 +1773,8 @@ pub struct Places {
   str_slice: Int
   // Whether the module makes a `Secret`.
   wipes: Bool
+  // Whether some type is held in one word (`words.ayu`).
+  words: Bool
   // In a module with tasks or channels, what their functions need.
   threads: Option[Threads]
   // The first of the globals that benchmarks count in, in a module with one.
@@ -1863,7 +1872,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("free", [i], [], free)
     helper("dup", [i], [i], dup_function(atomic))
     helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
-    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.copied))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.words, at.copied))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
     helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())

@@ -7,7 +7,8 @@ import "typeck"
 import "wasm"
 
 // The value type of a `t`, or `None` for one that takes no place.
-fn value_type(t: typeck.Ty) -> Option[Int] = match t {
+fn value_type(ws: Map[Int, Word], t: typeck.Ty) -> Option[Int] = match t {
+  _ if is_word(ws, t) => Some(wasm.type_i64()),
   typeck.TyInt => Some(wasm.type_i64()),
   typeck.TyFloat => Some(wasm.type_f64()),
   typeck.TyFloat32 => Some(wasm.type_f32()),
@@ -15,9 +16,12 @@ fn value_type(t: typeck.Ty) -> Option[Int] = match t {
   _ => Some(wasm.type_i32()),
 }
 
-fn has_value(t: typeck.Ty) -> Bool = value_type(t).is_some()
+fn has_value(t: typeck.Ty) -> Bool = match t {
+  typeck.TyUnit | typeck.TyNever => false,
+  _ => true,
+}
 
-fn block_of(t: typeck.Ty) -> wasm.Block = match value_type(t) {
+fn block_of(ws: Map[Int, Word], t: typeck.Ty) -> wasm.Block = match value_type(ws, t) {
   Some(v) => wasm.OneValue(v),
   None => wasm.NoValue,
 }
@@ -38,7 +42,8 @@ fn key_of(t: typeck.Ty) -> String = match t {
   _ => "u",
 }
 
-fn load(c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+fn load(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+  _ if is_word(ws, t) => c.i64_load(offset),
   typeck.TyInt => c.i64_load(offset),
   typeck.TyFloat => c.f64_load(offset),
   typeck.TyFloat32 => c.f32_load(offset),
@@ -47,7 +52,8 @@ fn load(c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
 }
 
 // (Of a value that takes no place, only the address is on the stack.)
-fn store(c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+fn store(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, offset: Int) -> wasm.Code = match t {
+  _ if is_word(ws, t) => c.i64_store(offset),
   typeck.TyInt => c.i64_store(offset),
   typeck.TyFloat => c.f64_store(offset),
   typeck.TyFloat32 => c.f32_store(offset),
@@ -108,6 +114,10 @@ pub struct Drops {
   first: Int
   // The type of a closure's drop function, for a call through the table.
   pointer_type: Int
+  // The enums held in one word, and the type of the functions that drop and
+  // mark them.
+  words: Map[Int, Word]
+  word_type: Int
   // The functions that mark what a `Secret` holds (`wipe.ayu`).
   marks: Map[String, Int]
   // In a module with threads, where counts change atomically: `ayu.free`,
@@ -164,6 +174,36 @@ fn drop_number(d: Drops, t: typeck.Ty) -> Int = match d.shared {
   _ => d.first + d.numbers.get_or(key_of(t), 0),
 }
 
+// The type of the function that drops or marks a `t`.
+fn drop_type(d: Drops, t: typeck.Ty) -> Int = if is_word(d.words, t) { d.word_type } else { d.pointer_type }
+
+// Returns after calling what `does` gives for the object in the low half of
+// the word in local 0, a `t`, if the word holds an object and not the address
+// of its cell. `object` is that half; `kind` is scratch.
+fn held_in_word(g: typeck.Globals, d: Drops, c: wasm.Code, t: typeck.Ty, object: Int, kind: Int, does: fn(typeck.Ty) -> Option[Int]) -> wasm.Code {
+  if !held_word(d.words, t).map(holds_objects).unwrap_or(false) {
+    return c
+  }
+  let named = c.local_get(0).i64_const(32).i64_shr_u().i32_wrap_i64().local_tee(kind).if_(wasm.NoValue)
+  let called = cases_of(g, t).fold(named, fn(now: wasm.Code, x: (Option[Int], List[typeck.Ty])) -> wasm.Code {
+    match (held_high(d.words, t, x.0), x.1) {
+      (Some(high), Cons(field, _)) => match does(field) {
+        Some(f) => now.local_get(kind).i32_const(high).i32_eq().if_(wasm.NoValue).local_get(object).call(f).return_().end(),
+        None => now,
+      },
+      _ => now,
+    }
+  })
+  called.return_().end()
+}
+
+// Drops the counted value at `offset` of the address on the stack. `scratch`
+// is an i64, which only a word uses.
+fn drop_held(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, scratch: Int) -> wasm.Code {
+  let held = load(d.words, c, t, offset)
+  if is_word(d.words, t) { is_cell(held.local_tee(scratch)).if_(wasm.NoValue).local_get(scratch).call(drop_number(d, t)).end() } else { held.call(drop_number(d, t)) }
+}
+
 // Takes one reference from the object, and returns from the function unless
 // it was the last. Another thread may do the same at the same time: only the
 // one that takes the count from 1 to 0 goes on.
@@ -180,14 +220,14 @@ fn one_less(c: wasm.Code, object: Int, count: Int) -> wasm.Code = c.local_get(ob
 // Drops a field of a struct or a tuple, whose address is on the stack. A text
 // that others hold too (a field's name, which the objects of a JSON text
 // share) is counted down here, without a call; a static one, whose count is
-// below 0, stays as it is. `text` and `count` are scratch.
-fn drop_field(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, text: Int, count: Int) -> wasm.Code {
+// below 0, stays as it is. `text`, `count` and `scratch` (an i64) are scratch.
+fn drop_field(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, text: Int, count: Int, scratch: Int) -> wasm.Code {
   let is_text = match t {
     typeck.TyStr => true,
     _ => false,
   }
   if !is_text || d.shared.is_some() {
-    return c.i32_load(offset).call(drop_number(d, t))
+    return drop_held(d, c, t, offset, scratch)
   }
   let held = c.i32_load(offset).local_tee(text).if_(wasm.NoValue).local_get(text).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
   let last = held.i32_const(1).i32_eq().if_(wasm.NoValue).local_get(text).call(drop_number(d, t)).else_()
@@ -199,7 +239,7 @@ fn drop_field(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, text: Int, coun
 // tuple that is always in a page and has no field of its own type.
 fn dropped_inside(g: typeck.Globals, d: Drops, t: typeck.Ty) -> Option[Array[(Int, typeck.Ty)]] {
   let own = key_of(t)
-  if d.shared.is_some() || d.marks.contains(own) {
+  if d.shared.is_some() || d.marks.contains(own) || is_word(d.words, t) {
     return None
   }
   match cases_of(g, t) {
@@ -213,11 +253,11 @@ fn dropped_inside(g: typeck.Globals, d: Drops, t: typeck.Ty) -> Option[Array[(In
 
 // Drops the struct or the tuple whose address is on the stack, as its own
 // drop function does, for an array's loop. The locals are scratch.
-fn drop_inside(d: Drops, c: wasm.Code, fields: Array[(Int, typeck.Ty)], item: Int, count: Int, page: Int, text: Int) -> wasm.Code {
+fn drop_inside(d: Drops, c: wasm.Code, fields: Array[(Int, typeck.Ty)], item: Int, count: Int, page: Int, text: Int, scratch: Int) -> wasm.Code {
   let open = c.local_set(item).block(wasm.NoValue).local_get(item).i32_eqz().br_if(0)
   let counted = open.local_get(item).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count).i32_const(1).i32_ne().if_(wasm.NoValue)
   let last = one_less(counted.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue), item, count).end().br(1).end()
-  let empty = fields.fold(last, fn(s: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { drop_field(d, s.local_get(item), x.1, x.0, text, count) })
+  let empty = fields.fold(last, fn(s: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { drop_field(d, s.local_get(item), x.1, x.0, text, count, scratch) })
   free_object(empty, true, item, count, page).end()
 }
 
@@ -226,14 +266,22 @@ fn drop_inside(d: Drops, c: wasm.Code, fields: Array[(Int, typeck.Ty)], item: In
 // object's own type (the tail of a list) is dropped by looping, so that a
 // long list does not exhaust the stack.
 fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
-  let (object, count, next, kind, page) = (0, 1, 2, 3, 4)
+  let (count, next, kind, page) = (1, 2, 3, 4)
   let (text, item, at) = (5, 6, 7)
+  let word = is_word(d.words, t)
+  let object = if word { 8 } else { 0 }
   let again = holds_itself_last(g, t)
   var c = wasm.no_code()
+  if word {
+    c = is_cell(c.local_get(0)).i32_eqz().if_(wasm.NoValue).return_().end().local_get(0).i32_wrap_i64().local_set(object)
+    c = held_in_word(g, d, c, t, object, kind, fn(x: typeck.Ty) -> Option[Int] { if ir.managed(x) { Some(drop_number(d, x)) } else { None } })
+  }
   if again {
     c = c.loop_(wasm.NoValue)
   }
-  c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
+  if !word || again {
+    c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
+  }
   let counted = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count) }
   if d.shared.is_some() {
     c = let_go_shared(c, object).i32_const(0).local_set(next)
@@ -258,10 +306,10 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       if ir.managed(x) {
         c = c.i32_const(0).local_set(kind).block(wasm.NoValue).loop_(wasm.NoValue)
         c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
-        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots)
+        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add()
         c = match dropped_inside(g, d, x) {
-          Some(fields) => drop_inside(d, c, fields, item, count, page, text),
-          None => c.call(drop_number(d, x)),
+          Some(fields) => drop_inside(d, c.i32_load(arr_slots), fields, item, count, page, text, at),
+          None => drop_held(d, c, x, arr_slots, at),
         }
         c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
       }
@@ -272,7 +320,7 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         c = c.local_get(object).i64_load(chan_head).local_set(at).block(wasm.NoValue).loop_(wasm.NoValue)
         c = c.local_get(at).local_get(object).i64_load(chan_tail).i64_ge_u().br_if(1)
         c = c.local_get(object).local_get(at).local_get(object).i64_load32_u(chan_slots).i64_rem_u().i32_wrap_i64().i32_const(3).i32_shl().i32_add()
-        c = c.i32_load(chan_values).call(drop_number(d, x)).local_get(at).i64_const(1).i64_add().local_set(at).br(0).end().end()
+        c = load(d.words, c, x, chan_values).call(drop_number(d, x)).local_get(at).i64_const(1).i64_add().local_set(at).br(0).end().end()
       }
     },
     _ => {
@@ -304,11 +352,11 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
             let offset = ir.field_base(tag) + ir.slot() * i
             c = c.local_get(object)
             c = if n + 1 == held.len() && key_of(x) == own {
-              c.i32_load(offset).local_set(next)
+              next_held(d.words, c, x, offset, next, at)
             } else if one {
-              drop_field(d, c, x, offset, text, count)
+              drop_field(d, c, x, offset, text, count, at)
             } else {
-              c.i32_load(offset).call(drop_number(d, x))
+              drop_held(d, c, x, offset, at)
             }
           }
         }
@@ -338,7 +386,8 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
     typeck.TyAdt(a, _) => a == chan_type,
     _ => false,
   }
-  (c.end(), if is_chan { locals.push(wasm.type_i64()) } else { locals })
+  let wide = if is_chan || !d.words.is_empty() { locals.push(wasm.type_i64()) } else { locals }
+  (c.end(), if word { wide.push(wasm.type_i32()) } else { wide })
 }
 
 // Whether the last field that an object of type `t` counts is another `t`.
@@ -352,5 +401,5 @@ fn holds_itself_last(g: typeck.Globals, t: typeck.Ty) -> Bool {
 // What drops the captured values of a closure, of these types, when the
 // closure is dropped.
 fn captured_drop(d: Drops, captured: List[typeck.Ty]) -> wasm.Code = captured.to_array().enumerate().fold(wasm.no_code(), fn(c: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
-  if ir.managed(x.1) { c.local_get(0).i32_load(closure_env + ir.slot() * x.0).call(drop_number(d, x.1)) } else { c }
+  if ir.managed(x.1) { load(d.words, c.local_get(0), x.1, closure_env + ir.slot() * x.0).call(drop_number(d, x.1)) } else { c }
 }).end()

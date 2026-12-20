@@ -33,7 +33,7 @@ fn forward_locals() -> Array[Int] = Array.filled(3, wasm.type_i32())
 // its own call.
 fn forward_loop(cx: Cx, f: ir.Fn, first: Int) -> Option[Forward] {
   let enum_value = match f.ret {
-    typeck.TyAdt(_, _) => true,
+    typeck.TyAdt(_, _) => !is_word(cx.w.drops.words, f.ret),
     _ => false,
   }
   let calls = fn(e: ir.Expr) -> Bool {
@@ -224,6 +224,6 @@ fn next_round(cx: Cx, c: wasm.Code, at: Forward, xs: Array[ir.Expr]) -> wasm.Cod
   let free = cx.kept.fold(set, fn(now: wasm.Code, t: Int) -> wasm.Code { put(cx, now.i32_const(0), t) })
   cx.owners.enumerate().fold(free, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code {
     let (i, owns) = x
-    if owns && i >= xs.len() && ir.managed(cx.tys.at(i)) { put(cx, now.i32_const(0), i) } else { now }
+    if owns && i >= xs.len() && ir.managed(cx.tys.at(i)) { put(cx, empty(cx, now, cx.tys.at(i)), i) } else { now }
   }).br(cx.depth - at.depth)
 }

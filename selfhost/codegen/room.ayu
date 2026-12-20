@@ -68,7 +68,7 @@ fn room_for(cx: Cx, c: wasm.Code, parts: List[ir.Expr]) -> wasm.Code {
 // The value of `e`, which is `readable`, with no reference taken and without
 // moving it.
 fn peek(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
-  ir.ELoad(x, at, _) => load(peek(cx, c, x), e.ty, at),
+  ir.ELoad(x, at, _) => load(cx.w.drops.words, peek(cx, c, x), e.ty, at),
   ir.ELocal(i) => fetch(cx, c, i),
   ir.EMove(i) => fetch(cx, c, i),
   _ => c.unreachable(),

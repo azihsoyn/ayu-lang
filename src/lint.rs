@@ -1256,8 +1256,28 @@ impl Cx<'_> {
                 });
             }
         }
+        // The structs of columns that `derives Table` and `derives Row` write, which
+        // the program cannot change: no other struct can have their names.
+        let columns: HashSet<String> = ast
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(decl)
+                    if decl
+                        .derives
+                        .iter()
+                        .any(|(name, _)| name == "Table" || name == "Row") =>
+                {
+                    Some(crate::derive::columns_name(&decl.name))
+                }
+                _ => None,
+            })
+            .collect();
         for item in &ast.items {
             let Item::Struct(decl) = item else { continue };
+            if columns.contains(&decl.name) {
+                continue;
+            }
             // Another package may read a `pub` struct's fields.
             if decl.public
                 || !decl.package.is_empty()
@@ -1279,10 +1299,20 @@ impl Cx<'_> {
             if !made.contains(&adt) {
                 continue;
             }
+            // A row's field is read too where a query is a table of another one and its
+            // column is used there.
+            let column = crate::derive::columns_name(&decl.name);
+            let column = match columns.contains(&column) {
+                true => self.prog.adts.iter().position(|a| a.name == column),
+                false => None,
+            };
+            let is_read = |i: usize| {
+                read.contains(&(adt, i)) || column.is_some_and(|c| read.contains(&(c, i)))
+            };
             let unread: Vec<&str> = fields
                 .iter()
                 .enumerate()
-                .filter(|(i, (name, _))| !name.starts_with('_') && !read.contains(&(adt, *i)))
+                .filter(|(i, (name, _))| !name.starts_with('_') && !is_read(*i))
                 .map(|(_, (name, _))| name.as_str())
                 .collect();
             // A derived struct's fields are not written in it, so they

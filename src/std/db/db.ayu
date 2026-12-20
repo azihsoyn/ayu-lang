@@ -407,6 +407,8 @@ enum Kind {
   Name(String)
   // SQL, with its own parameters.
   Piece(Sql)
+  // A query as a table, and what the statement calls it.
+  Queried(Sql, String)
 }
 
 /// A parameter's value, as a driver is given it.
@@ -686,6 +688,12 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
           Piece(inner) => {
             let d = written(inner, Draft { text: text, params: params, count: count }, placeholder, name)
             text = d.text
+            params = d.params
+            count = d.count
+          }
+          Queried(inner, alias) => {
+            let d = written(inner, Draft { text: text.push("("), params: params, count: count }, placeholder, name)
+            text = d.text.push(") as ").push(name(alias))
             params = d.params
             count = d.count
           }
@@ -1139,10 +1147,18 @@ pub opaque struct Expr[V] {
   column: Option[Place]
 }
 
-// A column: what the statement calls its table, and its name there.
+// A column: its table, and its name there.
 struct Place {
-  table: Sql
+  table: Alias
   name: String
+}
+
+/// A table, or a query used as one, and what a statement calls it. (For `derives
+/// Table` and `derives Row`, which make the columns of one.)
+pub opaque struct Alias {
+  name: Ident
+  // As a `from` names it: `"orders" as "o"`.
+  source: Sql
 }
 
 /// `sql` as an expression whose value is a `V`, which nothing checks: for a
@@ -1181,25 +1197,25 @@ impl Database for Main {
 /// `C`. `derives Table` makes it: `Order.table()`.
 pub opaque struct Table[D, C] {
   name: Sql
-  columns: fn(Sql) -> C
+  columns: fn(Alias) -> C
 }
 
 impl[D, C] Table[D, C] {
   /// The table's name as SQL: `"sales"."orders"`.
   pub fn name(self) -> Sql = self.name
   /// The table's columns, where a statement calls the table `alias`.
-  pub fn columns(self, alias: String) -> C = (self.columns)(t"${ident(alias)}")
+  pub fn columns(self, alias: String) -> C = (self.columns)(Alias { name: ident(alias), source: t"${self.name} as ${ident(alias)}" })
 }
 
 /// The table whose name is `path`, each part in quotes and a `.` between.
 /// (For `derives Table`.)
-pub fn table_of[D: Database, C](path: Array[String], columns: fn(Sql) -> C) -> Table[D, C] {
+pub fn table_of[D: Database, C](path: Array[String], columns: fn(Alias) -> C) -> Table[D, C] {
   let parts = path.map(fn(name: String) -> Sql { t"${ident(name)}" })
   Table { name: join(parts, between: t"."), columns: columns }
 }
 
-/// The column `name` of the table a statement calls `of`. (For `derives Table`.)
-pub fn column[V](of: Sql, name: String) -> Expr[V] = Expr { sql: t"${of}.${ident(name)}", column: Some(Place { table: of, name: name }) }
+/// The column `name` of the table `of`. (For `derives Table`.)
+pub fn column[V](of: Alias, name: String) -> Expr[V] = Expr { sql: t"${of.name}.${ident(name)}", column: Some(Place { table: of, name: name }) }
 
 /// The columns of a table of the database `D` in a statement, as `Order.as("o")`
 /// gives them: they say which table they are of. `derives Table` writes it for
@@ -1209,11 +1225,67 @@ pub trait Source[D] {
   fn source(self) -> Sql
 }
 
-/// The table, called what the statement that `column` is in calls it. (For
-/// `derives Table`.)
-pub fn source_of[D, C, V](table: Table[D, C], column: Expr[V]) -> Sql = match column.column {
-  Some(p) => t"${table.name} as ${p.table}"
-  None => table.name
+/// The table that `column` is of, with what the statement calls it. (For `derives
+/// Table`.)
+pub fn source_of[V](column: Expr[V]) -> Sql = match column.column {
+  Some(p) => p.table.source
+  None => column.sql
+}
+
+/// A type that a row is read as, whose rows can be a table of another statement: `C` is
+/// its columns there. `derives Row` writes it, with the struct of the columns:
+/// `SpentColumns` for `Spent`, of the database its query is of.
+pub trait AsTable[D, C] {
+  /// The columns, of the query that `of` is.
+  fn as_table(_of: Option[Self], of: Alias) -> C
+}
+
+/// A query as a table that a statement calls `alias`: `(select ...) as "spent"`. (For a
+/// library that writes statements: `T.as_table(None, db.queried(q, alias))` is its
+/// columns, for rows that are `T`s.)
+pub fn queried(q: Sql, alias: String) -> Alias = Alias {
+  name: ident(alias)
+  source: Sql { pieces: ["", ""], parts: [Part { kind: Queried(q, alias) }] }
+}
+
+/// `q` after the queries of `tables`, each written once: `with "spent" as (select ...)
+/// select ...`. Where `q` has one of them as a table, also in a query inside it, there is
+/// its name; and so in those after it in `tables`. Each is what `source()` gives for the
+/// columns of a query; one that is a table's is left out, as it has no query to write.
+/// (For a library that writes statements.)
+pub fn with_queries(tables: Array[Sql], q: Sql) -> Sql {
+  var named: Map[String, Bool] = Map.new()
+  var heads: Array[Sql] = []
+  for table in tables {
+    match table.parts {
+      [Part { kind: Queried(inner, alias) }] => if named.get(called(inner, alias)).is_none() {
+        heads = heads.push(t"${ident(alias)} as (${by_name(inner, named)})")
+        named = named.insert(called(inner, alias), true)
+      }
+      _ => {}
+    }
+  }
+  if heads.is_empty() { q } else { t"with ${join(heads, between: t", ")} ${by_name(q, named)}" }
+}
+
+// What tells one query used as a table from another: its name, its text, and the values
+// of its parameters.
+fn called(q: Sql, alias: String) -> String {
+  let s = statement(q)
+  in_quotes(alias) + s.text + tagged(s.params)
+}
+
+// `q` with the name alone where it has one of the queries `names` as a table. Another
+// query of the same name, in a query inside, stays written out.
+fn by_name(q: Sql, names: Map[String, Bool]) -> Sql = Sql {
+  pieces: q.pieces
+  parts: q.parts.map(fn(p: Part) -> Part {
+    match p.kind {
+      Piece(inner) => Part { kind: Piece(by_name(inner, names)) }
+      Queried(inner, alias) => if names.get(called(inner, alias)).is_some() { Part { kind: Name(alias) } } else { Part { kind: Queried(by_name(inner, names), alias) } }
+      _ => p
+    }
+  })
 }
 
 /// What a `select` takes for a row that is read as a `T`. `derives Row` writes a

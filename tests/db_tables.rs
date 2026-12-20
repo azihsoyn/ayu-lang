@@ -122,6 +122,42 @@ fn a_table_in_a_statement_is_of_its_database() {
     );
 }
 
+/// A row's struct has columns of its own, for a query that is a table of another: of
+/// the database of that query. A table's struct has the ones it had.
+#[test]
+fn a_rows_struct_is_a_table_of_the_query_it_is_of() {
+    let program = |body: &str| {
+        format!(
+            "{TABLES}struct Sum derives Row {{ plan: String, n: Option[Int] }}\nfn named[D, C, T: db.AsTable[D, C]](_of: Option[db.Pool[D]], _row: Option[T], q: db.Sql) -> C = T.as_table(None, db.queried(q, \"s\"))\nfn from[D, C: db.Source[D]](_pool: Option[db.Pool[D]], table: C) -> db.Sql = table.source()\n{body}\n"
+        )
+    };
+    let main = "pool: Option[db.Pool[db.Main]], billing: Option[db.Pool[Billing]], sum: Option[Sum], order: Option[Order], event: Option[Event]";
+    for body in [
+        format!("fn f({main}) -> SumColumns[db.Main] = named(pool, sum, t\"\")"),
+        format!("fn f({main}) -> SumColumns[Billing] = named(billing, sum, t\"\")"),
+        format!("fn f({main}) -> db.Expr[Option[Int]] = named(pool, sum, t\"\").n"),
+        format!("fn f({main}) -> OrderColumns = named(pool, order, t\"\")"),
+        format!("fn f({main}) -> db.Sql = from(billing, named(billing, sum, t\"\"))"),
+    ] {
+        let source = program(&body);
+        assert_eq!(
+            ayu::check(&source).err().map(|e| e.to_string()),
+            None,
+            "{body}"
+        );
+    }
+    refused(
+        &program(&format!(
+            "fn f({main}) -> db.Sql = from(pool, named(billing, sum, t\"\"))"
+        )),
+        "type SumColumns[Billing] does not implement trait 'std/db.Source[std/db.Main]'",
+    );
+    refused(
+        "import \"std/db\"\n\nstruct AColumns { x: Int }\nstruct A derives Row { id: Int }\n",
+        "'AColumns'",
+    );
+}
+
 #[test]
 fn a_column_has_its_fields_type() {
     compiles("fn f(c: CustomerColumns) -> db.Expr[PII[String]] = c.email");

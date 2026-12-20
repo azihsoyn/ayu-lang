@@ -80,6 +80,14 @@ fn mistakes_do_not_compile() {
             &format!("pg.select(PerPlan.columns({columns})).from(o).rows(pool)"),
         )
     };
+    let plans_of = |query: &str| {
+        of(
+            "Array[Int]",
+            &format!(
+                "let p = pg.select(PerPlan.columns(plan: c.plan, orders: pg.count())).from(c).group_by(c.plan).as(\"p\")\n  {query}"
+            ),
+        )
+    };
     let changes = |change: &str| of("Int", &format!("{change}.run(pool)"));
     let line = "pg.select(Line.columns(o, c)).from(o)";
     let join = ".join(c, o.customer_id.same(c.id))";
@@ -98,6 +106,8 @@ fn mistakes_do_not_compile() {
             "Array[Int]",
             "pg.select(o.id).from(o).union(pg.select(c.id).from(c)).rows(pool)",
         ),
+        plans_of("pg.select(p.orders).from(p).rows(pool)"),
+        plans_of("pg.with(p).select(c.id).from(c).join(p, p.plan.same(c.plan)).rows(pool)"),
         of(
             "Array[Int]",
             "pool.transaction(fn(tx) { pg.select(o.id).from(o).for_update().rows(tx) })",
@@ -141,6 +151,29 @@ fn mistakes_do_not_compile() {
                 "pg.select(c.id).from(c).where(c.plan.in(pg.select(o.customer_id).from(o))).rows(pool)",
             ),
             "does not implement trait 'std/db.In[",
+        ),
+        (
+            "a column a query does not give",
+            plans_of("pg.select(p.total).from(p).rows(pool)"),
+            "has no field 'total'",
+        ),
+        (
+            "a query joined on a column of another type",
+            plans_of("pg.select(c.id).from(c).join(p, p.plan.same(c.id)).rows(pool)"),
+            "type mismatch: expected std/db.Expr[String], found std/db.Expr[Int]",
+        ),
+        (
+            "a query of another database as a table",
+            plans_of("pg.select(i.id).from(i).join(p, p.orders.same(i.id)).rows(pool)"),
+            "does not implement trait 'std/db.Source[Billing]'",
+        ),
+        (
+            "a query of a tuple as a table",
+            of(
+                "Array[Int]",
+                "pg.select(pg.count()).from(pg.select((o.id, o.total)).from(o).as(\"x\")).rows(pool)",
+            ),
+            "type (Int, Int) does not implement trait 'std/db.AsTable[std/db.Main, _]'",
         ),
         (
             "queries of other rows put together",
@@ -298,6 +331,7 @@ fn statements_run_by_postgres() {
             "by what was selected 3:40 2:20, of 4, some [1, 2]",
             "locked 1, skipped to 2, at once true, shared [1]",
             "taken [1], undone true",
+            "spent 1=3/40 2=1/5, the same with true, over the mean [1], dear [(3, \"pro\")], both 4",
             "deleted [4], left 3",
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
@@ -309,6 +343,7 @@ fn statements_run_by_postgres() {
 
 const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Decimal] }
 struct Plan = Customer pick(plan) derives Row
+struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: Option[Int] }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 
 fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
@@ -428,6 +463,22 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let taken = pg.update(o).set([o.note.to(Some("taken"))]).where(o.id.in(next.for_update().skip_locked())).returning(o.id).rows(pool)?
   let back = pg.update(o).set([o.note.to(None)]).where(o.id.in(taken)).run(pool)?
   print("taken ${taken}, undone ${back == 1}")
+  let spent = pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count(), most: pg.max(o.total))).from(o).where(o.total.gt(0)).group_by(o.customer_id).as("spent")
+  let sums = fn(q: pg.Query[db.Main, (Int, Int, Option[Int])]) -> Result[String, db.Error] with Db {
+    let rows = q.order_by(c.id.asc()).rows(pool)?
+    Ok(rows.map(fn((id, n, most)) -> String { "${id}=${n}/${most.unwrap_or(0)}" }).join(" "))
+  }
+  let inline = sums(pg.select((c.id, spent.orders, spent.most)).from(c).join(spent, spent.customer_id.same(c.id)))?
+  // Once before the statement, with a value in it, for a join and a query inside.
+  let mean: db.Expr[Int] = db.expr(t"(select avg(${spent.orders.sql()}) from ${spent.source()})")
+  let before = pg.with(spent).select((c.id, spent.orders, spent.most)).from(c).join(spent, spent.customer_id.same(c.id))
+  let busy = before.where(db.expr(t"${spent.orders.sql()} > ${mean.sql()}")).rows(pool)?
+  let dear = pg.select(Order.columns(o)).from(o).order_by(o.total.desc()).limit(1).as("dear")
+  let top: Array[(Int, String)] = pg.with(spent).with(dear).select((dear.id, c.plan)).from(dear).join(c, dear.customer_id.same(c.id)).where(c.id.in(pg.select(spent.customer_id).from(spent))).rows(pool)?
+  let whole = pg.select(Order.columns(o)).from(o)
+  let both = whole.where(o.total.gt(10)).union(whole.where(o.total.le(10))).as("both")
+  let n = pg.select(pg.count()).from(both).one(pool)?
+  print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${pg.delete(o).every_row().run(pool)?}")

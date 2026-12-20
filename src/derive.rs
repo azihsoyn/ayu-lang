@@ -510,7 +510,7 @@ pub fn for_struct(
         )?);
     }
     if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Table") {
-        items.push(columns_struct(s, *at));
+        items.push(columns_struct(s, Vec::new(), *at));
         items.extend(source_impl(s, *at)?);
         // A table's own struct is read from the table itself.
         let own = RowTables {
@@ -521,6 +521,7 @@ pub fn for_struct(
     } else {
         items.extend(row_columns(s, tables)?);
     }
+    items.extend(row_table(s)?);
     Ok(items)
 }
 
@@ -2384,22 +2385,16 @@ fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
         ("", own) => own.to_string(),
         (_, item) => format!("marker.{item}"),
     };
-    let columns: Vec<String> = s
-        .fields
-        .iter()
-        .zip(column_names(s)?)
-        .map(|(f, c)| format!("{}: db.column(of, \"{}\")", f.name, literal(&c)))
-        .collect();
+    let columns = columns_of(s)?;
     let cols = columns_name(&s.name);
     let public = if s.public { "pub " } else { "" };
     Ok(Some((
         format!(
-            "{public}fn table() -> db.Table[{of}, {cols}] = db.table_of([{}], fn(of: db.Sql) -> {cols} {{ {cols} {{ {} }} }})",
+            "{public}fn table() -> db.Table[{of}, {cols}] = db.table_of([{}], fn(of: db.Alias) -> {cols} {{ {columns} }})",
             name.split('.')
                 .map(|n| format!("\"{}\"", literal(n)))
                 .collect::<Vec<_>>()
-                .join(", "),
-            columns.join(", ")
+                .join(", ")
         ) + &format!(
             "\n  {public}fn as(alias: String) -> {cols} = {}.table().columns(alias)",
             s.name
@@ -2408,16 +2403,31 @@ fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
     )))
 }
 
+/// `OrderColumns { id: db.column(of, "id"), ... }`: the columns of the table `of`.
+fn columns_of(s: &StructDecl) -> Result<String, CompileError> {
+    let columns: Vec<String> = s
+        .fields
+        .iter()
+        .zip(column_names(s)?)
+        .map(|(f, c)| format!("{}: db.column(of, \"{}\")", f.name, literal(&c)))
+        .collect();
+    Ok(format!(
+        "{} {{ {} }}",
+        columns_name(&s.name),
+        columns.join(", ")
+    ))
+}
+
 /// `struct OrderColumns { id: db.Expr[Int], ... }`: each field of a table as
 /// the column it is in a statement. Its types are the struct's, as the struct
 /// names them, so it is built and not parsed.
-fn columns_struct(s: &StructDecl, at: Span) -> Item {
+fn columns_struct(s: &StructDecl, generics: Vec<String>, at: Span) -> Item {
     let expr = format!("{}.Expr", DB.1);
     Item::Struct(StructDecl {
         name: columns_name(&s.name),
         public: s.public,
         package: String::new(),
-        generics: Vec::new(),
+        generics,
         effect_params: Vec::new(),
         derives: Vec::new(),
         fields: s
@@ -2448,25 +2458,65 @@ fn source_impl(s: &StructDecl, at: Span) -> Result<Vec<Item>, CompileError> {
     let Some(first) = s.fields.first() else {
         return Ok(Vec::new());
     };
-    let marker = table_name(s).map_or("", |(_, marker, _)| marker);
-    let (path, item) = split_name(marker);
-    let mut packages = vec![DB];
-    let of = match (path, item) {
-        ("", "") => "db.Main".to_string(),
-        ("", own) => own.to_string(),
-        (path, item) => {
-            packages.push(("marker", path));
-            format!("marker.{item}")
-        }
-    };
+    let (of, packages) = database_of(s);
     let src = format!(
-        "impl db.Source[{of}] for {} {{\n  fn source(self) -> db.Sql = db.source_of({}.table(), self.{})\n}}\n",
+        "impl db.Source[{of}] for {} {{\n  fn source(self) -> db.Sql = db.source_of(self.{})\n}}\n",
         columns_name(&s.name),
-        s.name,
         first.name
     );
     written(&src, at, &packages)
 }
+
+/// The type that marks the database of a table, as written code names it, and
+/// the packages that code names.
+fn database_of(s: &StructDecl) -> (String, Vec<(&str, &str)>) {
+    let marker = table_name(s).map_or("", |(_, marker, _)| marker);
+    match split_name(marker) {
+        ("", "") => ("db.Main".to_string(), vec![DB]),
+        ("", own) => (own.to_string(), vec![DB]),
+        (path, item) => (format!("marker.{item}"), vec![DB, ("marker", path)]),
+    }
+}
+
+/// What a struct that derives `Row` is as a table of another statement, one
+/// whose rows are the structs: the struct of its columns, and the impl that makes
+/// it. A table's own struct has the first, whose database is the table's; any
+/// other's is the database of the query, its type parameter.
+fn row_table(s: &StructDecl) -> Result<Vec<Item>, CompileError> {
+    let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Row") else {
+        return Ok(Vec::new());
+    };
+    let Some(first) = s.fields.first() else {
+        return Ok(Vec::new());
+    };
+    let cols = columns_name(&s.name);
+    let as_table = |params: &str, of: &str, cols: &str, made: &str| {
+        format!(
+            "impl{params} db.AsTable[{of}, {cols}] for {0} {{\n  fn as_table(_of: Option[{0}], of: db.Alias) -> {cols} = {made}\n}}\n",
+            s.name
+        )
+    };
+    let made = columns_of(s)?;
+    if s.derives.iter().any(|(n, _)| n == "Table") {
+        let (of, packages) = database_of(s);
+        return written(&as_table("", &of, &cols, &made), *at, &packages);
+    }
+    let of = ROW_DATABASE;
+    let params = format!("[{of}]");
+    let cols = format!("{cols}{params}");
+    let mut items = vec![columns_struct(s, vec![of.to_string()], *at)];
+    let src = format!(
+        "impl{params} db.Source[{of}] for {cols} {{\n  fn source(self) -> db.Sql = db.source_of(self.{})\n}}\n{}",
+        first.name,
+        as_table(&params, of, &cols, &made)
+    );
+    items.extend(written(&src, *at, &[DB])?);
+    Ok(items)
+}
+
+/// The type parameter of a row's columns, the database of the query they are of. It
+/// is no name a program gives a type, which a field's type could then not name.
+const ROW_DATABASE: &str = "DatabaseOfRow";
 
 /// Where the fields of a row come from: the struct of the columns of each
 /// table, and each field's table among them and its name there.

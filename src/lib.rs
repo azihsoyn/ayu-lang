@@ -49,6 +49,7 @@ pub mod hot_lines;
 pub mod json;
 pub mod lang_version;
 pub mod lexer;
+pub mod line_costs;
 pub mod linear;
 pub mod lines;
 pub mod lint;

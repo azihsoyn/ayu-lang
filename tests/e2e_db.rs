@@ -484,6 +484,81 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// A transaction says it was kept only if it was: Postgres answers the commit
+/// of one that a statement failed by rolling it back, without an error. On a
+/// real Postgres, when `AYU_DB_TEST_URL` names one.
+#[test]
+fn std_db_a_transaction_that_was_undone_is_an_error() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why[T: Show](r: Result[T, db.Error]) -> String = match r {{
+  Ok(v) => "ok ${{v}}"
+  Err(e) => "${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let _ = pool.run(t"drop table if exists ayu_db_undone")?
+  let _ = pool.run(t"create table ayu_db_undone (id bigint constraint ayu_db_undone_key primary key)")?
+  // The error of a statement is ignored, and the last one gives `Ok`.
+  print(why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"insert into ayu_db_undone values (1)")?
+    let _ = tx.run(t"insert into ayu_db_undone values (1)")
+    Ok(1)
+  }})))
+  // What failed it is given, not what was refused because it had failed.
+  print(why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"insert into ayu_db_undone values (2), (2)")
+    let _ = tx.run(t"insert into ayu_db_undone values (3)")
+    Ok(2)
+  }})))
+  // One that went back to a savepoint stands, and is kept.
+  print(why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"insert into ayu_db_undone values (4)")?
+    let _ = tx.run(t"savepoint here")?
+    let _ = tx.run(t"insert into ayu_db_undone values (4)")
+    let _ = tx.run(t"rollback to here")?
+    let _ = tx.run(t"insert into ayu_db_undone values (5)")?
+    Ok(3)
+  }})))
+  // So is one whose error was not the database's: the rows were too many to read.
+  print(why(pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"insert into ayu_db_undone values (6)")?
+    let _: Result[Array[Int], db.Error] = tx.rows(t"select * from generate_series(1, 20000)")
+    Ok(4)
+  }})))
+  // The only connection is as good as new.
+  let kept: Array[Int] = pool.rows(t"select id from ayu_db_undone order by id")?
+  print("${{kept}}")
+  let _ = pool.run(t"drop table ayu_db_undone")?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "a value is there already (ayu_db_undone_key)",
+            "a value is there already (ayu_db_undone_key)",
+            "ok 3",
+            "ok 4",
+            "[4, 5, 6]",
+            "ok ()",
+        ]
+    );
+}
+
 /// Exact numbers to and from `numeric` columns of a real Postgres (when
 /// `AYU_DB_TEST_URL` names one), and what money did elsewhere: an amount
 /// that went through a float.

@@ -547,6 +547,8 @@ A driver's connections to one database: what a `Pool` is made of.
 pub struct Transaction {
   query: fn(Sql) -> Result[String, Error] with Db
   exec: fn(Sql) -> Result[Int, Error] with Db
+  // `Ok` only if what it did is kept: where the database rolls back instead,
+  // because a statement failed, that statement's error.
   commit: fn() -> Result[(), Error] with Db
   rollback: fn() -> Result[(), Error] with Db
 }
@@ -1202,7 +1204,9 @@ fn db.Pool.transaction[D, T](self: db.Pool[D], body: fn(db.Tx[D]) -> Result[T, d
 Needs `Db` and `e`.
 
 Runs `body` in a transaction: what it does takes effect if it gives
-`Ok`, and none of it if it gives `Err`.
+`Ok`, and none of it if it gives `Err`. A statement that the database
+refuses fails the whole transaction: if `body` goes on and gives `Ok`,
+none of it takes effect, and that statement's error is given.
 
 ### Pool.close
 

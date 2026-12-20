@@ -5,14 +5,13 @@
 // `contracts.ayu` checks what a function requires and ensures, and
 // `labels.ayu` the names of arguments and fields.
 //
-// So far: literals, variables, operators (`operators.ayu`),
-// blocks, `if`, `while`, `for` (`loops.ayu`), `return`, `?` (`errors.ayu`), `match`
-// (`patterns.ayu`), fields, struct literals, constructors, closures and
-// function values (`closures.ayu`), and calls of functions and methods
-// (`methods.ayu` has the compiler's own, `bounds.ayu` the traits they ask
-// for) without bounds of generic traits. A body with anything else stops at it with `Todo`, which
-// says what; `tests/selfhost.rs` compares the others with the Rust
-// compiler's.
+// Here are literals, variables, blocks, `if`, `while`, `return`, fields,
+// struct literals and constructors; operators are in `operators.ayu`, `for`
+// in `loops.ayu`, `?` in `errors.ayu`, `match` in `patterns.ayu`, closures
+// and function values in `closures.ayu`, the compiler's own methods in
+// `methods.ayu`, and the traits that calls ask for in `bounds.ayu`. Some
+// errors are not worded yet: a body with one stops at it with `Todo`, which
+// says what.
 
 import "parser"
 

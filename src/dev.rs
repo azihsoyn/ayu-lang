@@ -54,6 +54,8 @@ pub fn run(opts: Options) -> Result<(), String> {
         .collect();
     let built = std::env::temp_dir().join(format!("ayu-dev-{}", std::process::id()));
     let listeners: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
+    // Before the first builds, so that a save that comes during them is seen.
+    let mut seen = fingerprint(&roots);
     if let Some(page) = &opts.page {
         build_page(&ayu, page, &built);
         let listener = TcpListener::bind(("127.0.0.1", opts.port))
@@ -72,8 +74,12 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
         });
     }
-    let mut server = opts.server.as_ref().and_then(|s| start_server(&ayu, s));
-    let mut seen = fingerprint(&roots);
+    let module = built.with_extension("wasm");
+    let mut server = opts
+        .server
+        .as_ref()
+        .filter(|s| build_server(&ayu, s, &module))
+        .and_then(|s| start_server(&ayu, s, &module));
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(300));
         let now = fingerprint(&roots);
@@ -83,13 +89,13 @@ pub fn run(opts: Options) -> Result<(), String> {
         seen = now;
         let mut changed = false;
         if let Some(s) = &opts.server {
-            if checks(&ayu, s) {
+            if build_server(&ayu, s, &module) {
                 if let Some(mut old) = server.take() {
                     let _ = old.kill();
                     let _ = old.wait();
                 }
                 eprintln!("dev: running {} again", s.display());
-                server = start_server(&ayu, s);
+                server = start_server(&ayu, s, &module);
                 changed = true;
             } else {
                 eprintln!(
@@ -121,6 +127,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         let _ = s.wait();
     }
     let _ = std::fs::remove_dir_all(&built);
+    let _ = std::fs::remove_file(&module);
     Ok(())
 }
 
@@ -176,17 +183,30 @@ fn fingerprint(roots: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     out
 }
 
-/// Whether `program` checks; what is wrong is shown as `ayu check` shows it.
-fn checks(ayu: &Path, program: &Path) -> bool {
-    Command::new(ayu)
-        .arg("check")
-        .arg(program)
+/// Builds the server into `module`, as `ayu run` would: whether it checks.
+/// What is wrong is shown, and the module built before stays. The server is
+/// run from the module, not from its files: a save that comes after this and
+/// does not check would leave none running, as the one before is stopped.
+fn build_server(ayu: &Path, program: &Path, module: &Path) -> bool {
+    let next = module.with_extension("next.wasm");
+    let mut build = Command::new(ayu);
+    build.arg("build").arg(program);
+    // `ayu run` has trace points only where it traces.
+    if crate::trace::otlp_endpoint().is_none() {
+        build.arg("--no-trace");
+    }
+    build
+        .arg("-o")
+        .arg(&next)
         .status()
         .is_ok_and(|s| s.success())
+        && std::fs::rename(&next, module).is_ok()
 }
 
-fn start_server(ayu: &Path, program: &Path) -> Option<Child> {
-    match Command::new(ayu).arg("run").arg(program).spawn() {
+fn start_server(ayu: &Path, program: &Path, module: &Path) -> Option<Child> {
+    let mut built = std::ffi::OsString::from("--built=");
+    built.push(module);
+    match Command::new(ayu).arg("run").arg(built).arg(program).spawn() {
         Ok(c) => Some(c),
         Err(e) => {
             eprintln!("dev: cannot run {}: {e}", program.display());

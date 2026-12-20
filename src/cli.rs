@@ -17,6 +17,8 @@ usage:
                                                  AYU_MODE=debug or release overrides either)
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
+          [--sample[=file]]                     (the lines the time goes to, by samples of the
+                                                 run; the stacks go to a file, sample.folded)
           [--debug | --release]                 (debug by default: a failed assert_eq and a log
                                                  line show a Detailed value's detailed text;
                                                  what the program computes is the same)

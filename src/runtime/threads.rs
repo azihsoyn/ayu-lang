@@ -271,7 +271,15 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                 let name = format!("{}.{}", parent.thread(), parent.spawned);
                 let trace = parent.trace.as_ref().map(|r| r.spawned(tid as u32, &name));
                 let t = threads.clone();
-                let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace, name));
+                let handle = std::thread::spawn(move || {
+                    #[cfg(all(
+                        feature = "runner",
+                        any(target_os = "macos", target_os = "linux"),
+                        any(target_arch = "aarch64", target_arch = "x86_64")
+                    ))]
+                    let _sampled = super::sample::thread();
+                    t.run_thread(tid, arg, trace, name)
+                });
                 let mut handles = threads.handles.lock().unwrap();
                 // Join threads that have ended, so a long-running
                 // program (a server) does not keep them all.

@@ -6372,7 +6372,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | Command | Purpose |
 | --- | --- |
 | `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
-| `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
+| `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced or sampled (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
@@ -7346,6 +7346,7 @@ without changing its source, and the output is OpenTelemetry.
 ```text
 ayu run app.ayu --trace                     # writes trace.json; open it in Perfetto
 ayu run app.ayu --profile                   # time per function, as a flame graph
+ayu run app.ayu --sample                    # time per line, by samples
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a collector
 ```
 
@@ -7493,9 +7494,38 @@ same trace.
 - *(later)* Metrics: allocated bytes, reference count traffic, contract checks per site, and
   time spent parked.
 
+**Sampling: time per line.** A trace point costs more than a small function does, so a
+profile of spans cannot say which line of a loop is slow. `ayu run --sample` can: the
+program runs without trace points, and each millisecond each of its threads is stopped
+for a moment to write down where it is. It prints two tables on stderr, and writes the
+stacks to a file (`sample.folded`) for flame graph tools:
+
+```text
+sample: 2976 samples, one each millisecond of each thread; 0.0% waiting or in the runtime
+the program's lines, each with what it calls:
+  89.4%  main.ayu:225  sum = sum + handle(req).status
+   8.2%  main.ayu:236  app = app.on(method, path, seen)  [97% of it freeing]
+every line, the standard library's too, by itself:
+  16.2%  <prelude>/04-string.ayu:11  return s.raw_split(sep.byte_at(0))
+   8.9%  <std>/http/http.ayu:3249    return handle(routed(...))  [76% of it freeing]
+```
+
+- The first table gives the time spent in the prelude and the standard packages to the
+  program's line that called them; the second gives it to the line it was spent on.
+  A line that spends a quarter or more of its time freeing memory, allocating it, or
+  copying or growing an array says so.
+- The module is built with marks that say which line each instruction is from. They
+  compile to no machine code, so what is measured is the program as `ayu run` runs it.
+- Time spent waiting or in the runtime (a file, the network, printing) is only a share of
+  the whole, not yet the line's that asked for it. *(later)*
+- A module with threads runs each task on an OS thread when it is sampled, as it does when
+  it is traced. `--sample` is refused with `--trace`, `--profile` and `--record`, whose
+  hooks would be measured too.
+- It works on macOS and Linux, on arm64 and x86-64.
+
 **Sampling profilers and eBPF.** Trace points are for spans: they know Ayu's semantics
 (which call spawned which task, which contract failed). For finding where time goes,
-sampling costs nothing until it is used, so Ayu also works with external profilers:
+sampling costs nothing until it is used, so beside `--sample` Ayu works with external profilers:
 
 - Every module has a name section, so any tool that reads it (Wasmtime backtraces, browser
   devtools, debuggers) shows Ayu names such as `length[Int]`. Imports are named

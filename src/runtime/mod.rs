@@ -84,6 +84,12 @@ mod net;
 mod process;
 mod ready;
 mod record;
+#[cfg(all(
+    feature = "runner",
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+pub mod sample;
 mod scale;
 mod sched;
 mod shutdown;

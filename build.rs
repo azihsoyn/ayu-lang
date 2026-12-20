@@ -55,12 +55,17 @@ fn prelude() {
         .collect();
     files.sort();
     let mut text = String::new();
+    // Each file's name and the line of the whole it starts at.
+    let mut starts = String::new();
     for f in files {
         if !text.is_empty() {
             text.push('\n');
         }
+        let name = f.file_name().expect("a file").to_string_lossy();
+        starts += &format!("{}\t{name}\n", text.lines().count() + 1);
         text += &std::fs::read_to_string(&f).expect("a prelude file");
     }
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out.join("prelude.ayu"), text).expect("writing the prelude");
+    std::fs::write(out.join("prelude.starts"), starts).expect("writing the prelude");
 }

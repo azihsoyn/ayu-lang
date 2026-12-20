@@ -1,7 +1,7 @@
 # The checks of std/db that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "2c11c5f5e7767033"
+hash = "5fc348dbb2e08064"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -22,6 +22,7 @@ prelude = [
   "Duration.s",
   "Int.to_string",
   "Map.contains",
+  "Map.get",
   "Map.insert",
   "Map.new",
   "Option.eq",
@@ -111,6 +112,8 @@ prelude = [
   "map_place",
   "map_same",
   "map_slot",
+  "option_is_none",
+  "option_is_some",
   "option_unwrap_or",
   "result_is_err",
   "result_is_ok",
@@ -140,6 +143,7 @@ prelude = [
 ]
 proved = [
   { fn = "std/db.join", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/db.with_queries", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/db:byte_at", kind = "ensures", nth = 0, check = "0 <= result && result <= 255" },
   { fn = "std/db:conditions_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/db:hex", kind = "overflow", nth = 0, check = "+" },

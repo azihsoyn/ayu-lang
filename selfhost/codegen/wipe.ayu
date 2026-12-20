@@ -25,7 +25,9 @@ fn is_secret(g: typeck.Globals, t: typeck.Ty) -> Bool = match t {
 // holds, whose objects may be marked. A closure is left as it is: others use
 // what is in it.
 fn marked_types(g: typeck.Globals, order: Array[typeck.Ty], made: List[typeck.Ty]) -> Array[typeck.Ty] {
-  let held = counted_under(g, made.filter(fn(t: typeck.Ty) -> Bool { is_secret(g, t) }), fn(t: typeck.Ty) -> Bool {
+  // (A type for each object that the program makes: too many for a recursion.)
+  let secrets = made.fold(Nil, fn(found: List[typeck.Ty], t: typeck.Ty) -> List[typeck.Ty] { if is_secret(g, t) { Cons(t, found) } else { found } })
+  let held = counted_under(g, secrets, fn(t: typeck.Ty) -> Bool {
     match t {
       typeck.TyFn(_, _, _) => false,
       _ => ir.managed(t),

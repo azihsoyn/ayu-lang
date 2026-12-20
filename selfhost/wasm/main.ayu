@@ -3,7 +3,7 @@
 // `tests/selfhost.rs` reads both with the Rust compiler's reader, and runs
 // the module.
 
-fn numbers(b: Bytes) -> String = b.to_list().map(fn(x: Int) -> String { "${x}" }).join(" ")
+fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], x: Int) -> Array[String] { all.push("${x}") }).join(" ")
 
 // Two functions, one that calls the other through the table, text in the
 // memory, and a global that counts.

@@ -543,7 +543,10 @@ impl Cx<'_> {
             let start = offset(src, f.span)?;
             let end = offset(src, f.body.span).filter(|e| *e > start)?;
             let sig = &src[start..end];
-            let with = find_word(sig, "with")?;
+            // After the parameters: a function may be called `with`, and a
+            // parameter may be a function with a list of its own.
+            let params = params_end(sig)?;
+            let with = params + find_word(&sig[params..], "with")?;
             // The names after `with`, up to what follows them.
             let list_start = with + 4;
             let rest = &sig[list_start..];
@@ -1445,6 +1448,20 @@ fn find_name(src: &str, from: usize, name: &str) -> Option<usize> {
     let line_end = src[from..].find('\n').map_or(src.len(), |n| from + n);
     let at = find_word(&src[from..line_end], name)?;
     Some(from + at)
+}
+
+/// Where the parameters of the signature `sig` end: after the `)` of its first `(`.
+fn params_end(sig: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (i, c) in sig.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 1 => return Some(i + 1),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where `word` appears in `s` as a whole identifier.

@@ -926,9 +926,9 @@ pub const KEYWORDS: [&str; 26] = {
 
 /// The keywords that are names right after a `.` or `fn` on the same line
 /// (SPEC §3): `db.select(...)`, `fn where(self, ...)`, `id.in(...)`. None stands
-/// there as itself. Only these three, and on that line alone: after the `x.` of a line
+/// there as itself. Only these four, and on that line alone: after the `x.` of a line
 /// still being written, the `select {` of the next is not taken for its name.
-pub const NAMES_AFTER: [&str; 3] = ["select", "where", "in"];
+pub const NAMES_AFTER: [&str; 4] = ["select", "where", "in", "with"];
 
 /// Whether a word at `span` is right after a `.` or `fn` of its own line.
 fn names_follow(before: Option<&Token>, span: Span) -> bool {

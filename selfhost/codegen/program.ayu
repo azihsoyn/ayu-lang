@@ -10,7 +10,6 @@ import "wasm"
 
 // What of `e` this package has no code for yet.
 fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
-  ir.EDebug => Some("the debug switch"),
   ir.ECaseRun(_, _, _) | ir.ECaseValue => Some("a test's case"),
   ir.EBench(_, _) => Some("a benchmark"),
   ir.EBuiltin(name, _) if !own_value(name) && host_name(name).is_none() => Some("the host's ${name}"),
@@ -243,6 +242,15 @@ fn asks_level(e: ir.Expr) -> Bool = match e.kind {
   _ => false,
 }
 
+fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
+  ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool {
+    found || match x.kind {
+      ir.EDebug => true,
+      _ => false,
+    }
+  })
+})
+
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
 // `zones` is zones.bin, if the program reads time zones.
@@ -394,6 +402,9 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { logs.at(x.0).is_none() && inlinable(x.1, x.0, pairs.at(x.0)) })
   let first_captured = first_drop + order.len() + marks.len() + (if crew { 1 } else { 0 })
   let first_inside = first_captured + bodies.len()
+  // (After every other global.)
+  let debugs = fs.any(reads_debug)
+  let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
   let w = Whole {
     p: p,
     ranges: ranges,
@@ -413,6 +424,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() }).len(),
     small: p.funcs.map(fn(f: ir.Fn) -> Bool { closure_inlinable(f, inline) }),
     logs: logs,
+    debug: debug_global,
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
   var functions: Array[wasm.Function] = []
@@ -464,8 +476,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }),
-    exports: roots.concat(known).concat(threads_known),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }),
+    exports: roots.concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     pages: (heap + 65535) / 65536,
     shared: if crew { Some(most_shared_pages) } else { None },

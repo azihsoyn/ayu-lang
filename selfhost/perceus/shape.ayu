@@ -5,7 +5,7 @@
 import "ir"
 import "typeck"
 
-fn with_kind(e: ir.Expr, kind: ir.Node) -> ir.Expr = ir.Expr { kind: kind, ty: e.ty, span: e.span }
+fn with_kind(e: ir.Expr, kind: ir.Node) -> ir.Expr = ir.Expr { id: e.id, kind: kind, ty: e.ty, span: e.span }
 
 // `e` with `f` done on everything inside it, from the inside out.
 fn inside_out(e: ir.Expr, f: fn(ir.Expr) -> ir.Expr) -> ir.Expr =
@@ -95,8 +95,8 @@ fn store_first(locals: Array[typeck.Ty], e: ir.Expr, xs: List[ir.Expr], put: fn(
     if moves(k, a) {
       let t = now.len()
       now = now.push(a.ty)
-      stmts = stmts.push(ir.Expr { kind: ir.ESet(t, a), ty: typeck.TyUnit, span: e.span })
-      args = args.push(ir.Expr { kind: ir.ELocal(t), ty: a.ty, span: e.span })
+      stmts = stmts.push(ir.Expr { id: 0, kind: ir.ESet(t, a), ty: typeck.TyUnit, span: e.span })
+      args = args.push(ir.Expr { id: 0, kind: ir.ELocal(t), ty: a.ty, span: e.span })
     } else {
       args = args.push(a)
     }

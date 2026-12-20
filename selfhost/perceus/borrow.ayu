@@ -419,25 +419,25 @@ fn hoist(params: Array[Array[Bool]], mine: Array[Bool], st: Hoist, e: ir.Expr) -
     ir.EMatch(scrut, local, arms, reuse) => match scrut.kind {
       // A `match` on such a call has the call itself.
       ir.EBlock(stmts, Some(call)) if is_call(call) && stmts.all(fn(x: ir.Expr) -> Bool { sets_new(x, now.first) }) => {
-        let whole = ir.Expr { kind: ir.EMatch(call, local, arms, reuse), ty: done.ty, span: done.span }
-        (now, ir.Expr { kind: ir.EBlock(stmts, Some(whole)), ty: done.ty, span: done.span })
+        let whole = ir.Expr { id: 0, kind: ir.EMatch(call, local, arms, reuse), ty: done.ty, span: done.span }
+        (now, ir.Expr { id: 0, kind: ir.EBlock(stmts, Some(whole)), ty: done.ty, span: done.span })
       },
       _ => (now, done),
     },
     ir.ECall(g, xs) => {
       let (after, stmts, args) = hoist_args(borrowed_args(done, params), mine, now, xs, done)
-      (after, stored(stmts, ir.Expr { kind: ir.ECall(g, args), ty: done.ty, span: done.span }))
+      (after, stored(stmts, ir.Expr { id: 0, kind: ir.ECall(g, args), ty: done.ty, span: done.span }))
     },
     ir.EBuiltin(name, xs) => {
       let (after, stmts, args) = hoist_args(borrowed_args(done, params), mine, now, xs, done)
-      (after, stored(stmts, ir.Expr { kind: ir.EBuiltin(name, args), ty: done.ty, span: done.span }))
+      (after, stored(stmts, ir.Expr { id: 0, kind: ir.EBuiltin(name, args), ty: done.ty, span: done.span }))
     },
     _ => (now, done),
   }
 }
 
 // `{ stmts; e }`, or `e` alone.
-fn stored(stmts: List[ir.Expr], e: ir.Expr) -> ir.Expr = if stmts.is_empty() { e } else { ir.Expr { kind: ir.EBlock(stmts, Some(e)), ty: e.ty, span: e.span } }
+fn stored(stmts: List[ir.Expr], e: ir.Expr) -> ir.Expr = if stmts.is_empty() { e } else { ir.Expr { id: 0, kind: ir.EBlock(stmts, Some(e)), ty: e.ty, span: e.span } }
 
 fn is_call(e: ir.Expr) -> Bool = match e.kind {
   ir.ECall(_, _) => true,
@@ -478,8 +478,8 @@ fn hoist_args(borrowed: Array[Bool], mine: Array[Bool], st: Hoist, xs: List[ir.E
     // (A string literal is never freed, so it is lent as it is.)
     let lent = if marked(borrowed, k) && (borrowed_source(a, mine) || is_text(a)) { now.lent.push(t) } else { now.lent }
     now = Hoist { locals: now.locals.push(a.ty), lent: lent, first: now.first }
-    stmts = stmts.push(ir.Expr { kind: ir.ESet(t, a), ty: typeck.TyUnit, span: call.span })
-    args = args.push(ir.Expr { kind: ir.ELocal(t), ty: a.ty, span: call.span })
+    stmts = stmts.push(ir.Expr { id: 0, kind: ir.ESet(t, a), ty: typeck.TyUnit, span: call.span })
+    args = args.push(ir.Expr { id: 0, kind: ir.ELocal(t), ty: a.ty, span: call.span })
   }
   (now, stmts.to_list(), args.to_list())
 }
@@ -518,7 +518,7 @@ fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
   let (b, needs) = in_order(f.needs, a, go)
   let (c, promises) = in_order(f.promises, b, go)
   let all = c.lent.fold(padded(mine, c.locals.len()), fn(now: Array[Bool], t: Int) -> Array[Bool] { now.set(t, true) })
-  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: c.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, borrowed: if all.contains(true) { all } else { [] } }
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: c.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: f.size, borrowed: if all.contains(true) { all } else { [] } }
 }
 
 fn padded(flags: Array[Bool], n: Int) -> Array[Bool] {

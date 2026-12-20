@@ -10083,6 +10083,7 @@ shows what makes the language different. The features are then deepened afterwar
        it is called with. Some of the errors in a program are still missing;
      - done: reference counting before code generation (`selfhost/perceus`): what is
        borrowed, what moves and what is reused in place (§9);
+     - done: which checks cannot fail, so that they are left out (`selfhost/range`, §4);
      - remaining: those errors, the code generator with the rest of what makes its programs
        fast, and then the compiler compiling itself.
 

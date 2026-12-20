@@ -1,0 +1,440 @@
+// Following one function in the order it runs (`Analysis` in `src/range.rs`).
+
+import "ir"
+import "typeck"
+
+// What is found, as it is found.
+struct Found {
+  // What cannot happen at each expression, by its number: -1 where nothing
+  // is said, and else 1 for an overflow (or a shift or an index out of
+  // range), 2 for a division by 0 and 4 for a negative dividend or a divisor
+  // below 1, added up.
+  proved: Array[Int]
+  // What the function returns, so far.
+  returned: Iv
+  // The functions it calls whose interval it read.
+  calls: Map[Int, Bool]
+  // The arguments that each call of a function gives, by the call's number.
+  passed: Map[Int, List[Iv]]
+}
+
+struct Walk {
+  found: Found
+  // Whether what is found counts: not while a loop's intervals still grow.
+  counts: Bool
+  // For each loop around, the innermost first, what holds at its `break`s
+  // and at its `continue`s.
+  loops: List[(State, State)]
+  // Expressions followed so far, with a loop's rounds each.
+  steps: Int
+}
+
+// How many expressions are followed in a function before giving up on it.
+fn most_steps() -> Int = 2097152
+
+// How many rounds a loop gets to settle before what it writes is forgotten.
+fn most_rounds() -> Int = 64
+
+// How many rounds of a loop are joined as they are before the bounds that
+// still move are taken all the way.
+fn plain_rounds() -> Int = 2
+
+// How many steps a run takes at most, which the program is taken to stay
+// under (SPEC §4): over a century at a step a nanosecond.
+fn run_steps() -> Int = 4611686018427387904
+
+fn stepped(w: Walk) -> Walk = Walk { found: w.found, counts: w.counts, loops: w.loops, steps: w.steps + 1 }
+
+fn finding(w: Walk, f: Found) -> Walk = Walk { found: f, counts: w.counts, loops: w.loops, steps: w.steps }
+
+fn counting(w: Walk, counts: Bool) -> Walk = Walk { found: w.found, counts: counts, loops: w.loops, steps: w.steps }
+
+fn looping(w: Walk, loops: List[(State, State)]) -> Walk = Walk { found: w.found, counts: w.counts, loops: loops, steps: w.steps }
+
+fn prove(w: Walk, e: ir.Expr, overflow: Bool, zero: Bool, unsigned: Bool) -> Walk {
+  if !w.counts {
+    return w
+  }
+  let bits = (if overflow { 1 } else { 0 }) + (if zero { 2 } else { 0 }) + (if unsigned { 4 } else { 0 })
+  let f = w.found
+  let now = f.proved.at(e.id).bit_and(bits)
+  finding(w, Found { proved: f.proved.set(e.id, now), returned: f.returned, calls: f.calls, passed: f.passed })
+}
+
+fn returning(w: Walk, v: Iv) -> Walk = finding(w, Found { proved: w.found.proved, returned: hull(w.found.returned, v), calls: w.found.calls, passed: w.found.passed })
+
+// The call `e` of the function `g` gives it arguments in `given`: each time
+// the call is passed, in a loop's last round or in both arms of what it is
+// in.
+fn calling(w: Walk, e: ir.Expr, g: Int, given: List[Iv]) -> Walk {
+  let f = w.found
+  let passed = if w.counts {
+    let all = match f.passed.get(e.id) {
+      Some(old) => old.zip(given).map(fn(x: (Iv, Iv)) -> Iv { hull(x.0, x.1) }),
+      None => given,
+    }
+    f.passed.insert(e.id, all)
+  } else {
+    f.passed
+  }
+  finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls.insert(g, true), passed: passed })
+}
+
+// An array or `Bytes`, whose interval is that of its length.
+fn sized(t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => a == 6 || a == 7,
+  _ => false,
+}
+
+// An object with fields, whose `Int` fields are followed (`Ok(n)`, a struct,
+// a tuple).
+fn carrier(t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => a != 6 && a != 7,
+  _ => false,
+}
+
+// Whether a local of that type has an interval.
+fn follows(k: Known, l: Int, t: typeck.Ty) -> Bool = tracked(k, l) && (t == typeck.TyInt || carrier(t) || sized(t))
+
+// What an operation leaves when it does not fail; where it always fails,
+// what follows is not reached.
+fn leaves(w: Walk, st: State, v: Option[Iv]) -> (Walk, State, Iv) = match v {
+  Some(x) => (w, st, x),
+  None => (w, not_reached(), top()),
+}
+
+// Follows `e` from `st`: what holds after it, and the interval of its value.
+fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
+  let w = stepped(before)
+  if !st.live || w.steps > most_steps() {
+    return (w, st, top())
+  }
+  match e.kind {
+    ir.EInt(n) => (w, st, exact(n)),
+    ir.ELocal(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
+    ir.EMove(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
+    ir.EFloat | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
+    ir.EHole => (w, not_reached(), top()),
+    ir.ESet(l, v) => {
+      let (x, after, value) = follow(k, w, st, v)
+      (x, if after.live { with_known(after, l, if follows(k, l, v.ty) { value } else { top() }) } else { after }, top())
+    },
+    ir.EUnary("-", x) if x.ty == typeck.TyInt => {
+      let (y, after, a) = follow(k, w, st, x)
+      if !after.live {
+        return (y, after, top())
+      }
+      let o = negation(a)
+      leaves(prove(y, e, o.no_overflow, true, false), after, o.value)
+    },
+    ir.EUnary(_, x) => ignored(follow(k, w, st, x)),
+    ir.EBinary(op, l, r) if op == "&&" || op == "||" => {
+      let (x, after, _) = follow(k, w, st, l)
+      // `r` runs only when `l` did not decide.
+      let goes_on = op == "&&"
+      let (y, right, _) = follow(k, x, refined(k, l, goes_on, after), r)
+      (y, join(refined(k, l, !goes_on, after), right), top())
+    },
+    ir.EBinary(op, l, r) if l.ty == typeck.TyInt => {
+      let (x, one, a) = follow(k, w, st, l)
+      let (y, two, b) = follow(k, x, one, r)
+      match operation(op, a, b) {
+        Some(o) if two.live => {
+          let divides = op == "/" || op == "%"
+          leaves(prove(y, e, o.no_overflow, o.nonzero, divides && a.lo >= 0 && b.lo >= 1), two, o.value)
+        },
+        _ => (y, two, top()),
+      }
+    },
+    ir.EBinary(_, l, r) => {
+      let (x, one, _) = follow(k, w, st, l)
+      ignored(follow(k, x, one, r))
+    },
+    ir.EBlock(stmts, tail) => {
+      let (x, after, _) = follow_all(k, w, st, stmts)
+      match tail {
+        Some(t) => follow(k, x, after, t),
+        None => (x, after, top()),
+      }
+    },
+    ir.EIf(c, t, f) => {
+      let (x, after, _) = follow(k, w, st, c)
+      let (y, then, a) = follow(k, x, refined(k, c, true, after), t)
+      let start = refined(k, c, false, after)
+      let (z, els, b) = match f {
+        Some(other) => follow(k, y, start, other),
+        None => (y, start, top()),
+      }
+      (z, join(then, els), if then.live && els.live { hull(a, b) } else if then.live { a } else if els.live { b } else { top() })
+    },
+    ir.EWhile(c, body) => {
+      let (x, after) = follow_loop(k, w, st, c, body)
+      (x, after, top())
+    },
+    ir.EMatch(scrut, _, arms, _) => follow_match(k, w, st, scrut, arms),
+    ir.EReturn(None) => (w, not_reached(), top()),
+    ir.EReturn(Some(v)) => {
+      let (x, after, value) = follow(k, w, st, v)
+      (if after.live { returning(x, value) } else { x }, not_reached(), top())
+    },
+    ir.EBreak => (at_loop(w, fn(l: (State, State)) -> (State, State) { (join(l.0, st), l.1) }), not_reached(), top()),
+    ir.EContinue => (at_loop(w, fn(l: (State, State)) -> (State, State) { (l.0, join(l.1, st)) }), not_reached(), top()),
+    ir.ECaseRun(_, _, None) => (w, st, top()),
+    ir.ECaseRun(_, _, Some(v)) => ignored(follow(k, w, st, v)),
+    ir.EAssert(cond, values) => {
+      let (x, after, _) = follow(k, w, st, cond)
+      // The values are read on the way to failing.
+      let (y, _, _) = follow_all(k, x, refined(k, cond, false, after), values)
+      (y, refined(k, cond, true, after), top())
+    },
+    // Operations whose operands run once each, in order, when no operand
+    // writes a local: otherwise, as what is not modelled.
+    ir.ECall(g, xs) if no_writes(k, xs) => {
+      let (x, after, given) = follow_all(k, w, st, xs)
+      if after.live { (calling(x, e, g, given), after, returned_by(k, e, g, given)) } else { (x, after, top()) }
+    },
+    ir.EBuiltin(_, xs) if no_writes(k, xs) => {
+      let (x, after, _) = follow_all(k, w, st, xs)
+      (x, after, top())
+    },
+    ir.EAlloc(_, _, xs) if no_writes(k, xs) => {
+      let (x, after, given) = follow_all(k, w, st, xs)
+      let held = xs.zip(given).fold(no_int(), fn(all: Iv, f: (ir.Expr, Iv)) -> Iv { if f.0.ty == typeck.TyInt { hull(all, f.1) } else { all } })
+      (x, after, if after.live && carrier(e.ty) { held } else { top() })
+    },
+    ir.EOp("StrLen", _, xs) if no_writes(k, xs) => {
+      let (x, after, _) = follow_all(k, w, st, xs)
+      (x, after, length())
+    },
+    ir.EOp(name, _, xs) if no_writes(k, xs) => {
+      let (x, after, given) = follow_all(k, w, st, xs)
+      if after.live { follow_op(x, after, e, name, given) } else { (x, after, top()) }
+    },
+    ir.ELoad(x, _, _) if no_writes(k, Cons(x, Nil)) => ignored(follow(k, w, st, x)),
+    ir.EToStr(x) if no_writes(k, Cons(x, Nil)) => ignored(follow(k, w, st, x)),
+    ir.ETask("each", _, Cons(chan, Cons(body, _))) => {
+      let (x, after, _) = follow(k, w, st, chan)
+      if !after.live {
+        return (x, after, top())
+      }
+      // The body runs any number of times: it starts with what it writes
+      // forgotten, and its `break`s are its own.
+      let start = forgotten(after, written(body))
+      let (y, _, _) = follow(k, looping(x, Cons((not_reached(), not_reached()), x.loops)), start, body)
+      (looping(y, x.loops), start, top())
+    },
+    // What is not modelled: each part starts from what holds before, with
+    // every local written anywhere in `e` forgotten. That holds whatever ran
+    // before it, and however often, and so does what follows.
+    _ => {
+      let start = if k.writes.at(e.id) { forgotten(st, written(e)) } else { st }
+      (ir.over(e, w, fn(now: Walk, x: ir.Expr) -> Walk { follow(k, now, start, x).0 }), start, top())
+    },
+  }
+}
+
+fn ignored(x: (Walk, State, Iv)) -> (Walk, State, Iv) = (x.0, x.1, top())
+
+fn no_writes(k: Known, xs: List[ir.Expr]) -> Bool = xs.all(fn(x: ir.Expr) -> Bool { !k.writes.at(x.id) })
+
+// `xs` in order, and the interval of each.
+fn follow_all(k: Known, w: Walk, st: State, xs: List[ir.Expr]) -> (Walk, State, List[Iv]) = match xs {
+  Cons(x, rest) => {
+    let (one, after, v) = follow(k, w, st, x)
+    let (all, end, vs) = follow_all(k, one, after, rest)
+    (all, end, Cons(v, vs))
+  },
+  Nil => (w, st, Nil),
+}
+
+fn at_loop(w: Walk, f: fn((State, State)) -> (State, State)) -> Walk = match w.loops {
+  Cons(l, rest) => looping(w, Cons(f(l), rest)),
+  Nil => w,
+}
+
+// The length of an array in `v`: an empty interval is in code not reached.
+fn length_in(v: Iv) -> Iv = if v.lo >= 0 && v.lo <= v.hi { v } else { top() }
+
+fn not_below_zero(n: Iv) -> Iv = iv(max_of(n.lo, 0), max_of(n.hi, 0))
+
+// An operation on operands in `given`.
+fn follow_op(w: Walk, st: State, e: ir.Expr, name: String, given: List[Iv]) -> (Walk, State, Iv) {
+  let first = length_in(given.get(0).unwrap_or(top()))
+  let second = given.get(1).unwrap_or(top())
+  match name {
+    "ArrayLen" => (w, st, meet(first, length()).unwrap_or(length())),
+    "ArrayGet" | "ArraySet" => {
+      let inside = !is_top(first) && second.lo >= 0 && second.hi < first.lo
+      (prove(w, e, inside, true, false), st, if name == "ArraySet" { first } else { top() })
+    },
+    "ArrayPush" => (w, st, grown(first, 1)),
+    "ArrayPop" => (w, st, grown(first, -1)),
+    "ArrayFill" => (w, st, not_below_zero(second)),
+    // `(capacity)`, empty, or a literal `(n, x0, ...)`.
+    "ArrayNew" if sized(e.ty) => (w, st, exact(given.len() - 1)),
+    "NumCharToInt" => (w, st, length()),
+    _ if is_shift(name) => {
+      // Past one that has a check, the amount is within 0 to 63.
+      let done = prove(w, e, second.lo >= 0 && second.hi <= 63, true, false)
+      (done, st, match meet(second, iv(0, 63)) {
+        Some(n) => shifted(name, given.get(0).unwrap_or(top()), n),
+        None => top(),
+      })
+    },
+    _ => (w, st, wrapping(name, given)),
+  }
+}
+
+// The interval of what the call `e` of `g` gives.
+fn returned_by(k: Known, e: ir.Expr, g: Int, given: List[Iv]) -> Iv {
+  let v = k.returns.at(g)
+  if sized(e.ty) {
+    let n = length_in(v)
+    match k.fills.at(g).and_then(fn(i: Int) -> Option[Iv] { given.get(i) }) {
+      Some(filled) => meet(not_below_zero(filled), n).unwrap_or(n),
+      None => n,
+    }
+  } else if e.ty == typeck.TyInt && is_none(v) {
+    top()
+  } else if e.ty == typeck.TyInt || carrier(e.ty) {
+    v
+  } else {
+    top()
+  }
+}
+
+fn follow_match(k: Known, before: Walk, from: State, scrut: ir.Expr, arms: List[ir.Arm]) -> (Walk, State, Iv) {
+  let (start, st, s) = follow(k, before, from, scrut)
+  if !st.live {
+    return (start, st, top())
+  }
+  // The local that is matched on, for an arm's `Int` pattern to narrow. A
+  // guard that writes it would make it differ in the arms after.
+  let matched = match scrut.kind {
+    ir.ELocal(l) if scrut.ty == typeck.TyInt && tracked(k, l) && arms.all(fn(a: ir.Arm) -> Bool {
+      match a.guard {
+        Some(g) => !k.writes.at(g.id) || !written(g).contains(l),
+        None => true,
+      }
+    }) => Some(l),
+    _ => None,
+  }
+  var w = start
+  var next = st
+  var out = not_reached()
+  var result: Option[Iv] = None
+  for arm in arms {
+    var here = bound(k, next, arm.pat, scrut.ty, s, matched)
+    match arm.guard {
+      Some(g) => {
+        let (x, after, _) = follow(k, w, here, g)
+        w = x
+        // A guard that does not hold goes on to the next arm.
+        next = join(next, refined(k, g, false, after))
+        here = refined(k, g, true, after)
+      },
+      None => {},
+    }
+    let (y, end, v) = follow(k, w, here, arm.body)
+    w = y
+    if end.live {
+      result = Some(match result {
+        Some(r) => hull(r, v),
+        None => v,
+      })
+    }
+    out = join(out, end)
+  }
+  (w, out, result.unwrap_or(top()))
+}
+
+// What holds in an arm whose pattern fits a value of type `t` in `s`.
+fn bound(k: Known, st: State, p: typeck.TPat, t: typeck.Ty, s: Iv, matched: Option[Int]) -> State = match p {
+  typeck.QInt(n) if !holds(s, n) => not_reached(),
+  typeck.QInt(n) => match matched {
+    Some(l) => narrowed(st, l, exact(n)),
+    None => st,
+  },
+  typeck.QBind(l) => with_known(st, l, if t == typeck.TyInt && tracked(k, l) { s } else { top() }),
+  // An `Int` field of the object that is matched on.
+  typeck.QCtor(_, fields) => fields.fold(st, fn(now: State, f: (typeck.TPat, typeck.Ty)) -> State {
+    match f.0 {
+      typeck.QBind(l) => with_known(now, l, if f.1 == typeck.TyInt && tracked(k, l) && carrier(t) && !is_none(s) { s } else { top() }),
+      _ => now,
+    }
+  }),
+  _ => st,
+}
+
+fn follow_loop(k: Known, before: Walk, entry: State, cond: ir.Expr, body: ir.Expr) -> (Walk, State) {
+  // A counter that comes in below `run_steps` stays below what it came in
+  // with plus `run_steps`: each step adds at most 1.
+  let caps = counters(cond, body).filter(fn(l: Int) -> Bool { tracked(k, l) && entry.vars.contains(l) && known(entry, l).hi < run_steps() }).map(fn(l: Int) -> (Int, Int) { (l, known(entry, l).hi + (run_steps() - 1)) })
+  var w = counting(before, false)
+  var head = entry
+  var settled = false
+  for n in 0..most_rounds() {
+    let (x, back, _) = round(k, w, head, cond, body)
+    w = x
+    // The first rounds only join: a value that a round makes anew from
+    // itself (`x = (x * a + c) % m`) is within its bounds after one, and one
+    // that is given that value after two, where taking a bound that moved
+    // all the way would lose them.
+    let joined = join(head, back)
+    let next = caps.fold(if n < plain_rounds() { joined } else { widened(head, joined) }, fn(now: State, cap: (Int, Int)) -> State {
+      let v = known(now, cap.0)
+      if now.vars.contains(cap.0) && v.hi > cap.1 { with_known(now, cap.0, iv(v.lo, cap.1)) } else { now }
+    })
+    if same_state(next, head) {
+      settled = true
+      break
+    }
+    head = next
+  }
+  if !settled {
+    head = forgotten(forgotten(entry, written(cond)), written(body))
+  }
+  let (done, _, exit) = round(k, counting(w, before.counts), head, cond, body)
+  (done, exit)
+}
+
+// One round of a loop from `head`: what holds where it goes back, and where
+// it leaves.
+fn round(k: Known, w: Walk, head: State, cond: ir.Expr, body: ir.Expr) -> (Walk, State, State) {
+  let (x, after, _) = follow(k, w, head, cond)
+  let around = x.loops
+  let (y, end, _) = follow(k, looping(x, Cons((not_reached(), not_reached()), around)), refined(k, cond, true, after), body)
+  let (breaks, continues) = y.loops.get(0).unwrap_or((not_reached(), not_reached()))
+  (looping(y, around), join(end, continues), join(refined(k, cond, false, after), breaks))
+}
+
+// Follows `f`, with its arguments in `given` where that is known.
+fn follow_fn(f: ir.Fn, returns: Array[Iv], fills: Array[Option[Int]], given: Array[Iv]) -> Found {
+  let writes = ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 })
+  let k = Known { returns: returns, fills: fills, hidden: hidden(f), writes: writes }
+  var st = knows_nothing()
+  for (l, v) in given.enumerate() {
+    if (f.locals.at(l) == typeck.TyInt || sized(f.locals.at(l))) && tracked(k, l) {
+      st = with_known(st, l, v)
+    }
+  }
+  var w = Walk { found: Found { proved: Array.filled(f.size, -1), returned: no_int(), calls: Map.new(), passed: Map.new() }, counts: true, loops: Nil, steps: 0 }
+  // `requires` is checked before the body runs.
+  for c in f.needs {
+    let (x, after, _) = follow(k, w, st, c)
+    w = x
+    st = refined(k, c, true, after)
+  }
+  let (x, after, value) = follow(k, w, st, f.body)
+  w = if after.live { returning(x, value) } else { x }
+  for c in f.promises {
+    w = follow(k, w, knows_nothing(), c).0
+  }
+  let out = w.found
+  if w.steps > most_steps() {
+    return Found { proved: Array.filled(f.size, -1), returned: top(), calls: out.calls, passed: Map.new() }
+  }
+  // One that never returns has no value to speak of.
+  let nothing = is_none(out.returned) && (f.ret == typeck.TyInt || sized(f.ret))
+  Found { proved: out.proved, returned: if nothing { top() } else { out.returned }, calls: out.calls, passed: out.passed }
+}

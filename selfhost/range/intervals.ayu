@@ -1,0 +1,299 @@
+// Intervals of `Int`s, and what the operations make of them, as
+// `src/range.rs` does. Where that works with 128 bits, this keeps whether a
+// result is out of an `Int`'s range, and on which side (`Wide`).
+
+// The values an `Int` may have: `lo` to `hi`, both included.
+struct Iv derives Eq {
+  lo: Int
+  hi: Int
+}
+
+fn lowest() -> Int = -9223372036854775807 - 1
+
+fn highest() -> Int = 9223372036854775807
+
+fn iv(lo: Int, hi: Int) -> Iv = Iv { lo: lo, hi: hi }
+
+// Any value.
+fn top() -> Iv = iv(lowest(), highest())
+
+// The interval of a value with no `Int` in it: the hull of it and another is
+// the other.
+fn no_int() -> Iv = iv(highest(), lowest())
+
+fn exact(n: Int) -> Iv = iv(n, n)
+
+fn is_top(a: Iv) -> Bool = a == top()
+
+fn is_none(a: Iv) -> Bool = a.lo > a.hi
+
+// A length (of a string or an array) or a code point: Wasm memory is 32-bit.
+fn length() -> Iv = iv(0, 4294967295)
+
+fn min_of(a: Int, b: Int) -> Int = if a < b { a } else { b }
+
+fn max_of(a: Int, b: Int) -> Int = if a > b { a } else { b }
+
+fn meet(a: Iv, b: Iv) -> Option[Iv] {
+  let both = iv(max_of(a.lo, b.lo), min_of(a.hi, b.hi))
+  if is_none(both) { None } else { Some(both) }
+}
+
+fn hull(a: Iv, b: Iv) -> Iv = iv(min_of(a.lo, b.lo), max_of(a.hi, b.hi))
+
+fn holds(a: Iv, n: Int) -> Bool = a.lo <= n && n <= a.hi
+
+// ------------------------------------------------------------ wide results
+
+// The result of an operation: `n`, or beyond an `Int`, below (`side` -1) or
+// above (1) all of them.
+struct Wide {
+  side: Int
+  n: Int
+}
+
+fn fit(n: Int) -> Wide = Wide { side: 0, n: n }
+
+fn beyond(below: Bool) -> Wide = if below { Wide { side: -1, n: lowest() } } else { Wide { side: 1, n: highest() } }
+
+fn wide_add(a: Int, b: Int) -> Wide {
+  let n = a.wrapping_add(b)
+  if a.bit_xor(n).bit_and(b.bit_xor(n)) < 0 { beyond(a < 0) } else { fit(n) }
+}
+
+fn wide_sub(a: Int, b: Int) -> Wide {
+  let n = a.wrapping_sub(b)
+  if a.bit_xor(b).bit_and(a.bit_xor(n)) < 0 { beyond(a < 0) } else { fit(n) }
+}
+
+fn wide_neg(a: Int) -> Wide = wide_sub(0, a)
+
+fn wide_mul(a: Int, b: Int) -> Wide {
+  if a == 0 || b == 0 {
+    return fit(0)
+  }
+  if a == -1 {
+    return wide_neg(b)
+  }
+  if b == -1 {
+    return wide_neg(a)
+  }
+  let n = a.wrapping_mul(b)
+  if n / b == a { fit(n) } else { beyond(a < 0 != (b < 0)) }
+}
+
+// `a / b`, rounded toward 0, for a `b` that is not 0.
+fn wide_div(a: Int, b: Int) -> Wide = if b == -1 { wide_neg(a) } else { fit(a / b) }
+
+// `a * 2^n`, for `n` in 0 to 63.
+fn wide_shift(a: Int, n: Int) -> Wide = if n < 63 {
+  wide_mul(a, 1.shift_left(n))
+} else if a == 0 {
+  fit(0)
+} else if a == -1 {
+  fit(lowest())
+} else {
+  beyond(a < 0)
+}
+
+fn below(a: Wide, b: Wide) -> Bool = a.side < b.side || a.side == b.side && a.n < b.n
+
+// The part of `lo` to `hi` that an `Int` can hold: `None` when no part can.
+fn clamp(lo: Wide, hi: Wide) -> Option[Iv] = if lo.side > 0 || hi.side < 0 || lo.n > hi.n { None } else { Some(iv(lo.n, hi.n)) }
+
+fn fits(lo: Wide, hi: Wide) -> Bool = lo.side == 0 && hi.side == 0
+
+// The smallest and the largest of `f` at the corners of two intervals.
+fn corners(a: Iv, b: Iv, f: fn(Int, Int) -> Wide) -> (Wide, Wide) {
+  let first = f(a.lo, b.lo)
+  [f(a.lo, b.hi), f(a.hi, b.lo), f(a.hi, b.hi)].fold((first, first), fn(ends: (Wide, Wide), x: Wide) -> (Wide, Wide) {
+    let (lo, hi) = ends
+    (if below(x, lo) { x } else { lo }, if below(hi, x) { x } else { hi })
+  })
+}
+
+// What `lo` to `hi` is where it wraps around outside an `Int`'s range.
+fn or_any(ends: (Wide, Wide)) -> Iv {
+  let (lo, hi) = ends
+  if fits(lo, hi) { clamp(lo, hi).unwrap_or(top()) } else { top() }
+}
+
+// -------------------------------------------------------------- operations
+
+// What an `Int` operation gives and what cannot go wrong in it.
+struct Operation {
+  // The result when it does not fail: `None` when it always fails.
+  value: Option[Iv]
+  no_overflow: Bool
+  nonzero: Bool
+}
+
+// `-a`, which overflows for the smallest `Int`.
+fn negation(a: Iv) -> Operation {
+  let (lo, hi) = (wide_neg(a.hi), wide_neg(a.lo))
+  Operation { value: clamp(lo, hi), no_overflow: fits(lo, hi), nonzero: true }
+}
+
+// `a op b` for `+`, `-`, `*`, `/` and `%`; `None` for a comparison.
+fn operation(op: String, a: Iv, b: Iv) -> Option[Operation] = match op {
+  "+" => Some(plain(wide_add(a.lo, b.lo), wide_add(a.hi, b.hi))),
+  "-" => Some(plain(wide_sub(a.lo, b.hi), wide_sub(a.hi, b.lo))),
+  "*" => {
+    let (lo, hi) = corners(a, b, wide_mul)
+    let o = plain(lo, hi)
+    let by = if a.lo == a.hi { a.lo } else if b.lo == b.hi { b.lo } else { 0 }
+    // The last of the values an `Int` can hold may be no multiple.
+    Some(Operation { value: o.value.and_then(fn(v: Iv) -> Option[Iv] { multiples(v, by) }), no_overflow: o.no_overflow, nonzero: true })
+  },
+  "/" => Some(divided(a, b, quotient(a, b))),
+  "%" => Some(divided(a, b, remainder(a, b))),
+  _ => None,
+}
+
+fn plain(lo: Wide, hi: Wide) -> Operation = Operation { value: clamp(lo, hi), no_overflow: fits(lo, hi), nonzero: true }
+
+// The multiples of `by` in `v`: a product by a constant is one (`i * 64` is
+// at most the largest `Int` less 63, so adding 63 to it cannot overflow).
+fn multiples(v: Iv, by: Int) -> Option[Iv] {
+  if by == 0 || by == lowest() {
+    return Some(v)
+  }
+  let c = if by < 0 { -by } else { by }
+  let over = fn(n: Int) -> Int {
+    let r = n % c
+    if r < 0 { r + c } else { r }
+  }
+  let lo = if over(v.lo) == 0 { fit(v.lo) } else { wide_add(v.lo, c - over(v.lo)) }
+  clamp(lo, wide_sub(v.hi, over(v.hi)))
+}
+
+// The smallest `Int` divided by -1 overflows, and a divisor of 0 fails.
+fn divided(a: Iv, b: Iv, value: Option[Iv]) -> Operation = Operation { value: value, no_overflow: !(holds(a, lowest()) && holds(b, -1)), nonzero: !holds(b, 0) }
+
+// The parts of a divisor that are not 0: the negative and the positive.
+fn nonzero_parts(b: Iv) -> List[Iv] {
+  let positive = if b.hi >= 1 { Cons(iv(max_of(b.lo, 1), b.hi), Nil) } else { Nil }
+  if b.lo <= -1 { Cons(iv(b.lo, min_of(b.hi, -1)), positive) } else { positive }
+}
+
+// Division rounds toward 0, and goes one way in each operand where the
+// divisor keeps its sign, so the corners bound it.
+fn quotient(a: Iv, b: Iv) -> Option[Iv] = match nonzero_parts(b) {
+  Nil => None,
+  Cons(p, rest) => {
+    let (lo, hi) = rest.fold(corners(a, p, wide_div), fn(ends: (Wide, Wide), q: Iv) -> (Wide, Wide) {
+      let (l, h) = corners(a, q, wide_div)
+      (if below(l, ends.0) { l } else { ends.0 }, if below(ends.1, h) { h } else { ends.1 })
+    })
+    clamp(lo, hi)
+  },
+}
+
+// A remainder is smaller than the divisor, no larger than the dividend, and
+// has the dividend's sign.
+fn remainder(a: Iv, b: Iv) -> Option[Iv] {
+  let parts = nonzero_parts(b)
+  if parts.is_empty() {
+    return None
+  }
+  // The largest size of a divisor, less 1.
+  let size = fn(n: Int) -> Int { if n < 0 { -(n + 1) } else { n - 1 } }
+  let most = parts.fold(0, fn(m: Int, p: Iv) -> Int { max_of(m, max_of(size(p.lo), size(p.hi))) })
+  let lo = if a.lo >= 0 { 0 } else { max_of(-most, a.lo) }
+  let hi = if a.hi <= 0 { 0 } else { min_of(most, a.hi) }
+  clamp(fit(lo), fit(hi))
+}
+
+// `a` shifted by an amount in `n`, within 0 to 63. A shift left is a product
+// by a power of two where it drops no bits. A shift right rounds down: it
+// grows with `a`, and moves toward 0 or -1 with the amount.
+fn shifted(op: String, a: Iv, n: Iv) -> Iv = match op {
+  "NumShiftLeft" => or_any(corners(a, n, wide_shift)),
+  "NumShiftRight" => or_any(corners(a, n, fn(x: Int, k: Int) -> Wide { fit(x.shift_right(k)) })),
+  "NumShiftRightUnsigned" if a.lo >= 0 => or_any(corners(a, n, fn(x: Int, k: Int) -> Wide { fit(x.shift_right(k)) })),
+  // A negative `a` is a large unsigned number: at most what is left of 64
+  // bits.
+  "NumShiftRightUnsigned" if n.lo >= 1 => iv(0, (-1).shift_right_unsigned(n.lo)),
+  _ => top(),
+}
+
+fn is_shift(op: String) -> Bool = op == "NumShiftLeft" || op == "NumShiftRight" || op == "NumShiftRightUnsigned"
+
+// The bits up to the highest one of `n` (not negative), all set.
+fn ones_to(n: Int) -> Int = if n == 0 { 0 } else { (-1).shift_right_unsigned(n.leading_zeros()) }
+
+// The value of a numeric operation: the `wrapping_` ones are exact where they
+// do not wrap, and the bit ones are bounded: `x.bit_and(255)` is in 0 to 255
+// whatever `x` is.
+fn wrapping(op: String, xs: List[Iv]) -> Iv = match (op, xs) {
+  // A mask that is not negative keeps no bit it does not have.
+  ("NumBitAnd", Cons(a, Cons(b, Nil))) if a.lo >= 0 || b.lo >= 0 => iv(0, if a.lo < 0 { b.hi } else if b.lo < 0 { a.hi } else { min_of(a.hi, b.hi) }),
+  ("NumBitOr", Cons(a, Cons(b, Nil))) if a.lo >= 0 && b.lo >= 0 => iv(max_of(a.lo, b.lo), ones_to(max_of(a.hi, b.hi))),
+  ("NumBitXor", Cons(a, Cons(b, Nil))) if a.lo >= 0 && b.lo >= 0 => iv(0, ones_to(max_of(a.hi, b.hi))),
+  // `-x - 1`, which always fits.
+  ("NumBitNot", Cons(a, Nil)) => iv(a.hi.bit_not(), a.lo.bit_not()),
+  ("NumCountOnes", _) => iv(0, 64),
+  ("NumLeadingZeros", _) => iv(0, 64),
+  ("NumTrailingZeros", _) => iv(0, 64),
+  // A 32-bit word, unsigned.
+  ("NumRotateRight32", _) => length(),
+  ("NumRotateLeft32", _) => length(),
+  ("NumWrappingAdd", Cons(a, Cons(b, Nil))) => or_any((wide_add(a.lo, b.lo), wide_add(a.hi, b.hi))),
+  ("NumWrappingSub", Cons(a, Cons(b, Nil))) => or_any((wide_sub(a.lo, b.hi), wide_sub(a.hi, b.lo))),
+  ("NumWrappingMul", Cons(a, Cons(b, Nil))) => or_any(corners(a, b, wide_mul)),
+  ("NumWrappingNeg", Cons(a, Nil)) => or_any((wide_neg(a.hi), wide_neg(a.lo))),
+  _ => top(),
+}
+
+// The length of an array of length `n` after one is pushed (`by` 1) or
+// popped (`by` -1, and nothing taken from an empty one).
+fn grown(n: Iv, by: Int) -> Iv {
+  if n.lo < 0 {
+    return top()
+  }
+  let end = fn(x: Int) -> Wide {
+    let y = wide_add(x, by)
+    if y.n < 0 { fit(0) } else { y }
+  }
+  clamp(end(n.lo), end(n.hi)).unwrap_or(top())
+}
+
+// The largest `r` with `r * r <= n`, for an `n` that is not negative.
+fn square_root(n: Int) -> Int {
+  let most = fn(r: Int) -> Bool {
+    let s = wide_mul(r, r)
+    s.side == 0 && s.n <= n
+  }
+  var r = n.to_float().sqrt().to_int()
+  while !most(r) {
+    r = r - 1
+  }
+  while most(r + 1) {
+    r = r + 1
+  }
+  r
+}
+
+test "results out of range" {
+  assert(wide_add(highest(), 1).side == 1)
+  assert(wide_add(lowest(), -1).side == -1)
+  assert(wide_sub(0, lowest()).side == 1)
+  assert(wide_mul(lowest(), -1).side == 1)
+  assert(wide_mul(lowest(), 2).side == -1)
+  assert_eq(wide_mul(lowest(), 1).n, lowest())
+  assert_eq(wide_shift(-1, 63).n, lowest())
+  assert(wide_shift(1, 63).side == 1)
+}
+
+test "operations on intervals" {
+  let value = fn(op: String, a: Iv, b: Iv) -> Iv { operation(op, a, b).and_then(fn(o: Operation) -> Option[Iv] { o.value }).unwrap_or(no_int()) }
+  assert(value("*", top(), exact(64)) == iv(lowest(), highest() - 63))
+  assert(value("/", iv(-7, 9), iv(-2, 2)) == iv(-9, 9))
+  assert(value("%", iv(-7, 900), exact(10)) == iv(-7, 9))
+  assert(value("/", top(), exact(0)) == no_int())
+  assert(shifted("NumShiftLeft", iv(0, 3), iv(0, 2)) == iv(0, 12))
+  assert(shifted("NumShiftRightUnsigned", top(), iv(60, 63)) == iv(0, 15))
+  assert_eq(square_root(highest()), 3037000499)
+  assert_eq(square_root(24), 4)
+  assert(grown(iv(0, 3), -1) == iv(0, 2))
+}

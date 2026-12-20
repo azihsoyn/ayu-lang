@@ -1715,6 +1715,7 @@ fn rust_bodies(path: &Path, stage: &str) -> String {
             "instances" => ayu::typeck::instances(&program),
             "linked" => ayu::typeck::linked(&program),
             "counted" => ayu::typeck::counted(&program),
+            "ranges" => ayu::typeck::ranges(&program),
             _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
         }
     });
@@ -1769,7 +1770,7 @@ fn every_package() -> String {
     imports.concat()
 }
 
-/// What `stage` (`instances`, `linked` or `counted`) prints of `files`, compared: the
+/// What `stage` (`instances`, `linked`, `counted` or `ranges`) prints of `files`, compared: the
 /// functions each program comes to run, in whichever order, and their bodies
 /// (in `instances` those of the generic ones).
 fn compare_instances(
@@ -1778,6 +1779,7 @@ fn compare_instances(
 ) -> (Vec<String>, usize, BTreeMap<String, usize>) {
     let ours = match stage {
         "counted" => run_selfhost("perceus", &[], files),
+        "ranges" => run_selfhost("range", &[], files),
         _ => run_selfhost("typeck", &[stage], files),
     };
     assert_eq!(ours.len(), files.len());
@@ -1888,6 +1890,27 @@ fn counted_programs_agree() {
     println!("{same} counted functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(same >= 60300, "only {same} functions agree");
+}
+
+/// What cannot fail in each function (`src/range.rs` and `selfhost/range`). The number only grows.
+#[test]
+fn ranges_agree() {
+    let check = || {
+        with_case_files("ranges", &[&every_package()], |files| {
+            let all = [&repository_files()[..], files].concat();
+            compare_instances(&all, "ranges")
+        })
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} functions' ranges agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 7000, "only {same} functions agree");
 }
 
 /// The functions of the standard packages and the prelude, in a program that

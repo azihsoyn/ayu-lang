@@ -6,6 +6,8 @@ import "parser"
 import "typeck"
 
 pub struct Expr {
+  // Its number in its function, once `numbered` has given it one.
+  id: Int
   kind: Node
   ty: typeck.Ty
   span: parser.Span
@@ -91,6 +93,8 @@ pub struct Fn {
   promises: List[Expr]
   result_at: Option[Int]
   body: Expr
+  // How many expressions it has, once they have numbers.
+  size: Int
   // Which locals hold a value without a reference of their own; empty when
   // none do.
   borrowed: Array[Bool]
@@ -109,7 +113,7 @@ pub fn field_base(tag: Option[Int]) -> Int = if tag.is_some() { 8 } else { 0 }
 
 pub fn slot() -> Int = 8
 
-pub fn unit_at(s: parser.Span) -> Expr = Expr { kind: EUnit, ty: typeck.TyUnit, span: s }
+pub fn unit_at(s: parser.Span) -> Expr = Expr { id: 0, kind: EUnit, ty: typeck.TyUnit, span: s }
 
 // What `rewrite` gives for a node: the state after it, and the node.
 fn each_of[S](xs: List[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, List[Expr]) {
@@ -242,7 +246,7 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
     },
     EInt(_) | EFloat | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
   }
-  (after, Expr { kind: kind, ty: e.ty, span: e.span })
+  (after, Expr { id: e.id, kind: kind, ty: e.ty, span: e.span })
 }
 
 // What `f` makes of the expressions directly inside `e`, one after another.
@@ -308,4 +312,55 @@ pub fn managed(t: typeck.Ty) -> Bool = match t {
   typeck.TyFn(_, _, _) => true,
   typeck.TyAdt(a, _) => a != 3 && a != 4,
   _ => false,
+}
+
+// Every tree of a function: its contracts and its body.
+pub fn roots(f: Fn) -> List[Expr] = f.promises.fold(f.needs, fn(all: List[Expr], e: Expr) -> List[Expr] { all.append(e) }).append(f.body)
+
+// The program with a number for each expression, from 0 in each function, so
+// that what later stages find of one can be kept beside the trees.
+pub fn numbered(p: Program) -> Program = Program { globals: p.globals, funcs: p.funcs.map(number_fn) }
+
+fn number_fn(f: Fn) -> Fn {
+  let (a, needs) = each_of(f.needs, 0, number)
+  let (b, promises) = each_of(f.promises, a, number)
+  let (size, body) = number(b, f.body)
+  Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: size, borrowed: f.borrowed }
+}
+
+fn number(next: Int, e: Expr) -> (Int, Expr) {
+  let (after, x) = rewrite(e, next + 1, number)
+  (after, Expr { id: next, kind: x.kind, ty: x.ty, span: x.span })
+}
+
+// Which functions can run: those that the exports and the tests reach through
+// calls, spawns and closures. The others are checked, and not compiled.
+pub fn reachable(p: Program) -> Array[Bool] {
+  var live = p.funcs.map(fn(f: Fn) -> Bool { f.root })
+  var work = live.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 }).to_list()
+  while true {
+    let i = match work {
+      Cons(first, rest) => {
+        work = rest
+        first
+      },
+      Nil => break,
+    }
+    let next = roots(p.funcs.at(i)).fold(Nil, fn(all: List[Int], e: Expr) -> List[Int] { each(e, all, runs) })
+    for g in next {
+      if !live.at(g) {
+        live = live.set(g, true)
+        work = Cons(g, work)
+      }
+    }
+  }
+  live
+}
+
+// The functions that `e` may start, added to `all`.
+fn runs(all: List[Int], e: Expr) -> List[Int] = match e.kind {
+  ECall(g, _) => Cons(g, all),
+  ESpawn(g, _, _) => Cons(g, all),
+  EClosure(g, _, _) => Cons(g, all),
+  _ => all,
 }

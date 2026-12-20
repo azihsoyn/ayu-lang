@@ -20,7 +20,7 @@ pub fn optimize(p: ir.Program) -> ir.Program {
 
 fn with_body(f: ir.Fn, locals: Array[typeck.Ty], body: ir.Expr, needs: List[ir.Expr], promises: List[ir.Expr]) -> ir.Fn {
   let borrowed = if f.borrowed.is_empty() { f.borrowed } else { padded(f.borrowed, locals.len()) }
-  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, borrowed: borrowed }
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: f.size, borrowed: borrowed }
 }
 
 // Which locals own their value: parameters, variables, what patterns bind,
@@ -92,5 +92,5 @@ fn with_moves(params: Array[Array[Bool]], before: ir.Fn) -> ir.Fn {
     all = all.push(typeck.TyBool)
   }
   // (The locals added here are not in `borrowed`, which says nothing of them.)
-  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: all, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: body, borrowed: f.borrowed }
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: all, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: body, size: f.size, borrowed: f.borrowed }
 }

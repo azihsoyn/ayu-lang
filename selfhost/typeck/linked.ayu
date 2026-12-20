@@ -17,7 +17,7 @@ pub struct Linked {
   // The function's own name of that kind, for a closure too.
   owner: String
   closure: Option[Int]
-  // Called from outside the program: an export or a test.
+  // Called from outside the program: an export, a test or a test's case.
   root: Bool
   // How many of the locals are parameters (a closure's first is itself).
   params: Int
@@ -190,7 +190,7 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[
     name: name,
     owner: name,
     closure: None,
-    root: d.test_name.is_some() || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
+    root: d.test_name.is_some() || is_case(d.name) || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
     params: g.sigs.at(of.0).params.len(),
     locals: c.locals.map(fn(t: Ty) -> Ty { linked_type(k, t) }),
     named: names_of(c.named),

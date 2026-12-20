@@ -1406,12 +1406,16 @@ fn real_main() -> Result<()> {
             let mut record = None;
             let mut verify = false;
             let mut debug = None;
+            // `ayu dev`'s own, and so not in the usage: the module it built of
+            // the program (`dev::build_server`).
+            let mut built: Option<String> = None;
             for f in flags {
                 match f.split_once('=') {
                     None if f == "--debug" && !replaying => debug = Some(true),
                     None if f == "--release" && !replaying => debug = Some(false),
                     None if f == "--record" && !replaying => record = Some(None),
                     Some(("--record", file)) if !replaying => record = Some(Some(file.to_string())),
+                    Some(("--built", file)) if !replaying => built = Some(file.to_string()),
                     None if f == "--perf-map" => perf_map = true,
                     None if f == "--verify" && !replaying => verify = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
@@ -1489,7 +1493,10 @@ fn real_main() -> Result<()> {
                     counted: counts,
                     ..codegen::Options::default()
                 };
-                let wasm = compile_file(input, options, verify)?;
+                let wasm = match &built {
+                    Some(file) => std::fs::read(file).with_context(|| format!("reading {file}"))?,
+                    None => compile_file(input, options, verify)?,
+                };
                 match record {
                     None => {
                         ayu::runtime::handle_signals(|| {});

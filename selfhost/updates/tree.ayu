@@ -66,7 +66,7 @@ fn children(e: parser.Expr) -> Array[parser.Expr] = match e.kind {
 }
 
 // Whether `holds` is true of `e` or of anything in it.
-fn anywhere(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Bool = holds(e) || children(e).any(fn(c: parser.Expr) -> Bool { anywhere(c, holds) })
+pub fn anywhere(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Bool = holds(e) || children(e).any(fn(c: parser.Expr) -> Bool { anywhere(c, holds) })
 
 // Whether `e` names `x` anywhere.
 fn names(e: parser.Expr, x: String) -> Bool = anywhere(e, fn(s: parser.Expr) -> Bool { is_var(s, x) })
@@ -227,7 +227,7 @@ fn over_children[S](e: parser.Expr, s: S, f: fn(S, parser.Expr) -> (S, parser.Ex
 }
 
 // `e` with each expression directly inside it through `f`.
-fn map_children(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr = over_children(e, 0, fn(s: Int, x: parser.Expr) -> (Int, parser.Expr) { (s, f(x)) }).1
+pub fn map_children(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr = over_children(e, 0, fn(s: Int, x: parser.Expr) -> (Int, parser.Expr) { (s, f(x)) }).1
 
 // ----------------------------------------------------------------- reading
 

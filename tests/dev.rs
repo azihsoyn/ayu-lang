@@ -3,7 +3,7 @@
 //! entry that serves it, passes the rest on to the server, and tells the page
 //! to reload. On ports of this machine alone.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command};
@@ -160,6 +160,39 @@ fn an_api_alone_runs_again_on_each_save_that_checks() {
     until("the server to stop", || {
         get(port, "/api/hello").is_none().then_some(())
     });
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A save that does not check right after one that does: what was checked is
+/// what runs, and the files are not read again once the server before it is
+/// stopped.
+#[test]
+fn a_broken_save_right_after_a_good_one_stops_nothing() {
+    let port = free_port();
+    let dir = project("quick", port);
+    let mut dev = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["dev", "server/main.ayu"])
+        .current_dir(&dir)
+        .env("AYU_NO_CACHE", "1")
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(dev.stderr.take().unwrap()).lines();
+    let _dev = Dev(dev);
+    let answers = |says: &str| {
+        until(says, || {
+            get(port, "/api/hello").filter(|a| a.ends_with(&format!("\"hello {says}\"")))
+        })
+    };
+    answers("v1");
+    write_server(&dir, port, "v2");
+    // As soon as it says that it runs the server again.
+    let again = said.find(|l| l.as_ref().unwrap().contains("again"));
+    std::fs::write(dir.join("server/main.ayu"), "fn broken( {\n").unwrap();
+    assert!(again.is_some());
+    // The rest of what it says is read, so that it never waits to say it.
+    std::thread::spawn(move || said.for_each(drop));
+    answers("v2");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

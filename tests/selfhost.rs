@@ -2854,7 +2854,7 @@ pub fn run(n: Int) -> Int with Stdio {
   Cons("${100 / (n - bad)}", job(n - 1, bad))
 }
 fn size(n: Int, bad: Int) -> Int = job(n, bad).len()
-fn patient(n: Int) -> List[Int] with Spawn = if cancelled() { Nil } else { Cons(n, patient(n + 1)) }
+fn patient(n: Int) -> List[Int] with Spawn = if cancelled() || n == 1000 { Nil } else { Cons(n, patient(n + 1)) }
 fn waits() -> Int with Spawn { let xs = patient(0); if xs.len() >= 0 { 1 } else { 0 } }
 
 fn fine(n: Int) -> Int with Spawn {

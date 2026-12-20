@@ -27,33 +27,24 @@ const most_shared_pages: Int = 16384
 
 const trapped: String = "the task stopped on a Wasm trap (such as running out of stack)"
 
-fn uses_threads(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
-  ir.has(e, fn(x: ir.Expr) -> Bool {
-    match x.kind {
-      ir.ESpawn(_, _, _) => true,
-      // (Without tasks, nothing is cancelled.)
-      ir.ETask(name, _, _) => !name.starts_with("cancelled"),
-      _ => false,
-    }
-  })
-})
+fn uses_threads(e: ir.Expr) -> Bool = match e.kind {
+  ir.ESpawn(_, _, _) => true,
+  // (Without tasks, nothing is cancelled.)
+  ir.ETask(name, _, _) => !name.starts_with("cancelled"),
+  _ => false,
+}
 
-fn tells_failures(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
-  ir.has(e, fn(x: ir.Expr) -> Bool {
-    match x.kind {
-      ir.ETask("failure", _, _) => true,
-      _ => false,
-    }
-  })
-})
+fn tells_failures(e: ir.Expr) -> Bool = match e.kind {
+  ir.ETask("failure", _, _) => true,
+  _ => false,
+}
 
-fn spawned_in(fs: Array[ir.Fn]) -> Array[Int] = fs.fold([], fn(all: Array[Int], f: ir.Fn) -> Array[Int] {
-  ir.each(f.body, all, fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
-    match x.kind {
-      ir.ESpawn(g, _, _) if !now.contains(g) => now.push(g),
-      _ => now,
-    }
-  })
+// The functions that the `spawn`s among `es` start.
+fn spawned_in(es: Array[ir.Expr]) -> Array[Int] = es.fold([], fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
+  match x.kind {
+    ir.ESpawn(g, _, _) if !now.contains(g) => now.push(g),
+    _ => now,
+  }
 })
 
 // Whether a function has a school to end: only a `spawn`, a `school` block

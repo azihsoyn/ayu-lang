@@ -75,7 +75,7 @@ fn fill(e: parser.Expr, holes: Array[parser.Expr]) -> parser.Expr = match e.kind
   _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { fill(c, holes) }),
 }
 
-fn with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
+pub fn with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
   name: f.name,
   generics: f.generics,
   bounds: f.bounds,

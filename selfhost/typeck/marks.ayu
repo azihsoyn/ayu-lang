@@ -1,0 +1,213 @@
+// `data-pii` (SPEC §10.4, "Personal data"), as `src/pii_mark.rs` puts it on
+// each element of markup that shows a `PII` or takes one typed, so that what
+// records the page can be told once, with the selector `[data-pii]`, what to
+// leave out.
+//
+// Only the type checker knows which `${...}` is a `PII`. So the checked
+// program says which elements need the attribute (`personal_elements`), they
+// get it as if it were written there (`marked`), and the program is checked
+// again.
+
+import "parser"
+import "updates"
+
+// An element is known by the function it is in and where it is. (Two files
+// may hold an element at the same line and column.)
+fn element_key(f: parser.FnDecl, at: parser.Span) -> String = "${f.package} ${last_part(f.name)} ${f.span.line}:${f.span.col} ${at.line}:${at.col}"
+
+// What the parser reads a `${...}` that may hold a `PII` into.
+fn is_hole(g: Globals, f: Int) -> Bool = ["std/html.nodes", "std/html.value_of", "std/html.on_typed"].contains(g.sigs.at(f).decl.name)
+
+// A form read as a type (`ayu:onform`).
+fn is_form(g: Globals, f: Int) -> Bool = g.sigs.at(f).decl.name == "std/html.on_form"
+
+// Whether `targs`, the type arguments of a call of `f`, make it a `${...}`
+// that holds a `PII`: the last is the type of what it holds. Which input of a
+// form takes a `PII` is the page's to say, so the form is marked.
+fn is_personal_hole(g: Globals, f: Int, targs: List[Ty]) -> Bool = match targs.to_array().last() {
+  Some(t) => is_hole(g, f) && shown(g, t) == "PII[String]" || is_form(g, f) && has_personal(g, t),
+  None => false,
+}
+
+// Whether a value of type `t` holds a `PII`.
+fn has_personal(g: Globals, t: Ty) -> Bool {
+  var types = [t]
+  // Those in `types`, as they are shown.
+  var seen = Map.new().insert(shown(g, t), true)
+  var k = 0
+  while k < types.len() {
+    match types.at(k) {
+      TyAdt(a, args) => {
+        let def = g.adts.at(a)
+        if shown(g, types.at(k)).starts_with("PII[") {
+          return true
+        }
+        let fields = match def.kind {
+          KStruct(fs) => fs.map(fn(f: (String, Ty)) -> Ty { f.1 }).to_array(),
+          KEnum(vs) => vs.fold([], fn(all: Array[Ty], v: VariantDef) -> Array[Ty] { all.concat(v.fields.to_array()) }),
+          _ => [],
+        }
+        for x in args.to_array().concat(fields.map(fn(f: Ty) -> Ty { subst(f, args) })) {
+          let name = shown(g, x)
+          if !seen.contains(name) {
+            seen = seen.insert(name, true)
+            types = types.push(x)
+          }
+        }
+      },
+      _ => {},
+    }
+    k = k + 1
+  }
+  false
+}
+
+// The elements of the program that hold a `PII` themselves, not in an
+// element inside them. A generic function's element is one of them if it is
+// for any of the types the program calls the function with.
+fn personal_elements(g: Globals, prelude_from: Int) -> Result[Map[String, Bool], Stop] {
+  var found: Map[String, Bool] = Map.new()
+  for ((f, _), c) in instances_of(g, prelude_from)? {
+    let d = g.sigs.at(f).decl
+    found = in_elements(g, d, c, c.body, None, found)
+    for k in c.closures {
+      found = in_elements(g, d, c, k.body, None, found)
+    }
+  }
+  Ok(found)
+}
+
+// Those of `e`, which is in the element `inside`, up to the elements in it.
+fn in_elements(g: Globals, d: parser.FnDecl, c: Checked, e: TExpr, inside: Option[String], found: Map[String, Bool]) -> Map[String, Bool] {
+  var within = inside
+  var now = found
+  match (e.kind, inside) {
+    (XCall(f, _, _), _) if g.sigs.at(f).decl.name == "std/html.element" => within = Some(element_key(d, e.span)),
+    (XCall(f, targs, _), Some(at)) if is_personal_hole(g, f, targs.map(fn(t: Ty) -> Ty { settled(c.vars, t) })) => now = now.insert(at, true),
+    // The body of a `$for` is a closure, whose holes are in the element
+    // around the `$for`. On its own, it is in none.
+    (XClosure(i, _, _), Some(_)) => now = in_elements(g, d, c, c.closures.at(i).body, inside, now),
+    _ => {},
+  }
+  let at = within
+  inside_of(e).fold(now, fn(all: Map[String, Bool], x: TExpr) -> Map[String, Bool] { in_elements(g, d, c, x, at, all) })
+}
+
+// Whether `attr`, of an element, is the attribute already.
+fn marks_already(attr: parser.Expr) -> Bool {
+  let args = match attr.kind {
+    parser.ECtor(_, Cons(x, _)) => match x.kind {
+      parser.ECtor("std/html.Prop", args) => args,
+      _ => return false,
+    },
+    parser.ECall(_, args) => args,
+    _ => return false,
+  }
+  match args {
+    Cons(x, _) => match x.kind {
+      parser.EStr(n) => n == "data-pii",
+      _ => false,
+    },
+    Nil => false,
+  }
+}
+
+// What the parser reads `data-pii` into.
+fn mark(at: parser.Span) -> parser.Expr {
+  let of = fn(k: parser.ExprKind) -> parser.Expr { parser.Expr { kind: k, span: at } }
+  of(parser.ECtor("Some", [of(parser.ECtor("std/html.Prop", [of(parser.EStr("data-pii")), of(parser.EStr(""))].to_list()))].to_list()))
+}
+
+fn marked_expr(f: parser.FnDecl, e: parser.Expr, at: Map[String, Bool]) -> parser.Expr {
+  let own = updates.map_children(e, fn(x: parser.Expr) -> parser.Expr { marked_expr(f, x, at) })
+  match own.kind {
+    parser.ECall("std/html.element", Cons(tag, Cons(attrs, rest))) if at.contains(element_key(f, e.span)) => match attrs.kind {
+      parser.EList(xs) if !xs.to_array().any(marks_already) => {
+        let more = parser.Expr { kind: parser.EList(xs.append(mark(e.span))), span: attrs.span }
+        parser.Expr { kind: parser.ECall("std/html.element", Cons(tag, Cons(more, rest))), span: own.span }
+      },
+      _ => own,
+    },
+    _ => own,
+  }
+}
+
+// The items with the attribute on each element at `at` that does not have
+// it.
+fn marked(items: List[parser.Item], at: Map[String, Bool]) -> List[parser.Item] {
+  let of_fn = fn(f: parser.FnDecl) -> parser.FnDecl { updates.with_body(f, marked_expr(f, f.body, at)) }
+  items.map(fn(i: parser.Item) -> parser.Item {
+    match i {
+      parser.FnItem(f) => parser.FnItem(of_fn(f)),
+      // A method's default body.
+      parser.TraitItem(t) => parser.TraitItem(parser.TraitDecl { name: t.name, about: t.about, prelude: t.prelude, generics: t.generics, public: t.public, package: t.package, methods: t.methods.map(of_fn), span: t.span }),
+      _ => i,
+    }
+  })
+}
+
+// Whether an element at `at` is without the attribute.
+fn lacks_marks(items: List[parser.Item], at: Map[String, Bool]) -> Bool {
+  let in_fn = fn(f: parser.FnDecl) -> Bool {
+    updates.anywhere(f.body, fn(e: parser.Expr) -> Bool {
+      match e.kind {
+        parser.ECall("std/html.element", Cons(_, Cons(attrs, _))) if at.contains(element_key(f, e.span)) => match attrs.kind {
+          parser.EList(xs) => !xs.to_array().any(marks_already),
+          _ => false,
+        },
+        _ => false,
+      }
+    })
+  }
+  items.to_array().any(fn(i: parser.Item) -> Bool {
+    match i {
+      parser.FnItem(f) => in_fn(f),
+      parser.TraitItem(t) => t.methods.to_array().any(in_fn),
+      _ => false,
+    }
+  })
+}
+
+// Whether a linked function is a `${...}` that holds a `PII`, or a form, which
+// may take one. (Its name is its number, then its type arguments:
+// `12[Msg, PII[String]]`.)
+fn shows_personal(g: Globals, f: Linked) -> Bool = match f.name.split_once("[") {
+  Some((n, targs)) => n.to_int().map(fn(i: Int) -> Bool { is_form(g, i) || targs.ends_with(", PII[String]]") && is_hole(g, i) }).unwrap_or(false),
+  None => false,
+}
+
+// The items of a page's main package with its elements marked, before its
+// updates are derived from them: those of `imported` are marked when the
+// program is checked. A program with an error is left for that check to
+// report.
+fn marked_page(main: List[parser.Item], imported: Array[parser.Item]) -> List[parser.Item] with Fs {
+  let all = imported.concat(main.to_array()).to_list().filter(fn(i: parser.Item) -> Bool {
+    match i {
+      parser.FnItem(f) => f.test_name.is_none(),
+      _ => true,
+    }
+  })
+  match personal_in(all) {
+    Some(at) => marked(main, at),
+    None => main,
+  }
+}
+
+fn personal_in(items: List[parser.Item]) -> Option[Map[String, Bool]] with Fs {
+  let own = match resolve_derived(items) {
+    Ok(own) => own,
+    Err(_) => return None,
+  }
+  let prelude = match read_prelude() {
+    Ok(p) => p,
+    Err(_) => return None,
+  }
+  let g = match declare_all(parser.Program { experimental: Nil, imports: Nil, items: own }, prelude) {
+    Ok(g) => g,
+    Err(_) => return None,
+  }
+  match personal_elements(g, prelude_starts(own)) {
+    Ok(at) => Some(at),
+    Err(_) => None,
+  }
+}

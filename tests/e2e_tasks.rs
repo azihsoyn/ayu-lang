@@ -1382,7 +1382,7 @@ fn block(n: Int) -> Result[Int, String] with Spawn {
 }
 fn unjoined(n: Int) -> Int with Spawn {
   spawn fib(n)
-  if n > 100 {
+  if n > 8 {
     return 1
   }
   n
@@ -1391,12 +1391,13 @@ fn unjoined(n: Int) -> Int with Spawn {
 pub fn main() -> Int with Spawn {
   let h = match handed(10) { Ok(v) => v, Err(_) => -1 }
   let b = match block(10) { Ok(v) => v, Err(_) => -1 }
-  h * 1000000 + b * 1000 + unjoined(7) + early(-1)
+  // (`unjoined` is given what takes each of its ways out.)
+  h * 1000000 + b * 1000 + unjoined(7) + unjoined(9) + early(-1)
 }
 "#;
     let wasm = wasm_no_trace(src);
-    // fib(10) + fib(11) = 144; fib(10) + 2 * fib(10) = 165.
-    assert_eq!(run(&wasm, "main", &[], false).unwrap().0, Some(144_165_007));
+    // fib(10) + fib(11) = 144; fib(10) + 2 * fib(10) = 165; 7 + 1 = 8.
+    assert_eq!(run(&wasm, "main", &[], false).unwrap().0, Some(144_165_008));
     let mut imports = 0;
     let mut names = Vec::new();
     let mut bodies = Vec::new();

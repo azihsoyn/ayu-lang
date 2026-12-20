@@ -6084,6 +6084,24 @@ impl Ctx<'_> {
         s.end();
     }
 
+    /// What the range analysis proves in the body of `f` written in place of
+    /// the call `e`, and there only.
+    fn ranges_in(&self, f: &TFunc, e: &TExpr) -> Ranges {
+        self.ranges.expanded(self.types, f, e, &|x: &TExpr| {
+            let at = (SiteKind::Overflow, x.span.file, x.span.line, x.span.col);
+            self.arith.contains_key(&at)
+        })
+    }
+
+    /// Which way `e`, an `if`, always goes, if the range analysis knows it.
+    /// (Not where `ayu why` writes down which way it went.)
+    fn decided(&self, e: &TExpr) -> Option<bool> {
+        if self.why.is_some() {
+            return None;
+        }
+        self.ranges.decided(e)
+    }
+
     /// The site of the `kind` check of the arithmetic `e`, if it has one: an
     /// operation the range analysis proved has none.
     fn arith_site(&self, kind: SiteKind, e: &TExpr) -> Option<u32> {
@@ -8771,6 +8789,9 @@ impl Ctx<'_> {
                 s.block(BlockType::Result(vt));
                 let depth = self.labels.depth.get() + 1;
                 self.labels.open(1);
+                // (Not followed again with this call's arguments, as one that
+                // returns a `Result` is: `json_write` of bench/ ran 5 to 8%
+                // slower with it, and nothing ran faster.)
                 let body = Ctx {
                     params: &callee.params,
                     locals: &callee.locals,
@@ -9491,6 +9512,15 @@ impl Ctx<'_> {
                 }
             }
             TExprKind::Block(stmts, tail) => self.block(s, stmts, tail.as_deref(), false),
+            TExprKind::If(_, then, els) if let Some(yes) = self.decided(e) => {
+                if let Some(arm) = if yes { Some(then) } else { els.as_ref() } {
+                    s.block(block_type(self.types, e.ty));
+                    self.labels.open(1);
+                    self.branch(s, arm, e.ty);
+                    self.labels.close(1);
+                    s.end();
+                }
+            }
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
                 let branch = self.why_branch(e, "if", crate::why::reads(cond), Types::BOOL);
@@ -11010,7 +11040,9 @@ impl Ctx<'_> {
             s.block(BlockType::FunctionType(self.ub_blocks[slots]));
             let depth = self.labels.depth.get() + 1;
             self.labels.open(1);
+            let ranges = self.ranges_in(f, e);
             let body = Ctx {
+                ranges: &ranges,
                 params: &f.params,
                 locals: &f.locals,
                 owners: &self.all_owners[g],
@@ -11512,6 +11544,9 @@ impl Ctx<'_> {
         }
         match &e.kind {
             TExprKind::Block(stmts, Some(t)) => self.block(s, stmts, Some(t), true),
+            TExprKind::If(_, then, Some(els)) if let Some(yes) = self.decided(e) => {
+                self.tail(s, if yes { then } else { els });
+            }
             TExprKind::If(cond, then, Some(els)) => {
                 self.expr(s, cond);
                 s.if_(BlockType::Empty);

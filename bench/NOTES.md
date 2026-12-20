@@ -24,8 +24,8 @@ bench/json/run.sh                               # JSON, in every language (json/
 ## What is measured
 
 The tables of README.md are the median of rounds of `--runs 15` on an arm64 laptop with 18
-cores, with no other builds or tests of ours running (2026-12-20): three rounds of the
-programs, six of JSON and seven of the tasks. The versions were Go 1.27.5, Node 26.15.1,
+cores, with no other builds or tests of ours running (2026-12-20, main at c9e3b736): three
+rounds of the programs, three of JSON and seven of the tasks. The versions were Go 1.27.5, Node 26.15.1,
 MoonBit 0.1.20261207, Rust 1.100.1, serde_json 1.0.157, simd-json 0.19.0, mimalloc
 0.1.52, and the `wasmtime` command 51.0.2. A round runs one language after the other, so a busy moment
 falls on one of them; the rounds are there for that.
@@ -73,8 +73,7 @@ slower.
   table written in Ayu, and in `words` the text around it.
 - **`lists`**: a linked list in every language, a cell for each element. Ayu's `map`
   and `filter` build theirs front to back in one pass, as the others do (SPEC §9).
-  The table of [README.md](README.md) is from before that, when they built it
-  backwards and then reversed it: `lists` takes 23% less time since. Its cells come
+  Before, they built it backwards and then reversed it, and `lists` took 33.9 ms. Its cells come
   from pages of one size, so a list built after others were freed still lies together
   in memory (SPEC §9; it took 73.2 ms before, the later rounds walking cells from all
   over the heap). A list is not the sequence to reach for, though: `arrays` is the same
@@ -172,6 +171,11 @@ Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain
 - `maps` and `words` use each language's built-in map, a hash table in all of them;
   `words` lists the words in order, which Ayu's `Map` does when it is walked and the
   others do by sorting.
+- Go's `arrays`, `lists` and `trees` were shown faster than they are until 2026-12-20
+  (7.1, 24.0 and 85.7 ms). The Go program held the JSON files in memory then, though these
+  three do not use them, and Go's collector runs less often the more a program holds. The
+  JSON programs are on their own now. The old program was run beside today's, with the
+  files and without them, and only with them has it the old times.
 - `results` is `(value, error)` in Go and a function that `raise`s in MoonBit (a
   `Result` returned by hand is slower there).
 
@@ -246,8 +250,8 @@ to Go's hand-split versions:
 
 | benchmark | what it does | ayu (ms) | go by hand (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: |
-| `csvcheck` | 100,000 CSV rows checked | 11.6 | **4.6** | 8.1 |
-| `topk` | the nearest of 50,000 vectors | 16.8 | **11.2** | 17.6 |
+| `csvcheck` | 100,000 CSV rows checked | 11.6 | **4.7** | 8.3 |
+| `topk` | the nearest of 50,000 vectors | 15.9 | **10.5** | 16.8 |
 
 ## Tasks and channels
 

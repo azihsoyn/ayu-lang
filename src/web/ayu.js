@@ -497,7 +497,7 @@ export async function start(source, mount, options = {}) {
       told(e).then(onFailure);
     }
   };
-  // The files picked in a file input (`onfile`), each read whole and handed
+  // The files picked in a file input (`ayu:onfile`), each read whole and handed
   // to its handler in order: how many bytes, its type and its name, a line
   // each, the name last; the module takes the bytes (`dom_take`).
   view.pick = async (handler, files) => {
@@ -1507,7 +1507,7 @@ function said(kind, e) {
  * What a form holds, for `html.form_of`: each input's name with its value, as
  * the browser would send it, and with `null` one it would leave out (a box
  * not checked), so that the app can tell it from an input the form has not.
- * Files are `onfile`'s.
+ * Files are `ayu:onfile`'s.
  */
 function formSaid(form, button) {
   if (typeof FormData !== "function" || !form?.elements) return "[]";

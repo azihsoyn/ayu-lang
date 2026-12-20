@@ -13,6 +13,10 @@ type Bounds = Vec<Vec<TraitRef>>;
 /// markup"); `attr` in std/html names the same ones.
 pub const URL_ATTRS: [&str; 6] = ["href", "xlink:href", "src", "data", "action", "formaction"];
 
+/// The words of Ayu's own in markup, which HTML does not have: written after
+/// `ayu:` (`ayu:oncheck=${Toggled}`), so that none reads as HTML's.
+const OWN_ATTRS: [&str; 3] = ["oncheck", "onfile", "onform"];
+
 /// The body of a trait method that has none: a hole no program can write.
 pub const TRAIT_NO_BODY: &str = " required";
 /// The body of `extern "module" fn ...`: a hole no program can write, named
@@ -3788,11 +3792,20 @@ impl Parser<'_> {
         let some = |e: Expr| mk(ExprKind::Ctor("Some".to_string(), vec![e]));
         // `ayu:` marks a word of Ayu's own, which HTML does not have.
         let own = name.strip_prefix("ayu:");
-        if name == "onform" || own.is_some_and(|n| n != "onform") {
+        let is_own = OWN_ATTRS.contains(&own.unwrap_or(&name));
+        if is_own && own.is_none() {
             return Err(CompileError::new(
                 span,
                 format!(
-                    "markup has no '{name}': Ayu's own attribute is `ayu:onform=${{...}}`, a form read as a type when it is sent"
+                    "markup has no '{name}': it is a word of Ayu's own, written `ayu:{name}=${{...}}`"
+                ),
+            ));
+        }
+        if !is_own && own.is_some() {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "markup has no '{name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile` and `ayu:onform`"
                 ),
             ));
         }

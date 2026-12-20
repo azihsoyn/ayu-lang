@@ -409,9 +409,8 @@ fn round(k: Known, w: Walk, head: State, cond: ir.Expr, body: ir.Expr) -> (Walk,
 }
 
 // Follows `f`, with its arguments in `given` where that is known.
-fn follow_fn(f: ir.Fn, returns: Array[Iv], fills: Array[Option[Int]], given: Array[Iv]) -> Found {
-  let writes = ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 })
-  let k = Known { returns: returns, fills: fills, hidden: hidden(f), writes: writes }
+fn follow_fn(f: ir.Fn, body: Body, returns: Array[Iv], fills: Array[Option[Int]], given: Array[Iv]) -> Found {
+  let k = Known { returns: returns, fills: fills, hidden: body.hidden, writes: body.writes }
   var st = knows_nothing()
   for (l, v) in given.enumerate() {
     if (f.locals.at(l) == typeck.TyInt || sized(f.locals.at(l))) && tracked(k, l) {

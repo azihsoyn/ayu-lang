@@ -120,3 +120,20 @@ fn last_of(e: ir.Expr) -> ir.Expr = match e.kind {
   ir.EBlock(_, Some(tail)) => last_of(tail),
   _ => e,
 }
+
+// What is the same each time a function is followed: its locals that the
+// compiler writes by itself, and whether the expression of each number writes
+// one.
+struct Body {
+  hidden: Array[Bool]
+  writes: Array[Bool]
+}
+
+fn bodies_of(p: ir.Program, live: Array[Bool]) -> Array[Body] = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Body {
+  let (i, f) = x
+  if live.at(i) {
+    Body { hidden: hidden(f), writes: ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 }) }
+  } else {
+    Body { hidden: [], writes: [] }
+  }
+})

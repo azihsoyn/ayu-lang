@@ -32,6 +32,8 @@ fn is_personal_hole(g: Globals, f: Int, targs: List[Ty]) -> Bool = match targs.t
 // Whether a value of type `t` holds a `PII`.
 fn has_personal(g: Globals, t: Ty) -> Bool {
   var types = [t]
+  // Those in `types`, as they are shown.
+  var seen = Map.new().insert(shown(g, t), true)
   var k = 0
   while k < types.len() {
     match types.at(k) {
@@ -46,7 +48,9 @@ fn has_personal(g: Globals, t: Ty) -> Bool {
           _ => [],
         }
         for x in args.to_array().concat(fields.map(fn(f: Ty) -> Ty { subst(f, args) })) {
-          if !types.contains(x) {
+          let name = shown(g, x)
+          if !seen.contains(name) {
+            seen = seen.insert(name, true)
             types = types.push(x)
           }
         }

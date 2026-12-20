@@ -22,9 +22,7 @@ fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
 }
 
 fn missing_type(g: typeck.Globals, t: typeck.Ty) -> Option[String] = match t {
-  // (The memory of a `Secret` is to be wiped, which nothing here does.)
   typeck.TyAdt(a, args) => match g.adts.at(a) {
-    d if d.name == "Secret" || d.name.ends_with(":Secret") => Some("a Secret"),
     d => match d.kind {
       typeck.KTask | typeck.KChan => Some("a ${d.name}"),
       _ => args.fold(None, fn(found: Option[String], x: typeck.Ty) -> Option[String] { if found.is_some() { found } else { missing_type(g, x) } }),
@@ -223,6 +221,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   var captured: Map[Int, List[typeck.Ty]] = Map.new()
   var held: List[typeck.Ty] = [typeck.TyStr].to_list()
   var types = Types { all: [], numbers: Map.new() }
+  var made: List[typeck.Ty] = Nil
   for f in fs {
     types = type_added(types, type_of(p.globals, f))
     for t in f.locals.push(f.ret) {
@@ -234,6 +233,9 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
         match x.kind {
           ir.EBuiltin(name, xs) if !own_value(name) && !host.contains(name) => {
             host = host.insert(name, host_type(name, x, xs))
+          },
+          ir.EAlloc(_, _, _) => {
+            made = Cons(x.ty, made)
           },
           ir.EClosure(g, _, xs) => {
             captured = captured.insert(g, xs.map(fn(y: ir.Expr) -> typeck.Ty { y.ty }))
@@ -247,6 +249,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     }
   }
   let order = counted_types(p.globals, held)
+  let marks = marked_types(p.globals, order, made)
   // Where everything is: the host's, the program's functions, the runtime's,
   // the drops, what drops captured values, the bodies of functions with
   // promises, and what is compiled again for a closure.
@@ -255,7 +258,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
   let own = first + live.len()
   // (Their names do not depend on where they are.)
-  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0 }
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false }
   let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
   let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
   let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
@@ -271,9 +274,10 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     order: order,
     first: first_drop,
     pointer_type: types.numbers.get_or(signature(pointer.params, pointer.results), 0),
+    marks: marks.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), first_drop + order.len() + x.0) }),
   }
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice") })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty() })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }
@@ -313,7 +317,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   let logs = p.funcs.map(fn(f: ir.Fn) -> Option[Int] { if asks { declared_level(p, f) } else { None } })
   // (What says `Log` sets the level where it is called.)
   let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { logs.at(x.0).is_none() && inlinable(x.1, x.0) })
-  let first_captured = first_drop + order.len()
+  let first_captured = first_drop + order.len() + marks.len()
   let first_inside = first_captured + bodies.len()
   let w = Whole {
     p: p,
@@ -353,6 +357,10 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   for t in order {
     let (code, locals) = drop_function(p.globals, drops, t)
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.drop[${typeck.shown(p.globals, t)}]" })
+  }
+  for t in marks {
+    let (code, locals) = mark_function(p.globals, drops, t)
+    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.mark[${typeck.shown(p.globals, t)}]" })
   }
   for g in bodies {
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${name_of(p, p.funcs.at(g))}.drop" })

@@ -208,9 +208,11 @@ globalThis.FormData = class {
     }
   }
 };
+globalThis.HTMLFormElement = class { get elements() { return controls(); } };
 const submit = () => {
   const form = find("form")[0];
-  form.elements = controls();
+  // An input named "elements" hides the form's own, as in a browser.
+  form.elements = form.childNodes[0];
   let prevented = false;
   for (let at = form; at; at = at.parentNode) {
     for (const f of at.heard?.submit ?? []) f({ target: form, currentTarget: at, preventDefault() { prevented = true; } });
@@ -316,5 +318,103 @@ pub fn main() with Stdio { print(html.render(view())) }
         out,
         "<main><form data-pii><input name=\"name\" aria-label=\"Name\"></form><form><input name=\"text\" aria-label=\"Text\"></form></main>\n"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const BOXES: &str = r#"import "std/browser"
+import "std/html"
+
+struct Model { on: Bool, text: Option[String] }
+
+enum Msg { Flip }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Flip => Model { on: !m.on, text: if m.on { None } else { Some("drawn") } }
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <button onclick=${Flip}>flip</button>
+    <input type="checkbox" aria-label="On" checked=${m.on}/>
+    <input aria-label="Text" value=${m.text}/>
+  </div>
+
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { on: true, text: Some("drawn") }, update, view)
+"#;
+
+/// A box checked or a text typed is a property, which taking the attribute away
+/// leaves as it was: a box the app unchecks stayed checked.
+#[test]
+fn a_box_the_app_unchecks_is_unchecked() {
+    let dir = std::env::temp_dir().join(format!("ayu-boxes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let app = dir.join("boxes.ayu");
+    std::fs::write(&app, BOXES).unwrap();
+    for vdom in [false, true] {
+        let out = dir.join(if vdom { "vdom" } else { "web" });
+        let mut args = vec![
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if vdom {
+            args.push("--vdom");
+        }
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        assert!(!err.contains("not derived"), "{err}");
+        std::fs::write(
+            out.join("drive.mjs"),
+            r##"
+import { start } from "./ayu.js";
+import { document, mount as element } from "./dom.js";
+import { readFileSync } from "node:fs";
+globalThis.document = document;
+const mount = element();
+const all = (n) => [n, ...n.childNodes.flatMap(all)];
+Object.assign(Object.getPrototypeOf(mount), {
+  addEventListener(kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); },
+});
+await start(readFileSync(new URL("./boxes.wasm", import.meta.url)), mount);
+const say = () => {
+  const [box, text] = all(mount).filter((n) => n.tag === "input");
+  console.log(`${Boolean(box.checked)} [${text.value ?? ""}]`);
+};
+say();
+for (let i = 0; i < 2; i++) {
+  const target = all(mount).find((n) => n.tag === "button");
+  for (let at = target; at; at = at.parentNode) {
+    for (const f of at.heard?.click ?? []) f({ target, currentTarget: at, preventDefault() {} });
+  }
+  say();
+}
+"##,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&node.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            ["true [drawn]", "false []", "true [drawn]"],
+            "vdom {vdom}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

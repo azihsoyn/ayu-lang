@@ -54,6 +54,9 @@ struct Cx {
   borrowed: Array[Bool]
   // The locals that may hold the memory of a value taken apart.
   kept: List[Int]
+  // The objects that may be built in the memory of a variable that nothing
+  // reads again: the local of each, and the variable (`shells.ayu`).
+  shells: Map[Int, Int]
   // The first of the locals that code here works with: three i32s, then
   // three i64s.
   scratch: Int
@@ -96,6 +99,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   owners: cx.owners,
   borrowed: cx.borrowed,
   kept: cx.kept,
+  shells: cx.shells,
   scratch: cx.scratch,
   reuse: reuse,
   depth: depth,
@@ -118,6 +122,7 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   owners: cx.owners,
   borrowed: cx.borrowed,
   kept: cx.kept,
+  shells: cx.shells,
   scratch: cx.scratch,
   reuse: cx.reuse,
   depth: cx.depth,
@@ -481,6 +486,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     owners: if cx.w.pairs.at(g) { perceus.owners(f) } else { Array.filled(f.locals.len(), false) },
     borrowed: f.borrowed,
     kept: Nil,
+    shells: Map.new(),
     scratch: cx.scratch,
     reuse: None,
     depth: cx.depth,
@@ -642,9 +648,10 @@ fn make(cx: Cx, c: wasm.Code, tmp: Int, tag: Option[Int], xs: List[ir.Expr]) -> 
   }
   let size = ir.field_base(tag) + ir.slot() * xs.len()
   let t = cx.locals.at(tmp)
-  let made = match cx.reuse {
+  let made = match (cx.shells.get(tmp), cx.reuse) {
+    (Some(x), _) if tag.is_none() => in_shell(cx, c, x, t, xs, size),
     // The memory of the value taken apart, if nothing else held it.
-    Some((token, n)) if n == size => {
+    (_, Some((token, n))) if n == size => {
       let fresh = allocate(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t)
       put(cx, fetch(cx, fresh.else_(), token).i32_const(0), token).end()
     },
@@ -836,16 +843,14 @@ fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
 // `+`, `-` and `*` that may overflow.
 fn checked(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code {
   let (a, b, res) = (cx.scratch + 3, cx.scratch + 4, cx.scratch + 5)
-  match (op, r.kind) {
+  match (op, number_of(l), number_of(r)) {
+    ("*", _, Some(n)) => return times(cx, expr(cx, c, l), e, n),
+    ("*", Some(n), _) => return times(cx, expr(cx, c, r), e, n),
+    ("-", Some(n), None) => return taken_from(cx, expr(cx, c, r), e, n),
     // With a number: a sum that is past the other end is on the wrong side.
-    ("+", ir.EInt(n)) if n != 0 => {
-      let sum = expr(cx, c, l).local_tee(a).i64_const(n).i64_add().local_tee(res).local_get(a)
-      return fail_if(cx, if n > 0 { sum.i64_lt_s() } else { sum.i64_gt_s() }, e).local_get(res)
-    },
-    ("-", ir.EInt(n)) if n != 0 => {
-      let rest = expr(cx, c, l).local_tee(a).i64_const(n).i64_sub().local_tee(res).local_get(a)
-      return fail_if(cx, if n > 0 { rest.i64_gt_s() } else { rest.i64_lt_s() }, e).local_get(res)
-    },
+    ("+", _, Some(n)) if n != 0 => return moved(cx, expr(cx, c, l), e, n, true),
+    ("+", Some(n), _) if n != 0 => return moved(cx, expr(cx, c, r), e, n, true),
+    ("-", _, Some(n)) if n != 0 => return moved(cx, expr(cx, c, l), e, n, false),
     _ => {},
   }
   let now = expr(cx, expr(cx, c, l), r).local_set(b).local_tee(a).local_get(b)
@@ -864,6 +869,54 @@ fn checked(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr)
       fail_if(cx, wrong, e).end()
     },
   }
+}
+
+// What is on the stack with `n` added to it, or taken away.
+fn moved(cx: Cx, c: wasm.Code, e: ir.Expr, n: Int, added: Bool) -> wasm.Code {
+  let (a, res) = (cx.scratch + 3, cx.scratch + 5)
+  let with_n = c.local_tee(a).i64_const(n)
+  let out = (if added { with_n.i64_add() } else { with_n.i64_sub() }).local_tee(res).local_get(a)
+  fail_if(cx, if added == (n > 0) { out.i64_lt_s() } else { out.i64_gt_s() }, e).local_get(res)
+}
+
+// What is on the stack times `n`, which fits for an interval of numbers
+// (`n` divides toward zero, so into it at both ends).
+fn times(cx: Cx, c: wasm.Code, e: ir.Expr, n: Int) -> wasm.Code {
+  let a = cx.scratch + 3
+  let kept = c.local_set(a)
+  let (least, largest) = (least_int(), 9223372036854775807)
+  let fits = if n == 0 || n == 1 {
+    kept
+  } else if n == -1 {
+    fail_if(cx, kept.local_get(a).i64_const(least).i64_eq(), e)
+  } else {
+    let (lo, hi) = if n > 0 { (least / n, largest / n) } else { (largest / n, least / n) }
+    fail_if(cx, kept.local_get(a).i64_const(lo).i64_sub().i64_const(hi.wrapping_sub(lo)).i64_gt_u(), e)
+  }
+  // An add of a shifted number is one instruction, and quicker than a
+  // multiplication.
+  let shift = match n {
+    3 => 1,
+    5 => 2,
+    9 => 3,
+    17 => 4,
+    _ => 0,
+  }
+  if shift > 0 { fits.local_get(a).i64_const(shift).i64_shl().local_get(a).i64_add() } else { fits.local_get(a).i64_const(n).i64_mul() }
+}
+
+// `n` less what is on the stack.
+fn taken_from(cx: Cx, c: wasm.Code, e: ir.Expr, n: Int) -> wasm.Code {
+  let a = cx.scratch + 3
+  let kept = c.local_set(a)
+  let fits = if n == -1 {
+    kept
+  } else if n >= 0 {
+    fail_if(cx, kept.local_get(a).i64_const(n - 9223372036854775807).i64_lt_s(), e)
+  } else {
+    fail_if(cx, kept.local_get(a).i64_const(n - least_int()).i64_gt_s(), e)
+  }
+  fits.i64_const(n).local_get(a).i64_sub()
 }
 
 fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code {

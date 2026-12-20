@@ -429,8 +429,8 @@
     tour.ready.catch(function () {});
   }
 
-  // The benchmarks page: the app site/bench, given the list of measurements
-  // (bench-results/index.json) and each one it asks for.
+  // A benchmarks page: the app site/bench, given the measurements of the
+  // page's kind (those in bench-results/index.json) and each one it asks for.
   var measured = document.getElementById("ayu-bench");
   if (measured) {
     var read = function (file) {
@@ -458,7 +458,12 @@
         return { files: [] };
       })
       .then(function (index) {
-        bench.send("Index", { files: index.files });
+        var kind = measured.dataset.kind;
+        bench.send("Index", {
+          files: index.files.filter(function (f) {
+            return f.kind === kind;
+          }),
+        });
       });
   }
 

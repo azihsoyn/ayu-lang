@@ -1,0 +1,125 @@
+name: Release
+
+# The binaries of a release: `ayu` and `ayu-runner`, side by side, for each
+# platform, and the Homebrew formula that installs them. Started by hand, on
+# main, it leaves them in a draft release, which a person publishes. A pull
+# request that changes how they are made only makes them.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/release/**
+      - build.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.name.outputs.release }}
+      version: ${{ steps.name.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Name the release by its commit
+        id: name
+        run: |
+          package=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          day=$(TZ=UTC git log -1 --date=format-local:%Y%m%d --format=%cd)
+          release="$day-$(git rev-parse --short=7 HEAD)"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "version=$package-$release" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build (${{ matrix.target }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          # The oldest Ubuntu there is, for its older glibc.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.os }}
+    env:
+      AYU_RELEASE: ${{ needs.version.outputs.release }}
+      VERSION: ${{ needs.version.outputs.version }}
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build ayu
+        run: cargo build --locked --release --bin ayu
+      - name: Build ayu-runner
+        run: cargo build --locked --profile runner --no-default-features --features ayu-runner --bin ayu-runner
+      - name: Pack them
+        run: |
+          dir="ayu-$VERSION-${{ matrix.target }}"
+          mkdir "$dir"
+          cp target/release/ayu target/runner/ayu-runner README.md LICENSE-MIT LICENSE-APACHE "$dir"
+          tar -czf "$dir.tar.gz" "$dir"
+      - name: Try what was packed
+        run: |
+          mkdir try
+          tar -xzf "ayu-$VERSION-${{ matrix.target }}.tar.gz" -C try --strip-components 1
+          try/ayu version | grep -Fx "ayu $VERSION"
+          try/ayu run examples/fib.ayu > try/run.txt
+          try/ayu build examples/fib.ayu --exe -o try/fib 2> try/build.txt
+          if grep "no ayu-runner" try/build.txt; then exit 1; fi
+          try/fib > try/exe.txt
+          test -s try/run.txt
+          cmp try/run.txt try/exe.txt
+      - uses: actions/upload-artifact@v5
+        with:
+          name: ${{ matrix.target }}
+          path: ayu-*.tar.gz
+          if-no-files-found: error
+
+  formula:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the Homebrew formula
+        run: |
+          tools/release/formula.sh "${{ needs.version.outputs.version }}" dist > dist/ayu.rb
+          ruby -c dist/ayu.rb
+          cat dist/ayu.rb
+      - uses: actions/upload-artifact@v5
+        with:
+          name: formula
+          path: dist/ayu.rb
+          if-no-files-found: error
+
+  draft:
+    name: draft release
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [version, formula]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Leave them in a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Ayu $VERSION" --draft --prerelease --generate-notes

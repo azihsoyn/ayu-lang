@@ -297,7 +297,7 @@ fn the_tests_export_is_a_snapshot() {
             development,
         };
         let got = ayu::trace::otlp_test_json("svc", "shop", &runs, 7, otel)
-            .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+            .replace(env!("AYU_VERSION"), "<ayu version>")
             + "\n";
         let path = format!("tests/data/otlp/{name}.json");
         if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {

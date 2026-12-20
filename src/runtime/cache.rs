@@ -51,7 +51,7 @@ pub(super) fn load_module(engine: &Engine, wasm: &[u8]) -> Result<Module> {
     let mut key = Sha256::new();
     key.update(wasm);
     key.update(settings.finish().to_le_bytes());
-    key.update(env!("CARGO_PKG_VERSION"));
+    key.update(env!("AYU_VERSION"));
     let name: String = key.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let path = dir.join(format!("{name}.cwasm"));
     if let Ok(bytes) = std::fs::read(&path)

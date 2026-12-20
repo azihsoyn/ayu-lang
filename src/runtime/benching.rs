@@ -515,7 +515,7 @@ pub fn otlp_metrics_json(
     format!(
         "{{\"resourceMetrics\":[{{\"resource\":{{\"attributes\":[{}]}},\"scopeMetrics\":[{{\"scope\":{{\"name\":\"ayu\",\"version\":\"{}\"}},\"metrics\":[{}],\"schemaUrl\":{schema}}}],\"schemaUrl\":{schema}}}]}}",
         attr(Name::ServiceName, service),
-        env!("CARGO_PKG_VERSION"),
+        env!("AYU_VERSION"),
         metrics.join(","),
         schema = quote(&otel.version.schema_url()),
     )

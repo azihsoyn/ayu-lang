@@ -44,7 +44,7 @@ fn markup_is_stable_and_naming_it_only_warns() {
     assert!(ok, "{err}");
     assert_eq!(out, "<p>3</p>\n");
     assert!(
-        err.contains("warning: 'markup' is stable since 0.1.0; take out `@experimental(markup)`"),
+        err.contains("warning: 'markup' is stable since 0.0.1; take out `@experimental(markup)`"),
         "{err}"
     );
     // A program given as text, as the playground's.

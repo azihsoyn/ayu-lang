@@ -967,7 +967,7 @@ fn real_main() -> Result<()> {
             use ayu::lang_version::{CHANGES, CURRENT, OLDEST, describe_changes};
             match &args[1..] {
                 [] => {
-                    println!("ayu {}", env!("CARGO_PKG_VERSION"));
+                    println!("ayu {}", env!("AYU_VERSION"));
                     // The time zones a program carries (SPEC §4).
                     println!("tzdata {}", ayu::tzdata::version());
                     if OLDEST == CURRENT {

@@ -187,7 +187,7 @@ fn the_benches_export_is_a_snapshot() {
         development: false,
     };
     let got = ayu::runtime::bench_metrics_json(&results, "svc", 1_000_000_000, otel)
-        .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+        .replace(env!("AYU_VERSION"), "<ayu version>")
         + "\n";
     let path = "tests/data/otlp/bench-1.45.json";
     if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {
@@ -222,7 +222,7 @@ fn the_benches_trace_is_a_snapshot() {
         development: false,
     };
     let got = ayu::trace::otlp_bench_json("svc", "sums.ayu", &runs, 7, otel)
-        .replace(env!("CARGO_PKG_VERSION"), "<ayu version>")
+        .replace(env!("AYU_VERSION"), "<ayu version>")
         + "\n";
     let path = "tests/data/otlp/bench-trace-1.45.json";
     if std::env::var_os("AYU_UPDATE_SNAPSHOTS").is_some() {

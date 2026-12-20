@@ -1578,7 +1578,7 @@ fn capabilities() -> Value {
             "serverInfo",
             obj(vec![
                 ("name", text("ayu")),
-                ("version", text(env!("CARGO_PKG_VERSION"))),
+                ("version", text(env!("AYU_VERSION"))),
             ]),
         ),
     ])

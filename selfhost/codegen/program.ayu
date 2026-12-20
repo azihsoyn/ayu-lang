@@ -15,15 +15,24 @@ fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
   _ => None,
 }
 
-// What of the program this package has no code for yet, if anything.
-fn missing(fs: Array[ir.Fn]) -> Option[String] = fs.fold(None, fn(found: Option[String], f: ir.Fn) -> Option[String] {
-  if found.is_some() {
-    return found
+// The expressions in `fs` of the kinds that decide what a module has besides
+// its functions, in order: few of them all, so that each question about the
+// whole program does not go through all of it.
+fn telling(fs: Array[ir.Fn]) -> Array[ir.Expr] {
+  let known = known_operations().fold(Map.new(), fn(all: Map[String, Bool], name: String) -> Map[String, Bool] { all.insert(name, true) })
+  let tells = fn(e: ir.Expr) -> Bool {
+    match e.kind {
+      ir.EBuiltin(_, _) | ir.ESpawn(_, _, _) | ir.ETask(_, _, _) | ir.ECaseRun(_, _, _) | ir.ECaseValue | ir.EBench(_, _) | ir.EDebug => true,
+      ir.EOp(name, _, _) => !known.contains(name),
+      _ => false,
+    }
   }
-  ir.roots(f).fold(None, fn(from: Option[String], e: ir.Expr) -> Option[String] {
-    ir.each(e, from, fn(now: Option[String], x: ir.Expr) -> Option[String] { if now.is_some() { now } else { missing_in(x) } })
+  fs.fold([], fn(all: Array[ir.Expr], f: ir.Fn) -> Array[ir.Expr] {
+    ir.roots(f).fold(all, fn(from: Array[ir.Expr], e: ir.Expr) -> Array[ir.Expr] {
+      ir.each(e, from, fn(now: Array[ir.Expr], x: ir.Expr) -> Array[ir.Expr] { if tells(x) { now.push(x) } else { now } })
+    })
   })
-})
+}
 
 // ------------------------------------------------------------------- types
 
@@ -288,14 +297,10 @@ fn asks_level(e: ir.Expr) -> Bool = match e.kind {
   _ => false,
 }
 
-fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
-  ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool {
-    found || match x.kind {
-      ir.EDebug => true,
-      _ => false,
-    }
-  })
-})
+fn reads_debug(e: ir.Expr) -> Bool = match e.kind {
+  ir.EDebug => true,
+  _ => false,
+}
 
 // How a module is built.
 pub struct Build {
@@ -320,7 +325,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
   let fs = live.map(fn(i: Int) -> ir.Fn { p.funcs.at(i) })
-  match missing(fs) {
+  let rare = telling(fs)
+  match rare.to_list().filter(fn(e: ir.Expr) -> Bool { missing_in(e).is_some() }).get(0).and_then(missing_in) {
     Some(what) => return Err("no code for ${what} yet"),
     None => {},
   }
@@ -330,13 +336,13 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   // The functions that run as tasks, whose threads call them.
   // (The readiness check runs beside `main`, in the memory of the program.)
   let checks = fs.filter(fn(f: ir.Fn) -> Bool { f.root && is_ready_check(p, f) })
-  let crew = !checks.is_empty() || fs.any(uses_threads)
+  let crew = !checks.is_empty() || rare.any(uses_threads)
   // The tasks of tests run in the order that the host's scheduler decides.
   let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) && !benchmark(p, p.funcs.at(i)) })
-  let targets = spawned_in(fs)
+  let targets = spawned_in(rare)
   let pairs = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { returns_pair(x.1) && !targets.contains(x.0) && !(crew && has_school(x.1)) })
   var host: Map[String, wasm.FuncType] = if crew { thread_host(ordered) } else { Map.new() }
-  let benches = fs.any(fn(f: ir.Fn) -> Bool { ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, measures) }) })
+  let benches = rare.any(measures)
   if benches {
     host = bench_host(host)
   }
@@ -348,7 +354,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   if told {
     host = replay_host(host)
   }
-  if fs.any(runs_cases) {
+  if rare.any(runs_cases) {
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
   }
@@ -471,17 +477,15 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     Some(all) => zones_added(literals, zones_for(p, fs, all)?),
     None => literals,
   }
-  let told_failures = if fs.any(tells_failures) { failures_added(plain, texts) } else { plain }
+  let told_failures = if rare.any(tells_failures) { failures_added(plain, texts) } else { plain }
   let statics = constants_added(tables_added(told_failures, p, live), p, live)
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
   let passed = if waits.deadlines { Some(host_number(hosts, "ClockPassed")) } else { None }
   let rest = drops.shared.map(fn(s: (Int, Int)) -> Threads { Threads { waits: waits, passed: passed, task_drop: Some(s.1), heap_start: statics_start + statics.data.len() } })
-  let asks = crew || fs.any(fn(f: ir.Fn) -> Bool {
-    ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool { found || asks_level(x) }) })
-  })
+  let asks = crew || rare.any(asks_level)
   // (After every other global.)
-  let debugs = fs.any(reads_debug)
-  let cells = case_values(words, fs)
+  let debugs = rare.any(reads_debug)
+  let cells = case_values(words, rare)
   let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
   let first_count = debug_global + (if debugs { 1 } else { 0 })
   let counts = if benches { Some(first_count) } else { None }

@@ -642,6 +642,143 @@ What can be given to a `select`, and what a row of it is read as: a
 expressions is the tuple of theirs, in that order: `(o.id, o.total)` is an
 `(Int, Int)`.
 
+### Compare
+
+```ayu fragment
+pub trait Compare[V] {
+  /// `=`; with `None`, `is null`.
+  fn eq(self, value: V) -> Expr[Bool]
+  /// `<>`; with `None`, `is not null`. As in SQL, a null is not `<>` a value.
+  fn ne(self, value: V) -> Expr[Bool]
+  /// `<`
+  fn lt(self, value: V) -> Expr[Bool]
+  /// `<=`
+  fn le(self, value: V) -> Expr[Bool]
+  /// `>`
+  fn gt(self, value: V) -> Expr[Bool]
+  /// `>=`
+  fn ge(self, value: V) -> Expr[Bool]
+  /// The column set to a value, for an `insert` or an `update`.
+  fn to(self, value: V) -> Assignment
+}
+```
+
+What a column, or any `Expr[V]`, is compared with: a value of its type.
+
+### In
+
+```ayu fragment
+pub trait In[L] {
+  /// `in`
+  fn in(self, of: L) -> Expr[Bool]
+}
+```
+
+`in`: one of the values of a list, `c.id.in([1, 2])`. None is in an empty list.
+A library that writes queries has it for those of one column.
+
+### Column
+
+```ayu fragment
+pub trait Column[V] {
+  /// `=` another expression of the same type: the `on` of a join.
+  fn same(self, other: Expr[V]) -> Expr[Bool]
+  /// `is null`
+  fn is_null(self) -> Expr[Bool]
+  /// `is not null`
+  fn is_not_null(self) -> Expr[Bool]
+  /// The same SQL, read as an `Option`: for a column of a table that is joined by
+  /// a left join, which is null where no row matches.
+  fn optional(self) -> Expr[Option[V]]
+  /// The column set to another expression, for an `insert` or an `update`:
+  /// `c.plan.to_expr(new.plan)`.
+  fn to_expr(self, value: Expr[V]) -> Assignment
+  /// The smallest first, for `order_by`.
+  fn asc(self) -> Order
+  /// The largest first, for `order_by`.
+  fn desc(self) -> Order
+}
+```
+
+What every `Expr[V]` has, whatever `V` is.
+
+### Order
+
+```ayu fragment
+pub opaque struct Order
+```
+
+Which rows come first.
+
+### Logic
+
+```ayu fragment
+pub trait Logic {
+  /// Both hold.
+  fn and(self, other: Expr[Bool]) -> Expr[Bool]
+  /// One of them holds.
+  fn or(self, other: Expr[Bool]) -> Expr[Bool]
+}
+```
+
+Conditions put together.
+
+### OfText
+
+```ayu fragment
+pub trait OfText[V] {
+  /// `like`: a `%` in the pattern is any text and a `_` any character. What a
+  /// person typed goes through `db.like_exact`, so that it stands for itself:
+  /// `c.email.like("%" + db.like_exact(typed) + "%")`.
+  fn like(self, pattern: String) -> Expr[Bool]
+  /// It begins with `text`, each character standing for itself.
+  fn starts_with(self, text: String) -> Expr[Bool]
+  /// In small letters, to compare without regard to case. It is of the column's type:
+  /// that of a `PII` is one too.
+  fn lower(self) -> Expr[V]
+}
+```
+
+Text, which is also searched in.
+
+### Textual
+
+```ayu fragment
+pub trait Textual {}
+```
+
+A type whose values are text in the database.
+
+### Assignment
+
+```ayu fragment
+pub opaque struct Assignment
+```
+
+A column and what it is set to: `c.plan.to("pro")`.
+
+### On
+
+```ayu fragment
+pub enum On[D] {
+  Pool(Pool[D])
+  Tx(Tx[D])
+}
+```
+
+Where a statement runs: a pool, or a transaction.
+
+### Connection
+
+```ayu fragment
+pub trait Connection[D] {
+  /// Which of the two it is.
+  fn on(self) -> On[D]
+}
+```
+
+What a statement is run on: a `Pool[D]`, or a `Tx[D]` in a transaction.
+
 ### Cells
 
 ```ayu fragment
@@ -691,6 +828,16 @@ of two to six values from a row of as many, in their order.
 - `impl[A, B, C, D] Choice[(A, B, C, D)] for (Expr[A], Expr[B], Expr[C], Expr[D])`
 - `impl[A, B, C, D, E] Choice[(A, B, C, D, E)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E])`
 - `impl[A, B, C, D, E, F] Choice[(A, B, C, D, E, F)] for (Expr[A], Expr[B], Expr[C], Expr[D], Expr[E], Expr[F])`
+- `impl[V: Hole[Part]] Compare[V] for Expr[V]`
+- `impl[V: Hole[Part]] In[Array[V]] for Expr[V]`
+- `impl[V] Column[V] for Expr[V]`
+- `impl Logic for Expr[Bool]`
+- `impl Textual for String {}`
+- `impl Textual for PII[String] {}`
+- `impl[T: Textual] Textual for Option[T] {}`
+- `impl[V: Textual] OfText[V] for Expr[V]`
+- `impl[D] Connection[D] for Pool[D]`
+- `impl[D] Connection[D] for Tx[D]`
 - `impl Row for Int`
 - `impl Row for Float`
 - `impl Row for Float32`
@@ -1189,6 +1336,88 @@ fn db.selected[T](columns: Array[db.Sql]) -> db.Selected[T]
 ```
 
 What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
+
+### bare
+
+```ayu fragment
+fn db.bare[V](e: db.Expr[V]) -> db.Sql
+```
+
+A column's name without its table's, as an `insert` and `on conflict` write it.
+What is not a column is written as it is, which the database refuses. (For a
+library that writes statements.)
+
+### Order.sql
+
+```ayu fragment
+fn db.Order.sql(self: db.Order) -> db.Sql
+```
+
+Its SQL: `"o"."total" desc`.
+
+### not
+
+```ayu fragment
+fn db.not(condition: db.Expr[Bool]) -> db.Expr[Bool]
+```
+
+`not`: the condition does not hold.
+
+### Assignment.column
+
+```ayu fragment
+fn db.Assignment.column(self: db.Assignment) -> db.Sql
+```
+
+The column's name, without its table's.
+
+### Assignment.value
+
+```ayu fragment
+fn db.Assignment.value(self: db.Assignment) -> db.Sql
+```
+
+What it is set to.
+
+### On.rows
+
+```ayu fragment
+fn db.On.rows[D, T: db.Row](self: db.On[D], q: db.Sql) -> Result[Array[T], db.Error] with Db
+```
+
+Needs `Db`.
+
+As the pool's, or the transaction's.
+
+### On.one
+
+```ayu fragment
+fn db.On.one[D, T: db.Row](self: db.On[D], q: db.Sql) -> Result[T, db.Error] with Db
+```
+
+Needs `Db`.
+
+As the pool's, or the transaction's.
+
+### On.maybe
+
+```ayu fragment
+fn db.On.maybe[D, T: db.Row](self: db.On[D], q: db.Sql) -> Result[Option[T], db.Error] with Db
+```
+
+Needs `Db`.
+
+As the pool's, or the transaction's.
+
+### On.run
+
+```ayu fragment
+fn db.On.run[D](self: db.On[D], q: db.Sql) -> Result[Int, db.Error] with Db
+```
+
+Needs `Db`.
+
+As the pool's, or the transaction's.
 
 ### Cells.get
 

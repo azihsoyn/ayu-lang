@@ -11,14 +11,10 @@ impl Program {
     fn new(name: &str, main: &str) -> Program {
         let dir = std::env::temp_dir().join(format!("ayu-qb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("qb")).unwrap();
-        std::fs::copy("x/querybuilder/qb/qb.ayu", dir.join("qb/qb.ayu")).unwrap();
         std::fs::create_dir_all(dir.join("pg")).unwrap();
-        std::fs::copy(
-            "x/querybuilder/pg/functions.ayu",
-            dir.join("pg/functions.ayu"),
-        )
-        .unwrap();
+        for file in ["pg/statements.ayu", "pg/functions.ayu"] {
+            std::fs::copy(format!("x/querybuilder/{file}"), dir.join(file)).unwrap();
+        }
         std::fs::write(dir.join("ayu.toml"), "").unwrap();
         std::fs::write(dir.join("main.ayu"), main).unwrap();
         Program(dir)
@@ -44,9 +40,8 @@ impl Drop for Program {
     }
 }
 
-const TABLES: &str = r#"import "qb"
+const TABLES: &str = r#"import "pg"
 import "std/db"
-import "std/json"
 
 @database("billing")
 struct Billing derives Database {}
@@ -82,23 +77,23 @@ fn mistakes_do_not_compile() {
     let plans = |columns: &str| {
         of(
             "Array[PerPlan]",
-            &format!("qb.select(PerPlan.columns({columns})).from(o).rows(pool)"),
+            &format!("pg.select(PerPlan.columns({columns})).from(o).rows(pool)"),
         )
     };
     let changes = |change: &str| of("Int", &format!("{change}.run(pool)"));
-    let line = "qb.select(Line.columns(o, c)).from(o)";
+    let line = "pg.select(Line.columns(o, c)).from(o)";
     let join = ".join(c, o.customer_id.same(c.id))";
     let fits = [
         lines(&format!("{line}{join}.where(o.total.gt(1))")),
-        plans("plan: c.plan, orders: qb.count()"),
-        changes("qb.update(o).set([o.total.to(1)]).where(o.id.eq(1))"),
-        changes("qb.update(o).set([o.total.to(1)]).every_row()"),
-        changes("qb.delete(o).every_row()"),
+        plans("plan: c.plan, orders: pg.count()"),
+        changes("pg.update(o).set([o.total.to(1)]).where(o.id.eq(1))"),
+        changes("pg.update(o).set([o.total.to(1)]).every_row()"),
+        changes("pg.delete(o).every_row()"),
         of(
             "Array[(Int, Int)]",
-            "qb.select((o.id, o.total)).from(o).rows(pool)",
+            "pg.select((o.id, o.total)).from(o).rows(pool)",
         ),
-        of("Array[Int]", "qb.select(o.id).from(o).rows(pool)"),
+        of("Array[Int]", "pg.select(o.id).from(o).rows(pool)"),
     ];
     for (i, src) in fits.iter().enumerate() {
         let (ok, _, err) = Program::new(&format!("fits{i}"), src).ayu("check");
@@ -107,19 +102,19 @@ fn mistakes_do_not_compile() {
     let refused = [
         (
             "the tables of a row in another order",
-            lines("qb.select(Line.columns(c, o)).from(o)"),
+            lines("pg.select(Line.columns(c, o)).from(o)"),
             "type mismatch: expected OrderColumns, found CustomerColumns",
         ),
         (
             "rows read as another struct",
-            lines("qb.select(Order.columns(o)).from(o)"),
+            lines("pg.select(Order.columns(o)).from(o)"),
             "type mismatch",
         ),
         (
             "a tuple read as one of other types",
             of(
                 "Array[(Int, String)]",
-                "qb.select((o.id, o.total)).from(o).rows(pool)",
+                "pg.select((o.id, o.total)).from(o).rows(pool)",
             ),
             "(Int, String)",
         ),
@@ -127,7 +122,7 @@ fn mistakes_do_not_compile() {
             "an optional column read as one that is not",
             of(
                 "Array[(Int, Int)]",
-                "qb.select((c.id, o.total.optional())).from(c).rows(pool)",
+                "pg.select((c.id, o.total.optional())).from(c).rows(pool)",
             ),
             "Option[Int]",
         ),
@@ -135,23 +130,23 @@ fn mistakes_do_not_compile() {
             "a column in a query of another type",
             of(
                 "Array[Int]",
-                "qb.select(c.id).from(c).where(c.plan.in(qb.select(o.customer_id).from(o))).rows(pool)",
+                "pg.select(c.id).from(c).where(c.plan.in(pg.select(o.customer_id).from(o))).rows(pool)",
             ),
-            "does not implement trait 'qb.In[",
+            "does not implement trait 'std/db.In[",
         ),
         (
             "a conflict of a delete",
-            changes("qb.delete(c).every_row().on_conflict(c.id).do_nothing()"),
+            changes("pg.delete(c).every_row().on_conflict(c.id).do_nothing()"),
             "has no method 'on_conflict'",
         ),
         (
             "a conflict that says nothing to do",
-            changes("qb.insert(c).values([[c.plan.to(\"a\")]]).on_conflict(c.id)"),
+            changes("pg.insert(c).values([[c.plan.to(\"a\")]]).on_conflict(c.id)"),
             "has no method 'run'",
         ),
         (
             "a column set to one of another type",
-            changes("qb.update(c).set([c.plan.to_expr(c.id)]).every_row()"),
+            changes("pg.update(c).set([c.plan.to_expr(c.id)]).every_row()"),
             "type mismatch: expected std/db.Expr[String], found std/db.Expr[Int]",
         ),
         (
@@ -186,25 +181,25 @@ fn mistakes_do_not_compile() {
         ),
         (
             "an update of no rows said",
-            changes("qb.update(o).set([o.total.to(1)])"),
+            changes("pg.update(o).set([o.total.to(1)])"),
             "has no method 'run'",
         ),
         (
             "a delete of no rows said",
-            changes("qb.delete(o)"),
+            changes("pg.delete(o)"),
             "has no method 'run'",
         ),
         (
             "a column set to a value of another type",
-            changes("qb.insert(o).values([[o.total.to(\"1\")]])"),
+            changes("pg.insert(o).values([[o.total.to(\"1\")]])"),
             "type mismatch: expected Int, found String",
         ),
         (
             "a pool of another database",
             program(
-                "fn f(pool: db.Pool[Billing]) -> Result[Int, db.Error] with Db = qb.delete(Order.as(\"o\")).every_row().run(pool)\npub fn main() {}\n",
+                "fn f(pool: db.Pool[Billing]) -> Result[Int, db.Error] with Db = pg.delete(Order.as(\"o\")).every_row().run(pool)\npub fn main() {}\n",
             ),
-            "qb.Connection[std/db.Main]",
+            "std/db.Connection[std/db.Main]",
         ),
     ];
     for (i, (what, src, error)) in refused.iter().enumerate() {
@@ -244,7 +239,7 @@ fn statements_run_by_postgres() {
             "null [1, 3, 4], not null [2]",
             "in [1, 3], [], like [2], not a pattern []",
             "email [1]",
-            "search [3, 2]",
+            "chosen [3, 1]",
             "updated 1, nothing 0, returned pro",
             "in a transaction 0",
             "undone true, after it 4",
@@ -260,19 +255,19 @@ fn statements_run_by_postgres() {
     );
 }
 
-const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Int] }
+const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Decimal] }
 struct Plan = Customer pick(plan) derives Row
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 
 fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
   let o = Order.as("o")
-  let found = qb.select(Order.columns(o)).from(o).where(f(o)).order_by(o.id.asc()).rows(pool)?
+  let found = pg.select(Order.columns(o)).from(o).where(f(o)).order_by(o.id.asc()).rows(pool)?
   Ok(found.map(fn(o: Order) -> Int { o.id }))
 }
 
 fn customers(pool: db.Pool[db.Main], condition: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
   let c = Customer.as("c")
-  qb.select(c.id).from(c).where(condition).order_by(c.id.asc()).rows(pool)
+  pg.select(c.id).from(c).where(condition).order_by(c.id.asc()).rows(pool)
 }
 
 fn each(rows: Array[Line]) -> String = rows.map(fn(l: Line) -> String { "${l.id}:${l.total}" }).join(" ")
@@ -286,7 +281,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let _ = pool.run(t"create table ayu_qb_orders (id bigint generated always as identity primary key, customer_id bigint not null references ayu_qb_customers, total bigint not null, note text)")?
 
   let people = [("Ann@example.com", Some("pro")), ("bo@example.com", None), ("cy@example.com", None)]
-  let made = qb.insert(c).values(people.map(fn((email, plan)) {
+  let made = pg.insert(c).values(people.map(fn((email, plan)) {
     match plan {
       Some(p) => [c.email.to(PII.new(email)), c.plan.to(p)]
       None => [c.email.to(PII.new(email))]
@@ -294,48 +289,45 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   })).returning(Customer.columns(c)).rows(pool)?
   print("inserted ${made.map(fn(c: Customer) -> Int { c.id })}")
   let totals = [(1, 10, None), (1, 20, Some("50% off")), (1, 40, None), (2, 5, None)]
-  let n = qb.insert(o).values(totals.map(fn((who, total, note)) { [o.customer_id.to(who), o.total.to(total), o.note.to(note)] })).run(pool)?
+  let n = pg.insert(o).values(totals.map(fn((who, total, note)) { [o.customer_id.to(who), o.total.to(total), o.note.to(note)] })).run(pool)?
   let no_one: Array[Int] = []
-  let none = qb.insert(o).values(no_one.map(fn(t) { [o.total.to(t)] })).run(pool)?
+  let none = pg.insert(o).values(no_one.map(fn(t) { [o.total.to(t)] })).run(pool)?
   print("orders ${n}, none ${none}")
 
-  let lines = qb.select(Line.columns(o, c)).from(o).join(c, o.customer_id.same(c.id)).where(c.plan.eq("pro"))
+  let lines = pg.select(Line.columns(o, c)).from(o).join(c, o.customer_id.same(c.id)).where(c.plan.eq("pro"))
   let pro = lines.order_by(o.total.desc())
   print("lines ${each(pro.rows(pool)?)}")
   print("page ${each(pro.limit(1).offset(1).rows(pool)?)}, of ${pro.limit(1).offset(1).total(pool)?}")
-  let idle = qb.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id)).where(o.id.is_null()).rows(pool)?
+  let idle = pg.select(Activity.columns(c, o)).from(c).left_join(o, o.customer_id.same(c.id)).where(o.id.is_null()).rows(pool)?
   print("idle ${idle.filter(fn(a: Activity) -> Bool { a.total.is_none() }).map(fn(a: Activity) -> Int { a.id })}")
-  let lefts: Array[(Int, Option[Int])] = qb.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id)).rows(pool)?
+  let lefts: Array[(Int, Option[Int])] = pg.select((c.id, o.total.optional())).from(c).left_join(o, o.customer_id.same(c.id)).rows(pool)?
   let more: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")
-  let taxed: Array[(Int, Int)] = qb.select((o.id, more)).from(o).where(o.id.le(2)).order_by(o.id.asc()).rows(pool)?
+  let taxed: Array[(Int, Int)] = pg.select((o.id, more)).from(o).where(o.id.le(2)).order_by(o.id.asc()).rows(pool)?
   print("left join as tuples ${lefts.filter(fn((_, t)) -> Bool { t.is_none() }).map(fn((id, _)) -> Int { id })}, computed ${taxed.map(fn((_, t)) -> Int { t })}")
-  let plans = qb.select(Sums.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total))).from(o).join(c, o.customer_id.same(c.id))
-    .group_by(c.plan).having(qb.count().ge(1)).order_by(qb.count().desc()).rows(pool)?
-  print("plans ${plans.map(fn(p: Sums) -> String { "${p.plan}=${p.orders}/${p.total.unwrap_or(0)}" }).join(" ")}")
-  let each_plan = qb.select_distinct(Plan.columns(c)).from(c).rows(pool)?
+  let plans = pg.select(Sums.columns(plan: c.plan, orders: pg.count(), total: pg.sum(o.total))).from(o).join(c, o.customer_id.same(c.id))
+    .group_by(c.plan).having(pg.count().ge(1)).order_by(pg.count().desc()).rows(pool)?
+  print("plans ${plans.map(fn(p: Sums) -> String { "${p.plan}=${p.orders}/${p.total.unwrap_or(Decimal.from(0))}" }).join(" ")}")
+  let each_plan = pg.select_distinct(Plan.columns(c)).from(c).rows(pool)?
   print("distinct ${each_plan.filter(fn(p: Plan) -> Bool { p.plan != "" }).len()}")
 
   print("null ${ids(pool, fn(o) { o.note.eq(None) })?}, not null ${ids(pool, fn(o) { o.note.ne(None) })?}")
   print("in ${ids(pool, fn(o) { o.id.in([1, 3]) })?}, ${ids(pool, fn(o) { o.id.in([]) })?}, like ${ids(pool, fn(o) { o.note.like("%" + db.like_exact("50%") + "%") })?}, not a pattern ${ids(pool, fn(o) { o.note.like("%" + db.like_exact("5%f") + "%") })?}")
-  let ann = qb.select(Customer.columns(c)).from(c).where(c.email.lower().starts_with("ann@")).rows(pool)?
+  let ann = pg.select(Customer.columns(c)).from(c).where(c.email.lower().starts_with("ann@")).rows(pool)?
   print("email ${ann.map(fn(c: Customer) -> Int { c.id })}")
-  let asked: Result[qb.Search, json.Error] = json.read("{\"filter\": {\"any\": [{\"field\": \"total\", \"op\": \"gt\", \"value\": 30}, {\"field\": \"note\", \"op\": \"contains\", \"value\": \"OFF\"}, {\"field\": \"total\", \"op\": \"in\", \"value\": [5]}]}, \"sort\": [{\"field\": \"total\", \"desc\": true}]}")
-  match asked {
-    Ok(search) => match lines.search(search, [qb.field("total", o.total), qb.text_field("note", o.note)]) {
-      Ok(q) => print("search ${q.rows(pool)?.map(fn(l: Line) -> Int { l.id })}")
-      Err(e) => print("${e}")
-    }
-    Err(e) => print("${e}")
+  var chosen = lines
+  for condition in [o.total.ge(10), o.note.is_null()] {
+    chosen = chosen.where(condition)
   }
+  print("chosen ${chosen.order_by(o.total.desc()).rows(pool)?.map(fn(l: Line) -> Int { l.id })}")
 
-  let up = qb.update(c).set([c.plan.to("pro")]).where(c.id.eq(2))
+  let up = pg.update(c).set([c.plan.to("pro")]).where(c.id.eq(2))
   let changed = up.run(pool)?
-  let nothing = qb.update(c).set([]).every_row().run(pool)?
+  let nothing = pg.update(c).set([]).every_row().run(pool)?
   let after = up.returning(Customer.columns(c)).rows(pool)?
   print("updated ${changed}, nothing ${nothing}, returned ${after.map(fn(c: Customer) -> String { c.plan }).join(",")}")
   let undone: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] with Db, Stdio {
-    let _ = qb.delete(o).every_row().run(tx)?
-    let left = qb.select(Order.columns(o)).from(o).rows(tx)?
+    let _ = pg.delete(o).every_row().run(tx)?
+    let left = pg.select(Order.columns(o)).from(o).rows(tx)?
     // It fails, so the rows come back.
     print("in a transaction ${left.len()}")
     tx.one(t"select id from ayu_qb_orders")
@@ -343,30 +335,30 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("undone ${undone.is_err()}, after it ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
 
   let (a, b) = (Order.as("a"), Order.as("b"))
-  let twos = qb.select(Two.columns(a, b)).from(a).join(b, a.customer_id.same(b.customer_id)).where(db.expr(t"${a.id.sql()} < ${b.id.sql()}")).order_by(a.id.asc()).order_by(b.id.asc()).rows(pool)?
+  let twos = pg.select(Two.columns(a, b)).from(a).join(b, a.customer_id.same(b.customer_id)).where(db.expr(t"${a.id.sql()} < ${b.id.sql()}")).order_by(a.id.asc()).order_by(b.id.asc()).rows(pool)?
   print("a table joined to itself ${twos.map(fn(t: Two) -> String { "${t.id}<${t.other}" }).join(" ")}")
-  let pairs: Array[(Int, Int)] = qb.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id)).where(o.total.ge(10)).order_by(o.id.asc()).rows(pool)?
-  let small: Option[(Int, Int)] = qb.select((o.id, o.total)).from(o).where(o.total.lt(10)).maybe(pool)?
+  let pairs: Array[(Int, Int)] = pg.select((o.id, c.id)).from(o).join(c, o.customer_id.same(c.id)).where(o.total.ge(10)).order_by(o.id.asc()).rows(pool)?
+  let small: Option[(Int, Int)] = pg.select((o.id, o.total)).from(o).where(o.total.lt(10)).maybe(pool)?
   print("tuples ${pairs.map(fn((a, b)) -> String { "${a}=${b}" }).join(" ")}, gone ${match small { Some((a, b)) => "(${a}, ${b})", None => "none" }}")
-  let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id))
-  let big = customers(pool, qb.exists(theirs.where(o.total.gt(30))))?
-  let without = customers(pool, qb.not(qb.exists(theirs)))?
-  let with_some = customers(pool, c.id.in(qb.select(o.customer_id).from(o)))?
-  let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
-  let mosts: Array[(Int, Option[Int])] = qb.select((c.id, most.value())).from(c).order_by(c.id.asc()).rows(pool)?
+  let theirs = pg.select(o.id).from(o).where(o.customer_id.same(c.id))
+  let big = customers(pool, pg.exists(theirs.where(o.total.gt(30))))?
+  let without = customers(pool, db.not(pg.exists(theirs)))?
+  let with_some = customers(pool, c.id.in(pg.select(o.customer_id).from(o)))?
+  let most = pg.select(pg.max(o.total)).from(o).where(o.customer_id.same(c.id))
+  let mosts: Array[(Int, Option[Int])] = pg.select((c.id, most.value())).from(c).order_by(c.id.asc()).rows(pool)?
   let said = mosts.map(fn((id, m)) -> String { "${id}=${match m { Some(n) => "${n}", None => "none" }}" }).join(" ")
   print("exists ${big}, not ${without}, in ${with_some}, most ${said}")
-  let gone = qb.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
+  let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
-  print("every row ${qb.delete(o).every_row().run(pool)?}")
+  print("every row ${pg.delete(o).every_row().run(pool)?}")
   let _ = pool.run(t"create unique index on ayu_qb_customers (email)")?
   let new = Customer.as("excluded")
   let row = [c.email.to(PII.new("cy@example.com")), c.plan.to("max")]
-  let kept = qb.insert(c).values([row]).on_conflict(c.email).do_nothing().run(pool)?
-  let updated: Array[(Int, String)] = qb.insert(c).values([row]).on_conflict(c.email).do_update([c.plan.to_expr(new.plan)]).returning((c.id, c.plan)).rows(pool)?
-  let added = qb.insert(c).values([[c.email.to(PII.new("di@example.com"))]]).on_conflict(c.email).do_nothing().run(pool)?
+  let kept = pg.insert(c).values([row]).on_conflict(c.email).do_nothing().run(pool)?
+  let updated: Array[(Int, String)] = pg.insert(c).values([row]).on_conflict(c.email).do_update([c.plan.to_expr(new.plan)]).returning((c.id, c.plan)).rows(pool)?
+  let added = pg.insert(c).values([[c.email.to(PII.new("di@example.com"))]]).on_conflict(c.email).do_nothing().run(pool)?
   print("there: nothing ${kept}, updated ${updated.map(fn((id, plan)) -> String { "${id}=${plan}" }).join(" ")}, new ${added}")
-  let missing = qb.insert(o).values([[o.total.to(1)]]).run(pool)
+  let missing = pg.insert(o).values([[o.total.to(1)]]).run(pool)
   print("missing a required column: ${missing.is_err()}")
   let _ = pool.run(t"drop table ayu_qb_orders")?
   let _ = pool.run(t"drop table ayu_qb_customers")?
@@ -417,13 +409,12 @@ fn functions_of_postgres_in_statements() {
 }
 
 const FUNCTIONS: &str = r#"import "pg"
-import "qb"
 import "std/db"
 
 @table("customers")
 struct Customer derives Table, Row { id: Int, email: String, note: Option[String] }
 
-fn shown[T](q: qb.Query[db.Main, T]) -> String {
+fn shown[T](q: pg.Query[db.Main, T]) -> String {
   let text = q.sql().text()
   let list = text.split(" from ").get(0).unwrap_or("").replace("select ", "")
   (0..3).to_list().fold(list, fn(t: String, i: Int) -> String { t.replace(" as \"c${i}\"", "") })
@@ -431,13 +422,13 @@ fn shown[T](q: qb.Query[db.Main, T]) -> String {
 
 pub fn main() with Stdio {
   let c = Customer.as("c")
-  let cut: qb.Query[db.Main, (String, Option[Int])] = qb.select((pg.left(c.email, 3), pg.strpos(c.note, "@"))).from(c)
+  let cut: pg.Query[db.Main, (String, Option[Int])] = pg.select((pg.left(c.email, 3), pg.strpos(c.note, "@"))).from(c)
   print(shown(cut))
-  print(shown(qb.select((pg.round(pg.avg(c.id)), pg.mod(c.id, 2))).from(c)))
-  print(shown(qb.select(pg.length(pg.lower(c.email))).from(c)))
-  let cents: qb.Query[db.Main, (Option[Decimal], String, Option[String])] = qb.select((pg.round((pg.avg(c.id), 2)), pg.substring((c.email, 1, 3)), pg.substring((c.note, 2)))).from(c)
+  print(shown(pg.select((pg.round(pg.avg(c.id)), pg.mod(c.id, 2))).from(c)))
+  print(shown(pg.select(pg.length(pg.lower(c.email))).from(c)))
+  let cents: pg.Query[db.Main, (Option[Decimal], String, Option[String])] = pg.select((pg.round((pg.avg(c.id), 2)), pg.substring((c.email, 1, 3)), pg.substring((c.note, 2)))).from(c)
   print(shown(cents))
-  print(qb.select(c.id).from(c).where(pg.length(pg.lower(c.email)).gt(3)).sql().text())
+  print(pg.select(c.id).from(c).where(pg.length(pg.lower(c.email)).gt(3)).sql().text())
 }
 "#;
 

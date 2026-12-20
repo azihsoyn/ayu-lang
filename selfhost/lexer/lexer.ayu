@@ -421,18 +421,7 @@ fn closes(b: Bytes, i0: Int) -> Bool {
 }
 
 // The text from `from` to `to` without `_`: `1_000` is `1000`.
-fn digits(src: String, from: Int, to: Int) -> String {
-  let b = src.to_bytes()
-  var out = Bytes.new()
-  var i = from
-  while i < to {
-    if b.at(i) != code('_') {
-      out = out.push(b.at(i))
-    }
-    i = i + 1
-  }
-  text_of(out)
-}
+fn digits(src: String, from: Int, to: Int) -> String = src.substring(from, to).replace("_", "")
 
 // Whether a float literal's value is beyond the largest Float. Ayu cannot
 // read a Float from text yet, so this compares decimal magnitudes: the
@@ -635,13 +624,19 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
         col = col + (i - start)
       } else if is_word_start(c) {
+        var upper = false
+        var underscore = false
         while is_word(at(b, i)) {
+          upper = upper || is_upper(at(b, i))
+          underscore = underscore || at(b, i) == code('_')
           i = i + 1
         }
         let word = src.substring(start, i)
-        match mixed_case(word) {
-          Some(message) => return fail(line, col, message),
-          None => {},
+        if if is_upper(c) { underscore } else { upper } {
+          match mixed_case(word) {
+            Some(message) => return fail(line, col, message),
+            None => {},
+          }
         }
         // `t` right before `"` starts a template literal, `t"..."`; it is
         // shown as `kw t`. Elsewhere `t` is a name.
@@ -1282,45 +1277,66 @@ fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
 fn punct(b: Bytes, i: Int) -> String {
   let c = at(b, i)
   let d = at(b, i + 1)
-  let two = fn(x: Char, y: Char) -> Bool { c == code(x) && d == code(y) }
-  if two('-', '>') {
-    "->"
-  } else if two('=', '>') {
-    "=>"
-  } else if two('=', '=') {
-    "=="
-  } else if two('!', '=') {
-    "!="
-  } else if two('<', '=') {
-    "<="
-  } else if two('>', '=') {
-    ">="
-  } else if two('&', '&') {
+  let longer = if d == code('=') {
+    if c == code('=') {
+      "=="
+    } else if c == code('!') {
+      "!="
+    } else if c == code('<') {
+      "<="
+    } else if c == code('>') {
+      ">="
+    } else {
+      ""
+    }
+  } else if d == code('>') {
+    if c == code('-') {
+      "->"
+    } else if c == code('=') {
+      "=>"
+    } else if c == code('|') {
+      "|>"
+    } else {
+      ""
+    }
+  } else if c != d {
+    ""
+  } else if c == code('&') {
     "&&"
-  } else if two('|', '>') {
-    "|>"
-  } else if two('|', '|') {
+  } else if c == code('|') {
     "||"
-  } else if two('.', '.') && at(b, i + 2) == code('=') {
-    "..="
-  } else if two('.', '.') {
-    ".."
+  } else if c == code('.') {
+    if at(b, i + 2) == code('=') { "..=" } else { ".." }
   } else {
-    one(c)
+    ""
   }
+  if longer == "" { one(c) } else { longer }
 }
 
-fn one(c: Int) -> String {
-  let singles = "()[]{},:;.?@+-*/%!=<>|"
-  let s = singles.to_bytes()
-  var k = 0
-  while k < s.len() {
-    if s.at(k) == c {
-      return singles.substring(k, k + 1)
-    }
-    k = k + 1
-  }
-  ""
+fn one(c: Int) -> String = match c {
+  40 => "(",
+  41 => ")",
+  91 => "[",
+  93 => "]",
+  123 => "{",
+  125 => "}",
+  44 => ",",
+  58 => ":",
+  59 => ";",
+  46 => ".",
+  63 => "?",
+  64 => "@",
+  43 => "+",
+  45 => "-",
+  42 => "*",
+  47 => "/",
+  37 => "%",
+  33 => "!",
+  61 => "=",
+  60 => "<",
+  62 => ">",
+  124 => "|",
+  _ => "",
 }
 
 test "statements end at line ends" {

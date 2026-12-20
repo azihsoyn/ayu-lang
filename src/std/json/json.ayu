@@ -1535,7 +1535,7 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
   }
   let after = byte(b, first + 1)
   if after == 46 {
-    return fraction(b, start, first + 1, one, 1, negative)
+    return fraction(b, start, first + 1, one, negative)
   }
   if !is_digit(after) && after != 101 && after != 69 {
     return Ok(Parsed { value: Int(if negative { -one } else { one }), next: first + 1 })
@@ -1559,7 +1559,7 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
     return any_number(b, start)
   }
   if c == 46 {
-    return fraction(b, start, i, n, digits, negative)
+    return fraction(b, start, i, n, negative)
   }
   Ok(Parsed { value: Int(if negative { -n } else { n }), next: i })
 }
@@ -1624,17 +1624,16 @@ fn float_ten_to(k: Int) -> Float = match k {
   _ => 1.0
 }
 
-// A number with a point at `point`, after `digits` digits that make `n`:
+// A number with a point at `point`, after digits that make `n`, below 10^17:
 // read on from there while all its digits fit one Int, and without an
 // exponent (`-65.613616999999977`). Any other is `any_number`'s.
-fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Bool) -> Result[Parsed, Error]
-  requires 0 <= start && start <= point && point < b.len() && 0 <= n && 0 <= digits && digits < 18
+fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[Parsed, Error]
+  requires 0 <= start && start <= point && point < b.len() && 0 <= n
 {
+  // The digits so far as an Int, which has room for 18. How many there are is
+  // told by how large it is, so that the zeros of `0.0011574074074074073`
+  // before the first digit that counts are none of them.
   var m = n
-  // (A zero before the first digit that counts is not one of the 18, where
-  // it is read by itself. One read with others is counted: a number with
-  // many of them is `any_number`'s a few digits sooner.)
-  var kept = if n == 0 { 0 } else { digits }
   var i = point + 1
   if !is_digit(byte(b, i)) {
     return any_number(b, start)
@@ -1659,32 +1658,29 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
     }
     if k == 8 {
       m = n * 100000000 + digits_of(w, 8)
-      kept = kept + 8
       i = i + 8
     }
   }
-  // The rest at once, if it is fewer than eight digits.
+  // The rest at once, if it is fewer than eight digits, or eight of it.
   if m < 100000000000 && i + 8 <= b.len() {
     let w = b.raw_word(i)
     let k = digit_run(w)
     if k > 0 && k < 8 {
       m = m * ten_to(k) + digits_of(w, k)
-      kept = kept + k
       i = i + k
+    } else if k == 8 && m < 10000000000 {
+      m = m * 100000000 + digits_of(w, 8)
+      i = i + 8
     }
   }
-  // (Fewer than 18 digits are below 10^17: said, so that it is proved.)
-  while kept < 18 && m < 100000000000000000
-    invariant point < i && i <= b.len() && 0 <= m && 0 <= kept
+  while m < 100000000000000000
+    invariant point < i && i <= b.len() && 0 <= m
   {
     let d = byte(b, i) - 48
     if d < 0 || d > 9 {
       break
     }
     m = m * 10 + d
-    if m > 0 {
-      kept = kept + 1
-    }
     i = i + 1
   }
   let c = byte(b, i)
@@ -1693,7 +1689,7 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, digits: Int, negative: Boo
   }
   let first = if negative { start + 1 } else { start }
   let places = i - point - 1
-  let x = if kept <= 15 && places <= 22 { m.to_float() / float_ten_to(places) } else { decimal_value(b, first, m, kept, 0, false, places, 0) }
+  let x = if m < 1000000000000000 && places <= 22 { m.to_float() / float_ten_to(places) } else { decimal_value(b, first, m, 18, 0, false, places, 0) }
   Ok(Parsed { value: Float(if negative { -x } else { x }), next: i })
 }
 

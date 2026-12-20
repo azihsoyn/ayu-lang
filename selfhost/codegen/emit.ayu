@@ -61,8 +61,9 @@ struct Whole {
 // One function's, where the code being written is.
 struct Cx {
   w: Whole
-  // The function's number in the program.
+  // The function's number in the program, and what cannot fail here.
   f: Int
+  ranges: range.Ranges
   // Where each of its locals is, and its type.
   locals: Array[Int]
   tys: Array[typeck.Ty]
@@ -115,6 +116,7 @@ fn deeper(cx: Cx, n: Int) -> Cx = with_places(cx, cx.reuse, cx.depth + n, cx.out
 fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: Int) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
+  ranges: cx.ranges,
   locals: cx.locals,
   tys: cx.tys,
   owners: cx.owners,
@@ -140,6 +142,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
 fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
+  ranges: cx.ranges,
   locals: cx.locals,
   tys: cx.tys,
   owners: cx.owners,
@@ -165,6 +168,7 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
 fn with_owners(cx: Cx, owners: Array[Bool]) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
+  ranges: cx.ranges,
   locals: cx.locals,
   tys: cx.tys,
   owners: owners,
@@ -191,6 +195,7 @@ fn with_owners(cx: Cx, owners: Array[Bool]) -> Cx = Cx {
 fn in_school(cx: Cx, list: Int) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
+  ranges: cx.ranges,
   locals: cx.locals,
   tys: cx.tys,
   owners: cx.owners,
@@ -280,7 +285,7 @@ fn fail_at(cx: Cx, c: wasm.Code, at: Int) -> wasm.Code = match at {
 
 fn fail_if(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = fail(cx, c.if_(wasm.NoValue), e).end()
 
-fn proved(cx: Cx, e: ir.Expr) -> Bool = range.cannot_fail(cx.w.ranges, cx.f, e)
+fn proved(cx: Cx, e: ir.Expr) -> Bool = range.cannot_fail(cx.ranges, cx.f, e)
 
 // ------------------------------------------------------- reading and lending
 
@@ -430,6 +435,10 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   },
   ir.EBinary(op, l, r) => binary(cx, c, e, op, l, r),
   ir.EBlock(xs, last) => block(cx, c, xs, last, false),
+  ir.EIf(_, yes, no) if range.decided(cx.ranges, cx.f, e).is_some() => match if range.decided(cx.ranges, cx.f, e) == Some(true) { Some(yes) } else { no } {
+    Some(arm) => branch(deeper(cx, 1), c.block(block_of(cx.w.drops.words, e.ty)), arm, e.ty).end(),
+    None => c,
+  },
   ir.EIf(cond, yes, no) => {
     let in_it = deeper(cx, 1)
     let now = branch(in_it, expr(cx, c, cond).if_(block_of(cx.w.drops.words, e.ty)), yes, e.ty)
@@ -570,7 +579,7 @@ fn frame_of(cx: Cx, g: Int) -> Option[Int] = if cx.w.inline.at(g) && !cx.within.
 fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: Int) -> wasm.Code {
   let f = cx.w.p.funcs.at(g)
   let given = given(cx, c, e, xs)
-  let body = inside(deeper(cx, 1), g, first, None)
+  let body = inside(deeper(cx, 1), g, first, None, ranges_in(cx, e, g))
   let opened = started(cx, given.0, g, first).block(if body.ret { pair_block(cx, f.ret) } else { block_of(cx.w.drops.words, f.ret) })
   let made = if body.ret { drop_owners(body, tail(body, opened, f.body)) } else { expr(body, opened, f.body) }
   after_call(cx, made.end(), given.1)
@@ -593,12 +602,18 @@ fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
   now
 }
 
-// The body of `g` inside `cx`.
-fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
+// What cannot fail in the body of `g` written in place of the call `e`. (One
+// that returns a number is not followed again with this call's arguments, as
+// in the Rust compiler: that made programs slower.)
+fn ranges_in(cx: Cx, e: ir.Expr, g: Int) -> range.Ranges = if cx.w.pairs.at(g) { range.expanded(cx.ranges, cx.w.p, cx.f, e, g) } else { cx.ranges }
+
+// The body of `g` inside `cx`, where `ranges` hold.
+fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]], ranges: range.Ranges) -> Cx {
   let f = cx.w.p.funcs.at(g)
   let body = Cx {
     w: cx.w,
     f: g,
+    ranges: ranges,
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
     tys: f.locals,
     // (One of numbers alone holds nothing.)
@@ -698,7 +713,7 @@ fn apply_known(cx: Cx, c: wasm.Code, g: Int, xs: List[ir.Expr]) -> wasm.Code {
   let f = cx.w.p.funcs.at(g)
   let lends = all_lent(xs)
   match if lends { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
-    Some(first) => return expr(inside(cx, g, first, None), started(cx, lend_all(cx, c, xs), g, first), f.body),
+    Some(first) => return expr(inside(cx, g, first, None, cx.ranges), started(cx, lend_all(cx, c, xs), g, first), f.body),
     None => {},
   }
   match forwarded(f) {
@@ -1037,7 +1052,7 @@ fn taken_from(cx: Cx, c: wasm.Code, e: ir.Expr, n: Int) -> wasm.Code {
 }
 
 fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code {
-  let unsigned = range.unsigned_division(cx.w.ranges, cx.f, e)
+  let unsigned = range.unsigned_division(cx.ranges, cx.f, e)
   let divided = fn(x: wasm.Code) -> wasm.Code {
     match (op == "/", unsigned) {
       (true, false) => x.i64_div_s(),
@@ -1057,7 +1072,7 @@ fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
   let (a, b) = (cx.scratch + 3, cx.scratch + 4)
   let kept = both.local_set(b).local_set(a)
   let site = cx.w.sites.at(cx.f).at(e.id)
-  let sure = range.nonzero_divisor(cx.w.ranges, cx.f, e)
+  let sure = range.nonzero_divisor(cx.ranges, cx.f, e)
   let nonzero = if sure { kept } else { fail_if(cx, kept.local_get(b).i64_eqz(), e) }
   let fits = if proved(cx, e) {
     nonzero

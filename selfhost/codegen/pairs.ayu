@@ -7,6 +7,7 @@
 
 import "ir"
 import "perceus"
+import "range"
 import "typeck"
 import "wasm"
 
@@ -218,6 +219,7 @@ fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       None => fill(held(c.i32_const(tag))),
     }
   },
+  ir.EIf(_, yes, Some(no)) if range.decided(cx.ranges, cx.f, e).is_some() => tail(cx, c, if range.decided(cx.ranges, cx.f, e) == Some(true) { yes } else { no }),
   ir.EIf(cond, yes, Some(no)) => {
     let in_it = deeper(cx, 1)
     let first = tail(in_it, expr(cx, c, cond).if_(outcome_block(cx, e.ty, true)), yes).else_()
@@ -411,7 +413,7 @@ fn match_pair(cx: Cx, c: wasm.Code, e: ir.Expr, from: ir.Expr, arms: List[ir.Arm
 fn landing(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], arms: Array[Int]) -> wasm.Code = match frame_of(cx, g) {
   // (What is to be dropped after the call is dropped there.)
   Some(first) if !gives_away(cx, e, xs) => {
-    let body = inside(cx, g, first, Some(arms))
+    let body = inside(cx, g, first, Some(arms), ranges_in(cx, e, g))
     tail(body, started(cx, given(cx, c, e, xs).0, g, first), cx.w.p.funcs.at(g).body).unreachable()
   },
   _ => jump(cx, set_pair(cx, called(cx, c, e, g, xs), e.ty), arms),

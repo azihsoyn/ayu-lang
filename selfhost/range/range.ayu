@@ -13,11 +13,78 @@ pub struct Ranges {
   proved: Array[Array[Int]]
   // Where the verifier proved an index to be in range, in each function.
   sure: Array[Map[Int, Bool]]
+  // The arguments that the calls in each function give, and which arms of its
+  // `if`s are reached (see `Found`).
+  passed: Array[Map[Int, List[Iv]]]
+  arms: Array[Map[Int, Int]]
+  // What following a function once more needs.
+  bodies: Array[Body]
+  returns: Array[Iv]
+  fills: Array[Option[Int]]
+  // What holds besides in the body of one function that is written in place of
+  // a call, from the arguments it is given there (see `expanded`).
+  here: Option[Here]
+}
+
+struct Here {
+  f: Int
+  found: Found
+}
+
+// What was found in the copy of `f` that code is being written for.
+fn found_here(r: Ranges, f: Int) -> Option[Found] = match r.here {
+  Some(h) if h.f == f => Some(h.found),
+  _ => None,
 }
 
 fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
-  let bits = r.proved.at(f).at(e.id)
-  bits >= 0 && bits.bit_and(bit) != 0
+  let has = fn(bits: Int) -> Bool { bits >= 0 && bits.bit_and(bit) != 0 }
+  has(r.proved.at(f).at(e.id)) || found_here(r, f).map(fn(x: Found) -> Bool { has(x.proved.at(e.id)) }).unwrap_or(false)
+}
+
+// What holds in the body of `g` where the call `e` in the function `f` is
+// replaced by it: all that holds anywhere, and what follows from the arguments
+// of this call, which may say more than those of every call together.
+// (`digit(i % 10)` has no digit to refuse, whatever others give it.)
+pub fn expanded(r: Ranges, p: ir.Program, f: Int, e: ir.Expr, g: Int) -> Ranges {
+  let near = found_here(r, f).and_then(fn(x: Found) -> Option[List[Iv]] { x.passed.get(e.id) })
+  let here = near.or(r.passed.at(f).get(e.id)).map(fn(xs: List[Iv]) -> Here {
+    let given = xs.to_array().map(fn(v: Iv) -> Iv { if is_none(v) { top() } else { v } })
+    Here { f: g, found: follow_fn(p.funcs.at(g), r.bodies.at(g), r.returns, r.fills, given) }
+  })
+  Ranges { proved: r.proved, sure: r.sure, passed: r.passed, arms: r.arms, bodies: r.bodies, returns: r.returns, fills: r.fills, here: here }
+}
+
+// Whether the condition of `e`, an `if` in the function `f`, is always true or
+// always false. Only of a condition that does nothing but compare `Int`
+// variables and literals, which can be left out.
+pub fn decided(r: Ranges, f: Int, e: ir.Expr) -> Option[Bool] = match e.kind {
+  ir.EIf(c, _, _) if compares(c) => {
+    let way = fn(arms: Option[Int]) -> Option[Bool] {
+      match arms {
+        Some(1) => Some(true),
+        Some(2) => Some(false),
+        _ => None,
+      }
+    }
+    way(found_here(r, f).and_then(fn(x: Found) -> Option[Int] { x.arms.get(e.id) })).or(way(r.arms.at(f).get(e.id)))
+  },
+  _ => None,
+}
+
+// Whether `c` only compares `Int` variables and literals.
+fn compares(c: ir.Expr) -> Bool = match c.kind {
+  ir.EUnary("!", x) => compares(x),
+  ir.EBinary(op, l, r) if op == "&&" || op == "||" => compares(l) && compares(r),
+  ir.EBinary(op, l, r) => is_comparison(op) && is_plain(l) && is_plain(r),
+  _ => false,
+}
+
+fn is_comparison(op: String) -> Bool = op == "<" || op == "<=" || op == ">" || op == ">=" || op == "==" || op == "!="
+
+fn is_plain(e: ir.Expr) -> Bool = e.ty == typeck.TyInt && match e.kind {
+  ir.EInt(_) | ir.ELocal(_) | ir.EMove(_) => true,
+  _ => false,
 }
 
 // Whether `e`, an `Int` operator in the function `f`, cannot overflow, the
@@ -76,11 +143,18 @@ pub fn analyze(p: ir.Program) -> Ranges {
   }
   // What is proved knowing the arguments that each function is given is true
   // as well: an operation is safe when either pass shows it.
+  let known = given(p, live, bodies, returns, fills)
   Ranges {
+    passed: known.map(fn(x: Option[Found]) -> Map[Int, List[Iv]] { x.map(fn(f: Found) -> Map[Int, List[Iv]] { f.passed }).unwrap_or(Map.new()) }),
+    arms: known.map(fn(x: Option[Found]) -> Map[Int, Int] { x.map(fn(f: Found) -> Map[Int, Int] { f.arms }).unwrap_or(Map.new()) }),
+    bodies: bodies,
+    returns: returns,
+    fills: fills,
+    here: None,
     sure: p.funcs.map(fn(f: ir.Fn) -> Map[Int, Bool] { f.sure }),
-    proved: found.zip(given(p, live, bodies, returns, fills)).map(fn(x: (Option[Found], Option[Array[Int]])) -> Array[Int] {
+    proved: found.zip(known).map(fn(x: (Option[Found], Option[Found])) -> Array[Int] {
       match x {
-        (Some(a), Some(b)) => a.proved.zip(b).map(fn(y: (Int, Int)) -> Int { if y.0 < 0 { y.1 } else if y.1 < 0 { y.0 } else { y.0.bit_or(y.1) } }),
+        (Some(a), Some(b)) => a.proved.zip(b.proved).map(fn(y: (Int, Int)) -> Int { if y.0 < 0 { y.1 } else if y.1 < 0 { y.0 } else { y.0.bit_or(y.1) } }),
         (Some(a), None) => a.proved,
         _ => [],
       }
@@ -108,7 +182,7 @@ fn last_first(which: Array[Bool]) -> List[Int] = which.enumerate().filter(fn(x: 
 // arguments of each call found in a function that is itself called, until
 // nothing grows: then no call that runs gives an argument outside. A call
 // not followed to the end gives anything.
-fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[Iv], fills: Array[Option[Int]]) -> Array[Option[Array[Int]]] {
+fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[Iv], fills: Array[Option[Int]]) -> Array[Option[Found]] {
   let n = p.funcs.len()
   let anything = fn(f: ir.Fn) -> Array[Iv] { Array.filled(f.params, top()) }
   // Each function's calls, and the functions started some other way.
@@ -139,7 +213,7 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
   // Whether a function is yet to be followed with the arguments it has now:
   // it is in `work` once for each time that they grew.
   var due = Array.filled(n, true)
-  var proved: Array[Option[Array[Int]]] = Array.filled(n, None)
+  var found: Array[Option[Found]] = Array.filled(n, None)
   while true {
     let i = match work {
       Cons(first, rest) => {
@@ -153,7 +227,7 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
     }
     due = due.set(i, false)
     let out = follow_fn(p.funcs.at(i), bodies.at(i), returns, fills, args.at(i).unwrap_or([]))
-    proved = proved.set(i, Some(out.proved))
+    found = found.set(i, Some(out))
     for (at, g) in calls.at(i) {
       let callee = p.funcs.at(g)
       let passed = out.passed.get(at).map(fn(xs: List[Iv]) -> Array[Iv] { xs.to_array() })
@@ -182,7 +256,7 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
       }
     }
   }
-  proved
+  found
 }
 
 // A function that `e` starts other than by a call.

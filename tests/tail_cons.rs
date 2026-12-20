@@ -191,6 +191,62 @@ fn a_long_list_does_not_take_the_stack() {
     }
 }
 
+/// The prelude's `map` and `filter` are such functions: a long list does not
+/// take the stack, in a task either, whose stack is smaller, and a list
+/// nobody else holds is mapped and filtered in its own cells.
+#[test]
+fn the_preludes_map_and_filter_are_loops() {
+    let src = r#"
+fn upto(n: Int) -> List[Int] {
+  var xs: List[Int] = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons(i, xs)
+    i = i - 1
+  }
+  xs
+}
+pub fn made(n: Int) -> Int = upto(n).len()
+pub fn kept(n: Int) -> Int =
+  upto(n).map(fn(x: Int) -> Int { x + 1 }).filter(fn(x: Int) -> Bool { x % 2 == 0 }).len()
+pub fn none(n: Int) -> Int = upto(n).filter(fn(x: Int) -> Bool { x < 0 }).len()
+pub fn in_a_task(n: Int) -> Int with Spawn {
+  let t = spawn kept(n)
+  t.join().unwrap_or(-1)
+}
+// The list that is mapped stays as it was.
+pub fn shared(n: Int) -> Int {
+  let xs = upto(n)
+  let ys = xs.map(fn(x: Int) -> Int { x * 2 })
+  let of = fn(all: List[Int]) -> Int { all.fold(0, fn(a: Int, b: Int) -> Int { a + b }) }
+  of(ys) - of(xs)
+}
+"#;
+    let n = 300_000;
+    for wasm in [wasm(src), wasm_no_trace(src)] {
+        for (func, want) in [
+            ("kept", n / 2),
+            ("none", 0),
+            ("in_a_task", n / 2),
+            ("shared", n * (n + 1) / 2),
+        ] {
+            let (got, _) = run(&wasm, func, &[n], false).unwrap_or_else(|e| panic!("{func}: {e}"));
+            assert_eq!(got.unwrap().to_string(), want.to_string(), "{func}");
+        }
+    }
+    // (Without a task, so that no count is atomic.)
+    let alone = wasm_no_trace(&src.replace(
+        "with Spawn {\n  let t = spawn kept(n)\n  t.join().unwrap_or(-1)\n}",
+        "= n",
+    ));
+    let (_, made) = run_and_measure(&alone, "made", n);
+    let (_, kept) = run_and_measure(&alone, "kept", n);
+    assert_eq!(
+        made, kept,
+        "pages of a list, and of one mapped and filtered"
+    );
+}
+
 /// The rounds are one span, with what they call in it.
 #[test]
 fn the_rounds_are_one_span() {

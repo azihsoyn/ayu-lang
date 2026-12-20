@@ -8,7 +8,7 @@ pub fn lower(g: typeck.Globals, linked: Array[typeck.Linked]) -> Program {
     numbers = numbers.insert(f.name, i)
   }
   let at = numbers
-  Program { globals: g, funcs: linked.map(fn(f: typeck.Linked) -> Fn { lower_fn(Names { g: g, numbers: at, within: f.owner }, f) }) }
+  Program { globals: typeck.without_newtypes(g), funcs: linked.map(fn(f: typeck.Linked) -> Fn { lower_fn(Names { g: g, numbers: at, within: f.owner }, f) }) }
 }
 
 struct Names {

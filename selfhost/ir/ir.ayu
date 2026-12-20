@@ -269,45 +269,96 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
 }
 
 // What `f` makes of the expressions directly inside `e`, one after another.
-pub fn over[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S {
-  let all = fn(xs: List[Expr], from: S) -> S { xs.fold(from, f) }
-  let some = fn(x: Option[Expr], from: S) -> S {
-    match x {
-      Some(y) => f(from, y),
-      None => from,
-    }
-  }
-  match e.kind {
-    ESet(_, x) => f(st, x),
-    ELoad(x, _, _) => f(st, x),
-    EToStr(x) => f(st, x),
-    EUnary(_, x) => f(st, x),
-    ECall(_, xs) => all(xs, st),
-    EBuiltin(_, xs) => all(xs, st),
-    EAlloc(_, _, xs) => all(xs, st),
-    EOp(_, _, xs) => all(xs, st),
-    ESpawn(_, _, xs) => all(xs, st),
-    ETask(_, _, xs) => all(xs, st),
-    EBench(_, xs) => all(xs, st),
-    EClosure(_, _, xs) => all(xs, st),
-    EBinary(_, l, r) => f(f(st, l), r),
-    EWhile(c, body) => f(f(st, c), body),
-    EBlock(xs, tail) => some(tail, all(xs, st)),
-    EIf(c, t, els) => some(els, f(f(st, c), t)),
-    ECaseRun(_, _, x) => some(x, st),
-    EReturn(x) => some(x, st),
-    EMatch(x, _, arms, _) => arms.fold(f(st, x), fn(now: S, a: Arm) -> S { f(some(a.guard, now), a.body) }),
-    EApply(x, _, xs) => all(xs, f(st, x)),
-    EAssert(c, shown, _) => all(shown, f(st, c)),
-    EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole(_) | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
-  }
-}
+pub fn over[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S = children(e, st, f, false)
 
 // `f` on `e` and everything inside it.
-pub fn each[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S = over(e, f(st, e), fn(now: S, x: Expr) -> S { each(x, now, f) })
+pub fn each[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S = children(e, f(st, e), f, true)
+
+// `over`, or with `deep` what `f` makes of everything inside those too. (Most
+// of the compiler's time goes through here: it makes no closure.)
+fn children[S](e: Expr, st: S, f: fn(S, Expr) -> S, deep: Bool) -> S = match e.kind {
+  ESet(_, x) => child(x, st, f, deep),
+  ELoad(x, _, _) => child(x, st, f, deep),
+  EToStr(x) => child(x, st, f, deep),
+  EUnary(_, x) => child(x, st, f, deep),
+  ECall(_, xs) => children_of(xs, st, f, deep),
+  EBuiltin(_, xs) => children_of(xs, st, f, deep),
+  EAlloc(_, _, xs) => children_of(xs, st, f, deep),
+  EOp(_, _, xs) => children_of(xs, st, f, deep),
+  ESpawn(_, _, xs) => children_of(xs, st, f, deep),
+  ETask(_, _, xs) => children_of(xs, st, f, deep),
+  EBench(_, xs) => children_of(xs, st, f, deep),
+  EClosure(_, _, xs) => children_of(xs, st, f, deep),
+  EBinary(_, l, r) => child(r, child(l, st, f, deep), f, deep),
+  EWhile(c, body) => child(body, child(c, st, f, deep), f, deep),
+  EBlock(xs, tail) => maybe_child(tail, children_of(xs, st, f, deep), f, deep),
+  EIf(c, t, els) => maybe_child(els, child(t, child(c, st, f, deep), f, deep), f, deep),
+  ECaseRun(_, _, x) => maybe_child(x, st, f, deep),
+  EReturn(x) => maybe_child(x, st, f, deep),
+  EMatch(x, _, arms, _) => {
+    var now = child(x, st, f, deep)
+    for a in arms {
+      now = child(a.body, maybe_child(a.guard, now, f, deep), f, deep)
+    }
+    now
+  },
+  EApply(x, _, xs) => children_of(xs, child(x, st, f, deep), f, deep),
+  EAssert(c, shown, _) => children_of(shown, child(c, st, f, deep), f, deep),
+  EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole(_) | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
+}
+
+fn child[S](x: Expr, st: S, f: fn(S, Expr) -> S, deep: Bool) -> S = if deep { children(x, f(st, x), f, true) } else { f(st, x) }
+
+fn children_of[S](xs: List[Expr], st: S, f: fn(S, Expr) -> S, deep: Bool) -> S {
+  var now = st
+  for x in xs {
+    now = child(x, now, f, deep)
+  }
+  now
+}
+
+fn maybe_child[S](x: Option[Expr], st: S, f: fn(S, Expr) -> S, deep: Bool) -> S = match x {
+  Some(y) => child(y, st, f, deep),
+  None => st,
+}
 
 // Whether `f` holds of `e` or anything inside it.
-pub fn has(e: Expr, f: fn(Expr) -> Bool) -> Bool = f(e) || over(e, false, fn(found: Bool, x: Expr) -> Bool { found || has(x, f) })
+pub fn has(e: Expr, f: fn(Expr) -> Bool) -> Bool = f(e) || match e.kind {
+  ESet(_, x) => has(x, f),
+  ELoad(x, _, _) => has(x, f),
+  EToStr(x) => has(x, f),
+  EUnary(_, x) => has(x, f),
+  ECall(_, xs) => any_has(xs, f),
+  EBuiltin(_, xs) => any_has(xs, f),
+  EAlloc(_, _, xs) => any_has(xs, f),
+  EOp(_, _, xs) => any_has(xs, f),
+  EBinary(_, l, r) => has(l, f) || has(r, f),
+  EBlock(xs, tail) => any_has(xs, f) || maybe_has(tail, f),
+  EIf(c, t, els) => has(c, f) || has(t, f) || maybe_has(els, f),
+  EMatch(x, _, arms, _) => {
+    if has(x, f) {
+      return true
+    }
+    for a in arms {
+      if maybe_has(a.guard, f) || has(a.body, f) {
+        return true
+      }
+    }
+    false
+  },
+  EInt(_) | EFloat(_) | EChar(_) | EBool(_) | EUnit | EStr(_) | ELocal(_) | EMove(_) => false,
+  _ => over(e, false, fn(found: Bool, x: Expr) -> Bool { found || has(x, f) }),
+}
+
+fn any_has(xs: List[Expr], f: fn(Expr) -> Bool) -> Bool = match xs {
+  Nil => false,
+  Cons(x, rest) => has(x, f) || any_has(rest, f),
+}
+
+fn maybe_has(x: Option[Expr], f: fn(Expr) -> Bool) -> Bool = match x {
+  Some(y) => has(y, f),
+  None => false,
+}
 
 // The locals that `p` binds.
 pub fn binds(p: typeck.TPat) -> List[Int] = match p {

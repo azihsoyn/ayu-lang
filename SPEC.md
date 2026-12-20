@@ -189,10 +189,12 @@ down even when it is convenient.
   - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
     `const`, `extern`, `import`, `test` and `bench`.
 
-  Two of them are names in one place: `select` and `where` right after a `.` or `fn` on
-  the same line, where neither can stand as itself. So a package or a type may have a
-  function of that name (`db.select(...)`, `fn where(self, ...)`). It is always called
-  after a `.`: `select` at the start of an expression is the one of §8.4.
+  Three of them are names in one place: `select`, `where` and `in` right after a `.` or
+  `fn` on the same line, where none can stand as itself. So a package or a type may have a
+  function of that name (`db.select(...)`, `fn where(self, ...)`, `id.in(...)`). They
+  are the three that SQL has too, so that a library which writes SQL can call each thing
+  what SQL calls it. Such a function is always called after a `.`: `select` at the start
+  of an expression is the one of §8.4.
 
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
   `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and

@@ -56,16 +56,24 @@ fn keywords_are_not_names() {
     }
 }
 
-/// `select` and `where` are names right after a `.` or `fn` (SPEC §3), and
+/// `select`, `where` and `in` are names right after a `.` or `fn` (SPEC §3), and
 /// themselves everywhere else.
 #[test]
-fn select_and_where_are_names_after_a_dot_and_fn() {
+fn select_where_and_in_are_names_after_a_dot_and_fn() {
     let source = r#"
 struct Query { text: String }
 fn from(table: String) -> Query = Query { text: table }
 impl Query {
   fn select(self, what: String) -> Query = Query { text: "select ${what} from ${self.text}" }
   fn where(self, n: Int where n > 0) -> Query = Query { text: "${self.text} where ${n}" }
+  fn in(self, all: Array[String]) -> Bool {
+    for text in all {
+      if text == self.text {
+        return true
+      }
+    }
+    false
+  }
   fn size(self) -> Int where result > 0 = self.text.len() + 1
 }
 fn received(c: Chan[Int]) -> Int with Spawn {
@@ -77,6 +85,8 @@ pub fn main() -> Int {
   let q = from("orders")
     .select("id")
     .where(1)
+  for n in [1, 2] { if q.in(["${n}"]) { return n } }
+  for found in [q].map(fn(one) { one.in(["a"]) }) { if found { return 3 } }
   q.where(2).size()
 }
 "#;
@@ -93,7 +103,7 @@ pub fn main() -> Int {
     assert_eq!(ayu::fmt::format(&laid_out).unwrap(), laid_out);
 }
 
-/// Only those two, and only there.
+/// Only those three, and only there.
 #[test]
 fn the_other_keywords_are_not_names_after_a_dot() {
     for w in ayu::lexer::KEYWORDS {
@@ -116,6 +126,11 @@ fn the_other_keywords_are_not_names_after_a_dot() {
         }
     }
     // A line still being written does not take the next one's word.
+    let error = ayu::check("fn f(xs: Array[Int]) {\n  for x in xs.\n  in {}\n}\n")
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("found 'in'"), "{error}");
     let error = ayu::check(
         "fn f(c: Chan[Int], x: Int) -> Int with Spawn {\n  x.\n  select {\n    let n = c.recv() => 1\n  }\n}\n",
     )

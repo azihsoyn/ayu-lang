@@ -862,12 +862,18 @@ fn parser_agrees_on_edge_cases() {
         "struct S { impl: Int }",
         "fn f() {\n  let import = 1\n}",
         "fn f() = x.trait",
-        // `select` and `where`: names after a `.` or `fn` of the same line
+        // `select`, `where` and `in`: names after a `.` or `fn` of the same line
         "impl Q {\n  fn select(self) = 1\n  fn where(self, n: Int where n > 0) -> Int where result > 0 = 1\n}",
         "fn f(q: Q) = q.select(1)\n  .where(2)\n  . where(3)",
         "fn f(q: Q) = q.\n  where(1)",
         "fn\nselect() = 1",
         "fn f(q: Q) = select(1)",
+        "impl Q {\n  fn in(self, xs: Array[Int]) = 1\n}",
+        "fn f(q: Q, xs: Array[Int]) {\n  for x in xs { q.in(xs) }\n}",
+        "fn f(q: Q) = q.\n  in(1)",
+        "fn f(q: Q) = in(1)",
+        "fn f(c: C, ys: Array[Int]) {\n  for x in c.id.in(ys) { }\n}",
+        "fn f(xs: Array[Int]) {\n  for x in xs.\n  in {}\n}",
         "fn f(q: Q) = q.school()",
         // select: `let` takes a pattern, `_` is the default arm
         "fn f() = select {\n  let (a, b) = c.recv() => a + b\n  let _ = d.recv() => 0\n  _ => 1\n}",

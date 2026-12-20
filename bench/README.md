@@ -13,7 +13,7 @@ behind.
 
 ## Programs
 
-| benchmark | what it does | ayu | rust | go | moonbit | ayu next to rust |
+| benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) | ayu next to rust |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | `fib` | function calls | 83.4 | 53.9 | 80.8 | 55.2 | 1.5x slower |
 | `collatz` | a loop of arithmetic | 145.2 | 92.0 | 140.0 | 91.8 | 1.6x slower |
@@ -36,7 +36,7 @@ Reading and writing with `std/json`, next to Rust's `serde_json` and simd-json, 
 on Node, and Go's `encoding/json`. `simd-json owned` copies the strings out of the text, as
 Ayu does; `simd-json borrowed` leaves them in it, so the text has to be kept.
 
-| benchmark | what it does | ayu | serde_json | simd-json owned | simd-json borrowed | node | go | ayu next to serde_json |
+| benchmark | what it does | ayu (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | node (ms) | go (ms) | ayu next to serde_json |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | `json_read` | 10,000 orders into structs | 7.3 | 11.1 | 8.6 | 8.6 | 11.1 | 48.4 | 1.5x faster |
 | `json_write` | 10,000 orders written | 5.2 | 6.2 | 5.9 | 5.9 | 7.8 | 8.4 | 1.2x faster |
@@ -55,7 +55,7 @@ The only table where Ayu's tasks run on
 [greent](https://github.com/azihsoyn/greent-wasmtime)'s scheduler. The other tables have
 programs without tasks, which run directly on the Wasmtime that greent is built on.
 
-| benchmark | what it does | ayu | go | ayu on OS threads | ayu next to go |
+| benchmark | what it does | ayu (ms) | go (ms) | ayu on OS threads (ms) | ayu next to go |
 | --- | --- | ---: | ---: | ---: | --- |
 | `pingpong` | an unbuffered channel | 1.8 | 4.3 | 698.5 | 2.4x faster |
 | `spawn` | 10,000 tasks started and joined | 4.4 | 2.5 | 265.1 | 1.8x slower |
@@ -69,7 +69,7 @@ Go's `pingpong` varied between the day's rounds, 2.5 to 4.9 ms; Ayu's took 1.7 t
 The other languages compiled to Wasm too, and run by the `wasmtime` command, so that the
 engines are nearly the same. MoonBit's wasm-gc runs on V8.
 
-| benchmark | what it does | ayu | rust | go | moonbit | moonbit wasm-gc, on V8 | ayu next to rust |
+| benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) | moonbit wasm-gc, on V8 (ms) | ayu next to rust |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
 | `fib` | function calls | 83.4 | 92.5 | 338.1 | 122.4 | 94.0 | 1.1x faster |
 | `collatz` | a loop of arithmetic | 145.2 | 157.5 | 169.8 | 156.0 | 141.0 | 1.1x faster |

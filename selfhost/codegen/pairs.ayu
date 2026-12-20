@@ -2,7 +2,8 @@
 // tag, and what it holds, each as an i64 (0 where a case holds less). The caller
 // most often takes it apart at once (`f(x)?`, a `match`), so one that is made
 // and taken apart is never in memory. Where the caller needs it as any other
-// value, it makes the object.
+// value, it makes the object. A small struct that it holds is there as its
+// fields: `Ok(Parsed { value: v, next: i })` is the tag, `v` and `i`.
 
 import "ir"
 import "perceus"
@@ -22,9 +23,34 @@ fn held_by(cx: Cx, t: typeck.Ty, tag: Int) -> List[typeck.Ty] = match cases_of(c
   None => Nil,
 }
 
-// How many values a pair of type `t` has beside the tag: two where an `Err`
-// has a path.
-fn pair_width(g: typeck.Globals, t: typeck.Ty) -> Int = cases_of(g, t).fold(0, fn(n: Int, c: (Option[Int], List[typeck.Ty])) -> Int { if c.1.len() > n { c.1.len() } else { n } })
+// The most values that a pair has beside its tag.
+const pair_most: Int = 2
+
+// The struct that a case with the fields `held` has as its fields, and their
+// types: its first, of few enough fields that each take a place.
+fn split(g: typeck.Globals, held: List[typeck.Ty]) -> Option[(typeck.Ty, List[typeck.Ty])] = match held {
+  Cons(first, others) => match cases_of(g, first) {
+    Cons((None, fields), Nil) if !fields.is_empty() && fields.len() + others.len() <= pair_most && fields.all(has_value) => Some((first, fields)),
+    _ => None,
+  },
+  Nil => None,
+}
+
+fn split_by(cx: Cx, t: typeck.Ty, tag: Int) -> Option[(typeck.Ty, List[typeck.Ty])] = split(cx.w.p.globals, held_by(cx, t, tag))
+
+// The types of the values that a case with the fields `held` is returned as.
+fn spread(g: typeck.Globals, held: List[typeck.Ty]) -> List[typeck.Ty] = match (split(g, held), held) {
+  (Some((_, fields)), Cons(_, others)) => others.fold(fields, fn(all: List[typeck.Ty], x: typeck.Ty) -> List[typeck.Ty] { all.append(x) }),
+  _ => held,
+}
+
+fn spread_by(cx: Cx, t: typeck.Ty, tag: Int) -> List[typeck.Ty] = spread(cx.w.p.globals, held_by(cx, t, tag))
+
+// How many values a pair of type `t` has beside the tag.
+fn pair_width(g: typeck.Globals, t: typeck.Ty) -> Int = cases_of(g, t).fold(0, fn(n: Int, c: (Option[Int], List[typeck.Ty])) -> Int {
+  let mine = spread(g, c.1).len()
+  if mine > n { mine } else { n }
+})
 
 fn width(cx: Cx, t: typeck.Ty) -> Int = pair_width(cx.w.p.globals, t)
 
@@ -70,16 +96,44 @@ fn set_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
 
 fn held_value(cx: Cx, c: wasm.Code, k: Int, t: typeck.Ty) -> wasm.Code = narrow(c.local_get(pair_value(cx, k)), t)
 
-// `f` on each counted value that the pair in the locals holds.
-fn with_counted(cx: Cx, c: wasm.Code, t: typeck.Ty, f: fn(wasm.Code, typeck.Ty) -> wasm.Code) -> wasm.Code = [0, 1].fold(c, fn(now: wasm.Code, tag: Int) -> wasm.Code {
-  let counted = held_by(cx, t, tag).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) })
-  if counted.is_empty() {
-    return now
-  }
-  counted.fold(now.local_get(pair_tag(cx)).i32_const(tag).i32_eq().if_(wasm.NoValue), fn(before: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { f(held_value(cx, before, x.0, x.1), x.1) }).end()
+// `f` on each counted value of `held`, the types of what the locals have.
+fn each_counted(cx: Cx, c: wasm.Code, held: List[typeck.Ty], f: fn(wasm.Code, typeck.Ty) -> wasm.Code) -> wasm.Code = held.enumerate().fold(c, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { if ir.managed(x.1) { f(held_value(cx, now, x.0, x.1), x.1) } else { now } })
+
+// `f` for the case that the pair in the locals is, where it is in `cases`.
+fn by_case(cx: Cx, c: wasm.Code, cases: Array[Bool], f: fn(wasm.Code, Int) -> wasm.Code) -> wasm.Code = cases.enumerate().fold(c, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code {
+  if x.1 { f(now.local_get(pair_tag(cx)).i32_const(x.0).i32_eq().if_(wasm.NoValue), x.0).end() } else { now }
 })
 
-fn drop_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = with_counted(cx, c, t, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { drop_value(cx, now, x) })
+fn drop_pair(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = by_case(cx, c, [0, 1].map(fn(tag: Int) -> Bool { spread_by(cx, t, tag).any(ir.managed) }), fn(now: wasm.Code, tag: Int) -> wasm.Code {
+  each_counted(cx, now, spread_by(cx, t, tag), fn(x: wasm.Code, of: typeck.Ty) -> wasm.Code { drop_value(cx, x, of) })
+})
+
+// The struct whose fields are the first of the values in the locals, as an
+// object in place of the first. (Another value is where it was: there is one
+// only beside a struct of one field.)
+fn joined(cx: Cx, c: wasm.Code, fields: List[typeck.Ty]) -> wasm.Code {
+  let object = pair_object(cx)
+  let made = allocate(cx, c, ir.slot() * fields.len(), object).local_set(object)
+  let filled = fields.enumerate().fold(made, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { now.local_get(object).local_get(pair_value(cx, x.0)).i64_store(ir.slot() * x.0) })
+  filled.local_get(object).i64_extend_i32_u().local_set(pair_value(cx, 0))
+}
+
+// The other way: the fields of the struct that the first of the locals has,
+// which is owned.
+fn parted(cx: Cx, c: wasm.Code, s: typeck.Ty, fields: List[typeck.Ty]) -> wasm.Code {
+  let object = pair_object(cx)
+  let read = fields.enumerate().fold(c.local_get(pair_value(cx, 0)).i32_wrap_i64().local_set(object), fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { now.local_get(object).i64_load(ir.slot() * x.0).local_set(pair_value(cx, x.0)) })
+  taken_out(cx, read, s, fields)
+}
+
+// After the fields `held` of the object in its local, which is owned, are
+// read: its memory goes, or each gets a reference of its own.
+fn taken_out(cx: Cx, c: wasm.Code, t: typeck.Ty, held: List[typeck.Ty]) -> wasm.Code {
+  let object = pair_object(cx)
+  let moved = alone(c.local_get(object)).if_(wasm.NoValue).local_get(object).call(runtime(cx, "free")).else_()
+  let shared = each_counted(cx, moved, held, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { dup(cx, now, x).drop() })
+  drop_value(cx, shared.local_get(object), t).end()
+}
 
 // The pair on the stack as an object.
 fn boxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
@@ -89,7 +143,11 @@ fn boxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
     if fields.is_empty() {
       return now.i32_const(cx.w.statics.empty.get_or(tag, 0))
     }
-    let made = allocate(cx, now, ir.field_base(Some(tag)) + ir.slot() * fields.len(), object).local_tee(object).i32_const(tag).i32_store(0)
+    let whole = match split_by(cx, t, tag) {
+      Some((_, inner)) => joined(cx, now, inner),
+      None => now,
+    }
+    let made = allocate(cx, whole, ir.field_base(Some(tag)) + ir.slot() * fields.len(), object).local_tee(object).i32_const(tag).i32_store(0)
     fields.enumerate().fold(made, fn(before: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { before.local_get(object).local_get(pair_value(cx, x.0)).i64_store(ir.field_base(Some(tag)) + ir.slot() * x.0) }).local_get(object)
   }
   case(case(set_pair(cx, c, t).local_get(pair_tag(cx)).if_(wasm.OneValue(wasm.type_i32())), 1).else_(), 0).end()
@@ -100,17 +158,18 @@ fn boxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
 fn unboxed(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   let object = pair_object(cx)
   let case = fn(now: wasm.Code, tag: Int) -> wasm.Code {
-    let n = held_by(cx, t, tag).len()
-    places(0, width(cx, t)).fold(now, fn(before: wasm.Code, k: Int) -> wasm.Code {
-      (if k < n { before.local_get(object).i64_load(ir.field_base(Some(tag)) + ir.slot() * k) } else { before.i64_const(0) }).local_set(pair_value(cx, k))
-    })
+    let held = held_by(cx, t, tag)
+    let read = held.enumerate().fold(now, fn(before: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { before.local_get(object).i64_load(ir.field_base(Some(tag)) + ir.slot() * x.0).local_set(pair_value(cx, x.0)) })
+    let out = taken_out(cx, read, t, held)
+    let apart = match split_by(cx, t, tag) {
+      Some((s, fields)) => parted(cx, out, s, fields),
+      None => out,
+    }
+    places(spread_by(cx, t, tag).len(), width(cx, t)).fold(apart, fn(before: wasm.Code, k: Int) -> wasm.Code { before.i64_const(0).local_set(pair_value(cx, k)) })
   }
   let tagged = c.local_tee(object).i32_load(0).local_tee(pair_tag(cx)).if_(wasm.NoValue)
-  let read = case(case(tagged, 1).else_(), 0).end()
-  let moved = alone(read.local_get(object)).if_(wasm.NoValue).local_get(object).call(runtime(cx, "free")).else_()
-  let shared = with_counted(cx, moved, t, fn(now: wasm.Code, x: typeck.Ty) -> wasm.Code { dup(cx, now, x).drop() })
-  let tag = drop_value(cx, shared.local_get(object), t).end().local_get(pair_tag(cx))
-  places(0, width(cx, t)).fold(tag, fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })
+  let out = case(case(tagged, 1).else_(), 0).end().local_get(pair_tag(cx))
+  places(0, width(cx, t)).fold(out, fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })
 }
 
 // With the pair on the stack: where the body is in place of a call that a
@@ -127,14 +186,29 @@ fn jump(cx: Cx, c: wasm.Code, arms: Array[Int]) -> wasm.Code = c.local_get(pair_
 fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   _ if e.ty == typeck.TyNever => expr(cx, c, e),
   ir.EAlloc(_, Some(tag), xs) => {
-    let held = fn(now: wasm.Code) -> wasm.Code { xs.fold(now, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, before, x), x.ty) }) }
-    match cx.land {
-      Some(arms) => {
-        let n = xs.len()
-        let kept = places(0, n).fold(drop_owners(cx, held(c)), fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_set(pair_value(cx, n - 1 - k)) })
-        kept.i32_const(tag).local_set(pair_tag(cx)).br(cx.depth - arms.at(tag))
+    let (given, apart) = match (split_by(cx, e.ty, tag), xs) {
+      (Some(s), Cons(x, others)) => match x.kind {
+        // (A struct made here is never an object.)
+        ir.EAlloc(_, None, fields) => (others.fold(fields, fn(all: List[ir.Expr], y: ir.Expr) -> List[ir.Expr] { all.append(y) }), None),
+        _ => (xs, Some(s)),
       },
-      None => places(xs.len(), width(cx, e.ty)).fold(held(c.i32_const(tag)), fn(now: wasm.Code, _k: Int) -> wasm.Code { now.i64_const(0) }),
+      _ => (xs, None),
+    }
+    let n = given.len()
+    let held = fn(now: wasm.Code) -> wasm.Code { given.fold(now, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { widen(expr(cx, before, x), x.ty) }) }
+    let in_locals = fn(now: wasm.Code) -> wasm.Code { places(0, n).fold(now, fn(before: wasm.Code, k: Int) -> wasm.Code { before.local_set(pair_value(cx, n - 1 - k)) }) }
+    let parts = fn(now: wasm.Code) -> wasm.Code {
+      match apart {
+        Some((s, fields)) => parted(cx, in_locals(now), s, fields),
+        None => in_locals(now),
+      }
+    }
+    let used = spread_by(cx, e.ty, tag).len()
+    let fill = fn(now: wasm.Code) -> wasm.Code { places(used, width(cx, e.ty)).fold(now, fn(before: wasm.Code, _k: Int) -> wasm.Code { before.i64_const(0) }) }
+    match cx.land {
+      Some(arms) => parts(drop_owners(cx, held(c))).i32_const(tag).local_set(pair_tag(cx)).br(cx.depth - arms.at(tag)),
+      None if apart.is_some() => fill(places(0, used).fold(parts(held(c)).i32_const(tag), fn(now: wasm.Code, k: Int) -> wasm.Code { now.local_get(pair_value(cx, k)) })),
+      None => fill(held(c.i32_const(tag))),
     }
   },
   ir.EIf(cond, yes, Some(no)) => {
@@ -202,13 +276,13 @@ fn block(cx: Cx, c: wasm.Code, xs: List[ir.Expr], last: Option[ir.Expr], ret: Bo
 // The variable and the call, where `set` keeps the pair that a call returns
 // only for `next` to take apart.
 fn fused(cx: Cx, set: ir.Expr, next: ir.Expr) -> Option[(Int, ir.Expr)] = match (set.kind, next.kind) {
-  (ir.ESet(v, from), ir.EMatch(x, _, arms, _)) if is_move(x, v) && !marked(cx.borrowed, v) && pair_callee(cx, from) && takes_pair(cx, arms) => Some((v, from)),
+  (ir.ESet(v, from), ir.EMatch(x, _, arms, _)) if is_move(x, v) && !marked(cx.borrowed, v) && pair_callee(cx, from) && takes_pair(cx, from.ty, arms) => Some((v, from)),
   _ => None,
 }
 
 // Whether a `match` with these arms can take a pair apart: each is a case
 // whose value gets a name or none, or `_`.
-fn takes_pair(cx: Cx, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bool {
+fn takes_pair(cx: Cx, t: typeck.Ty, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bool {
   let plain = fn(f: (typeck.TPat, typeck.Ty)) -> Bool {
     match f.0 {
       typeck.QWild => true,
@@ -218,7 +292,13 @@ fn takes_pair(cx: Cx, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bo
   }
   a.guard.is_none() && a.restore.is_none() && match a.pat {
     typeck.QWild => true,
-    typeck.QCtor(Some(_), fields) => fields.all(plain),
+    // (The fields of a struct that is there as its fields, too.)
+    typeck.QCtor(Some(tag), fields) => fields.enumerate().all(fn(x: (Int, (typeck.TPat, typeck.Ty))) -> Bool {
+      match x.1.0 {
+        typeck.QCtor(None, inner) if x.0 == 0 && split_by(cx, t, tag).is_some() => inner.all(plain),
+        _ => plain(x.1),
+      }
+    }),
     _ => false,
   }
 })
@@ -245,17 +325,27 @@ fn match_pair(cx: Cx, c: wasm.Code, e: ir.Expr, from: ir.Expr, arms: List[ir.Arm
     ir.ECall(g, xs) => landing(here, opened, from, g, xs, starts),
     _ => opened.unreachable(),
   }
+  // What a pattern does with the value that is `k`th in the locals.
+  let given = fn(to: wasm.Code, k: Int, p: typeck.TPat, t: typeck.Ty) -> wasm.Code {
+    match p {
+      typeck.QBind(l) => if has_value(t) { put(cx, release_local(cx, held_value(cx, to, k, t), l), l) } else { to },
+      _ if ir.managed(t) => drop_value(cx, held_value(cx, to, k, t), t),
+      _ => to,
+    }
+  }
   arms.enumerate().fold(chosen, fn(before: wasm.Code, x: (Int, ir.Arm)) -> wasm.Code {
     let (k, a) = x
     let in_arm = deeper(cx, n - k)
     let bound = match a.pat {
-      typeck.QCtor(Some(_), fields) => {
+      typeck.QCtor(Some(tag), fields) => {
         fields.enumerate().fold(before.end(), fn(to: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
-          let t = f.1.1
-          match f.1.0 {
-            typeck.QBind(l) => if has_value(t) { put(cx, release_local(cx, held_value(cx, to, f.0, t), l), l) } else { to },
-            _ if ir.managed(t) => drop_value(cx, held_value(cx, to, f.0, t), t),
-            _ => to,
+          let inner = if f.0 == 0 { split_by(cx, from.ty, tag) } else { None }
+          match (inner, f.1.0) {
+            (Some(_), typeck.QCtor(None, parts)) => parts.enumerate().fold(to, fn(now: wasm.Code, y: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code { given(now, y.0, y.1.0, y.1.1) }),
+            // A name for the whole of it needs the object.
+            (Some((_, types)), typeck.QBind(_)) => given(joined(cx, to, types), 0, f.1.0, f.1.1),
+            (Some((_, types)), _) => each_counted(cx, to, types, fn(now: wasm.Code, y: typeck.Ty) -> wasm.Code { drop_value(cx, now, y) }),
+            _ => given(to, f.0, f.1.0, f.1.1),
           }
         })
       },

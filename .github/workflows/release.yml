@@ -35,7 +35,8 @@ jobs:
         run: |
           package=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           day=$(TZ=UTC git log -1 --date=format-local:%Y%m%d --format=%cd)
-          release="$day-$(git rev-parse --short=7 HEAD)"
+          # (`alpha` is a word that Homebrew puts before the version itself.)
+          release="alpha.$day-$(git rev-parse --short=7 HEAD)"
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "version=$package-$release" >> "$GITHUB_OUTPUT"
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prints the Homebrew formula of a release, from its archives in a directory:
 #
-#   tools/release/formula.sh 0.0.1-20261220-abc1234 dist > ayu.rb
+#   tools/release/formula.sh 0.0.1-alpha.20261220-abc1234 dist > ayu.rb
 set -eu
 
 version=$1

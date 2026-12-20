@@ -195,6 +195,14 @@ fn mistakes_do_not_compile() {
             "type mismatch: expected Int, found String",
         ),
         (
+            "a function of Postgres given a type it does not take",
+            of(
+                "Array[Decimal]",
+                "pg.select(pg.round(c.plan)).from(c).rows(pool)",
+            ),
+            "`pg.round` takes one argument: `Decimal`, `Float` or `(Decimal, Int)`.",
+        ),
+        (
             "a pool of another database",
             program(
                 "fn f(pool: db.Pool[Billing]) -> Result[Int, db.Error] with Db = pg.delete(Order.as(\"o\")).every_row().run(pool)\npub fn main() {}\n",

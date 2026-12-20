@@ -20,7 +20,6 @@ pub mod coalesce;
 pub mod codegen;
 pub mod compat;
 pub mod cost;
-pub mod costs;
 #[cfg(feature = "runner")]
 pub mod counterfactual;
 #[cfg(feature = "run")]
@@ -50,6 +49,7 @@ pub mod hot_lines;
 pub mod json;
 pub mod lang_version;
 pub mod lexer;
+pub mod line_costs;
 pub mod linear;
 pub mod lines;
 pub mod lint;

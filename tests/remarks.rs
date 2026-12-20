@@ -42,7 +42,24 @@ fn summed(xs: Array[Int]) -> Int {
   sum
 }
 
+enum Tree { Leaf, Node(Tree, Tree) }
+
+fn both(n: Int, deep: Bool) -> Tree = if n == 0 { Leaf } else {
+  Node(
+    both(if deep { n - 1 } else { 0 }, deep),
+    both(n - 1, false),
+  )
+}
+
+fn size(t: Tree) -> Int = match t {
+  Leaf => 1
+  Node(a, b) => size(a) + size(b)
+}
+
+fn total(n: Int, acc: Int) -> Int = if n == 0 { acc } else { total(n - 1, acc + n) }
+
 pub fn main() with Stdio {
+  print("${size(both(3, true))} ${total(3, 0)}")
   let xs = up(5).to_array()
   print("${kept(xs, 2)} ${last(xs).len()} ${shared(grown(Box { items: up(3).to_array(), n: 4 }))} ${summed(up(9).to_array())}")
 }
@@ -83,6 +100,11 @@ fn each_line_says_what_it_still_costs() {
             .collect()
     };
     assert_eq!(of("fn up("), ["loop"]);
+    // Of two calls of itself, only the last is a jump; a tail call is none.
+    assert!(!of("both(if deep").contains(&"loop"));
+    assert!(of("both(n - 1, false)").contains(&"loop"));
+    assert!(!of("fn both(").contains(&"loop"));
+    assert!(!of("fn total(").contains(&"loop"));
     assert_eq!(of("xs.set(i, 1)"), ["check 0 <= index < len()", "copy"]);
     assert!(of("let ys = xs.push(1)").is_empty());
     assert_eq!(of("n: b.n + 1"), ["check +"]);
@@ -221,7 +243,7 @@ fn the_command_prints_the_programs_lines() {
     let want = "main.ayu:5  let ys = xs.set(i, 1)\n    checked each time: 0 <= index < len()\n    copies the whole array: it is still used after\n";
     assert!(said.contains(want), "{said}");
     assert!(
-        said.contains("    a loop: the call of itself takes no stack\n"),
+        said.contains("    a loop: the last call of itself takes no stack\n"),
         "{said}"
     );
     assert!(!said.contains("<prelude>"), "{said}");

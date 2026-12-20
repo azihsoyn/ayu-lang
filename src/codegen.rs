@@ -1530,9 +1530,6 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             let mut sink = func.instructions();
             if let Some(marks) = &marks {
                 marks.function(&mut sink, f.prelude, f.span);
-                if cons.is_some() {
-                    marks.remark(Remark::Loop);
-                }
             }
             ctx.trace_point(&mut sink, true);
             ctx.log_enter(&mut sink);

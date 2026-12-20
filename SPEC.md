@@ -7531,7 +7531,7 @@ main.ayu:5  let ys = xs.set(i, 1)
     checked each time: 0 <= index < len()
     copies the whole array: it is still used after
 main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n - 1)) }
-    a loop: the call of itself takes no stack
+    a loop: the last call of itself takes no stack
 ```
 
 - The notes are made where the code is written, so they say what is in the module. A test
@@ -7539,6 +7539,8 @@ main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n 
 - A copy is told where it is certain: the array is used again after the change. An array
   that something else may hold is copied only if it is held when the line runs, which the
   report does not say. *(later)*
+- A call of the function itself that became a loop is told on the line of the call. One
+  without that note takes stack each time, a plain tail call (`sum(n - 1, acc + n)`) too.
 - A loop that is compiled twice, without its checks for when its bounds fit and as it is
   written otherwise, is told by the first.
 - Only the program's own lines are in it, not those of the standard library. An `assert`

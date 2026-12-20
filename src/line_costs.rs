@@ -50,7 +50,7 @@ fn says(remark: Remark, sites: &[Site]) -> Option<String> {
             return Some("copies the whole array: it is still used after".into());
         }
         Remark::Loop => {
-            return Some("a loop: the call of itself takes no stack".into());
+            return Some("a loop: the last call of itself takes no stack".into());
         }
         Remark::Check(site) => sites.get((site as usize).checked_sub(1)?)?,
     };

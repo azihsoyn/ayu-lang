@@ -24,7 +24,7 @@ pub enum Remark {
     Check(u32),
     /// The array to change is still used after, so all of it is copied.
     Copy,
-    /// The function, which calls itself last, is a loop.
+    /// The function's call of itself is a jump back to its start.
     Loop,
 }
 

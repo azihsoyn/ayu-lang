@@ -278,7 +278,9 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let bodies = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).closure })
   let slots = bodies.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, x.0) })
   // The functions that run as tasks, whose threads call them.
-  let crew = fs.any(uses_threads)
+  // (The readiness check runs beside `main`, in the memory of the program.)
+  let checks = fs.filter(fn(f: ir.Fn) -> Bool { f.root && is_ready_check(p, f) })
+  let crew = !checks.is_empty() || fs.any(uses_threads)
   // The tasks of tests run in the order that the host's scheduler decides.
   let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) && !benchmark(p, p.funcs.at(i)) })
   let targets = spawned_in(fs)
@@ -504,14 +506,16 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let heap = statics_start + data.len()
   let i32_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i32(), changes: true, start: wasm.no_code().i32_const(n) } }
   let i64_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i64(), changes: true, start: wasm.no_code().i64_const(n) } }
-  let roots = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).root }).map(fn(i: Int) -> (String, wasm.Exported) { (export_name(p, p.funcs.at(i)), wasm.ExportFunc(at.at(i))) })
+  let roots = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).root }).fold([], fn(all: Array[(String, wasm.Exported)], i: Int) -> Array[(String, wasm.Exported)] { all.concat(exports_of(p, p.funcs.at(i), at.at(i)).to_array()) })
+  // The host drops what the readiness check gave once it has read it.
+  let check = checks.map(fn(f: ir.Fn) -> (String, wasm.Exported) { ("ayu_ready_drop", wasm.ExportFunc(drop_number(drops, f.ret))) })
   let known = [("memory", wasm.ExportMemory(0)), ("ayu_hash_seed", wasm.ExportGlobal(seed_global)), ("ayu_fail", wasm.ExportGlobal(fail_site)), ("ayu_fail_left", wasm.ExportGlobal(fail_left)), ("ayu_fail_right", wasm.ExportGlobal(fail_left + 1))]
   Ok(wasm.encode(wasm.with_fewer_locals(wasm.without_unused(wasm.Module {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
     globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(cells.map(zero_global)),
-    exports: roots.concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }),
+    exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     pages: (heap + 65535) / 65536,
     shared: if crew { Some(most_shared_pages) } else { None },

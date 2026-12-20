@@ -228,7 +228,7 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], listed: Listed,
     name: name,
     owner: name,
     closure: None,
-    root: d.test_name.is_some() || is_case(d.name) || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
+    root: d.test_name.is_some() || is_case(d.name) || ready_check(d) || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
     shared: shared,
     params: g.sigs.at(of.0).params.len(),
     locals: c.locals.map(fn(t: Ty) -> Ty { linked_type(k, t) }),
@@ -303,3 +303,7 @@ fn dump_one(g: Globals, f: Linked) -> String {
 // `t`, a type in a declaration, with the declaration's type parameters as
 // they are in a use of it.
 pub fn with_args(t: Ty, args: List[Ty]) -> Ty = subst(t, args)
+
+// Whether the function is the program's readiness check (`@health(ready)`),
+// which the host calls.
+pub fn ready_check(d: parser.FnDecl) -> Bool = d.attrs.any(fn(a: parser.Attribute) -> Bool { a.name == "health" })

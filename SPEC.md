@@ -4784,6 +4784,11 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     `Edit` shows, the line just added. Where the app shows no such element, or it does not
     take the focus, nothing happens and the browser's console says so: a message may be
     about a place the page no longer shows, which is no reason to stop the app.
+  - `browser.reset(id)` puts the form of the app with that `id` back as `view` draws it:
+    an input with a `value` has that again, and any other is empty. It is HTML's `reset`,
+    which alone would not know the values the page set as properties. An app gives it when
+    what the form held is saved. Sending a form does not empty it, so nothing has to be
+    typed again when the save fails.
 
   `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
   what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test

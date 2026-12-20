@@ -97,6 +97,126 @@ test "sets the environment" with Env, Clock, Test {
 test "another test does not see it" with Env { assert_eq(env_var("AYU_SELFHOST_FEE"), None) }
 "#;
 
+const TASKS: &str = r#"
+fn add(a: Int, b: Int) -> Int = a + b
+
+fn boom(n: Int) -> Int {
+  assert(n < 3)
+  n
+}
+
+fn send_one(ch: Chan[Int], n: Int) -> Result[(), String] with Spawn {
+  ch.send(n)?
+  Ok(())
+}
+
+fn receives(ch: Chan[Int]) -> Result[Int, String] with Spawn = ch.recv()
+
+fn below(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let t = spawn receives(ch)
+  match t.join() {
+    Ok(r) => r,
+    Err(why) => Err("below: ${why}"),
+  }
+}
+
+fn loops() -> Int with Spawn {
+  var n = 0
+  while !cancelled() {
+    n = 1
+  }
+  n
+}
+
+fn slow() -> Result[Int, String] with Spawn, Clock {
+  sleep(Duration.ms(60000))?
+  Ok(1)
+}
+
+test "joins" with Spawn {
+  let t = spawn add(1, 2)
+  assert_eq(t.join(), Ok(3))
+}
+
+test "a task fails" with Spawn {
+  let t = spawn boom(4)
+  assert_eq(t.join(), Ok(4))
+}
+
+test "depends on the order" with Spawn {
+  let ch: Chan[Int] = chan(2)
+  let _a = spawn send_one(ch, 1)
+  let _b = spawn send_one(ch, 2)
+  assert_eq(ch.recv(), Ok(1))
+}
+
+test "values in order" with Spawn {
+  let ch: Chan[Int] = chan(1)
+  let t = spawn send_one(ch, 1)
+  let _ = t.join()
+  ch.close()
+  var sum = 0
+  for x in ch { sum = sum + x }
+  assert_eq(sum, 1)
+}
+
+test "deadlock" with Spawn {
+  let full: Chan[Int] = chan(0)
+  let empty: Chan[Int] = chan(0)
+  let _t = spawn send_one(full, 1)
+  let _ = empty.recv()
+}
+
+test "a select that waits" with Spawn {
+  let a: Chan[Int] = chan(0)
+  let b: Chan[Int] = chan(0)
+  let got = select {
+    let x = a.recv() => x
+    let y = b.recv() => y
+  }
+  assert_eq(got, 1)
+}
+
+test "a select between two" with Spawn {
+  let a: Chan[Int] = chan(0)
+  let b: Chan[Int] = chan(0)
+  let _t = spawn send_one(a, 1)
+  let _u = spawn send_one(b, 2)
+  let first = select {
+    let x = a.recv() => x
+    let y = b.recv() => y
+  }
+  let second = select {
+    let x = a.recv() => x
+    let y = b.recv() => y
+  }
+  assert_eq(first + second, 3)
+  assert_eq(first, 1)
+}
+
+test "cancelled below" with Spawn {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn below(ch)
+  t.cancel()
+  let r = t.join().unwrap_or(Ok(0))
+  assert(r == Err("cancelled") || r == Err("below: cancelled"))
+}
+
+test "a loop asks" with Spawn {
+  let t = spawn loops()
+  t.cancel()
+  assert(t.join().unwrap_or(2) < 2)
+}
+
+test "a deadline" with Spawn, Clock {
+  let r = school(deadline: Duration.ms(100)) {
+    let t = spawn slow()
+    t.join()
+  }
+  assert_eq(r, Ok(Err("cancelled")))
+}
+"#;
+
 /// What each test says: its name, why it failed, what it printed and the
 /// inputs that were found for it.
 fn outcomes(module: &[u8]) -> Vec<String> {
@@ -123,5 +243,34 @@ fn tests_agree() {
         let want = outcomes(&rust);
         assert_eq!(want.len(), count, "{name}: {want:#?}");
         assert_eq!(outcomes(&made), want, "{name}");
+    }
+}
+
+/// Tests with tasks run under the deterministic scheduler, where every point
+/// at which another task may run is the same: the same schedules fail, for the
+/// same seed and by the same path.
+#[test]
+fn tests_with_tasks_agree() {
+    let made = tests_by_selfhost("tasks", TASKS);
+    wasmparser::validate(&made).expect("generated module must validate");
+    let rust = ayu::compile_tests(TASKS).unwrap();
+    let outcomes = |module: &[u8], preemptions| -> Vec<String> {
+        let options = TestOptions {
+            explore: 100,
+            preemptions,
+            ..Default::default()
+        };
+        run_tests_with(module, "", options)
+            .into_iter()
+            .map(|r| {
+                let found = (r.seed, r.schedule, r.schedules, r.complete);
+                format!("{}: {:?} {:?} {found:?}", r.name, r.failure, r.output)
+            })
+            .collect()
+    };
+    for preemptions in [None, Some(2)] {
+        let want = outcomes(&rust, preemptions);
+        assert_eq!(want.len(), 10, "{want:#?}");
+        assert_eq!(outcomes(&made, preemptions), want);
     }
 }

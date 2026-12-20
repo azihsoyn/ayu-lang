@@ -211,7 +211,8 @@ fn asks_level(e: ir.Expr) -> Bool = match e.kind {
 
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
-pub fn generate(p: ir.Program) -> Result[Bytes, String] {
+// `zones` is zones.bin, if the program reads time zones.
+pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
@@ -323,7 +324,11 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     }
     sites = sites.push(mine)
   }
-  let plain = collect(fs, slots, bodies.len())
+  let literals = collect(fs, slots, bodies.len())
+  let plain = match zones {
+    Some(all) => zones_added(literals, zones_for(p, fs, all)?),
+    None => literals,
+  }
   let statics = if fs.any(tells_failures) { failures_added(plain, texts) } else { plain }
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
   let passed = if waits.deadlines { Some(host_number(hosts, "ClockPassed")) } else { None }

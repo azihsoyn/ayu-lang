@@ -322,8 +322,6 @@ var benches = []struct {
 	{"topk", topk},
 	{"csvcheck_par", csvcheckPar},
 	{"topk_par", topkPar},
-	{"json_read", jsonRead},
-	{"json_write", jsonWrite},
 }
 
 func main() {

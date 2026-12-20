@@ -183,6 +183,7 @@ fn repository_files() -> Vec<PathBuf> {
         "examples",
         "tour",
         "bench/programs",
+        "bench/json/langs/ayu",
         "tests",
         "selfhost",
     ] {

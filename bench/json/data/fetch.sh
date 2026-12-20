@@ -1,10 +1,10 @@
 #!/bin/sh
-# Fetches the JSON files the json_* benchmarks read (bench/NOTES.md, "JSON
-# files"), each from a pinned commit and its SHA-256 checked, into this
+# Fetches the JSON files the json_* benchmarks read (bench/json/README.md,
+# "The files"), each from a pinned commit and its SHA-256 checked, into this
 # directory. They are not in the repository: their text is other people's
 # (tweets, a ticket catalogue, a map, GitHub's events).
 #
-#   bench/data/fetch.sh
+#   bench/json/data/fetch.sh
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)

@@ -1,8 +1,8 @@
 // The json benchmarks in JavaScript, with JSON.parse and JSON.stringify: the
-// same orders and results as ../../programs/json_read.ayu and
+// same orders and results as ../ayu/json_read.ayu and
 // json_write.ayu, and the files of ../../data read and counted as
-// ../../programs/json_value.ayu does (a file not fetched is left out).
-// Prints `name result ms` for each, the median of the runs.
+// ../ayu/json_value.ayu does (a file not fetched is left out).
+// Prints `name result ns ns ...` for each, the time of each run.
 //
 //	node main.mjs [--runs N] [name...]
 import { readFileSync } from "node:fs";
@@ -117,9 +117,8 @@ for (const [name, run] of Object.entries(benches)) {
   for (let i = 0; i < Math.max(runs, 1); i++) {
     const start = process.hrtime.bigint();
     result = run();
-    times.push(Number(process.hrtime.bigint() - start) / 1e6);
+    times.push(process.hrtime.bigint() - start);
   }
   if (results[name]) result = results[name]();
-  times.sort((a, b) => a - b);
-  console.log(`${name} ${result} ${times[Math.floor(times.length / 2)].toFixed(3)}`);
+  console.log(`${name} ${result} ${times.join(" ")}`);
 }

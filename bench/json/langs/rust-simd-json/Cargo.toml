@@ -1,4 +1,4 @@
-# The json benchmarks with simd-json (../compare.py runs it natively). It can
+# The json benchmarks with simd-json (../../run.sh runs it natively). It can
 # be built for Wasm too, with Wasm's SIMD, which simd-json needs to be fast:
 #
 #   RUSTFLAGS="-C target-feature=+simd128" cargo build --release --target wasm32-wasip1

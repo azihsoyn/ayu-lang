@@ -1,5 +1,6 @@
 //! `cargo run --release -p ayu-bench`: runs each program in `programs/` and
-//! the same algorithm in Rust (`native.rs`), checks that they agree, and
+//! `json/langs/ayu/` and the same algorithm in Rust (`native.rs`,
+//! `json/langs/rust-serde/`), checks that they agree, and
 //! prints the times.
 //!
 //! ```text
@@ -21,6 +22,8 @@
 //! turn, `N` times each, and prints both medians and the difference.
 
 mod native;
+#[path = "../json/langs/rust-serde/src/bench.rs"]
+mod with_serde;
 
 use std::time::{Duration, Instant};
 
@@ -36,7 +39,7 @@ struct Bench {
     name: &'static str,
     source: &'static str,
     native: Native,
-    /// A file of `data/` the program reads (`fetch.sh` fetches it).
+    /// A file of `json/data/` the program reads (`fetch.sh` fetches it).
     file: Option<&'static str>,
 }
 
@@ -57,14 +60,26 @@ macro_rules! bench {
     };
 }
 
-/// `json_value.ayu` over one of the files `data/fetch.sh` fetches.
+/// `json_value.ayu` over one of the files `json/data/fetch.sh` fetches.
 macro_rules! json_file {
     ($name:literal, $file:literal) => {
         Bench {
             name: $name,
-            source: include_str!("../programs/json_value.ayu"),
-            native: Native::File(native::json_value),
+            source: include_str!("../json/langs/ayu/json_value.ayu"),
+            native: Native::File(with_serde::json_value),
             file: Some($file),
+        }
+    };
+}
+
+/// One of the orders' benchmarks in `json/langs/ayu`.
+macro_rules! json {
+    ($name:ident) => {
+        Bench {
+            name: stringify!($name),
+            source: include_str!(concat!("../json/langs/ayu/", stringify!($name), ".ayu")),
+            native: Native::Plain(with_serde::$name),
+            file: None,
         }
     };
 }
@@ -82,8 +97,8 @@ const BENCHES: &[Bench] = &[
     bench!(results),
     bench!(sha256),
     bench!(csvcheck),
-    bench!(json_read),
-    bench!(json_write),
+    json!(json_read),
+    json!(json_write),
     bench!(topk),
     bench!(routes),
     json_file!("json_twitter", "twitter.json"),
@@ -105,7 +120,7 @@ const INPUT: &str = "fn input() -> String = \"\"";
 /// The path of a benchmark's file, and whether it has been fetched.
 fn data_file(b: &Bench) -> Option<(std::path::PathBuf, bool)> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("data")
+        .join("json/data")
         .join(b.file?);
     let there = path.is_file();
     Some((path, there))
@@ -119,7 +134,7 @@ fn load(b: &Bench) -> Result<(String, String), String> {
     };
     if !there {
         return Err(format!(
-            "{}: {} is not there; bench/data/fetch.sh fetches it",
+            "{}: {} is not there; bench/json/data/fetch.sh fetches it",
             b.name,
             path.display()
         ));
@@ -166,6 +181,8 @@ struct Measured {
     compile: Duration,
     jit: Duration,
     run: Duration,
+    /// Each run's time, in order; `run` is their median.
+    runs: Vec<Duration>,
     native: Duration,
 }
 
@@ -192,7 +209,7 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
     let jit = start.elapsed();
 
     let mut result = None;
-    let run = median(runs, || {
+    let times = timed(runs, || {
         let (value, _) = runner
             .call("main", &[], RunOptions::default())
             .unwrap_or_else(|e| panic!("{}: {e}", b.name));
@@ -217,7 +234,8 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
         result,
         compile,
         jit,
-        run,
+        run: middle(&times),
+        runs: times,
         native,
     })
 }
@@ -326,16 +344,25 @@ fn print_compared(c: &Compared, first: bool) {
     );
 }
 
-fn median(runs: usize, mut f: impl FnMut()) -> Duration {
-    let mut times: Vec<Duration> = (0..runs.max(1))
+/// The time of each of `runs` runs.
+fn timed(runs: usize, mut f: impl FnMut()) -> Vec<Duration> {
+    (0..runs.max(1))
         .map(|_| {
             let start = Instant::now();
             f();
             start.elapsed()
         })
-        .collect();
+        .collect()
+}
+
+fn middle(times: &[Duration]) -> Duration {
+    let mut times = times.to_vec();
     times.sort();
     times[times.len() / 2]
+}
+
+fn median(runs: usize, f: impl FnMut()) -> Duration {
+    middle(&timed(runs, f))
 }
 
 fn ms(d: Duration) -> f64 {
@@ -389,7 +416,7 @@ fn main() {
         .collect();
     if !missing.is_empty() {
         eprintln!(
-            "note: {} left out: their files are not fetched (bench/data/fetch.sh)",
+            "note: {} left out: their files are not fetched (bench/json/data/fetch.sh)",
             missing.join(", ")
         );
     }
@@ -435,13 +462,15 @@ fn main() {
         let items: Vec<String> = results
             .iter()
             .map(|m| {
+                let ns: Vec<String> = m.runs.iter().map(|t| t.as_nanos().to_string()).collect();
                 format!(
-                    "{{\"name\":\"{}\",\"result\":{},\"compile_ms\":{:.3},\"jit_ms\":{:.3},\"run_ms\":{:.3},\"native_ms\":{:.3}}}",
+                    "{{\"name\":\"{}\",\"result\":{},\"compile_ms\":{:.3},\"jit_ms\":{:.3},\"run_ms\":{:.3},\"run_ns\":[{}],\"native_ms\":{:.3}}}",
                     m.name,
                     m.result,
                     ms(m.compile),
                     ms(m.jit),
                     ms(m.run),
+                    ns.join(","),
                     ms(m.native)
                 )
             })

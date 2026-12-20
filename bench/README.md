@@ -41,7 +41,8 @@ these files, except the last three.
 
 Among those that copy the strings, Ayu is the fastest with structs (`json_read` and
 `json_write`). Reading any JSON into a tree, it is level with simd-json or up to a third
-behind it, and ahead of `serde_json` on all but two files.
+behind it, and ahead of `serde_json` on all but two files. [json/](json/README.md) has the
+programs, and one command that runs them all.
 
 | benchmark | what it does | ayu (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | node (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -109,6 +110,7 @@ engines are nearly the same. MoonBit's wasm-gc runs on V8.
 
 ```sh
 cargo run --release -p ayu-bench      # Ayu next to Rust
-python3 bench/other/compare.py        # the tables of programs, JSON and Wasm
+python3 bench/other/compare.py        # the tables of programs and of Wasm
+bench/json/run.sh                     # the table of JSON, in every language installed
 python3 bench/concurrent/compare.py   # the table of tasks and channels
 ```

@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 )
 
-// The files of bench/data (fetch.sh fetches them), read with encoding/json/v2
-// into `any` as programs/json_value.ayu reads them into json.Value, and
+// The files of ../../data (fetch.sh fetches them), read with encoding/json/v2
+// into `any` as ../ayu/json_value.ayu reads them into json.Value, and
 // counted the same way. A file not fetched is left out.
 var jsonFiles = []struct{ name, file string }{
 	{"json_twitter", "twitter.json"},

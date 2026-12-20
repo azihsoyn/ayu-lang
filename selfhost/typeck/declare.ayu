@@ -372,6 +372,9 @@ fn head_of(adts: Array[AdtDef], t: Ty) -> Option[String] = match t {
 // `t` with type parameter `i` as `by[i]`, and the capability variable of a
 // struct as the capabilities that are the last of `by`.
 fn subst(t: Ty, by: List[Ty]) -> Ty {
+  if by.is_empty() {
+    return t
+  }
   let last = by.fold(None, fn(found: Option[List[Int]], x: Ty) -> Option[List[Int]] {
     match x {
       TyEff(e) => Some(e),

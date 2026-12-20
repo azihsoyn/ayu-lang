@@ -220,14 +220,24 @@ fn settled(vars: Array[Option[Ty]], t: Ty) -> Ty = match t {
     None => t,
   },
   TyLiteral(v) => vars.at(v).map(fn(is: Ty) -> Ty { settled(vars, is) }).unwrap_or(t),
+  _ if !has_unknown(t) => t,
   TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { settled(vars, x) })),
   TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { settled(vars, x) }), settled(vars, r), e),
   other => other,
 }
 
+// Whether a variable is in `t`, or a float literal's type.
+fn has_unknown(t: Ty) -> Bool = match t {
+  TyVar(_) | TyLiteral(_) => true,
+  TyAdt(_, args) => args.any(has_unknown),
+  TyFn(ps, r, _) => ps.any(has_unknown) || has_unknown(r),
+  _ => false,
+}
+
 // `t` with each float literal that nothing has decided as a `Float`.
 fn float_if_open(t: Ty) -> Ty = match t {
   TyLiteral(_) => TyFloat,
+  _ if !has_unknown(t) => t,
   TyAdt(a, args) => TyAdt(a, args.map(float_if_open)),
   TyFn(ps, r, e) => TyFn(ps.map(float_if_open), float_if_open(r), e),
   other => other,

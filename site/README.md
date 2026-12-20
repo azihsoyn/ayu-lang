@@ -16,6 +16,7 @@ time, so the site follows the language as `SPEC.md`, `README.md` and the example
 | Standard packages (`std/html`) | the `pub` items of `src/std/*/*.ayu`, with their comments |
 | The prelude | `src/prelude/*.ayu` |
 | Playground, and the Run buttons on examples | `playground/` (the compiler built for WebAssembly), `src/web/ayu.js`, and the examples a page can run |
+| Benchmarks | `bench/results/`, what `bench/json/run.sh --keep` measured; no page while there is nothing in it |
 
 ## Viewing it
 
@@ -97,6 +98,18 @@ that errors, failed contracts, holes and deadlocks are reported, and that the ba
 and shows what it should. It needs Node 25 or later
 (for JavaScript Promise Integration).
 
+## The benchmarks page
+
+An Ayu app, [`bench/`](bench), draws the measurements in `bench/results/`, which the
+generator copies to `bench-results/`: bars for each benchmark, two entrants against each
+other, and a table (in MB/s, or in ms as `bench/README.md` has them). `theme/playground.js` fetches `index.json` and the file the app asks for.
+
+- The numbers, the conditions and the notes all come from the measurement's file. To
+  publish new ones, measure again with `bench/json/run.sh --keep`.
+- Where an entrant has a `note` (it does something else than the others), its name has a
+  `*`, and the note stands below.
+- Less than 3% apart is called level.
+
 ## The landing page
 
 The site's root, `index.html`, is the landing page, written in Ayu:
@@ -173,6 +186,7 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
 | `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
 | `controls/` | The bar under each editor, an Ayu app. |
+| `bench/` | The benchmarks page, an Ayu app. |
 | `landing/` | The landing page, an Ayu program that writes it, its stylesheet, and the picture a link to the site shows (`card.png`, made from `card.html`). |
 | `blog/` | The articles, one Markdown file each, and their stylesheet. |
 | `theme/playground.js`, `theme/playground.css` | The editor, and what the bar asks for. |

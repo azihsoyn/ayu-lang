@@ -43,6 +43,14 @@ const LOGO: &str = r#"<p align="center">
   <img class="logo logo-dark" src="assets/ayu-dark.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
 </p>"#;
 
+const BENCHMARKS: &str = r#"# Benchmarks
+
+How long Ayu takes to read and write JSON next to libraries of other languages, from the
+programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).
+
+<div id="ayu-bench"></div>
+"#;
+
 const PLAYGROUND: &str = r#"# Playground
 
 Ayu in this page: edit the program and press **Run** (or Ctrl+Enter).
@@ -138,6 +146,7 @@ fn main() -> io::Result<()> {
     site.assets(&site_dir)?;
     site.keywords(&site_dir)?;
     site.playground(&site_dir)?;
+    site.benchmarks()?;
     let summary = format!("# Summary\n\n{}", site.summary.join("\n"));
     site.write("SUMMARY.md", &summary)?;
     println!("site/src: {} pages", count_pages(&site.out)? - 1);
@@ -543,6 +552,19 @@ impl Site {
             );
         }
 
+        // The benchmarks page's app, built by `site/build.sh`:
+        // `ayu build site/bench --target web`.
+        let bench = target.join("site-bench").join("bench.wasm");
+        if bench.is_file() {
+            fs::copy(&bench, dir.join("bench.wasm"))?;
+        } else {
+            println!(
+                "site/src: no app for the benchmarks page at {} (site/build.sh builds it); \
+                 the page will show nothing",
+                bench.display()
+            );
+        }
+
         let mut examples = Vec::new();
         for path in sorted_entries(&self.root.join("examples"))? {
             if !has_extension(&path, "ayu") {
@@ -565,6 +587,26 @@ impl Site {
         self.write("playground.md", PLAYGROUND)?;
         self.summary
             .insert(1, "[Playground](playground.md)".to_string());
+        Ok(())
+    }
+
+    /// The benchmarks page, and the measurements it shows: what
+    /// `bench/json/run.sh --keep` kept in `bench/results`. No page without one.
+    fn benchmarks(&mut self) -> io::Result<()> {
+        let results = self.root.join("bench").join("results");
+        if !results.join("index.json").is_file() {
+            return Ok(());
+        }
+        let dir = self.out.join("bench-results");
+        fs::create_dir_all(&dir)?;
+        for path in sorted_entries(&results)? {
+            if has_extension(&path, "json") {
+                fs::copy(&path, dir.join(file_name(&path)))?;
+            }
+        }
+        self.write("benchmarks.md", BENCHMARKS)?;
+        self.summary
+            .insert(2, "[Benchmarks](benchmarks.md)".to_string());
         Ok(())
     }
 

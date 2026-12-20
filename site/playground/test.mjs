@@ -5,7 +5,7 @@
 // the ways a program can go wrong must be reported as the page shows them.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -351,6 +351,26 @@ assert.deepEqual(opened, [
   JSON.stringify({ type: "Open", value: { page: listed[2].page } }),
 ]);
 console.log("ok  the tour's navigation, an Ayu app");
+
+// The benchmarks page (site/bench) reads every measurement the site has.
+const results = join(built, "..", "bench-results");
+if (existsSync(join(results, "index.json"))) {
+  const wanted = [];
+  const board = await ayu.start(readFileSync(join(built, "bench.wasm")), null, {
+    onEmit: (message) => wanted.push(message),
+  });
+  const { files } = JSON.parse(readFileSync(join(results, "index.json"), "utf8"));
+  board.send({ type: "Index", value: { files } });
+  assert.deepEqual(wanted, [{ type: "Fetch", value: { file: files[0].file } }]);
+  for (const { file } of files) {
+    const each = await ayu.start(readFileSync(join(built, "bench.wasm")), null, { onEmit: () => {} });
+    const report = JSON.parse(readFileSync(join(results, file), "utf8"));
+    each.send({ type: "Index", value: { files: [{ file, kind: report.kind, date: report.date, commit: report.commit }] } });
+    each.send({ type: "Measured", value: { file, report } });
+    for (const b of report.benchmarks) assert.ok(each.html().includes(`<b>${b.name}</b>`), `${file}: ${b.name}`);
+  }
+  console.log("ok  the benchmarks page, an Ayu app");
+}
 
 // And the playground page (site/play): it says which program the editor
 // starts with, keeps the address a link to the program, and loads examples.

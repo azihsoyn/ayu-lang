@@ -865,7 +865,7 @@ fn ayu_files_and_packages(dir: &Path, files: &mut Vec<PathBuf>, packages: &mut V
 /// own `read` is no clash with the builtin) and its findings named by its
 /// file in the compiler's source; each program in `examples/` and `tour/`;
 /// each package in `examples/`, `selfhost/` and `x/`; and the site's apps,
-/// `site/controls`, `site/lessons` and `site/play`.
+/// `site/controls`, `site/lessons`, `site/play` and `site/bench`.
 #[test]
 fn repository_lint_findings_are_kept() {
     // Run from the repository root, as `cargo test` does, so that the
@@ -900,6 +900,7 @@ fn repository_lint_findings_are_kept() {
     inputs.push(PathBuf::from("site/controls"));
     inputs.push(PathBuf::from("site/lessons"));
     inputs.push(PathBuf::from("site/play"));
+    inputs.push(PathBuf::from("site/bench"));
     let mut got = Vec::new();
     for input in &inputs {
         // The compiler's stages in Ayu nest deeper than a test thread's stack.

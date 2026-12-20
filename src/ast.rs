@@ -80,6 +80,11 @@ pub struct ImplDecl {
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
+    /// The first line of its doc comment (`///`), which an error about a
+    /// type that does not implement it shows; empty without one.
+    pub about: String,
+    /// Of the prelude.
+    pub prelude: bool,
     /// `[P]` in `trait Hole[P]`.
     pub generics: Vec<String>,
     pub public: bool,

@@ -1040,6 +1040,7 @@ fn add_prelude(program: &mut ast::Program) {
                 }
                 ast::Item::Struct(s) => s.attrs.push(prelude_attr()),
                 ast::Item::Enum(e) => e.attrs.push(prelude_attr()),
+                ast::Item::Trait(t) => t.prelude = true,
                 _ => {}
             }
             if !renamed.is_empty() {

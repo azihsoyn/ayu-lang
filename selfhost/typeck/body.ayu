@@ -621,7 +621,7 @@ fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parse
 // What the declaration of type `name` says of its inside.
 fn facts_of(fx: Fx, name: String) -> TypeFacts = match fx.g.facts.get(name) {
   Some(f) => f,
-  None => TypeFacts { newtype_of: false, insides: None, checked: false },
+  None => TypeFacts { newtype_of: false, insides: None, checked: false, prelude: false },
 }
 
 // The number and the type of field `name`.

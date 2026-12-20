@@ -2333,6 +2333,12 @@ fn bodies_agree_on_edge_cases() {
         "fn f(xs: List[Int]) -> Int = match xs {\n [] => 0,\n _ => 1,\n}\nfn g(b: Bytes) -> Int = match b {\n [] => 0,\n _ => 1,\n}\nfn h(n: Int) -> Int = match n {\n [] => 0,\n _ => 1,\n}",
         "fn f([a, b]: Array[Int]) -> Int = a",
         "fn f(xs: Array[(Int, Option[Int])]) -> Int = match xs {\n [(a, Some(b)), (c, _)] => a + b + c,\n [(a, _), ..] => a,\n [] => 0,\n}",
+        // a trait a type does not implement: what its comment says, and
+        // whether an impl could be written
+        "/// Has a name.\n/// And a second line.\ntrait Named { fn name(self) -> String }\nfn f[T: Named](x: T) -> String = x.name()\nstruct P { x: Int }\nfn g(p: P) -> String = f(p)\nfn h() -> String = f(1)\nfn i() -> String = f(fn(n: Int) -> Int { n })\nfn j[U](u: U) -> String = f(u)\nfn k() -> String = f((1, 2))",
+        "// Not a doc comment.\ntrait A { fn a(self) -> Int }\n/// Set apart.\n\ntrait B { fn b(self) -> Int }\n/// Is public.\npub trait C { fn c(self) -> Int }\nfn a[T: A](x: T) -> Int = x.a()\nfn b[T: B](x: T) -> Int = x.b()\nfn c[T: C](x: T) -> Int = x.c()\nfn f() -> Int = a(1)\nfn g() -> Int = b(1)\nfn h() -> Int = c(1)",
+        "fn same[T: Eq](a: T, b: T) -> Bool = a == b\nstruct P { x: Int }\nfn f(p: P) -> Bool = same(p, p)\nfn g(a: HashState) -> Bool = same(a, a)\nfn h(c: Chan[Int]) -> Bool = same(c, c)\nfn i(g: fn(Int) -> Int) -> Bool = same(g, g)",
+        "/// Takes `N`.\ntrait Takes[N] { fn take(self, n: N) -> Int }\nimpl[T: Takes[N], N] Takes[N] for List[T] { fn take(self, _n: N) -> Int = 1 }\nfn f[A: Takes[Int]](a: A) -> Int = a.take(1)\nfn g() -> Int = f(true)\nfn h() -> Int = f([true].to_list())",
         // the host's functions, and methods a type does not have
         "fn f() -> Result[Listener, String] with Net = listen(80)\nfn g(l: Listener) -> Int with Net = match l.accept() {\n Ok(c) => match c.read() { Ok(t) => t.len(), Err(_) => 0 },\n Err(_) => l.port(),\n}\nfn h(c: Conn) with Net { let r = c.write(\"a\")\n c.set_deadline(Duration.ms(5))\n c.close() }\nfn i(c: Conn) -> Result[(), String] with Net = c.write_bytes(\"a\".to_bytes())",
         "fn f() -> Int = listen(80)\nfn g() -> Int = random_bits()\nfn h() -> Int with Random = random_bits(1)\nfn i() -> Int with Random = random_bits()\nfn j(l: Listener) -> Int = l.port()",

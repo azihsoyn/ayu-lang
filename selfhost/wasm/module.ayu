@@ -46,6 +46,9 @@ pub struct Module {
   exports: Array[(String, Exported)]
   // The functions of the table, from its slot 0.
   table: Array[Int]
+  // Whether code calls through the table, which a module then has even with
+  // nothing in it.
+  calls_table: Bool
   // The pages of 64 KiB that the memory has at the start.
   pages: Int
   // In a module with threads, the most pages of its memory: the memory is
@@ -110,7 +113,7 @@ pub fn encode(m: Module) -> Bytes {
   }
   let functions = one_of(imports, 3, m.functions, fn(b: Bytes, f: Function) -> Bytes { unsigned(b, f.of) })
   let slots = m.table.len()
-  let tables = section(functions, 4, slots, unsigned(unsigned(Bytes.new().push(1).push(112).push(1), slots), slots))
+  let tables = section(functions, 4, if m.calls_table { 1 } else { slots }, unsigned(unsigned(Bytes.new().push(1).push(112).push(1), slots), slots))
   let memory = section(tables, 5, if own { 1 } else { 0 }, unsigned(Bytes.new().push(1).push(0), m.pages))
   let tags = one_of(memory, 13, m.tags, fn(b: Bytes, t: Int) -> Bytes { unsigned(b.push(0), t) })
   let globals = one_of(tags, 6, m.globals, fn(b: Bytes, g: Global) -> Bytes { starting(b.push(g.ty).push(if g.changes { 1 } else { 0 }), g.start) })
@@ -126,8 +129,8 @@ pub fn encode(m: Module) -> Bytes {
   let code = one_of(elements, 10, m.functions, function_body)
   let data = one_of(code, 11, m.data, fn(b: Bytes, d: (Int, Bytes)) -> Bytes { unsigned(starting(b.push(0), no_code().i32_const(d.0)), d.1.len()).concat(d.1) })
   // The names of the functions, for a stack trace.
-  let first = m.imports.len()
-  let names = each_of(Bytes.new(), m.functions.enumerate(), fn(b: Bytes, f: (Int, Function)) -> Bytes { text(unsigned(b, first + f.0), f.1.name) })
+  let every = m.imports.map(fn(i: Import) -> String { "${i.module}.${i.name}" }).concat(m.functions.map(fn(f: Function) -> String { f.name }))
+  let names = each_of(Bytes.new(), every.enumerate(), fn(b: Bytes, f: (Int, String)) -> Bytes { text(unsigned(b, f.0), f.1) })
   let all = m.custom.push(("name", named(Bytes.new(), 1, names)))
   all.fold(data, fn(out: Bytes, c: (String, Bytes)) -> Bytes { section(out, 0, 1, text(Bytes.new(), c.0).concat(c.1)) })
 }

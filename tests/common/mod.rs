@@ -7,9 +7,24 @@ pub use ayu::{compile, runtime::run};
 pub use greent_wasmtime::wasmtime;
 
 pub fn wasm(src: &str) -> Vec<u8> {
-    let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = by_named_compiler(src, &["--trace"])
+        .unwrap_or_else(|| compile(src).unwrap_or_else(|e| panic!("compile error: {e}")));
     wasmparser::validate(&wasm).expect("generated module must validate");
     wasm
+}
+
+/// The module of `src` by the compiler that `TEST_AYU_COMPILER` names, if it
+/// does: the one written in Ayu, as a program of its own (`ayu build
+/// selfhost/codegen --exe -o <file>`). So every test that makes its module
+/// with [`wasm`] can be run with it, and those of that compiler do not build it
+/// for each module.
+fn by_named_compiler(src: &str, options: &[&str]) -> Option<Vec<u8>> {
+    static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let compiler = std::env::var_os("TEST_AYU_COMPILER")?;
+    let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut command = std::process::Command::new(compiler);
+    command.args(options);
+    Some(module_by(&mut command, &format!("named-{n}"), src))
 }
 
 /// The module that the code generator written in Ayu makes of `src`.
@@ -33,12 +48,23 @@ pub fn traced_by_selfhost(name: &str, src: &str) -> Vec<u8> {
 }
 
 fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
+    if let Some(made) = by_named_compiler(src, options) {
+        return made;
+    }
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+    command
+        .args(["run", "selfhost/codegen", "--"])
+        .args(options);
+    module_by(&mut command, name, src)
+}
+
+/// What `command`, the compiler written in Ayu with its options, makes of
+/// `src`: it prints the module's bytes as numbers.
+fn module_by(command: &mut std::process::Command, name: &str, src: &str) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+    let output = command
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["run", "selfhost/codegen", "--"])
-        .args(options)
         .arg(&file)
         .output()
         .unwrap();
@@ -87,14 +113,16 @@ pub fn pair(a: &str, b: &str) -> (String, String) {
 
 /// Compiles without trace points.
 pub fn wasm_no_trace(src: &str) -> Vec<u8> {
-    let program = ayu::check(src).unwrap();
-    let wasm = ayu::generate_with(
-        &program,
-        ayu::codegen::Options {
-            trace: false,
-            ..Default::default()
-        },
-    );
+    let wasm = by_named_compiler(src, &[]).unwrap_or_else(|| {
+        let program = ayu::check(src).unwrap();
+        ayu::generate_with(
+            &program,
+            ayu::codegen::Options {
+                trace: false,
+                ..Default::default()
+            },
+        )
+    });
     wasmparser::validate(&wasm).expect("generated module must validate");
     wasm
 }

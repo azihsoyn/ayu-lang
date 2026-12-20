@@ -18,6 +18,7 @@ fn small_module() -> Module {
     globals: [Global { ty: int, changes: false, start: no_code().i64_const(1000) }],
     exports: [("twice", ExportFunc(1)), ("memory", ExportMemory(0))],
     table: [0],
+    calls_table: true,
     pages: 1,
     shared: None,
     tags: [],

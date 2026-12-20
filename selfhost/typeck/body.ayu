@@ -485,11 +485,18 @@ fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
     let (after, t) = expr(fx, st, e)?
     let ty = settled(after.vars, t.ty)
     match ty {
+      // A hole standing as a statement is code run for its effect.
+      _ if is_written_hole(e) => Ok((expect(fx, after, TyUnit, t, e.span)?, t)),
       // An error must not pass unnoticed.
       TyAdt(a, _) if a == result_index() => wrong(e.span, "this ${ty_named(fx, ty)} is ignored, so an error would pass unnoticed; handle it (`?`, `match`), or discard it with `let _ = ...`"),
       _ => Ok((after, t)),
     }
   },
+}
+
+fn is_written_hole(e: parser.Expr) -> Bool = match e.kind {
+  parser.EHole(_) => true,
+  _ => false,
 }
 
 fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {

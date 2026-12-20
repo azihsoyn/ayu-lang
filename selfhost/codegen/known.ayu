@@ -167,7 +167,7 @@ fn closure_size(e: ir.Expr, inline: Array[Bool], before: Int) -> Int {
   match e.kind {
     // A number in a field of an argument.
     ir.ELoad(x, _, false) if is_local(x) && !is_it(x, 0) => before + 1,
-    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) => before + 1,
+    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) => before + 1,
     ir.ELocal(_) | ir.EMove(_) if !is_it(e, 0) => before + 1,
     ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, Some(_)) | ir.EBlock(Nil, Some(_)) => ir.over(e, before + 1, inside),
     ir.EOp(name, _, xs) if name.starts_with("Num") => xs.fold(before + 1, inside),

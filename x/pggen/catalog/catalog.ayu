@@ -1,0 +1,110 @@
+// Reads the catalog files in Postgres's source, `src/include/catalog/*.dat`: each
+// is a list of rows, `{ oid => '870', descr => 'lowercase', proname => 'lower', }`,
+// with comments from a `#` at the start of a line.
+
+/// A row of a catalog: what each column that it gives holds.
+pub opaque struct Row {
+  columns: Map[String, String]
+}
+
+impl Row {
+  /// What a column holds, or "" where the row does not give it.
+  pub fn at(self, column: String) -> String = self.columns.get_or(column, "")
+  /// A column of several names, `'text int4'`.
+  pub fn words(self, column: String) -> Array[String] = self.at(column).split(" ").filter(fn(w: String) -> Bool { w != "" })
+}
+
+/// The rows of a catalog file.
+pub fn rows(text: String) -> Result[Array[Row], String] {
+  let kept = text.lines().filter(fn(l: String) -> Bool { !l.trim().starts_with("#") }).join("\n")
+  let bytes = kept.to_bytes()
+  var all: Array[Row] = []
+  var columns: Map[String, String] = Map.new()
+  var i = 0
+  while i < bytes.len() {
+    let c = bytes.at(i)
+    if c == 123 {
+      // `{`
+      columns = Map.new()
+      i = i + 1
+    } else if c == 125 {
+      // `}`
+      all = all.push(Row { columns: columns })
+      i = i + 1
+    } else if is_word(c) {
+      let name_end = word_end(bytes, i)
+      let name = kept.substring(i, name_end)
+      let arrow = after_spaces(bytes, name_end)
+      if arrow + 1 >= bytes.len() || bytes.at(arrow) != 61 || bytes.at(arrow + 1) != 62 {
+        return Err("'${name}' has no value")
+      }
+      let start = after_spaces(bytes, arrow + 2)
+      if start < bytes.len() && bytes.at(start) == 39 {
+        let (value, end) = quoted(kept, bytes, start + 1)?
+        columns = columns.insert(name, value)
+        i = end
+      } else {
+        let end = word_end(bytes, start)
+        columns = columns.insert(name, kept.substring(start, end))
+        i = end
+      }
+    } else {
+      i = i + 1
+    }
+  }
+  Ok(all)
+}
+
+// The text up to the `'` that ends it, and where it ends. A `\` takes the next
+// character as it is.
+fn quoted(text: String, bytes: Bytes, from: Int) -> Result[(String, Int), String] {
+  var value = ""
+  var start = from
+  var i = from
+  while i < bytes.len() {
+    let c = bytes.at(i)
+    if c == 39 {
+      return Ok((value + text.substring(start, i), i + 1))
+    }
+    if c == 92 {
+      value = value + text.substring(start, i)
+      start = i + 1
+      i = i + 1
+    }
+    i = i + 1
+  }
+  Err("a text does not end")
+}
+
+fn after_spaces(bytes: Bytes, from: Int) -> Int {
+  var i = from
+  while i < bytes.len() && (bytes.at(i) == 32 || bytes.at(i) == 10) {
+    i = i + 1
+  }
+  i
+}
+
+fn word_end(bytes: Bytes, from: Int) -> Int {
+  var i = from
+  while i < bytes.len() && is_word(bytes.at(i)) {
+    i = i + 1
+  }
+  i
+}
+
+// A letter, a digit or `_`.
+fn is_word(c: Int) -> Bool = c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95
+
+test "a catalog's rows are read" {
+  let text = "# a comment\n[\n\n{ oid => '870', descr => 'the user\\'s text',\n  proname => 'lower', proargtypes => 'text int4' },\n{ oid => 12, proname => 'now' },\n\n]\n"
+  let found = rows(text).unwrap_or([])
+  assert_eq(found.len(), 2)
+  assert_eq(found.map(fn(r: Row) -> String { r.at("proname") }), ["lower", "now"])
+  assert_eq(found.map(fn(r: Row) -> String { r.at("descr") }), ["the user's text", ""])
+  assert_eq(found.map(fn(r: Row) -> Array[String] { r.words("proargtypes") }), [["text", "int4"], []])
+  assert_eq(found.map(fn(r: Row) -> String { r.at("oid") }), ["870", "12"])
+}
+
+test "a text that does not end is an error" {
+  assert(rows("{ oid => 'x }").is_err())
+}

@@ -1,0 +1,586 @@
+15	abbrev(cast(null as cidr))	text
+15	abbrev(cast(null as inet))	text
+15	abs(cast(null as numeric))	numeric
+15	abs(cast(null as float8))	float8
+15	abs(cast(null as int8))	int8
+15	acos(cast(null as float8))	float8
+15	acosd(cast(null as float8))	float8
+15	acosh(cast(null as float8))	float8
+15	age(cast(null as timestamp))	interval
+15	age(cast(null as timestamptz))	interval
+15	age(cast(null as timestamp), cast(null as timestamp))	interval
+15	age(cast(null as timestamptz), cast(null as timestamptz))	interval
+16	any_value(cast(null as text))	text
+15	area(cast(null as box))	float8
+15	area(cast(null as circle))	float8
+15	area(cast(null as path))	float8
+15	array_append(cast(null as text[]), cast(null as text))	text[]
+15	array_dims(cast(null as text[]))	text
+15	array_length(cast(null as text[]), cast(cast(null as int8) as integer))	int4
+15	array_lower(cast(null as text[]), cast(cast(null as int8) as integer))	int4
+15	array_ndims(cast(null as text[]))	int4
+15	array_position(cast(null as text[]), cast(null as text))	int4
+15	array_position(cast(null as text[]), cast(null as text), cast(cast(null as int8) as integer))	int4
+15	array_positions(cast(null as text[]), cast(null as text))	int4[]
+15	array_prepend(cast(null as text), cast(null as text[]))	text[]
+15	array_remove(cast(null as text[]), cast(null as text))	text[]
+15	array_replace(cast(null as text[]), cast(null as text), cast(null as text))	text[]
+18	array_reverse(cast(null as text[]))	text[]
+16	array_sample(cast(null as text[]), cast(cast(null as int8) as integer))	text[]
+16	array_shuffle(cast(null as text[]))	text[]
+18	array_sort(cast(null as text[]))	text[]
+18	array_sort(cast(null as text[]), cast(null as bool))	text[]
+18	array_sort(cast(null as text[]), cast(null as bool), cast(null as bool))	text[]
+15	array_to_json(cast(null as text[]))	json
+15	array_to_json(cast(null as text[]), cast(null as bool))	json
+15	array_to_string(cast(null as text[]), cast(null as text))	text
+15	array_to_string(cast(null as text[]), cast(null as text), cast(null as text))	text
+15	array_to_tsvector(cast(null as text[]))	tsvector
+15	array_upper(cast(null as text[]), cast(cast(null as int8) as integer))	int4
+15	ascii(cast(null as text))	int4
+15	asin(cast(null as float8))	float8
+15	asind(cast(null as float8))	float8
+15	asinh(cast(null as float8))	float8
+15	atan(cast(null as float8))	float8
+15	atan2(cast(null as float8), cast(null as float8))	float8
+15	atan2d(cast(null as float8), cast(null as float8))	float8
+15	atand(cast(null as float8))	float8
+15	atanh(cast(null as float8))	float8
+15	avg(cast(null as numeric))	numeric
+15	avg(cast(null as float8))	float8
+15	avg(cast(null as int8))	numeric
+15	avg(cast(null as interval))	interval
+15	bit_and(cast(null as bit))	bit
+15	bit_and(cast(null as int8))	int8
+15	bit_count(cast(null as bit))	int8
+15	bit_count(cast(null as bytea))	int8
+15	bit_length(cast(null as bit))	int4
+15	bit_length(cast(null as bytea))	int4
+15	bit_length(cast(null as text))	int4
+15	bit_or(cast(null as bit))	bit
+15	bit_or(cast(null as int8))	int8
+15	bit_xor(cast(null as bit))	bit
+15	bit_xor(cast(null as int8))	int8
+15	bitcmp(cast(null as bit), cast(null as bit))	int4
+15	bound_box(cast(null as box), cast(null as box))	box
+15	box(cast(null as circle))	box
+15	box(cast(null as point))	box
+15	box(cast(null as polygon))	box
+15	box(cast(null as point), cast(null as point))	box
+15	broadcast(cast(null as inet))	inet
+18	bytea(cast(null as int8))	bytea
+15	byteacmp(cast(null as bytea), cast(null as bytea))	int4
+15	byteasend(cast(null as bytea))	bytea
+15	cardinality(cast(null as text[]))	int4
+18	casefold(cast(null as text))	text
+15	cash_words(cast(null as money))	text
+15	cashlarger(cast(null as money), cast(null as money))	money
+15	cashsmaller(cast(null as money), cast(null as money))	money
+15	cbrt(cast(null as float8))	float8
+15	ceil(cast(null as numeric))	numeric
+15	ceil(cast(null as float8))	float8
+15	ceiling(cast(null as numeric))	numeric
+15	ceiling(cast(null as float8))	float8
+15	center(cast(null as box))	point
+15	center(cast(null as circle))	point
+15	chr(cast(cast(null as int8) as integer))	text
+15	cidr(cast(null as inet))	cidr
+15	circle(cast(null as box))	circle
+15	circle(cast(null as polygon))	circle
+15	circle(cast(null as point), cast(null as float8))	circle
+15	clock_timestamp()	timestamptz
+15	convert(cast(null as bytea), cast(null as text), cast(null as text))	bytea
+15	convert_from(cast(null as bytea), cast(null as text))	text
+15	convert_to(cast(null as text), cast(null as text))	bytea
+15	corr(cast(null as float8), cast(null as float8))	float8
+15	cos(cast(null as float8))	float8
+15	cosd(cast(null as float8))	float8
+15	cosh(cast(null as float8))	float8
+15	cot(cast(null as float8))	float8
+15	cotd(cast(null as float8))	float8
+15	count(*)	int8
+15	covar_pop(cast(null as float8), cast(null as float8))	float8
+15	covar_samp(cast(null as float8), cast(null as float8))	float8
+18	crc32(cast(null as bytea))	int8
+18	crc32c(cast(null as bytea))	int8
+15	current_database()	name
+15	current_query()	text
+15	current_schema()	name
+15	current_schemas(cast(null as bool))	name[]
+15	current_setting(cast(null as text))	text
+15	current_setting(cast(null as text), cast(null as bool))	text
+15	database_to_xml(cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	database_to_xml_and_xmlschema(cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	database_to_xmlschema(cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	date(cast(null as timestamp))	date
+15	date(cast(null as timestamptz))	date
+16	date_add(cast(null as timestamptz), cast(null as interval))	timestamptz
+16	date_add(cast(null as timestamptz), cast(null as interval), cast(null as text))	timestamptz
+15	date_bin(cast(null as interval), cast(null as timestamp), cast(null as timestamp))	timestamp
+15	date_bin(cast(null as interval), cast(null as timestamptz), cast(null as timestamptz))	timestamptz
+15	date_cmp_timestamp(cast(null as date), cast(null as timestamp))	int4
+15	date_cmp_timestamptz(cast(null as date), cast(null as timestamptz))	int4
+15	date_part(cast(null as text), cast(null as date))	float8
+15	date_part(cast(null as text), cast(null as timestamp))	float8
+15	date_part(cast(null as text), cast(null as interval))	float8
+15	date_part(cast(null as text), cast(null as timestamptz))	float8
+15	date_part(cast(null as text), cast(null as time))	float8
+16	date_subtract(cast(null as timestamptz), cast(null as interval))	timestamptz
+16	date_subtract(cast(null as timestamptz), cast(null as interval), cast(null as text))	timestamptz
+15	date_trunc(cast(null as text), cast(null as timestamp))	timestamp
+15	date_trunc(cast(null as text), cast(null as interval))	interval
+15	date_trunc(cast(null as text), cast(null as timestamptz))	timestamptz
+15	date_trunc(cast(null as text), cast(null as timestamptz), cast(null as text))	timestamptz
+15	daterange_subdiff(cast(null as date), cast(null as date))	float8
+15	decode(cast(null as text), cast(null as text))	bytea
+15	degrees(cast(null as float8))	float8
+15	dexp(cast(null as float8))	float8
+15	diagonal(cast(null as box))	lseg
+15	diameter(cast(null as circle))	float8
+15	div(cast(null as numeric), cast(null as numeric))	numeric
+15	dlog1(cast(null as float8))	float8
+15	dlog10(cast(null as float8))	float8
+15	dround(cast(null as float8))	float8
+15	dtrunc(cast(null as float8))	float8
+15	encode(cast(null as bytea), cast(null as text))	text
+16	erf(cast(null as float8))	float8
+16	erfc(cast(null as float8))	float8
+15	every(cast(null as bool))	bool
+15	exp(cast(null as numeric))	numeric
+15	exp(cast(null as float8))	float8
+15	factorial(cast(null as int8))	numeric
+15	family(cast(null as inet))	int4
+15	floor(cast(null as numeric))	numeric
+15	floor(cast(null as float8))	float8
+15	format(cast(null as text))	text
+18	gamma(cast(null as float8))	float8
+15	gcd(cast(null as numeric), cast(null as numeric))	numeric
+15	gcd(cast(null as int8), cast(null as int8))	int8
+15	gen_random_uuid()	uuid
+15	get_bit(cast(null as bit), cast(cast(null as int8) as integer))	int4
+15	get_bit(cast(null as bytea), cast(cast(null as int8) as integer))	int4
+15	get_byte(cast(null as bytea), cast(cast(null as int8) as integer))	int4
+15	get_current_ts_config()	regconfig
+15	getdatabaseencoding()	name
+15	getpgusername()	name
+15	height(cast(null as box))	float8
+15	host(cast(null as inet))	text
+15	hostmask(cast(null as inet))	inet
+17	icu_unicode_version()	text
+15	in_range(cast(null as date), cast(null as date), cast(null as interval), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as timestamp), cast(null as timestamp), cast(null as interval), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as numeric), cast(null as numeric), cast(null as numeric), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as float8), cast(null as float8), cast(null as float8), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as int8), cast(null as int8), cast(null as int8), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as interval), cast(null as interval), cast(null as interval), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as timestamptz), cast(null as timestamptz), cast(null as interval), cast(null as bool), cast(null as bool))	bool
+15	in_range(cast(null as time), cast(null as time), cast(null as interval), cast(null as bool), cast(null as bool))	bool
+15	inet_client_addr()	inet
+15	inet_client_port()	int4
+15	inet_merge(cast(null as inet), cast(null as inet))	cidr
+15	inet_same_family(cast(null as inet), cast(null as inet))	bool
+15	inet_server_addr()	inet
+15	inet_server_port()	int4
+15	initcap(cast(null as text))	text
+15	is_normalized(cast(null as text), cast(null as text))	bool
+15	isclosed(cast(null as path))	bool
+15	isfinite(cast(null as date))	bool
+15	isfinite(cast(null as timestamp))	bool
+15	isfinite(cast(null as interval))	bool
+15	isfinite(cast(null as timestamptz))	bool
+15	ishorizontal(cast(null as line))	bool
+15	ishorizontal(cast(null as lseg))	bool
+15	ishorizontal(cast(null as point), cast(null as point))	bool
+15	isopen(cast(null as path))	bool
+15	isparallel(cast(null as line), cast(null as line))	bool
+15	isparallel(cast(null as lseg), cast(null as lseg))	bool
+15	isperp(cast(null as line), cast(null as line))	bool
+15	isperp(cast(null as lseg), cast(null as lseg))	bool
+15	isvertical(cast(null as line))	bool
+15	isvertical(cast(null as lseg))	bool
+15	isvertical(cast(null as point), cast(null as point))	bool
+15	json_agg(cast(null as text))	json
+16	json_agg_strict(cast(null as text))	json
+15	json_array_length(cast(cast(null as jsonb) as json))	int4
+15	json_build_array()	json
+15	json_build_object()	json
+15	json_object(cast(null as text[]))	json
+15	json_object(cast(null as text[]), cast(null as text[]))	json
+18	json_strip_nulls(cast(cast(null as jsonb) as json), cast(null as bool))	json
+15	json_to_tsvector(cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
+15	json_to_tsvector(cast(null as regconfig), cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
+15	json_typeof(cast(cast(null as jsonb) as json))	text
+15	jsonb_agg(cast(null as text))	jsonb
+16	jsonb_agg_strict(cast(null as text))	jsonb
+15	jsonb_array_length(cast(null as jsonb))	int4
+15	jsonb_build_array()	jsonb
+15	jsonb_build_object()	jsonb
+15	jsonb_insert(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_object(cast(null as text[]))	jsonb
+15	jsonb_object(cast(null as text[]), cast(null as text[]))	jsonb
+15	jsonb_path_exists(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
+15	jsonb_path_exists_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
+15	jsonb_path_match(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
+15	jsonb_path_match_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
+15	jsonb_path_query_array(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_path_query_array_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_path_query_first(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_path_query_first_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_pretty(cast(null as jsonb))	text
+15	jsonb_set(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_set_lax(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool), cast(null as text))	jsonb
+18	jsonb_strip_nulls(cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_to_tsvector(cast(null as jsonb), cast(null as jsonb))	tsvector
+15	jsonb_to_tsvector(cast(null as regconfig), cast(null as jsonb), cast(null as jsonb))	tsvector
+15	jsonb_typeof(cast(null as jsonb))	text
+15	justify_days(cast(null as interval))	interval
+15	justify_hours(cast(null as interval))	interval
+15	justify_interval(cast(null as interval))	interval
+15	lastval()	int8
+15	lcm(cast(null as numeric), cast(null as numeric))	numeric
+15	lcm(cast(null as int8), cast(null as int8))	int8
+15	left(cast(null as text), cast(cast(null as int8) as integer))	text
+15	length(cast(null as bit))	int4
+15	length(cast(null as bytea))	int4
+15	length(cast(null as lseg))	float8
+15	length(cast(null as path))	float8
+15	length(cast(null as text))	int4
+15	length(cast(null as tsvector))	int4
+15	length(cast(null as bytea), cast(null as text))	int4
+18	lgamma(cast(null as float8))	float8
+15	like(cast(null as bytea), cast(null as bytea))	bool
+15	like(cast(null as text), cast(null as text))	bool
+15	like_escape(cast(null as bytea), cast(null as bytea))	bytea
+15	like_escape(cast(null as text), cast(null as text))	text
+15	line(cast(null as point), cast(null as point))	line
+15	ln(cast(null as numeric))	numeric
+15	ln(cast(null as float8))	float8
+15	log(cast(null as numeric))	numeric
+15	log(cast(null as float8))	float8
+15	log(cast(null as numeric), cast(null as numeric))	numeric
+15	log10(cast(null as numeric))	numeric
+15	log10(cast(null as float8))	float8
+15	loread(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	lower(cast(null as text))	text
+15	lowrite(cast(cast(null as int8) as integer), cast(null as bytea))	int4
+15	lpad(cast(null as text), cast(cast(null as int8) as integer))	text
+15	lpad(cast(null as text), cast(cast(null as int8) as integer), cast(null as text))	text
+15	lseg(cast(null as box))	lseg
+15	lseg(cast(null as point), cast(null as point))	lseg
+15	ltrim(cast(null as text))	text
+15	ltrim(cast(null as bytea), cast(null as bytea))	bytea
+15	ltrim(cast(null as text), cast(null as text))	text
+15	make_date(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	date
+15	make_interval(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	interval
+15	make_time(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	time
+15	make_timestamp(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	timestamp
+15	make_timestamptz(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	timestamptz
+15	masklen(cast(null as inet))	int4
+18	max(cast(null as bytea))	bytea
+15	max(cast(null as date))	date
+15	max(cast(null as timestamp))	timestamp
+15	max(cast(null as numeric))	numeric
+15	max(cast(null as float8))	float8
+15	max(cast(null as inet))	inet
+15	max(cast(null as int8))	int8
+15	max(cast(null as interval))	interval
+15	max(cast(null as money))	money
+15	max(cast(null as text))	text
+15	max(cast(null as timestamptz))	timestamptz
+15	max(cast(null as time))	time
+15	md5(cast(null as bytea))	text
+15	md5(cast(null as text))	text
+18	min(cast(null as bytea))	bytea
+15	min(cast(null as date))	date
+15	min(cast(null as timestamp))	timestamp
+15	min(cast(null as numeric))	numeric
+15	min(cast(null as float8))	float8
+15	min(cast(null as inet))	inet
+15	min(cast(null as int8))	int8
+15	min(cast(null as interval))	interval
+15	min(cast(null as money))	money
+15	min(cast(null as text))	text
+15	min(cast(null as timestamptz))	timestamptz
+15	min(cast(null as time))	time
+15	min_scale(cast(null as numeric))	int4
+15	mod(cast(null as numeric), cast(null as numeric))	numeric
+15	mod(cast(null as int8), cast(null as int8))	int8
+15	money(cast(null as numeric))	money
+15	money(cast(null as int8))	money
+15	netmask(cast(null as inet))	inet
+15	network(cast(null as inet))	cidr
+15	notlike(cast(null as bytea), cast(null as bytea))	bool
+15	notlike(cast(null as text), cast(null as text))	bool
+15	now()	timestamptz
+15	npoints(cast(null as path))	int4
+15	npoints(cast(null as polygon))	int4
+15	numnode(cast(null as tsquery))	int4
+15	numrange_subdiff(cast(null as numeric), cast(null as numeric))	float8
+15	octet_length(cast(null as bit))	int4
+15	octet_length(cast(null as bytea))	int4
+15	octet_length(cast(null as text))	int4
+15	overlaps(cast(null as timestamp), cast(null as timestamp), cast(null as timestamp), cast(null as timestamp))	bool
+15	overlaps(cast(null as timestamp), cast(null as timestamp), cast(null as timestamp), cast(null as interval))	bool
+15	overlaps(cast(null as timestamp), cast(null as interval), cast(null as timestamp), cast(null as timestamp))	bool
+15	overlaps(cast(null as timestamp), cast(null as interval), cast(null as timestamp), cast(null as interval))	bool
+15	overlaps(cast(null as timestamptz), cast(null as interval), cast(null as timestamptz), cast(null as interval))	bool
+15	overlaps(cast(null as timestamptz), cast(null as interval), cast(null as timestamptz), cast(null as timestamptz))	bool
+15	overlaps(cast(null as timestamptz), cast(null as timestamptz), cast(null as timestamptz), cast(null as interval))	bool
+15	overlaps(cast(null as timestamptz), cast(null as timestamptz), cast(null as timestamptz), cast(null as timestamptz))	bool
+15	overlaps(cast(null as time), cast(null as interval), cast(null as time), cast(null as interval))	bool
+15	overlaps(cast(null as time), cast(null as interval), cast(null as time), cast(null as time))	bool
+15	overlaps(cast(null as time), cast(null as time), cast(null as time), cast(null as interval))	bool
+15	overlaps(cast(null as time), cast(null as time), cast(null as time), cast(null as time))	bool
+15	overlay(cast(null as bit), cast(null as bit), cast(cast(null as int8) as integer))	bit
+15	overlay(cast(null as bytea), cast(null as bytea), cast(cast(null as int8) as integer))	bytea
+15	overlay(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
+15	overlay(cast(null as bit), cast(null as bit), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bit
+15	overlay(cast(null as bytea), cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	overlay(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	parse_ident(cast(null as text), cast(null as bool))	text[]
+15	path(cast(null as polygon))	path
+15	pclose(cast(null as path))	path
+15	phraseto_tsquery(cast(null as text))	tsquery
+15	phraseto_tsquery(cast(null as regconfig), cast(null as text))	tsquery
+15	pi()	float8
+15	plainto_tsquery(cast(null as text))	tsquery
+15	plainto_tsquery(cast(null as regconfig), cast(null as text))	tsquery
+15	point(cast(null as box))	point
+15	point(cast(null as circle))	point
+15	point(cast(null as lseg))	point
+15	point(cast(null as polygon))	point
+15	point(cast(null as float8), cast(null as float8))	point
+15	polygon(cast(null as box))	polygon
+15	polygon(cast(null as circle))	polygon
+15	polygon(cast(null as path))	polygon
+15	polygon(cast(cast(null as int8) as integer), cast(null as circle))	polygon
+15	popen(cast(null as path))	path
+15	pow(cast(null as numeric), cast(null as numeric))	numeric
+15	pow(cast(null as float8), cast(null as float8))	float8
+15	power(cast(null as numeric), cast(null as numeric))	numeric
+15	power(cast(null as float8), cast(null as float8))	float8
+15	query_to_xml(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	query_to_xml_and_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	query_to_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	querytree(cast(null as tsquery))	text
+15	quote_ident(cast(null as text))	text
+15	quote_literal(cast(null as text))	text
+15	quote_nullable(cast(null as text))	text
+15	radians(cast(null as float8))	float8
+15	radius(cast(null as circle))	float8
+15	random()	float8
+16	random_normal(cast(null as float8), cast(null as float8))	float8
+15	regconfigsend(cast(null as regconfig))	bytea
+15	regexp_count(cast(null as text), cast(null as text))	int4
+15	regexp_count(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	int4
+15	regexp_count(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(null as text))	int4
+15	regexp_instr(cast(null as text), cast(null as text))	int4
+15	regexp_instr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	int4
+15	regexp_instr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	int4
+15	regexp_instr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	int4
+15	regexp_instr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text))	int4
+15	regexp_like(cast(null as text), cast(null as text))	bool
+15	regexp_like(cast(null as text), cast(null as text), cast(null as text))	bool
+15	regexp_match(cast(null as text), cast(null as text))	text[]
+15	regexp_match(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	regexp_replace(cast(null as text), cast(null as text), cast(null as text))	text
+15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
+15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text))	text
+15	regexp_split_to_array(cast(null as text), cast(null as text))	text[]
+15	regexp_split_to_array(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	regexp_substr(cast(null as text), cast(null as text))	text
+15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
+15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text))	text
+15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text), cast(cast(null as int8) as integer))	text
+15	regr_avgx(cast(null as float8), cast(null as float8))	float8
+15	regr_avgy(cast(null as float8), cast(null as float8))	float8
+15	regr_count(cast(null as float8), cast(null as float8))	int8
+15	regr_intercept(cast(null as float8), cast(null as float8))	float8
+15	regr_r2(cast(null as float8), cast(null as float8))	float8
+15	regr_slope(cast(null as float8), cast(null as float8))	float8
+15	regr_sxx(cast(null as float8), cast(null as float8))	float8
+15	regr_sxy(cast(null as float8), cast(null as float8))	float8
+15	regr_syy(cast(null as float8), cast(null as float8))	float8
+15	repeat(cast(null as text), cast(cast(null as int8) as integer))	text
+15	replace(cast(null as text), cast(null as text), cast(null as text))	text
+18	reverse(cast(null as bytea))	bytea
+15	reverse(cast(null as text))	text
+15	right(cast(null as text), cast(cast(null as int8) as integer))	text
+15	round(cast(null as numeric))	numeric
+15	round(cast(null as float8))	float8
+15	round(cast(null as numeric), cast(cast(null as int8) as integer))	numeric
+15	row_security_active(cast(null as text))	bool
+15	rpad(cast(null as text), cast(cast(null as int8) as integer))	text
+15	rpad(cast(null as text), cast(cast(null as int8) as integer), cast(null as text))	text
+15	rtrim(cast(null as text))	text
+15	rtrim(cast(null as bytea), cast(null as bytea))	bytea
+15	rtrim(cast(null as text), cast(null as text))	text
+15	scale(cast(null as numeric))	int4
+15	schema_to_xml(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	schema_to_xml_and_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	schema_to_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	set_bit(cast(null as bit), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bit
+15	set_bit(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	set_byte(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	set_config(cast(null as text), cast(null as text), cast(null as bool))	text
+15	set_masklen(cast(null as cidr), cast(cast(null as int8) as integer))	cidr
+15	set_masklen(cast(null as inet), cast(cast(null as int8) as integer))	inet
+15	sha224(cast(null as bytea))	bytea
+15	sha256(cast(null as bytea))	bytea
+15	sha384(cast(null as bytea))	bytea
+15	sha512(cast(null as bytea))	bytea
+15	sign(cast(null as numeric))	numeric
+15	sign(cast(null as float8))	float8
+15	similar_escape(cast(null as text), cast(null as text))	text
+15	similar_to_escape(cast(null as text))	text
+15	similar_to_escape(cast(null as text), cast(null as text))	text
+15	sin(cast(null as float8))	float8
+15	sind(cast(null as float8))	float8
+15	sinh(cast(null as float8))	float8
+15	slope(cast(null as point), cast(null as point))	float8
+15	split_part(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
+15	sqrt(cast(null as numeric))	numeric
+15	sqrt(cast(null as float8))	float8
+15	starts_with(cast(null as text), cast(null as text))	bool
+15	statement_timestamp()	timestamptz
+15	stddev(cast(null as numeric))	numeric
+15	stddev(cast(null as float8))	float8
+15	stddev(cast(null as int8))	numeric
+15	stddev_pop(cast(null as numeric))	numeric
+15	stddev_pop(cast(null as float8))	float8
+15	stddev_pop(cast(null as int8))	numeric
+15	stddev_samp(cast(null as numeric))	numeric
+15	stddev_samp(cast(null as float8))	float8
+15	stddev_samp(cast(null as int8))	numeric
+15	string_agg(cast(null as bytea), cast(null as bytea))	bytea
+15	string_agg(cast(null as text), cast(null as text))	text
+15	string_to_array(cast(null as text), cast(null as text))	text[]
+15	string_to_array(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	strip(cast(null as tsvector))	tsvector
+15	strpos(cast(null as text), cast(null as text))	int4
+15	substr(cast(null as bytea), cast(cast(null as int8) as integer))	bytea
+15	substr(cast(null as text), cast(cast(null as int8) as integer))	text
+15	substr(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	substr(cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	substring(cast(null as bit), cast(cast(null as int8) as integer))	bit
+15	substring(cast(null as bytea), cast(cast(null as int8) as integer))	bytea
+15	substring(cast(null as text), cast(cast(null as int8) as integer))	text
+15	substring(cast(null as bit), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bit
+15	substring(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	substring(cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	sum(cast(null as numeric))	numeric
+15	sum(cast(null as float8))	float8
+15	sum(cast(null as int8))	numeric
+15	sum(cast(null as interval))	interval
+15	sum(cast(null as money))	money
+15	tan(cast(null as float8))	float8
+15	tand(cast(null as float8))	float8
+15	tanh(cast(null as float8))	float8
+15	timeofday()	text
+15	timestamp_cmp_date(cast(null as timestamp), cast(null as date))	int4
+15	timestamp_cmp_timestamptz(cast(null as timestamp), cast(null as timestamptz))	int4
+15	timestamptz(cast(null as date))	timestamptz
+15	timestamptz(cast(null as timestamp))	timestamptz
+15	timestamptz(cast(null as date), cast(null as time))	timestamptz
+15	timestamptz_cmp_date(cast(null as timestamptz), cast(null as date))	int4
+15	timestamptz_cmp_timestamp(cast(null as timestamptz), cast(null as timestamp))	int4
+17	timezone(cast(null as timestamp))	timestamptz
+17	timezone(cast(null as timestamptz))	timestamp
+15	timezone(cast(null as interval), cast(null as timestamp))	timestamptz
+15	timezone(cast(null as interval), cast(null as timestamptz))	timestamp
+15	timezone(cast(null as text), cast(null as timestamp))	timestamptz
+15	timezone(cast(null as text), cast(null as timestamptz))	timestamp
+15	to_ascii(cast(null as text))	text
+15	to_ascii(cast(null as text), cast(cast(null as int8) as integer))	text
+17	to_bin(cast(null as int8))	text
+15	to_char(cast(null as timestamp), cast(null as text))	text
+15	to_char(cast(null as numeric), cast(null as text))	text
+15	to_char(cast(null as float8), cast(null as text))	text
+15	to_char(cast(null as int8), cast(null as text))	text
+15	to_char(cast(null as interval), cast(null as text))	text
+15	to_char(cast(null as timestamptz), cast(null as text))	text
+15	to_date(cast(null as text), cast(null as text))	date
+15	to_hex(cast(null as int8))	text
+15	to_json(cast(null as text))	json
+15	to_jsonb(cast(null as text))	jsonb
+15	to_number(cast(null as text), cast(null as text))	numeric
+17	to_oct(cast(null as int8))	text
+17	to_regtypemod(cast(null as text))	int4
+15	to_timestamp(cast(null as float8))	timestamptz
+15	to_timestamp(cast(null as text), cast(null as text))	timestamptz
+15	to_tsquery(cast(null as text))	tsquery
+15	to_tsquery(cast(null as regconfig), cast(null as text))	tsquery
+15	to_tsvector(cast(null as text))	tsvector
+15	to_tsvector(cast(null as jsonb))	tsvector
+15	to_tsvector(cast(null as regconfig), cast(null as text))	tsvector
+15	to_tsvector(cast(null as regconfig), cast(null as jsonb))	tsvector
+15	transaction_timestamp()	timestamptz
+15	translate(cast(null as text), cast(null as text), cast(null as text))	text
+15	trim_array(cast(null as text[]), cast(cast(null as int8) as integer))	text[]
+15	trim_scale(cast(null as numeric))	numeric
+15	trunc(cast(null as numeric))	numeric
+15	trunc(cast(null as float8))	float8
+15	trunc(cast(null as macaddr))	macaddr
+15	trunc(cast(null as numeric), cast(cast(null as int8) as integer))	numeric
+15	ts_delete(cast(null as tsvector), cast(null as text[]))	tsvector
+15	ts_delete(cast(null as tsvector), cast(null as text))	tsvector
+15	ts_headline(cast(null as text), cast(null as tsquery))	text
+15	ts_headline(cast(null as jsonb), cast(null as tsquery))	jsonb
+15	ts_headline(cast(null as regconfig), cast(null as text), cast(null as tsquery))	text
+15	ts_headline(cast(null as regconfig), cast(null as jsonb), cast(null as tsquery))	jsonb
+15	ts_headline(cast(null as text), cast(null as tsquery), cast(null as text))	text
+15	ts_headline(cast(null as jsonb), cast(null as tsquery), cast(null as text))	jsonb
+15	ts_headline(cast(null as regconfig), cast(null as text), cast(null as tsquery), cast(null as text))	text
+15	ts_headline(cast(null as regconfig), cast(null as jsonb), cast(null as tsquery), cast(null as text))	jsonb
+15	ts_rank(cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
+15	ts_rank_cd(cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank_cd(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank_cd(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
+15	ts_rewrite(cast(null as tsquery), cast(null as text))	tsquery
+15	ts_rewrite(cast(null as tsquery), cast(null as tsquery), cast(null as tsquery))	tsquery
+15	tsquery_phrase(cast(null as tsquery), cast(null as tsquery), cast(cast(null as int8) as integer))	tsquery
+15	tsquerysend(cast(null as tsquery))	bytea
+15	tsrange_subdiff(cast(null as timestamp), cast(null as timestamp))	float8
+15	tstzrange_subdiff(cast(null as timestamptz), cast(null as timestamptz))	float8
+15	tsvector_to_array(cast(null as tsvector))	text[]
+15	tsvectorsend(cast(null as tsvector))	bytea
+17	unicode_assigned(cast(null as text))	bool
+17	unicode_version()	text
+15	unistr(cast(null as text))	text
+15	upper(cast(null as text))	text
+17	uuid_extract_timestamp(cast(null as uuid))	timestamptz
+17	uuid_extract_version(cast(null as uuid))	int2
+18	uuidv4()	uuid
+18	uuidv7()	uuid
+15	var_pop(cast(null as numeric))	numeric
+15	var_pop(cast(null as float8))	float8
+15	var_pop(cast(null as int8))	numeric
+15	var_samp(cast(null as numeric))	numeric
+15	var_samp(cast(null as float8))	float8
+15	var_samp(cast(null as int8))	numeric
+15	variance(cast(null as numeric))	numeric
+15	variance(cast(null as float8))	float8
+15	variance(cast(null as int8))	numeric
+15	version()	text
+15	websearch_to_tsquery(cast(null as text))	tsquery
+15	websearch_to_tsquery(cast(null as regconfig), cast(null as text))	tsquery
+15	width(cast(null as box))	float8
+15	width_bucket(cast(null as numeric), cast(null as numeric), cast(null as numeric), cast(cast(null as int8) as integer))	int4
+15	width_bucket(cast(null as float8), cast(null as float8), cast(null as float8), cast(cast(null as int8) as integer))	int4
+15	xml(cast(null as text))	xml
+15	xml_is_well_formed(cast(null as text))	bool
+15	xml_is_well_formed_content(cast(null as text))	bool
+15	xml_is_well_formed_document(cast(null as text))	bool
+15	xmlagg(cast(null as xml))	xml
+15	xmlcomment(cast(null as text))	xml
+15	xmlconcat2(cast(null as xml), cast(null as xml))	xml
+17	xmltext(cast(null as text))	xml
+15	xmlvalidate(cast(null as xml), cast(null as text))	bool
+15	xpath(cast(null as text), cast(null as xml))	xml[]
+15	xpath(cast(null as text), cast(null as xml), cast(null as text[]))	xml[]
+15	xpath_exists(cast(null as text), cast(null as xml))	bool
+15	xpath_exists(cast(null as text), cast(null as xml), cast(null as text[]))	bool

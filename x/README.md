@@ -17,6 +17,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | [ulid](ulid) | ULIDs: a package to make, read and order them, and a tool that does it from the command line |
 | [jsonschema](jsonschema) | JSON Schemas of Ayu types, for a model asked to write values of them |
 | [querybuilder](querybuilder) | SQL statements built from tables and structs, checked by their types: a package over `std/db` |
+| [pggen](pggen) | Postgres's functions as a package for `querybuilder`, written from the catalogs in Postgres's source |
 | [otelview](otelview) | The runs of `ayu test` and `ayu bench`, sent over OpenTelemetry, in the terminal |
 
 ## openapi
@@ -294,6 +295,43 @@ but not the statements built here, which are not written out in the program.
 Not there yet: `union`, a query as a table of `from`, `with`, locks (`for update`), and other databases'
 SQL. What differs between them is a `qb.Dialect`, and a database with a name says which it
 speaks with `impl qb.Speaks`.
+
+## pggen
+
+Postgres says which functions it has in its own source: `pg_proc.dat` lists each with the
+types it takes and gives. This writes them as Ayu, for the query builder:
+[querybuilder/pg/functions.ayu](querybuilder/pg/functions.ayu).
+
+```ayu fragment
+qb.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
+  .from(c)
+  .join(o, o.customer_id.same(c.id))
+  .where(pg.starts_with(c.email, "a").and(pg.strpos(c.email, "@").gt(3)))
+```
+
+- An argument is an expression or a value, and the type of what a function gives follows
+  from its arguments: where one may be null, it is an `Option`.
+- Ayu has no overloading, so a function that Postgres has with several numbers of arguments
+  takes them as a tuple: `pg.round(o.total)`, and `pg.round((o.total, 2))`.
+- A function newer than Postgres 15 says so in its comment.
+- A type Ayu has none for (`interval`, `tsvector`) is a type of the package: it goes from one
+  function to another, and cannot be read by the program.
+
+To write it again, put `pg_proc.dat`, `pg_operator.dat` and `pg_aggregate.dat` of each version
+(`src/include/catalog` of github.com/postgres/postgres) in a directory named after it:
+
+```sh
+ayu run x/pggen/main.ayu -- 15 16 17 18 > x/querybuilder/pg/functions.ayu
+ayu run x/pggen/main.ayu -- --check 15 16 17 18 > x/querybuilder/pg/functions.tsv
+ayu fmt x/querybuilder
+```
+
+The first says on its error output what it leaves out, and why: a function of any number of
+arguments, one that gives rows, one of a window, and one with a type the package does not
+know, above all. The second is
+what CI asks a Postgres of each function: that it is there, for the types Ayu sends, and
+gives the type that is written. That a function may give null for arguments that are not is
+not in the catalogs: the list of those is in `pggen/main.ayu`, found by calling each.
 
 ## otelview
 

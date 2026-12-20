@@ -201,7 +201,15 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
     wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
   }
   match extern_key(w.p, f) {
-    Some(key) => return [made(name_of(w.p, f), extern_body(cx, wasm.no_code(), key).end())],
+    Some(key) => {
+      // (It takes and gives numbers: there is nothing to drop.)
+      let asked = extern_body(cx, start, key)
+      let checked = match f.result_at {
+        Some(result) if has_value(f.ret) => fetch(cx, f.promises.fold(put(cx, asked, result), held), result),
+        _ => f.promises.fold(asked, held),
+      }
+      return [made(span_name(w.p, f), way_out(cx, checked).end())]
+    },
     None => {},
   }
   let whole = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { end_own_school(cx, expr(cx, now, f.body), f.ret) }) }
@@ -214,9 +222,9 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
       let called = passed.call(target)
       let checked = f.promises.fold(if has_value(f.ret) { put(cx, called, result) } else { called }, held)
       let given = if has_value(f.ret) { dup(cx, fetch(cx, checked, result), f.ret) } else { checked }
-      [made(name_of(w.p, f), way_out(cx, drop_owners(cx, given)).end()), made("${name_of(w.p, f)}.body", log_leave(cx, whole(log_enter(cx, wasm.no_code()))).end())]
+      [made(span_name(w.p, f), way_out(cx, drop_owners(cx, given)).end()), made("${span_name(w.p, f)}.body", log_leave(cx, whole(log_enter(cx, wasm.no_code()))).end())]
     },
-    _ => [made(name_of(w.p, f), way_out(cx, whole(start)).end())],
+    _ => [made(span_name(w.p, f), way_out(cx, whole(start)).end())],
   }
 }
 
@@ -234,6 +242,11 @@ pub fn built_for(p: ir.Program, kept: Kept) -> ir.Program = ir.Program {
     }
     if f.root && is_test(p, f) && !stays { ir.not_a_root(f) } else { f }
   })
+}
+
+fn is_function(t: typeck.Ty) -> Bool = match t {
+  typeck.TyFn(_, _, _) => true,
+  _ => false,
 }
 
 fn is_bench(decl: parser.FnDecl) -> Bool = decl.name.starts_with("bench ")
@@ -470,7 +483,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     pair: pair.map(kind),
     inline: inline,
     known: if traces { none_known(p) } else { find_known(p, live, inline) },
-    known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() }).len(),
+    // (What the host has is called by its function itself.)
+    known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() && extern_key(p, f).is_none() }).len(),
     small: p.funcs.map(fn(f: ir.Fn) -> Bool { !traces && closure_inlinable(f, inline) }),
     logs: logs,
     debug: debug_global,
@@ -507,7 +521,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.drop[Task]" })
   }
   for g in bodies {
-    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${name_of(p, p.funcs.at(g))}.drop" })
+    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${span_name(p, p.funcs.at(g))}.drop" })
   }
   let again = w.known.order.map(fn(a: Again) -> wasm.Function { compiled(w, a.f, a.bodies, None).at(0) })
   let starts = if targets.is_empty() {
@@ -533,6 +547,9 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
     exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
+    // (What drops a function value calls through it, in a program that makes
+    // none too.)
+    calls_table: order.any(is_function),
     pages: (heap + 65535) / 65536,
     shared: if crew { Some(most_shared_pages) } else { None },
     tags: if crew { [kind(wasm.FuncType { params: [], results: [] })] } else { [] },

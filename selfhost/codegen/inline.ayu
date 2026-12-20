@@ -47,7 +47,7 @@ fn plain_size(e: ir.Expr, before: Int) -> Int {
     return too_much
   }
   let plain = match e.kind {
-    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.ELocal(_) | ir.EMove(_) | ir.ESet(_, _) | ir.ECall(_, _) | ir.EAlloc(_, Some(_), _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
+    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.ELocal(_) | ir.EMove(_) | ir.ESet(_, _) | ir.ECall(_, _) | ir.EAlloc(_, Some(_), _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
     ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => true,
     ir.EMatch(_, _, arms, None) => arms.all(fn(a: ir.Arm) -> Bool { a.restore.is_none() }),
     _ => false,
@@ -75,7 +75,7 @@ fn body_size(e: ir.Expr, me: Int, lent: Array[Bool], before: Int) -> Int {
     // (Not itself: expanded in itself, a recursive one only grows.)
     ir.ECall(g, xs) if g != me => xs.fold(size, inside),
     ir.EOp(name, _, xs) if name.starts_with("Num") => xs.fold(size, inside),
-    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EMove(_) | ir.ESet(_, _) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => ir.over(e, size, fn(n: Int, x: ir.Expr) -> Int { body_size(x, me, lent, n) }),
+    ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EMove(_) | ir.ESet(_, _) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => ir.over(e, size, fn(n: Int, x: ir.Expr) -> Int { body_size(x, me, lent, n) }),
     ir.ELocal(_) => size,
     _ => too_much,
   }

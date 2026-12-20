@@ -388,8 +388,10 @@ fn while_loop(cx: Cx, c: wasm.Code, e: ir.Expr, cond: ir.Expr, body: ir.Expr) ->
   })
   let here = Loops { lens: lens, owned: both(own, around.owned), roomy: around.roomy, inside: around.inside }
   let inner = with_loops(cx, here)
-  let room = if around.roomy.is_none() { reserve_in(mine.filter(fn(x: (Int, Int)) -> Bool { grown.contains(x.0) }), cond, body) } else { None }
-  let done = match (counted_reads(cx, cond, body), room) {
+  // (With trace points the loop is as it is written.)
+  let plain = cx.w.traced.is_none()
+  let room = if plain && around.roomy.is_none() { reserve_in(mine.filter(fn(x: (Int, Int)) -> Bool { grown.contains(x.0) }), cond, body) } else { None }
+  let done = match (if plain { counted_reads(cx, cond, body) } else { None }, room) {
     (Some(r), _) => {
       let fast = Loops { lens: lens, owned: here.owned, roomy: here.roomy, inside: both(r.reads.map(fn(x: (Int, Int, Option[Int])) -> Int { x.0 }), here.inside) }
       either_way(inner, fast, all_inside(inner, start, r), cond, body)

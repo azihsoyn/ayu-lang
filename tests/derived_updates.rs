@@ -288,6 +288,44 @@ fn form_pii() -> String {
     src
 }
 
+/// A form read as a type when it is sent (`ayu:onform`).
+const SENT: &str = r#"import "std/browser"
+import "std/html"
+import "std/json"
+
+struct Contact derives Eq, Show, Json { email: String, age: Option[Int] }
+
+struct Person derives Eq, Show, Json { name: String, contacts: Array[Contact], contact: Contact }
+
+enum Msg { Sent(Result[Person, html.FormError]) }
+
+struct Model derives Eq, Show { said: String, sent: Int }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Sent(Ok(p)) => Model { said: p.name, sent: m.sent + 1 }
+  Sent(Err(e)) => Model { said: e.first(), sent: m.sent }
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <main>
+    <form ayu:onform=${Sent}>
+      <input name="name" aria-label="Name"/>
+      <input name="contact.email" aria-label="Email"/>
+      <button>Send</button>
+    </form>
+    <p>${m.said} ${m.sent}</p>
+  </main>
+
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { said: "", sent: 0 }, update, view)
+"#;
+
+/// [`SENT`], whose type holds personal data further in.
+fn sent_pii() -> String {
+    let src = SENT.replace("email: String", "email: PII[String]");
+    assert_ne!(src, SENT);
+    src
+}
+
 #[test]
 fn a_derived_form_of_personal_data_is_the_page_view_draws() {
     commutes("form-pii", &form_pii());
@@ -1800,6 +1838,9 @@ fn the_compiler_in_ayu_derives_the_same_pages() {
     let mut pages = vec![
         ("rows", APP.to_string()),
         ("form", FORM.to_string()),
+        ("form-pii", form_pii()),
+        ("sent", SENT.to_string()),
+        ("sent-pii", sent_pii()),
         ("links", links()),
         ("link-fns", LINK_FNS.to_string()),
         ("charts", charts()),
@@ -1931,6 +1972,7 @@ fn pages_built_by_the_compiler_in_ayu_are_the_pages_view_draws() {
     for (label, src) in [
         ("ayu-rows", APP.to_string()),
         ("ayu-form", FORM.to_string()),
+        ("ayu-form-pii", form_pii()),
         ("ayu-charts", charts()),
         ("ayu-windows", dash_windows()),
         ("ayu-whole", dash_whole()),
@@ -1941,6 +1983,22 @@ fn pages_built_by_the_compiler_in_ayu_are_the_pages_view_draws() {
         ),
     ] {
         commutes_as(label, &src, true);
+    }
+}
+
+/// Those it builds mark personal data too, and no others; also where the
+/// element is in a program that is no page.
+#[test]
+fn pages_built_by_the_compiler_in_ayu_mark_personal_data() {
+    for (name, src, marks) in [
+        ("pii", form_pii(), true),
+        ("no-pii", FORM.to_string(), false),
+        ("sent-pii", sent_pii(), true),
+        ("sent", SENT.to_string(), false),
+    ] {
+        for module in [derived_by_selfhost(name, &src), by_selfhost(name, &src)] {
+            assert_eq!(module.windows(8).any(|w| w == b"data-pii"), marks, "{name}");
+        }
     }
 }
 

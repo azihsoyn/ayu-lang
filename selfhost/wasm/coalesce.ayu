@@ -144,8 +144,10 @@ fn read_ops(b: Bytes) -> Option[Ops] {
 struct Blocks {
   // The first instruction of each, and the number of instructions.
   first: Array[Int]
-  // The blocks that may run next.
-  next: Array[Array[Int]]
+  // The blocks that may run next: those of the block `k` are in `next` from
+  // `after.at(k)` up to `after.at(k + 1)`.
+  next: Array[Int]
+  after: Array[Int]
   // Where what an instruction opens ends, and where its `else` is, or -1.
   ends: Array[Int]
   elses: Array[Int]
@@ -191,8 +193,8 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
     }
     block = block.set(i, first.len() - 1)
   }
-  let (of, closed) = (block, ends)
-  var next: Array[Array[Int]] = []
+  var next: Array[Int] = []
+  var after = [0]
   open = Nil
   for (i, op) in ops.op.enumerate() {
     let inside = open
@@ -202,43 +204,37 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
       open = rest(open)
     }
     if i + 1 == len || starts.at(i + 1) {
-      // Where a branch to what is open `depth` out goes: after the start of a
-      // loop, the end of anything else, and nowhere from the function.
-      let target = fn(to: Array[Int], depth: Int) -> Array[Int] {
-        match inside.get(depth) {
-          Some(s) => to.push(of.at(if ops.op.at(s) == 3 { s + 1 } else { closed.at(s) })),
-          None => to,
+      if i + 1 < len && op != 5 && !leaves(op) {
+        next = next.push(block.at(i + 1))
+      }
+      if op == 4 {
+        next = next.push(block.at(if elses.at(i) >= 0 { elses.at(i) + 1 } else { ends.at(i) }))
+      } else if op == 5 || op == 12 || op == 13 {
+        let to = target(ops, ends, inside, if op == 5 { 0 } else { ops.arg.at(i) })
+        if to >= 0 {
+          next = next.push(block.at(to))
+        }
+      } else if op == 14 {
+        var at = after_number(b, ops.from.at(i) + 1)
+        for _k in 0..number_at(b, ops.from.at(i) + 1) + 1 {
+          let to = target(ops, ends, inside, number_at(b, at))
+          if to >= 0 {
+            next = next.push(block.at(to))
+          }
+          at = after_number(b, at)
         }
       }
-      let falls = if i + 1 < len { [of.at(i + 1)] } else { [] }
-      next = next.push(if op == 4 {
-        falls.push(of.at(if elses.at(i) >= 0 { elses.at(i) + 1 } else { closed.at(i) }))
-      } else if op == 5 {
-        target([], 0)
-      } else if op == 12 {
-        target([], ops.arg.at(i))
-      } else if op == 13 {
-        target(falls, ops.arg.at(i))
-      } else if op == 14 {
-        table_targets(b, ops.from.at(i) + 1, target)
-      } else if leaves(op) {
-        []
-      } else {
-        falls
-      })
+      after = after.push(next.len())
     }
   }
-  Blocks { first: first.push(len), next: next, ends: ends, elses: elses }
+  Blocks { first: first.push(len), next: next, after: after, ends: ends, elses: elses }
 }
 
-fn table_targets(b: Bytes, from: Int, target: fn(Array[Int], Int) -> Array[Int]) -> Array[Int] {
-  var out: Array[Int] = []
-  var i = after_number(b, from)
-  for _k in 0..number_at(b, from) + 1 {
-    out = target(out, number_at(b, i))
-    i = after_number(b, i)
-  }
-  out
+// The instruction that a branch to what is open `depth` out goes to: after
+// the start of a loop, the end of anything else, and -1 from the function.
+fn target(ops: Ops, ends: Array[Int], open: List[Int], depth: Int) -> Int = match open {
+  Cons(s, more) => if depth > 0 { target(ops, ends, more, depth - 1) } else if ops.op.at(s) == 3 { s + 1 } else { ends.at(s) },
+  Nil => -1,
 }
 
 // -------------------------------------------------------------------- sets
@@ -258,10 +254,27 @@ fn taken_from(sets: Array[Int], row: Int, x: Int) -> Array[Int] {
 
 // ------------------------------------------------------------ empty locals
 
+// The local that the block `k` ends with an `if` on, with no `else`, or -1.
+fn tested(ops: Ops, b: Blocks, params: Int, k: Int) -> Int {
+  let i = b.first.at(k + 1) - 1
+  if i > b.first.at(k) && ops.op.at(i) == 4 && ops.arg.at(i) == 64 && b.elses.at(i) < 0 && ops.op.at(i - 1) == 32 {
+    ops.arg.at(i - 1) - params
+  } else {
+    -1
+  }
+}
+
 // `ops` without each `if` (with no `else`) on a local that holds zero there
 // for certain, or nothing if there is none.
 fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
-  let blocks = b.next.len()
+  let blocks = b.after.len() - 1
+  var tests = false
+  for k in 0..blocks {
+    tests = tests || tested(ops, b, params, k) >= 0
+  }
+  if !tests {
+    return None
+  }
   // What each block leaves zero, and what it leaves unknown.
   var zeroed = Array.filled(blocks * words, 0)
   var written = Array.filled(blocks * words, 0)
@@ -293,7 +306,8 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
       for w in 0..words {
         let at = k * words + w
         let left = zero.at(at).bit_and(written.at(at).bit_not()).bit_or(zeroed.at(at))
-        for s in b.next.at(k) {
+        for j in b.after.at(k)..b.after.at(k + 1) {
+          let s = b.next.at(j)
           let was = zero.at(s * words + w)
           if was.bit_and(left) != was {
             zero = zero.set(s * words + w, was.bit_and(left))
@@ -308,8 +322,8 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
   var past = 0
   for k in 0..blocks {
     let i = b.first.at(k + 1) - 1
-    if i > b.first.at(k) && i > past && ops.op.at(i) == 4 && ops.arg.at(i) == 64 && b.elses.at(i) < 0 && ops.op.at(i - 1) == 32 && ops.arg.at(i - 1) >= params {
-      let x = ops.arg.at(i - 1) - params
+    let x = tested(ops, b, params, k)
+    if i > past && x >= 0 {
       let row = k * words
       if has(zeroed, row, x) || has(zero, row, x) && !has(written, row, x) {
         past = b.ends.at(i)
@@ -340,7 +354,7 @@ fn kept(ops: Ops, out: Array[Bool]) -> Ops {
 
 // What is live where each block starts.
 fn live_at(ops: Ops, b: Blocks, params: Int, words: Int) -> Array[Int] {
-  let blocks = b.next.len()
+  let blocks = b.after.len() - 1
   var reads = Array.filled(blocks * words, 0)
   var writes = Array.filled(blocks * words, 0)
   for k in 0..blocks {
@@ -367,8 +381,8 @@ fn live_at(ops: Ops, b: Blocks, params: Int, words: Int) -> Array[Int] {
       for w in 0..words {
         let at = k * words + w
         var later = 0
-        for s in b.next.at(k) {
-          later = later.bit_or(live.at(s * words + w))
+        for j in b.after.at(k)..b.after.at(k + 1) {
+          later = later.bit_or(live.at(b.next.at(j) * words + w))
         }
         let here = live.at(at).bit_or(later.bit_and(writes.at(at).bit_not()))
         if here != live.at(at) {
@@ -402,9 +416,13 @@ fn locals_of(ops: Ops, b: Blocks, params: Int, n: Int, words: Int) -> Locals {
   var used = Array.filled(n, 0)
   var copies: Array[List[Int]] = Array.filled(n, Nil)
   var now = Array.filled(words, 0)
-  for k in 0..b.next.len() {
+  for k in 0..b.after.len() - 1 {
     for w in 0..words {
-      now = now.set(w, b.next.at(k).fold(0, fn(all: Int, s: Int) -> Int { all.bit_or(live.at(s * words + w)) }))
+      var later = 0
+      for j in b.after.at(k)..b.after.at(k + 1) {
+        later = later.bit_or(live.at(b.next.at(j) * words + w))
+      }
+      now = now.set(w, later)
     }
     let first = b.first.at(k)
     var i = b.first.at(k + 1) - 1

@@ -339,9 +339,9 @@ const nav = await ayu.start(readFileSync(join(built, "lessons.wasm")), null, {
 });
 const listed = JSON.parse(readFileSync(join(built, "lessons.json"), "utf8"));
 assert.ok(listed.length > 2, "lessons.json lists the tour");
-nav.send({ type: "Opened", value: { lessons: listed, page: listed[1].page, runs: true, done: [listed[0].page] } });
-assert.match(nav.html(), new RegExp(`<a class="ayu-tour-prev" rel="prev" href="${listed[0].page}.html">`));
-assert.match(nav.html(), new RegExp(`<a class="ayu-tour-next" rel="next" href="${listed[2].page}.html">`));
+nav.send({ type: "Opened", value: { lessons: listed, page: listed[1].page, ending: "", runs: true, done: [listed[0].page] } });
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-prev" rel="prev" href="${listed[0].page}">`));
+assert.match(nav.html(), new RegExp(`<a class="ayu-tour-next" rel="next" href="${listed[2].page}">`));
 assert.match(nav.html(), new RegExp(`1\\. ${listed[0].title.replace(/[?()]/g, "\\$&")} ✓</option>`));
 assert.match(nav.html(), new RegExp(`1 of ${listed.length} done`));
 nav.send({ type: "Ran" });

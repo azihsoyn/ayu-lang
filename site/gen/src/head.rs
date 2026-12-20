@@ -260,7 +260,7 @@ what it promises.</p>
             "requires says what a function needs from its caller, &amp; ensures what it promises.";
         for tag in [
             format!(r#"<meta name="description" content="{says}">"#),
-            r#"<link rel="canonical" href="https://ayu-lang.org/tour/09-contracts.html">"#.into(),
+            r#"<link rel="canonical" href="https://ayu-lang.org/tour/09-contracts">"#.into(),
             r#"<meta property="og:title" content="9. Contracts - Ayu lang">"#.into(),
             "<title>9. Contracts - Ayu lang</title>".into(),
             format!(r#"<meta property="og:description" content="{says}">"#),

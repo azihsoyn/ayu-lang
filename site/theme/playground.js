@@ -402,9 +402,12 @@
     var lessons = fetch(new URL("playground/lessons.json", root)).then(function (response) {
       return response.ok ? response.json() : [];
     });
+    // The built site's links have no `.html`, and its pages say their address;
+    // mdBook's own server (site/build.sh serve) needs the files' names.
+    var ending = document.querySelector('link[rel="canonical"]') ? "" : ".html";
     var tour = startApp("lessons", nav, function (message) {
       if (message.type === "Open") {
-        location.href = new URL(message.value.page + ".html", location.href).href;
+        location.href = new URL(message.value.page + ending, location.href).href;
       } else if (message.type === "Remember") {
         try {
           localStorage.setItem(DONE, JSON.stringify(message.value.pages));
@@ -415,7 +418,7 @@
     });
     lessons
       .then(function (listed) {
-        tour.send("Opened", { lessons: listed, page: nav.dataset.page, runs: editors.length > 0, done: done });
+        tour.send("Opened", { lessons: listed, page: nav.dataset.page, ending: ending, runs: editors.length > 0, done: done });
       })
       .catch(function () {});
     editors.forEach(function (e) {

@@ -25,6 +25,7 @@
 
 mod blog;
 mod head;
+mod links;
 mod markdown;
 mod sitemap;
 

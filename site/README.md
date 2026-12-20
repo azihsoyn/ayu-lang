@@ -134,13 +134,20 @@ paragraph, in place of the book's, and the card tags the landing page has; mdBoo
 `print.html` and `toc.html`, which repeat the others, are kept out of search (`noindex`). The
 landing page also gets schema.org data (JSON-LD): Ayu's source code, its site, its
 repository and its licenses.
+It also takes the `.html` off the links between pages (`gen/src/links.rs`), in the pages and
+in mdBook's sidebar and search: GitHub Pages serves `tour/01-hello.html` at `tour/01-hello`
+too. So the built site needs a server that does the same; `site/build.sh serve` comes before
+this step and keeps the files' names. An article's `id` in the feed keeps its `.html`, or
+readers would show it as new.
+
 It then writes `sitemap.xml`, every page but those two and `404.html`, and a `robots.txt`
 that names it.
 
 ## Articles
 
 An article is a Markdown file in `blog/`, and its file name is its address:
-`blog/<slug>.md` is served at `/blog/<slug>.html`. HN and X link to them, so a slug never
+`blog/<slug>.md` is served at `/blog/<slug>`, and at `/blog/<slug>.html`, the address it had
+first. HN and X link to them, so a slug never
 changes once an article is out. The Markdown is the source, as `tour/`'s programs are; the
 page is generated. `site/build.sh` runs `ayu-site-gen blog book/blog` after the landing
 page: it renders each article with pulldown-cmark into a page of its own, outside the book's

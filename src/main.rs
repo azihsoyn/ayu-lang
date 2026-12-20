@@ -1379,6 +1379,7 @@ fn real_main() -> Result<()> {
             let (flags, rest) = split_flags(ours);
             let mut trace_file = None;
             let mut profile_file = None;
+            let mut sample_file: Option<String> = None;
             let mut perf_map = false;
             let mut record = None;
             let mut verify = false;
@@ -1393,6 +1394,10 @@ fn real_main() -> Result<()> {
                     None if f == "--verify" && !replaying => verify = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
+                    None if f == "--sample" && !replaying => {
+                        sample_file = Some("sample.folded".to_string());
+                    }
+                    Some(("--sample", file)) if !replaying => sample_file = Some(file.to_string()),
                     None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
                     Some(("--profile", file)) => profile_file = Some(file.to_string()),
                     _ => bail!("unknown flag {f}\n{USAGE}"),
@@ -1400,6 +1405,16 @@ fn real_main() -> Result<()> {
             }
             let otlp = ayu::trace::otlp_endpoint();
             let tracing = trace_file.is_some() || profile_file.is_some() || otlp.is_some();
+            // Trace points and a recording's hooks are calls of the host's,
+            // which would be in every sample.
+            if sample_file.is_some() && (tracing || record.is_some()) {
+                bail!(
+                    "--sample measures the program as it runs alone: run it without --trace, --profile, --record and OTEL_EXPORTER_OTLP_ENDPOINT"
+                );
+            }
+            if sample_file.is_some() && !CAN_SAMPLE {
+                bail!("--sample works on macOS and Linux, on arm64 and x86-64");
+            }
             let (input, rest) = rest.split_first().context(USAGE)?;
             // A run is a debug run unless asked otherwise; a replay runs in
             // the mode of the run it repeats (SPEC §12.12).
@@ -1441,6 +1456,7 @@ fn real_main() -> Result<()> {
                 let options = codegen::Options {
                     record: record.is_some(),
                     trace: tracing || record.is_some(),
+                    lines: sample_file.is_some(),
                     ..codegen::Options::default()
                 };
                 let wasm = compile_file(input, options, verify)?;
@@ -1519,15 +1535,21 @@ fn real_main() -> Result<()> {
                     std::process::id()
                 );
             }
-            let (result, host, failure) =
-                match ayu::runtime::run_with(&wasm, name, &int_args, options) {
-                    Ok((result, host)) => (result, host, None),
-                    Err(e) => {
-                        // A failure still has a trace worth writing out.
-                        let f = e.downcast::<ayu::runtime::Failure>()?;
-                        (None, f.host, Some(f.message))
-                    }
-                };
+            let ran = match &sample_file {
+                Some(file) => {
+                    let sources = ayu::hot_lines::Sources::load(Path::new(input));
+                    run_sampled(&wasm, name, &int_args, options, &sources, file)?
+                }
+                None => ayu::runtime::run_with(&wasm, name, &int_args, options),
+            };
+            let (result, host, failure) = match ran {
+                Ok((result, host)) => (result, host, None),
+                Err(e) => {
+                    // A failure still has a trace worth writing out.
+                    let f = e.downcast::<ayu::runtime::Failure>()?;
+                    (None, f.host, Some(f.message))
+                }
+            };
             if ayu::web::is_app(&wasm) {
                 eprintln!(
                     "{input} is a web app: its page is drawn only in a browser. Build it with `ayu build {input} --target web`; `ayu test` runs its logic here"
@@ -2014,6 +2036,57 @@ fn print_test_results(
         }
     }
     failed
+}
+
+/// Whether `ayu run --sample` works here (`runtime::sample`).
+const CAN_SAMPLE: bool = cfg!(all(
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+));
+
+type Ran = Result<(Option<i64>, ayu::runtime::Host)>;
+
+/// Runs the program sampled (`ayu run --sample`), and writes what the
+/// samples found: the tables on stderr, the stacks in `file`.
+#[cfg(all(
+    feature = "runner",
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+fn run_sampled(
+    wasm: &[u8],
+    name: &str,
+    args: &[i64],
+    options: ayu::runtime::RunOptions,
+    sources: &ayu::hot_lines::Sources,
+    file: &str,
+) -> Result<Ran> {
+    let (ran, samples) = ayu::runtime::sample::run(wasm, name, args, options);
+    let stacks = &samples.stacks;
+    eprint!(
+        "{}",
+        ayu::hot_lines::table(sources, stacks, samples.outside, samples.lost)
+    );
+    std::fs::write(file, ayu::hot_lines::folded(sources, stacks))
+        .with_context(|| format!("writing {file}"))?;
+    eprintln!("folded stacks written to {file} (for flame graph tools)");
+    Ok(ran)
+}
+
+#[cfg(not(all(
+    feature = "runner",
+    any(target_os = "macos", target_os = "linux"),
+    any(target_arch = "aarch64", target_arch = "x86_64")
+)))]
+fn run_sampled(
+    wasm: &[u8],
+    name: &str,
+    args: &[i64],
+    options: ayu::runtime::RunOptions,
+    _: &ayu::hot_lines::Sources,
+    _: &str,
+) -> Result<Ran> {
+    Ok(ayu::runtime::run_with(wasm, name, args, options))
 }
 
 /// [`load`] for a program about to be compiled: the checks of the standard

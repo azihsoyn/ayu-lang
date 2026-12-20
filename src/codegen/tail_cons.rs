@@ -241,6 +241,10 @@ impl Ctx<'_> {
     /// Emits `e`, whose value the function returns, and goes: back to the
     /// start where `e` is the function's own call, or out.
     pub(super) fn cons_tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        self.marked(s, e.span, |s| self.cons_tail_inner(s, e));
+    }
+
+    fn cons_tail_inner(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         let at = self.cons.expect("in a function that builds forward");
         let f = &self.funcs[at.me];
         let is_jump = |e: &TExpr| jumps(f, at.me, at.lent, self.called, e);

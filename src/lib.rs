@@ -45,10 +45,12 @@ pub mod fmt;
 mod fmt_commas;
 mod fmt_contracts;
 pub mod holes;
+pub mod hot_lines;
 pub mod json;
 pub mod lang_version;
 pub mod lexer;
 pub mod linear;
+pub mod lines;
 pub mod lint;
 pub mod log;
 #[cfg(feature = "runner")]
@@ -908,6 +910,20 @@ pub fn prepare(program: &mut ast::Program) -> Result<(), CompileError> {
 /// The prelude, written in Ayu (`List` and the methods of built-in types):
 /// `src/prelude/*.ayu` in the order of their names, a blank line between two (`build.rs`).
 pub const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.ayu"));
+
+/// The file of `src/prelude` that line `line` of [`PRELUDE`] is from, and
+/// its line there.
+pub fn prelude_place(line: usize) -> Option<(&'static str, usize)> {
+    include_str!(concat!(env!("OUT_DIR"), "/prelude.starts"))
+        .lines()
+        .filter_map(|l| {
+            let (start, name) = l.split_once('\t')?;
+            Some((start.parse::<usize>().ok()?, name))
+        })
+        .take_while(|(start, _)| *start <= line)
+        .last()
+        .map(|(start, name)| (name, line - start + 1))
+}
 
 /// The names an item defines: its own, and its constructors.
 fn item_names(item: &ast::Item) -> Vec<&str> {

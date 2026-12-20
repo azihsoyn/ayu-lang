@@ -9,7 +9,7 @@ import "perceus"
 import "typeck"
 import "wasm"
 
-fn numbers(b: Bytes) -> String = b.to_list().map(fn(n: Int) -> String { "${n}" }).join(" ")
+fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
 
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {

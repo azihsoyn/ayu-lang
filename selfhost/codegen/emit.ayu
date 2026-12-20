@@ -1,8 +1,7 @@
 // The code of the program's functions, from the trees that
 // `selfhost/perceus` leaves: what owns a reference drops it. It follows
 // `src/codegen.rs`, for programs without tasks, floats and secrets
-// (`missing` in `program.ayu` says which). What that does to make programs
-// fast beyond the counts and the ranges is not here yet.
+// (`missing` in `program.ayu` says which).
 
 import "ir"
 import "perceus"
@@ -35,6 +34,12 @@ struct Whole {
   // by how many values they have.
   pairs: Array[Bool]
   pair: Array[Int]
+  // What is compiled again for the closures it is called with
+  // (`known.ayu`), the number of the first of it in the module, and which
+  // closures are written in place of a call there.
+  known: Known
+  known_at: Int
+  small: Array[Bool]
 }
 
 // One function's, where the code being written is.
@@ -71,6 +76,8 @@ struct Cx {
   land: Option[Array[Int]]
   // What the loops around have made sure of (`loops.ayu`).
   loops: Loops
+  // The parameters whose closures this is compiled for, and those.
+  bodies: List[(Int, Int)]
 }
 
 const fail_site: Int = 1
@@ -100,6 +107,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   ret: cx.ret,
   land: cx.land,
   loops: cx.loops,
+  bodies: cx.bodies,
 }
 
 fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
@@ -121,6 +129,7 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   ret: cx.ret,
   land: cx.land,
   loops: loops,
+  bodies: cx.bodies,
 }
 
 fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
@@ -273,7 +282,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       if cx.w.pairs.at(g) { boxed(cx, given, e.ty) } else { given }
     },
     None => {
-      let called = call(cx, c, e, cx.w.at.at(g), xs)
+      let called = call(cx, c, e, target(cx, g, xs), xs)
       if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { called }
     },
   },
@@ -388,6 +397,13 @@ fn call(cx: Cx, c: wasm.Code, e: ir.Expr, target: Int, xs: List[ir.Expr]) -> was
   after_call(cx, given.0.call(target), given.1)
 }
 
+// The function that a call of `g` runs: the one compiled for the closures it
+// is called with, where there is one.
+fn target(cx: Cx, g: Int, xs: List[ir.Expr]) -> Int = match version(cx.w.known, cx.f, g, xs) {
+  Some(a) => cx.w.known_at + cx.w.known.at.get_or(again_key(a), 0),
+  None => cx.w.at.at(g),
+}
+
 // Where the variables of `g` are, if its body is written in place of a call
 // here.
 fn frame_of(cx: Cx, g: Int) -> Option[Int] = if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None }
@@ -442,6 +458,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     ret: cx.w.pairs.at(g),
     land: land,
     loops: no_loops(),
+    bodies: Nil,
   }
 }
 
@@ -516,10 +533,49 @@ fn fill(cx: Cx, c: wasm.Code, tmp: Int, from: Int, xs: List[ir.Expr]) -> wasm.Co
 // A call of a value. Its body borrows the closure: a variable holds it until
 // the call returns, and any other value is dropped after it.
 fn apply(cx: Cx, c: wasm.Code, f: ir.Expr, tmp: Int, xs: List[ir.Expr]) -> wasm.Code {
-  let held = lent_over(f, xs) && root(f).is_some() && is_local(f)
-  let callee = (if held { lend(cx, c, f) } else { expr(cx, c, f) }).local_tee(cx.locals.at(tmp))
-  let now = fetch(cx, all(cx, callee, xs), tmp).i32_load(0).call_indirect(0, cx.w.types.get_or(closure_signature(f.ty), 0))
+  let held = lent_over(f, xs) && is_local(f)
+  let callee = if held { lend(cx, c, f) } else { expr(cx, c, f) }
+  let kept = callee.local_tee(cx.locals.at(tmp))
+  let called = match variable(f) {
+    Some(v) => body_of(cx.bodies, v),
+    None => None,
+  }
+  let now = match called {
+    Some(g) => apply_known(cx, kept, g, xs),
+    None => fetch(cx, all(cx, kept, xs), tmp).i32_load(0).call_indirect(0, cx.w.types.get_or(closure_signature(f.ty), 0)),
+  }
   if held { now } else { drop_value(cx, fetch(cx, now, tmp), f.ty) }
+}
+
+// A call of the closure `g`, which is on the stack: its body in place, the
+// function that it passes its arguments on to, or its own by name.
+fn apply_known(cx: Cx, c: wasm.Code, g: Int, xs: List[ir.Expr]) -> wasm.Code {
+  let f = cx.w.p.funcs.at(g)
+  let lends = all_lent(xs)
+  match if lends { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
+    Some(first) => return expr(inside(cx, g, first, None), started(cx, lend_all(cx, c, xs), g, first), f.body),
+    None => {},
+  }
+  match forwarded(f) {
+    Some(h) if lends && !cx.w.inline.at(h) && !cx.w.pairs.at(h) && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !ir.managed(x.1.ty) || marked(cx.w.lent.at(h), x.0) }) => lend_all(cx, c.drop(), xs).call(cx.w.at.at(h)),
+    _ => all(cx, c, xs).call(cx.w.at.at(g)),
+  }
+}
+
+// Whether each argument that is counted can be read without a reference of
+// its own: none after it lets go of what holds it.
+fn all_lent(xs: List[ir.Expr]) -> Bool = match xs {
+  Nil => true,
+  Cons(x, rest) => (!ir.managed(x.ty) || match x.kind {
+    ir.EStr(_) => true,
+    ir.ELoad(y, _, false) if element(y, rest) => true,
+    _ => lent_over(x, rest) || element(x, rest),
+  }) && all_lent(rest),
+}
+
+fn lend_all(cx: Cx, c: wasm.Code, xs: List[ir.Expr]) -> wasm.Code = match xs {
+  Nil => c,
+  Cons(x, rest) => lend_all(cx, if ir.managed(x.ty) { look(cx, c, x, rest).0 } else { expr(cx, c, x) }, rest),
 }
 
 fn is_local(e: ir.Expr) -> Bool = match e.kind {

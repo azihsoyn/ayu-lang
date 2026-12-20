@@ -142,10 +142,14 @@ fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_
 fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
 // Where the variables of the bodies written in `f` are: after its own.
-fn frames(w: Whole, f: ir.Fn, i: Int, first: Int) -> Frames = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.p, w.inline, e, Cons(i, Nil), first, now) })
+fn frames(w: Whole, f: ir.Fn, i: Int, bodies: List[(Int, Int)], first: Int) -> Frames {
+  let within = Cons(i, Nil)
+  let calls = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.p, w.inline, e, within, first, now) })
+  bodies.fold(calls, fn(now: Frames, x: (Int, Int)) -> Frames { if w.small.at(x.1) { frame_added(w.p, w.inline, x.1, within, first, now) } else { now } })
+}
 
 // With the types of the locals that the bodies written in it add.
-fn context(w: Whole, i: Int) -> (Cx, Array[Int]) {
+fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   let f = w.p.funcs.at(i)
   // A parameter that takes no place has no local.
   var next = 0
@@ -163,16 +167,17 @@ fn context(w: Whole, i: Int) -> (Cx, Array[Int]) {
     }
   })
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
-  let inside = frames(w, f, i, next + scratch_types().len())
-  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops() }
+  let inside = frames(w, f, i, bodies, next + scratch_types().len())
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), bodies: bodies }
   (cx, inside.types)
 }
 
-// A function's code. Where it has promises, its body is a function of its
+// A function's code, for the closures that `bodies` says some of its
+// parameters are. Where it has promises, its body is a function of its
 // own, at `inner`, whose result they look at.
-fn compiled(w: Whole, i: Int, inner: Option[Int]) -> Array[wasm.Function] {
+fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> Array[wasm.Function] {
   let f = w.p.funcs.at(i)
-  let (cx, more) = context(w, i)
+  let (cx, more) = context(w, i, bodies)
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(wasm.no_code(), held)
   let t = type_of(w.p.globals, f)
@@ -238,8 +243,8 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   }
   let order = counted_types(p.globals, held)
   // Where everything is: the host's, the program's functions, the runtime's,
-  // the drops, what drops captured values, and the bodies of functions with
-  // promises.
+  // the drops, what drops captured values, the bodies of functions with
+  // promises, and what is compiled again for a closure.
   let hosts = host.keys()
   let first = hosts.len()
   let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
@@ -293,6 +298,9 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     }
     sites = sites.push(mine)
   }
+  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { inlinable(x.1, x.0) })
+  let first_captured = first_drop + order.len()
+  let first_inside = first_captured + bodies.len()
   let w = Whole {
     p: p,
     ranges: ranges,
@@ -307,14 +315,16 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     sites: sites,
     pairs: p.funcs.map(returns_pair),
     pair: pair.map(kind),
-    inline: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { inlinable(x.1, x.0) }),
+    inline: inline,
+    known: find_known(p, live, inline),
+    known_at: first_inside + fs.filter(fn(f: ir.Fn) -> Bool { !f.promises.is_empty() }).len(),
+    small: p.funcs.map(fn(f: ir.Fn) -> Bool { closure_inlinable(f, inline) }),
   }
   var functions: Array[wasm.Function] = []
   var inside: Array[wasm.Function] = []
-  let first_captured = first_drop + order.len()
   for i in live {
-    let inner = if p.funcs.at(i).promises.is_empty() { None } else { Some(first_captured + bodies.len() + inside.len()) }
-    for (k, f) in compiled(w, i, inner).enumerate() {
+    let inner = if p.funcs.at(i).promises.is_empty() { None } else { Some(first_inside + inside.len()) }
+    for (k, f) in compiled(w, i, Nil, inner).enumerate() {
       if k == 0 {
         functions = functions.push(f)
       } else {
@@ -332,6 +342,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   for g in bodies {
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${name_of(p, p.funcs.at(g))}.drop" })
   }
+  let again = w.known.order.map(fn(a: Again) -> wasm.Function { compiled(w, a.f, a.bodies, None).at(0) })
   let signatures = types.all
   let data = w.statics.data
   let heap = statics_start + data.len()
@@ -342,7 +353,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   Ok(wasm.encode(wasm.Module {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
-    functions: functions.concat(inside).map(fn(f: wasm.Function) -> wasm.Function {
+    functions: functions.concat(inside).concat(again).map(fn(f: wasm.Function) -> wasm.Function {
       let (code, locals) = wasm.coalesced(f.code, signatures.at(f.of).params.len(), f.locals)
       wasm.Function { of: f.of, locals: locals, code: code, name: f.name }
     }),

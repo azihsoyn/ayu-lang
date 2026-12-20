@@ -1,0 +1,188 @@
+// Functions compiled once more for a closure they are called with.
+//
+// `xs.map(fn(x) { x * 3 })` calls the prelude's `array_map` with a closure
+// whose body is known where the call is written, and `array_map` calls it
+// through the table. So such a function is compiled again for that closure:
+// its call of `f` is one of the closure's body by name, or that body in
+// place, and the call site calls that one.
+//
+// A function gets this when it is the prelude's or a standard package's, it
+// is small, and it calls a parameter that it never assigns. (One of the
+// program's own is in the module once: the host tells by its name whose code
+// a frame is.)
+
+import "ir"
+import "typeck"
+
+// A function, and for some of its parameters the closure each is.
+struct Again {
+  f: Int
+  bodies: List[(Int, Int)]
+}
+
+struct Known {
+  // Of each function, the parameters it may be compiled again for.
+  params: Array[List[Int]]
+  // Of each function, its variables that are set once, to a closure, and
+  // which one.
+  closures: Array[List[(Int, Int)]]
+  // What is compiled again, and the number of each by `again_key`.
+  order: Array[Again]
+  at: Map[String, Int]
+}
+
+// The most expressions such a function has: the program grows by a copy of
+// it for each closure.
+const known_most: Int = 200
+
+// The most that a closure's body has to be written in place.
+const closure_most: Int = 40
+
+fn again_key(a: Again) -> String = "${a.f} ${a.bodies.map(fn(x: (Int, Int)) -> String { "${x.0}:${x.1}" }).join(" ")}"
+
+fn applied(f: ir.Fn) -> List[Int] = ir.roots(f).fold(Nil, fn(all: List[Int], e: ir.Expr) -> List[Int] {
+  ir.each(e, all, fn(now: List[Int], x: ir.Expr) -> List[Int] {
+    match x.kind {
+      ir.EApply(callee, _, _) => match variable(callee) {
+        Some(v) => also(now, v),
+        None => now,
+      },
+      _ => now,
+    }
+  })
+})
+
+// What each assignment in `f` gives, with its variable.
+fn assigned(f: ir.Fn) -> List[(Int, ir.Expr)] = ir.roots(f).fold(Nil, fn(all: List[(Int, ir.Expr)], e: ir.Expr) -> List[(Int, ir.Expr)] {
+  ir.each(e, all, fn(now: List[(Int, ir.Expr)], x: ir.Expr) -> List[(Int, ir.Expr)] {
+    match x.kind {
+      ir.ESet(i, v) => Cons((i, v), now),
+      _ => now,
+    }
+  })
+})
+
+fn known_params(f: ir.Fn, inline: Bool) -> List[Int] {
+  if !f.shared || f.root || f.closure || inline || !f.promises.is_empty() || f.size > known_most {
+    return Nil
+  }
+  let sets = assigned(f)
+  applied(f).filter(fn(v: Int) -> Bool { v < f.params && !sets.any(fn(x: (Int, ir.Expr)) -> Bool { x.0 == v }) })
+}
+
+fn known_closures(f: ir.Fn) -> List[(Int, Int)] {
+  let sets = assigned(f)
+  sets.fold(Nil, fn(all: List[(Int, Int)], x: (Int, ir.Expr)) -> List[(Int, Int)] {
+    match x.1.kind {
+      ir.EClosure(g, _, _) if x.0 >= f.params && sets.filter(fn(y: (Int, ir.Expr)) -> Bool { y.0 == x.0 }).len() == 1 => Cons((x.0, g), all),
+      _ => all,
+    }
+  })
+}
+
+// The closure that `e` is, if that is known where it is written.
+fn closure_of(e: ir.Expr, closures: List[(Int, Int)]) -> Option[Int] = match e.kind {
+  ir.EClosure(g, _, _) => Some(g),
+  ir.ELocal(v) => body_of(closures, v),
+  ir.EMove(v) => body_of(closures, v),
+  _ => None,
+}
+
+fn body_of(bodies: List[(Int, Int)], v: Int) -> Option[Int] = bodies.find(fn(x: (Int, Int)) -> Bool { x.0 == v }).map(fn(x: (Int, Int)) -> Int { x.1 })
+
+// Which version of `g` a call with `xs` in function `i` is for, if its
+// closures are known.
+fn version(k: Known, i: Int, g: Int, xs: List[ir.Expr]) -> Option[Again] {
+  let params = k.params.at(g)
+  if params.is_empty() {
+    return None
+  }
+  let given = xs.to_array()
+  let bodies = params.fold(Nil, fn(all: List[(Int, Int)], p: Int) -> List[(Int, Int)] {
+    match closure_of(given.at(p), k.closures.at(i)) {
+      Some(c) => Cons((p, c), all),
+      None => all,
+    }
+  })
+  if bodies.is_empty() { None } else { Some(Again { f: g, bodies: bodies }) }
+}
+
+fn find_known(p: ir.Program, live: Array[Int], inline: Array[Bool]) -> Known {
+  let found = Known {
+    params: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> List[Int] { known_params(x.1, inline.at(x.0)) }),
+    closures: p.funcs.map(known_closures),
+    order: [],
+    at: Map.new(),
+  }
+  live.fold(found, fn(all: Known, i: Int) -> Known {
+    ir.roots(p.funcs.at(i)).fold(all, fn(now: Known, e: ir.Expr) -> Known {
+      ir.each(e, now, fn(k: Known, x: ir.Expr) -> Known {
+        match x.kind {
+          ir.ECall(g, xs) => match version(k, i, g, xs) {
+            Some(a) if !k.at.contains(again_key(a)) => {
+              let Known { params, closures, order, at } = k
+              Known { params: params, closures: closures, order: order.push(a), at: at.insert(again_key(a), order.len()) }
+            },
+            _ => k,
+          },
+          _ => k,
+        }
+      })
+    })
+  })
+}
+
+// --------------------------------------------------------- bodies in place
+
+// Whether the closure's body is written in place of a call in a function
+// compiled for it: of numbers alone, with what it captured. An argument that
+// is not a number it only reads numbers out of.
+fn closure_inlinable(f: ir.Fn, inline: Array[Bool]) -> Bool {
+  if !f.closure || !number_type(f.ret) || !f.locals.window(f.params, f.locals.len() - f.params).all(number_type) {
+    return false
+  }
+  match f.body.kind {
+    ir.EBlock(xs, Some(last)) => xs.all(captures) && closure_size(last, inline, 0) <= closure_most,
+    _ => closure_size(f.body, inline, 0) <= closure_most,
+  }
+}
+
+// `v = env.field`, what a closure starts with for each value it captured.
+fn captures(e: ir.Expr) -> Bool = match e.kind {
+  ir.ESet(_, v) => match v.kind {
+    ir.ELoad(x, _, false) => is_it(x, 0),
+    _ => false,
+  },
+  _ => false,
+}
+
+fn closure_size(e: ir.Expr, inline: Array[Bool], before: Int) -> Int {
+  if before >= closure_most || !number_type(e.ty) {
+    return too_much
+  }
+  let inside = fn(n: Int, x: ir.Expr) -> Int { closure_size(x, inline, n) }
+  match e.kind {
+    // A number in a field of an argument.
+    ir.ELoad(x, _, false) if is_local(x) && !is_it(x, 0) => before + 1,
+    ir.EInt(_) | ir.EChar(_) | ir.EBool(_) => before + 1,
+    ir.ELocal(_) | ir.EMove(_) if !is_it(e, 0) => before + 1,
+    ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, Some(_)) | ir.EBlock(Nil, Some(_)) => ir.over(e, before + 1, inside),
+    ir.EOp(name, _, xs) if name.starts_with("Num") => xs.fold(before + 1, inside),
+    ir.ECall(g, xs) if inline.at(g) => xs.fold(before + 1, inside),
+    _ => too_much,
+  }
+}
+
+// The function that a closure passes its arguments on to as they are, and
+// does nothing else: `fn(a, b) { by_name(a, b) }`, which is what the name of
+// a function is where a closure goes.
+fn forwarded(f: ir.Fn) -> Option[Int] {
+  let call = match f.body.kind {
+    ir.EBlock(Nil, Some(x)) => x,
+    _ => f.body,
+  }
+  match call.kind {
+    ir.ECall(h, xs) if xs.len() + 1 == f.params && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { variable(x.1) == Some(x.0 + 1) }) => Some(h),
+    _ => None,
+  }
+}

@@ -18,6 +18,9 @@ struct Statics {
   sites: Int
   // Where the time zones are, if it carries any.
   zones: Int
+  // Where what an expression makes is already there, by `place_key`: a
+  // `match` that is a table, and a part of a constant.
+  built: Map[Int, Int]
 }
 
 // The first address after the allocator's lists.
@@ -53,7 +56,7 @@ fn text_added(s: Statics, t: String) -> Statics {
   }
   let (head, at) = opened(s.data, (str_bytes + t.len() + 7) / 8 * 8)
   let data = padded_to_eight(number_of_bytes(head, t.len(), 4).concat(t.to_bytes()))
-  Statics { texts: s.texts.insert(t, at), empty: s.empty, closures: s.closures, failures: s.failures, sites: s.sites, zones: s.zones, data: data }
+  Statics { texts: s.texts.insert(t, at), empty: s.empty, closures: s.closures, failures: s.failures, sites: s.sites, zones: s.zones, built: s.built, data: data }
 }
 
 fn empty_added(s: Statics, tag: Int) -> Statics {
@@ -61,7 +64,7 @@ fn empty_added(s: Statics, tag: Int) -> Statics {
     return s
   }
   let (head, at) = opened(s.data, 8)
-  Statics { texts: s.texts, empty: s.empty.insert(tag, at), closures: s.closures, failures: s.failures, sites: s.sites, zones: s.zones, data: number_of_bytes(head, if tag < 0 { 0 } else { tag }, 8) }
+  Statics { texts: s.texts, empty: s.empty.insert(tag, at), closures: s.closures, failures: s.failures, sites: s.sites, zones: s.zones, built: s.built, data: number_of_bytes(head, if tag < 0 { 0 } else { tag }, 8) }
 }
 
 // A closure's object is the slots of its body and of what drops its values.
@@ -70,7 +73,7 @@ fn closure_added(s: Statics, g: Int, slot: Int, closures: Int) -> Statics {
     return s
   }
   let (head, at) = opened(s.data, closure_env)
-  Statics { texts: s.texts, empty: s.empty, closures: s.closures.insert(g, at), failures: s.failures, sites: s.sites, zones: s.zones, data: number_of_bytes(number_of_bytes(head, slot, 4), closures + slot, 4) }
+  Statics { texts: s.texts, empty: s.empty, closures: s.closures.insert(g, at), failures: s.failures, sites: s.sites, zones: s.zones, built: s.built, data: number_of_bytes(number_of_bytes(head, slot, 4), closures + slot, 4) }
 }
 
 fn texts_in(s: Statics, p: typeck.TPat) -> Statics = match p {
@@ -84,7 +87,7 @@ fn failures_added(s: Statics, texts: Array[String]) -> Statics {
   let all = texts.fold(s, text_added)
   let at = statics_start + all.data.len()
   let table = texts.fold(all.data, fn(b: Bytes, t: String) -> Bytes { number_of_bytes(b, all.texts.get_or(t, 0), 4) })
-  Statics { texts: all.texts, empty: all.empty, closures: all.closures, failures: at, sites: texts.len() - 1, zones: all.zones, data: padded_to_eight(table) }
+  Statics { texts: all.texts, empty: all.empty, closures: all.closures, failures: at, sites: texts.len() - 1, zones: all.zones, built: all.built, data: padded_to_eight(table) }
 }
 
 // With `b` as a static `Bytes`: its length twice (it has no room left), then
@@ -92,12 +95,15 @@ fn failures_added(s: Statics, texts: Array[String]) -> Statics {
 fn zones_added(s: Statics, b: Bytes) -> Statics {
   let (head, at) = opened(s.data, (8 + b.len() + 7) / 8 * 8)
   let data = number_of_bytes(number_of_bytes(head, b.len(), 4), b.len(), 4).concat(b)
-  Statics { texts: s.texts, empty: s.empty, closures: s.closures, failures: s.failures, sites: s.sites, zones: at, data: padded_to_eight(data) }
+  Statics { texts: s.texts, empty: s.empty, closures: s.closures, failures: s.failures, sites: s.sites, zones: at, built: s.built, data: padded_to_eight(data) }
 }
+
+// With `data`, in which what `key` is for is at `at`.
+fn with_built(s: Statics, key: Int, at: Int, data: Bytes) -> Statics = Statics { texts: s.texts, empty: s.empty, closures: s.closures, failures: s.failures, sites: s.sites, zones: s.zones, built: s.built.insert(key, at), data: data }
 
 // The statics of the functions that are compiled.
 fn collect(fs: Array[ir.Fn], slots: Array[Int], closures: Int) -> Statics {
-  let none = Statics { texts: Map.new(), empty: Map.new(), closures: Map.new(), failures: 0, sites: 0, zones: 0, data: Bytes.new() }
+  let none = Statics { texts: Map.new(), empty: Map.new(), closures: Map.new(), failures: 0, sites: 0, zones: 0, built: Map.new(), data: Bytes.new() }
   fs.fold(none, fn(from: Statics, f: ir.Fn) -> Statics {
     ir.roots(f).fold(from, fn(start: Statics, e: ir.Expr) -> Statics {
       ir.each(e, start, fn(now: Statics, x: ir.Expr) -> Statics {

@@ -385,7 +385,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     Some(all) => zones_added(literals, zones_for(p, fs, all)?),
     None => literals,
   }
-  let statics = if fs.any(tells_failures) { failures_added(plain, texts) } else { plain }
+  let told_failures = if fs.any(tells_failures) { failures_added(plain, texts) } else { plain }
+  let statics = constants_added(tables_added(told_failures, p, live), p, live)
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
   let passed = if waits.deadlines { Some(host_number(hosts, "ClockPassed")) } else { None }
   let rest = drops.shared.map(fn(s: (Int, Int)) -> Threads { Threads { waits: waits, passed: passed, task_drop: Some(s.1), heap_start: statics_start + statics.data.len() } })

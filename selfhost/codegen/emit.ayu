@@ -348,6 +348,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.ESpawn(g, tmp, xs) => spawned(cx, c, g, tmp, xs),
   ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),
+  ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if built_at(cx, e).is_some() => c.i32_const(built_at(cx, e).unwrap_or(0)),
   ir.EAlloc(tmp, tag, xs) => {
     let made = make(cx, c, tmp, tag, xs)
     match cx.w.drops.marks.get(key_of(e.ty)) {

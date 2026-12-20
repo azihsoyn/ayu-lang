@@ -1,0 +1,105 @@
+// The values of constants as objects of the memory the program starts with:
+// an array, a struct or a constructor whose parts are literals or such values
+// has a negative count, as a literal text has, so reading it makes nothing
+// and nothing frees it. A value with any other part (one that fails, a call
+// of anything but a constant) is made when it is read.
+
+import "ir"
+import "typeck"
+
+// The values laid out so far, by function: `None` while one is worked out,
+// or where it cannot be.
+struct Layout {
+  statics: Statics
+  values: Map[Int, Option[Int]]
+}
+
+// The value of constant `i`, as the bits of a slot.
+fn constant_value(p: ir.Program, l: Layout, i: Int) -> (Layout, Option[Int]) {
+  match l.values.get(i) {
+    Some(v) => return (l, v),
+    None => {},
+  }
+  let f = p.funcs.at(i)
+  let fixed = !f.closure && f.params == 0 && declared(p, f).map(typeck.is_const).unwrap_or(false)
+  let begun = Layout { statics: l.statics, values: l.values.insert(i, None) }
+  if !fixed {
+    return (begun, None)
+  }
+  let (after, v) = laid_out(p, begun, i, f.body)
+  (Layout { statics: after.statics, values: after.values.insert(i, v) }, v)
+}
+
+// The value of `e`, in constant `f`.
+fn laid_out(p: ir.Program, l: Layout, f: Int, e: ir.Expr) -> (Layout, Option[Int]) = match e.kind {
+  ir.EBlock(Nil, Some(x)) => laid_out(p, l, f, x),
+  ir.EUnit => (l, Some(0)),
+  ir.EStr(t) => (l, l.statics.texts.get(t)),
+  ir.EFloat(text) if e.ty == typeck.TyFloat32 => (l, Some(float_bits(text.to_float().unwrap_or(0.0).to_float32().to_float(), 23, -149))),
+  ir.ECall(g, Nil) => constant_value(p, l, g),
+  ir.EUnary("!", x) => {
+    let (after, v) = laid_out(p, l, f, x)
+    (after, v.map(fn(n: Int) -> Int { 1 - n }))
+  },
+  ir.EUnary(_, x) if e.ty == typeck.TyInt => {
+    let (after, v) = laid_out(p, l, f, x)
+    (after, v.and_then(fn(n: Int) -> Option[Int] { if n == least_int() { None } else { Some(-n) } }))
+  },
+  ir.EBinary(op, x, y) if e.ty == typeck.TyInt && x.ty == typeck.TyInt => {
+    let (one, a) = laid_out(p, l, f, x)
+    let (two, b) = laid_out(p, one, f, y)
+    match (a, b) {
+      (Some(m), Some(n)) => (two, worked_out(op, m, n)),
+      _ => (two, None),
+    }
+  },
+  ir.EAlloc(_, tag, Nil) => (l, l.statics.empty.get(tag.unwrap_or(-1))),
+  ir.EAlloc(_, tag, xs) => {
+    let head = match tag {
+      Some(n) => number_of_bytes(Bytes.new(), n, ir.field_base(tag)),
+      None => Bytes.new(),
+    }
+    object_of(p, l, f, e, head, xs, ir.slot())
+  },
+  ir.EOp("ArrayNew", _, Cons(count, xs)) if is_number(count, xs.len()) => {
+    let n = xs.len()
+    object_of(p, l, f, e, number_of_bytes(number_of_bytes(Bytes.new(), n, 4), n, 4), xs, 1.shift_left(elements(e.ty).1))
+  },
+  _ => (l, constant_bits(e, e.ty)),
+}
+
+fn is_number(e: ir.Expr, n: Int) -> Bool = match e.kind {
+  ir.EInt(m) => m == n,
+  _ => false,
+}
+
+// Arithmetic as it is when it runs; what fails is left to fail there.
+fn worked_out(op: String, a: Int, b: Int) -> Option[Int] = match op {
+  "+" => a.checked_add(b),
+  "-" => a.checked_sub(b),
+  "*" => a.checked_mul(b),
+  "/" if b != 0 && !(b == -1 && a == least_int()) => Some(a / b),
+  "%" if b != 0 && !(b == -1 && a == least_int()) => Some(a % b),
+  _ => None,
+}
+
+// The object that `e` makes: `head`, then each part in `width` bytes.
+fn object_of(p: ir.Program, l: Layout, f: Int, e: ir.Expr, head: Bytes, xs: List[ir.Expr], width: Int) -> (Layout, Option[Int]) {
+  var now = l
+  var object = head
+  for x in xs {
+    let (after, v) = laid_out(p, now, f, x)
+    now = after
+    match v {
+      Some(n) => object = number_of_bytes(object, n, width),
+      None => return (now, None),
+    }
+  }
+  // (A free object of a list has to hold a number.)
+  let whole = padded_to_eight(if object.len() == 0 { number_of_bytes(object, 0, 8) } else { object })
+  let (before, at) = opened(now.statics.data, whole.len())
+  (Layout { statics: with_built(now.statics, place_key(f, e.id), at, before.concat(whole)), values: now.values }, Some(at))
+}
+
+// With the constants among the functions `live`.
+fn constants_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(Layout { statics: s, values: Map.new() }, fn(l: Layout, i: Int) -> Layout { constant_value(p, l, i).0 }).statics

@@ -4388,7 +4388,9 @@ fn bytes_skip_space_function() -> Function {
     let len = l.i32();
     let c = l.i32();
     let bits = l.i32();
-    let spaces = SPACE_BYTES.map(|_| l.add(ValType::V128));
+    let table = l.add(ValType::V128);
+    let low = l.add(ValType::V128);
+    let block = l.add(ValType::V128);
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
@@ -4404,9 +4406,18 @@ fn bytes_skip_space_function() -> Function {
     s.local_get(len).i64_extend_i32_u().return_();
     s.end();
     s.local_get(from).i32_wrap_i64().local_set(i);
-    for (v, byte) in spaces.iter().zip(SPACE_BYTES) {
-        s.i32_const(byte).i8x16_splat().local_set(*v);
+    // Each of the four has a low half byte of its own, so one comparison
+    // tells them all: a byte is a space where it is what the table has for
+    // its low half. (The other places hold 0, which is the low half of no
+    // place but the first.) The way is simdjson's (Geoff Langdale and Daniel
+    // Lemire, github.com/simdjson/simdjson, Apache 2.0 or MIT); no code of
+    // it is copied.
+    let mut places = [0u8; 16];
+    for byte in SPACE_BYTES {
+        places[(byte & 15) as usize] = byte as u8;
     }
+    s.v128_const(i128::from_le_bytes(places)).local_set(table);
+    s.i32_const(15).i8x16_splat().local_set(low);
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(i)
         .i32_const(16)
@@ -4416,17 +4427,17 @@ fn bytes_skip_space_function() -> Function {
         .br_if(1);
     // A lane is set where its byte is a space; the first unset one is the
     // byte found.
-    for (n, v) in spaces.iter().enumerate() {
-        s.local_get(bytes)
-            .local_get(i)
-            .i32_add()
-            .v128_load(mem(ARR_SLOTS, 0))
-            .local_get(*v)
-            .i8x16_eq();
-        if n > 0 {
-            s.v128_or();
-        }
-    }
+    s.local_get(table);
+    s.local_get(bytes)
+        .local_get(i)
+        .i32_add()
+        .v128_load(mem(ARR_SLOTS, 0))
+        .local_tee(block)
+        .local_get(low)
+        .v128_and()
+        .i8x16_swizzle()
+        .local_get(block)
+        .i8x16_eq();
     s.i8x16_bitmask()
         .i32_const(0xffff)
         .i32_xor()

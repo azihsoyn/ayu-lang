@@ -1602,7 +1602,9 @@ fn bytes_skip_space_function() -> (wasm.Code, Array[Int]) {
   let len = 3
   let c = 4
   let bits = 5
-  let v_space = 6
+  let places = 6
+  let low = 7
+  let block = 8
   var s = wasm.no_code()
   s = s.local_get(bytes).i32_load(arr_len).local_set(len)
   s = s.local_get(from).i64_const(0).i64_lt_s()
@@ -1614,21 +1616,24 @@ fn bytes_skip_space_function() -> (wasm.Code, Array[Int]) {
   s = s.local_get(len).i64_extend_i32_u().return_()
   s = s.end()
   s = s.local_get(from).i32_wrap_i64().local_set(i)
-  for each in spaces() {
-    let (n, byte) = each
-    s = s.i32_const(byte).i8x16_splat().local_set(v_space + n)
-  }
+  // Each of the four has a low half byte of its own, so one comparison
+  // tells them all: a byte is a space where it is what the table has for
+  // its low half. (The other places hold 0, which is the low half of no
+  // place but the first.) The way is simdjson's (Geoff Langdale and Daniel
+  // Lemire, github.com/simdjson/simdjson, Apache 2.0 or MIT); no code of
+  // it is copied.
+  s = table(s, sixteen_by(fn(k: Int) -> Int {
+    spaces().fold(0, fn(found: Int, each: (Int, Int)) -> Int { if each.1.bit_and(15) == k { each.1 } else { found } })
+  }))
+  s = s.local_set(places)
+  s = s.i32_const(15).i8x16_splat().local_set(low)
   s = s.block(wasm.NoValue).loop_(wasm.NoValue)
   s = s.local_get(i).i32_const(16).i32_add().local_get(len).i32_gt_u().br_if(1)
   // A lane is set where its byte is a space; the first unset one is the
   // byte found.
-  for each in spaces() {
-    let (n, _) = each
-    s = s.local_get(bytes).local_get(i).i32_add().v128_load(arr_slots).local_get(v_space + n).i8x16_eq()
-    if n > 0 {
-      s = s.v128_or()
-    }
-  }
+  s = s.local_get(places)
+  s = s.local_get(bytes).local_get(i).i32_add().v128_load(arr_slots).local_tee(block)
+  s = s.local_get(low).v128_and().i8x16_swizzle().local_get(block).i8x16_eq()
   s = s.i8x16_bitmask().i32_const(65535).i32_xor().local_tee(bits)
   s = s.if_(wasm.NoValue)
   s = s.local_get(i).local_get(bits).i32_ctz().i32_add().i64_extend_i32_u().return_()
@@ -1652,7 +1657,7 @@ fn bytes_skip_space_function() -> (wasm.Code, Array[Int]) {
   s = s.br(0).end().end()
   s = s.local_get(i).i64_extend_i32_u()
   s = s.end()
-  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128()])
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_v128(), wasm.type_v128(), wasm.type_v128()])
 }
 
 // `ayu.bytes_utf8(bytes, from, to) -> bool`: whether bytes `from` to `to`

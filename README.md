@@ -172,6 +172,8 @@ other roadmap: what stands between Ayu and other people using it.
 
 Bytes are checked to be UTF-8 by the algorithm of John Keiser and Daniel Lemire,
 [Validating UTF-8 In Less Than One Instruction Per Byte](https://arxiv.org/abs/2010.03090).
+White space is told sixteen bytes at a time the way
+[simdjson](https://github.com/simdjson/simdjson) does, by a table of each byte's low half.
 
 ## License
 

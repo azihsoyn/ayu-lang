@@ -707,6 +707,69 @@ fn sql_is_made_by_a_template_only() {
     assert!(e.contains("opaque"), "{e}");
 }
 
+/// `ayu check --db` knows a newtype by its name: a `Time` is read from text,
+/// though it holds an `Int`, and one that derives `FromJson` as what it wraps.
+#[test]
+fn check_db_reads_a_newtype_as_it_is_read() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = r#"import "std/db"
+import "std/json"
+
+newtype UserId = Int derives FromJson, Eq
+impl db.Row for UserId {
+  fn read_row(row: db.Cells) -> Result[UserId, db.Error] = row.value()
+}
+struct Fits derives Row { id: UserId, at: Time, day: Option[Date], local: Array[DateTime], n: Int }
+struct Wrong derives Row { id: Time, at: UserId }
+
+fn fits(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db {
+  let a: Array[Fits] = pool.rows(t"select 1::int8 as id, now() as at, current_date as day, array[localtimestamp] as local, 1 as n")?
+  let b: Time = pool.one(t"select now()")?
+  let c: Option[Time] = pool.maybe(t"select now()")?
+  let d: Array[Array[Date]] = pool.rows(t"select array[current_date]")?
+  let e: UserId = pool.one(t"select 1::int8")?
+  Ok(())
+}
+
+pub fn main() {}
+"#;
+    let wrong = r#"
+fn wrong(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db {
+  let a: Array[Wrong] = pool.rows(t"select 1::int8 as id, now() as at")?
+  let b: Int = pool.one(t"select now()")?
+  let c: Time = pool.one(t"select now()")?
+  let d: Time = pool.one(t"select 1::int8")?
+  let e: UserId = pool.one(t"select now()")?
+  Ok(())
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("ayu-check-db-newtypes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let check = |name: &str, src: &str| {
+        let file = dir.join(name);
+        std::fs::write(&file, src).unwrap();
+        ayu_cli(&["check", file.to_str().unwrap(), "--db", &url])
+    };
+    let (ok, out, err) = check("fits.ayu", src);
+    assert!(ok && out.contains("5 statement(s) checked"), "{out}{err}");
+    let (ok, _, err) = check("wrong.ayu", &format!("{src}{wrong}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!ok, "{err}");
+    for expected in [
+        ":23:35: the column `id` is `int8`, which a row gives as an Int, and it is read as a Time",
+        ":23:35: the column `at` is `timestamptz`, which a row gives as text, and it is read as an Int",
+        ":24:25: the column `now` is `timestamptz`, which a row gives as text, and it is read as an Int",
+        ":26:26: the column `int8` is `int8`, which a row gives as an Int, and it is read as a Time",
+        ":27:28: the column `now` is `timestamptz`, which a row gives as text, and it is read as an Int",
+        "5 problem(s) between the program and the database",
+    ] {
+        assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
+    }
+}
+
 /// `ayu check --db`: the statements of `std/db` against a real Postgres
 /// (`AYU_DB_TEST_URL`), without running them.
 #[test]

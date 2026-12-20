@@ -540,3 +540,84 @@ pub fn churn(n: Int) -> Int {{
     assert_eq!(sum, 6_500_000);
     assert_eq!(few, many, "memory grows with the rounds");
 }
+
+/// A value of such a type whose field is a `Bool` or a `Char` literal is one
+/// static object for all that are equal: they keep apart from each other and
+/// from those made when the program runs, whatever is done with them, and no
+/// memory is taken or lost for them.
+#[test]
+fn cells_that_are_always_the_same_are_made_once() {
+    let types = r#"
+enum V derives Eq { Nil0, I(Int), F(Float), B(Bool), C(Char), S(String), L(Array[V]) }
+fn show(v: V) -> String = match v {
+  Nil0 => "nil"
+  I(n) => "i${n}"
+  F(x) => "f${x}"
+  B(b) => "b${b}"
+  C(c) => "c${c}"
+  S(s) => "s${s}"
+  L(xs) => "[" + xs.map(show).join(" ") + "]"
+}
+// Made in the memory of the value taken apart, where nothing else holds it.
+fn flip(v: V) -> V = match v {
+  B(b) => if b { B(false) } else { B(true) }
+  C(c) => if c == 'x' { C('y') } else { B(true) }
+  S(s) => if s.len() > 2 { C('x') } else { B(s == "ab") }
+  other => other
+}
+"#;
+    assert_eq!(
+        lines(&format!(
+            r#"{types}
+const fixed: Array[V] = [B(true), C('x'), B(false)]
+fn is(b: Bool) -> V = B(b)
+pub fn main() with Stdio, Spawn {{
+  print(show(L([B(true), B(false), C('x'), C('y'), B(true), Nil0])))
+  print(show(L(fixed.map(flip))))
+  print("${{B(true) == is(true)}} ${{B(true) == is(false)}} ${{B(true) == B(false)}} ${{B(true) == C('x')}}")
+  var kept = B(true)
+  let both = [kept, kept]
+  kept = flip(kept)
+  print(show(kept) + " " + show(L(both)) + " " + show(flip(flip(S("abc")))))
+  school {{
+    let a = spawn show(L([B(true), B(false)]))
+    let b = spawn show(flip(B(true)))
+    print(a.join().unwrap_or("failed") + " " + b.join().unwrap_or("failed"))
+  }}
+}}
+"#
+        )),
+        [
+            "[btrue bfalse cx cy btrue nil]",
+            "[bfalse cy btrue]",
+            "true false false false",
+            "bfalse [btrue btrue] cy",
+            "[btrue bfalse] bfalse",
+        ]
+    );
+    let wasm = wasm(&format!(
+        r#"{types}
+pub fn many(n: Int) -> Int {{
+  var xs: Array[V] = []
+  for i in 0..n {{ xs = xs.push(if i % 2 == 0 {{ B(true) }} else {{ C('x') }}) }}
+  xs.len()
+}}
+pub fn churn(n: Int) -> Int {{
+  var sum = 0
+  for i in 0..n {{
+    var v = if i % 3 == 0 {{ B(true) }} else if i % 3 == 1 {{ S("a" + i.to_string()) }} else {{ B(i % 2 == 0) }}
+    for _ in 0..5 {{ v = flip(v) }}
+    sum = sum + show(v).len() % 2
+  }}
+  sum - sum + 1
+}}
+"#
+    ));
+    let (len, pages) = run_and_measure(&wasm, "many", 1_000_000);
+    assert_eq!(len, 1_000_000);
+    // 8 MB of words; a cell for each would be 24 MB more.
+    assert!(pages * 65536 < 20_000_000, "{pages} pages");
+    let (_, few) = run_and_measure(&wasm, "churn", 1_000);
+    let (_, many) = run_and_measure(&wasm, "churn", 100_000);
+    assert_eq!(few, many, "memory grows with the rounds");
+}

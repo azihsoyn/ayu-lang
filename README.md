@@ -125,7 +125,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 in idiomatic Rust, and checks that they agree. Some of them, in milliseconds on an arm64
 laptop (less is faster):
 
-| benchmark | what it does | ayu | rust | go | ayu next to rust |
+| benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | ayu next to rust |
 | --- | --- | ---: | ---: | ---: | --- |
 | `trees` | allocating and freeing | 79.5 | 233.0 | 116.8 | 2.9x faster |
 | `csvcheck` | 100,000 CSV rows checked | 11.9 | 15.1 | 18.8 | 1.3x faster |

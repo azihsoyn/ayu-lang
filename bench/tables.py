@@ -36,7 +36,8 @@ WHAT = {
 
 def header(columns):
     """The first two lines of a table with these columns."""
-    names = ["benchmark", "what it does", *columns, f"ayu next to {columns[1]}"]
+    times = [f"{column} (ms)" for column in columns]
+    names = ["benchmark", "what it does", *times, f"ayu next to {columns[1]}"]
     rule = ["---", "---", *["---:"] * len(columns), "---"]
     return "| " + " | ".join(names) + " |\n| " + " | ".join(rule) + " |"
 

@@ -262,7 +262,7 @@ what the experiment has to reach without the program changing.
 Building the input (the rows, the vectors) is part of each run and is not split. Next
 to Go's hand-split versions:
 
-| benchmark | what it does | ayu | go by hand | go | ayu next to go by hand |
+| benchmark | what it does | ayu (ms) | go by hand (ms) | go (ms) | ayu next to go by hand |
 | --- | --- | ---: | ---: | ---: | --- |
 | `csvcheck` | 100,000 CSV rows checked | 11.9 | 15.6 | 18.8 | 1.3x faster |
 | `topk` | the nearest of 50,000 vectors | 16.1 | 10.8 | 17.0 | 1.5x slower |

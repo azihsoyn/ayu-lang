@@ -515,6 +515,9 @@ pub struct Options {
     /// calls the case. A case that fails then fails its test there and
     /// then, so what follows `run case` does not run.
     pub plain_cases: bool,
+    /// Mark which line each instruction is from (see [`crate::lines`]), for
+    /// a run that is sampled.
+    pub lines: bool,
 }
 
 /// The global a module built with [`Options::count_copies`] exports: how
@@ -531,6 +534,7 @@ impl Default for Options {
             compact: false,
             count_copies: false,
             plain_cases: false,
+            lines: false,
         }
     }
 }
@@ -1167,7 +1171,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         ..known
     };
     let base_labels = Labels::default();
+    let marks = options.lines.then(crate::lines::Marks::default);
     let base = Ctx {
+        marks: marks.as_ref(),
         funcs: &program.funcs,
         inline_slots: &no_slots,
         inline_base: None,
@@ -1521,6 +1527,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
+            if let Some(marks) = &marks {
+                marks.function(&mut sink, f.prelude, f.span);
+            }
             ctx.trace_point(&mut sink, true);
             ctx.log_enter(&mut sink);
             ctx.why_enter(&mut sink, f);
@@ -1587,6 +1596,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 let mut inner = Function::new(locals);
                 {
                     let mut s = inner.instructions();
+                    if let Some(marks) = &marks {
+                        marks.function(&mut s, f.prelude, f.span);
+                    }
                     // The outer function traces the call; returns in the body must not.
                     let ctx = Ctx {
                         fn_site: 0,
@@ -2223,6 +2235,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         module.section(&data);
     }
     module.section(&name_section);
+    if let Some(marks) = &marks {
+        module.section(&CustomSection {
+            name: crate::lines::SECTION.into(),
+            data: marks.section().into(),
+        });
+    }
     // Of the program's sites, those no code written uses are idle too: the
     // sites of functions not compiled, and of checks left out.
     let used = used_sites.into_inner();
@@ -5390,6 +5408,8 @@ struct Ctx<'a> {
     inline_base: Option<u32>,
     /// The `ayu why` instrumentation, in a function it instruments.
     why: Option<WhyCtx<'a>>,
+    /// The marks of the lines, in a module that has them.
+    marks: Option<&'a crate::lines::Marks>,
     /// Which functions return without the cell (see [`unboxed_variants`]).
     unboxed: &'a [bool],
     /// Which functions are expanded where they are called (see [`inlinable`]).
@@ -6836,6 +6856,20 @@ impl Ctx<'_> {
         (body, t): (&TExpr, Ty),
         first: u32,
     ) {
+        self.marked_body(c, || {
+            self.marked(s, body.span, |s| {
+                self.float_map_inner(s, c, (body, t), first)
+            })
+        });
+    }
+
+    fn float_map_inner(
+        &self,
+        s: &mut InstructionSink<'_>,
+        c: &TFunc,
+        (body, t): (&TExpr, Ty),
+        first: u32,
+    ) {
         let rc = self.rc.expect("arrays are reference counted");
         let single = t == Types::FLOAT32;
         let slot = if single { Slot::Four } else { Slot::Eight };
@@ -8127,6 +8161,35 @@ impl Ctx<'_> {
     /// Emits `e`, with the `ayu why` hooks that follow it: the binding of
     /// an assignment, and a call of the standard library or a builtin.
     fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        self.marked(s, e.span, |s| self.expr_told(s, e));
+    }
+
+    /// Runs `write`, whose instructions are from the line of `span`, in a
+    /// module that has the marks.
+    fn marked(
+        &self,
+        s: &mut InstructionSink<'_>,
+        span: crate::error::Span,
+        write: impl FnOnce(&mut InstructionSink<'_>),
+    ) {
+        let Some(marks) = self.marks else {
+            return write(s);
+        };
+        let before = marks.enter(s, span);
+        write(s);
+        marks.leave(s, before);
+    }
+
+    /// Runs `body`, which writes the body of `f` where it is called.
+    fn marked_body(&self, f: &TFunc, body: impl FnOnce()) {
+        match self.marks {
+            Some(marks) => marks.expanded(f.prelude, body),
+            None => body(),
+        }
+    }
+
+    /// [`Ctx::expr`], and what `ayu why` is told of it.
+    fn expr_told(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         let Some(w) = self.why else {
             return self.expr_inner(s, e);
         };
@@ -8575,7 +8638,7 @@ impl Ctx<'_> {
                     called: &[],
                     ..*self
                 };
-                body.expr(s, &callee.body);
+                self.marked_body(callee, || body.expr(s, &callee.body));
                 s.end();
                 self.labels.close(1);
                 for (i, ty) in after {
@@ -8969,7 +9032,7 @@ impl Ctx<'_> {
                         called: &[],
                         ..*self
                     };
-                    body.expr(s, &f.body);
+                    self.marked_body(f, || body.expr(s, &f.body));
                 } else {
                     for a in args {
                         self.expr(s, a);
@@ -10811,7 +10874,7 @@ impl Ctx<'_> {
                 called: &[],
                 ..*self
             };
-            body.tail(s, &f.body);
+            self.marked_body(f, || body.tail(s, &f.body));
             s.end();
             self.labels.close(1);
             return;
@@ -11285,6 +11348,10 @@ impl Ctx<'_> {
     /// returned as they are, and so is what another such function returns;
     /// any other value is a cell, taken apart. Nothing runs after it.
     fn tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        self.marked(s, e.span, |s| self.tail_inner(s, e));
+    }
+
+    fn tail_inner(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         if self.cons.is_some() {
             return self.cons_tail(s, e);
         }

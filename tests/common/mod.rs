@@ -27,6 +27,11 @@ pub fn benches_by_selfhost(name: &str, src: &str) -> Vec<u8> {
     selfhost_module(name, src, &["--benches"])
 }
 
+/// The module of `src` with trace points, which `selfhost/codegen` makes.
+pub fn traced_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--trace"])
+}
+
 fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();
@@ -155,12 +160,16 @@ pub use ayu::trace::Span;
 
 /// Runs `name` with tracing on and returns the spans as (name, parent name, error?).
 pub fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
-    let wasm = wasm(src);
+    spans_of(&wasm(src), name, args)
+}
+
+/// The spans of a run of `name` in a module with trace points.
+pub fn spans_of(wasm: &[u8], name: &str, args: &[i64]) -> Vec<Span> {
     let options = RunOptions {
         trace: true,
         ..RunOptions::default()
     };
-    let (host, failure) = match run_with(&wasm, name, args, options) {
+    let (host, failure) = match run_with(wasm, name, args, options) {
         Ok((_, host)) => (host, None),
         Err(e) => {
             let f = e.downcast::<ayu::runtime::Failure>().unwrap();
@@ -170,7 +179,7 @@ pub fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
     let rec = host.trace.unwrap();
     ayu::trace::all_spans(
         &rec,
-        &ayu::runtime::sites(&wasm),
+        &ayu::runtime::sites(wasm),
         rec.now(),
         failure.as_deref(),
     )

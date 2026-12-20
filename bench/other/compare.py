@@ -9,8 +9,9 @@ The first table has each language as it is usually run: Ayu from `ayu-bench`, Ru
 and run by the `wasmtime` command: Rust (`rust/`, for wasm32-wasip1), Go
 (GOOS=wasip1) and MoonBit (its `wasm` target, which always runs every
 benchmark 15 times); and MoonBit's wasm-gc, which `moon` runs on V8. A column
-whose toolchain is not installed, or is too old for its program, is left out. Fails if a program's result
-differs from Ayu's.
+whose toolchain is not installed, or is too old for its program, is left out.
+After the tables come the toolchains' versions, and each column left out with
+why. Fails if a program's result differs from Ayu's.
 """
 
 import argparse
@@ -27,6 +28,50 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 
 from tables import PROGRAMS, header, row  # noqa: E402 (bench/tables.py)
+
+# What each toolchain says its version is, asked in the directory its programs
+# are built in (Go takes the version that `go.mod` names).
+VERSIONS = [
+    (["rustc", "--version"], HERE / "rust"),
+    (["go", "version"], HERE / "go"),
+    (["moon", "version"], HERE / "moonbit"),
+    (["wasmtime", "--version"], HERE),
+]
+
+# The columns the tables do not have, each with why.
+left_out = []
+
+
+def leave_out(column, why):
+    left_out.append(f"{column}: {why}")
+    print(f"left out: {column}: {why}", file=sys.stderr)
+
+
+def installed(tool, *columns):
+    """Whether there is a command `tool`. Without it, `columns` are left out."""
+    if shutil.which(tool):
+        return True
+    for column in columns:
+        leave_out(column, f"there is no `{tool}`")
+    return False
+
+
+def measured_with():
+    """Prints the versions, and what was left out."""
+    print()
+    print("Measured with:")
+    print()
+    for cmd, cwd in VERSIONS:
+        if shutil.which(cmd[0]):
+            said = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+            first = (said.stdout.strip().splitlines() or [f"{cmd[0]}: no version"])[0]
+            print(f"- {first}")
+    if left_out:
+        print()
+        print("Left out of the tables:")
+        print()
+        for column in left_out:
+            print(f"- {column}")
 
 
 def lines(cmd, cwd):
@@ -80,32 +125,33 @@ def by_hand(ayu, go):
     )
 
 
-def build(cmd, cwd, env=None):
-    """Runs a build command quietly. False if it fails (a missing target)."""
+def build(column, cmd, cwd, env=None):
+    """Runs a build command quietly. If it fails (a missing target, a compiler
+    that is too old), `column` is left out, and this is False."""
     env = None if env is None else {**os.environ, **env}
     done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     if done.returncode != 0:
         why = (done.stderr.strip().splitlines() or ["it said nothing"])[-1].strip()
-        print(f"left out: {' '.join(cmd)} failed: {why}", file=sys.stderr)
+        leave_out(column, f"`{' '.join(cmd)}` failed: {why}")
     return done.returncode == 0
 
 
 def on_wasmtime(args, scratch):
     """The columns of the programs that Wasmtime runs."""
     columns = []
-    if shutil.which("cargo"):
+    if installed("cargo", "rust on Wasmtime"):
         rust = HERE / "rust"
-        if build(["cargo", "build", "--release", "--quiet", "--target", "wasm32-wasip1"], rust):
+        if build("rust on Wasmtime", ["cargo", "build", "--release", "--quiet", "--target", "wasm32-wasip1"], rust):
             module = rust / "target/wasm32-wasip1/release/ayu-bench-rust.wasm"
             columns.append(("rust", lines(["wasmtime", "run", str(module), *args], HERE)))
-    if shutil.which("go"):
+    if installed("go", "go on Wasmtime"):
         module = pathlib.Path(scratch) / "go.wasm"
         wasi = {"GOOS": "wasip1", "GOARCH": "wasm"}
-        if build(["go", "build", "-o", str(module), "."], HERE / "go", wasi):
+        if build("go on Wasmtime", ["go", "build", "-o", str(module), "."], HERE / "go", wasi):
             columns.append(("go", lines(["wasmtime", "run", str(module), *args], HERE)))
-    if shutil.which("moon"):
+    if installed("moon", "moonbit on Wasmtime"):
         moonbit = HERE / "moonbit"
-        if build(["moon", "build", "--release", "--target", "wasm"], moonbit):
+        if build("moonbit on Wasmtime", ["moon", "build", "--release", "--target", "wasm"], moonbit):
             module = moonbit / "_build/wasm/release/build/benchmarks.wasm"
             columns.append(("moonbit", lines(["wasmtime", "run", str(module)], HERE)))
     return columns
@@ -130,14 +176,15 @@ def main():
     )["benchmarks"]
     ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
     # The same functions as `ayu-bench` runs, built with Rust's best settings.
-    if not build(["cargo", "build", "--release", "--quiet"], HERE / "rust"):
+    if not build("rust", ["cargo", "build", "--release", "--quiet"], HERE / "rust"):
         sys.exit("the Rust versions did not build")
     rust = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
-    go = lines(["go", "run", ".", *args], HERE / "go") if shutil.which("go") else {}
+    go = lines(["go", "run", ".", *args], HERE / "go") if installed("go", "go") else {}
     moonbit = {}
-    if shutil.which("moon"):
+    if installed("moon", "moonbit", "moonbit wasm-gc"):
         for target in ["native", "wasm-gc"]:
-            if build(["moon", "build", "--release", "--target", target], HERE / "moonbit"):
+            column = "moonbit" if target == "native" else "moonbit wasm-gc"
+            if build(column, ["moon", "build", "--release", "--target", target], HERE / "moonbit"):
                 cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
                 moonbit[target] = lines(cmd, HERE / "moonbit")
 
@@ -151,7 +198,7 @@ def main():
     agree = table(ayu, columns)
     agree = by_hand(ayu, go) and agree
 
-    if shutil.which("wasmtime"):
+    if installed("wasmtime", "the table of Wasm programs"):
         with tempfile.TemporaryDirectory() as scratch:
             columns = [ayu_column, *on_wasmtime(args, scratch)]
         if "wasm-gc" in moonbit:
@@ -161,6 +208,7 @@ def main():
             print("On Wasmtime:")
             print()
             agree = table(ayu, columns) and agree
+    measured_with()
     sys.exit(0 if agree else 1)
 
 

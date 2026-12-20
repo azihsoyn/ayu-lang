@@ -76,21 +76,21 @@ struct Unmet {
 // One bound may decide what another needs, in whatever order the function
 // lists them, so they are read again as long as that number falls.
 fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) =
-  solve_bounds(fx, before, fx.g.sigs.at(callee).bounds, targs)
+  solve_bounds(fx, before, fx.g.sigs.at(callee).bounds, targs, 0)
 
 // The same for `bounds`, those of a function or of an impl.
-fn solve_bounds(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) {
-  var now = bounds_once(fx, before, bounds, targs)
+fn solve_bounds(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], targs: List[Ty], depth: Int) -> (Array[Option[Ty]], Option[Unmet], Int) {
+  var now = bounds_once(fx, before, bounds, targs, depth)
   var left = now.2 + 1
   while now.2 > 0 && now.2 < left {
     left = now.2
-    now = bounds_once(fx, now.0, bounds, targs)
+    now = bounds_once(fx, now.0, bounds, targs, depth)
   }
   now
 }
 
 // The same, each bound read once.
-fn bounds_once(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) {
+fn bounds_once(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], targs: List[Ty], depth: Int) -> (Array[Option[Ty]], Option[Unmet], Int) {
   var vars = before
   var open = 0
   var unclear: Option[Unmet] = None
@@ -104,7 +104,11 @@ fn bounds_once(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], 
       vars = now
       let unmet = Some(Unmet { place: i, app: TraitApp { trait_index: b.trait_index, args: args }, how: how })
       match how {
-        FitOne => {},
+        FitOne => {
+          let (inner, undecided) = follow(fx, vars, b.trait_index, on, args, depth)
+          vars = inner
+          open = open + undecided
+        },
         FitOpen => open = open + 1,
         // (Nothing decided later makes one fit.)
         FitNo => return (vars, unmet, 0),
@@ -118,6 +122,31 @@ fn bounds_once(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], 
     }
   }
   (vars, unclear, open)
+}
+
+// What the bounds of the impl by which `on` implements the generic trait `ti`
+// decide: `impl[T: Item[R], R] Args[R] for Box[T]`; and how many of them decide
+// nothing yet. (One that cannot hold is found by `unmet_inside`.)
+fn follow(fx: Fx, vars: Array[Option[Ty]], ti: Int, on: Ty, args: List[Ty], depth: Int) -> (Array[Option[Ty]], Int) {
+  // (A type that holds itself in a larger one has no end.)
+  if depth > 16 {
+    return (vars, 0)
+  }
+  let t = settled(vars, on)
+  let way = match fitting(fx.g, vars, ti, t, args) {
+    Cons(way, Nil) => way,
+    _ => return (vars, 0),
+  }
+  if way.bounds.all(fn(of: List[TraitApp]) -> Bool { of.all(fn(b: TraitApp) -> Bool { b.args.is_empty() }) }) {
+    return (vars, 0)
+  }
+  match fit_impl(vars, way, t, args) {
+    Some((fitted, targs)) => {
+      let (done, _, open) = solve_bounds(fx, fitted, way.bounds, targs, depth + 1)
+      (done, open)
+    },
+    None => (vars, 0),
+  }
 }
 
 // `t` implements the trait of `app` by an impl that asks something of its
@@ -136,7 +165,7 @@ fn unmet_inside(fx: Fx, vars: Array[Option[Ty]], t: Ty, app: TraitApp, depth: In
     Some(x) => x,
     None => return None,
   }
-  let (done, unmet, _) = solve_bounds(fx, fitted, way.bounds, targs)
+  let (done, unmet, _) = solve_bounds(fx, fitted, way.bounds, targs, depth)
   let known = fn(x: Ty) -> Ty { float_if_open(settled(done, x)) }
   let asked = fn(b: TraitApp) -> TraitApp { TraitApp { trait_index: b.trait_index, args: b.args.map(fn(a: Ty) -> Ty { known(subst(a, targs)) }) } }
   match unmet {

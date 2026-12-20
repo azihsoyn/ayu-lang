@@ -7171,7 +7171,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// so they are read again as long as that number falls.
     fn bound_fits(&mut self, fi: usize, targs: &[Ty]) -> (Option<(usize, TraitApp, Fit)>, usize) {
         let bounds = self.g.sigs[fi].bounds.clone();
-        self.solve_bounds(&bounds, targs)
+        self.solve_bounds(&bounds, targs, 0)
     }
 
     /// The same for `bounds`, those of a function or of an impl.
@@ -7179,6 +7179,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         &mut self,
         bounds: &[Vec<TraitApp>],
         targs: &[Ty],
+        depth: usize,
     ) -> (Option<(usize, TraitApp, Fit)>, usize) {
         let mut left = usize::MAX;
         loop {
@@ -7193,7 +7194,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         b.args.iter().map(|a| self.types.subst(*a, targs)).collect();
                     let fit = self.fit(targs[i], b.trait_, &args);
                     match fit {
-                        Fit::One => continue,
+                        Fit::One => open += self.follow(targs[i], b.trait_, &args, depth),
                         Fit::Unknown => open += 1,
                         Fit::No | Fit::Many(_) => {
                             let never = matches!(fit, Fit::No);
@@ -7217,6 +7218,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
+    /// Decides what the bounds of the impl by which `ty` implements the
+    /// generic trait `ti` say: `impl[T: Item[R], R] Args[R] for Box[T]`. The
+    /// number of those that decide nothing yet. (One that cannot hold is
+    /// [`Self::unmet_inside`]'s.)
+    fn follow(&mut self, ty: Ty, ti: usize, args: &[Ty], depth: usize) -> usize {
+        // (A type that holds itself in a larger one has no end.)
+        if depth > 16 {
+            return 0;
+        }
+        let ty = self.zonk(ty);
+        let [k] = self.fitting_impls(ti, ty, args)[..] else {
+            return 0;
+        };
+        let bounds = self.g.impls[k].bounds.clone();
+        if bounds.iter().flatten().all(|b| b.args.is_empty()) {
+            return 0;
+        }
+        match self.fit_impl(k, ty, args) {
+            Some(targs) => self.solve_bounds(&bounds, &targs, depth + 1).1,
+            None => 0,
+        }
+    }
+
     /// `ty` implements the trait of `app` by an impl that asks something of
     /// its own type parameters: `impl[T: Name] Name for List[T]`. The first
     /// type in it that lacks what is asked, at any depth, and that trait.
@@ -7230,7 +7254,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return None;
         }
         let targs = self.fit_impl(k, ty, &app.args)?;
-        if let (Some((i, app, Fit::No)), _) = self.solve_bounds(&bounds, &targs) {
+        if let (Some((i, app, Fit::No)), _) = self.solve_bounds(&bounds, &targs, depth) {
             return Some((self.zonk(targs[i]), app));
         }
         for (i, traits) in bounds.iter().enumerate() {

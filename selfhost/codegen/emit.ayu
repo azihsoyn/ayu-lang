@@ -66,6 +66,9 @@ struct Cx {
   back: Option[Int]
   // Whether the function returns a pair.
   ret: Bool
+  // Where the body is in place of a call that a `match` takes apart: for
+  // each tag, the block that its arm follows.
+  land: Option[Array[Int]]
 }
 
 const fail_site: Int = 1
@@ -93,6 +96,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   frames: cx.frames,
   back: cx.back,
   ret: cx.ret,
+  land: cx.land,
 }
 
 fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
@@ -239,8 +243,11 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     }
   },
   ir.ESet(i, x) => assign(cx, c, i, x),
-  ir.ECall(g, xs) => match if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
-    Some(first) => in_place(cx, c, e, g, xs, first),
+  ir.ECall(g, xs) => match frame_of(cx, g) {
+    Some(first) => {
+      let given = in_place(cx, c, e, g, xs, first)
+      if cx.w.pairs.at(g) { boxed(cx, given, e.ty) } else { given }
+    },
     None => {
       let called = call(cx, c, e, cx.w.at.at(g), xs)
       if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { called }
@@ -294,7 +301,8 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       None => c,
     }
     match cx.back {
-      Some(outside) => now.br(cx.depth - outside),
+      _ if cx.ret && cx.land.is_some() => now,
+      Some(outside) => drop_owners(cx, now).br(cx.depth - outside),
       None => drop_owners(cx, now).return_(),
     }
   },
@@ -360,33 +368,60 @@ fn call(cx: Cx, c: wasm.Code, e: ir.Expr, target: Int, xs: List[ir.Expr]) -> was
   after_call(cx, given.0.call(target), given.1)
 }
 
+// Where the variables of `g` are, if its body is written in place of a call
+// here.
+fn frame_of(cx: Cx, g: Int) -> Option[Int] = if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None }
+
 // The body of `g` in place of a call, its variables from the local `first` on.
 fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: Int) -> wasm.Code {
   let f = cx.w.p.funcs.at(g)
   let given = given(cx, c, e, xs)
-  var now = given.0
+  let body = inside(deeper(cx, 1), g, first, None)
+  let opened = started(cx, given.0, g, first).block(if body.ret { pair_block(cx, f.ret) } else { block_of(f.ret) })
+  let made = if body.ret { drop_owners(body, tail(body, opened, f.body)) } else { expr(body, opened, f.body) }
+  after_call(cx, made.end(), given.1)
+}
+
+// The arguments on the stack in the variables of `g`. Its other variables
+// hold nothing yet, as a call's do: what they held the time before was
+// dropped on the way out.
+fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
+  let f = cx.w.p.funcs.at(g)
+  var now = c
   for k in 0..f.params {
     now = now.local_set(first + f.params - 1 - k)
   }
-  let body = Cx {
+  for k in f.params..f.locals.len() {
+    if ir.managed(f.locals.at(k)) {
+      now = now.i32_const(0).local_set(first + k)
+    }
+  }
+  now
+}
+
+// The body of `g` inside `cx`.
+fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
+  let f = cx.w.p.funcs.at(g)
+  Cx {
     w: cx.w,
     f: g,
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
     tys: f.locals,
-    owners: Array.filled(f.locals.len(), false),
+    // (One of numbers alone holds nothing.)
+    owners: if cx.w.pairs.at(g) { perceus.owners(f) } else { Array.filled(f.locals.len(), false) },
     borrowed: f.borrowed,
     kept: Nil,
     scratch: cx.scratch,
     reuse: None,
-    depth: cx.depth + 1,
+    depth: cx.depth,
     out: 0,
     again: 0,
     within: Cons(g, cx.within),
     frames: cx.frames,
-    back: Some(cx.depth + 1),
-    ret: false,
+    back: Some(cx.depth),
+    ret: cx.w.pairs.at(g),
+    land: land,
   }
-  after_call(cx, expr(body, now.block(block_of(f.ret)), f.body).end(), given.1)
 }
 
 // Drops the arguments that were read for the last time.

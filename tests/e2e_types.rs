@@ -756,6 +756,32 @@ fn low[A: Text[N], N: Make[Out], Out](_a: A) -> Box[Out] = Box { v: N.make() }
     );
 }
 
+/// `R` is said by the bound of the impl alone, at any depth.
+#[test]
+fn an_impls_bounds_decide_type_arguments() {
+    assert_eq!(
+        lines(
+            r#"
+struct Box[T] { value: T }
+trait Item[R] { fn item(self) -> R }
+impl Item[String] for Int { fn item(self) -> String = "n${self}" }
+trait Args[R] { fn args(self) -> R }
+impl[T: Item[R], R] Args[R] for Box[T] { fn args(self) -> R = self.value.item() }
+fn round[X: Args[R], R](x: X) -> Option[R] = Some(x.args())
+pub fn main() with Stdio {
+  let a = round(Box { value: 1 })
+  let b = round(Box { value: Box { value: 2 } })
+  print(a.unwrap_or("none"))
+  print(b.unwrap_or("none"))
+}
+impl[T: Args[R], R] Item[R] for Box[T] { fn item(self) -> R = self.value.args() }
+impl Args[String] for Int { fn args(self) -> String = "deep ${self}" }
+"#
+        ),
+        ["n1", "deep 2"]
+    );
+}
+
 #[test]
 fn generic_trait_errors() {
     let err = |rest: &str| compile_err(&format!("{GENERIC_TRAITS}{rest}"));

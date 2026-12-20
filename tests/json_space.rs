@@ -28,6 +28,9 @@ fn items() -> Array[String] = ["[", "1", ",", "[", "]", ",", "-2.5", "]"]
 
 fn fields() -> Array[String] = ["{", "\"a\"", ":", "1", ",", "\"b\"", ":", "{", "}", ",", "\"c\"", ":", "\"d\"", "}"]
 
+// (An array whose first item is an object is read apart from others.)
+fn objects() -> Array[String] = ["[", "{}", ",", "-1", ",", "{\"a\":1}", "]"]
+
 fn written(b: Bytes) -> String = match json.parse_bytes(b) {
   Ok(v) => json.write(v)
   Err(_) => "refused"
@@ -38,6 +41,9 @@ test "spaces at each place" {
     for gap in [" ", "\n", "\r", "\t", "  ", "\r\n\t ", "\n                                  "] {
       if at < 7 {
         assert_eq(written(text(items(), gap.to_bytes(), at)), "[1,[],-2.5]")
+      }
+      if at < 6 {
+        assert_eq(written(text(objects(), gap.to_bytes(), at)), "[{},-1,{\"a\":1}]")
       }
       assert_eq(written(text(fields(), gap.to_bytes(), at)), "{\"a\":1,\"b\":{},\"c\":\"d\"}")
     }
@@ -52,6 +58,9 @@ test "bytes below a space that are not whitespace" {
           if at < 7 {
             assert_eq(written(text(items(), gap, at)), "refused")
           }
+          if at < 6 {
+            assert_eq(written(text(objects(), gap, at)), "refused")
+          }
           assert_eq(written(text(fields(), gap, at)), "refused")
         }
       }
@@ -60,7 +69,7 @@ test "bytes below a space that are not whitespace" {
 }
 
 test "cut off after each byte" {
-  for whole in ["[ 1 , [ ] , -2.5 ]", "{ \"a\" : 1 , \"b\" : { } }", "{\"a\":1,\"b\":{}}"] {
+  for whole in ["[ 1 , [ ] , -2.5 ]", "[ { } , -1 , {\"a\":1} ]", "[{},-1,{}]", "{ \"a\" : 1 , \"b\" : { } }", "{\"a\":1,\"b\":{}}"] {
     let b = whole.to_bytes()
     for n in 0..b.len() {
       assert_eq(written(b.subbytes(0, n)), "refused")

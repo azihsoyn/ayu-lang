@@ -1401,6 +1401,7 @@ fn real_main() -> Result<()> {
             let mut trace_file = None;
             let mut profile_file = None;
             let mut sample_file: Option<String> = None;
+            let mut counts = false;
             let mut perf_map = false;
             let mut record = None;
             let mut verify = false;
@@ -1419,6 +1420,7 @@ fn real_main() -> Result<()> {
                         sample_file = Some("sample.folded".to_string());
                     }
                     Some(("--sample", file)) if !replaying => sample_file = Some(file.to_string()),
+                    None if f == "--counts" && !replaying => counts = true,
                     None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
                     Some(("--profile", file)) => profile_file = Some(file.to_string()),
                     _ => bail!("unknown flag {f}\n{USAGE}"),
@@ -1431,6 +1433,11 @@ fn real_main() -> Result<()> {
             if sample_file.is_some() && (tracing || record.is_some()) {
                 bail!(
                     "--sample measures the program as it runs alone: run it without --trace, --profile, --record and OTEL_EXPORTER_OTLP_ENDPOINT"
+                );
+            }
+            if counts && (tracing || record.is_some() || sample_file.is_some()) {
+                bail!(
+                    "--counts runs a module of its own: run it without --sample, --trace, --profile, --record and OTEL_EXPORTER_OTLP_ENDPOINT"
                 );
             }
             if sample_file.is_some() && !CAN_SAMPLE {
@@ -1477,7 +1484,9 @@ fn real_main() -> Result<()> {
                 let options = codegen::Options {
                     record: record.is_some(),
                     trace: tracing || record.is_some(),
-                    lines: sample_file.is_some(),
+                    lines: sample_file.is_some() || counts,
+                    // Each reference added is a call, which is counted.
+                    compact: counts,
                     ..codegen::Options::default()
                 };
                 let wasm = compile_file(input, options, verify)?;
@@ -1560,6 +1569,14 @@ fn real_main() -> Result<()> {
                 Some(file) => {
                     let sources = ayu::hot_lines::Sources::load(Path::new(input));
                     run_sampled(&wasm, name, &int_args, options, &sources, file)?
+                }
+                None if counts => {
+                    let sources = ayu::hot_lines::Sources::load(Path::new(input));
+                    let (wasm, lines) = ayu::counts::counting(&wasm, &sources)
+                        .context("--counts cannot read this module")?;
+                    let ran = ayu::runtime::run_with(&wasm, name, &int_args, options);
+                    eprint!("{}", ayu::counts::table(&sources, &lines));
+                    ran
                 }
                 None => ayu::runtime::run_with(&wasm, name, &int_args, options),
             };

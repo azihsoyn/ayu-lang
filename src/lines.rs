@@ -227,7 +227,13 @@ impl Lines {
         self.of(i.checked_sub(1).map_or(0, |i| self.starts[i].1))
     }
 
-    fn of(&self, mut id: u32) -> Vec<Line> {
+    /// How many numbers there are, from 1.
+    pub(crate) fn count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The lines of a number, as [`Lines::at`] gives them.
+    pub(crate) fn of(&self, mut id: u32) -> Vec<Line> {
         let mut found = Vec::new();
         // A call's number is smaller than those of the lines in it.
         while let Some(&(line, call)) = (id as usize).checked_sub(1).and_then(|i| self.lines.get(i))

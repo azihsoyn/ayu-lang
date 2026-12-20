@@ -707,7 +707,7 @@ fn block_type(types: &Types, ty: Ty) -> BlockType {
     }
 }
 
-fn mem(offset: u32, align: u32) -> MemArg {
+pub(crate) fn mem(offset: u32, align: u32) -> MemArg {
     MemArg {
         offset: offset as u64,
         align,

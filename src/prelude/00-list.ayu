@@ -91,21 +91,10 @@ pub fn list_get[T](xs: List[T], i: Int) -> Option[T]
 /// `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
 pub fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e
   ensures result.len() == xs.len()
-{
-  var out: List[U] = Nil
-  var rest = xs
-  var going = true
-  while going {
-    match rest {
-      Cons(x, tail) => {
-        out = Cons(f(x), out)
-        rest = tail
-      }
-      Nil => going = false
-    }
+  = match xs {
+    Nil => Nil
+    Cons(x, tail) => Cons(f(x), list_map(tail, f))
   }
-  list_reverse(out)
-}
 
 /// `xs` with `x` added at the end.
 pub fn list_append[T](xs: List[T], x: T) -> List[T]
@@ -115,23 +104,14 @@ pub fn list_append[T](xs: List[T], x: T) -> List[T]
 /// The elements for which `keep` is true, in order.
 pub fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e
   ensures result.len() <= xs.len()
-{
-  var out: List[T] = Nil
-  var rest = xs
-  var going = true
-  while going {
-    match rest {
-      Cons(x, tail) => {
-        if keep(x) {
-          out = Cons(x, out)
-        }
-        rest = tail
-      }
-      Nil => going = false
+  = match xs {
+    Nil => Nil
+    Cons(x, tail) => if keep(x) {
+      Cons(x, list_filter(tail, keep))
+    } else {
+      list_filter(tail, keep)
     }
   }
-  list_reverse(out)
-}
 
 /// Pairs of the elements of `xs` and `ys` at the same index, as many as the
 /// shorter list has.

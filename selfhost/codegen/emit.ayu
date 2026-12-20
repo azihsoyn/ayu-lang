@@ -293,6 +293,8 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     },
   },
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
+  // (A module with tasks has no code yet.)
+  ir.ETask("cancelled false", _, _) | ir.ETask("cancelled true", _, _) => c.i32_const(0),
   ir.EAlloc(tmp, tag, xs) => make(cx, c, tmp, tag, xs),
   ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, at, e.ty),
   ir.ELoad(x, at, _) => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { dup(cx, load(now, e.ty, at), e.ty) }),
@@ -534,23 +536,6 @@ fn given(cx: Cx, c: wasm.Code, e: ir.Expr, xs: List[ir.Expr]) -> (wasm.Code, Lis
     }
   }
   (now, after.to_list())
-}
-
-fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) -> wasm.Code {
-  let f = runtime(cx, name)
-  match (name, xs) {
-    ("HashSeed", _) => c.global_get(seed_global),
-    // The host only reads the string.
-    (_, Cons(x, _)) if name == "PrintStr" || name == "Eprint" => looking(cx, c, x, fn(now: wasm.Code) -> wasm.Code { now.call(f) }),
-    // The host holds a text of that many bytes, and copies it into a string
-    // made for it.
-    (_, Cons(n, _)) if name == "EnvTake" || name == "FsTake" => {
-      let (text, size) = (cx.scratch, cx.scratch + 1)
-      let made = expr(cx, c, n).i32_wrap_i64().local_tee(size).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")).local_tee(text)
-      made.local_get(size).i32_store(str_len).local_get(text).i32_const(str_bytes).i32_add().local_get(size).call(f).local_get(text)
-    },
-    _ => call(cx, c, e, f, xs),
-  }
 }
 
 // The function that drops what a closure captured is called through the

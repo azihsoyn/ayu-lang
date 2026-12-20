@@ -1,0 +1,132 @@
+// The host's functions: the module and the name that each is imported by, and
+// the calls that are more than a call (`Builtin` in src/typeck.rs lists them).
+import "ir"
+import "typeck"
+import "wasm"
+
+// The most bytes that one read of a connection gives, and the room first made
+// for an error's message.
+const read_most: Int = 4096
+
+const error_room: Int = 512
+
+// The module and the name that `name` is imported by. What follows the
+// capability's name is the function's, with exceptions.
+fn host_name(name: String) -> Option[(String, String)] {
+  let own = match name {
+    "PrintStr" => ("ayu:stdio", "print_str"),
+    "Eprint" => ("ayu:stdio", "eprint"),
+    "StdinRead" => ("ayu:stdio", "stdin_read"),
+    "StdinTake" => ("ayu:stdio", "take"),
+    "IsTerminal" => ("ayu:stdio", "is_terminal"),
+    "TermRaw" | "TermRead" | "TermTake" | "TermSize" | "TermWrite" => ("ayu:stdio", snake(name)),
+    "SignalCancelOnStop" => ("ayu:signal", "cancel_on_stop"),
+    "Listen" | "ListenOn" | "Accept" | "TlsAccept" | "Port" | "IsOpen" | "CloseListener" | "Read" | "Write" | "ReadBytes" | "WriteBytes" | "Close" | "SetDeadline" | "ConnMark" | "ConnUnmark" | "ConnPeer" => ("ayu:net", snake(name)),
+    "NetFailed" => ("ayu:net", "failed"),
+    "NetError" => ("ayu:net", "error"),
+    "HttpTake" => ("ayu:net", "take"),
+    "HttpSend" | "HttpRange" | "HttpOpen" | "HttpChunk" | "HttpClose" | "HttpBegin" | "HttpWrite" | "HttpFinish" => ("ayu:net", snake(name)),
+    "RandomSecure" => ("ayu:random", "secure_bits"),
+    "LogWrite" => ("ayu:log", "write"),
+    "TraceEnable" | "TraceSample" | "TraceFlags" | "TraceRatio" => ("ayu:log", snake(name)),
+    "RsaVerify" => ("ayu:crypto", "rsa_verify_sha256"),
+    "EcdsaVerify" => ("ayu:crypto", "ecdsa_p256_verify_sha256"),
+    "RsaSign" | "CryptoTake" | "Crc32Update" => ("ayu:crypto", snake(name)),
+    "ClockNow" | "ClockMonotonic" | "ClockSleep" | "ClockUnique" => after_prefix(name, "Clock", "ayu:clock"),
+    "RandomBits" => after_prefix(name, "Random", "ayu:random"),
+    _ => match [("Env", "ayu:env"), ("Fs", "ayu:fs"), ("Db", "ayu:db"), ("Dom", "ayu:dom"), ("Process", "ayu:process"), ("Signal", "ayu:signal"), ("Test", "ayu:test")].find(fn(p: (String, String)) -> Bool { name.starts_with(p.0) }) {
+      Some((prefix, module)) => after_prefix(name, prefix, module),
+      None => return None,
+    },
+  }
+  Some(own)
+}
+
+fn after_prefix(name: String, prefix: String, module: String) -> (String, String) = (module, snake(name.substring(prefix.len(), name.len())))
+
+// `ListenOn` as `listen_on`.
+fn snake(name: String) -> String {
+  let small = name.to_lower()
+  var out = ""
+  for i in 0..name.len() {
+    let letter = small.substring(i, i + 1)
+    out = if i > 0 && letter != name.substring(i, i + 1) { "${out}_${letter}" } else { "${out}${letter}" }
+  }
+  out
+}
+
+// Whether the host writes into an object that is made for it: a text or the
+// bytes that it holds, whose length the program says.
+fn takes(name: String) -> Bool = name.ends_with("Take") || name == "FsTakeBytes"
+
+// The type that the host's function has as an import, from a call of it.
+fn host_type(name: String, e: ir.Expr, xs: List[ir.Expr]) -> wasm.FuncType {
+  let i = wasm.type_i32()
+  if takes(name) {
+    return wasm.FuncType { params: [i, i], results: [] }
+  }
+  match name {
+    "Read" | "ReadBytes" => wasm.FuncType { params: [i, i, i], results: [i] },
+    "DomValue" | "NetError" => wasm.FuncType { params: [i, i], results: [i] },
+    _ => wasm.FuncType { params: placed(xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })), results: results_of(e.ty) },
+  }
+}
+
+fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) -> wasm.Code {
+  let f = runtime(cx, name)
+  let called = fn(now: wasm.Code) -> wasm.Code { now.call(f) }
+  match xs {
+    _ if name == "HashSeed" => c.global_get(seed_global),
+    // The host only reads the string.
+    Cons(x, Nil) if name == "PrintStr" || name == "Eprint" => looking(cx, c, x, called),
+    Cons(conn, Cons(x, Nil)) if name == "Write" => looking(cx, expr(cx, c, conn), x, called),
+    Cons(n, _) if takes(name) => taken(cx, expr(cx, c, n), f, e.ty == typeck.TyStr),
+    Cons(conn, _) if name == "Read" || name == "ReadBytes" => read_from(cx, expr(cx, c, conn), f, name == "Read"),
+    _ if name == "DomValue" => asked(cx, c, f, read_most),
+    _ if name == "NetError" => asked(cx, c, f, error_room),
+    _ => call(cx, c, e, f, xs),
+  }
+}
+
+// Where the text of a string starts, or the elements of `Bytes`.
+fn contents(text: Bool) -> Int = if text { str_bytes } else { arr_slots }
+
+fn made_for(cx: Cx, c: wasm.Code, size: wasm.Code, text: Bool) -> wasm.Code = wasm.Code { code: c.code.concat(size.code) }.i32_const(contents(text)).i32_add().call(runtime(cx, "alloc"))
+
+// The host holds a text or bytes, as many as is on the stack, and copies them
+// into an object made for them.
+fn taken(cx: Cx, c: wasm.Code, f: Int, text: Bool) -> wasm.Code {
+  let (made, size) = (cx.scratch, cx.scratch + 1)
+  let kept = made_for(cx, c.i32_wrap_i64().local_set(size), wasm.no_code().local_get(size), text).local_set(made)
+  let room = if text { kept } else { kept.local_get(made).local_get(size).i32_store(arr_cap) }
+  let head = room.local_get(made).local_get(size).i32_store(if text { str_len } else { arr_len })
+  head.local_get(made).i32_const(contents(text)).i32_add().local_get(size).call(f).local_get(made)
+}
+
+// The host fills an object with what comes from the connection on the stack,
+// and gives its length.
+fn read_from(cx: Cx, c: wasm.Code, f: Int, text: Bool) -> wasm.Code {
+  let (made, conn) = (cx.scratch, cx.scratch + 1)
+  let kept = made_for(cx, c.local_set(conn), wasm.no_code().i32_const(read_most), text).local_set(made)
+  let room = if text { kept } else { kept.local_get(made).i32_const(read_most).i32_store(arr_cap) }
+  let called = room.local_get(made).local_get(conn).local_get(made).i32_const(contents(text)).i32_add().i32_const(read_most).call(f)
+  called.i32_store(if text { str_len } else { arr_len }).local_get(made)
+}
+
+// The host fills a string and gives the text's length: where it did not fit in
+// `room` bytes nothing was written, and it is asked again with room for all.
+fn asked(cx: Cx, c: wasm.Code, f: Int, room: Int) -> wasm.Code {
+  let (made, n) = (cx.scratch, cx.scratch + 1)
+  let first = made_for(cx, c, wasm.no_code().i32_const(room), true).local_tee(made).i32_const(str_bytes).i32_add().i32_const(room).call(f)
+  let short = first.local_tee(n).i32_const(room).i32_gt_u().if_(wasm.NoValue).local_get(made).call(runtime(cx, "free"))
+  let again = made_for(cx, short, wasm.no_code().local_get(n), true).local_tee(made).i32_const(str_bytes).i32_add().local_get(n).call(f).local_set(n).end()
+  again.local_get(made).local_get(n).i32_store(str_len).local_get(made)
+}
+
+test "the names of the host's functions" {
+  assert_eq(host_name("FsTakeBytes"), Some(("ayu:fs", "take_bytes")))
+  assert_eq(host_name("CloseListener"), Some(("ayu:net", "close_listener")))
+  assert_eq(host_name("SignalCancelOnStop"), Some(("ayu:signal", "cancel_on_stop")))
+  assert_eq(host_name("ClockDeadline"), None)
+  assert_eq(host_name("LogLevel"), None)
+}

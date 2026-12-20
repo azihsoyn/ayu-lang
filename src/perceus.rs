@@ -1297,7 +1297,12 @@ fn words(prog: &TProgram) -> Vec<crate::types::Word> {
                 .zip(variants)
                 .filter_map(|(k, v)| Some((k, *v.fields.first()?)))
         };
-        if fields().any(|(_, t)| of(t) == Some(w.adt)) {
+        // All of them, not only those whose tags fit.
+        if variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .any(|t| of(*t) == Some(w.adt))
+        {
             continue;
         }
         for (tag, t) in fields() {

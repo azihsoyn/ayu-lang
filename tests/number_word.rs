@@ -509,3 +509,34 @@ pub fn many(n: Int) -> Int {{
     // 8 MB of words; a cell for each would be 24 MB more.
     assert!(pages * 65536 < 20_000_000, "{pages} pages");
 }
+
+/// A type with a variant of its own type has a cell for every object, also
+/// where that variant is past those whose tags a word can hold: the loop that
+/// drops such a chain reads each link as a cell. The text's length is the tag
+/// of `Me`, so taken for a cell it would be one more link.
+#[test]
+fn a_variant_of_its_own_type_past_the_64th_is_found() {
+    let names: String = (0..62).map(|k| format!(", V{k}")).collect();
+    let src = format!(
+        r#"
+enum M {{ I(Int), F(Float), S(String){names}, Me(M) }}
+fn made(n: Int) -> M = Me(S("xx\u{{0}}\u{{0}}\u{{0}}xxx".repeat(8) + (n % 10).to_string()))
+fn size(m: M) -> Int = match m {{
+  Me(x) => size(x)
+  S(s) => s.len()
+  _ => 0
+}}
+pub fn churn(n: Int) -> Int {{
+  var sum = 0
+  for i in 0..n {{ sum = sum + size(made(i)) }}
+  sum
+}}
+"#
+    );
+    let wasm = wasm(&src);
+    let (sum, few) = run_and_measure(&wasm, "churn", 1_000);
+    assert_eq!(sum, 65_000);
+    let (sum, many) = run_and_measure(&wasm, "churn", 100_000);
+    assert_eq!(sum, 6_500_000);
+    assert_eq!(few, many, "memory grows with the rounds");
+}

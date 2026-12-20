@@ -69,7 +69,7 @@ fn decided_type(k: Link, t: Ty) -> Ty = with_effects(float_if_open(settled(k.var
 fn unwrapped(k: Link, t: Ty) -> Ty = match t {
   TyAdt(a, args) => match k.wraps.get(a) {
     Some(of) => unwrapped(k, subst(of, args)),
-    None => TyAdt(a, args.map(fn(x: Ty) -> Ty { unwrapped(k, x) })),
+    None => if args.is_empty() { t } else { TyAdt(a, args.map(fn(x: Ty) -> Ty { unwrapped(k, x) })) },
   },
   TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { unwrapped(k, x) }), unwrapped(k, r), e),
   _ => t,

@@ -63,6 +63,7 @@ fn shown_open(e: List[Int]) -> List[Int] = e.map(fn(x: Int) -> Int { if x >= ope
 // `t` with `f` of each set of capabilities in it.
 fn with_effects(t: Ty, f: fn(List[Int]) -> List[Int]) -> Ty = match t {
   TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { with_effects(x, f) }), with_effects(r, f), f(e)),
+  _ if !mentions(t, fn(_: List[Int]) -> Bool { true }) => t,
   TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { with_effects(x, f) })),
   TyEff(e) => TyEff(f(e)),
   _ => t,

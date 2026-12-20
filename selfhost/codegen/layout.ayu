@@ -31,6 +31,7 @@ fn key_of(t: typeck.Ty) -> String = match t {
   typeck.TyChar => "c",
   typeck.TyBool => "b",
   typeck.TyStr => "s",
+  typeck.TyAdt(a, Nil) => "${a}[]",
   typeck.TyAdt(a, args) => "${a}[${args.map(key_of).join(",")}]",
   typeck.TyFn(_, _, _) => "fn",
   typeck.TyEff(_) => "e",

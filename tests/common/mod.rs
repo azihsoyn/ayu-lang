@@ -32,6 +32,12 @@ pub fn traced_by_selfhost(name: &str, src: &str) -> Vec<u8> {
     selfhost_module(name, src, &["--trace"])
 }
 
+/// The module of `src` that a recording is made with (`ayu run --record`),
+/// which `selfhost/codegen` makes.
+pub fn recorded_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--trace", "--record"])
+}
+
 fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();

@@ -83,6 +83,15 @@ fn thread_host(tests: Bool) -> Map[String, wasm.FuncType] {
   sched.insert("SchedWait", wasm.FuncType { params: [i, wasm.type_i64(), i, i, i], results: [] })
 }
 
+// What a module built for a recording asks its host for too.
+fn replay_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
+  let i = wasm.type_i32()
+  let told = wasm.FuncType { params: [i], results: [] }
+  host.insert("ReplayChan", told).insert("ReplayLock", told).insert("ReplayLocked", told).insert("ReplayCancelled", wasm.FuncType { params: [i, i], results: [i] })
+}
+
+fn replay_of(hosts: Array[String]) -> Replay = Replay { chan: host_number(hosts, "ReplayChan"), lock: host_number(hosts, "ReplayLock"), locked: host_number(hosts, "ReplayLocked"), cancelled: host_number(hosts, "ReplayCancelled") }
+
 fn sched_of(hosts: Array[String]) -> Sched = Sched { wait: host_number(hosts, "SchedWait"), notify: host_number(hosts, "SchedNotify"), yield_now: host_number(hosts, "SchedYield"), idle: host_number(hosts, "SchedIdle") }
 
 fn host_number(hosts: Array[String], name: String) -> Int = hosts.enumerate().find(fn(x: (Int, String)) -> Bool { x.1 == name }).map(fn(x: (Int, String)) -> Int { x.0 }).unwrap_or(0)
@@ -221,7 +230,7 @@ fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
         Some(sched) if name == "cancelled true" => c.call(sched.idle),
         _ => may_switch(c, crew.waits),
       }
-      asked.call(runtime(cx, "cancelled"))
+      passed_through(asked.call(runtime(cx, "cancelled")), crew.waits.replay, cancel_asked)
     },
     None => c.i32_const(0),
   },

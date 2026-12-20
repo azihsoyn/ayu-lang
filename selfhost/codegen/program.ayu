@@ -267,7 +267,7 @@ fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
 // `zones` is zones.bin, if the program reads time zones.
 // With `traces`, every call is a span: none is written in place of itself,
 // and each function is compiled once.
-pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool) -> Result[Bytes, String] {
+pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool) -> Result[Bytes, String] {
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
@@ -294,6 +294,11 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool) -> Result[Byt
   }
   if traces {
     host = trace_host(host)
+  }
+  // (Without threads, the host's answers are all that a replay needs.)
+  let told = records && crew
+  if told {
+    host = replay_host(host)
   }
   if fs.any(runs_cases) {
     let i = wasm.type_i32()
@@ -349,7 +354,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool) -> Result[Byt
   let first = hosts.len()
   let at = live.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, first + x.0) })
   let own = first + live.len()
-  let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None } }
+  let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None }, replay: if told { Some(replay_of(hosts)) } else { None } }
   let threads = Threads { waits: waits, passed: None, task_drop: None, heap_start: 0 }
   // (Their names do not depend on where they are.)
   let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None }, counts: None }

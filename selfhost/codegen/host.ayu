@@ -45,6 +45,7 @@ fn host_name(name: String) -> Option[(String, String)] {
     "RunCase" => ("ayu:test", "run_case"),
     "TraceEnter" | "TraceExit" => after_prefix(name, "Trace", "ayu:trace"),
     "BenchStart" | "BenchStop" => after_prefix(name, "Bench", "ayu:bench"),
+    "ReplayChan" | "ReplayLock" | "ReplayLocked" | "ReplayCancelled" => after_prefix(name, "Replay", "ayu:replay"),
     "SchedWait" | "SchedNotify" | "SchedYield" | "SchedIdle" => after_prefix(name, "Sched", "ayu:sched"),
     "ThreadSpawn" => ("wasi", "thread-spawn"),
     "WakeAll" => ("greent", "wake_all"),

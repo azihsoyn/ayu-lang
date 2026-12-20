@@ -644,7 +644,47 @@ fn chain(x: ir.Expr, after: List[ir.Expr]) -> List[ir.Expr] = match x.kind {
 
 // --------------------------------------------------------------- operators
 
+// Whether `l && r` is `0 <= i && i < a.len()` (`within`), or `l || r` is
+// `i < 0 || i >= a.len()`, with each comparison either way round: one that is
+// unsigned says both, since a number below zero is then a large one.
+fn index_test(l: ir.Expr, r: ir.Expr, within: Bool) -> Bool = match (from_left(l, is_zero), from_left(r, is_length)) {
+  (Some((low, i, _)), Some((high, j, _))) => is_local(i) && variable(i) == variable(j) && i.ty == typeck.TyInt && low == (if within { ">=" } else { "<" }) && high == (if within { "<" } else { ">=" }),
+  _ => false,
+}
+
+// A comparison with what `known` says of, that on the right.
+fn from_left(e: ir.Expr, known: fn(ir.Expr) -> Bool) -> Option[(String, ir.Expr, ir.Expr)] = match e.kind {
+  ir.EBinary(op, l, r) if known(r) => Some((op, l, r)),
+  ir.EBinary(op, l, r) if known(l) => {
+    let turned = match op {
+      "<" => ">",
+      "<=" => ">=",
+      ">" => "<",
+      ">=" => "<=",
+      _ => op,
+    }
+    Some((turned, r, l))
+  },
+  _ => None,
+}
+
+fn is_zero(e: ir.Expr) -> Bool = match e.kind {
+  ir.EInt(0) => true,
+  _ => false,
+}
+
+fn is_length(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp("ArrayLen", _, Cons(a, _)) => is_local(a),
+  _ => false,
+}
+
+fn index_of(e: ir.Expr) -> ir.Expr = from_left(e, is_length).map(fn(x: (String, ir.Expr, ir.Expr)) -> ir.Expr { x.1 }).unwrap_or(e)
+
+fn length_of(e: ir.Expr) -> ir.Expr = from_left(e, is_length).map(fn(x: (String, ir.Expr, ir.Expr)) -> ir.Expr { x.2 }).unwrap_or(e)
+
 fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code = match (op, l.ty) {
+  ("&&", _) if index_test(l, r, true) => expr(cx, expr(cx, c, index_of(r)), length_of(r)).i64_lt_u(),
+  ("||", _) if index_test(l, r, false) => expr(cx, expr(cx, c, index_of(r)), length_of(r)).i64_ge_u(),
   ("&&", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())), r).else_().i32_const(0).end(),
   ("||", _) => expr(deeper(cx, 1), expr(cx, c, l).if_(wasm.OneValue(wasm.type_i32())).i32_const(1).else_(), r).end(),
   ("+", typeck.TyStr) => append(cx, expr(cx, c, l), r),

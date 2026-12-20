@@ -123,20 +123,25 @@ fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: Li
   }
   let here = deeper(cx, 1)
   let all = arms.to_array()
-  let tried = match choose(cx, scrut.ty, all) {
-    Some((from, otherwise)) => {
+  let chosen = match literal_start(cx, scrut.ty, i, all) {
+    None => case_start(cx, scrut.ty, i, all),
+    found => found,
+  }
+  let tried = match chosen {
+    Some(from) => {
       // A block for each arm, the first innermost, ends where the arm
       // starts, so that one that does not fit goes on to the next.
       let opened = all.fold(start.block(outcome_block(cx, e.ty, ret)).block(wasm.NoValue), fn(now: wasm.Code, _a: ir.Arm) -> wasm.Code { now.block(wasm.NoValue) })
-      let jump = fetch(cx, opened, i).i32_load(0).br_table(from, otherwise)
+      let find = from.find
+      let jump = find(opened).br_table(from.table, from.otherwise)
       let n = all.len()
       all.enumerate().fold(jump, fn(now: wasm.Code, a: (Int, ir.Arm)) -> wasm.Code {
         // (Left open here: the blocks of the arms after this one, and the
         // one after them all.)
-        one_arm(deeper(here, n - a.0), now.end(), e, scrut, i, a.1, reuse, n - a.0, ret)
+        one_arm(deeper(here, n - a.0), now.end(), e, scrut, i, a.1, a.0 < from.sure, reuse, n - a.0, ret)
       }).end()
     },
-    None => all.fold(start.block(outcome_block(cx, e.ty, ret)), fn(now: wasm.Code, a: ir.Arm) -> wasm.Code { one_arm(deeper(here, 1), now.block(wasm.NoValue), e, scrut, i, a, reuse, 1, ret).end() }),
+    None => all.fold(start.block(outcome_block(cx, e.ty, ret)), fn(now: wasm.Code, a: ir.Arm) -> wasm.Code { one_arm(deeper(here, 1), now.block(wasm.NoValue), e, scrut, i, a, false, reuse, 1, ret).end() }),
   }
   // The type checker proved that some arm fits.
   tried.unreachable().end()
@@ -144,7 +149,7 @@ fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: Li
 
 // For a `match` with many cases of an enum: the arm to start at for each tag
 // up to the last named, and for the others.
-fn choose(cx: Cx, t: typeck.Ty, arms: Array[ir.Arm]) -> Option[(Array[Int], Int)] {
+fn case_start(cx: Cx, t: typeck.Ty, i: Int, arms: Array[ir.Arm]) -> Option[Start] {
   let tags = arms.map(fn(a: ir.Arm) -> Int {
     match a.pat {
       typeck.QCtor(Some(n), _) => n,
@@ -158,14 +163,14 @@ fn choose(cx: Cx, t: typeck.Ty, arms: Array[ir.Arm]) -> Option[(Array[Int], Int)
   let open = tags.enumerate().find(fn(x: (Int, Int)) -> Bool { x.1 < 0 }).map(fn(x: (Int, Int)) -> Int { x.0 }).unwrap_or(arms.len())
   // (From the last arm back, so that the first of a tag is the one kept.)
   let from = tags.enumerate().reverse().fold(Array.filled(top + 1, open), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { if x.1 >= 0 && x.0 < open { now.set(x.1, x.0) } else { now } })
-  Some((from, open))
+  Some(Start { find: fn(c: wasm.Code) -> wasm.Code { fetch(cx, c, i).i32_load(0) }, table: from, otherwise: open, sure: 0 })
 }
 
 // One arm: `done` blocks out is where the `match` ends, and 0 out is where
-// the next arm starts.
-fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm, reuse: Option[Int], done: Int, ret: Bool) -> wasm.Code {
+// the next arm starts. One that is `sure` was looked up.
+fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm, sure: Bool, reuse: Option[Int], done: Int, ret: Bool) -> wasm.Code {
   let t = scrut.ty
-  let tested = if always(arm.pat) { c } else { fits(cx, c, arm.pat, i, Nil, t).i32_eqz().br_if(0) }
+  let tested = if sure || always(arm.pat) { c } else { fits(cx, c, arm.pat, i, Nil, t).i32_eqz().br_if(0) }
   // The variable that was moved here and that this arm still reads gets a
   // reference back. (It may hold one, where an arm's guard failed.)
   let restored = match arm.restore {

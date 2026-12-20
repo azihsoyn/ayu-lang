@@ -1,0 +1,317 @@
+// Postgres's statements, built from tables, columns and rows that are types: what
+// `derives Table` and `derives Row` of `std/db` write. The words are SQL's, in SQL's
+// order, and a statement is an ordinary `db.Sql` in the end, every value in it a
+// parameter. The functions beside it, in `functions.ayu`, are written by x/pggen.
+import "std/db"
+
+// ------------------------------------------------------------------- select
+
+/// A `select` that does not say its tables yet. `T` is what a row is read as.
+pub opaque struct Select[T] {
+  columns: Array[db.Sql]
+  distinct: Bool
+}
+
+/// A `select` from tables of the database `D`, whose rows are `T`s.
+pub opaque struct Query[D, T] {
+  columns: Array[db.Sql]
+  source: db.Sql
+  parts: Parts
+}
+
+// What a `select` has beside its columns and its tables.
+struct Parts derives With {
+  distinct: Bool
+  wheres: Array[db.Sql]
+  groups: Array[db.Sql]
+  havings: Array[db.Sql]
+  orders: Array[db.Sql]
+  limit: Option[Int]
+  offset: Int
+}
+
+/// `select`: what is selected is said by the struct the rows are read as, with
+/// the tables it takes them from, `Line.columns(o, c)`, or with an expression for
+/// each field, `PerPlan.columns(plan: c.plan, orders: pg.count())`. For a few
+/// columns no struct is needed: `select((o.id, o.total))` reads each row as an
+/// `(Int, Int)`, and `select(o.id)` as an `Int`.
+pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false }
+
+/// `select distinct`: each row that is the same once.
+pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true }
+
+impl[T] Select[T] {
+  /// The first table: `let o = Order.as("o")`, and `from(o)`.
+  pub fn from[D, C: db.Source[D]](self, table: C) -> Query[D, T] = Query {
+    columns: self.columns,
+    source: table.source(),
+    parts: Parts { distinct: self.distinct, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
+  }
+}
+
+impl[D, T] Query[D, T] {
+  /// The rows of another table that match: those without a match are left out.
+  pub fn join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" join ", table.source(), on)
+  /// The rows of another table that match, or nulls where none does: a struct
+  /// takes its columns as `Option`s, from a part that is `partial`, and a tuple
+  /// as `o.total.optional()`. A row
+  /// without a match is one whose key there `is_null()`.
+  pub fn left_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" left join ", table.source(), on)
+  fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
+  /// A condition. Every one given must hold.
+  pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))
+  /// A column to group by, after those given before.
+  pub fn group_by[V](self, column: db.Expr[V]) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(column.sql())))
+  /// A condition on a group. Every one given must hold.
+  pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
+  /// What to order by, after what was given before.
+  pub fn order_by(self, order: db.Order) -> Query[D, T] = self.but(self.parts.with_orders(self.parts.orders.push(order.sql())))
+  /// At most `n` rows.
+  pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)))
+  /// Without the first `n` rows.
+  pub fn offset(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_offset(n))
+  fn but(self, p: Parts) -> Query[D, T] = Query { columns: self.columns, source: self.source, parts: p }
+  // Without its order and its page, which do not change how many rows there are.
+  fn unpaged(self) -> db.Sql {
+    let p = self.parts
+    let once: db.Sql = if p.distinct { t"distinct " } else { t"" }
+    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups, t", ")}${conditions(t" having ", p.havings)}"
+  }
+  /// The statement `total` runs.
+  pub fn total_sql(self) -> db.Sql = t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}"
+  /// How many rows there are without `limit` and `offset`, for a list with pages.
+  pub fn total[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = on.on().one(self.total_sql())
+}
+
+impl[D, T] Query[D, T] {
+  /// The statement.
+  pub fn sql(self) -> db.Sql {
+    let p = self.parts
+    let limit: db.Sql = match p.limit {
+      Some(n) => t" limit ${n}"
+      None => t""
+    }
+    let offset: db.Sql = if p.offset > 0 { t" offset ${p.offset}" } else { t"" }
+    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${limit}${offset}"
+  }
+  /// A query of one column and at most one row, as a value in another: a field of
+  /// its `select`, or what a column is compared with. It is null where there is no
+  /// row, so one that may have none is said to be `optional()`.
+  pub fn value(self) -> db.Expr[T] = db.expr(t"(${self.sql()})")
+}
+
+impl[D, T: db.Row] Query[D, T] {
+  /// The rows.
+  pub fn rows[P: db.Connection[D]](self, on: P) -> Result[Array[T], db.Error] with Db = on.on().rows(self.sql())
+  /// The one row: none, or more, is an error.
+  pub fn one[P: db.Connection[D]](self, on: P) -> Result[T, db.Error] with Db = on.on().one(self.sql())
+  /// The row, if there is one: more is an error.
+  pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = on.on().maybe(self.sql())
+}
+
+fn listed(before: db.Sql, parts: Array[db.Sql], between: db.Sql) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.join(parts, between: between)}" }
+
+fn conditions(before: db.Sql, parts: Array[db.Sql]) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.all_of(parts)}" }
+
+/// `exists`: the query has a row. Its conditions may name the tables of the
+/// query it is in: `o.customer_id.same(c.id)`.
+pub fn exists[D, T](of: Query[D, T]) -> db.Expr[Bool] = db.expr(t"exists (${of.sql()})")
+
+/// `in` the rows of a query of one column: `c.id.in(pg.select(o.customer_id).from(o))`.
+impl[D, V] db.In[Query[D, V]] for db.Expr[V] {
+  fn in(self, of: Query[D, V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} in (${of.sql()})")
+}
+
+// ----------------------------------------------------------------- changes
+
+/// An `insert` that does not say its rows yet.
+pub opaque struct Insert[D] {
+  table: db.Sql
+}
+
+/// An `insert` of rows, which can run, or say what it does `on_conflict`.
+pub opaque struct Inserting[D] {
+  // `None` for one of no rows.
+  head: Option[db.Sql]
+}
+
+/// An `insert` that does not say yet what is done with a row that is there.
+pub opaque struct Conflict[D] {
+  head: Option[db.Sql]
+  key: db.Sql
+}
+
+/// An `update` that does not say what it sets yet.
+pub opaque struct Update[D] {
+  table: db.Sql
+}
+
+/// An `update` or a `delete` that does not say which rows yet, and so cannot
+/// run: `.where(...)`, or `.every_row()`.
+pub opaque struct Unbounded[D] {
+  // `None` for an update that sets nothing.
+  head: Option[db.Sql]
+}
+
+/// An `insert`, an `update` or a `delete` that can run.
+pub opaque struct Change[D] {
+  // `None` for one that has nothing to do.
+  head: Option[db.Sql]
+  wheres: Array[db.Sql]
+}
+
+/// A change that gives its rows back, read as `T`s.
+pub opaque struct Returning[D, T] {
+  sql: Option[db.Sql]
+}
+
+/// `insert into`: `let c = Customer.as("c")`, and `insert(c)`.
+pub fn insert[D, C: db.Source[D]](table: C) -> Insert[D] = Insert { table: table.source() }
+
+/// `update`
+pub fn update[D, C: db.Source[D]](table: C) -> Update[D] = Update { table: table.source() }
+
+/// `delete from`
+pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D] = Unbounded { head: Some(t"delete from ${table.source()}") }
+
+impl[D] Insert[D] {
+  /// The rows, each the columns it sets: `values([[c.plan.to("pro")]])` is one.
+  /// A column that a row does not set has its default; one that has none and may
+  /// not be null is the database's error. With no rows nothing is sent.
+  pub fn values(self, rows: Array[Array[db.Assignment]]) -> Inserting[D] = Inserting { head: inserted(self.table, rows) }
+}
+
+impl[D] Inserting[D] {
+  /// `on conflict`: what is done with a row whose key is there. The key is a
+  /// column, or a tuple of two to four, which the database has a unique index of.
+  pub fn on_conflict[K: Key](self, key: K) -> Conflict[D] = Conflict { head: self.head, key: db.join(key.key(), between: t", ") }
+  /// The statement, or `None` for one of no rows.
+  pub fn sql(self) -> Option[db.Sql] = self.head
+  /// Runs it, and says how many rows it inserted.
+  pub fn run[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = self.change().run(on)
+  /// `returning`: the rows as they are, with their defaults.
+  pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = self.change().returning(of)
+  fn change(self) -> Change[D] = Change { head: self.head, wheres: [] }
+}
+
+impl[D] Conflict[D] {
+  /// `do nothing`: the row that is there stays as it is.
+  pub fn do_nothing(self) -> Change[D] = self.doing(t"do nothing")
+  /// `do update set`: the row that is there is changed. What was to be inserted is
+  /// the table `Customer.as("excluded")`: `c.plan.to_expr(new.plan)`. With
+  /// nothing set it is `do nothing`.
+  pub fn do_update(self, to: Array[db.Assignment]) -> Change[D] =
+    if to.is_empty() { self.do_nothing() } else { self.doing(t"do update set ${assigned(to)}") }
+  fn doing(self, what: db.Sql) -> Change[D] = Change {
+    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict (${self.key}) ${what}" }),
+    wheres: [],
+  }
+}
+
+/// The columns of a unique index: one, or a tuple of two to four.
+pub trait Key {
+  /// Each column's name, without its table's.
+  fn key(self) -> Array[db.Sql]
+}
+
+impl[A] Key for db.Expr[A] {
+  fn key(self) -> Array[db.Sql] = [db.bare(self)]
+}
+
+impl[A, B] Key for (db.Expr[A], db.Expr[B]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
+}
+
+impl[A, B, C] Key for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
+}
+
+impl[A, B, C, E] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
+}
+
+// What a `set` says.
+fn assigned(to: Array[db.Assignment]) -> db.Sql = db.join(to.map(fn(a: db.Assignment) -> db.Sql { t"${a.column()} = ${a.value()}" }), between: t", ")
+
+impl[D] Update[D] {
+  /// What is set. With nothing set (a change where no field was given), nothing
+  /// is sent and no row changed.
+  pub fn set(self, to: Array[db.Assignment]) -> Unbounded[D] = Unbounded { head: if to.is_empty() { None } else { Some(t"update ${self.table} set ${assigned(to)}") } }
+}
+
+impl[D] Unbounded[D] {
+  /// The rows it is of.
+  pub fn where(self, condition: db.Expr[Bool]) -> Change[D] = Change { head: self.head, wheres: [condition.sql()] }
+  /// It is of every row of the table.
+  pub fn every_row(self) -> Change[D] = Change { head: self.head, wheres: [] }
+}
+
+impl[D] Change[D] {
+  /// The statement, or `None` for one that has nothing to do.
+  pub fn sql(self) -> Option[db.Sql] = match self.head {
+    Some(head) => Some(t"${head}${conditions(t" where ", self.wheres)}")
+    None => None
+  }
+  /// Runs it, and says how many rows it changed.
+  pub fn run[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = match self.sql() {
+    Some(q) => on.on().run(q)
+    None => Ok(0)
+  }
+  /// `returning`: the rows as they are after an insert, with their defaults, or
+  /// an update; as they were before a delete.
+  pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = Returning {
+    sql: match self.sql() {
+      Some(q) => Some(t"${q} returning ${db.join(of.selected().columns(), between: t", ")}")
+      None => None
+    },
+  }
+}
+
+impl[D, T: db.Row] Returning[D, T] {
+  /// The statement, or `None` for one that has nothing to do.
+  pub fn sql(self) -> Option[db.Sql] = self.sql
+  /// Runs it, and reads the rows.
+  pub fn rows[P: db.Connection[D]](self, on: P) -> Result[Array[T], db.Error] with Db = match self.sql {
+    Some(q) => on.on().rows(q)
+    None => Ok([])
+  }
+  /// Runs it, and reads the row, if there is one: more is an error.
+  pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = match self.sql {
+    Some(q) => on.on().maybe(q)
+    None => Ok(None)
+  }
+}
+
+fn inserted(table: db.Sql, rows: Array[Array[db.Assignment]]) -> Option[db.Sql] {
+  // The columns that any row sets: the others of a row are its defaults.
+  var seen: Map[String, Bool] = Map.new()
+  var names: Array[String] = []
+  var columns: Array[db.Sql] = []
+  for row in rows {
+    for a in row {
+      let name = a.column().text()
+      if seen.get(name).is_none() {
+        seen = seen.insert(name, true)
+        names = names.push(name)
+        columns = columns.push(a.column())
+      }
+    }
+  }
+  if columns.is_empty() {
+    return if rows.len() == 1 { Some(t"insert into ${table} default values") } else { None }
+  }
+  let all = names
+  let values = rows.map(fn(row: Array[db.Assignment]) -> db.Sql { t"(${db.join(all.map(fn(n: String) -> db.Sql { set_to(row, n) }), between: t", ")})" })
+  Some(t"insert into ${table} (${db.join(columns, between: t", ")}) values ${db.join(values, between: t", ")}")
+}
+
+// What a row sets a column to: the last one said.
+fn set_to(row: Array[db.Assignment], name: String) -> db.Sql {
+  var value: db.Sql = t"default"
+  for a in row {
+    if a.column().text() == name {
+      value = a.value()
+    }
+  }
+  value
+}

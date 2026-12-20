@@ -1,0 +1,159 @@
+// Where a `match` starts with many arms that are literals: the arm is looked
+// up, not tried for in turn, so that it costs by the logarithm of how many
+// there are.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// The code that gives the number of a table's entry, the table, where a
+// number past it goes, and how many arms need no test of their own.
+struct Start {
+  find: fn(wasm.Code) -> wasm.Code
+  table: Array[Int]
+  otherwise: Int
+  sure: Int
+}
+
+// What the first arms are, while they are literals without a guard, each
+// with its arm: the first of two equal ones.
+fn literals[T](arms: Array[ir.Arm], of: fn(typeck.TPat) -> Option[T]) -> Array[(T, Int)] {
+  var all: Array[(T, Int)] = []
+  for (i, a) in arms.enumerate() {
+    match of(a.pat) {
+      Some(x) if a.guard.is_none() => {
+        all = all.push((x, i))
+      },
+      _ => break,
+    }
+  }
+  all
+}
+
+// Of the keys in order, each once, with the first that had it.
+fn in_order[T](xs: Array[T], key: fn(T) -> Int) -> Array[T] {
+  var out: Array[T] = []
+  for x in xs.sort_by(fn(a: T, b: T) -> Int { order(key(a), key(b)) }) {
+    if out.is_empty() || key(out.at(out.len() - 1)) != key(x) {
+      out = out.push(x)
+    }
+  }
+  out
+}
+
+// A table whose every number goes to the arm of that number.
+fn each_of(n: Int) -> Array[Int] = Array.filled(n, 0).enumerate().map(fn(x: (Int, Int)) -> Int { x.0 })
+
+fn order(a: Int, b: Int) -> Int = if a < b { -1 } else if a > b { 1 } else { 0 }
+
+// The code of `found` for the one of `among` that is `equal`, or `none`.
+// They are in the order of `less`, which says whether the value comes before
+// one; what is left is halved until three or fewer are tried in turn.
+fn search[T](c: wasm.Code, among: Array[T], none: Int, equal: fn(wasm.Code, T) -> wasm.Code, less: fn(wasm.Code, T) -> wasm.Code, found: fn(wasm.Code, T) -> wasm.Code) -> wasm.Code {
+  let one = wasm.OneValue(wasm.type_i32())
+  if among.len() <= 3 {
+    let tried = among.fold(c, fn(now: wasm.Code, x: T) -> wasm.Code { found(equal(now, x).if_(one), x).else_() })
+    return among.fold(tried.i32_const(none), fn(now: wasm.Code, _x: T) -> wasm.Code { now.end() })
+  }
+  let half = among.len() / 2
+  let below = search(less(c, among.at(half)).if_(one), among.take(half), none, equal, less, found)
+  search(below.else_(), among.window(half, among.len() - half), none, equal, less, found).end()
+}
+
+// Where a `match` on what the local `i` holds starts, if enough of its arms
+// are literals.
+fn literal_start(cx: Cx, t: typeck.Ty, i: Int, arms: Array[ir.Arm]) -> Option[Start] = match t {
+  typeck.TyStr => {
+    let names = literals(arms, fn(p: typeck.TPat) -> Option[String] {
+      match p {
+        typeck.QStr(s) => Some(s),
+        _ => None,
+      }
+    })
+    let n = names.len()
+    if n < table_arms { None } else { Some(Start { find: fn(c: wasm.Code) -> wasm.Code { find_name(cx, c, names, n, i) }, table: each_of(n), otherwise: n, sure: n }) }
+  },
+  typeck.TyInt | typeck.TyChar => {
+    let values = literals(arms, fn(p: typeck.TPat) -> Option[Int] {
+      match p {
+        typeck.QInt(n) => Some(n),
+        typeck.QChar(n) => Some(n),
+        _ => None,
+      }
+    })
+    if values.len() < table_arms { None } else { Some(number_start(cx, values, i, t == typeck.TyInt)) }
+  },
+  _ => None,
+}
+
+// Numbers that lie close together are the table's own index, less the
+// smallest.
+fn number_start(cx: Cx, values: Array[(Int, Int)], i: Int, wide: Bool) -> Start {
+  let n = values.len()
+  let sorted = in_order(values, fn(x: (Int, Int)) -> Int { x.0 })
+  let (least, most) = (sorted.at(0).0, sorted.at(sorted.len() - 1).0)
+  // (Half of each, whose difference is always a number.)
+  if most / 2 - least / 2 > n + 2 {
+    let number = fn(c: wasm.Code, x: Int) -> wasm.Code { if wide { fetch(cx, c, i).i64_const(x) } else { fetch(cx, c, i).i32_const(x) } }
+    let equal = fn(c: wasm.Code, x: (Int, Int)) -> wasm.Code { if wide { number(c, x.0).i64_eq() } else { number(c, x.0).i32_eq() } }
+    let less = fn(c: wasm.Code, x: (Int, Int)) -> wasm.Code { if wide { number(c, x.0).i64_lt_s() } else { number(c, x.0).i32_lt_s() } }
+    let found = fn(c: wasm.Code, x: (Int, Int)) -> wasm.Code { c.i32_const(x.1) }
+    return Start { find: fn(c: wasm.Code) -> wasm.Code { search(c, sorted, n, equal, less, found) }, table: each_of(n), otherwise: n, sure: n }
+  }
+  let span = most - least + 1
+  let find = fn(c: wasm.Code) -> wasm.Code {
+    if !wide {
+      return fetch(cx, c, i).i32_const(least).i32_sub()
+    }
+    // Past the table whatever its upper half says.
+    let inside = fetch(cx, c, i).i64_const(least).i64_sub().i64_const(span).i64_lt_u().if_(wasm.OneValue(wasm.type_i32()))
+    fetch(cx, inside, i).i64_const(least).i64_sub().i32_wrap_i64().else_().i32_const(span).end()
+  }
+  Start { find: find, table: sorted.fold(Array.filled(span, n), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.0 - least, x.1) }), otherwise: n, sure: n }
+}
+
+// The number of the one of `names` that the local `i` holds, or `none`: by
+// the length, then by a key, which is the first eight bytes; longer ones
+// with the same key are compared whole.
+fn find_name(cx: Cx, c: wasm.Code, names: Array[(String, Int)], none: Int, i: Int) -> wasm.Code {
+  let length = fn(now: wasm.Code, x: (String, Int)) -> wasm.Code { fetch(cx, now, i).i32_load(str_len).i32_const(x.0.len()) }
+  let same_length = fn(now: wasm.Code, x: (String, Int)) -> wasm.Code {
+    let n = x.0.len()
+    let mine = names.filter(fn(y: (String, Int)) -> Bool { y.0.len() == n })
+    let keyed = fn(code: wasm.Code, y: (String, Int)) -> wasm.Code { key_const(key_load(cx, code, i, n), n, y.0) }
+    let equal = fn(code: wasm.Code, y: (String, Int)) -> wasm.Code { if n <= 4 { keyed(code, y).i32_eq() } else { keyed(code, y).i64_eq() } }
+    let less = fn(code: wasm.Code, y: (String, Int)) -> wasm.Code { if n <= 4 { keyed(code, y).i32_lt_s() } else { keyed(code, y).i64_lt_s() } }
+    let found = fn(code: wasm.Code, y: (String, Int)) -> wasm.Code { if n <= 8 { code.i32_const(y.1) } else { whole_name(cx, code, mine.filter(fn(z: (String, Int)) -> Bool { key_of_name(z.0) == key_of_name(y.0) }), none, i) } }
+    if n == 0 { now.i32_const(x.1) } else { search(now, in_order(mine, fn(y: (String, Int)) -> Int { key_of_name(y.0) }), none, equal, less, found) }
+  }
+  search(c, in_order(names, fn(x: (String, Int)) -> Int { x.0.len() }), none, fn(now: wasm.Code, x: (String, Int)) -> wasm.Code { length(now, x).i32_eq() }, fn(now: wasm.Code, x: (String, Int)) -> wasm.Code { length(now, x).i32_lt_u() }, same_length)
+}
+
+fn whole_name(cx: Cx, c: wasm.Code, names: Array[(String, Int)], none: Int, i: Int) -> wasm.Code {
+  let tried = names.fold(c, fn(now: wasm.Code, x: (String, Int)) -> wasm.Code { fetch(cx, now, i).i32_const(cx.w.statics.texts.get_or(x.0, 0)).call(runtime(cx, "str_eq")).if_(wasm.OneValue(wasm.type_i32())).i32_const(x.1).else_() })
+  names.fold(tried.i32_const(none), fn(now: wasm.Code, _x: (String, Int)) -> wasm.Code { now.end() })
+}
+
+// The key of a name: its first eight bytes as one load gives them, or the
+// first four and the last four, which overlap, as a signed number.
+fn key_of_name(t: String) -> Int = match t.len() {
+  0 | 1 | 2 | 3 => word_of(t, 0, t.len()),
+  4 => half_word(t, 0),
+  5 | 6 | 7 => half_word(t, t.len() - 4) * 4294967296 + word_of(t, 0, 4),
+  _ => word_of(t, 0, 8),
+}
+
+fn key_const(c: wasm.Code, n: Int, t: String) -> wasm.Code = if n <= 4 { c.i32_const(key_of_name(t)) } else { c.i64_const(key_of_name(t)) }
+
+// The key of the string in the local `i`, for names of `n` bytes.
+fn key_load(cx: Cx, c: wasm.Code, i: Int, n: Int) -> wasm.Code {
+  let now = fetch(cx, c, i)
+  match n {
+    1 => now.i32_load8_u(str_bytes),
+    2 => now.i32_load16_u(str_bytes),
+    3 => fetch(cx, now.i32_load16_u(str_bytes), i).i32_load8_u(str_bytes + 2).i32_const(16).i32_shl().i32_or(),
+    4 => now.i32_load(str_bytes),
+    5 | 6 | 7 => fetch(cx, now.i64_load32_u(str_bytes), i).i64_load32_u(str_bytes + n - 4).i64_const(32).i64_shl().i64_or(),
+    _ => now.i64_load(str_bytes),
+  }
+}

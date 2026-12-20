@@ -4494,6 +4494,23 @@ Ordinary builds do not include the shim and pay nothing for it.
     function or in a copy of it expanded into a caller. That was four or five checks
     on the way out for every `?`, `Ok` or not: `bench/`'s `results` takes 11% less
     time (`tests/unheld_locals.rs`).
+  - **A list built front to back** takes no stack. Where the last thing a function does
+    is a constructor (or a struct) whose last field is the function's own call, as in
+    `Cons(x, rest) => Cons(f(x), each(rest, f))`, the function is a loop: the cell is
+    made with that field empty, and the next round fills it ("tail recursion modulo
+    cons"). In such a function a branch that is only the call itself goes round too.
+    Nothing can see the empty field, the order of effects is that of the calls, and to
+    the verifier the function is the recursion. Tracing shows the rounds as one span, the
+    first call's, and a failure names the function once. It stays a recursion, which a
+    long list can exhaust the stack with, where
+    - something is done with the call's value, or it is not in the last field
+    - the last field has a `return`, `break` or `continue` in it
+    - the call lends a value that the function itself owns
+    - a contract of the function is checked at run time
+    - it is a closure, or has a `school` of its own
+    - it runs under `ayu why`
+
+    (`tests/tail_cons.rs`)
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.
@@ -10099,7 +10116,7 @@ shows what makes the language different. The features are then deepened afterwar
        tasks, `Secret`, float literals and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;
      - remaining: those errors and programs, and the rest of what makes a program fast
-       (small structs without a box, a string `match` by table).
+       (small structs without a box).
 
 ## 15. Open questions
 

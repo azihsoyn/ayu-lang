@@ -1,0 +1,572 @@
+// The code of a derived page: for each element, what makes it, what patches
+// it when something it reads changed, and what gives its messages
+// (`std/browser`'s `Part`). It is written as Ayu source, in which
+// `ayu_hole(n)` stands for an expression of the program.
+
+import "parser"
+
+// What writing the page out has made so far.
+struct Made {
+  holes: Array[parser.Expr]
+  // How many elements and loops are numbered.
+  sites: Int
+  // The lists of the state `update` says what it did to (`hints.ayu`): those
+  // the lets follow, and those a `$for` goes through.
+  hinted: Array[Int]
+  // The holes of the lists of loops over a filter kept with its places.
+  placed: Array[(Int, String)]
+}
+
+// An event an element listens to: its name, and what makes its message from
+// `ayu_value`: the message itself if `sure`, or an `Option` of one.
+struct Event {
+  name: String
+  body: String
+  sure: Bool
+}
+
+// An element written out: what it holds, with the expressions of its values,
+// in the environment's names.
+struct El {
+  site: Int
+  tag: String
+  addressed: Bool
+  statics: Array[(String, String)]
+  events: Array[Event]
+  // What each attribute worked out reads, and its expression.
+  attrs: Array[(Int, String)]
+  inside: Array[Child]
+}
+
+// What an element holds.
+enum Child {
+  Fixed(String)
+  // `${x}`: what it reads, `x`, and whether `x` is always text (a `String` or
+  // an `Int`), so it is never drawn as nodes.
+  TextOf(Int, String, Bool)
+  Nodes(Int, String)
+  Inner(El)
+  // A loop: its part.
+  Each(String)
+}
+
+// The names of std/html whose values are events.
+const event_names: Array[String] = ["std/html.On", "std/html.OnInput", "std/html.on_typed", "std/html.OnCheck", "std/html.on_keydown", "std/html.on_form"]
+
+// The elements std/html has a function for, `html.div(attrs, children)`.
+const element_fns: Array[String] = ["div", "span", "p", "h1", "h2", "ul", "li", "button", "label", "input"]
+
+const void_tags: Array[String] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+
+// Whether `s` is written the same in Ayu as `parser.quote` writes it.
+fn literal(s: String) -> Bool = s.to_bytes().to_list().to_array().all(fn(b: Int) -> Bool { b >= 32 && b != 127 && b != 36 && b != 92 && b != 34 })
+
+// HTML's escaping of text and attribute values, as `std/html` does it.
+fn escape_html(s: String) -> String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fn html_name(n: String) -> Option[String] = if n.starts_with("std/html.") { Some(n.replace("std/html.", "")) } else { None }
+
+// `ayu_hole(n)` for `e`, after the `let`s of `view` it uses.
+fn hole(env: Env, m: Made, e: parser.Expr) -> (Made, String) {
+  let used = lets_in(env, m.holes, e, [])
+  var out = ""
+  for (i, l) in env.lets.enumerate() {
+    // (In the environment already, when the lets are.)
+    if used.contains(i) && env.types.is_none() {
+      let ty = l.written.map(fn(t: String) -> String { ": ${t}" }).unwrap_or("")
+      out = out + "let ${l.name}${ty} = ayu_hole(${l.hole})\n "
+    }
+  }
+  (with_hole(m, e), out + "ayu_hole(${m.holes.len()})")
+}
+
+fn with_hole(m: Made, e: parser.Expr) -> Made = Made { holes: m.holes.push(e), sites: m.sites, hinted: m.hinted, placed: m.placed }
+
+// Whether `e` may make events the derived page cannot reach: an event
+// written in it, or a call of a function that makes a page.
+fn has_events(a: About, e: parser.Expr) -> Bool = anywhere(e, fn(x: parser.Expr) -> Bool {
+  match x.kind {
+    parser.ECtor(c, _) => event_names.contains(c) || a.html_fns.contains(c),
+    parser.ECall(c, _) => event_names.contains(c) || a.html_fns.contains(c),
+    parser.EApply(_, _) => true,
+    _ => false,
+  }
+})
+
+// ---------------------------------------------------------------- reading
+
+// An attribute of an element: written once, an event, or worked out.
+enum AttrOf {
+  Static(String, String)
+  On(Event)
+  Value
+}
+
+// The message a function gives of what the event says.
+fn asked(h: String, value: String) -> String = "let ayu_env_make = {\n ${h}\n }\n ayu_env_make(${value})"
+
+fn attr_of(env: Env, m: Made, x: parser.Expr) -> Result[(Made, AttrOf), String] {
+  let unknown = "an attribute of an unknown shape"
+  let of_fn = fn(f: parser.Expr, event: String, value: String) -> (Made, AttrOf) {
+    let (now, h) = hole(env, m, f)
+    (now, On(Event { name: event, body: asked(h, value), sure: true }))
+  }
+  let inner = match x.kind {
+    parser.ECtor("Some", Cons(inner, Nil)) => inner,
+    parser.ECall("std/html.attr_of", _) => return Ok((m, Value)),
+    parser.ECall("std/html.address_of", _) => return Ok((m, Value)),
+    parser.ECall("std/html.value_of", _) => return Ok((m, Value)),
+    _ => return Err(unknown),
+  }
+  match inner.kind {
+    parser.ECtor("std/html.Prop", args) => match args {
+      Cons(parser.Expr { kind: parser.EStr(n), span: _ }, Cons(parser.Expr { kind: parser.EStr(v), span: _ }, Nil)) if literal(n) && literal(v) => Ok((m, Static(n, v))),
+      _ => Ok((m, Value)),
+    },
+    parser.ECall("std/html.attr", _) => Ok((m, Value)),
+    parser.ECtor("std/html.On", args) => match args {
+      Cons(parser.Expr { kind: parser.EStr(event), span: _ }, Cons(msg, Nil)) if literal(event) => {
+        let (now, h) = hole(env, m, msg)
+        Ok((now, On(Event { name: event, body: h, sure: true })))
+      },
+      _ => Err("an event of a name worked out"),
+    },
+    parser.ECtor("std/html.OnInput", Cons(f, Nil)) => Ok(of_fn(f, "input", "ayu_value")),
+    parser.ECall("std/html.on_typed", Cons(f, Nil)) => Ok(of_fn(f, "input", "html.typed(ayu_value)")),
+    parser.ECall("std/html.on_form", Cons(f, Nil)) => Ok(of_fn(f, "submit", "html.form_of(ayu_value)")),
+    parser.ECtor("std/html.OnCheck", Cons(f, Nil)) => Ok(of_fn(f, "change", "ayu_value == \"true\"")),
+    parser.ECall("std/html.on_keydown", Cons(f, Nil)) => {
+      let (now, h) = hole(env, m, f)
+      Ok((now, On(Event { name: "keydown", body: "html.pressed({\n ${h}\n }, ayu_value)", sure: false })))
+    },
+    _ => Err(unknown),
+  }
+}
+
+// Whether the call `e` gives a page's part.
+fn makes_page(a: About, e: parser.Expr) -> Bool = match plain(e).kind {
+  parser.ECall(f, _) => a.html_fns.contains(f) || html_name(f).map(fn(n: String) -> Bool { ["el", "link", "text"].contains(n) || element_fns.contains(n) }).unwrap_or(false),
+  _ => false,
+}
+
+fn typed(x: String, t: String) -> String = "let ayu_typed: ${t} = {\n${x}\n}\nayu_typed"
+
+// The one element `e` of a child written `[e]`.
+fn only(e: parser.Expr) -> Option[parser.Expr] = match e.kind {
+  parser.EList(Cons(x, Nil)) => Some(x),
+  _ => None,
+}
+
+// The markup element `e`, with the elements in it. One that is a loop's
+// body is `addressed` whatever it holds.
+fn element(a: About, env: Env, m: Made, e: parser.Expr, loops: Array[Loop], addressed: Bool) -> Result[(Made, El), String] {
+  let (tag, attrs, parts) = match e.kind {
+    parser.ECall("std/html.element", Cons(t, Cons(attrs, Cons(parts, Nil)))) => match (t.kind, attrs.kind, parts.kind) {
+      (parser.EStr(tag), parser.EList(attrs), parser.EList(parts)) => (tag, attrs, parts),
+      _ => return Err("an element of an unknown shape"),
+    },
+    parser.ECall(n, _) => return Err("${n} in place of an element"),
+    _ => return Err("an element that is not markup"),
+  }
+  let site = m.sites
+  var now = Made { holes: m.holes, sites: site + 1, hinted: m.hinted, placed: m.placed }
+  var named = addressed
+  var statics: Array[(String, String)] = []
+  var events: Array[Event] = []
+  var values: Array[(Int, String)] = []
+  for x in attrs {
+    let (next, of) = attr_of(env, now, x)?
+    now = next
+    match of {
+      Static(n, v) => statics = statics.push((n, v)),
+      On(event) => {
+        named = true
+        events = events.push(event)
+      },
+      Value => {
+        let bits = reads(a, env, x, loops)
+        let (next, h) = hole(env, now, x)
+        now = next
+        named = named || bits != 0
+        values = values.push((bits, typed(h, "Option[html.Attr[${a.msg_type}]]")))
+      },
+    }
+  }
+  var inside: Array[Child] = []
+  let alone = parts.len() == 1
+  for p in parts {
+    let bits = reads(a, env, p, loops)
+    match (only(p), p.kind) {
+      (Some(x), _) => match x.kind {
+        parser.ECtor("std/html.Text", Cons(parser.Expr { kind: parser.EStr(text), span: _ }, Nil)) if literal(text) => inside = inside.push(Fixed(text)),
+        parser.ECtor("std/html.Text", _) => {
+          let (next, h) = hole(env, now, p)
+          now = next
+          named = named || bits != 0
+          inside = inside.push(Nodes(bits, typed(h, "Array[html.Html[${a.msg_type}]]")))
+        },
+        _ => {
+          let (next, inner) = element(a, env, now, x, loops, false)?
+          now = next
+          inside = inside.push(Inner(inner))
+        },
+      },
+      (None, parser.ECall("std/html.each", Cons(list, Cons(f, Nil)))) => {
+        // The loop must be all the element holds: its operations name the
+        // element.
+        if !alone {
+          return Err("a $for beside other content")
+        }
+        named = true
+        let (next, part) = each(a, env, now, list, f, loops)?
+        now = next
+        inside = inside.push(Each(part))
+      },
+      // `${x}`: a text node of its own when `x` is text, which a shape can
+      // hold.
+      (None, parser.ECall("std/html.nodes", Cons(x, Nil))) => {
+        let (next, h) = hole(env, now, x)
+        now = next
+        named = named || bits != 0
+        // A call that gives a page's part may leave its message type to
+        // where it stands (`html.el("b", [], [])`, a `fn badge[M](...) ->
+        // html.Html[M]`): it is said here.
+        let shown = if makes_page(a, x) {
+          "let ayu_part: Array[html.Html[${a.msg_type}]] = html.nodes({\n${h}\n})\nayu_part"
+        } else {
+          h
+        }
+        inside = inside.push(TextOf(bits, shown, always_text(a, x, loops)))
+      },
+      // A value, `$if` or `$match`: worked out again, and the element drawn
+      // again if it is not one text, when what it reads changes. Its events
+      // could not be reached.
+      _ => {
+        if has_events(a, p) {
+          return Err("events inside a value, $if or $match")
+        }
+        let (next, h) = hole(env, now, p)
+        now = next
+        named = named || bits != 0
+        inside = inside.push(Nodes(bits, typed(h, "Array[html.Html[${a.msg_type}]]")))
+      },
+    }
+  }
+  Ok((now, El { site: site, tag: tag, addressed: named, statics: statics, events: events, attrs: values, inside: inside }))
+}
+
+// ---------------------------------------------------------------- writing
+
+// What the code of one part is written with.
+struct Scope {
+  msg: String
+  // How the environment is taken apart, and its type.
+  pat: String
+  ty: Option[String]
+  holes: Array[parser.Expr]
+}
+
+fn names_of(e: parser.Expr, found: Map[String, Bool]) -> Map[String, Bool] {
+  let here = match e.kind {
+    parser.EVar(v) => found.insert(v, true),
+    _ => found,
+  }
+  children(e).fold(here, fn(all: Map[String, Bool], c: parser.Expr) -> Map[String, Bool] { names_of(c, all) })
+}
+
+// The number `s` starts with.
+fn leading(s: String) -> Option[Int] {
+  let b = s.to_bytes()
+  var n = 0
+  var k = 0
+  while k < b.len() && b.at(k) >= 48 && b.at(k) <= 57 {
+    n = n * 10 + b.at(k) - 48
+    k = k + 1
+  }
+  if k > 0 { Some(n) } else { None }
+}
+
+fn in_word(b: Int) -> Bool = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+
+// How `x` takes the environment apart: the names it reads (through its
+// holes), and `_` for the others, so they are not counted. `None` if it
+// reads none.
+fn pat_for(s: Scope, x: String) -> Option[String] {
+  var used: Map[String, Bool] = Map.new()
+  for (i, part) in x.split("ayu_hole(").enumerate() {
+    if i > 0 {
+      match leading(part).and_then(fn(n: Int) -> Option[parser.Expr] { s.holes.get(n) }) {
+        Some(h) => used = names_of(h, used),
+        None => {},
+      }
+    }
+  }
+  let b = s.pat.to_bytes()
+  var out = ""
+  var found = false
+  var k = 0
+  while k < b.len() {
+    var end = k
+    while end < b.len() && in_word(b.at(end)) {
+      end = end + 1
+    }
+    if end > k {
+      let word = s.pat.substring(k, end)
+      found = found || used.contains(word)
+      out = out + (if used.contains(word) { word } else { "_" })
+      k = end
+    } else {
+      out = out + s.pat.substring(k, k + 1)
+      k = k + 1
+    }
+  }
+  if found { Some(out) } else { None }
+}
+
+// `x` where the environment is `e`.
+fn with_env(s: Scope, e: String, x: String) -> String = match pat_for(s, x) {
+  Some(p) => "{\nlet ${p} = ${e}\n${x}\n}",
+  None => "{\n${x}\n}",
+}
+
+// The function `head`, whose body starts by taking the environment `ayu_e`
+// apart for what it reads.
+fn taking(s: Scope, head: String, body: String) -> String = match pat_for(s, body) {
+  Some(p) => "${head}let ${p} = ayu_e\n${body}",
+  None => head + body,
+}
+
+// Whether a patch may draw the element again: something in it may be other
+// than one text.
+fn redrawn(el: El) -> Bool = el.inside.any(fn(c: Child) -> Bool {
+  match c {
+    Nodes(_, _) => true,
+    TextOf(_, _, false) => true,
+    _ => false,
+  }
+})
+
+// The loops' parts.
+fn loop_lets(el: El) -> String = el.inside.enumerate().fold("", fn(out: String, x: (Int, Child)) -> String {
+  match x.1 {
+    Each(part) => out + "let ayu_k${el.site}_${x.0} = ${part}\n",
+    Inner(inner) => out + loop_lets(inner),
+    _ => out,
+  }
+})
+
+// What the element reads, and the loops in it whose reading adds to that.
+fn read_by(el: El) -> (Int, Array[String]) {
+  let own = el.attrs.fold(0, fn(all: Int, x: (Int, String)) -> Int { all.bit_or(x.0) })
+  el.inside.enumerate().fold((own, []), fn(now: (Int, Array[String]), x: (Int, Child)) -> (Int, Array[String]) {
+    match x.1 {
+      TextOf(r, _, _) => (now.0.bit_or(r), now.1),
+      Nodes(r, _) => (now.0.bit_or(r), now.1),
+      Inner(inner) => {
+        let (bits, loops) = read_by(inner)
+        (now.0.bit_or(bits), now.1.concat(loops))
+      },
+      Each(_) => (now.0, now.1.push("ayu_k${el.site}_${x.0}.reads")),
+      Fixed(_) => now,
+    }
+  })
+}
+
+// What makes the element. One that may be drawn again has a function of its
+// own for that, unless it is the part's own (`top`).
+fn create(s: Scope, el: El, key: String, top: Bool) -> String {
+  if !top && redrawn(el) {
+    return "memo = ayu_c${el.site}(ayu_e, at, \"\", memo)\n"
+  }
+  let at = "ayu_at${el.site}"
+  var out = "let ${at} = browser.g_open(${parser.quote(el.tag)}, at, \"${el.site}\", ${el.addressed}, ${key})\n"
+  for (n, v) in el.statics {
+    out = out + "dom_attr(${parser.quote(n)}, ${parser.quote(v)})\n"
+  }
+  for event in el.events {
+    out = out + "dom_attr(\"ayu:on:${event.name}\", \"\")\n"
+  }
+  for (_, x) in el.attrs {
+    out = out + "browser.g_attr({\n${x}\n}, ${at})\n"
+  }
+  for (j, c) in el.inside.enumerate() {
+    out = out + match c {
+      Fixed(t) => "dom_text(${parser.quote(t)})\n",
+      TextOf(_, x, true) => "dom_text(browser.g_str({\n${x}\n}))\n",
+      TextOf(_, x, false) => "match html.text_of({\n${x}\n}) {\nSome(ayu_x) => dom_text(ayu_x)\nNone => {\nlet ayu_n: Array[html.Html[${s.msg}]] = html.nodes({\n${x}\n})\nbrowser.g_nodes(ayu_n)\n}\n}\n",
+      Nodes(_, x) => "browser.g_nodes({\n${x}\n})\n",
+      Inner(inner) => create(s, inner, "\"\"", false),
+      Each(_) => {
+        let loop_at = "${el.site}_${j}"
+        "let ayu_mk${loop_at} = ayu_k${loop_at}.create\nmemo = ayu_mk${loop_at}(ayu_e, at, \"\", memo)\n"
+      },
+    }
+  }
+  out + "dom_close()\nlet _ = ${at}\n"
+}
+
+// The function `name` that makes the element.
+fn create_fn(s: Scope, name: String, el: El) -> String {
+  let head = "let ${name} = fn(${typed_param("ayu_e", s.ty)}, at: String, key: String, memo0: browser.Memo) -> browser.Memo with Dom {\nvar memo = memo0\n"
+  taking(s, head, create(s, el, "key", true) + "memo\n}\n")
+}
+
+// Those of the elements in `el` that may be drawn again, innermost first.
+fn own_creates(s: Scope, el: El) -> String = el.inside.fold("", fn(out: String, c: Child) -> String {
+  match c {
+    Inner(inner) => {
+      let all = out + own_creates(s, inner)
+      if redrawn(inner) { all + create_fn(s, "ayu_c${inner.site}", inner) } else { all }
+    },
+    _ => out,
+  }
+})
+
+// Whether `body` names `at`, and not only a longer name that starts so.
+fn names_at(body: String, at: String) -> Bool {
+  for (i, rest) in body.split(at).enumerate() {
+    if i > 0 && leading(rest).is_none() {
+      return true
+    }
+  }
+  false
+}
+
+// What patches the element, where `outer` is the test its parent made. The
+// part's own element is drawn again by `ayu_create`.
+fn patch(s: Scope, el: El, outer: String, top: Bool) -> String {
+  let (bits, loops) = read_by(el)
+  let cond = ["changed.bit_and(${bits}) != 0"].concat(loops.map(fn(l: String) -> String { "changed.bit_and(${l}) != 0" })).join(" || ")
+  let at = "ayu_at${el.site}"
+  var body = ""
+  for (r, x) in el.attrs {
+    if r != 0 {
+      body = body + "if changed.bit_and(${r}) != 0 {\nbrowser.g_attr_patch(${with_env(s, "e0", x)}, ${with_env(s, "e1", x)}, ${at})\n}\n"
+    }
+  }
+  let holes = redrawn(el)
+  let again = "ayu_redraw${el.site}"
+  let guard = if holes { "!${again} && " } else { "" }
+  if holes {
+    body = body + "var ${again} = false\n"
+  }
+  for (j, c) in el.inside.enumerate() {
+    body = body + match c {
+      Nodes(r, x) if r != 0 => "if ${guard}changed.bit_and(${r}) != 0 {\n${again} = browser.g_hole_patch(${with_env(s, "e0", x)}, ${with_env(s, "e1", x)}, ${at}, ${j})\n}\n",
+      TextOf(r, x, true) if r != 0 => {
+        // Text stays text: compared as what it is, and set (its address
+        // made) only when it changed. (A test the element made already is
+        // not made again.)
+        let now = "changed.bit_and(${r}) != 0"
+        let value = "{\n${x}\n}"
+        let set = "browser.g_set_text(${with_env(s, "e0", value)}, ${with_env(s, "e1", value)}, at, \"${el.site}\", ${j})\n"
+        if !holes && now == cond { set } else { "if ${guard}${now} {\n${set}}\n" }
+      },
+      TextOf(r, x, false) if r != 0 => {
+        let text = "html.text_of({\n${x}\n})"
+        "if ${guard}changed.bit_and(${r}) != 0 {\n${again} = browser.g_text_patch(${with_env(s, "e0", text)}, ${with_env(s, "e1", text)}, ${at}, ${j})\n}\n"
+      },
+      Inner(inner) => {
+        let own = patch(s, inner, cond, false)
+        if holes { "if !${again} {\n${own}}\n" } else { own }
+      },
+      Each(_) => "${if holes { "if !${again} " } else { "" }}{\nlet ayu_fx = ayu_k${el.site}_${j}.patch\nmemo = ayu_fx(e0, e1, changed, at, ${at}, memo)\n}\n",
+      _ => "",
+    }
+  }
+  if holes {
+    let make = if top { "ayu_create" } else { "ayu_c${el.site}" }
+    body = body + "if ${again} {\nmemo = browser.g_replace(${at}, at, memo)\nmemo = ${make}(e1, at, browser.g_key(at), memo)\ndom_close()\n}\n"
+  }
+  let open = if cond == outer { "{\n" } else { "if ${cond} {\n" }
+  // The address is made only where the patch writes to it.
+  let address = if names_at(body, at) { "let ${at} = if at == \"\" { \"${el.site}\" } else { at + \"\\t${el.site}\" }\n" } else { "" }
+  "${open}${address}${body}}\n"
+}
+
+// What gives the message of an event.
+fn message(el: El) -> String {
+  var out = ""
+  if !el.events.is_empty() {
+    out = "if browser.g_here(segs, \"${el.site}\") {\n"
+    for event in el.events {
+      // A message that is always made is returned as it is, not built in a
+      // `Some`, taken apart and built again.
+      let name = parser.quote(event.name)
+      out = out + if event.sure {
+        "if event == ${name} {\nlet ayu_value = said\nreturn Some({\n${event.body}\n})\n}\n"
+      } else {
+        "if event == ${name} {\nmatch {\nlet ayu_value = said\n${event.body}\n} {\nSome(ayu_m) => return Some(ayu_m)\nNone => {}\n}\n}\n"
+      }
+    }
+    out = out + "}\n"
+  }
+  for (j, c) in el.inside.enumerate() {
+    out = out + match c {
+      Inner(inner) => message(inner),
+      Each(_) => "{\nlet ayu_ask = ayu_k${el.site}_${j}.message\nmatch ayu_ask(ayu_e, at, segs, event, said, memo) {\nSome(ayu_m) => return Some(ayu_m)\nNone => {}\n}\n}\n",
+      _ => "",
+    }
+  }
+  out
+}
+
+// The element's shape, which the page makes once and copies; none if it
+// holds something other than texts and such elements.
+fn template(el: El) -> Option[String] {
+  var t = "<${el.tag}"
+  if el.addressed {
+    t = t + " ayu-at=\"${el.site}\""
+  }
+  if !el.events.is_empty() {
+    t = t + " ayu-on=\"${el.events.map(fn(x: Event) -> String { x.name }).join(" ")}\""
+  }
+  for (n, v) in el.statics {
+    t = t + " ${n}=\"${escape_html(v)}\""
+  }
+  for k in 0..el.attrs.len() {
+    t = t + " ayu-a${k}"
+  }
+  t = t + ">"
+  for c in el.inside {
+    t = t + match c {
+      Fixed(x) => escape_html(x),
+      TextOf(_, _, _) => "<!--t-->",
+      Inner(inner) => template(inner)?,
+      _ => return None,
+    }
+  }
+  if void_tags.contains(el.tag) { None } else { Some("${t}</${el.tag}>") }
+}
+
+// What the shape's holes hold.
+fn values(el: El) -> String {
+  let own = el.attrs.fold("", fn(out: String, x: (Int, String)) -> String { out + "acc = acc + browser.g_value({\n${x.1}\n})\n" })
+  el.inside.fold(own, fn(out: String, c: Child) -> String {
+    out + match c {
+      TextOf(_, x, true) => "acc = acc + \"\\u{0}\" + browser.g_str({\n${x}\n})\n",
+      TextOf(_, x, false) => "match browser.g_text_value(html.text_of({\n${x}\n})) {\nSome(ayu_v) => {\nacc = acc + ayu_v\n}\nNone => return \"\\u{2}\"\n}\n",
+      Inner(inner) => values(inner),
+      _ => "",
+    }
+  })
+}
+
+// An element's part written out: the elements it holds that are not loops
+// are written out in its own create, patch, message and values, with their
+// values' expressions where they are used.
+fn part(a: About, env: Env, m: Made, el: El, loops: Array[Loop]) -> String {
+  let (ty, pat) = env_at(a, env, loops)
+  let s = Scope { msg: a.msg_type, pat: pat, ty: ty, holes: m.holes }
+  let (bits, inner) = read_by(el)
+  let all = "let ayu_all = ${bits}${inner.map(fn(l: String) -> String { ".bit_or(${l})" }).join("")}\n"
+  let e = typed_param("ayu_e", ty)
+  let patches = "let ayu_patch = fn(${typed_param("e0", ty)}, ${typed_param("e1", ty)}, changed: Int, at: String, parent: String, memo0: browser.Memo) -> browser.Memo with Dom {\nvar memo = memo0\nlet _ = parent\n${patch(s, el, "", true)}memo\n}\n"
+  let says = taking(s, "let ayu_message = fn(${e}, at: String, segs: Array[String], event: String, said: String, memo: browser.Memo) -> Option[${a.msg_type}] {\n", "${message(el)}let _ = ayu_e\nlet _ = at\nlet _ = memo\nNone\n}\n")
+  let shape = template(el)
+  let held = match shape {
+    Some(_) => taking(s, "let ayu_values = fn(${e}) -> String {\n", "let _ = ayu_e\nvar acc = \"\"\n${values(el)}acc\n}\n"),
+    None => "let ayu_values = fn(${e}) -> String {\nlet _ = ayu_e\n\"\"\n}\n",
+  }
+  "{\n${loop_lets(el)}${own_creates(s, el)}${create_fn(s, "ayu_create", el)}${all}${patches}${says}${held}browser.Part { reads: ayu_all, site: \"${el.site}\", create: ayu_create, patch: ayu_patch, message: ayu_message, template: ${parser.quote(shape.unwrap_or(""))}, values: ayu_values }\n}"
+}

@@ -1,0 +1,95 @@
+// A page written with std/html's functions (`html.div([html.class("a")],
+// [html.text("b")])`), in the shape markup is read into.
+
+import "parser"
+
+fn some_of(e: parser.Expr) -> parser.Expr = at(parser.ECtor("Some", [e].to_list()), e.span)
+
+// `html.name(xs)`, a value of std/html's.
+fn html_ctor(name: String, xs: Array[parser.Expr], span: parser.Span) -> parser.Expr = some_of(at(parser.ECtor("std/html.${name}", xs.to_list()), span))
+
+fn prop(name: String, v: parser.Expr, span: parser.Span) -> parser.Expr = html_ctor("Prop", [at(parser.EStr(name), span), v], span)
+
+// Whether `html.attr` checks the attribute `name`, and may refuse it.
+fn is_checked(name: String) -> Bool {
+  let n = name.to_lower()
+  ["href", "xlink:href", "src", "data", "action", "formaction", "srcdoc"].contains(n) || n.starts_with("on")
+}
+
+// An attribute, as markup has it.
+fn markup_attr(a: parser.Expr, span: parser.Span) -> Option[parser.Expr] {
+  let (f, xs) = match a.kind {
+    parser.ECall(f, xs) => (html_name(f)?, xs.to_array()),
+    _ => return None,
+  }
+  if xs.len() == 1 {
+    let x = xs.at(0)
+    if ["class", "id", "value", "placeholder"].contains(f) {
+      return Some(prop(f, x, span))
+    }
+    return match f {
+      "on_click" => Some(html_ctor("On", [at(parser.EStr("click"), span), x], span)),
+      "on_input" => Some(html_ctor("OnInput", [x], span)),
+      "on_check" => Some(html_ctor("OnCheck", [x], span)),
+      _ => None,
+    }
+  }
+  if xs.len() != 2 {
+    return None
+  }
+  let (x, y) = (xs.at(0), xs.at(1))
+  match f {
+    "attr" => match x.kind {
+      parser.EStr(name) => Some(if is_checked(name) { at(parser.ECtor("Some", [a].to_list()), span) } else { prop(name, y, span) }),
+      _ => None,
+    },
+    "on" => Some(html_ctor("On", [x, y], span)),
+    "on_key" => {
+      let key = at(parser.ECall("std/html.key", [x, y].to_list()), span)
+      Some(some_of(at(parser.ECall("std/html.on_keydown", [key].to_list()), span)))
+    },
+    _ => None,
+  }
+}
+
+// `e` as markup; markup as it is, and `None` for any other expression.
+fn as_markup(e: parser.Expr) -> Option[parser.Expr] {
+  let (n, args) = match e.kind {
+    parser.ECall("std/html.element", _) => return Some(e),
+    parser.ECall(n, args) => (html_name(n)?, args.to_array()),
+    _ => return None,
+  }
+  let (tag, attrs, inside) = if n == "el" && args.len() == 3 {
+    match args.at(0).kind {
+      parser.EStr(t) => (t, args.at(1), Some(args.at(2))),
+      _ => return None,
+    }
+  } else if n == "input" && args.len() == 1 {
+    (n, args.at(0), None)
+  } else if n != "input" && element_fns.contains(n) && args.len() == 2 {
+    (n, args.at(0), Some(args.at(1)))
+  } else {
+    return None
+  }
+  var shown: Array[parser.Expr] = []
+  match attrs.kind {
+    parser.EList(xs) => for a in xs {
+      shown = shown.push(markup_attr(a, e.span)?)
+    },
+    _ => return None,
+  }
+  var parts: Array[parser.Expr] = []
+  match inside.map(fn(x: parser.Expr) -> parser.ExprKind { x.kind }) {
+    Some(parser.EList(cs)) => for c in cs {
+      let node = match c.kind {
+        parser.ECall("std/html.text", Cons(x, Nil)) => at(parser.ECtor("std/html.Text", [x].to_list()), e.span),
+        _ => as_markup(c)?,
+      }
+      parts = parts.push(at(parser.EList([node].to_list()), e.span))
+    },
+    Some(_) => return None,
+    None => {},
+  }
+  let held = [at(parser.EStr(tag), e.span), at(parser.EList(shown.to_list()), e.span), at(parser.EList(parts.to_list()), e.span)]
+  Some(at(parser.ECall("std/html.element", held.to_list()), e.span))
+}

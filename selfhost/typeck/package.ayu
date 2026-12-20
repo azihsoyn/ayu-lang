@@ -13,6 +13,7 @@
 // a project without dependencies gets.
 
 import "parser"
+import "updates"
 
 pub struct LoadError {
   span: parser.Span
@@ -126,6 +127,16 @@ struct Loader {
   // The packages being loaded, outermost first, to report import cycles.
   stack: List[String]
   items: Array[parser.Item]
+  how: Build
+  derived: Option[updates.Derived]
+}
+
+// What a program is loaded for: a page has its updates derived
+// (`selfhost/updates`), and may count what they cost.
+pub enum Build {
+  Plain
+  Page
+  CountingPage
 }
 
 // The standard packages, in `src/std/<name>/<name>.ayu` (read from the repository root).
@@ -133,24 +144,31 @@ fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/brow
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
-pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
+pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs = Ok(load_for(path, Plain)?.0)
+
+// The same, loaded for `how`, and for a page what its updates are.
+pub fn load_for(path: String, how: Build) -> Result[(parser.Program, Option[updates.Derived]), LoadError] with Fs {
   let (dir, files) = match read_dir(path) {
     Ok(names) => (path, ayu_files(path, names, no_span())?),
     Err(_) => (parent(path).unwrap_or(""), [path].to_list()),
   }
-  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
+  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new(), how: how, derived: None }
   let loaded = package(l, "", read_all(files, no_span())?)?
-  Ok(parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? })
+  Ok((parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? }, loaded.derived))
 }
 
 // Loads the package `path` (empty for the main package) from `sources`,
 // after the packages it imports.
 fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[Loader, LoadError] with Fs {
   let outer = l.stack
-  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items }
+  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items, how: l.how, derived: l.derived }
   var items: Array[parser.Item] = Array.new()
   for source in sources {
     let (_, text) = source
+    // (Rust marks what shows one, `src/pii_mark.rs`.)
+    if !is_plain(l.how) && !path.starts_with("std/") && text.contains("PII") {
+      return load_fail(no_span(), "a page of a program that names PII is not built yet")
+    }
     let p = match parser.parse(text) {
       Ok(p) => p,
       Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
@@ -162,8 +180,18 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       items = items.push(it)
     }
   }
+  let derived = if path != "" {
+    None
+  } else {
+    match l.how {
+      Plain => None,
+      Page => Some(updates.add(items.to_list(), now.items, false)),
+      CountingPage => Some(updates.add(items.to_list(), now.items, true)),
+    }
+  }
   let own = if path == "" {
-    add_main_status(add_app_dispatch(items.to_list()))
+    let all = derived.map(fn(d: updates.Derived) -> List[parser.Item] { d.items }).unwrap_or(items.to_list())
+    add_main_status(add_app_dispatch(all))
   } else {
     // Tests run only for the package being tested.
     items.to_list().filter(fn(it: parser.Item) -> Bool {
@@ -177,7 +205,13 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   for it in own {
     all = all.push(it)
   }
-  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all })
+  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all, how: now.how, derived: derived.or(now.derived) })
+}
+
+fn is_plain(how: Build) -> Bool = match how {
+  Plain => true,
+  Page => false,
+  CountingPage => false,
 }
 
 // Loads the package `path`, imported at `at`.
@@ -346,9 +380,26 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     },
     Err(_) => return items,
   }
+  // A page the compiler derived (`selfhost/updates`) is not drawn from
+  // `view`: no handler is looked for in it.
+  let has = fn(name: String) -> Bool {
+    items.to_array().any(fn(i: parser.Item) -> Bool {
+      match i {
+        parser.FnItem(g) => g.name == name,
+        _ => false,
+      }
+    })
+  }
+  let to = if has("ayu_derived_lean") {
+    "std/browser.dispatch_lean"
+  } else if has("ayu_derived_view") {
+    "std/browser.dispatch_derived"
+  } else {
+    "std/browser.dispatch"
+  }
   let body = match f.body.kind {
     parser.ECall(callee, args) => if callee == "dispatch" {
-      parser.Expr { kind: parser.ECall("std/browser.dispatch", args), span: f.body.span }
+      parser.Expr { kind: parser.ECall(to, args), span: f.body.span }
     } else {
       f.body
     },

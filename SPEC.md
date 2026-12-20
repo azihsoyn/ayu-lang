@@ -10242,6 +10242,7 @@ shows what makes the language different. The features are then deepened afterwar
      - done: the code of a program's functions (`selfhost/codegen`), for programs without
        tasks, `Secret` and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;
+     - done: the updates of a page, derived from its source (`selfhost/updates`, §10.4);
      - remaining: those errors and programs, and the rest of what makes a program fast.
 
 ## 15. Open questions

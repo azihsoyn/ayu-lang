@@ -1,6 +1,6 @@
 // The steps of `src/perceus.rs` that only change the shape of a body, so
 // that more of its reads can be moves: `read_fields`, `keep_before_exits`,
-// `defer_reads` and `store_before`; and, last of all, `add_reuse`.
+// `defer_reads` with `store_before`; and, last of all, `add_reuse`.
 
 import "ir"
 import "typeck"
@@ -133,6 +133,9 @@ fn keep_before_exits(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty],
       _ => false,
     }
   }
+  if until == 0 {
+    return (now, done)
+  }
   store_first(now, done, xs, put, fn(k: Int, a: ir.Expr) -> Bool { k < until && !stays(k, a) })
 }
 
@@ -140,17 +143,28 @@ fn keep_before_exits(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty],
 // too, as in `a.set(i, a.at(i) + 1)`: the arguments that are not variables
 // are stored first, and the variables read when the call is made. Where
 // another argument assigns one, nothing changes.
+//
+// (`store_before` is done on the way: what it changes inside an argument is
+// nothing that this looks at.)
 fn defer_reads(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
-  let (now, done) = ir.rewrite(e, locals, defer_reads)
+  let (inside, done) = ir.rewrite(e, locals, defer_reads)
+  let (now, deferred) = defer_here(inside, done)
+  (now, store_before(deferred))
+}
+
+fn defer_here(now: Array[typeck.Ty], done: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
   let counts = match done.kind {
     ir.ECall(_, _) => true,
     ir.EBuiltin(_, _) => true,
     ir.EOp(name, _, _) => name == "ArraySet" || name == "ArrayPush",
     _ => false,
   }
+  if !counts {
+    return (now, done)
+  }
   let (xs, put) = match operands(done) {
-    Some(found) if counts => found,
-    _ => return (now, done),
+    Some(found) => found,
+    None => return (now, done),
   }
   let elsewhere = fn(f: fn(ir.Expr, Int) -> Bool) -> Bool {
     xs.enumerate().any(fn(a: (Int, ir.Expr)) -> Bool {
@@ -175,29 +189,27 @@ fn reads_local(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool { 
 
 // Where a variable is given a call whose arguments were stored first
 // (`x = { t = g(y); f(y, t) }`), stores them before the variable, which then
-// has the call itself.
-fn store_before(e: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
-  match x.kind {
-    ir.EBlock(stmts, tail) => {
-      var out: Array[ir.Expr] = []
-      for st in stmts {
-        match first_stored(st) {
-          Some((before, set)) => {
-            for b in before {
-              out = out.push(b)
-            }
-            out = out.push(set)
-          },
-          None => {
-            out = out.push(st)
-          },
-        }
+// has the call itself. Only in `x`, not in what is inside its statements.
+fn store_before(x: ir.Expr) -> ir.Expr = match x.kind {
+  ir.EBlock(stmts, tail) if stmts.any(fn(st: ir.Expr) -> Bool { first_stored(st).is_some() }) => {
+    var out: Array[ir.Expr] = []
+    for st in stmts {
+      match first_stored(st) {
+        Some((before, set)) => {
+          for b in before {
+            out = out.push(b)
+          }
+          out = out.push(set)
+        },
+        None => {
+          out = out.push(st)
+        },
       }
-      with_kind(x, ir.EBlock(out.to_list(), tail))
-    },
-    _ => x,
-  }
-})
+    }
+    with_kind(x, ir.EBlock(out.to_list(), tail))
+  },
+  _ => x,
+}
 
 fn first_stored(st: ir.Expr) -> Option[(List[ir.Expr], ir.Expr)] = match st.kind {
   ir.ESet(i, value) => match value.kind {

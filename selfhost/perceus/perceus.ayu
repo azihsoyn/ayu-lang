@@ -58,9 +58,9 @@ fn received(numbers: List[Int]) -> List[Int] {
 
 fn with_moves(params: Array[Array[Bool]], before: ir.Fn) -> ir.Fn {
   // What `ensures` reads stays live to the end.
-  let (a, kept) = keep_before_exits(before.locals, before.body)
+  let (a, kept) = if leaves(before.body) { keep_before_exits(before.locals, before.body) } else { (before.locals, before.body) }
   let (locals, deferred) = defer_reads(a, kept)
-  let f = with_body(before, locals, store_before(deferred), before.needs, before.promises)
+  let f = with_body(before, locals, deferred, before.needs, before.promises)
   let n = locals.len()
   let read = f.promises.fold(nothing_live(n), with_reads)
   let exit = match f.result_at {

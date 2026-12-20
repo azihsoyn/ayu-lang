@@ -1,6 +1,6 @@
 // How values are laid out, and the functions that drop them: one for each
 // type whose values are counted, and one for each closure that drops what it
-// captured. They are those of `src/codegen.rs` for a module without threads.
+// captured. They are those of `src/codegen.rs`.
 
 import "ir"
 import "typeck"
@@ -31,6 +31,7 @@ fn key_of(t: typeck.Ty) -> String = match t {
   typeck.TyChar => "c",
   typeck.TyBool => "b",
   typeck.TyStr => "s",
+  typeck.TyAdt(a, Nil) => "${a}[]",
   typeck.TyAdt(a, args) => "${a}[${args.map(key_of).join(",")}]",
   typeck.TyFn(_, _, _) => "fn",
   typeck.TyEff(_) => "e",
@@ -63,6 +64,8 @@ const closure_env: Int = 8
 const array_type: Int = 6
 
 const result_type: Int = 5
+
+const task_type: Int = 0
 
 // The type of an array's elements, and how many bytes one takes as a power
 // of two: 0 for those of `Bytes` and for a `Bool`, 2 for a `Float32`.
@@ -105,6 +108,14 @@ pub struct Drops {
   pointer_type: Int
   // The functions that mark what a `Secret` holds (`wipe.ayu`).
   marks: Map[String, Int]
+  // In a module with threads, where counts change atomically: `ayu.free`,
+  // and the function that drops a task of any type.
+  shared: Option[(Int, Int)]
+}
+
+fn is_task(t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => a == task_type,
+  _ => false,
 }
 
 // The counted types among `from`, and those that their values hold.
@@ -146,7 +157,19 @@ fn counted_under(g: typeck.Globals, from: List[typeck.Ty], wanted: fn(typeck.Ty)
   out.sort_by(fn(a: (String, typeck.Ty), b: (String, typeck.Ty)) -> Int { a.0.compare(b.0) }).map(fn(x: (String, typeck.Ty)) -> typeck.Ty { x.1 })
 }
 
-fn drop_number(d: Drops, t: typeck.Ty) -> Int = d.first + d.numbers.get_or(key_of(t), 0)
+fn drop_number(d: Drops, t: typeck.Ty) -> Int = match d.shared {
+  Some((_, task)) if is_task(t) => task,
+  _ => d.first + d.numbers.get_or(key_of(t), 0),
+}
+
+// Takes one reference from the object, and returns from the function unless
+// it was the last. Another thread may do the same at the same time: only the
+// one that takes the count from 1 to 0 goes on.
+fn let_go_shared(c: wasm.Code, object: Int) -> wasm.Code {
+  let count = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub() }
+  let static = count(c).i32_atomic_load(hdr_rc).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+  count(static).i32_const(1).i32_atomic_rmw_sub(hdr_rc).i32_const(1).i32_gt_s().if_(wasm.NoValue).return_().end()
+}
 
 // The function that drops one reference to a `t`: at the last, what the
 // object holds is dropped and its memory freed. The last field of the
@@ -160,18 +183,20 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
     c = c.loop_(wasm.NoValue)
   }
   c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
-  c = c.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
   let one_less = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc) }
-  if again {
+  let counted = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count) }
+  if d.shared.is_some() {
+    c = let_go_shared(c, object).i32_const(0).local_set(next)
+  } else if again {
     // Static objects are as common as others (the `Nil` at the end of each
     // list, the leaves of a tree): they are asked for first.
-    c = c.i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+    c = counted(c).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
     c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).return_().end()
     c = c.i32_const(0).local_set(next)
   } else {
     // Most objects have one reference: one test for those. Of the others, a
     // static one has a count below 0, which stays.
-    c = c.i32_const(1).i32_ne().if_(wasm.NoValue)
+    c = counted(c).i32_const(1).i32_ne().if_(wasm.NoValue)
     c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).end().return_().end()
   }
   var paged = false
@@ -221,10 +246,18 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       }
     },
   }
-  if d.marks.contains(key_of(t)) {
-    c = wipe_marked(c, object)
+  match d.shared {
+    // The allocator's lists are behind a lock.
+    Some((free, _)) => {
+      c = c.local_get(object).call(free)
+    },
+    None => {
+      if d.marks.contains(key_of(t)) {
+        c = wipe_marked(c, object)
+      }
+      c = free_object(c, paged, object, count, page)
+    },
   }
-  c = free_object(c, paged, object, count, page)
   if again {
     c = c.local_get(next).local_set(object).br(0).end()
   }

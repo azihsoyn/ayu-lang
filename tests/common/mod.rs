@@ -12,6 +12,24 @@ pub fn wasm(src: &str) -> Vec<u8> {
     wasm
 }
 
+/// The module that the code generator written in Ayu makes of `src`.
+pub fn by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
+    std::fs::write(&file, src).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["run", "selfhost/codegen", "--", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    assert!(!text.starts_with("error"), "{text}");
+    text.split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
 pub fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
     run(&wasm(src), name, args, false).unwrap().0
 }

@@ -264,24 +264,6 @@ fn what_a_secret_held_is_zeros_once_freed() {
     each_case(&wasm(PROGRAM));
 }
 
-/// The module that the code generator written in Ayu makes of `src`.
-fn by_selfhost(name: &str, src: &str) -> Vec<u8> {
-    let file = std::env::temp_dir().join(format!("ayu-secret-{name}-{}.ayu", std::process::id()));
-    std::fs::write(&file, src).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["run", "selfhost/codegen", "--", file.to_str().unwrap()])
-        .output()
-        .unwrap();
-    std::fs::remove_file(&file).unwrap();
-    let text = String::from_utf8(output.stdout).unwrap();
-    assert!(output.status.success(), "{text}");
-    assert!(!text.starts_with("error"), "{text}");
-    text.split_whitespace()
-        .map(|n| n.parse().unwrap())
-        .collect()
-}
-
 /// The same from the compiler written in Ayu, which has no names for a
 /// program without a `Secret` either.
 #[test]
@@ -298,7 +280,9 @@ fn what_a_secret_held_is_zeros_once_freed_from_the_selfhost() {
 
 #[test]
 fn what_a_secret_held_is_zeros_once_freed_with_threads() {
-    each_case(&wasm(&format!("{PROGRAM}{THREADS}")));
+    let src = format!("{PROGRAM}{THREADS}");
+    each_case(&wasm(&src));
+    each_case(&by_selfhost("threads", &src));
 }
 
 /// The tuples and structs an array holds are wiped themselves, not only the

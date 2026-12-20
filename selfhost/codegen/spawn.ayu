@@ -1,0 +1,316 @@
+// Tasks in a function's code: `spawn`, `school`, and the methods of a task;
+// and the function that a task's thread runs. They are those of
+// `src/codegen.rs`.
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// What a module with tasks has.
+struct Crew {
+  // The functions that run as tasks. A task's object says which by its place
+  // here.
+  order: Array[Int]
+  waits: Waits
+  // The host's function that starts a thread.
+  start: Int
+}
+
+// The globals of the running thread: its task, and the deadline of the tasks
+// that it starts now, or 0. They come after the log level's.
+const task_global: Int = 6
+
+const deadline_global: Int = 7
+
+// The largest shared memory, in pages of 64 KiB (1 GiB).
+const most_shared_pages: Int = 16384
+
+const trapped: String = "the task stopped on a Wasm trap (such as running out of stack)"
+
+// What a task does that there is code for.
+fn known_task(name: String) -> Bool = ["cancelled false", "cancelled true", "school", "join", "cancel", "settle", "failure"].contains(name)
+
+fn uses_threads(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
+  ir.has(e, fn(x: ir.Expr) -> Bool {
+    match x.kind {
+      ir.ESpawn(_, _, _) => true,
+      // (Without tasks, nothing is cancelled.)
+      ir.ETask(name, _, _) => !name.starts_with("cancelled"),
+      _ => false,
+    }
+  })
+})
+
+fn tells_failures(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
+  ir.has(e, fn(x: ir.Expr) -> Bool {
+    match x.kind {
+      ir.ETask("failure", _, _) => true,
+      _ => false,
+    }
+  })
+})
+
+fn spawned_in(fs: Array[ir.Fn]) -> Array[Int] = fs.fold([], fn(all: Array[Int], f: ir.Fn) -> Array[Int] {
+  ir.each(f.body, all, fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
+    match x.kind {
+      ir.ESpawn(g, _, _) if !now.contains(g) => now.push(g),
+      _ => now,
+    }
+  })
+})
+
+// Whether a function has a school to end: only a `spawn`, a `school` block
+// or a task given to it puts a task in one.
+fn has_school(f: ir.Fn) -> Bool = ir.has(f.body, fn(x: ir.Expr) -> Bool {
+  is_task(x.ty) || match x.kind {
+    ir.ETask("school", _, _) => true,
+    _ => false,
+  }
+})
+
+// The local with the list of the function's own school: the scratch one
+// before the caller's log level.
+fn own_school(w: Whole, f: ir.Fn, scratch: Int) -> Option[Int] = if w.crew.is_some() && has_school(f) { Some(scratch + scratch_types().len() - 2) } else { None }
+
+fn thread_type() -> wasm.FuncType = wasm.FuncType { params: [wasm.type_i32(), wasm.type_i32()], results: [] }
+
+// What every module with tasks asks of its host.
+fn thread_host() -> Map[String, wasm.FuncType] {
+  let i = wasm.type_i32()
+  Map.new().insert("ThreadSpawn", wasm.FuncType { params: [i], results: [i] }).insert("WakeAll", wasm.FuncType { params: [], results: [i] })
+}
+
+fn host_number(hosts: Array[String], name: String) -> Int = hosts.enumerate().find(fn(x: (Int, String)) -> Bool { x.1 == name }).map(fn(x: (Int, String)) -> Int { x.0 }).unwrap_or(0)
+
+// ---------------------------------------------------------------- schools
+
+// Waits for the tasks of the list in local `list`, with the school's result
+// of type `t` on the stack, if it has one.
+fn end_school(cx: Cx, c: wasm.Code, list: Int, t: typeck.Ty) -> wasm.Code {
+  let (small, wide) = (cx.scratch, cx.scratch + 3)
+  // A task that is the result is not waited for: it goes to the caller's.
+  let ended = fn(x: wasm.Code, keeps: Bool) -> wasm.Code {
+    let given = x.local_get(list)
+    (if keeps { given.local_get(small) } else { given.i32_const(0) }).call(runtime(cx, "school_end"))
+  }
+  match t {
+    typeck.TyInt => ended(c.local_set(wide), false).local_get(wide),
+    typeck.TyFloat => ended(c.i64_reinterpret_f64().local_set(wide), false).local_get(wide).f64_reinterpret_i64(),
+    typeck.TyFloat32 => ended(c.i32_reinterpret_f32().local_set(small), false).local_get(small).f32_reinterpret_i32(),
+    _ if has_value(t) => ended(c.local_set(small), is_task(t)).local_get(small),
+    _ => ended(c, false),
+  }
+}
+
+// The end of a function's own school, before it returns.
+fn end_own_school(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.school_list {
+  Some(_) => match own_school(cx.w, cx.w.p.funcs.at(cx.f), cx.scratch) {
+    Some(own) => end_school(cx, c, own, t),
+    None => c,
+  },
+  None => c,
+}
+
+// Puts the task on the stack, if it is in no school, in this one.
+fn adopted(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.school_list {
+  Some(list) if is_task(t) => {
+    let keep = cx.scratch
+    c.local_tee(keep).local_get(list).call(runtime(cx, "adopt")).local_set(list).local_get(keep)
+  },
+  _ => c,
+}
+
+// With a deadline, the tasks started in the block, and those they start, take
+// the earlier of it and the one the thread had, until the block ends.
+fn school_block(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
+  let list = cx.locals.at(tmps.at(0))
+  let body = xs.at(0)
+  let timed = if tmps.len() > 1 {
+    let (saved, at) = (cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
+    let own = expr(cx, c.global_get(deadline_global).local_set(saved), xs.at(1)).local_set(at).local_get(saved).local_get(at)
+    let earlier = own.local_get(saved).i64_eqz().i32_eqz().local_get(saved).local_get(at).i64_lt_s().i32_and()
+    earlier.select_().global_set(deadline_global)
+  } else {
+    c
+  }
+  let ended = end_school(cx, expr(in_school(cx, list), timed.i32_const(0).local_set(list), body), list, body.ty)
+  let back = if tmps.len() > 1 { ended.local_get(cx.locals.at(tmps.at(1))).global_set(deadline_global) } else { ended }
+  adopted(cx, back, body.ty)
+}
+
+// ------------------------------------------------------------------ tasks
+
+fn spawned(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Code = match (cx.w.crew, cx.school_list) {
+  (Some(crew), Some(list)) => {
+    let t = cx.locals.at(tmp)
+    let size = task_args + ir.slot() * xs.len()
+    // The task's state, result and links start at zero, and the memory may
+    // be a freed object's.
+    var s = c.local_get(list).call(runtime(cx, "school_prune")).local_set(list)
+    s = s.i32_const(size).call(runtime(cx, "alloc")).local_set(t).local_get(t).i32_const(0).i32_const(size).memory_fill()
+    // References: the spawn's value, the school's list, and the thread that
+    // runs the task, until it ends.
+    s = s.local_get(t).i32_const(header_bytes).i32_sub().i32_const(3).i32_store(hdr_rc)
+    // The task that starts it (0 in the main thread), through which a
+    // cancellation reaches it. The new task holds a reference to it.
+    s = s.local_get(t).global_get(task_global).i32_store(task_parent)
+    s = s.global_get(task_global).call(runtime(cx, "dup")).drop()
+    if crew.waits.deadlines {
+      s = s.local_get(t).global_get(deadline_global).i64_store(task_deadline)
+    }
+    s = s.local_get(t).global_get(log_global).i32_store(task_log)
+    s = s.local_get(t).i32_const(place_of(crew, g)).i32_store(task_case)
+    for (i, x) in xs.enumerate() {
+      s = store(expr(cx, s.local_get(t), x), x.ty, task_args + ir.slot() * i)
+    }
+    // The list's first task says when the school walks it next
+    // (`school_prune_function`), and this one is the first now: one spawn
+    // fewer to go. A list that was empty has no failed task.
+    s = s.local_get(list).if_(wasm.NoValue)
+    s = s.local_get(t).local_get(list).i32_load(task_budget).local_get(list).i32_load(task_budget).i32_const(0).i32_ne().i32_sub().i32_store(task_budget)
+    s = s.local_get(t).local_get(list).i32_load(task_seen).i32_store(task_seen)
+    s = s.else_()
+    s = s.local_get(t).i32_const(prune_every).i32_store(task_budget)
+    s = s.local_get(t).i32_const(0).i32_atomic_load(failures).i32_store(task_seen)
+    s = s.end()
+    s = s.local_get(t).local_get(list).i32_store(task_next).local_get(t).local_set(list)
+    // A negative number means that the host could not start a thread.
+    s = ask_host(s, crew.waits).local_get(t).call(crew.start).i32_const(0).i32_lt_s().if_(wasm.NoValue).unreachable().end()
+    s.local_get(t)
+  },
+  _ => c.unreachable(),
+}
+
+fn place_of(crew: Crew, g: Int) -> Int = crew.order.enumerate().find(fn(x: (Int, Int)) -> Bool { x.1 == g }).map(fn(x: (Int, Int)) -> Int { x.0 }).unwrap_or(0)
+
+fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code = match name {
+  "school" => school_block(cx, c, tmps, xs),
+  "join" if tmps.len() > 1 => join(cx, c, tmps, xs),
+  "join" => {
+    let t = cx.locals.at(tmps.at(0))
+    result_of(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs.at(0).ty)
+  },
+  "cancel" => {
+    let t = cx.locals.at(tmps.at(0))
+    drop_value(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "cancel")).local_get(t), xs.at(0).ty)
+  },
+  "settle" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code { x.call(runtime(cx, "task_settle")).i64_extend_i32_u() }),
+  // The text of the failed site, or a general one for a site that the table
+  // does not have.
+  "failure" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code {
+    let site = cx.scratch + 1
+    let found = x.i32_load(task_site).local_tee(site).i32_const(0).local_get(site).i32_const(cx.w.statics.sites).i32_le_u().select_()
+    found.i32_const(4).i32_mul().i32_load(cx.w.statics.failures)
+  }),
+  // `cancelled()`; without tasks, nothing is cancelled.
+  _ => if cx.w.crew.is_some() { c.call(runtime(cx, "cancelled")) } else { c.i32_const(0) },
+}
+
+// The result of the task in local `t`, which has ended. The task keeps it, so
+// it may be asked again, and is dropped here.
+fn result_of(cx: Cx, c: wasm.Code, t: Int, is: typeck.Ty, task: typeck.Ty) -> wasm.Code {
+  let held = dup(cx, load(c.local_get(t), is, task_result), is)
+  adopted(cx, drop_value(cx, held.local_get(t), task), is)
+}
+
+// `Ok(...)` of the task's result, or the `Err` if the running task was
+// cancelled first.
+fn join(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
+  let (t, value, object) = (cx.locals.at(tmps.at(0)), tmps.at(1), cx.locals.at(tmps.at(2)))
+  let task = xs.at(0)
+  let is = cx.tys.at(value)
+  let stopped = expr(cx, c, task).local_tee(t).call(runtime(cx, "task_join")).if_(wasm.OneValue(wasm.type_i32()))
+  let err = expr(deeper(cx, 1), drop_value(cx, stopped.local_get(t), task.ty), xs.at(1))
+  let got = result_of(cx, err.else_(), t, is, task.ty)
+  let kept = if has_value(is) { put(cx, got, value) } else { got }
+  let made = allocate(cx, kept, ir.field_base(Some(0)) + ir.slot(), object).local_tee(object).i32_const(0).i32_store(0)
+  let filled = if has_value(is) { store(fetch(cx, made.local_get(object), value), is, ir.field_base(Some(0))) } else { made }
+  filled.local_get(object).end()
+}
+
+// `ayu.drop[Task](task)`: at the last reference, drops the result of a task
+// that has finished, whose type follows from the function that it ran, and
+// the reference to the task that started it.
+fn task_drop_function(p: ir.Program, d: Drops, order: Array[Int]) -> (wasm.Code, Array[Int]) {
+  let (task, parent) = (0, 1)
+  let (free, own) = d.shared.unwrap_or((0, 0))
+  var s = wasm.no_code().local_get(task).i32_eqz().if_(wasm.NoValue).return_().end()
+  s = let_go_shared(s, task).local_get(task).i32_atomic_load(task_state).i32_const(1).i32_eq().if_(wasm.NoValue)
+  for (case, g) in order.enumerate() {
+    let ret = p.funcs.at(g).ret
+    if ir.managed(ret) {
+      s = s.local_get(task).i32_load(task_case).i32_const(case).i32_eq().if_(wasm.NoValue)
+      s = s.local_get(task).i32_load(task_result).call(drop_number(d, ret)).end()
+    }
+  }
+  s = s.end().local_get(task).i32_load(task_parent).local_set(parent).local_get(task).call(free).local_get(parent).call(own)
+  (s.end(), [wasm.type_i32()])
+}
+
+// `wasi_thread_start(tid, task)`: runs the task's function with its
+// arguments, keeps what it gives, says that the task has ended and wakes who
+// waits for it.
+fn thread_start(w: Whole, order: Array[Int]) -> (wasm.Code, Array[Int]) {
+  let (task, cache, head, cell, object, size) = (1, 2, 3, 4, 5, 6)
+  let of = fn(name: String) -> Int { w.named.get_or(name, 0) }
+  var s = enter_cache(wasm.no_code().local_get(task).global_set(task_global), of("alloc"), cache, head)
+  // The tasks it starts are cancelled at its deadline too, and it logs as the
+  // call that started it would.
+  s = s.local_get(task).i64_load(task_deadline).global_set(deadline_global)
+  s = s.local_get(task).i32_load(task_log).global_set(log_global)
+  // A failure in the task is caught here, for who waits for it.
+  s = s.block(wasm.NoValue).try_table(wasm.NoValue, fail_tag, 0)
+  for (case, g) in order.enumerate() {
+    let f = w.p.funcs.at(g)
+    s = s.local_get(task).i32_load(task_case).i32_const(case).i32_eq().if_(wasm.NoValue)
+    // The address for the result.
+    s = s.local_get(task)
+    for (i, t) in f.locals.take(f.params).enumerate() {
+      if has_value(t) {
+        s = load(s.local_get(task), t, task_args + ir.slot() * i)
+      }
+    }
+    s = store(s.call(w.at.at(g)), f.ret, task_result).end()
+  }
+  let ended = fn(x: wasm.Code) -> wasm.Code {
+    let woken = x.local_get(task).i32_const(-1).memory_atomic_notify(task_state).drop()
+    let dropped = woken.local_get(task).call(drop_number(w.drops, typeck.TyAdt(task_type, Nil)))
+    leave_cache(give_back(dropped, cell, object, size, true), cache, head)
+  }
+  s = ended(s.local_get(task).i32_const(1).i32_atomic_store(task_state)).return_().end().end()
+  // The task failed.
+  s = s.local_get(task).global_get(fail_site).i32_store(task_site)
+  s = s.local_get(task).global_get(fail_left).i64_store(task_left)
+  s = s.local_get(task).global_get(fail_left + 1).i64_store(task_right)
+  s = s.local_get(task).i32_const(2).i32_atomic_store(task_state)
+  s = s.i32_const(0).i32_const(1).i32_atomic_rmw_add(failures).drop()
+  let i = wasm.type_i32()
+  (ended(s).end(), [i, wasm.type_i64(), i, i, i])
+}
+
+// --------------------------------------------------------------- failures
+
+// What a line of `ayu:sites` says of a failure, as `failure_text` of
+// src/codegen.rs does.
+fn failure_text(line: String) -> String {
+  let parts = line.trim().split("\t")
+  let at = fn(i: Int) -> String { parts.get(i).unwrap_or("") }
+  let (func, text, place) = (at(1), at(4), "${at(2)}:${at(3)}")
+  let name = if func.starts_with("test:") { "test \"${func.substring(5, func.len())}\"" } else { "'${func}'" }
+  match at(0) {
+    // A struct's invariant, which the function named for it requires.
+    "requires" if func.starts_with("invariant ") => "invariant failed at ${place}: a '${func.substring(10, func.len())}' was built that breaks ${text}",
+    "requires" => "precondition failed at ${place}: '${func}' requires ${text}; the caller passed arguments that break it",
+    "ensures" => "postcondition failed at ${place}: ${name} ensures ${text}, but its result breaks it",
+    "assert" => "assertion failed at ${place} in ${name}",
+    "divide" => "division by zero at ${place} in ${name}",
+    "overflow" => "integer overflow in `${text}` at ${place} in ${name}",
+    "shift" => "shift out of range in `${text}` at ${place} in ${name}",
+    _ => "reached the unfinished hole ${text} in ${name} at ${place}; fill it in (`ayu check` shows what it needs)",
+  }
+}
+
+test "the texts of failures" {
+  assert_eq(failure_text("divide\tf\t3\t7\t/\n"), "division by zero at 3:7 in 'f'")
+  assert_eq(failure_text("overflow\ttest:sums\t3\t7\t+\n"), "integer overflow in `+` at 3:7 in test \"sums\"")
+}

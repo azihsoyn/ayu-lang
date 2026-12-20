@@ -33,6 +33,11 @@ fn host_name(name: String) -> Option[(String, String)] {
     "RsaVerify" => ("ayu:crypto", "rsa_verify_sha256"),
     "EcdsaVerify" => ("ayu:crypto", "ecdsa_p256_verify_sha256"),
     "RsaSign" | "CryptoTake" | "Crc32Update" => ("ayu:crypto", snake(name)),
+    // For tasks: a deadline's time, whether it has passed, a thread, and what
+    // wakes every thread that waits.
+    "ClockDeadline" | "ClockPassed" => after_prefix(name, "Clock", "ayu:clock"),
+    "ThreadSpawn" => ("wasi", "thread-spawn"),
+    "WakeAll" => ("greent", "wake_all"),
     "ClockNow" | "ClockMonotonic" | "ClockSleep" | "ClockUnique" => after_prefix(name, "Clock", "ayu:clock"),
     "RandomBits" => after_prefix(name, "Random", "ayu:random"),
     _ => match [("Env", "ayu:env"), ("Fs", "ayu:fs"), ("Db", "ayu:db"), ("Dom", "ayu:dom"), ("Process", "ayu:process"), ("Signal", "ayu:signal"), ("Test", "ayu:test")].find(fn(p: (String, String)) -> Bool { name.starts_with(p.0) }) {
@@ -90,11 +95,21 @@ fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) 
       // `std/config` cuts a `Secret` out of what the environment gives.
       if name == "EnvTake" && cx.w.drops.marks.contains(key_of(typeck.TyStr)) { mark_object(text, cx.scratch) } else { text }
     },
-    Cons(conn, _) if name == "Read" || name == "ReadBytes" => read_from(cx, expr(cx, c, conn), f, name == "Read"),
+    Cons(conn, _) if name == "Read" || name == "ReadBytes" => read_from(cx, expr(cx, c, conn), f, name),
     _ if name == "DomValue" => asked(cx, c, f, read_most),
     _ if name == "NetError" => asked(cx, c, f, error_room),
-    _ => call(cx, c, e, f, xs),
+    _ => {
+      let given = given(cx, c, e, xs)
+      after_call(cx, parked(cx, given.0, name).call(f), given.1)
+    },
   }
+}
+
+// Before a call that may wait long: a task's thread gives back the memory
+// that it kept because it was busy.
+fn parked(cx: Cx, c: wasm.Code, name: String) -> wasm.Code = match name {
+  "Accept" | "TlsAccept" | "ClockSleep" | "TermRead" | "Read" | "ReadBytes" if cx.w.crew.is_some() => c.call(runtime(cx, "give_back")),
+  _ => c,
 }
 
 // Where the text of a string starts, or the elements of `Bytes`.
@@ -114,11 +129,12 @@ fn taken(cx: Cx, c: wasm.Code, f: Int, text: Bool) -> wasm.Code {
 
 // The host fills an object with what comes from the connection on the stack,
 // and gives its length.
-fn read_from(cx: Cx, c: wasm.Code, f: Int, text: Bool) -> wasm.Code {
+fn read_from(cx: Cx, c: wasm.Code, f: Int, name: String) -> wasm.Code {
+  let text = name == "Read"
   let (made, conn) = (cx.scratch, cx.scratch + 1)
   let kept = made_for(cx, c.local_set(conn), wasm.no_code().i32_const(read_most), text).local_set(made)
   let room = if text { kept } else { kept.local_get(made).i32_const(read_most).i32_store(arr_cap) }
-  let called = room.local_get(made).local_get(conn).local_get(made).i32_const(contents(text)).i32_add().i32_const(read_most).call(f)
+  let called = parked(cx, room.local_get(made).local_get(conn).local_get(made).i32_const(contents(text)).i32_add().i32_const(read_most), name).call(f)
   called.i32_store(if text { str_len } else { arr_len }).local_get(made)
 }
 
@@ -136,6 +152,6 @@ test "the names of the host's functions" {
   assert_eq(host_name("FsTakeBytes"), Some(("ayu:fs", "take_bytes")))
   assert_eq(host_name("CloseListener"), Some(("ayu:net", "close_listener")))
   assert_eq(host_name("SignalCancelOnStop"), Some(("ayu:signal", "cancel_on_stop")))
-  assert_eq(host_name("ClockDeadline"), None)
+  assert_eq(host_name("ThreadSpawn"), Some(("wasi", "thread-spawn")))
   assert_eq(host_name("LogLevel"), None)
 }

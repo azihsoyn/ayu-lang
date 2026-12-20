@@ -72,7 +72,7 @@ fn mark_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
   let (object, next, kind) = (0, 1, 2)
   var c = wasm.no_code().loop_(wasm.NoValue)
   c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
-  c = header_of(c, object).i32_load(hdr_rc).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+  c = count_in(header_of(c, object), d.shared.is_some()).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
   c = mark_object(c, object).i32_const(0).local_set(next)
   match t {
     typeck.TyAdt(a, Cons(x, _)) if a == array_type => match d.marks.get(key_of(x)) {

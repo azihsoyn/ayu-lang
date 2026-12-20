@@ -262,6 +262,20 @@ struct Form {
 // `rounded` is `Rounded`.
 fn type_name(name: String) -> String = name.split("_").map(fn(w: String) -> String { if w == "" { "" } else { w.substring(0, 1).to_upper() + w.substring(1, w.len()) } }).join("")
 
+// What the trait of a function's forms says. The compiler puts this line in the error of a
+// call with other types, so it names every type the function takes. `count` is how many arguments a call has: one,
+// which may be a tuple, where Postgres has the function with several numbers of them.
+fn takes(name: String, of: Array[Function], count: Int) -> String {
+  let shapes = of.map(fn(f: Function) -> String {
+    let types = f.shape().map(fn(t: String) -> String { if t == "T" { "any type" } else { t } })
+    if types.len() == count { types.join(", ") } else { "(${types.join(", ")})" }
+  })
+  let each = shapes.fold([], fn(seen: Array[String], s: String) -> Array[String] { if seen.contains(s) { seen } else { seen.push(s) } })
+  let last = each.len() - 1
+  let said = each.enumerate().map(fn(s: (Int, String)) -> String { (if s.0 == 0 { "" } else if s.0 == last { " or " } else { ", " }) + "`${s.1}`" }).join("")
+  "/// `pg.${name}` takes ${if count == 1 { "one argument" } else { "${count} arguments" }}: ${said}."
+}
+
 fn form(name: String, trait_name: String, of: Array[Function]) -> Form {
   let one = of.len() == 1
   let n = of.get(0).map(fn(f: Function) -> Int { f.args.len() }).unwrap_or(0)
@@ -274,7 +288,7 @@ fn form(name: String, trait_name: String, of: Array[Function]) -> Form {
   let others = places.filter(fn(i: Int) -> Bool { i > 0 }).map(fn(i: Int) -> String { "U${i + 1}" })
   var lines: Array[String] = []
   if !one {
-    lines = lines.push("/// What `${name}` gives, for the types it takes.")
+    lines = lines.push(takes(name, of, n))
     lines = lines.push("pub trait ${trait_name}[${others.push("R").join(", ")}] {}")
     for f in of {
       let types = f.shape()
@@ -358,7 +372,7 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   let names = places.map(fn(i: Int) -> String { letter(i) }).join(", ")
   let parts = places.map(fn(i: Int) -> String { "${letter(i)}.part()" }).join(", ")
   [
-    "/// What `${name}` gives, for the types it takes."
+    takes(name, all, 1)
     "pub trait ${trait_name}[${others.push("R").join(", ")}] {}"
   ].concat(impls).concat([
     ""
@@ -400,8 +414,10 @@ fn base() -> String {
     "/// The result of a function is null where an argument is."
     "pub struct Maybe {}"
     ""
-    "/// A type that is a `V`, or an `Option` of one. `After` says whether a result may be"
-    "/// null once this argument is seen, and `Before` what was known before it."
+    "/// Where a function takes a `V` (the first in the brackets), a `V` or an `Option[V]` is passed."
+    "///"
+    "/// `After` says whether a result may be null once this argument is seen, and `Before`"
+    "/// what was known before it."
     "pub trait Nul[V, Before, After] {}"
     "impl[V, N] Nul[V, N, Maybe] for Option[V] {}"
     "impl[V, N] Nul[Array[V], N, N] for Array[V] {}"
@@ -414,7 +430,7 @@ fn base() -> String {
     "impl[R] Done[R, R] for Never {}"
     "impl[R] Done[R, Option[R]] for Maybe {}"
     ""
-    "/// An argument: an expression of the database, or a value of the program."
+    "/// An argument of a function: an expression of the database, or a value of the program."
     "pub trait Arg[T] {"
     "  /// Its SQL."
     "  fn arg(self) -> db.Sql"

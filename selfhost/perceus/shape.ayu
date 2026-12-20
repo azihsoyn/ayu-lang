@@ -15,7 +15,18 @@ fn inside_out(e: ir.Expr, f: fn(ir.Expr) -> ir.Expr) -> ir.Expr =
 // Makes a tuple's field (`f.0`, `fields.at(j).0`) a read of the field, as a
 // struct's is. The type checker writes it as a `match` on the tuple, kept in
 // a variable.
-fn read_fields(e: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
+fn read_fields(e: ir.Expr) -> ir.Expr = if ir.has(e, keeps_to_match) { with_fields_read(e) } else { e }
+
+// Whether `e` keeps one value in a variable and then takes something apart.
+fn keeps_to_match(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBlock(Cons(set, Nil), Some(tail)) => match (set.kind, tail.kind) {
+    (ir.ESet(_, _), ir.EMatch(_, _, Cons(_, Nil), _)) => true,
+    _ => false,
+  },
+  _ => false,
+}
+
+fn with_fields_read(e: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
   match x.kind {
     ir.EBlock(Cons(set, Nil), Some(tail)) => match (set.kind, tail.kind) {
       (ir.ESet(t, from), ir.EMatch(scrut, _, Cons(arm, Nil), _)) => match (scrut.kind, arm.pat, arm.body.kind) {
@@ -146,13 +157,19 @@ fn keep_before_exits(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty],
 //
 // (`store_before` is done on the way: what it changes inside an argument is
 // nothing that this looks at.)
-fn defer_reads(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
-  let (inside, done) = ir.rewrite(e, locals, defer_reads)
+fn defer_reads(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) =
+  // (Most functions have nothing to store first, inside or out.)
+  if ir.has(e, fn(x: ir.Expr) -> Bool { stores_first(x) || defers(x) }) { with_reads_deferred(locals, e) } else { (locals, e) }
+
+fn with_reads_deferred(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  let (inside, done) = ir.rewrite(e, locals, with_reads_deferred)
   let (now, deferred) = defer_here(inside, done)
   (now, store_before(deferred))
 }
 
-fn defer_here(now: Array[typeck.Ty], done: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+// Whether a variable passed to the call `done` is read by another argument
+// too, and assigned by none.
+fn defers(done: ir.Expr) -> Bool {
   let counts = match done.kind {
     ir.ECall(_, _) => true,
     ir.EBuiltin(_, _) => true,
@@ -160,11 +177,11 @@ fn defer_here(now: Array[typeck.Ty], done: ir.Expr) -> (Array[typeck.Ty], ir.Exp
     _ => false,
   }
   if !counts {
-    return (now, done)
+    return false
   }
-  let (xs, put) = match operands(done) {
-    Some(found) => found,
-    None => return (now, done),
+  let xs = match operands(done) {
+    Some(found) => found.0,
+    None => return false,
   }
   let elsewhere = fn(f: fn(ir.Expr, Int) -> Bool) -> Bool {
     xs.enumerate().any(fn(a: (Int, ir.Expr)) -> Bool {
@@ -174,8 +191,16 @@ fn defer_here(now: Array[typeck.Ty], done: ir.Expr) -> (Array[typeck.Ty], ir.Exp
       }
     })
   }
-  if !elsewhere(reads_local) || elsewhere(assigns) {
+  elsewhere(reads_local) && !elsewhere(assigns)
+}
+
+fn defer_here(now: Array[typeck.Ty], done: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  if !defers(done) {
     return (now, done)
+  }
+  let (xs, put) = match operands(done) {
+    Some(found) => found,
+    None => return (now, done),
   }
   // (In a block even where there is nothing to store, as the Rust compiler
   // leaves it.)
@@ -191,7 +216,7 @@ fn reads_local(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool { 
 // (`x = { t = g(y); f(y, t) }`), stores them before the variable, which then
 // has the call itself. Only in `x`, not in what is inside its statements.
 fn store_before(x: ir.Expr) -> ir.Expr = match x.kind {
-  ir.EBlock(stmts, tail) if stmts.any(fn(st: ir.Expr) -> Bool { first_stored(st).is_some() }) => {
+  ir.EBlock(stmts, tail) if stores_first(x) => {
     var out: Array[ir.Expr] = []
     for st in stmts {
       match first_stored(st) {
@@ -209,6 +234,11 @@ fn store_before(x: ir.Expr) -> ir.Expr = match x.kind {
     with_kind(x, ir.EBlock(out.to_list(), tail))
   },
   _ => x,
+}
+
+fn stores_first(x: ir.Expr) -> Bool = match x.kind {
+  ir.EBlock(stmts, _) => stmts.any(fn(st: ir.Expr) -> Bool { first_stored(st).is_some() }),
+  _ => false,
 }
 
 fn first_stored(st: ir.Expr) -> Option[(List[ir.Expr], ir.Expr)] = match st.kind {

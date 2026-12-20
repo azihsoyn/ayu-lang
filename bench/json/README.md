@@ -33,6 +33,12 @@ Each program prints a line for each benchmark: its name, its result, and the tim
 run in nanoseconds. Times are taken inside the program, so starting a process or a virtual
 machine is not in them.
 
+`--save` writes one JSON object: the date, the commit (which is Ayu's version), the machine,
+the other versions, the `entrants` (what is compared, each with an `id` that does not
+change, and a `note` where it does something else than the others), and for each benchmark
+its `result`, the `bytes` of JSON one run reads or writes, and for each entrant the median
+and every run of every round, in nanoseconds. Where there is no time, `missing` says why.
+
 ## The benchmarks
 
 | benchmark | what it does | against |

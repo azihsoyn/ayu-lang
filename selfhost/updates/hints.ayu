@@ -1,0 +1,358 @@
+// `update` again, saying beside each arm's value, `(state, commands)`, what
+// it did to each list that is followed (ILC's derivative, for the shapes it
+// knows): for each list, `[0]` kept it, `[1, i, j, ...]` set the elements
+// `i`, `j` ... (`state.list.set(i, x).set(j, y)`, or a variable started as
+// the list and only assigned sets, in a loop or not), `[2]` pushed one,
+// `[3]` anything else, `[4]` made it anew.
+//
+// Beside it too, what it gave of the old lists, as a state (`d_hinted`): for
+// a list it set, what each element set held before; for one it did anything
+// else to, the old list; for the others nothing. The fields not followed are
+// the new state's. So no old list is kept where `update` changes one in
+// place.
+
+import "parser"
+
+// What `update` is read with.
+struct Update {
+  state: String
+  // The lists followed.
+  lists: Array[String]
+  // The state's fields, when it is a struct.
+  fields: Array[String]
+}
+
+// The variables of an arm's block that start as a followed list (`var rows =
+// state.rows`) and are only ever assigned an element set (`rows =
+// rows.set(i, x)`), with their list: the indices set are noted as the arm
+// runs.
+fn tracked_vars(u: Update, b: parser.Block) -> Array[(String, String)] {
+  let exprs = block_exprs(b)
+  b.stmts.fold([], fn(all: Array[(String, String)], s: parser.Stmt) -> Array[(String, String)] {
+    match s {
+      parser.SLet(l) if l.mutable => match field_of(l.value, u.state) {
+        Some(f) if u.lists.contains(f) && exprs.all(fn(e: parser.Expr) -> Bool { !anywhere(e, fn(x: parser.Expr) -> Bool { assigns_otherwise(x, l.name) }) }) => all.push((l.name, f)),
+        _ => all,
+      },
+      _ => all,
+    }
+  })
+}
+
+// Whether `e` assigns `x` something other than `x.set(i, v)`.
+fn assigns_otherwise(e: parser.Expr, x: String) -> Bool = match e.kind {
+  parser.EAssign(n, v) if n == x => match plain(v).kind {
+    parser.EMethod(recv, "set", Cons(_, Cons(_, Nil))) => !gives(recv, x),
+    _ => true,
+  },
+  _ => false,
+}
+
+// `e` with each `x = x.set(i, v)` also noting `i` in `ayu_t_x`, and what the
+// place held in `ayu_tg_x`; `n` numbers the names it makes.
+fn note_sets(n: Int, e: parser.Expr, x: String) -> (Int, parser.Expr) {
+  let (recv, i, rest) = match e.kind {
+    parser.EAssign(name, v) if name == x => match plain(v).kind {
+      parser.EMethod(recv, "set", Cons(i, rest)) => (recv, i, rest),
+      _ => return over_children(e, n, fn(m: Int, c: parser.Expr) -> (Int, parser.Expr) { note_sets(m, c, x) }),
+    },
+    _ => return over_children(e, n, fn(m: Int, c: parser.Expr) -> (Int, parser.Expr) { note_sets(m, c, x) }),
+  }
+  let span = e.span
+  let name = "ayu_h${n}"
+  let set = at(parser.EMethod(recv, "set", Cons(var_at(name, span), rest)), span_of_set(e))
+  let noted = at(parser.EAssign("ayu_t_${x}", method(var_at("ayu_t_${x}", span), "push", [var_at(name, span)], span)), span)
+  // What the place held, before it is set.
+  let gone = at(parser.EAssign("ayu_tg_${x}", gone_at(var_at("ayu_tg_${x}", span), var_at(x, span), name, span)), span)
+  let stmts = [let_at(name, false, i, span), parser.SExpr(noted), parser.SExpr(gone)]
+  (n + 1, block_at(stmts, at(parser.EAssign(x, set), span), span))
+}
+
+// Where the value that `e` assigns is.
+fn span_of_set(e: parser.Expr) -> parser.Span = match e.kind {
+  parser.EAssign(_, v) => plain(v).span,
+  _ => e.span,
+}
+
+fn call(name: String, args: Array[parser.Expr], span: parser.Span) -> parser.Expr = at(parser.ECall("std/browser.${name}", args.to_list()), span)
+
+// What was gone before, with what `list` holds at the place `name` says.
+fn gone_at(before: parser.Expr, list: parser.Expr, name: String, span: parser.Span) -> parser.Expr = call("h_gone_at", [before, list, var_at(name, span)], span)
+
+fn note_stmt(n: Int, s: parser.Stmt, xs: Array[(String, String)]) -> (Int, parser.Stmt) = xs.fold((n, s), fn(now: (Int, parser.Stmt), x: (String, String)) -> (Int, parser.Stmt) { over_stmt(now.1, now.0, fn(m: Int, e: parser.Expr) -> (Int, parser.Expr) { note_sets(m, e, x.0) }) })
+
+// A chain of sets on a list, `list.set(i, x).set(j, y)`: what is under it,
+// and how many there are.
+fn set_chain(e: parser.Expr) -> (parser.Expr, Int) = match plain(e).kind {
+  parser.EMethod(recv, "set", Cons(_, Cons(_, Nil))) => {
+    let (under, n) = set_chain(recv)
+    (under, n + 1)
+  },
+  _ => (e, 0),
+}
+
+// Such a chain with each index given a name of its own, and the names with
+// the indices, the last set first.
+fn name_sets(n: Int, e: parser.Expr, span: parser.Span) -> (Int, parser.Expr, Array[(String, parser.Expr)]) = match e.kind {
+  parser.EMethod(recv, "set", Cons(i, rest)) => {
+    let name = "ayu_h${n}"
+    let (now, under, more) = name_sets(n + 1, recv, span)
+    (now, at(parser.EMethod(under, "set", Cons(var_at(name, span), rest)), e.span), [(name, i)].concat(more))
+  },
+  _ => (n, e, []),
+}
+
+// `(value, (codes, given))`.
+fn beside(value: parser.Expr, codes: Array[parser.Expr], given: parser.Expr, span: parser.Span) -> parser.Expr = pair(value, pair(at(parser.EList(codes.to_list()), span), given, span), span)
+
+fn code(c: Int, span: parser.Span) -> parser.Expr = at(parser.EList([int_at(c, span)].to_list()), span)
+
+fn nothing(span: parser.Span) -> parser.Expr = at(parser.EList(Nil), span)
+
+// An arm's value that is not understood: the old state, given whole.
+fn unknown_arm(u: Update, e: parser.Expr, bare: Bool) -> parser.Expr {
+  let codes = u.lists.map(fn(_l: String) -> parser.Expr { code(3, e.span) })
+  // (A state alone, with no commands.)
+  let value = if bare { pair(e, nothing(e.span), e.span) } else { e }
+  block_at([let_at("ayu_gv", false, var_at(u.state, e.span), e.span)], beside(value, codes, var_at("ayu_gv", e.span), e.span), e.span)
+}
+
+// `e`, the value of `update` or of an arm of it. `bare` says it is the state
+// alone, and `tracked` are the variables whose sets are noted.
+fn hinted(u: Update, n: Int, e: parser.Expr, bare: Bool, tracked: Array[(String, String)]) -> (Int, parser.Expr) {
+  let span = e.span
+  match plain(e).kind {
+    parser.EBlock(b) => match b.tail {
+      Some(t) => {
+        let mine = tracked_vars(u, b)
+        var now = n
+        var stmts: Array[parser.Stmt] = []
+        for s in b.stmts {
+          let (next, noted) = note_stmt(now, s, mine)
+          now = next
+          stmts = stmts.push(noted)
+          match s {
+            parser.SLet(l) if mine.any(fn(x: (String, String)) -> Bool { x.0 == l.name }) => {
+              stmts = stmts.push(let_at("ayu_t_${l.name}", true, call("h_none", [], span), span))
+              stmts = stmts.push(let_at("ayu_tg_${l.name}", true, call("h_gone", [var_at(l.name, span)], span), span))
+            },
+            _ => {},
+          }
+        }
+        let (next, tail) = mine.fold((now, t), fn(all: (Int, parser.Expr), x: (String, String)) -> (Int, parser.Expr) { note_sets(all.0, all.1, x.0) })
+        let (last, value) = hinted(u, next, tail, bare, tracked.concat(mine))
+        (last, at(parser.EBlock(parser.Block { stmts: stmts.to_list(), tail: Some(value), span: b.span }), span))
+      },
+      None => (n, unknown_arm(u, e, bare)),
+    },
+    parser.EIf(c, then, other) => match (then.tail, other) {
+      (Some(t), Some(o)) => {
+        let (next, yes) = hinted(u, n, t, bare, tracked)
+        let (last, no) = hinted(u, next, o, bare, tracked)
+        (last, at(parser.EIf(c, parser.Block { stmts: then.stmts, tail: Some(yes), span: then.span }, Some(no)), span))
+      },
+      _ => (n, unknown_arm(u, e, bare)),
+    },
+    parser.EMatch(on, arms) => {
+      var now = n
+      var out: Array[parser.Arm] = []
+      for a in arms {
+        let (next, body) = hinted(u, now, a.body, bare, tracked)
+        now = next
+        out = out.push(parser.Arm { pat: a.pat, guard: a.guard, body: body, span: a.span })
+      }
+      (now, at(parser.EMatch(on, out.to_list()), span))
+    },
+    // An `update` that returns the state alone: as with no commands.
+    parser.EStruct(_, _) if bare => hinted_value(u, n, e, e, nothing(span), bare, tracked),
+    parser.EVar(_) if bare => hinted_value(u, n, e, e, nothing(span), bare, tracked),
+    parser.ECtor("Tuple2", Cons(s, Cons(commands, Nil))) if !bare => hinted_value(u, n, e, s, commands, bare, tracked),
+    _ => (n, unknown_arm(u, e, bare)),
+  }
+}
+
+// What an arm gave of a list: its code, and what it gave of the old one,
+// with the statements that takes before the new state is made.
+struct Gave {
+  next: Int
+  value: parser.Expr
+  code: parser.Expr
+  given: parser.Expr
+  // The old lists given whole, then the sets' indices.
+  olds: Array[parser.Stmt]
+  sets: Array[parser.Stmt]
+}
+
+fn old_list(u: Update, f: String, span: parser.Span) -> (parser.Stmt, parser.Expr) = (let_at("ayu_go_${f}", false, at(parser.EField(var_at(u.state, span), f), span), span), var_at("ayu_go_${f}", span))
+
+// What the new value `v` of the list `f` did to it.
+fn gave_list(u: Update, n: Int, f: String, v: parser.Expr, tracked: Array[(String, String)], span: parser.Span) -> Gave {
+  let simple = fn(c: parser.Expr, given: parser.Expr) -> Gave { Gave { next: n, value: v, code: c, given: given, olds: [], sets: [] } }
+  if field_of(v, u.state) == Some(f) {
+    return simple(code(0, span), nothing(span))
+  }
+  match plain(v).kind {
+    parser.EVar(x) if tracked.any(fn(t: (String, String)) -> Bool { t.0 == x && t.1 == f }) => return simple(call("h_sets", [var_at("ayu_t_${x}", span)], span), var_at("ayu_tg_${x}", span)),
+    _ => {},
+  }
+  let (under, depth) = set_chain(v)
+  if depth > 0 && field_of(under, u.state) == Some(f) {
+    let (next, named, found) = name_sets(n, v, span)
+    // Innermost first, as they run; then what each place held, before any
+    // is set.
+    let list = at(parser.EField(var_at(u.state, span), f), span)
+    let in_order = found.reverse()
+    let gone = in_order.fold(call("h_gone", [list], span), fn(now: parser.Expr, x: (String, parser.Expr)) -> parser.Expr { gone_at(now, list, x.0, span) })
+    let lets = in_order.map(fn(x: (String, parser.Expr)) -> parser.Stmt { let_at(x.0, false, x.1, span) })
+    let places = [int_at(1, span)].concat(in_order.map(fn(x: (String, parser.Expr)) -> parser.Expr { var_at(x.0, span) }))
+    return Gave { next: next, value: named, code: at(parser.EList(places.to_list()), span), given: var_at("ayu_gl_${f}", span), olds: [], sets: lets.push(let_at("ayu_gl_${f}", false, gone, span)) }
+  }
+  match v.kind {
+    parser.EMethod(recv, "push", Cons(_, Nil)) if field_of(recv, u.state) == Some(f) => simple(code(2, span), nothing(span)),
+    // Made with no reference to the list: all of it is new.
+    _ if !names(v, u.state) => simple(code(4, span), nothing(span)),
+    _ => {
+      let (old, name) = old_list(u, f, span)
+      Gave { next: n, value: v, code: code(3, span), given: name, olds: [old], sets: [] }
+    },
+  }
+}
+
+// An arm's value that is the state `s` with `commands`.
+fn hinted_value(u: Update, n: Int, e: parser.Expr, s: parser.Expr, commands: parser.Expr, bare: Bool, tracked: Array[(String, String)]) -> (Int, parser.Expr) {
+  let span = e.span
+  let state = plain(s)
+  let (name, inits) = match state.kind {
+    parser.EVar(v) if v == u.state => {
+      let codes = u.lists.map(fn(_l: String) -> parser.Expr { code(0, span) })
+      let new = var_at("ayu_ns", span)
+      return (n, block_at([let_at("ayu_ns", false, state, span)], beside(pair(new, commands, span), codes, new, span), span))
+    },
+    parser.EStruct(name, inits) => (name, inits.to_array()),
+    _ => return (n, unknown_arm(u, if bare { pair(e, commands, span) } else { e }, false)),
+  }
+  var now = n
+  var fields = inits
+  var codes: Array[parser.Expr] = []
+  var given: Array[(String, parser.Expr)] = []
+  var olds: Array[parser.Stmt] = []
+  var sets: Array[parser.Stmt] = []
+  for f in u.lists {
+    match index(fields, fn(x: parser.FieldInit) -> Bool { x.name == f }) {
+      Some(i) => {
+        let init = fields.at(i)
+        let g = gave_list(u, now, f, init.value, tracked, span)
+        now = g.next
+        fields = fields.set(i, parser.FieldInit { name: f, value: g.value, span: init.span })
+        codes = codes.push(g.code)
+        given = given.push((f, g.given))
+        olds = olds.concat(g.olds)
+        sets = sets.concat(g.sets)
+      },
+      None => {
+        let (old, value) = old_list(u, f, span)
+        codes = codes.push(code(3, span))
+        given = given.push((f, value))
+        olds = olds.push(old)
+      },
+    }
+  }
+  // What it gave, as a state: the new one's other fields. (One not a
+  // struct, the old whole.)
+  let all = given
+  let gave = if u.fields.is_empty() {
+    olds = olds.push(let_at("ayu_gv", false, var_at(u.state, span), span))
+    var_at("ayu_gv", span)
+  } else {
+    let whole = u.fields.map(fn(g: String) -> parser.FieldInit {
+      let own = at(parser.EField(var_at("ayu_ns", span), g), span)
+      parser.FieldInit { name: g, value: all.find(fn(x: (String, parser.Expr)) -> Bool { x.0 == g }).map(fn(x: (String, parser.Expr)) -> parser.Expr { x.1 }).unwrap_or(own), span: span }
+    })
+    at(parser.EStruct(name, whole.to_list()), span)
+  }
+  let new = at(parser.EStruct(name, fields.to_list()), state.span)
+  let stmts = olds.concat(sets).push(let_at("ayu_ns", false, new, span))
+  (now, block_at(stmts, beside(pair(var_at("ayu_ns", span), commands, span), codes, gave, span), span))
+}
+
+// ----------------------------------------------------------- for the report
+
+fn union(a: Array[Array[String]], b: Array[Array[String]]) -> Array[Array[String]] = a.zip(b).map(fn(x: (Array[String], Array[String])) -> Array[String] {
+  x.1.fold(x.0, fn(all: Array[String], k: String) -> Array[String] { if all.contains(k) { all } else { all.push(k) } }).sort()
+})
+
+// Whether the arm value `e` gives the field `f` of its new state as `x`.
+fn gives_field(e: parser.Expr, x: String, f: String) -> Bool = match plain(e).kind {
+  parser.ECtor(_, xs) => xs.to_array().any(fn(y: parser.Expr) -> Bool { gives_field(y, x, f) }),
+  parser.EStruct(_, fs) => fs.to_array().any(fn(i: parser.FieldInit) -> Bool { i.name == f && gives(i.value, x) }),
+  _ => false,
+}
+
+// What the arm value `e` may do to each of the lists, in order of name:
+// "kept", "new", "other", "push", "set(i)" or "set(i) in a loop".
+fn hint_kinds(u: Update, e: parser.Expr, bare: Bool) -> Array[Array[String]] {
+  let all = fn(k: String) -> Array[Array[String]] { u.lists.map(fn(_l: String) -> Array[String] { [k] }) }
+  match plain(e).kind {
+    parser.EBlock(b) => match b.tail {
+      Some(t) => {
+        // A variable that only sets, given as the list.
+        let mine = tracked_vars(u, b)
+        hint_kinds(u, t, bare).zip(u.lists).map(fn(x: (Array[String], String)) -> Array[String] {
+          if mine.any(fn(v: (String, String)) -> Bool { v.1 == x.1 && gives_field(t, v.0, x.1) }) { ["set(i) in a loop"] } else { x.0 }
+        })
+      },
+      None => all("other"),
+    },
+    parser.EIf(_, then, other) => match (then.tail, other) {
+      (Some(t), Some(o)) => union(hint_kinds(u, t, bare), hint_kinds(u, o, bare)),
+      _ => all("other"),
+    },
+    parser.EMatch(_, arms) => {
+      let each = arms.to_array().map(fn(a: parser.Arm) -> Array[Array[String]] { hint_kinds(u, a.body, bare) })
+      match each.get(0) {
+        Some(first) => each.fold(first, union),
+        None => all("other"),
+      }
+    },
+    parser.EStruct(_, _) if bare => state_kinds(u, e),
+    parser.EVar(_) if bare => state_kinds(u, e),
+    parser.ECtor("Tuple2", Cons(s, Cons(_, Nil))) if !bare => state_kinds(u, s),
+    _ => all("other"),
+  }
+}
+
+fn state_kinds(u: Update, s: parser.Expr) -> Array[Array[String]] = match plain(s).kind {
+  parser.EVar(v) if v == u.state => u.lists.map(fn(_l: String) -> Array[String] { ["kept"] }),
+  parser.EStruct(_, fs) => u.lists.map(fn(f: String) -> Array[String] {
+    match fs.to_array().find(fn(i: parser.FieldInit) -> Bool { i.name == f }) {
+      Some(i) => [value_kind(u, f, i.value)],
+      None => ["other"],
+    }
+  }),
+  _ => u.lists.map(fn(_l: String) -> Array[String] { ["other"] }),
+}
+
+fn value_kind(u: Update, f: String, v: parser.Expr) -> String {
+  let is_list = fn(e: parser.Expr) -> Bool { field_of(e, u.state) == Some(f) }
+  let (under, depth) = set_chain(v)
+  if is_list(v) {
+    "kept"
+  } else if depth > 0 && is_list(under) {
+    "set(i)"
+  } else {
+    match plain(v).kind {
+      parser.EMethod(recv, "push", Cons(_, Nil)) if is_list(recv) => "push",
+      _ if !names(v, u.state) => "new",
+      _ => "other",
+    }
+  }
+}
+
+// A message's pattern, for a report: `Edit`, `Query(..)`.
+fn arm_label(p: parser.Pattern) -> String = match p.kind {
+  parser.PCtor(n, ps) => {
+    let own = n.split(".").last().unwrap_or(n)
+    if ps.is_empty() { own } else { "${own}(..)" }
+  },
+  _ => "_",
+}

@@ -43,7 +43,7 @@ const room_most: Int = 1048576
 
 fn len_local(cx: Cx, k: Int) -> Int = cx.scratch + 10 + k
 
-fn rounds_local(cx: Cx) -> Int = cx.scratch + 10 + lens_most
+fn rounds_local(cx: Cx) -> Int = cx.scratch + 13 + lens_most
 
 fn variable(e: ir.Expr) -> Option[Int] = match e.kind {
   ir.ELocal(i) => Some(i),
@@ -338,7 +338,7 @@ fn make_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
   let least = rounds_left(cx, asked, r)
   let some = (if r.through { least.i64_const(1).i64_add() } else { least }).local_tee(left).i64_const(0).i64_gt_s().local_get(left).i64_const(room_most).i64_le_s().i32_and()
   let short = fetch(cx, some, r.array).i32_load(arr_cap).local_get(len).i32_sub().i64_extend_i32_u().local_get(left).i64_lt_s().i32_and().if_(wasm.NoValue)
-  let grown = fetch(cx, short, r.array).local_get(len).local_get(left).i32_wrap_i64().i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own"))
+  let grown = fetch(cx, short, r.array).local_get(len).local_get(left).i32_wrap_i64().i32_add().i32_const(counted(cx, t)).i32_const(size).call(runtime(cx, "array_own"))
   put(cx, grown, r.array).end().end()
 }
 

@@ -2591,8 +2591,8 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
 
 /// The functions every module may have, by name, as `selfhost/codegen`
 /// writes them: `tests/selfhost.rs` compares the two. Those of a module
-/// without threads, then those of one with threads (and secrets). The
-/// numbers of the functions they call are fixed.
+/// without threads, then those of one with threads (and secrets, and an enum
+/// held in one word). The numbers of the functions they call are fixed.
 #[doc(hidden)]
 pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
     let mut all = runtime_functions_of(false);
@@ -2602,8 +2602,18 @@ pub fn runtime_functions() -> Vec<(&'static str, Vec<u8>)> {
 
 fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
     const ALLOC: u32 = 300;
+    let mut types = Types::new();
+    if threads {
+        // As in a module with an enum held in one word, whichever it is.
+        types.words.push(crate::types::Word {
+            adt: usize::MAX,
+            int: 0,
+            float: 1,
+            held: 0,
+        });
+    }
     let rc = RcPlan {
-        types: Types::new(),
+        types,
         order: Vec::new(),
         drops: HashMap::new(),
         base: 302,

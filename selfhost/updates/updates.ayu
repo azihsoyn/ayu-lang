@@ -1,0 +1,433 @@
+// Derived updates: compiled updates of a page (SPEC §10.4, "Compiled
+// updates").
+//
+// For an app made by `browser.program(init, update, view)` or
+// `browser.app(...)` whose `view` is markup, the compiler works out from the
+// source which fields of the state each part of the page reads, and which
+// fields each arm of `update` can change. It writes each element's own code
+// to make and patch it (`std/browser`'s `Part`, with `d_each` for a loop
+// whose list a let hints), and a function from a message to what it changes;
+// the app then updates only the parts that read what a message changed,
+// without building or comparing the page. Where the source is of a shape it
+// does not know, it leaves the app as it is.
+
+import "parser"
+
+// A page's program with its updates derived, or as it was.
+pub struct Derived {
+  items: List[parser.Item]
+  // What the build says of it.
+  report: Array[String]
+  // `updates.json`, beside the page.
+  json: String
+  // Whether the app gives no commands and listens to nothing (its runtime is
+  // the lean one).
+  lean: Bool
+}
+
+// What `derive` works out: the functions to add, and what to say.
+struct Page {
+  added: List[parser.Item]
+  report: Array[String]
+  json: String
+}
+
+// The `browser.program(init, update, view)` in `e`: `update`, `view`, and
+// whether `update` returns commands too.
+struct App {
+  update: String
+  view: String
+  commands: Bool
+}
+
+fn is_program(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall(n, args) => (n == "std/browser.program" || n == "std/browser.app") && args.len() == 3,
+  _ => false,
+}
+
+fn find_program(e: parser.Expr) -> Option[App] {
+  match e.kind {
+    parser.ECall(n, Cons(_, Cons(u, Cons(v, Nil)))) if is_program(e) => match (u.kind, v.kind) {
+      (parser.EVar(u), parser.EVar(v)) => return Some(App { update: u, view: v, commands: n == "std/browser.program" }),
+      _ => {},
+    },
+    _ => {},
+  }
+  for c in children(e) {
+    let found = find_program(c)
+    if found.is_some() {
+      return found
+    }
+  }
+  None
+}
+
+// `browser.program(init, update, view)` becomes `ayu_program(init)`, which
+// starts the derived app without `view`.
+fn wrap_program(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.ECall(_, Cons(init, _)) if is_program(e) => at(parser.ECall("ayu_program", [init].to_list()), e.span),
+  _ => map_children(e, wrap_program),
+}
+
+// Puts the holes in place of `ayu_hole(n)`.
+fn fill(e: parser.Expr, holes: Array[parser.Expr]) -> parser.Expr = match e.kind {
+  parser.ECall("ayu_hole", Cons(parser.Expr { kind: parser.EInt(i), span: _ }, Nil)) => holes.at(i),
+  _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { fill(c, holes) }),
+}
+
+fn with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: f.params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: f.attrs,
+  body: body,
+  span: f.span,
+}
+
+// Whether the app gives no commands, listens to nothing (its address
+// included), hears nothing from JavaScript and keeps no state over a reload:
+// then its events are only its page's (`browser.dispatch_lean`). `loaded` is
+// what the packages it imports hold.
+fn lean_app(items: List[parser.Item], loaded: Array[parser.Item]) -> Bool {
+  // Every function of std/browser that gives a command or a subscription:
+  // read from the package, so that a new one is not forgotten here.
+  let fns = loaded.fold([], fn(all: Array[String], i: parser.Item) -> Array[String] {
+    match i {
+      parser.FnItem(f) if f.name.starts_with("std/browser.") => match f.ret {
+        Some(parser.TNamed("Cmd", _, _)) => all.push(f.name),
+        Some(parser.TNamed("Sub", _, _)) => all.push(f.name),
+        _ => all,
+      },
+      _ => all,
+    }
+  })
+  let ctors = ["After", "Call", "ToJs", "Download", "Every", "PageKey", "WindowSize", "FromServer", "Go", "Address"]
+  let methods = ["subs", "js", "keep_on_reload", "url"]
+  let asks = fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.ECall(n, _) => fns.contains(n),
+      parser.EVar(n) => fns.contains(n),
+      parser.ECtor(n, _) => ctors.contains(n.split(".").last().unwrap_or(n)),
+      parser.EMethod(_, m, _) => methods.contains(m),
+      _ => false,
+    }
+  }
+  // The app may keep those that use them in packages of its own.
+  !items.to_array().concat(loaded).any(fn(i: parser.Item) -> Bool {
+    match i {
+      parser.FnItem(f) => !f.name.starts_with("std/") && anywhere(f.body, asks),
+      _ => false,
+    }
+  })
+}
+
+// What the program says of the app whose state is `state`, of the type
+// `state_type`.
+fn about(items: List[parser.Item], state: parser.Param, state_type: String, msg_type: String) -> About {
+  var fields: Option[Array[(String, parser.TypeExpr)]] = None
+  var eq_types = ["Int", "Float", "Bool", "Char", "String"]
+  var structs: Array[(String, Array[(String, String)])] = []
+  var html_fns: Array[String] = []
+  let has_eq = fn(derives: List[parser.Name]) -> Bool { derives.to_array().any(fn(n: parser.Name) -> Bool { n.text == "Eq" }) }
+  for i in items {
+    match i {
+      parser.StructItem(s) if s.generics.is_empty() => {
+        if s.name == state_type && fields.is_none() {
+          fields = Some(s.fields.map(fn(f: parser.Field) -> (String, parser.TypeExpr) { (f.name, f.ty) }).to_array())
+        }
+        if has_eq(s.derives) {
+          eq_types = eq_types.push(s.name)
+        }
+        structs = structs.push((s.name, s.fields.fold([], fn(all: Array[(String, String)], f: parser.Field) -> Array[(String, String)] {
+          match type_text(f.ty) {
+            Some(t) => all.push((f.name, t)),
+            None => all,
+          }
+        })))
+      },
+      parser.EnumItem(d) if d.generics.is_empty() && has_eq(d.derives) => eq_types = eq_types.push(d.name),
+      parser.FnItem(f) => if f.ret.map(fn(t: parser.TypeExpr) -> Bool { mentions_type(t, "std/html.Html") }).unwrap_or(false) {
+        html_fns = html_fns.push(f.name)
+      },
+      _ => {},
+    }
+  }
+  // Any other state is one field, read and changed as a whole.
+  About { state: state.name, state_type: state_type, msg_type: msg_type, fields: fields.unwrap_or([("", state.ty)]), eq_types: eq_types, structs: structs, html_fns: html_fns }
+}
+
+// The `let`s of `view` and its markup, with the loops they call read as
+// operators, and why one is not.
+struct View {
+  env: Env
+  holes: Array[parser.Expr]
+  markup: parser.Expr
+  why: Array[String]
+}
+
+fn read_view(a: About, items: List[parser.Item], body: parser.Expr) -> Result[View, String] {
+  let none = Env { lets: [], types: None, slots: None, positional: [] }
+  let b = match body.kind {
+    parser.EBlock(b) => b,
+    _ => return Ok(View { env: none, holes: [], markup: body, why: [] }),
+  }
+  var written: Array[ViewLet] = []
+  var whys: Array[String] = []
+  for s in b.stmts {
+    let l = match s {
+      parser.SLet(l) => l,
+      parser.SExpr(_) => return Err("a statement in view that is not a let"),
+    }
+    // A let that calls a loop of the program is read through it.
+    let value = match loop_as_ops(items, l.name, l.value) {
+      Ok(Some((lets, value))) => {
+        written = written.concat(lets)
+        value
+      },
+      Ok(None) => l.value,
+      Err(why) => {
+        whys = whys.push(why)
+        l.value
+      },
+    }
+    written = written.push(ViewLet { name: l.name, ty: l.ty, value: value })
+  }
+  let (lets, tail) = fold_sorted(written, b.tail.ok_or("view ends without markup")?)
+  var env = none
+  var types: Option[Array[String]] = Some([])
+  for l in lets {
+    let said = l.ty.and_then(type_text)
+    types = match (types, said.or(infer_let(a, env, l.value))) {
+      (Some(ts), Some(t)) => Some(ts.push(t)),
+      _ => None,
+    }
+    let item = match l.ty.and_then(array_of) {
+      Some(t) => type_text(t),
+      None => item_type(a, env, l.value),
+    }
+    let made = Let { name: l.name, hole: env.lets.len(), reads: reads(a, env, l.value, []), written: said, item: item }
+    env = Env { lets: env.lets.push(made), types: None, slots: None, positional: [] }
+  }
+  let known = if lets.is_empty() { None } else { types }
+  Ok(View { env: Env { lets: env.lets, types: known, slots: None, positional: [] }, holes: lets.map(fn(l: ViewLet) -> parser.Expr { l.value }), markup: tail, why: whys })
+}
+
+// Whether `e` reads the field `field` of `state`, or the state whole.
+fn reads_field(e: parser.Expr, state: String, field: String) -> Bool = match (field_of(e, state), e.kind) {
+  (Some(f), parser.EField(_, _)) => f == field,
+  (_, parser.EVar(x)) => x == state,
+  _ => children(e).any(fn(c: parser.Expr) -> Bool { reads_field(c, state, field) }),
+}
+
+// What each arm of `update` changes. A guard may read the state, which
+// `ayu_changes` has not: an arm with one is taken without it, and changes
+// what it or any arm after it does.
+fn arm_masks(a: About, arms: Array[parser.Arm], commands: Bool) -> Array[Int] {
+  var masks = arms.map(fn(x: parser.Arm) -> Int { changes(a, x.body, commands) })
+  var i = arms.len() - 1
+  while i >= 0 {
+    if arms.at(i).guard.is_some() {
+      masks = masks.set(i, masks.window(i, masks.len()).fold(0, fn(all: Int, m: Int) -> Int { all.bit_or(m) }))
+    }
+    i = i - 1
+  }
+  masks
+}
+
+// The page derived from the program, or why it is of no shape this knows.
+fn derive(items: List[parser.Item], lean: Bool, counts: Bool) -> Result[Page, String] {
+  let app = find_program(find_fn(items, "main").ok_or("no main")?.body).ok_or("main makes no browser.program(init, update, view)")?
+  let view = find_fn(items, app.view).ok_or("view is not a function")?
+  let update = find_fn(items, app.update).ok_or("update is not a function")?
+  let state = match view.params {
+    Cons(p, Nil) => p,
+    _ => return Err("view takes more than the state"),
+  }
+  let state_type = type_text(state.ty).ok_or("a state type of an unknown shape")?
+  let msg_type = match view.ret {
+    Some(parser.TNamed("std/html.Html", Cons(m, Nil), _)) => type_text(m).ok_or("a message type of an unknown shape")?,
+    _ => return Err("view returns no html.Html"),
+  }
+  let a = about(items, state, state_type, msg_type)
+  if a.fields.len() > list_bits {
+    return Err("a state of too many fields")
+  }
+  let v = read_view(a, items, view.body)?
+  let markup = as_markup(plain(v.markup)).ok_or("a page that is neither markup nor std/html's functions")?
+  // Whether the lets follow a list by its changes.
+  let planned = v.env.types.map(fn(ts: Array[String]) -> (Plan, Bool) { plan_of(a, v.env, v.holes, ts, markup) })
+  let plan = match planned {
+    Some((p, true)) => Some(p),
+    _ => None,
+  }
+  let env = match plan {
+    Some(p) => Env { lets: v.env.lets, types: v.env.types, slots: Some(p.slots), positional: p.placed.map(fn(x: Placed) -> String { x.name }) },
+    None => v.env,
+  }
+  let start = Made {
+    holes: planned.map(fn(x: (Plan, Bool)) -> Array[parser.Expr] { x.0.holes }).unwrap_or(v.holes),
+    sites: 0,
+    hinted: plan.map(fn(p: Plan) -> Array[Int] { p.sources }).unwrap_or([]),
+    placed: [],
+  }
+  let (made, el) = element(a, env, start, markup, [], false)?
+  let written = part(a, env, made, el, [])
+  let (filled, page_whole) = match plan {
+    Some(p) => counted_holes(p, env, made.holes, made.placed),
+    None => (made.holes, []),
+  }
+  let is_struct = a.fields.all(fn(f: (String, parser.TypeExpr)) -> Bool { f.0 != "" })
+  // The followed lists the page reads only through the lets: the environment
+  // keeps the state without them, so that `update` holds the only reference
+  // to each and changes it in place. (Where the state is a struct, so that
+  // one without them can be made; and not where the page reads a list whole,
+  // which it works out where it reads it, from the state.)
+  let strip = match plan {
+    Some(p) if is_struct && page_whole.is_empty() => p.sources.filter(fn(f: Int) -> Bool { !reads_field(v.markup, a.state, a.fields.at(f).0) }),
+    _ => [],
+  }
+  // With the lets in the environment, the page is worked out from it: the
+  // lets once for each state.
+  let env_type = env_at(a, env, []).0.ok_or("an environment of no type")?
+  let (env_code, ops) = match plan {
+    Some(p) => env_fns(a, env, p, env_type, strip, counts),
+    None => ("", []),
+  }
+  // `update`: a `match` on the message, each arm's value the new state.
+  let (ustate, umsg) = match update.params {
+    Cons(s, Cons(m, Nil)) => (s.name, m.name),
+    _ => return Err("update takes other than the state and a message"),
+  }
+  let arms = match plain(update.body).kind {
+    parser.EMatch(on, arms) if is_var(on, umsg) => arms.to_array(),
+    _ => return Err("update is not a match on the message"),
+  }
+  let ua = About { state: ustate, state_type: "", msg_type: "", fields: a.fields, eq_types: [], structs: [], html_fns: [] }
+  let masks = arm_masks(ua, arms, app.commands)
+  let bare = !app.commands
+  let in_words = fn(lists: Array[Int]) -> Update {
+    Update { state: ustate, lists: lists.map(fn(f: Int) -> String { a.fields.at(f).0 }), fields: if is_struct { a.fields.map(fn(f: (String, parser.TypeExpr)) -> String { f.0 }) } else { [] } }
+  }
+  let (lines, facts) = match plan {
+    Some(p) => {
+      let u = in_words(p.sources)
+      let messages = arms.zip(masks).map(fn(x: (parser.Arm, Int)) -> (String, Int, Array[Array[String]]) { (arm_label(x.0.pat), x.1, hint_kinds(u, x.0.body, bare)) })
+      plan_report(a, p, page_whole, strip, ops, messages)
+    },
+    None => unplanned(env, planned.and_then(fn(x: (Plan, Bool)) -> Option[String] { x.0.why })),
+  }
+  let report = v.why.map(fn(w: String) -> String { "${w}, so it is not read as operators" }).concat(lines)
+  // With lists followed, `update` again, saying what each arm did to them.
+  let follows = !made.hinted.is_empty()
+  let holes = if follows { filled.push(hinted(in_words(made.hinted), 0, update.body, bare, []).1) } else { filled }
+  let cmds = "Array[browser.Cmd[${msg_type}]]"
+  let update_code = if follows {
+    "fn ayu_update_h(${ustate}: ${state_type}, ${umsg}: ${msg_type}) -> ((${state_type}, ${cmds}), (Array[Array[Int]], ${state_type})) = ayu_hole(${holes.len() - 1})\n"
+  } else {
+    ""
+  }
+  let derived = if plan.is_some() && counts {
+    // A page that counts costs hands them on with the message's operations.
+    "ayu_app.derived_inc(ayu_env_make, fn(ayu_o: ${env_type}, ayu_s: ${state_type}, ayu_c: Int, ayu_h: Array[Array[Int]], ayu_g: ${state_type}) -> ${env_type} with Dom {\n let (ayu_e, ayu_k) = ayu_env_step(ayu_o, ayu_s, ayu_c, ayu_h, ayu_g)\n browser.g_costs(ayu_k)\n ayu_e\n }, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
+  } else if plan.is_some() {
+    "ayu_app.derived_inc(ayu_env_make, ayu_env_step, Some(ayu_update_h), ayu_derived_view(), ayu_changes)"
+  } else {
+    let own = if env.types.is_some() {
+      let lets = env.lets.map(fn(l: Let) -> String { "let ${l.name} = ayu_hole(${l.hole})\n " }).join("")
+      "ayu_app.derived_env(fn(${a.state}: ${state_type}) -> ${env_type} {\n ${lets}${env_at(a, env, []).1}\n}, ayu_derived_view(), ayu_changes)"
+    } else {
+      "ayu_app.derived(ayu_derived_view(), ayu_changes)"
+    }
+    if follows { "${own}.hinted_by(ayu_update_h)" } else { own }
+  }
+  // The app started without `view`; with `update` again (saying what it did
+  // to the lists), without `update` either.
+  let up = if follows {
+    "fn(ayu_s: ${state_type}, ayu_m: ${msg_type}) -> (${state_type}, ${cmds}) { ayu_update_h(ayu_s, ayu_m).0 }"
+  } else if app.commands {
+    app.update
+  } else {
+    "fn(ayu_s: ${state_type}, ayu_m: ${msg_type}) -> (${state_type}, ${cmds}) { (${app.update}(ayu_s, ayu_m), []) }"
+  }
+  let (init_type, init) = if app.commands { ("(${state_type}, ${cmds})", "ayu_init") } else { (state_type, "(ayu_init, [])") }
+  let starts = if lean { "program_derived_lean" } else { "program_derived" }
+  // With no loop left to `d_each`, nothing is kept to forget.
+  let root = if written.contains("browser.d_each(") { written } else { written.replace("browser.g_replace(", "browser.g_reopen(") }
+  // (Read by `add_app_dispatch` in `selfhost/typeck/package.ayu`.)
+  let lean_code = if lean { "fn ayu_derived_lean() -> Int = 0\n" } else { "" }
+  let app_type = "browser.App[${state_type}, ${msg_type}]"
+  let src = "import \"std/browser\"\nimport \"std/html\"\nfn ayu_derived_view() -> browser.Part[${env_type}, ${msg_type}] = ${root}\nfn ayu_changes(ayu_msg: ${msg_type}) -> Int = 0\nfn ayu_derive(ayu_app: ${app_type}) -> ${app_type} with Dom = ${derived}\nfn ayu_program(ayu_init: ${init_type}) -> ${app_type} with Dom = browser.${starts}(${init}, ${up}, ayu_derive)\n${lean_code}${env_code}${update_code}"
+  let program = match parser.parse(src) {
+    Ok(p) => p,
+    Err(e) => return Err("the derived page does not parse: ${e.line}:${e.col}: ${e.message}"),
+  }
+  let added = program.items.map(fn(i: parser.Item) -> parser.Item {
+    match i {
+      parser.FnItem(f) => if f.name == "ayu_changes" {
+        parser.FnItem(with_body(f, changes_body(arms, masks, f.body.span)))
+      } else if ["ayu_derived_view", "ayu_derive", "ayu_env_make", "ayu_env_step", "ayu_update_h"].contains(f.name) {
+        parser.FnItem(with_body(f, fill(f.body, holes)))
+      } else {
+        i
+      },
+      _ => i,
+    }
+  })
+  Ok(Page { added: added, report: report.map(fn(l: String) -> String { shown_names(l, "`'s `") }), json: shown_names(facts_json(facts), "'s ") })
+}
+
+// What is said of lets that follow no list, for the reason `why`.
+fn unplanned(env: Env, why: Option[String]) -> (Array[String], Facts) {
+  let facts = fn(w: Option[String]) -> Facts { Facts { follows: false, why: w, lets: [], page_whole: [], messages: [], ops: [], copied: [] } }
+  if env.lets.is_empty() {
+    ([], facts(None))
+  } else if env.types.is_none() {
+    (["view's lets are worked out again in each part that reads them (give each a type to work them out once)"], facts(Some("a let of view has no type written or known")))
+  } else {
+    let line = match why {
+      Some(w) => "view's lets are worked out whole once for every message: ${w}",
+      None => "view's lets are worked out whole once for every message (none is a filter of a list of the state)",
+    }
+    ([line], facts(Some(why.unwrap_or("none is a filter of a list of the state"))))
+  }
+}
+
+// The body of `ayu_changes`: what each message changes.
+fn changes_body(arms: Array[parser.Arm], masks: Array[Int], span: parser.Span) -> parser.Expr {
+  let own = arms.zip(masks).map(fn(x: (parser.Arm, Int)) -> parser.Arm { parser.Arm { pat: x.0.pat, guard: None, body: int_at(x.1, span), span: x.0.span } })
+  at(parser.EMatch(var_at("ayu_msg", span), own.to_list()), span)
+}
+
+// The program of a page with its updates derived, if they can be. `loaded`
+// is what the packages it imports hold; with `counts`, the page says for
+// each message what its lets did.
+pub fn add(items: List[parser.Item], loaded: Array[parser.Item], counts: Bool) -> Derived {
+  let lean = lean_app(items, loaded)
+  match derive(items, lean, counts) {
+    Ok(page) => {
+      var main = false
+      var out: Array[parser.Item] = []
+      for i in items {
+        out = out.push(match i {
+          parser.FnItem(f) if f.name == "main" && f.owner.is_none() && !main => {
+            main = true
+            parser.FnItem(with_body(f, wrap_program(f.body)))
+          },
+          _ => i,
+        })
+      }
+      Derived { items: out.concat(page.added.to_array()).to_list(), report: page.report, json: page.json, lean: lean }
+    },
+    Err(why) => Derived { items: items, report: ["the page is not derived (view runs for every message): ${why}"], json: not_derived_json(why), lean: false },
+  }
+}

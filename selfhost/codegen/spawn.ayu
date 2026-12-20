@@ -175,7 +175,7 @@ fn spawned(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Co
     s = s.local_get(t).global_get(log_global).i32_store(task_log)
     s = s.local_get(t).i32_const(place_of(crew, g)).i32_store(task_case)
     for (i, x) in xs.enumerate() {
-      s = store(expr(cx, s.local_get(t), x), x.ty, task_args + ir.slot() * i)
+      s = store(cx.w.drops.words, expr(cx, s.local_get(t), x), x.ty, task_args + ir.slot() * i)
     }
     // The list's first task says when the school walks it next
     // (`school_prune_function`), and this one is the first now: one spawn
@@ -239,7 +239,7 @@ fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
 // The result of the task in local `t`, which has ended. The task keeps it, so
 // it may be asked again, and is dropped here.
 fn result_of(cx: Cx, c: wasm.Code, t: Int, is: typeck.Ty, task: typeck.Ty) -> wasm.Code {
-  let held = dup(cx, load(c.local_get(t), is, task_result), is)
+  let held = dup(cx, load(cx.w.drops.words, c.local_get(t), is, task_result), is)
   adopted(cx, drop_value(cx, held.local_get(t), task), is)
 }
 
@@ -267,7 +267,7 @@ fn task_drop_function(p: ir.Program, d: Drops, order: Array[Int]) -> (wasm.Code,
     let ret = p.funcs.at(g).ret
     if ir.managed(ret) {
       s = s.local_get(task).i32_load(task_case).i32_const(case).i32_eq().if_(wasm.NoValue)
-      s = s.local_get(task).i32_load(task_result).call(drop_number(d, ret)).end()
+      s = load(d.words, s.local_get(task), ret, task_result).call(drop_number(d, ret)).end()
     }
   }
   s = s.end().local_get(task).i32_load(task_parent).local_set(parent).local_get(task).call(free).local_get(parent).call(own)
@@ -294,10 +294,10 @@ fn thread_start(w: Whole, order: Array[Int], waits: Waits) -> (wasm.Code, Array[
     s = s.local_get(task)
     for (i, t) in f.locals.take(f.params).enumerate() {
       if has_value(t) {
-        s = load(s.local_get(task), t, task_args + ir.slot() * i)
+        s = load(w.drops.words, s.local_get(task), t, task_args + ir.slot() * i)
       }
     }
-    s = store(s.call(w.at.at(g)), f.ret, task_result).end()
+    s = store(w.drops.words, s.call(w.at.at(g)), f.ret, task_result).end()
   }
   let ended = fn(x: wasm.Code) -> wasm.Code {
     let woken = wake_at(x.local_get(task).i32_const(-1), waits, task_state)

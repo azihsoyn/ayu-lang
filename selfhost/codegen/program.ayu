@@ -39,25 +39,25 @@ fn type_added(t: Types, f: wasm.FuncType) -> Types {
   if t.numbers.contains(key) { t } else { Types { numbers: t.numbers.insert(key, t.all.len()), all: t.all.push(f) } }
 }
 
-fn placed(ts: List[typeck.Ty]) -> Array[Int] = ts.to_array().filter(has_value).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(0) })
+fn placed(ws: Map[Int, Word], ts: List[typeck.Ty]) -> Array[Int] = ts.to_array().filter(has_value).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(0) })
 
-fn results_of(t: typeck.Ty) -> Array[Int] = match value_type(t) {
+fn results_of(ws: Map[Int, Word], t: typeck.Ty) -> Array[Int] = match value_type(ws, t) {
   Some(v) => [v],
   None => [],
 }
 
-fn type_of(g: typeck.Globals, f: ir.Fn, pair: Bool) -> wasm.FuncType = wasm.FuncType { params: placed(f.locals.take(f.params).to_list()), results: if pair { pair_results(pair_width(g, f.ret)) } else { results_of(f.ret) } }
+fn type_of(ws: Map[Int, Word], g: typeck.Globals, f: ir.Fn, pair: Bool) -> wasm.FuncType = wasm.FuncType { params: placed(ws, f.locals.take(f.params).to_list()), results: if pair { pair_results(pair_width(g, f.ret)) } else { results_of(ws, f.ret) } }
 
 fn pair_results(width: Int) -> Array[Int] = [wasm.type_i32()].concat(Array.filled(width, wasm.type_i64()))
 
 // The body of a closure takes the closure before its arguments.
-fn closure_type(t: typeck.Ty) -> wasm.FuncType = match t {
-  typeck.TyFn(params, ret, _) => wasm.FuncType { params: [wasm.type_i32()].concat(placed(params)), results: results_of(ret) },
+fn closure_type(ws: Map[Int, Word], t: typeck.Ty) -> wasm.FuncType = match t {
+  typeck.TyFn(params, ret, _) => wasm.FuncType { params: [wasm.type_i32()].concat(placed(ws, params)), results: results_of(ws, ret) },
   _ => wasm.FuncType { params: [], results: [] },
 }
 
-fn closure_signature(t: typeck.Ty) -> String {
-  let f = closure_type(t)
+fn closure_signature(ws: Map[Int, Word], t: typeck.Ty) -> String {
+  let f = closure_type(ws, t)
   signature(f.params, f.results)
 }
 
@@ -152,15 +152,15 @@ fn declared(p: ir.Program, f: ir.Fn) -> Option[parser.FnDecl] = match before(bef
 
 // ------------------------------------------------------------------ module
 
-fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()].concat(Array.filled(lens_most, wasm.type_i32())).push(wasm.type_i64()).push(wasm.type_i32()).push(wasm.type_i32())
+fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()].concat(Array.filled(lens_most + 2, wasm.type_i32())).push(wasm.type_i64()).push(wasm.type_i64()).push(wasm.type_i32()).push(wasm.type_i32())
 
-fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
+fn local_types(ws: Map[Int, Word], f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
 // Where the variables of the bodies written in `f` are: after its own.
 fn frames(w: Whole, f: ir.Fn, i: Int, bodies: List[(Int, Int)], first: Int) -> Frames {
   let within = Cons(i, Nil)
-  let calls = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.p, w.inline, e, within, first, now) })
-  bodies.fold(calls, fn(now: Frames, x: (Int, Int)) -> Frames { if w.small.at(x.1) { frame_added(w.p, w.inline, x.1, within, first, now) } else { now } })
+  let calls = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.drops.words, w.p, w.inline, e, within, first, now) })
+  bodies.fold(calls, fn(now: Frames, x: (Int, Int)) -> Frames { if w.small.at(x.1) { frame_added(w.drops.words, w.p, w.inline, x.1, within, first, now) } else { now } })
 }
 
 // With the types of the locals that the bodies written in it add.
@@ -184,7 +184,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, bodies, next + scratch_types().len())
   let owners = perceus.owners(f)
-  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies }
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies, forward: None }
   (with_owners(cx, holding(cx, f)), inside.types)
 }
 
@@ -201,15 +201,17 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
     _ => None,
   }
   let first = cx.scratch + scratch_types().len() + frames.len()
+  let forward = if vector.is_none() { forward_loop(cx, f, first) } else { None }
   let more = match vector {
     Some((c, of)) => frames.concat(vector_locals(c, of)),
+    None if forward.is_some() => frames.concat(forward_locals()),
     None => frames,
   }
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(way_in(cx, wasm.no_code()), held)
-  let t = type_of(w.p.globals, f, w.pairs.at(i))
+  let t = type_of(w.drops.words, w.p.globals, f, w.pairs.at(i))
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
-    wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
+    wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(w.drops.words, f).concat(more), code: code, name: name }
   }
   match extern_key(w.p, f) {
     Some(key) => {
@@ -221,6 +223,10 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
       }
       return [made(span_name(w.p, f), way_out(cx, checked).end())]
     },
+    None => {},
+  }
+  match forward {
+    Some(at) => return [made(span_name(w.p, f), round(cx, start, at, f.body).end())],
     None => {},
   }
   let whole = fn(now: wasm.Code) -> wasm.Code {
@@ -291,12 +297,25 @@ fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
   })
 })
 
+// How a module is built.
+pub struct Build {
+  // With a trace point at each function's start and end.
+  traces: Bool
+  // For a run that is recorded.
+  records: Bool
+  // Smaller where it costs little time, for a page.
+  compact: Bool
+  // With `ayu_copied`, for a page that says what each message cost.
+  copies: Bool
+}
+
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
 // `zones` is zones.bin, if the program reads time zones.
-// With `traces`, every call is a span: none is written in place of itself,
+// With trace points, every call is a span: none is written in place of itself,
 // and each function is compiled once.
-pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool) -> Result[Bytes, String] {
+pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes, String] {
+  let traces = how.traces
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
@@ -325,7 +344,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     host = trace_host(host)
   }
   // (Without threads, the host's answers are all that a replay needs.)
-  let told = records && crew
+  let told = how.records && crew
   if told {
     host = replay_host(host)
   }
@@ -333,16 +352,17 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
   }
+  let words = words_of(p.globals)
   var captured: Map[Int, List[typeck.Ty]] = Map.new()
   var held: List[typeck.Ty] = [typeck.TyStr].to_list()
   var types = Types { all: [], numbers: Map.new() }
   var made: List[typeck.Ty] = Nil
   for i in live {
     let f = p.funcs.at(i)
-    types = type_added(types, type_of(p.globals, f, pairs.at(i)))
+    types = type_added(types, type_of(words, p.globals, f, pairs.at(i)))
     match extern_key(p, f) {
       Some(key) => {
-        host = host.insert(key, type_of(p.globals, f, false))
+        host = host.insert(key, type_of(words, p.globals, f, false))
       },
       None => {},
     }
@@ -354,7 +374,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
         held = Cons(x.ty, held)
         match x.kind {
           ir.EBuiltin(name, xs) if !own_value(name) && !host.contains(name) => {
-            host = host.insert(name, host_type(name, x, xs))
+            host = host.insert(name, host_type(words, name, x, xs))
             if name == "ClockDeadline" {
               host = host.insert("ClockPassed", wasm.FuncType { params: [wasm.type_i64()], results: [wasm.type_i32()] })
             }
@@ -366,7 +386,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
             captured = captured.insert(g, xs.map(fn(y: ir.Expr) -> typeck.Ty { y.ty }))
           },
           ir.EApply(callee, _, _) => {
-            types = type_added(types, closure_type(callee.ty))
+            types = type_added(types, closure_type(words, callee.ty))
           },
           _ => {},
         }
@@ -386,13 +406,17 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
   let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None }, replay: if told { Some(replay_of(hosts)) } else { None } }
   let threads = Threads { waits: waits, passed: None, task_drop: None, heap_start: 0 }
   // (Their names do not depend on where they are.)
-  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None }, counts: None }
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, words: false, threads: if crew { Some(threads) } else { None }, counts: None, copied: None }
   let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
   let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
   let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
   let first_drop = own + names.len()
   let pointer = wasm.FuncType { params: [wasm.type_i32()], results: [] }
   types = type_added(types, pointer)
+  let word = wasm.FuncType { params: [wasm.type_i64()], results: [] }
+  if order.any(fn(t: typeck.Ty) -> Bool { is_word(words, t) }) {
+    types = type_added(types, word)
+  }
   let pair = [0, 1, 2].map(fn(n: Int) -> wasm.FuncType { wasm.FuncType { params: [], results: pair_results(n) } })
   for f in pair {
     types = type_added(types, f)
@@ -402,6 +426,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     order: order,
     first: first_drop,
     pointer_type: types.numbers.get_or(signature(pointer.params, pointer.results), 0),
+    words: words,
+    word_type: types.numbers.get_or(signature(word.params, word.results), 0),
     marks: marks.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), first_drop + order.len() + x.0) }),
     shared: if crew { Some((named.get_or("free", 0), first_drop + order.len() + marks.len())) } else { None },
   }
@@ -455,13 +481,15 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
   })
   // (After every other global.)
   let debugs = fs.any(reads_debug)
-  let cells = case_values(fs)
+  let cells = case_values(words, fs)
   let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
   let first_count = debug_global + (if debugs { 1 } else { 0 })
   let counts = if benches { Some(first_count) } else { None }
   let trace_global = first_count + (if benches { 3 } else { 0 })
-  let first_cell = trace_global + (if traces { 1 } else { 0 })
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest, counts: counts })
+  let copies_global = trace_global + (if traces { 1 } else { 0 })
+  let copied = if how.copies { Some(copies_global) } else { None }
+  let first_cell = copies_global + (if how.copies { 1 } else { 0 })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), words: order.any(fn(t: typeck.Ty) -> Bool { is_word(words, t) }), threads: rest, counts: counts, copied: copied })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }
@@ -506,6 +534,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     debug: debug_global,
     cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, first_cell + x.0) }),
     counts: counts,
+    compact: how.compact,
     traced: if traces { Some(Traced { on: trace_global, lines: traced_at }) } else { None },
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
@@ -526,11 +555,11 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
   }
   for t in order {
     let (code, locals) = drop_function(p.globals, drops, t)
-    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.drop[${typeck.shown(p.globals, t)}]" })
+    functions = functions.push(wasm.Function { of: drop_type(drops, t), locals: locals, code: code, name: "ayu.drop[${typeck.shown(p.globals, t)}]" })
   }
   for t in marks {
     let (code, locals) = mark_function(p.globals, drops, t)
-    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.mark[${typeck.shown(p.globals, t)}]" })
+    functions = functions.push(wasm.Function { of: drop_type(drops, t), locals: locals, code: code, name: "ayu.mark[${typeck.shown(p.globals, t)}]" })
   }
   if crew {
     let (code, locals) = task_drop_function(p, drops, targets)
@@ -560,8 +589,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
-    exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(if how.copies { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
+    exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }).concat(if how.copies { [("ayu_copied", wasm.ExportGlobal(copies_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     // (What drops a function value calls through it, in a program that makes
     // none too.)

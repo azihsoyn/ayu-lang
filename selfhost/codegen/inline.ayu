@@ -94,22 +94,22 @@ fn frame_key(depth: Int, g: Int) -> Int = g * (inline_depth + 1) + depth
 
 // With the frames of the calls in `e`, which is inside the bodies of
 // `within`: the function being compiled last.
-fn frames_of(p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
+fn frames_of(ws: Map[Int, Word], p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
   match x.kind {
-    ir.ECall(g, _) if inline.at(g) => frame_added(p, inline, g, within, first, now),
+    ir.ECall(g, _) if inline.at(g) => frame_added(ws, p, inline, g, within, first, now),
     _ => now,
   }
 })
 
 // With the frame of `g`, called inside the bodies of `within`, and those of
 // the calls in it.
-fn frame_added(p: ir.Program, inline: Array[Bool], g: Int, within: List[Int], first: Int, now: Frames) -> Frames {
+fn frame_added(ws: Map[Int, Word], p: ir.Program, inline: Array[Bool], g: Int, within: List[Int], first: Int, now: Frames) -> Frames {
   let f = p.funcs.at(g)
   let key = frame_key(within.len(), g)
   if within.len() > inline_depth || within.contains(g) || now.at.contains(key) || now.types.len() + f.locals.len() > inline_locals {
     return now
   }
-  let mine = f.locals.map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) })
+  let mine = f.locals.map(fn(t: typeck.Ty) -> Int { value_type(ws, t).unwrap_or(wasm.type_i32()) })
   let with_it = Frames { at: now.at.insert(key, first + now.types.len()), types: now.types.concat(mine) }
-  frames_of(p, inline, f.body, Cons(g, within), first, with_it)
+  frames_of(ws, p, inline, f.body, Cons(g, within), first, with_it)
 }

@@ -53,6 +53,18 @@ pub fn recorded_by_selfhost(name: &str, src: &str) -> Vec<u8> {
     selfhost_module(name, src, &["--trace", "--record"])
 }
 
+/// The module of `src` for a page: smaller, and with `copies`, with the count
+/// of what it copies (`ayu build --target web --debug`).
+pub fn page_by_selfhost(name: &str, src: &str, copies: bool) -> Vec<u8> {
+    let options = ["--compact", "--count-copies"];
+    selfhost_module(name, src, &options[..1 + usize::from(copies)])
+}
+
+/// The same with its updates derived, as `ayu build --target web` makes it.
+pub fn derived_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--page", "--compact"])
+}
+
 fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
     if let Some(made) = by_named_compiler(src, options) {
         return made;

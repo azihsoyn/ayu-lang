@@ -9,14 +9,14 @@ import "wasm"
 // The address of the element in `ti`, less where the first one is.
 fn slot_of(cx: Cx, c: wasm.Code, ta: Int, ti: Int, size: Int) -> wasm.Code = fetch(cx, fetch(cx, c, ta), ti).i32_wrap_i64().i32_const(size).i32_shl().i32_add()
 
-fn element_load(c: wasm.Code, t: typeck.Ty, size: Int) -> wasm.Code = match size {
+fn element_load(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, size: Int) -> wasm.Code = match size {
   0 => if t == typeck.TyBool { c.i32_load8_u(arr_slots) } else { c.i64_load8_u(arr_slots) },
-  _ => load(c, t, arr_slots),
+  _ => load(ws, c, t, arr_slots),
 }
 
-fn element_store(c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = match size {
+fn element_store(ws: Map[Int, Word], c: wasm.Code, t: typeck.Ty, size: Int, at: Int) -> wasm.Code = match size {
   0 => if t == typeck.TyBool { c.i32_store8(arr_slots + at) } else { c.i64_store8(arr_slots + at) },
-  _ => store(c, t, arr_slots + at),
+  _ => store(ws, c, t, arr_slots + at),
 }
 
 // Stops the program where the index in `ti` is not in the array in `ta`, as
@@ -45,20 +45,21 @@ fn element_at(cx: Cx, c: wasm.Code, e: ir.Expr, own: Bool) -> wasm.Code = match 
     let held = lent_over(a, Cons(i, Nil))
     let now = put(cx, expr(cx, put(cx, if held { lend(cx, c, a) } else { expr(cx, c, a) }, ta), i), ti)
     let (t, size) = elements(a.ty)
-    let value = element_load(slot_of(cx, bounds(cx, now, e, ta, ti), ta, ti, size), t, size)
+    let value = element_load(cx.w.drops.words, slot_of(cx, bounds(cx, now, e, ta, ti), ta, ti, size), t, size)
     let owned = if own { dup(cx, value, e.ty) } else { value }
     if held { owned } else { drop_value(cx, fetch(cx, owned, ta), a.ty) }
   },
   _ => c.unreachable(),
 }
 
-// How `ayu.array_own` copies the elements: a reference more for each, or not.
-fn counted(t: typeck.Ty) -> Int = if ir.managed(t) { 1 } else { 0 }
+// How `ayu.array_own` copies the elements: a reference more for each, or not
+// (2 where they are words, which may hold numbers).
+fn counted(cx: Cx, t: typeck.Ty) -> Int = if !ir.managed(t) { 0 } else if is_word(cx.w.drops.words, t) { 2 } else { 1 }
 
 // Makes the array in `ta` one that nothing else holds.
 fn array_own(cx: Cx, c: wasm.Code, ta: Int, t: typeck.Ty, size: Int) -> wasm.Code {
   let shared = alone(cx, fetch(cx, c, ta)).i32_eqz().if_(wasm.NoValue)
-  put(cx, fetch(cx, fetch(cx, shared, ta), ta).i32_load(arr_len).i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+  put(cx, fetch(cx, fetch(cx, shared, ta), ta).i32_load(arr_len).i32_const(counted(cx, t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
 }
 
 // The same for bytes, with as much room as the number on the stack says.
@@ -76,6 +77,7 @@ fn keep(cx: Cx, c: wasm.Code, x: ir.Expr, i: Int) -> wasm.Code = if has_value(x.
 fn byte_check(cx: Cx, c: wasm.Code, e: ir.Expr, tx: Int, t: typeck.Ty, size: Int) -> wasm.Code = if size == 0 && t == typeck.TyInt { fail_if(cx, fetch(cx, c, tx).i64_const(255).i64_gt_u(), e) } else { c }
 
 fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: List[ir.Expr]) -> wasm.Code = match (name, xs) {
+  _ if name == ir.unreachable_op => c.unreachable(),
   ("ArrayGet", _) => element_at(cx, c, e, true),
   ("ArrayLen", Cons(a, _)) if kept_len(cx, a).is_some() => c.local_get(kept_len(cx, a).unwrap_or(0)).i64_extend_i32_u(),
   ("ArrayLen", Cons(a, _)) => looking(cx, c, a, fn(now: wasm.Code) -> wasm.Code { now.i32_load(arr_len).i64_extend_i32_u() }),
@@ -88,7 +90,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     }
     let ta = tmps.at(0)
     let full = items.to_array().enumerate().fold(put(cx, made, ta), fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
-      if has_value(x.1.ty) { element_store(expr(cx, fetch(cx, now, ta), x.1), t, size, 1.shift_left(size) * x.0) } else { expr(cx, now, x.1) }
+      if has_value(x.1.ty) { element_store(cx.w.drops.words, expr(cx, fetch(cx, now, ta), x.1), t, size, 1.shift_left(size) * x.0) } else { expr(cx, now, x.1) }
     })
     fetch(cx, fetch(cx, full, ta).i32_const(items.len()).i32_store(arr_len), ta)
   },
@@ -98,8 +100,8 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), i), ti), x, tx)
     let checked = byte_check(cx, bounds(cx, given, e, ta, ti), e, tx, t, size)
     let own = if owned_here(cx, a) { checked } else { array_own(cx, checked, ta, t, size) }
-    let old = if ir.managed(t) { drop_value(cx, element_load(slot_of(cx, own, ta, ti, size), t, size), t) } else { own }
-    let new = if has_value(t) { element_store(fetch(cx, slot_of(cx, old, ta, ti, size), tx), t, size, 0) } else { old }
+    let old = if ir.managed(t) { drop_value(cx, element_load(cx.w.drops.words, slot_of(cx, own, ta, ti, size), t, size), t) } else { own }
+    let new = if has_value(t) { element_store(cx.w.drops.words, fetch(cx, slot_of(cx, old, ta, ti, size), tx), t, size, 0) } else { old }
     fetch(cx, new, ta)
   },
   ("ArrayPush", Cons(a, Cons(x, _))) => {
@@ -116,9 +118,9 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
       let grows = fetch(cx, shared.local_get(n), ta).i32_load(arr_cap).i32_ge_u().i32_or().if_(wasm.NoValue)
       // (The copy is of as many elements as the array says.)
       let said = if kept.is_some() { fetch(cx, grows, ta).local_get(n).i32_store(arr_len) } else { grows }
-      put(cx, fetch(cx, said, ta).local_get(n).i32_const(1).i32_add().i32_const(counted(t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
+      put(cx, fetch(cx, said, ta).local_get(n).i32_const(1).i32_add().i32_const(counted(cx, t)).i32_const(size).call(runtime(cx, "array_own")), ta).end()
     }
-    let put_in = if has_value(t) { element_store(fetch(cx, fetch(cx, room, ta).local_get(n).i32_const(size).i32_shl().i32_add(), tx), t, size, 0) } else { room }
+    let put_in = if has_value(t) { element_store(cx.w.drops.words, fetch(cx, fetch(cx, room, ta).local_get(n).i32_const(size).i32_shl().i32_add(), tx), t, size, 0) } else { room }
     let longer = if kept.is_some() { put_in.local_get(n).i32_const(1).i32_add().local_set(n) } else { fetch(cx, put_in, ta).local_get(n).i32_const(1).i32_add().i32_store(arr_len) }
     fetch(cx, longer, ta)
   },
@@ -128,7 +130,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let some = fetch(cx, put(cx, expr(cx, c, a), ta), ta).i32_load(arr_len).if_(wasm.NoValue)
     let less = fetch(cx, fetch(cx, array_own(cx, some, ta, t, size), ta), ta).i32_load(arr_len).i32_const(1).i32_sub().i32_store(arr_len)
     let gone = if ir.managed(t) {
-      drop_value(cx, load(fetch(cx, fetch(cx, less, ta), ta).i32_load(arr_len).i32_const(size).i32_shl().i32_add(), t, arr_slots), t)
+      drop_value(cx, load(cx.w.drops.words, fetch(cx, fetch(cx, less, ta), ta).i32_load(arr_len).i32_const(size).i32_shl().i32_add(), t, arr_slots), t)
     } else {
       less
     }
@@ -149,7 +151,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     } else {
       let around = fetch(cx, room.i32_const(0).local_set(i).block(wasm.NoValue).loop_(wasm.NoValue).local_get(i), tn).i32_wrap_i64().i32_ge_u().br_if(1)
       let one = dup(cx, fetch(cx, fetch(cx, around, ta).local_get(i).i32_const(size).i32_shl().i32_add(), tx), t)
-      let after = element_store(one, t, size, 0).local_get(i).i32_const(1).i32_add().local_set(i).br(0).end().end()
+      let after = element_store(cx.w.drops.words, one, t, size, 0).local_get(i).i32_const(1).i32_add().local_set(i).br(0).end().end()
       if ir.managed(t) { drop_value(cx, fetch(cx, after, tx), t) } else { after }
     }
     fetch(cx, fetch(cx, fetch(cx, full, ta), tn).i32_wrap_i64().i32_store(arr_len), ta)
@@ -385,4 +387,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros"]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

@@ -2,29 +2,13 @@
 //! ones they stand for: the same input must give the same output.
 
 mod deep;
+mod tree;
 
-use ayu::ast::*;
-use ayu::error::Span;
 use ayu::lexer::{Tok, lex};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// A string token's text on one line, as `selfhost/lexer` writes it.
-fn escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '\\' => out += "\\\\",
-            '\n' => out += "\\n",
-            '\t' => out += "\\t",
-            '\r' => out += "\\r",
-            '\0' => out += "\\0",
-            c => out.push(c),
-        }
-    }
-    out
-}
+use tree::{dump_program, escape};
 
 /// What the Rust lexer gives for `src`, in the format of `selfhost/lexer`:
 /// `line:col start-end kind text` for each token, or the error.
@@ -329,120 +313,6 @@ fn rust_tree(src: &str) -> String {
     dump_program(&program)
 }
 
-fn dump_item(item: &Item) -> String {
-    match item {
-        Item::Fn(f) => dump_fn(f),
-        Item::Struct(d) => {
-            let fields = list(&d.fields, |f| {
-                format!(
-                    "({}{} {} {})",
-                    f.name,
-                    at(f.span),
-                    dump_ty(&f.ty),
-                    list(&f.attrs, dump_attr)
-                )
-            });
-            let derivation = opt(d.derivation.as_ref(), |x| {
-                let parts = list(&x.parts, |p| {
-                    let rule = match &p.selection {
-                        Selection::All => "all".to_string(),
-                        Selection::Omit(names) => format!("(omit {})", list(names, name)),
-                        Selection::Pick(names) => format!(
-                            "(pick {})",
-                            list(names, |n| format!(
-                                "({} {})",
-                                name(&(n.name.clone(), n.span)),
-                                opt(n.rename.as_ref(), name)
-                            ))
-                        ),
-                    };
-                    format!("({} {rule})", dump_ty(&p.source))
-                });
-                format!("(from {parts} {})", x.partial)
-            });
-            format!(
-                "(struct{} {} {} {} {} {} {fields} {} {} {derivation})",
-                at(d.span),
-                d.name,
-                d.public,
-                list(&d.generics, String::clone),
-                list(&d.effect_params, String::clone),
-                list(&d.derives, name),
-                list(&d.invariants, dump_contract),
-                list(&d.attrs, dump_attr)
-            )
-        }
-        Item::Enum(d) => {
-            let variants = list(&d.variants, |v| {
-                let fields = list(&v.fields, |(n, t)| {
-                    format!("({} {})", opt(n.as_ref(), String::clone), dump_ty(t))
-                });
-                format!(
-                    "({}{} {fields} {})",
-                    v.name,
-                    at(v.span),
-                    list(&v.attrs, dump_attr)
-                )
-            });
-            format!(
-                "(enum{} {} {} {} {} {variants} {})",
-                at(d.span),
-                d.name,
-                d.public,
-                list(&d.generics, String::clone),
-                list(&d.derives, name),
-                list(&d.attrs, dump_attr)
-            )
-        }
-        Item::Trait(d) => format!(
-            "(trait{} {} {} {} {})",
-            at(d.span),
-            d.name,
-            d.public,
-            list(&d.generics, String::clone),
-            list(&d.methods, dump_fn)
-        ),
-        Item::Capability(d) => format!("(capability{} {} {})", at(d.span), d.name, d.public),
-        Item::Impl(d) => format!(
-            "(impl{} {} {} {} {} {})",
-            at(d.span),
-            list(&d.generics, String::clone),
-            list(&d.effect_params, String::clone),
-            list(&d.bounds, |b| list(b, trait_ref)),
-            opt(d.trait_ref.as_ref(), trait_ref),
-            dump_ty(&d.self_ty)
-        ),
-    }
-}
-
-fn dump_attr(a: &Attribute) -> String {
-    let args = list(&a.args, |x| {
-        let value = opt(x.value.as_ref(), |v| match v {
-            AttrValue::Str(s) => format!("(str {})", text(s)),
-            AttrValue::Int(n) => format!("(int {n})"),
-            // As for a float expression: the Ayu parser keeps the text.
-            AttrValue::Float(_) => "(float)".to_string(),
-            AttrValue::Bool(b) => format!("(bool {b})"),
-            AttrValue::Type(t) => format!("(type {t})"),
-        });
-        format!("({}{} {value})", x.name, at(x.span))
-    });
-    format!("(@{}{} {args})", a.name, at(a.span))
-}
-
-fn dump_owner(o: &Owner) -> String {
-    format!(
-        "(owner{} {} {} {} {} {} {})",
-        at(o.impl_span),
-        dump_ty(&o.self_ty),
-        opt(o.trait_name.as_ref(), name),
-        o.method,
-        o.has_self,
-        o.required,
-        o.public
-    )
-}
-
 /// What the Rust compiler gives the type checker for `src`: the program
 /// with the prelude, in the format of `rust_tree`; or the error.
 fn rust_prepared(src: &str) -> String {
@@ -467,316 +337,6 @@ fn rust_declared(path: &Path) -> String {
     match ayu::prepare(&mut program).and_then(|()| ayu::typeck::declarations(&program)) {
         Ok(text) => text,
         Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
-    }
-}
-
-fn dump_program(program: &Program) -> String {
-    let mut out = String::new();
-    for (name, s) in &program.experimental {
-        out += &format!("(experimental{} {name})\n", at(*s));
-    }
-    for i in &program.imports {
-        out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
-    }
-    for item in &program.items {
-        out += &dump_item(item);
-        out += "\n";
-    }
-    out
-}
-
-fn at(s: Span) -> String {
-    format!("@{}:{}", s.line, s.col)
-}
-
-fn text(s: &str) -> String {
-    format!("\"{}\"", escape(s))
-}
-
-fn list<T>(xs: &[T], f: impl Fn(&T) -> String) -> String {
-    format!("[{}]", xs.iter().map(f).collect::<Vec<_>>().join(" "))
-}
-
-fn opt<T>(x: Option<&T>, f: impl Fn(&T) -> String) -> String {
-    x.map_or("_".to_string(), f)
-}
-
-fn name((n, s): &(String, Span)) -> String {
-    format!("{n}{}", at(*s))
-}
-
-fn trait_ref(t: &TraitRef) -> String {
-    format!("{}{}{}", t.name, at(t.span), list(&t.args, dump_ty))
-}
-
-fn dump_fn(f: &FnDecl) -> String {
-    let bounds = list(&f.bounds, |b| list(b, trait_ref));
-    let params = list(&f.params, |p| {
-        let labelled = if p.labelled { " labelled" } else { "" };
-        format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
-    });
-    format!(
-        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {} {})",
-        at(f.span),
-        f.name,
-        opt(f.owner.as_ref(), dump_owner),
-        f.public,
-        list(&f.generics, String::clone),
-        bounds,
-        list(&f.effect_params, String::clone),
-        params,
-        opt(f.ret.as_ref(), dump_ty),
-        list(&f.effects, name),
-        list(&f.contracts, dump_contract),
-        opt(f.test.as_ref(), |t| text(t)),
-        list(&f.cases, dump_case),
-        list(&f.attrs, dump_attr),
-        dump_expr(&f.body),
-    )
-}
-
-fn dump_param(p: &Param) -> String {
-    let labelled = if p.labelled { " labelled" } else { "" };
-    format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
-}
-
-fn dump_case(c: &CaseDecl) -> String {
-    format!(
-        "(case{} {} {} {} {})",
-        at(c.span),
-        text(&c.name),
-        opt(c.param.as_ref(), dump_param),
-        list(&c.inputs, dump_param),
-        dump_block(&c.body),
-    )
-}
-
-fn dump_contract(c: &Contract) -> String {
-    let kind = match c.kind {
-        ContractKind::Requires => "requires",
-        ContractKind::Ensures => "ensures",
-        ContractKind::Invariant => "invariant",
-        ContractKind::Decreases => "decreases",
-        ContractKind::Same => "same",
-        ContractKind::Cost => "cost",
-    };
-    format!(
-        "({kind}{} {} {} {})",
-        at(c.span),
-        text(&c.text),
-        dump_expr(&c.expr),
-        opt(c.visible_params.as_ref(), |n| n.to_string())
-    )
-}
-
-fn dump_ty(t: &TypeExpr) -> String {
-    match t {
-        TypeExpr::Named(n, args, s) => format!("(named{} {n} {})", at(*s), list(args, dump_ty)),
-        TypeExpr::Unit(s) => format!("(unit{})", at(*s)),
-        TypeExpr::Fn {
-            params,
-            ret,
-            effects,
-            span,
-        } => format!(
-            "(fnty{} {} {} {})",
-            at(*span),
-            list(params, dump_ty),
-            opt(ret.as_deref(), dump_ty),
-            list(effects, name)
-        ),
-    }
-}
-
-fn dump_pattern(p: &Pattern) -> String {
-    let a = at(p.span);
-    match &p.kind {
-        PatternKind::Wild => format!("(wild{a})"),
-        PatternKind::Bind(x) => format!("(bind{a} {x})"),
-        PatternKind::Int(n) => format!("(int{a} {n})"),
-        PatternKind::Char(c) => format!("(char{a} {c})"),
-        PatternKind::Bool(b) => format!("(bool{a} {b})"),
-        PatternKind::Str(s) => format!("(str{a} {})", text(s)),
-        PatternKind::Ctor(n, subs) => format!("(ctor{a} {n} {})", list(subs, dump_pattern)),
-        PatternKind::Labelled(l, x) => format!("(label{a} {l} {})", dump_pattern(x)),
-        PatternKind::Struct(n, fields) => {
-            let shown = list(fields, |(f, p, s)| {
-                format!("({f}{} {})", at(*s), dump_pattern(p))
-            });
-            format!("(struct{a} {n} {shown})")
-        }
-        PatternKind::Seq(seq) => {
-            let (front, rest, back) = (&seq.front, &seq.rest, &seq.back);
-            let part = match rest {
-                None => "_".to_string(),
-                Some(None) => "..".to_string(),
-                Some(Some(n)) => format!("..{n}"),
-            };
-            format!(
-                "(seq{a} {} {part} {})",
-                list(front, dump_pattern),
-                list(back, dump_pattern)
-            )
-        }
-    }
-}
-
-fn dump_block(b: &Block) -> String {
-    format!(
-        "(block{} {} {})",
-        at(b.span),
-        list(&b.stmts, dump_stmt),
-        opt(b.tail.as_deref(), dump_expr)
-    )
-}
-
-fn dump_stmt(s: &Stmt) -> String {
-    match s {
-        Stmt::Let {
-            name,
-            mutable,
-            ty,
-            value,
-            span,
-        } => format!(
-            "(let{} {name} {mutable} {} {})",
-            at(*span),
-            opt(ty.as_ref(), dump_ty),
-            dump_expr(value)
-        ),
-        Stmt::Expr(e) => dump_expr(e),
-    }
-}
-
-fn dump_exprs(es: &[Expr]) -> String {
-    list(es, dump_expr)
-}
-
-fn dump_expr(e: &Expr) -> String {
-    let a = at(e.span);
-    match &e.kind {
-        ExprKind::Int(n) => format!("(int{a} {n})"),
-        ExprKind::Float(_) => format!("(float{a})"),
-        ExprKind::Char(c) => format!("(char{a} {c})"),
-        ExprKind::Bool(b) => format!("(bool{a} {b})"),
-        ExprKind::Unit => format!("(unit{a})"),
-        ExprKind::Var(x) => format!("(var{a} {x})"),
-        ExprKind::Ctor(n, args) => format!("(ctor{a} {n} {})", dump_exprs(args)),
-        ExprKind::List(items) => format!("(list{a} {})", dump_exprs(items)),
-        ExprKind::StructLit(n, fields) => {
-            let shown = list(fields, |(f, v, s)| {
-                format!("({f}{} {})", at(*s), dump_expr(v))
-            });
-            format!("(struct{a} {n} {shown})")
-        }
-        ExprKind::Field(obj, f) => format!("(field{a} {} {f})", dump_expr(obj)),
-        ExprKind::Call(f, args) => format!("(call{a} {f} {})", dump_exprs(args)),
-        ExprKind::Lambda {
-            params,
-            ret,
-            effects,
-            body,
-        } => {
-            let shown = list(params, |(p, t, s)| {
-                format!("({p}{} {})", at(*s), opt(t.as_ref(), dump_ty))
-            });
-            format!(
-                "(lambda{a} {shown} {} {} {})",
-                opt(ret.as_ref(), dump_ty),
-                list(effects, name),
-                dump_expr(body)
-            )
-        }
-        ExprKind::Apply(f, args) => format!("(apply{a} {} {})", dump_expr(f), dump_exprs(args)),
-        ExprKind::Unary(op, x) => {
-            let op = match op {
-                UnOp::Neg => "-",
-                UnOp::Not => "!",
-            };
-            format!("({op}{a} {})", dump_expr(x))
-        }
-        ExprKind::Binary(op, l, r) => {
-            format!("({}{a} {} {})", op.symbol(), dump_expr(l), dump_expr(r))
-        }
-        ExprKind::Block(b) => dump_block(b),
-        ExprKind::If(cond, then, els) => format!(
-            "(if{a} {} {} {})",
-            dump_expr(cond),
-            dump_block(then),
-            opt(els.as_deref(), dump_expr)
-        ),
-        ExprKind::Match(x, arms) => {
-            let shown = list(arms, |arm| {
-                format!(
-                    "(arm{} {} {} {})",
-                    at(arm.span),
-                    dump_pattern(&arm.pat),
-                    opt(arm.guard.as_ref(), dump_expr),
-                    dump_expr(&arm.body)
-                )
-            });
-            format!("(match{a} {} {shown})", dump_expr(x))
-        }
-        ExprKind::While(cond, contracts, body) => format!(
-            "(while{a} {} {} {})",
-            dump_expr(cond),
-            list(contracts, dump_contract),
-            dump_block(body)
-        ),
-        ExprKind::For(p, iter, body) => format!(
-            "(for{a} {} {} {})",
-            dump_pattern(p),
-            dump_expr(iter),
-            dump_block(body)
-        ),
-        ExprKind::Return(x) => format!("(return{a} {})", opt(x.as_deref(), dump_expr)),
-        ExprKind::RunCase(x) => format!("(run_case{a} {})", opt(x.as_deref(), dump_expr)),
-        // Made after parsing, by `lower_cases`.
-        ExprKind::CaseRun { .. } | ExprKind::CaseValue(_) => unreachable!("not parsed"),
-        ExprKind::Break => format!("(break{a})"),
-        ExprKind::Continue => format!("(continue{a})"),
-        ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),
-        ExprKind::Hole(x) => format!("(hole{a} {x})"),
-        ExprKind::Try(x) => format!("(try{a} {})", dump_expr(x)),
-        ExprKind::Select {
-            arms,
-            default,
-            cancelled,
-        } => {
-            let shown = list(arms, |arm| {
-                format!(
-                    "(arm{} {} {} {} {})",
-                    at(arm.span),
-                    opt(arm.bind.as_ref(), String::clone),
-                    arm.closed,
-                    dump_expr(&arm.chan),
-                    dump_expr(&arm.body)
-                )
-            });
-            format!(
-                "(select{a} {shown} {} {})",
-                opt(default.as_deref(), dump_expr),
-                opt(cancelled.as_deref(), dump_expr)
-            )
-        }
-        ExprKind::Str(s) => format!("(str{a} {})", text(s)),
-        ExprKind::Template(parts) => format!("(template{a} {})", dump_exprs(parts)),
-        ExprKind::TemplateLit(pieces, holes) => format!(
-            "(tstring{a} {} {})",
-            list(pieces, |p| text(p)),
-            dump_exprs(holes)
-        ),
-        ExprKind::Method(obj, m, args) => {
-            format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
-        }
-        ExprKind::Measure(body) => format!("(measure{a} {})", dump_expr(body)),
-        ExprKind::School(body, deadline) => format!(
-            "(school{a} {} {})",
-            dump_expr(body),
-            opt(deadline.as_deref(), dump_expr)
-        ),
-        ExprKind::Spawn(f, args) => format!("(spawn{a} {f} {})", dump_exprs(args)),
-        ExprKind::Labelled(l, x) => format!("(label{a} {l} {})", dump_expr(x)),
     }
 }
 
@@ -2880,6 +2440,427 @@ fn generated_modules_free_what_they_make() {
             // (Where the texts of the program lie may take a page more.)
             let (mine, rust) = (mine.memory_pages, rust.memory_pages);
             assert!(mine <= rust + 1, "{mine} pages, not {rust}:\n{src}");
+        }
+    });
+}
+
+/// Values held in one word, with an object of a variant in its low half: they
+/// give and print the same as the Rust compiler's, and free what they make.
+#[test]
+fn objects_in_words_agree() {
+    let many = |own: &str| {
+        let names: String = (0..70).map(|k| format!(", V{k}(String)")).collect();
+        let arms: String = (0..70)
+            .map(|k| format!("  V{k}(s) => \"{k}\" + s\n"))
+            .collect();
+        let made: String = (0..70)
+            .map(|k| format!("V{k}(\"-\" + (n + {k}).to_string()), "))
+            .collect();
+        let (arm, value) = if own.is_empty() {
+            ("", "")
+        } else {
+            ("  Me(x) => \"me \" + show(x)\n", "Me(Me(V3(\"${n}\"))), ")
+        };
+        format!(
+            "enum M {{ I(Int), F(Float){names}{own} }}\nfn show(m: M) -> String = match m {{\n  I(n) => \"i${{n}}\"\n  F(x) => \"f${{x}}\"\n{arms}{arm}}}\npub fn run(n: Int) -> Int with Stdio {{\n  var sum = 0\n  for i in 0..n / 500 + 1 {{\n    let all = [{made}{value}I(5), F(0.5)]\n    let text = all.map(show).join(\" \")\n    if i == 0 {{\n      print(text)\n    }}\n    sum = sum + text.len()\n  }}\n  sum\n}}\n"
+        )
+    };
+    let (apart, own) = (many(""), many(", Me(M)"));
+    let cases = [
+        r#"enum N derives Eq { Nil0, I(Int), F(Float), S(String), L(Array[N]), O(Option[N]) }
+
+const fixed: N = L([S("in the module"), I(3), F(0.25), Nil0, L([S("deep")])])
+
+fn show(v: N) -> String = match v {
+  Nil0 => "nil"
+  I(n) => "i${n}"
+  F(x) => "f${x}"
+  S("plain") => "the plain one"
+  S(s) => "s${s}"
+  L(xs) => "[" + xs.map(show).join(" ") + "]"
+  O(Some(x)) => "some " + show(x)
+  O(None) => "none"
+}
+
+fn more(v: N) -> N = match v {
+  L(xs) => L(xs.push(I(xs.len())))
+  S(s) => S(s + "+")
+  other => other
+}
+
+fn other_case(v: N) -> N = match v {
+  S(s) if s.len() > 4 => L([S(s), S(s)])
+  S(s) => O(Some(S(s)))
+  L(xs) => if xs.len() == 0 { Nil0 } else { xs.at(0) }
+  _ => v
+}
+
+fn size(v: N) -> Int = match v {
+  L(_) => 1000
+  S(_) => 100
+  O(_) => 10
+  _ => 1
+}
+
+fn round(n: Int) -> String {
+  var xs = [I(n)]
+  let v = L(xs)
+  xs = xs.push(S("x" + n.to_string()))
+  let w = more(v)
+  let again = more(more(w))
+  let name = "n" + n.to_string()
+  let s = S(name)
+  let both = other_case(s)
+  var parts = [show(v), show(L(xs)), show(w), show(again), show(more(s)), show(s), name, show(both), show(other_case(both))]
+  match v {
+    L(ys) if ys.len() > 5 => parts = parts.push("no")
+    L(ys) => parts = parts.push("${ys.push(I(9)).len()} ${show(v)}")
+    _ => parts = parts.push("no")
+  }
+  parts = parts.push(show(fixed)).push(show(more(fixed))).push(show(S("plain"))).push("${v == L([I(n)])} ${s == v}")
+  let held = xs
+  xs = xs.set(0, S("set")).push(O(Some(S(name))))
+  parts = parts.push("${xs.fold(0, fn(a: Int, x: N) -> Int { a + size(x) })} ${show(L(held))} ${show(L(xs))}")
+  parts.join(" / ")
+}
+
+pub fn run(n: Int) -> Int with Stdio {
+  print(round(n))
+  var sum = 0
+  for i in 0..n {
+    sum = sum + round(i % 10).len()
+  }
+  sum
+}
+"#,
+        &apart,
+        &own,
+    ];
+    with_case_files("codegen-words", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        for (line, src) in text.lines().zip(cases) {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let (mine, rust) = (bytes_of(line), ayu::compile(src).unwrap());
+            for n in [0, 3, 10] {
+                assert_eq!(outcome(&mine, "run", n), outcome(&rust, "run", n), "{src}");
+            }
+            let pages = |wasm: &[u8], n: i64| {
+                let (_, host) = ayu::runtime::run(wasm, "run", &[n], false).unwrap();
+                host.memory_pages
+            };
+            assert_eq!(pages(&mine, 1_000), pages(&mine, 20_000), "{src}");
+        }
+    });
+}
+
+/// Functions that build a list front to back are loops, as the Rust
+/// compiler's are: they give, print and keep the same, and take a list that
+/// is longer than the stack.
+#[test]
+fn lists_built_forward_agree() {
+    let cases = [
+        // Each shape that becomes a loop, and some that stay calls.
+        r#"enum Chain { End(Int), Link(String, Chain) }
+struct Step { name: String, at: Int }
+enum Steps { Done, Then(Step, Steps) }
+
+fn upto(i: Int, n: Int) -> List[Int] = if i >= n { Nil } else { Cons(i, upto(i + 1, n)) }
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, b: Int) -> Int { (a * 31 + b) % 1000003 })
+
+fn each(xs: List[Int], f: fn(Int) -> Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(f(x), each(rest, f))
+}
+
+// The last act is the call itself in one branch.
+fn some(xs: List[Int], k: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => if x % k == 0 { Cons(x, some(rest, k)) } else { some(rest, k) }
+}
+
+// Two cells a round.
+fn twice(xs: List[Int]) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, Cons(-x, twice(rest)))
+}
+
+// The last field is one of several things.
+fn cut(xs: List[Int], n: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, if n == 0 { Cons(-1, Nil) } else { cut(rest, n - 1) })
+}
+
+// The arguments change places.
+fn swap(a: List[String], b: List[String]) -> List[String] = match a {
+  Nil => b
+  Cons(x, rest) => Cons(x + "'", swap(b, rest))
+}
+
+// Another type, ended by a variant with a field, with values made each round.
+fn chain(n: Int) -> Chain = if n == 0 { End(7) } else {
+  let name = "n" + n.to_string()
+  Link(name + name, chain(n - 1))
+}
+fn length(c: Chain) -> Int {
+  var at = c
+  var n = 0
+  var going = true
+  while going {
+    match at {
+      End(k) => { n = n + k; going = false }
+      Link(s, rest) => { n = n + s.len(); at = rest }
+    }
+  }
+  n
+}
+
+// A struct in the cell, and a `return` out of a loop.
+fn steps(n: Int) -> Steps {
+  var i = 0
+  while i < 10 {
+    if n == i { return Done }
+    if i == 3 { return Then(Step { name: "s${n}", at: i }, steps(n - 1)) }
+    i = i + 1
+  }
+  Done
+}
+fn count(s: Steps) -> Int {
+  var at = s
+  var n = 0
+  var going = true
+  while going {
+    match at {
+      Done => going = false
+      Then(t, rest) => { n = n + t.name.len() + t.at; at = rest }
+    }
+  }
+  n
+}
+
+// A `return` in the last field leaves without the cell.
+fn before(xs: List[Int], stop: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, {
+    if x == stop { return Nil }
+    before(rest, stop)
+  })
+}
+
+// A `return` in another field comes before the cell is in the list.
+fn until(xs: List[Int], stop: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(if x == stop { return Cons(-5, Nil) } else { x }, until(rest, stop))
+}
+
+fn forward(n: Int) -> Int = sum(each(upto(0, n), fn(x: Int) -> Int { x * 3 }))
+fn captured(n: Int) -> Int {
+  let by = [n, 2]
+  sum(each(upto(0, n), fn(x: Int) -> Int { x + by.at(1) }))
+}
+fn chosen(n: Int) -> Int = sum(some(upto(0, n), 3))
+fn doubled(n: Int) -> Int = sum(twice(upto(0, n)))
+fn cut_off(n: Int) -> Int = sum(cut(upto(0, n), n / 2))
+fn other_type(n: Int) -> Int = length(chain(n))
+fn returned(n: Int) -> Int = count(steps(n))
+// The list that is read is held elsewhere too, and is unchanged after.
+fn shared(n: Int) -> Int {
+  let xs = upto(0, n)
+  let ys = each(xs, fn(x: Int) -> Int { x + 1 })
+  let zs = some(xs, 2)
+  (sum(xs) * 7 + sum(ys)) * 7 + sum(zs)
+}
+fn swapped(n: Int) -> Int {
+  let a = each_name(upto(0, n % 50))
+  let b = each_name(upto(0, n % 7))
+  swap(a, b).join(",").len() + a.join(",").len() + b.join(",").len()
+}
+fn each_name(xs: List[Int]) -> List[String] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons("x${x}", each_name(rest))
+}
+fn left_in_last(n: Int) -> Int = sum(before(upto(0, n % 100), 5))
+fn left_in_first(n: Int) -> Int = sum(until(upto(0, n % 100), 5))
+
+// Every one of them again and again.
+fn again(n: Int) -> Int {
+  var t = 0
+  var i = 0
+  while i < n {
+    let k = i % 40
+    t = (t + forward(k) + captured(k) + chosen(k) + doubled(k) + cut_off(k) + other_type(k) +
+      returned(k) + shared(k) + swapped(k) + left_in_last(k) + left_in_first(k)) % 1000003
+    i = i + 1
+  }
+  t
+}
+
+// A variable that only some rounds set holds nothing in the others.
+fn mixed(n: Int) -> List[String] = if n == 0 { Nil } else if n % 2 == 0 {
+  let a = "a${n}"
+  if n % 8 == 0 { Cons(a, mixed(n - 1)) } else { Cons("c${n}", mixed(n - 1)) }
+} else {
+  let b = "b${n}"
+  if n % 5 == 0 { Cons(b, mixed(n - 1)) } else { Cons("d${n}", mixed(n - 1)) }
+}
+
+// `n` rounds of all, and once each with a list longer than the stack.
+pub fn run(n: Int) -> Int with Stdio {
+  for k in [0, 1, 2, 3, 7, 50] {
+    print("${forward(k)} ${captured(k)} ${chosen(k)} ${doubled(k)} ${cut_off(k)} ${other_type(k)} ${returned(k)} ${shared(k)} ${swapped(k)} ${left_in_last(k)} ${left_in_first(k)}")
+  }
+  print(mixed(60).join(","))
+  print("${forward(300000)} ${captured(300000)} ${chosen(300000)} ${doubled(300000)} ${cut_off(300000)} ${other_type(300000)} ${returned(300000)} ${shared(300000)}")
+  again(n)
+}
+"#,
+        // What a round made itself is not lent to the next.
+        r#"struct Two { a: List[String], b: Int }
+struct Outer { two: Two, c: Int }
+
+fn made(n: Int, tag: String) -> List[String] = if n == 0 { Nil } else { Cons("${tag}-${n}", made(n - 1, tag)) }
+fn hashed(xs: List[String]) -> Int = xs.fold(7, fn(h: Int, s: String) -> Int {
+  let bytes = s.to_bytes()
+  var out = h
+  for i in 0..bytes.len() { out = (out * 31 + bytes.at(i)) % 1000003 }
+  out
+})
+// It takes the freed memory, and then reads what it was lent.
+fn next(xs: List[String], k: Int) -> List[String] {
+  let fresh = made(8, "fresh")
+  let seen = hashed(xs)
+  if k == 0 || fresh.is_empty() { Nil } else { Cons("a${seen}", Cons("b${k}", Cons("c", Nil))) }
+}
+
+fn two(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { Cons("${hashed(a) + b}", two(a, k - 1)) }
+  }
+}
+fn two_called(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { { let rest = two_called(a, k - 1); Cons("${hashed(a) + b}", rest) } }
+  }
+}
+fn option(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => Cons("${hashed(a)}", option(a, k - 1))
+    None => Nil
+  }
+}
+fn option_called(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => { let rest = option_called(a, k - 1); Cons("${hashed(a)}", rest) }
+    None => Nil
+  }
+}
+fn outer(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { Cons("${hashed(two.a) + c}", outer(two.a, k - 1)) }
+  }
+}
+fn outer_called(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { { let rest = outer_called(two.a, k - 1); Cons("${hashed(two.a) + c}", rest) } }
+  }
+}
+
+fn one(which: Int) -> Int {
+  let xs = made(6, "x")
+  hashed(match which {
+    0 => two(xs, 40)
+    1 => two_called(xs, 40)
+    2 => option(xs, 40)
+    3 => option_called(xs, 40)
+    4 => outer(xs, 40)
+    _ => outer_called(xs, 40)
+  })
+}
+
+pub fn run(n: Int) -> Int with Stdio {
+  var sum = 0
+  for i in 0..n.min(200) {
+    for which in 0..6 {
+      sum = (sum * 31 + one(which)) % 1000003
+    }
+  }
+  for which in 0..6 {
+    print(one(which))
+  }
+  sum
+}
+"#,
+        // The order of effects, and where a round fails.
+        r#"fn loud(n: Int) -> List[Int] with Stdio = if n == 0 { print("end"); Nil } else {
+  print("round ${n}")
+  Cons({ print("field ${n}"); n }, loud({ print("argument ${n}"); n - 1 }))
+}
+fn divides(i: Int) -> List[Int] = if i < -5 { Nil } else { Cons(100 / i, divides(i - 1)) }
+pub fn run(n: Int) -> Int with Stdio {
+  print(loud(3).len())
+  divides(n).len()
+}
+"#,
+        // In tasks, some of which stop half way.
+        r#"fn job(n: Int, bad: Int) -> List[String] = if n == 0 { Nil } else {
+  Cons("${100 / (n - bad)}", job(n - 1, bad))
+}
+fn size(n: Int, bad: Int) -> Int = job(n, bad).len()
+fn patient(n: Int) -> List[Int] with Spawn = if cancelled() { Nil } else { Cons(n, patient(n + 1)) }
+fn waits() -> Int with Spawn { let xs = patient(0); if xs.len() >= 0 { 1 } else { 0 } }
+
+fn fine(n: Int) -> Int with Spawn {
+  var t = 0
+  for i in 0..n { t = t + (spawn size(30, -1)).join().unwrap_or(-1000) }
+  t
+}
+fn fails(n: Int) -> Int with Spawn {
+  var t = 0
+  for i in 0..n {
+    match (spawn size(30, 10)).try_join() {
+      Ok(_) => t = t + 1000000
+      Err(_) => t = t + size(20, -1)
+    }
+  }
+  t
+}
+fn stopped() -> Int with Spawn {
+  let t = spawn waits()
+  t.cancel()
+  let _ = t.try_join()
+  size(20, -1)
+}
+
+pub fn run(n: Int) -> Int with Spawn {
+  fine(n.min(2000)) * 7 + fails(20) * 3 + stopped()
+}
+"#,
+    ];
+    with_case_files("codegen-forward", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        for (line, src) in text.lines().zip(cases) {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let (ours, rust) = (bytes_of(line), ayu::compile(src).unwrap());
+            for n in [3, 400] {
+                assert_eq!(outcome(&ours, "run", n), outcome(&rust, "run", n), "{src}");
+            }
+            let pages = |wasm: &[u8]| {
+                let ran = ayu::runtime::run(wasm, "run", &[40_000], false);
+                ran.ok().map(|(_, host)| host.memory_pages)
+            };
+            if let (Some(ours), Some(rust)) = (pages(&ours), pages(&rust)) {
+                assert!(ours <= rust + 16, "{ours} pages, not {rust}:\n{src}");
+            }
         }
     });
 }

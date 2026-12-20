@@ -1,0 +1,121 @@
+// The arms of a `match` on a variant that nothing the program runs ever
+// makes are left out, with what only they called.
+//
+// A standard package handles every variant of its own enums, so a page that
+// never hears its address would still have the code for it, and through that
+// all of `std/url`'s parser. Only the standard packages' enums are followed:
+// the compiler's own code makes values of the prelude's too, and a program's
+// own types are as it wrote them.
+
+import "typeck"
+
+// The operation that stands for such an arm: it traps if it is reached.
+pub const unreachable_op: String = "Unreachable"
+
+struct Walk {
+  live: Array[Bool]
+  work: List[Int]
+  // The variants that something that can run makes.
+  built: Map[Int, Bool]
+  // The arms for the others, and those whose variant was just found.
+  waiting: Map[Int, List[Expr]]
+  ready: List[Expr]
+}
+
+// A variant of a standard package's enum, as one number.
+fn variant(g: typeck.Globals, t: typeck.Ty, tag: Int) -> Option[Int] = match t {
+  typeck.TyAdt(a, _) if g.adts.at(a).name.starts_with("std/") => Some(a * 65536 + tag),
+  _ => None,
+}
+
+fn variant_of(g: typeck.Globals, t: typeck.Ty, p: typeck.TPat) -> Option[Int] = match p {
+  typeck.QCtor(Some(tag), _) => variant(g, t, tag),
+  _ => None,
+}
+
+fn reach(w: Walk, i: Int) -> Walk {
+  if w.live.at(i) {
+    return w
+  }
+  Walk { live: w.live.set(i, true), work: Cons(i, w.work), built: w.built, waiting: w.waiting, ready: w.ready }
+}
+
+fn made(w: Walk, v: Int) -> Walk {
+  if w.built.contains(v) {
+    return w
+  }
+  let arms = w.waiting.get_or(v, Nil).fold(w.ready, fn(all: List[Expr], e: Expr) -> List[Expr] { Cons(e, all) })
+  Walk { live: w.live, work: w.work, built: w.built.insert(v, true), waiting: w.waiting.remove(v), ready: arms }
+}
+
+fn waits(w: Walk, v: Int, arm: Arm) -> Walk {
+  let before = Cons(arm.body, w.waiting.get_or(v, Nil))
+  let all = match arm.guard {
+    Some(g) => Cons(g, before),
+    None => before,
+  }
+  Walk { live: w.live, work: w.work, built: w.built, waiting: w.waiting.insert(v, all), ready: w.ready }
+}
+
+fn walk(g: typeck.Globals, w: Walk, e: Expr) -> Walk {
+  let inside = fn(now: Walk, x: Expr) -> Walk { walk(g, now, x) }
+  match e.kind {
+    EAlloc(_, Some(tag), _) => over(e, variant(g, e.ty, tag).map(fn(v: Int) -> Walk { made(w, v) }).unwrap_or(w), inside),
+    EMatch(x, _, arms, _) => arms.fold(inside(w, x), fn(now: Walk, a: Arm) -> Walk {
+      match variant_of(g, x.ty, a.pat) {
+        Some(v) if !now.built.contains(v) => waits(now, v, a),
+        _ => inside(a.guard.map(fn(x: Expr) -> Walk { inside(now, x) }).unwrap_or(now), a.body),
+      }
+    }),
+    // (A call, a spawn or a closure: at most one function.)
+    _ => over(e, runs(Nil, e).fold(w, reach), inside),
+  }
+}
+
+// The variants with an arm that nothing that can run makes.
+fn never_made(p: Program) -> Map[Int, List[Expr]] {
+  var w = Walk { live: p.funcs.map(fn(_f: Fn) -> Bool { false }), work: Nil, built: Map.new(), waiting: Map.new(), ready: Nil }
+  for (i, f) in p.funcs.enumerate() {
+    if f.root {
+      w = reach(w, i)
+    }
+  }
+  while true {
+    match (w.ready, w.work) {
+      (Cons(e, rest), _) => {
+        w = walk(p.globals, Walk { live: w.live, work: w.work, built: w.built, waiting: w.waiting, ready: rest }, e)
+      },
+      (Nil, Cons(i, rest)) => {
+        let now = Walk { live: w.live, work: rest, built: w.built, waiting: w.waiting, ready: Nil }
+        w = roots(p.funcs.at(i)).fold(now, fn(before: Walk, e: Expr) -> Walk { walk(p.globals, before, e) })
+      },
+      (Nil, Nil) => break,
+    }
+  }
+  w.waiting
+}
+
+// The program without the arms that cannot run.
+pub fn without_dead_arms(p: Program) -> Program {
+  let dead = never_made(p)
+  if dead.is_empty() {
+    return p
+  }
+  Program { globals: p.globals, funcs: p.funcs.map(fn(f: Fn) -> Fn { with_bodies(f, fn(e: Expr) -> Expr { cleared(p.globals, dead, e) }) }) }
+}
+
+fn cleared(g: typeck.Globals, dead: Map[Int, List[Expr]], e: Expr) -> Expr {
+  let now = match e.kind {
+    EMatch(x, tmp, arms, reuse) => {
+      let left = arms.map(fn(a: Arm) -> Arm {
+        match variant_of(g, x.ty, a.pat) {
+          Some(v) if dead.contains(v) => Arm { pat: a.pat, guard: None, body: Expr { id: 0, kind: EOp(unreachable_op, Nil, Nil), ty: a.body.ty, span: a.body.span }, restore: None },
+          _ => a,
+        }
+      })
+      Expr { id: e.id, kind: EMatch(x, tmp, left, reuse), ty: e.ty, span: e.span }
+    },
+    _ => e,
+  }
+  rewrite(now, 0, fn(n: Int, x: Expr) -> (Int, Expr) { (n, cleared(g, dead, x)) }).1
+}

@@ -1,0 +1,229 @@
+// Functions that build a list front to back, as loops that do not take the
+// stack (src/codegen/tail_cons.rs says why that is the same).
+//
+//   fn map(xs, f) = match xs {
+//     Nil => Nil
+//     Cons(x, rest) => Cons(f(x), map(rest, f))
+//   }
+//
+// The cell is made before the call, with its last field empty; the call is a
+// jump to the start of the function, whose next value fills that field.
+
+import "ir"
+import "perceus"
+import "typeck"
+import "wasm"
+
+// The loop of such a function.
+struct Forward {
+  // Which locals the next round may be lent.
+  lent: Array[Bool]
+  // The first of three locals: the first cell, which is what the function
+  // returns; the address of the field to fill, 0 before there is a cell; and
+  // what fills it.
+  first: Int
+  // How many blocks are open in the loop.
+  depth: Int
+}
+
+fn forward_locals() -> Array[Int] = Array.filled(3, wasm.type_i32())
+
+// The loop of the function of `cx`, with its locals from `first` on, if
+// somewhere the last thing that the function does is to build a value around
+// its own call.
+fn forward_loop(cx: Cx, f: ir.Fn, first: Int) -> Option[Forward] {
+  let enum_value = match f.ret {
+    typeck.TyAdt(_, _) => !is_word(cx.w.drops.words, f.ret),
+    _ => false,
+  }
+  let calls = fn(e: ir.Expr) -> Bool {
+    match e.kind {
+      ir.ECall(g, _) => g == cx.f,
+      _ => false,
+    }
+  }
+  if !enum_value || f.closure || !f.needs.is_empty() || !f.promises.is_empty() || cx.ret || cx.school_list.is_some() || !ir.has(f.body, calls) {
+    return None
+  }
+  let at = Forward { lent: lent_by_caller(f), first: first, depth: 0 }
+  let found = builds(cx, at, f.body) || ir.has(f.body, fn(e: ir.Expr) -> Bool {
+    match e.kind {
+      ir.EReturn(Some(v)) => builds(cx, at, v),
+      _ => false,
+    }
+  })
+  if found { Some(at) } else { None }
+}
+
+// Whether `f` holds of an expression whose value is that of `e`.
+fn ends(e: ir.Expr, f: fn(ir.Expr) -> Bool) -> Bool = match e.kind {
+  ir.EBlock(_, Some(last)) => ends(last, f),
+  ir.EIf(_, yes, Some(no)) => ends(yes, f) || ends(no, f),
+  ir.EMatch(_, _, arms, _) => arms.any(fn(a: ir.Arm) -> Bool { ends(a.body, f) }),
+  _ => f(e),
+}
+
+fn builds(cx: Cx, at: Forward, e: ir.Expr) -> Bool = ends(e, fn(x: ir.Expr) -> Bool { stays_open(cx, at, x) })
+
+// Whether some way through `e` comes back to the start of the function.
+fn goes_on(cx: Cx, at: Forward, e: ir.Expr) -> Bool = ends(e, fn(x: ir.Expr) -> Bool { jumps(cx, at, x) || stays_open(cx, at, x) })
+
+// Which locals hold what the caller lent, or a part of it, whatever way they
+// were given it: that is there until the function returns. Not every
+// borrowed local is one: a `match` on a variable that the function owns lends
+// its parts too, and they go with the variable.
+//
+// A borrowed parameter is one. Any other borrowed local is, if everything it
+// is ever given comes from one.
+fn lent_by_caller(f: ir.Fn) -> Array[Bool] {
+  var lent = f.borrowed
+  while true {
+    let now = lent
+    let given = ir.each(f.body, Nil, fn(all: List[(Int, Bool)], e: ir.Expr) -> List[(Int, Bool)] {
+      match e.kind {
+        ir.ESet(i, v) => Cons((i, perceus.borrowed_source(v, now)), all),
+        ir.EMatch(x, i, arms, _) => {
+          let whole = match x.kind {
+            ir.ELocal(w) => marked(now, w),
+            _ => false,
+          }
+          arms.fold(Cons((i, whole), all), fn(to: List[(Int, Bool)], a: ir.Arm) -> List[(Int, Bool)] {
+            ir.binds(a.pat).fold(to, fn(xs: List[(Int, Bool)], l: Int) -> List[(Int, Bool)] { Cons((l, whole), xs) })
+          })
+        },
+        _ => all,
+      }
+    })
+    // (A local that is given nothing holds nothing.)
+    let start = now.enumerate().map(fn(x: (Int, Bool)) -> Bool { x.1 && (x.0 < f.params || given.any(fn(g: (Int, Bool)) -> Bool { g.0 == x.0 })) })
+    let next = given.fold(start, fn(kept: Array[Bool], g: (Int, Bool)) -> Array[Bool] { if !g.1 && marked(kept, g.0) { kept.set(g.0, false) } else { kept } })
+    if next == now {
+      return now
+    }
+    lent = next
+  }
+  lent
+}
+
+// Whether `e` is a call of the function itself that can be a jump to its
+// start. What a function lends to a call it drops after it, and there is no
+// "after" here: it must be the caller's. And one that is compiled for a
+// closure goes on with that one.
+fn jumps(cx: Cx, at: Forward, e: ir.Expr) -> Bool = match e.kind {
+  ir.ECall(g, xs) if g == cx.f => xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool {
+    let v = variable(x.1)
+    let there = !marked(cx.borrowed, x.0) || v.map(fn(i: Int) -> Bool { marked(at.lent, i) }).unwrap_or(false)
+    there && (body_of(cx.bodies, x.0).is_none() || v == Some(x.0))
+  }),
+  _ => false,
+}
+
+// Whether `e` is a constructor whose last field can be filled later: its
+// value is, in some case, what the function itself returns. (A `return` in
+// that field would leave without the cell, which by then is in the list.)
+fn stays_open(cx: Cx, at: Forward, e: ir.Expr) -> Bool = match e.kind {
+  ir.EAlloc(_, _, xs) => match xs.reverse() {
+    Cons(last, _) if last.ty == e.ty => goes_on(cx, at, last) && !ir.has(last, leaves_early),
+    _ => false,
+  },
+  _ => false,
+}
+
+fn leaves_early(e: ir.Expr) -> Bool = match e.kind {
+  ir.EReturn(_) => true,
+  ir.EBreak => true,
+  ir.EContinue => true,
+  _ => false,
+}
+
+fn with_forward(cx: Cx, at: Forward) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: cx.owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  shells: cx.shells,
+  scratch: cx.scratch,
+  reuse: cx.reuse,
+  depth: cx.depth,
+  out: cx.out,
+  again: cx.again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
+  ret: cx.ret,
+  land: cx.land,
+  loops: cx.loops,
+  school_list: cx.school_list,
+  bodies: cx.bodies,
+  forward: Some(at),
+}
+
+// The body of the function as that loop: every way through it ends in a
+// `return` or a jump to its start.
+fn round(cx: Cx, c: wasm.Code, at: Forward, body: ir.Expr) -> wasm.Code {
+  let inside = deeper(cx, 1)
+  let here = with_forward(inside, Forward { lent: at.lent, first: at.first, depth: inside.depth })
+  onward(here, c.loop_(wasm.NoValue), body).end().unreachable()
+}
+
+// `e`, whose value the function returns, and then back to the start, where
+// `e` is the function's own call, or out.
+fn onward(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.forward {
+  Some(at) => {
+    let gone = match e.kind {
+      _ if !goes_on(cx, at, e) => finished(cx, c, at, e),
+      ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
+      ir.EIf(cond, yes, Some(no)) => {
+        let in_it = deeper(cx, 1)
+        let first = onward(in_it, expr(cx, c, cond).if_(wasm.NoValue), yes).else_()
+        onward(in_it, first, no).end()
+      },
+      ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
+      ir.ECall(_, xs) => next_round(cx, c, at, xs.to_array()),
+      ir.EAlloc(tmp, tag, xs) => {
+        let last = xs.len() - 1
+        let made = linked(make(cx, c, tmp, tag, xs, true).local_set(at.first + 2), at)
+        let hole = made.local_get(at.first + 2).i32_const(ir.field_base(tag) + ir.slot() * last).i32_add().local_set(at.first + 1)
+        onward(cx, hole, xs.to_array().at(last))
+      },
+      _ => c,
+    }
+    gone.unreachable()
+  },
+  None => c,
+}
+
+// The end of the list, which the function returns.
+fn finished(cx: Cx, c: wasm.Code, at: Forward, e: ir.Expr) -> wasm.Code = if has_value(e.ty) {
+  way_out(cx, drop_owners(cx, linked(expr(cx, c, e).local_set(at.first + 2), at))).local_get(at.first).return_()
+} else {
+  // It does not come back: a `return`, a failure.
+  expr(cx, c, e)
+}
+
+// Puts the value in the empty field, or makes it the first.
+fn linked(c: wasm.Code, at: Forward) -> wasm.Code {
+  let filled = c.local_get(at.first + 1).if_(wasm.NoValue).local_get(at.first + 1).local_get(at.first + 2).i32_store(0)
+  filled.else_().local_get(at.first + 2).local_set(at.first).end()
+}
+
+// The function's own call as a jump: the arguments, then what the variables
+// own is dropped as at a return, then the next round starts with the
+// variables empty, as a call's do.
+fn next_round(cx: Cx, c: wasm.Code, at: Forward, xs: Array[ir.Expr]) -> wasm.Code {
+  let given = xs.enumerate().fold(c, fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
+    match x.1.kind {
+      ir.ELocal(i) if marked(cx.borrowed, x.0) => fetch(cx, now, i),
+      _ => expr(cx, now, x.1),
+    }
+  })
+  let set = xs.enumerate().reverse().fold(drop_owners(cx, given), fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code { if has_value(x.1.ty) { put(cx, now, x.0) } else { now } })
+  let free = cx.kept.fold(set, fn(now: wasm.Code, t: Int) -> wasm.Code { put(cx, now.i32_const(0), t) })
+  cx.owners.enumerate().fold(free, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code {
+    let (i, owns) = x
+    if owns && i >= xs.len() && ir.managed(cx.tys.at(i)) { put(cx, empty(cx, now, cx.tys.at(i)), i) } else { now }
+  }).br(cx.depth - at.depth)
+}

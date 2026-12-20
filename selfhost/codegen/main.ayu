@@ -11,24 +11,24 @@ import "wasm"
 
 fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
 
-fn module_of(p: ir.Program, traces: Bool, records: Bool) -> Result[Bytes, String] with Fs {
+fn module_of(p: ir.Program, how: Build) -> Result[Bytes, String] with Fs {
   if !needs_zones(p) {
-    return generate(p, None, traces, records)
+    return generate(p, None, how)
   }
   let path = "src/tzdata/zones.bin"
   let (size, version) = file_size(path)?
   if size < 0 {
     return Err("${path} has no size")
   }
-  generate(p, Some(read_range(path, 0, size, version: version)?), traces, records)
+  generate(p, Some(read_range(path, 0, size, version: version)?), how)
 }
 
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {
     // Those of a module without threads, then those of one with them.
-    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, threads: None, counts: None }
+    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, words: false, threads: None, counts: None, copied: None }
     let threads = Threads { waits: Waits { wake_all: 10, me: 5, deadlines: true, sched: None, replay: None }, passed: Some(11), task_drop: Some(12), heap_start: 4096 }
-    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, threads: Some(threads), counts: None })) {
+    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, words: true, threads: Some(threads), counts: None, copied: None })) {
       let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
       print("${h.name}\t${numbers(wasm.body_of(f))}")
     }
@@ -40,13 +40,14 @@ pub fn main() with Stdio, Fs, Env {
   }
   // (After `--tests`, with their tests, and after `--benches` with those.)
   let kept = if args().contains("--tests") { Tests } else if args().contains("--benches") { Benches } else { Neither }
-  // (And after `--trace`, with trace points.)
-  let traces = args().contains("--trace")
-  // (And after `--record`, for a recording.)
-  let records = args().contains("--record")
+  // (After `--trace` with trace points, after `--record` for a recording,
+  // after `--compact` smaller, and after `--count-copies` with that count.
+  // After `--page`, a page with its updates derived.)
+  let how = Build { traces: args().contains("--trace"), records: args().contains("--record"), compact: args().contains("--compact"), copies: args().contains("--count-copies") }
+  let loaded = if !args().contains("--page") { typeck.Plain } else if how.copies { typeck.CountingPage } else { typeck.Page }
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
-    let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept))), traces, records),
+    let made = match typeck.built_at(path, prelude, loaded) {
+      Ok((g, linked)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize(built_for(ir.lower(g, linked), kept)))), how),
       Err(e) => Err(e),
     }
     match made {

@@ -5,7 +5,7 @@ import "parser"
 import "typeck"
 import "wasm"
 
-fn case_cell(w: Whole, t: typeck.Ty) -> Option[Int] = match value_type(t) {
+fn case_cell(w: Whole, t: typeck.Ty) -> Option[Int] = match value_type(w.drops.words, t) {
   Some(v) => w.cells.get(v),
   None => None,
 }
@@ -29,11 +29,11 @@ fn run_case(cx: Cx, c: wasm.Code, i: Int, value: Option[ir.Expr]) -> wasm.Code {
 }
 
 // The types of the values that cases take, as Wasm has them.
-fn case_values(fs: Array[ir.Fn]) -> Array[Int] = fs.fold(Map.new(), fn(found: Map[Int, Bool], f: ir.Fn) -> Map[Int, Bool] {
-  ir.roots(f).fold(found, fn(from: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] { ir.each(e, from, case_value) })
+fn case_values(ws: Map[Int, Word], fs: Array[ir.Fn]) -> Array[Int] = fs.fold(Map.new(), fn(found: Map[Int, Bool], f: ir.Fn) -> Map[Int, Bool] {
+  ir.roots(f).fold(found, fn(from: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] { ir.each(e, from, fn(now: Map[Int, Bool], x: ir.Expr) -> Map[Int, Bool] { case_value(ws, now, x) }) })
 }).keys()
 
-fn case_value(found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] = match (e.kind, value_type(e.ty)) {
+fn case_value(ws: Map[Int, Word], found: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] = match (e.kind, value_type(ws, e.ty)) {
   (ir.ECaseValue, Some(v)) => found.insert(v, true),
   _ => found,
 }

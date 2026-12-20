@@ -361,6 +361,21 @@ impl At<'_> {
         Some(&self.src[self.i..self.i + n])
     }
 
+    /// An attribute's name here: a markup name, after `ayu:` when it is a word
+    /// of Ayu's own (`ayu:onform`).
+    fn attr_name(&self) -> Option<&str> {
+        let own = "ayu:";
+        if !self.rest().starts_with(own.as_bytes()) {
+            return self.name();
+        }
+        let from = self.i + own.len();
+        let n = self.src.as_bytes()[from..]
+            .iter()
+            .position(|b| !(b.is_ascii_alphanumeric() || *b == b'-'))
+            .unwrap_or(self.src.len() - from);
+        Some(&self.src[self.i..from + n])
+    }
+
     /// Whether the keyword `word` is here, not followed by a name's character.
     fn keyword(&self, word: &str) -> bool {
         let rest = self.rest();
@@ -438,7 +453,7 @@ fn markup_tag(
         }
         return Ok(());
     }
-    let Some(name) = at.name().map(str::to_string) else {
+    let Some(name) = at.attr_name().map(str::to_string) else {
         return Err(match rest.first() {
             None => at.error(format!("<{tag}> is not closed")),
             Some(_) => at.error(format!("expected an attribute, '>' or '/>' in <{tag}>")),

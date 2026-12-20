@@ -2549,8 +2549,8 @@ fn runtime_functions_agree() {
 fn outcome(wasm: &[u8], name: &str, n: i64) -> String {
     match ayu::runtime::run(wasm, name, &[n], false) {
         Ok((value, host)) => format!("{value:?} {:?}", host.output),
-        // Where it stopped: the Rust compiler's message says it in words.
-        Err(_) => "stopped".into(),
+        // Where it stopped, and why.
+        Err(e) => e.to_string(),
     }
 }
 

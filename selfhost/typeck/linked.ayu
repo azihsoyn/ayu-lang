@@ -146,9 +146,9 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XClosure(i, tmp, xs) => XClosure(i, tmp, all(xs)),
     XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
     XReturn(x) => XReturn(x.map(one)),
-    XAssert(_, _, clause) if clause != "" && k.proved.holds.contains(place_of(e.span)) => XUnit,
+    XAssert(_, _, clause) if is_loop_clause(clause) && k.proved.holds.contains(place_of(e.span)) => XUnit,
     XAssert(c, shown, clause) => XAssert(one(c), all(shown), clause),
-    XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
+    XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole(_) | XCaseValue | XBreak | XContinue => e.kind,
   }
   TExpr { kind: kind, ty: linked_type(k, e.ty), span: e.span }
 }

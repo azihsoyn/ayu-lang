@@ -4701,6 +4701,7 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     each file whole and hands its bytes over as they are (copied with `dom_take`, as a
     call's answer of `Bytes` is), with no text and no base64; `mime` is the type the
     browser says, `""` when it does not know one.
+  - `OnForm(make)`, a form's `submit`, from what its inputs hold (below, "Forms").
 
   There are helpers for common elements and attributes: `div`, `button`, `input`,
   `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
@@ -4710,6 +4711,26 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
   (`<input type="file" onfile=${Picked}>`), and `onkeydown=${html.key("Enter", Add)}`
   is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
   (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
+- **Forms.** A form is read when it is sent, as one type: `ayu:onform=${Sent}`, with
+  `Sent(Result[NewUser, html.FormError])`, gets a `NewUser` or which fields do not hold
+  what the type asks. An input is read as the field of its `name`, by the type's shape in
+  JSON (`json.Shape`), not by what its text looks like: `007` is text for a `String` and 7
+  for an `Int`. An empty `Option` is `None`; an empty `Int` is missing, not 0; a checkbox is
+  a `Bool`, and those of one name are an `Array`; `address.city` is a field in a field.
+  - `FormError.fields` has every field that is wrong with its `Problem` (`Missing`,
+    `NotWhole`, ...), so that a page says it in its own words; what was typed is not in it.
+    A type with a reader of its own (a date) is asked last, and stops at the first that
+    does not read.
+  - A name the form has and the type has not, or the other way, is a `Problem` too
+    (`NoField`, `NoInput`). `ayu.js` hands over the names of boxes that are not checked, so
+    one written wrong is not read as "not checked".
+  - What the type does not say (an age over 18, a name that is not empty) is for `update`.
+  - A form read as a type that holds a `PII` has `data-pii`, as an input that takes one
+    typed has.
+  - The inputs keep what was typed, as the browser has it: the app holds no state for them.
+    One that the app follows as it is typed is `oninput`'s, as before. `onsubmit=${Save}` is
+    the event alone, with a message. `ayu:` marks a word of Ayu's own: HTML has no such
+    attribute, and none is written in the page.
 - **Drawing.** `std/browser` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -5094,7 +5115,7 @@ pub fn main() with Stdio {
   `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
   attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
   one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
-  `html.File`), and `onkeydown=${html.key(key, msg)}` a key and
+  `html.File`), `ayu:onform=${f}` one from what a form holds, and `onkeydown=${html.key(key, msg)}` a key and
   its message (an element may have one for each key). A key pressed while an input
   method composes text (the Enter that accepts a Japanese conversion) sends nothing, here
   and in `browser.page_key`: it is the input method's.

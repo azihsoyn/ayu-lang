@@ -3657,6 +3657,9 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
         "std/html.on_typed" => Some(format!(
             "oninput takes a function of the input's text, a String or a PII[String], not of a {n}"
         )),
+        "std/html.on_form" => Some(format!(
+            "ayu:onform reads the form as a type that derives Json, and {n} does not"
+        )),
         "std/html.attr_of" | "std/html.address_of" | "std/html.value_of" => Some(format!(
             "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
         )),

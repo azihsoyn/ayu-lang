@@ -2,19 +2,32 @@
 //! (SPEC §3): a long one compiles and runs, in a test's own thread too, in
 //! time linear in its length.
 
+mod common;
+
 use ayu::runtime::{Value, run};
 use std::time::{Duration, Instant};
 
 /// What `main` of `src` prints, compiled in this thread.
 fn printed(src: &str) -> Vec<String> {
-    let wasm = ayu::compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
-    let out = run(&wasm, "main", &[], false).unwrap().1.output;
+    printed_by(&common::wasm(src))
+}
+
+fn printed_by(wasm: &[u8]) -> Vec<String> {
+    let out = run(wasm, "main", &[], false).unwrap().1.output;
     out.into_iter()
         .map(|v| match v {
             Value::Int(n) => n.to_string(),
             Value::Str(s) | Value::Stderr(s) => s,
         })
         .collect()
+}
+
+/// The stages written in Ayu read a long one without a call for each element.
+#[test]
+fn the_compiler_in_ayu_reads_a_long_one() {
+    let src = program(&list(N, |i| i.to_string()), "Int", "x");
+    let made = common::by_selfhost("long", &src);
+    assert_eq!(printed_by(&made), ["10000", "49995000"]);
 }
 
 /// `[0, 1, ..., n - 1]`, each element written by `item`.

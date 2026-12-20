@@ -400,7 +400,7 @@ fn image(article: &Article) -> String {
 }
 
 fn page(article: &Article) -> String {
-    let url = format!("{}blog/{}.html", crate::SITE, article.slug);
+    let url = format!("{}blog/{}", crate::SITE, article.slug);
     let json = crate::head::json;
     let linked = format!(
         "<script type=\"application/ld+json\">\n{{\n  \"@context\": \"https://schema.org\",\n  \"@type\": \"BlogPosting\",\n  \"headline\": {},\n  \"description\": {},\n  \"datePublished\": {},\n  \"url\": {},\n  \"image\": {},\n  \"isPartOf\": {{\"@type\": \"WebSite\", \"name\": \"Ayu lang\", \"url\": {}}}\n}}\n</script>\n",
@@ -418,7 +418,7 @@ fn page(article: &Article) -> String {
     frame(
         &format!("{} · Ayu lang", article.title),
         &article.description,
-        &format!("blog/{}.html", article.slug),
+        &format!("blog/{}", article.slug),
         &image(article),
         &head,
         &format!(
@@ -439,12 +439,15 @@ fn feed(articles: &[Article]) -> String {
     let entries: String = articles
         .iter()
         .map(|a| {
-            let url = format!("{site}blog/{}.html", a.slug);
+            let url = format!("{site}blog/{}", a.slug);
+            // An entry is known by its id: readers would show every article as new
+            // if it lost the `.html` it came out with.
+            let id = format!("{url}.html");
             format!(
                 "<entry>\n<title>{}</title>\n<link href=\"{}\"/>\n<id>{}</id>\n<published>{}T00:00:00Z</published>\n<updated>{}T00:00:00Z</updated>\n<summary>{}</summary>\n</entry>\n",
                 x(&a.title),
                 x(&url),
-                x(&url),
+                x(&id),
                 a.date,
                 a.date,
                 x(&a.description)
@@ -505,7 +508,7 @@ mod tests {
         for tag in [
             r#"<meta property="og:title" content="Proofs pay · Ayu lang">"#,
             r#"<meta property="og:description" content="For Wasm.">"#,
-            r#"<meta property="og:url" content="https://ayu-lang.org/blog/proofs-pay.html">"#,
+            r#"<meta property="og:url" content="https://ayu-lang.org/blog/proofs-pay">"#,
             r#"<meta property="og:image" content="https://ayu-lang.org/landing/card.png">"#,
             r#"<meta name="twitter:card" content="summary_large_image">"#,
         ] {

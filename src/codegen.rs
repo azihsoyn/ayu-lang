@@ -65,6 +65,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod tail_cons;
+
 use crate::ast::{BinOp, UnOp};
 use crate::range::Ranges;
 use crate::typeck::*;
@@ -1240,6 +1242,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         ub: 0,
         adts: &program.adts,
         provenance: program.provenance,
+        cons: None,
     };
     // A variable that a `match` takes a call's value apart from without the
     // cell holds no object, nor does that `match`'s own: neither is dropped
@@ -1503,6 +1506,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             locals.push((1 + closure.locals.len() as u32, scalar));
             locals.push((1, ValType::V128));
         }
+        let cons = (ctx.rc.is_some()
+            && ctx.why.is_none()
+            && ctx.school.is_none()
+            && vector.is_none()
+            && !unboxed[i]
+            && tail_cons::builds_forward(tys, f, i, &called_at))
+        .then(|| {
+            let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+            locals.push((tail_cons::CONS_LOCALS, ValType::I32));
+            tail_cons::ConsLoop::new(i, first)
+        });
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
@@ -1536,6 +1550,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             } else if unboxed[i] {
                 // Every way through it ends in a `return`.
                 ctx.tail(&mut sink, &f.body);
+            } else if let Some(at) = cons {
+                ctx.cons_function(&mut sink, at, &f.body);
             } else if let (Some((closure, body)), true) = (vector, f.ensures.is_empty()) {
                 ctx.float_map(&mut sink, closure, body, vector_first);
             } else if f.ensures.is_empty() {
@@ -1589,7 +1605,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 }
                 inner_bodies.push((ty, inner, format!("{}.body", f.name)));
             }
-            if !unboxed[i] {
+            if !unboxed[i] && cons.is_none() {
                 ctx.drop_owners(&mut sink);
                 ctx.log_leave(&mut sink);
                 ctx.trace_point(&mut sink, false);
@@ -5430,6 +5446,9 @@ struct Ctx<'a> {
     /// The program's types, and the type of an error's provenance.
     adts: &'a [AdtDef],
     provenance: Option<Ty>,
+    /// In a function that is a loop because it ends in a constructor around
+    /// its own call: the loop (see [`tail_cons`]).
+    cons: Option<tail_cons::ConsLoop>,
 }
 
 /// How many Wasm labels (`block`, `loop`, `if`) are open around the code
@@ -8545,6 +8564,7 @@ impl Ctx<'_> {
                     reuse_locals: &[],
                     school: None,
                     inline_base: Some(base),
+                    cons: None,
                     why: None,
                     ret: callee.ret,
                     ret_unboxed: false,
@@ -8942,6 +8962,7 @@ impl Ctx<'_> {
                         reuse: None,
                         school: None,
                         inline_base: Some(base),
+                        cons: None,
                         why: None,
                         closures: None,
                         called: &[],
@@ -9176,83 +9197,7 @@ impl Ctx<'_> {
             } if self.types.is_word(e.ty) => {
                 self.word_alloc(s, e.ty, *tag, &fields[0], self.local(*tmp));
             }
-            TExprKind::Alloc { tmp, tag, fields } => {
-                let header = if tag.is_some() { ENUM_HEADER } else { 0 };
-                let size = header + SLOT * fields.len() as u32;
-                let t = self.local(*tmp);
-                let shell = self.shells.get(&(e as *const TExpr)).copied();
-                match self.reuse {
-                    _ if let Some(x) = shell
-                        && self.inline_base.is_none() =>
-                    {
-                        // The memory of a variable of this type that nothing
-                        // reads again, if nothing else holds it: what is left
-                        // in its fields is let go (`take` has emptied those
-                        // read out of it), and the new value is written over
-                        // them (see [`shells_in`]).
-                        let rc = self.rc.expect("reference counting");
-                        let x = self.local(x);
-                        s.local_get(x).if_(BlockType::Result(ValType::I32));
-                        s.local_get(x).i32_const(HEADER as i32).i32_sub();
-                        if rc.atomic {
-                            s.i32_atomic_load(mem(HDR_RC, 2));
-                        } else {
-                            s.i32_load(mem(HDR_RC, 2));
-                        }
-                        s.i32_const(1).i32_eq();
-                        s.else_().i32_const(0).end();
-                        s.if_(BlockType::Result(ValType::I32));
-                        for (i, f) in fields.iter().enumerate() {
-                            if !self.managed(f.ty) {
-                                continue;
-                            }
-                            s.local_get(x);
-                            self.load(s, f.ty, header + SLOT * i as u32);
-                            if self.vt(f.ty) == Some(ValType::I32) {
-                                // Most are empty, read out by `take`: no call.
-                                s.local_tee(t).if_(BlockType::Empty);
-                                s.local_get(t);
-                                self.drop_value(s, f.ty);
-                                s.end();
-                            } else {
-                                self.drop_value(s, f.ty);
-                            }
-                        }
-                        s.local_get(x).i32_const(0).local_set(x);
-                        s.else_();
-                        self.alloc(s, size, t);
-                        s.end();
-                    }
-                    Some((token, n)) if size == n => {
-                        // The memory of a uniquely owned scrutinee, if there is one.
-                        let token = self.local(token);
-                        s.local_get(token).i32_eqz();
-                        s.if_(BlockType::Result(ValType::I32));
-                        self.alloc(s, size, t);
-                        s.else_();
-                        s.local_get(token).i32_const(0).local_set(token);
-                        s.end();
-                    }
-                    _ => self.alloc(s, size, t),
-                }
-                s.local_set(self.local(*tmp));
-                if let Some(tag) = tag {
-                    s.local_get(self.local(*tmp))
-                        .i32_const(*tag)
-                        .i32_store(mem(0, 2));
-                }
-                for (i, f) in fields.iter().enumerate() {
-                    s.local_get(self.local(*tmp));
-                    self.expr(s, f);
-                    self.store(s, f.ty, header + SLOT * i as u32);
-                }
-                if let Some(rc) = self.rc
-                    && is_secret(self.types, self.adts, e.ty)
-                {
-                    s.local_get(self.local(*tmp)).call(rc.mark_index(e.ty));
-                }
-                s.local_get(self.local(*tmp));
-            }
+            TExprKind::Alloc { .. } => self.cell(s, e, false),
             TExprKind::List {
                 items,
                 cons,
@@ -10263,7 +10208,9 @@ impl Ctx<'_> {
                 };
                 s.br(self.labels.to(target));
             }
-            TExprKind::Return(Some(v)) if self.ret_unboxed => self.tail(s, v),
+            TExprKind::Return(Some(v)) if self.ret_unboxed || self.cons.is_some() => {
+                self.tail(s, v)
+            }
             // In a body of numbers expanded in place: to the end of the
             // block that holds it, with the value.
             TExprKind::Return(Some(v)) if self.inline_ret.is_some() => {
@@ -10708,6 +10655,93 @@ impl Ctx<'_> {
         }
     }
 
+    /// A constructor's or a struct's value in a cell of its own. With
+    /// `open`, its last field is left empty (see [`tail_cons`]).
+    fn cell(&self, s: &mut InstructionSink<'_>, e: &TExpr, open: bool) {
+        let TExprKind::Alloc { tmp, tag, fields } = &e.kind else {
+            unreachable!("a constructor")
+        };
+        let header = if tag.is_some() { ENUM_HEADER } else { 0 };
+        let size = header + SLOT * fields.len() as u32;
+        let t = self.local(*tmp);
+        let shell = self.shells.get(&(e as *const TExpr)).copied();
+        match self.reuse {
+            _ if let Some(x) = shell
+                && self.inline_base.is_none() =>
+            {
+                // The memory of a variable of this type that nothing
+                // reads again, if nothing else holds it: what is left
+                // in its fields is let go (`take` has emptied those
+                // read out of it), and the new value is written over
+                // them (see [`shells_in`]).
+                let rc = self.rc.expect("reference counting");
+                let x = self.local(x);
+                s.local_get(x).if_(BlockType::Result(ValType::I32));
+                s.local_get(x).i32_const(HEADER as i32).i32_sub();
+                if rc.atomic {
+                    s.i32_atomic_load(mem(HDR_RC, 2));
+                } else {
+                    s.i32_load(mem(HDR_RC, 2));
+                }
+                s.i32_const(1).i32_eq();
+                s.else_().i32_const(0).end();
+                s.if_(BlockType::Result(ValType::I32));
+                for (i, f) in fields.iter().enumerate() {
+                    if !self.managed(f.ty) {
+                        continue;
+                    }
+                    s.local_get(x);
+                    self.load(s, f.ty, header + SLOT * i as u32);
+                    if self.vt(f.ty) == Some(ValType::I32) {
+                        // Most are empty, read out by `take`: no call.
+                        s.local_tee(t).if_(BlockType::Empty);
+                        s.local_get(t);
+                        self.drop_value(s, f.ty);
+                        s.end();
+                    } else {
+                        self.drop_value(s, f.ty);
+                    }
+                }
+                s.local_get(x).i32_const(0).local_set(x);
+                s.else_();
+                self.alloc(s, size, t);
+                s.end();
+            }
+            Some((token, n)) if size == n => {
+                // The memory of a uniquely owned scrutinee, if there is one.
+                let token = self.local(token);
+                s.local_get(token).i32_eqz();
+                s.if_(BlockType::Result(ValType::I32));
+                self.alloc(s, size, t);
+                s.else_();
+                s.local_get(token).i32_const(0).local_set(token);
+                s.end();
+            }
+            _ => self.alloc(s, size, t),
+        }
+        s.local_set(self.local(*tmp));
+        if let Some(tag) = tag {
+            s.local_get(self.local(*tmp))
+                .i32_const(*tag)
+                .i32_store(mem(0, 2));
+        }
+        for (i, f) in fields.iter().enumerate() {
+            s.local_get(self.local(*tmp));
+            if open && i + 1 == fields.len() {
+                self.empty(s, f.ty);
+            } else {
+                self.expr(s, f);
+            }
+            self.store(s, f.ty, header + SLOT * i as u32);
+        }
+        if let Some(rc) = self.rc
+            && is_secret(self.types, self.adts, e.ty)
+        {
+            s.local_get(self.local(*tmp)).call(rc.mark_index(e.ty));
+        }
+        s.local_get(self.local(*tmp));
+    }
+
     fn call(&self, s: &mut InstructionSink<'_>, e: &TExpr, callee: Callee, args: &[TExpr]) {
         self.call_into(s, e, callee, args, None);
     }
@@ -10766,6 +10800,7 @@ impl Ctx<'_> {
                 reuse: None,
                 school: None,
                 inline_base: Some(base),
+                cons: None,
                 why: None,
                 ret: f.ret,
                 ret_unboxed: true,
@@ -11249,6 +11284,9 @@ impl Ctx<'_> {
     /// returned as they are, and so is what another such function returns;
     /// any other value is a cell, taken apart. Nothing runs after it.
     fn tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        if self.cons.is_some() {
+            return self.cons_tail(s, e);
+        }
         match &e.kind {
             TExprKind::Block(stmts, Some(t)) => self.block(s, stmts, Some(t), true),
             TExprKind::If(cond, then, Some(els)) => {

@@ -1,0 +1,268 @@
+//! Functions that build a list front to back, without the stack.
+//!
+//! ```text
+//! fn map(xs, f) = match xs {
+//!   Nil => Nil
+//!   Cons(x, rest) => Cons(f(x), map(rest, f))
+//! }
+//! ```
+//!
+//! The call is the last field of the last thing the function does, so the
+//! cell can be made before the call: with that field left empty, which the
+//! next round fills. The function becomes a loop that keeps the address of
+//! the empty field ("tail recursion modulo cons"; OCaml has it as
+//! `[@tail_mod_cons]`, and Koka does it unasked, "Tail Recursion Modulo
+//! Context", Leijen and Lorenzen, POPL 2023).
+//!
+//! Nothing outside code generation knows of the empty field: no other value
+//! holds the cell until the function returns, and to the verifier and to
+//! [`crate::perceus`] the function is the recursive one that was written.
+//!
+//! Not for `ayu why`, which shows every call, nor for a function with a
+//! contract checked at run time, which is checked at each call. With trace
+//! points the rounds are one span, the first call's: what `ayu build` makes
+//! has them, and must take a list as long as what `ayu run` makes does.
+//!
+//! The order of effects is the same. A constructor's cell is allocated
+//! before its fields are evaluated, first to last, so all that moves is the
+//! writing of the last field.
+
+use super::*;
+
+/// The locals of such a function's loop.
+#[derive(Clone, Copy)]
+pub(super) struct ConsLoop {
+    /// The function.
+    me: usize,
+    /// The value to return: the first cell.
+    head: u32,
+    /// The address of the field to fill, or 0 before the first cell.
+    hole: u32,
+    /// What fills it.
+    value: u32,
+    /// The depth of the loop's label.
+    depth: u32,
+}
+
+/// How many i32 locals it takes.
+pub(super) const CONS_LOCALS: u32 = 3;
+
+impl ConsLoop {
+    pub(super) fn new(me: usize, first: u32) -> Self {
+        ConsLoop {
+            me,
+            head: first,
+            hole: first + 1,
+            value: first + 2,
+            depth: 0,
+        }
+    }
+}
+
+/// Whether function `me` is to become a loop: somewhere the last thing it
+/// does is to build a value around its own call. `called` are the closures
+/// it is compiled for.
+pub(super) fn builds_forward(
+    types: &Types,
+    f: &TFunc,
+    me: usize,
+    called: &[(u32, u32, usize)],
+) -> bool {
+    if !f.requires.is_empty()
+        || !f.ensures.is_empty()
+        || f.closure
+        || f.test.is_some()
+        || f.import.is_some()
+        || types.is_word(f.ret)
+    {
+        return false;
+    }
+    let mut found = false;
+    let is_jump = |e: &TExpr| jumps(f, me, called, e);
+    tails(&f.body, &mut |e| found |= opens(e, &is_jump));
+    if !found {
+        // `return Cons(x, f(rest))`.
+        each(&f.body, &mut |e| {
+            if let TExprKind::Return(Some(v)) = &e.kind {
+                tails(v, &mut |e| found |= opens(e, &is_jump));
+            }
+        });
+    }
+    found
+}
+
+fn each<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
+    f(e);
+    for_each_child_ref(e, &mut |c| each(c, f));
+}
+
+/// Calls `f` with each expression whose value is `e`'s.
+fn tails<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
+    match &e.kind {
+        TExprKind::Block(_, Some(t)) => tails(t, f),
+        TExprKind::If(_, then, Some(els)) => {
+            tails(then, f);
+            tails(els, f);
+        }
+        TExprKind::Match { arms, .. } => {
+            for a in arms {
+                tails(&a.body, f);
+            }
+        }
+        _ => f(e),
+    }
+}
+
+/// Whether `e` is a call of the function itself that can be a jump to its
+/// start.
+fn jumps(f: &TFunc, me: usize, called: &[(u32, u32, usize)], e: &TExpr) -> bool {
+    let TExprKind::Call(Callee::Func(g), args) = &e.kind else {
+        return false;
+    };
+    let borrowed = |i: u32| f.borrowed.get(i as usize) == Some(&true);
+    *g == me
+        && args.iter().enumerate().all(|(k, a)| {
+            let variable = match a.kind {
+                TExprKind::Local(i) | TExprKind::Move(i) => Some(i),
+                _ => None,
+            };
+            // What is lent to a call is dropped after it by whoever owns it.
+            // There is no "after" here, so it must be lent to this call too.
+            (!borrowed(k as u32) || variable.is_some_and(borrowed))
+                // Compiled for a closure: the next round calls the same one.
+                && (called.iter().all(|c| c.0 != k as u32) || variable == Some(k as u32))
+        })
+}
+
+/// Whether `e` is a constructor whose last field can be filled later: its
+/// value is, in some case, what the function itself returns. A `return` in
+/// that field would leave without the cell, which by then is in the list.
+fn opens(e: &TExpr, is_jump: &dyn Fn(&TExpr) -> bool) -> bool {
+    let TExprKind::Alloc { fields, .. } = &e.kind else {
+        return false;
+    };
+    let Some(last) = fields.last().filter(|l| l.ty == e.ty) else {
+        return false;
+    };
+    let (mut found, mut leaves) = (false, false);
+    tails(last, &mut |t| found |= is_jump(t) || opens(t, is_jump));
+    if found {
+        each(last, &mut |x| {
+            leaves |= matches!(
+                x.kind,
+                TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue
+            );
+        });
+    }
+    found && !leaves
+}
+
+impl Ctx<'_> {
+    /// The body of a function that [`builds_forward`]: every way through it
+    /// ends in a `return` or a jump to its start.
+    pub(super) fn cons_function(&self, s: &mut InstructionSink<'_>, at: ConsLoop, body: &TExpr) {
+        s.loop_(BlockType::Empty);
+        self.labels.open(1);
+        let ctx = Ctx {
+            cons: Some(ConsLoop {
+                depth: self.labels.depth.get(),
+                ..at
+            }),
+            ..*self
+        };
+        ctx.cons_tail(s, body);
+        s.end();
+        self.labels.close(1);
+        s.unreachable();
+    }
+
+    /// Emits `e`, whose value the function returns, and goes: back to the
+    /// start where `e` is the function's own call, or out.
+    pub(super) fn cons_tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        let at = self.cons.expect("in a function that builds forward");
+        let f = &self.funcs[at.me];
+        let is_jump = |e: &TExpr| jumps(f, at.me, self.called, e);
+        let mut goes_on = false;
+        tails(e, &mut |t| goes_on |= is_jump(t) || opens(t, &is_jump));
+        match &e.kind {
+            TExprKind::Block(stmts, Some(t)) if goes_on => self.block(s, stmts, Some(t), true),
+            TExprKind::If(cond, then, Some(els)) if goes_on => {
+                self.expr(s, cond);
+                s.if_(BlockType::Empty);
+                self.labels.open(1);
+                self.cons_tail(s, then);
+                s.else_();
+                self.cons_tail(s, els);
+                s.end();
+                self.labels.close(1);
+            }
+            TExprKind::Match { .. } if goes_on => self.match_expr(s, e, None, true),
+            TExprKind::Call(_, args) if goes_on => self.cons_jump(s, at, args),
+            TExprKind::Alloc { tag, fields, .. } if goes_on => {
+                self.cell(s, e, true);
+                s.local_set(at.value);
+                self.cons_fill(s, at);
+                let header = if tag.is_some() { ENUM_HEADER } else { 0 };
+                s.local_get(at.value)
+                    .i32_const((header + SLOT * (fields.len() as u32 - 1)) as i32)
+                    .i32_add()
+                    .local_set(at.hole);
+                self.cons_tail(s, fields.last().expect("a field"));
+            }
+            // It does not come back: a `return`, a failure.
+            _ if self.vt(e.ty).is_none() => self.expr(s, e),
+            _ => {
+                self.expr(s, e);
+                s.local_set(at.value);
+                self.cons_fill(s, at);
+                self.drop_owners(s);
+                self.log_leave(s);
+                self.trace_point(s, false);
+                s.local_get(at.head).return_();
+            }
+        }
+        s.unreachable();
+    }
+
+    /// Puts the value in the empty field, or makes it the first.
+    fn cons_fill(&self, s: &mut InstructionSink<'_>, at: ConsLoop) {
+        s.local_get(at.hole).if_(BlockType::Empty);
+        s.local_get(at.hole)
+            .local_get(at.value)
+            .i32_store(mem(0, 2));
+        s.else_();
+        s.local_get(at.value).local_set(at.head);
+        s.end();
+    }
+
+    /// The function's own call as a jump: the arguments, then what the
+    /// variables own is dropped as at a return, then the next round starts
+    /// with the variables empty, as a call's do.
+    fn cons_jump(&self, s: &mut InstructionSink<'_>, at: ConsLoop, args: &[TExpr]) {
+        for (k, a) in args.iter().enumerate() {
+            match a.kind {
+                TExprKind::Local(i) if self.borrowed.get(k) == Some(&true) => {
+                    s.local_get(self.local(i));
+                }
+                _ => self.expr(s, a),
+            }
+        }
+        self.drop_owners(s);
+        for (k, a) in args.iter().enumerate().rev() {
+            if self.vt(a.ty).is_some() {
+                s.local_set(self.local(k as u32));
+            }
+        }
+        for &token in self.reuse_locals {
+            s.i32_const(0).local_set(self.local(token));
+        }
+        for i in self.params.len()..self.owners.len() {
+            let ty = self.local_ty(i as u32);
+            if self.owners[i] && self.managed(ty) {
+                self.empty(s, ty);
+                s.local_set(self.local(i as u32));
+            }
+        }
+        s.br(self.labels.to(at.depth));
+    }
+}

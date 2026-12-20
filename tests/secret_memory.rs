@@ -67,6 +67,10 @@ pub fn in_list(n: Int) -> Int {
   Secret.new(xs).expose().len()
 }
 
+// In a list built front to back, by a loop (`src/codegen/tail_cons.rs`).
+fn all_made(n: Int, i: Int) -> List[String] = if i == 0 { Nil } else { Cons(made(n), all_made(n, i - 1)) }
+pub fn in_list_built_forward(n: Int) -> Int = Secret.new(all_made(n, 1000)).expose().len()
+
 // Added to: in place while there is room, then copied.
 pub fn added(n: Int) -> Int {
   var s = Secret.new(made(n)).expose()
@@ -216,6 +220,7 @@ fn each_case(wasm: &[u8]) {
         ("in_parts", 2 + len + 1),
         ("in_tuples", 4 * len + 9),
         ("in_list", 1000),
+        ("in_list_built_forward", 1000),
         ("added", len + 400 * (1 + 13) + 10 + 90 * 2 + 300 * 3),
         ("put_after", 2 * (7 + len) + 1),
         ("grown", 2 * (len + 5000) + 1),

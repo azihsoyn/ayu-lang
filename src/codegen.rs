@@ -642,6 +642,9 @@ struct ReplayImports {
 const STEP_CELL: u32 = 1 << 31;
 const STEP_INT: u32 = 1 << 30;
 const STEP_FLOAT: u32 = 1 << 29;
+/// The object whose address is the low half of a word.
+const STEP_HELD: u32 = 1 << 28;
+const STEPS: u32 = STEP_CELL | STEP_INT | STEP_FLOAT | STEP_HELD;
 
 /// Whether the word on the stack is the address of a cell (and not 0, what
 /// a variable that holds nothing is), as an i32.
@@ -4678,7 +4681,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
             s.br(0).end().end();
             return;
         }
-        // A word whose high half is not zero holds a number, not a cell.
+        // A word from 2^49 on holds a number, not an object.
         s.block(BlockType::Empty);
         s.local_get(managed).i32_const(1).i32_shr_u();
         s.local_get(arr)
@@ -4687,8 +4690,8 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
             .i32_shl()
             .i32_add()
             .i32_load(mem(ARR_SLOTS + 4, 2))
-            .i32_const(0)
-            .i32_ne()
+            .i32_const((WORD_FLOAT >> 32) as i32)
+            .i32_ge_u()
             .i32_and()
             .br_if(0);
         body(s);
@@ -6562,6 +6565,8 @@ impl Ctx<'_> {
                         STEP_INT
                     } else if tag == Some(w.float) {
                         STEP_FLOAT
+                    } else if tag.is_some_and(|t| w.high(t).is_some()) {
+                        STEP_HELD
                     } else {
                         STEP_CELL
                     }
@@ -6572,7 +6577,7 @@ impl Ctx<'_> {
 
     /// Whether `tag` of `ty` is a variant a word holds without a cell.
     fn in_word(&self, ty: Ty, tag: Option<i32>) -> bool {
-        self.step(ty, tag, 0) & (STEP_INT | STEP_FLOAT) != 0
+        self.step(ty, tag, 0) & (STEP_INT | STEP_FLOAT | STEP_HELD) != 0
     }
 
     /// The tag of the word in the scratch i64, of type `ty`.
@@ -6581,7 +6586,16 @@ impl Ctx<'_> {
         let word = self.types.word(ty).expect("a type held in a word");
         s.local_get(w).i64_const(WORD_FLOAT).i64_lt_u();
         s.if_(BlockType::Result(ValType::I32));
+        if word.held != 0 {
+            s.local_get(w).i64_const(32).i64_shr_u().i32_wrap_i64();
+            s.local_tee(self.word).if_(BlockType::Result(ValType::I32));
+            s.local_get(self.word).i32_const(1).i32_sub();
+            s.else_();
+        }
         s.local_get(w).i32_wrap_i64().i32_load(mem(0, 2));
+        if word.held != 0 {
+            s.end();
+        }
         s.else_();
         s.i32_const(word.int)
             .i32_const(word.float)
@@ -6618,6 +6632,10 @@ impl Ctx<'_> {
             s.local_get(cell).i64_extend_i32_u();
         };
         self.expr(s, field);
+        if let Some(high) = word.high(tag) {
+            s.i64_extend_i32_u().i64_const((high as i64) << 32).i64_or();
+            return;
+        }
         self.widen(s, field.ty);
         s.local_set(tmp);
         if tag == word.int {
@@ -12006,7 +12024,24 @@ impl Ctx<'_> {
                 }
                 _ => None,
             };
+            // The object in the word goes to the variable, with the reference.
+            let moved = match &arm.pat {
+                TPat::Ctor { tag, fields }
+                    if owned
+                        && arm.guard.is_none()
+                        && self.step(scrut.ty, *tag, 0) & STEP_HELD != 0
+                        && matches!(fields[..], [(TPat::Bind(_), _)]) =>
+                {
+                    Some((self.step(scrut.ty, *tag, 0), fields))
+                }
+                _ => None,
+            };
             match special {
+                _ if let Some((step, fields)) = moved => {
+                    self.bind_moving(s, step, fields, *local);
+                    self.empty(s, scrut.ty);
+                    s.local_set(self.local(*local));
+                }
                 Some((base, fields)) => {
                     let tag = match &arm.pat {
                         TPat::Ctor { tag, .. } => *tag,
@@ -12078,9 +12113,13 @@ impl Ctx<'_> {
     fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Ty) {
         s.local_get(self.local(local));
         for (k, step) in path.iter().enumerate() {
-            let offset = step & !(STEP_CELL | STEP_INT | STEP_FLOAT);
+            let offset = step & !STEPS;
             if step & STEP_FLOAT != 0 {
                 s.i64_const(WORD_FLOAT).i64_sub().f64_reinterpret_i64();
+                continue;
+            }
+            if step & STEP_HELD != 0 {
+                s.i32_wrap_i64();
                 continue;
             }
             if step & STEP_INT != 0 {
@@ -12102,7 +12141,7 @@ impl Ctx<'_> {
             }
             match path.get(k + 1) {
                 // What holds the next field is a word.
-                Some(n) if n & (STEP_CELL | STEP_INT | STEP_FLOAT) != 0 => {
+                Some(n) if n & STEPS != 0 => {
                     s.i64_load(mem(offset, 3));
                 }
                 Some(_) => {
@@ -12980,6 +13019,16 @@ impl StaticLayout<'_> {
                         };
                         StaticValue::I64(bits.wrapping_add(WORD_FLOAT))
                     }
+                    _ => return None,
+                }
+            }
+            TExprKind::Alloc {
+                tag: Some(tag),
+                fields,
+                ..
+            } if let Some(high) = types.word(e.ty).and_then(|w| w.high(*tag)) => {
+                match self.value(&fields[0])? {
+                    StaticValue::I32(at) => StaticValue::I64((high as i64) << 32 | at as i64),
                     _ => return None,
                 }
             }
@@ -16758,6 +16807,36 @@ impl RcPlan {
         s.end();
     }
 
+    /// Returns after calling `does` for the object in the low half of the
+    /// word `param`, of type `ty`, if the word holds an object and not the
+    /// address of its cell. `object` is that half; `kind` is scratch.
+    fn held_in_word(
+        &self,
+        s: &mut InstructionSink<'_>,
+        program: &TProgram,
+        types: &mut Types,
+        ty: Ty,
+        [param, object, kind]: [u32; 3],
+        does: &dyn Fn(Ty) -> Option<u32>,
+    ) {
+        let word = types.word(ty).expect("a type held in a word");
+        if word.held == 0 {
+            return;
+        }
+        s.local_get(param).i64_const(32).i64_shr_u().i32_wrap_i64();
+        s.local_tee(kind).if_(BlockType::Empty);
+        for (tag, fields) in fields_of(types, program, ty) {
+            if let Some(high) = tag.and_then(|t| word.high(t))
+                && let Some(f) = does(fields[0])
+            {
+                s.local_get(kind).i32_const(high).i32_eq();
+                s.if_(BlockType::Empty);
+                s.local_get(object).call(f).return_().end();
+            }
+        }
+        s.return_().end();
+    }
+
     fn drop_function(
         &self,
         program: &TProgram,
@@ -16788,6 +16867,9 @@ impl RcPlan {
             is_cell(&mut s);
             s.i32_eqz().if_(BlockType::Empty).return_().end();
             s.local_get(param).i32_wrap_i64().local_set(object);
+            self.held_in_word(&mut s, program, types, ty, [param, object, kind], &|t| {
+                managed(&self.types, t).then(|| self.drops[&t])
+            });
         }
         if again {
             s.loop_(BlockType::Empty);
@@ -16980,6 +17062,9 @@ impl RcPlan {
             s.local_get(param).i64_const(WORD_FLOAT).i64_ge_u();
             s.if_(BlockType::Empty).return_().end();
             s.local_get(param).i32_wrap_i64().local_set(object);
+            self.held_in_word(&mut s, program, types, ty, [param, object, kind], &|t| {
+                self.marks.contains(&t).then(|| self.mark_index(t))
+            });
         }
         s.loop_(BlockType::Empty);
         s.local_get(object)

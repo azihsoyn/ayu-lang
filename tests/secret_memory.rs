@@ -11,6 +11,8 @@ struct Login { user: String, words: Array[String] }
 struct Pair { a: String, b: String }
 struct Other { x: Int, y: Int }
 enum Held { Two(String, Int), Gone }
+// Held in one word, the tag beside the address of the text or the array.
+enum Word { Num(Int), Part(Float), Text(String), All(Array[Word]) }
 
 fn made(n: Int) -> String = "<<" + n.to_string() + "-kept-from-view>>"
 
@@ -54,6 +56,20 @@ pub fn in_tuples(n: Int) -> Int {
   let shown = [(1, key.expose()), (2, key.expose()), (3, "a literal")]
   let hidden = [(key, 1), (Secret.new(made(n)), 2)]
   shown.fold(0, fn(sum, t) { sum + t.1.len() }) + hidden.fold(0, fn(sum, t) { sum + t.0.expose().len() })
+}
+
+// In a value held in one word, alone and in the array of another.
+pub fn in_words(n: Int) -> Int {
+  let one = Secret.new(Text(made(n)))
+  let all = Secret.new(All([Num(1), Text(made(n)), Part(0.5), All([Text(made(n))])]))
+  let size = match one.expose() {
+    Text(s) => s.len()
+    _ => 0
+  }
+  size + (match all.expose() {
+    All(xs) => xs.len()
+    _ => 0
+  })
 }
 
 // In a list, whose tail the mark follows with a loop.
@@ -219,6 +235,7 @@ fn each_case(wasm: &[u8]) {
         ("exposed_last", 2 * len),
         ("in_parts", 2 + len + 1),
         ("in_tuples", 4 * len + 9),
+        ("in_words", len + 4),
         ("in_list", 1000),
         ("in_list_built_forward", 1000),
         ("added", len + 400 * (1 + 13) + 10 + 90 * 2 + 300 * 3),

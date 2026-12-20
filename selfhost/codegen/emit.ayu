@@ -1,7 +1,7 @@
 // The code of the program's functions, from the trees that
 // `selfhost/perceus` leaves: what owns a reference drops it. It follows
-// `src/codegen.rs`, for programs without tasks, floats and secrets
-// (`missing` in `program.ayu` says which).
+// `src/codegen.rs`; `missing` in `program.ayu` finds what there is no code
+// for.
 
 import "ir"
 import "perceus"

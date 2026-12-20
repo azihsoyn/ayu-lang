@@ -62,7 +62,7 @@ fn mark_of(p: ir.Program, f: ir.Fn) -> Option[typeck.CaseMark] = match declared(
 fn export_name(p: ir.Program, f: ir.Fn) -> String = match (mark_of(p, f), declared(p, f)) {
   (Some(m), _) => "${m.kind}:${m.test_index}:${m.case_index}",
   (None, Some(decl)) => match decl.test_name {
-    Some(t) => "test:${t}",
+    Some(t) => if is_bench(decl) { "bench:${t}" } else { "test:${t}" },
     None => decl.name,
   },
   (None, None) => f.name,

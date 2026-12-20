@@ -393,13 +393,14 @@ fn give_back_function() -> (wasm.Code, Array[Int]) {
 // few registers; anything else is `ayu.alloc_slow` (`shared_alloc_function`),
 // which does it all again. (One function for both saved and restored ten
 // registers at every call: allocating took 14% of a program that reads JSON.)
-fn alloc_fast_function(slow: Int) -> (wasm.Code, Array[Int]) {
+fn alloc_fast_function(slow: Int, counts: Option[Int]) -> (wasm.Code, Array[Int]) {
   let size = 0
   let cell = 1
   let object = 2
   var s = wasm.no_code()
   // size = max(8, (size + 7) & ~7)
   s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  s = counted_alloc(s, counts, size)
   s = s.local_get(size).i32_const(small_max).i32_le_u()
   s = s.if_(wasm.NoValue)
   s = s.global_get(thread_cache).local_tee(cell)

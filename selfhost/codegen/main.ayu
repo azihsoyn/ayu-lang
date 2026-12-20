@@ -26,9 +26,9 @@ fn module_of(p: ir.Program) -> Result[Bytes, String] with Fs {
 pub fn main() with Stdio, Fs, Env {
   if args().is_empty() {
     // Those of a module without threads, then those of one with them.
-    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, threads: None }
+    let at = Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: false, threads: None, counts: None }
     let threads = Threads { waits: Waits { wake_all: 10, me: 5, deadlines: true, sched: None }, passed: Some(11), task_drop: Some(12), heap_start: 4096 }
-    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, threads: Some(threads) })) {
+    for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, threads: Some(threads), counts: None })) {
       let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
       print("${h.name}\t${numbers(wasm.body_of(f))}")
     }
@@ -38,11 +38,11 @@ pub fn main() with Stdio, Fs, Env {
     Ok(p) => p,
     Err(e) => return print(e),
   }
-  // (After `--tests`, with their tests.)
-  let tests = args().contains("--tests")
-  for path in args().filter(fn(a: String) -> Bool { a != "--tests" }) {
+  // (After `--tests`, with their tests, and after `--benches` with those.)
+  let kept = if args().contains("--tests") { Tests } else if args().contains("--benches") { Benches } else { Neither }
+  for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(if tests { ir.lower(g, linked) } else { without_tests(ir.lower(g, linked)) }))),
+      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept)))),
       Err(e) => Err(e),
     }
     match made {

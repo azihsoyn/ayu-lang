@@ -10,7 +10,6 @@ import "wasm"
 
 // What of `e` this package has no code for yet.
 fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
-  ir.EBench(_, _) => Some("a benchmark"),
   ir.EBuiltin(name, _) if !own_value(name) && host_name(name).is_none() => Some("the host's ${name}"),
   ir.EOp(name, _, _) if !known_operations().contains(name) && string_helper(name).is_none() => Some("the operation ${name}"),
   _ => None,
@@ -221,13 +220,25 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   }
 }
 
-// `p` as it is built to run: its tests are no longer called from outside, so
-// nothing reaches what only they call.
-pub fn without_tests(p: ir.Program) -> ir.Program = ir.Program {
+// What a module has besides the program: its tests, its benchmarks or neither.
+pub enum Kept { Neither, Tests, Benches }
+
+// `p` with what `kept` says. The rest of its tests and benchmarks are no
+// longer called from outside, so nothing reaches what only they call.
+pub fn built_for(p: ir.Program, kept: Kept) -> ir.Program = ir.Program {
   globals: p.globals, funcs: p.funcs.map(fn(f: ir.Fn) -> ir.Fn {
-    if f.root && is_test(p, f) { ir.not_a_root(f) } else { f }
+    let stays = match kept {
+      Neither => false,
+      Tests => !benchmark(p, f),
+      Benches => benchmark(p, f),
+    }
+    if f.root && is_test(p, f) && !stays { ir.not_a_root(f) } else { f }
   })
 }
+
+fn is_bench(decl: parser.FnDecl) -> Bool = decl.name.starts_with("bench ")
+
+fn benchmark(p: ir.Program, f: ir.Fn) -> Bool = declared(p, f).map(is_bench).unwrap_or(false)
 
 fn is_test(p: ir.Program, f: ir.Fn) -> Bool = match before(before(f.name, "["), "#").to_int() {
   Some(n) if n < p.globals.sigs.len() => {
@@ -269,10 +280,14 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   // The functions that run as tasks, whose threads call them.
   let crew = fs.any(uses_threads)
   // The tasks of tests run in the order that the host's scheduler decides.
-  let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) })
+  let ordered = crew && live.any(fn(i: Int) -> Bool { p.funcs.at(i).root && is_test(p, p.funcs.at(i)) && !benchmark(p, p.funcs.at(i)) })
   let targets = spawned_in(fs)
   let pairs = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { returns_pair(x.1) && !targets.contains(x.0) && !(crew && has_school(x.1)) })
   var host: Map[String, wasm.FuncType] = if crew { thread_host(ordered) } else { Map.new() }
+  let benches = fs.any(fn(f: ir.Fn) -> Bool { ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, measures) }) })
+  if benches {
+    host = bench_host(host)
+  }
   if fs.any(runs_cases) {
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
@@ -330,7 +345,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None } }
   let threads = Threads { waits: waits, passed: None, task_drop: None, heap_start: 0 }
   // (Their names do not depend on where they are.)
-  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None } }
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None }, counts: None }
   let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
   let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
   let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
@@ -390,7 +405,17 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
   let passed = if waits.deadlines { Some(host_number(hosts, "ClockPassed")) } else { None }
   let rest = drops.shared.map(fn(s: (Int, Int)) -> Threads { Threads { waits: waits, passed: passed, task_drop: Some(s.1), heap_start: statics_start + statics.data.len() } })
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest })
+  let asks = crew || fs.any(fn(f: ir.Fn) -> Bool {
+    ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool { found || asks_level(x) }) })
+  })
+  // (After every other global.)
+  let debugs = fs.any(reads_debug)
+  let cells = case_values(fs)
+  let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
+  let first_count = debug_global + (if debugs { 1 } else { 0 })
+  let counts = if benches { Some(first_count) } else { None }
+  let first_cell = first_count + (if benches { 3 } else { 0 })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest, counts: counts })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }
@@ -407,18 +432,11 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
   }
   let numbered = types.numbers
   let kind = fn(f: wasm.FuncType) -> Int { numbered.get_or(signature(f.params, f.results), 0) }
-  let asks = crew || fs.any(fn(f: ir.Fn) -> Bool {
-    ir.roots(f).any(fn(e: ir.Expr) -> Bool { ir.each(e, false, fn(found: Bool, x: ir.Expr) -> Bool { found || asks_level(x) }) })
-  })
   let logs = p.funcs.map(fn(f: ir.Fn) -> Option[Int] { if asks { declared_level(p, f) } else { None } })
   // (What says `Log` sets the level where it is called.)
   let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { logs.at(x.0).is_none() && extern_key(p, x.1).is_none() && inlinable(x.1, x.0, pairs.at(x.0)) })
   let first_captured = first_drop + order.len() + marks.len() + (if crew { 1 } else { 0 })
   let first_inside = first_captured + bodies.len()
-  // (After every other global.)
-  let debugs = fs.any(reads_debug)
-  let cells = case_values(fs)
-  let debug_global = if crew { deadline_global + 1 } else if asks { log_global + 1 } else { seed_global + 1 }
   let w = Whole {
     p: p,
     ranges: ranges,
@@ -439,7 +457,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     small: p.funcs.map(fn(f: ir.Fn) -> Bool { closure_inlinable(f, inline) }),
     logs: logs,
     debug: debug_global,
-    cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, debug_global + (if debugs { 1 } else { 0 }) + x.0) }),
+    cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, first_cell + x.0) }),
+    counts: counts,
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
   var functions: Array[wasm.Function] = []
@@ -491,7 +510,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes]) -> Result[Bytes, String] {
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(cells.map(zero_global)),
     exports: roots.concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     pages: (heap + 65535) / 65536,

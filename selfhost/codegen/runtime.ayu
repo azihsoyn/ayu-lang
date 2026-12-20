@@ -212,7 +212,7 @@ fn pop_free_list(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.C
 // that size with count 1: a freed one if there is one, or new memory. A
 // small object comes from a page of its size (see `pages_at`); a larger one
 // from the list of large objects, or from the end of the heap.
-fn alloc_function() -> (wasm.Code, Array[Int]) {
+fn alloc_function(counts: Option[Int]) -> (wasm.Code, Array[Int]) {
   let size = 0
   let object = 1
   let cell = 2
@@ -220,6 +220,7 @@ fn alloc_function() -> (wasm.Code, Array[Int]) {
   var s = wasm.no_code()
   // size = max(8, (size + 7) & ~7)
   s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  s = counted_alloc(s, counts, size)
   s = pop_free_list(s, size, object, cell)
   let current = pages_at - free_lists
   let stack = pages_free - free_lists
@@ -1758,6 +1759,8 @@ pub struct Places {
   wipes: Bool
   // In a module with tasks or channels, what their functions need.
   threads: Option[Threads]
+  // The first of the globals that benchmarks count in, in a module with one.
+  counts: Option[Int]
 }
 
 // What a module with threads has besides.
@@ -1820,8 +1823,8 @@ pub fn helpers(at: Places) -> Array[Helper] {
   let l = wasm.type_i64()
   let string = Some(at.drop_str)
   let (atomic, alloc, free, first) = match at.threads {
-    Some(t) => (true, alloc_fast_function(after(at.alloc, "alloc_slow")), free_fast_function(after(at.alloc, "free_slow"), at.wipes), threads_of(at, t)),
-    None => (false, alloc_function(), free_function(at.wipes), []),
+    Some(t) => (true, alloc_fast_function(after(at.alloc, "alloc_slow"), at.counts), free_fast_function(after(at.alloc, "free_slow"), at.wipes), threads_of(at, t)),
+    None => (false, alloc_function(at.counts), free_function(at.wipes), []),
   }
   let rest = [
     helper("str_concat", [i, i], [i], str_concat_function(at.alloc, string, atomic, at.wipes))

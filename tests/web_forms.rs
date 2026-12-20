@@ -262,17 +262,24 @@ fn a_form_of_a_type_that_is_not_read_is_an_error() {
     );
 }
 
-/// `onform` looks like HTML's and is not, so it is refused with the word that is
-/// meant, and so is any other name under `ayu:`.
+/// `onform`, `oncheck` and `onfile` look like HTML's and are not, so each is
+/// refused with the word that is meant, and so is any other name under `ayu:`.
 #[test]
 fn a_word_of_ayus_own_is_written_with_its_prefix() {
-    for word in ["onform", "ayu:form", "ayu:onsubmit", "ayu:"] {
+    let own = "Ayu's own attributes are `ayu:oncheck`, `ayu:onfile` and `ayu:onform`";
+    for (word, says) in [
+        ("onform", "written `ayu:onform=${...}`"),
+        ("oncheck", "written `ayu:oncheck=${...}`"),
+        ("onfile", "written `ayu:onfile=${...}`"),
+        ("ayu:form", own),
+        ("ayu:onsubmit", own),
+        ("ayu:", own),
+    ] {
         let src = APP.replace("<form ayu:onform=", &format!("<form {word}="));
         assert_ne!(src, APP);
         let e = ayu::check(&src).err().expect("an error");
         assert!(
-            e.message.contains(&format!("markup has no '{word}'"))
-                && e.message.contains("`ayu:onform=${...}`"),
+            e.message.contains(&format!("markup has no '{word}'")) && e.message.contains(says),
             "{word}: {}",
             e.message
         );

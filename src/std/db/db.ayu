@@ -1014,6 +1014,8 @@ pub struct Connections {
 pub struct Transaction {
   query: fn(Sql) -> Result[String, Error] with Db
   exec: fn(Sql) -> Result[Int, Error] with Db
+  // `Ok` only if what it did is kept: where the database rolls back instead,
+  // because a statement failed, that statement's error.
   commit: fn() -> Result[(), Error] with Db
   rollback: fn() -> Result[(), Error] with Db
 }
@@ -1090,7 +1092,9 @@ impl[D] Pool[D] {
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.to.exec)(q)
 
   /// Runs `body` in a transaction: what it does takes effect if it gives
-  /// `Ok`, and none of it if it gives `Err`.
+  /// `Ok`, and none of it if it gives `Err`. A statement that the database
+  /// refuses fails the whole transaction: if `body` goes on and gives `Ok`,
+  /// none of it takes effect, and that statement's error is given.
   pub fn transaction[T, e](self, body: fn(Tx[D]) -> Result[T, Error] with e) -> Result[T, Error] with Db, e {
     let of = (self.to.begin)()?
     match body(Tx { of: of }) {

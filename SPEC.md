@@ -2708,7 +2708,8 @@ Rules:
     - `db_begin(pool)` gives a transaction, with a connection of its own until
       `db_commit(tx)` or `db_rollback(tx)`; `query` and `exec` take a pool's handle or a
       transaction's. `db_close(pool)` closes the pool. A handle used after it was closed
-      gives an error of kind `closed`, not a trap.
+      gives an error of kind `closed`, not a trap. `db_commit` of a transaction that
+      a statement failed, which Postgres rolls back, gives that statement's error.
     - In a cancelled task (§8.2), `query`, `exec` and `begin` give an error of kind
       `cancelled` instead of waiting, for a connection or for the server: a statement
       running when the cancellation comes is stopped on the server (Postgres's cancel
@@ -4707,8 +4708,8 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
   `class`, `on_click`, `on_input`, `on_check(Toggled)`, `on_key("Enter", Add)` and so on.
   `ayu screens` checks and unchecks a checkbox and presses each key (`press Enter in
   input "What needs doing?"`). Markup has words for them, as it has `oninput=`:
-  `oncheck=${Toggled}` is `on_check(Toggled)`, `onfile=${Picked}` is `on_file(Picked)`
-  (`<input type="file" onfile=${Picked}>`), and `onkeydown=${html.key("Enter", Add)}`
+  `ayu:oncheck=${Toggled}` is `on_check(Toggled)`, `ayu:onfile=${Picked}` is `on_file(Picked)`
+  (`<input type="file" ayu:onfile=${Picked}>`), and `onkeydown=${html.key("Enter", Add)}`
   is `on_key("Enter", Add)`, the event's name as HTML has it and the key in the value.
   (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
 - **Forms.** A form is read when it is sent, as one type: `ayu:onform=${Sent}`, with
@@ -4729,8 +4730,9 @@ pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
     typed has.
   - The inputs keep what was typed, as the browser has it: the app holds no state for them.
     One that the app follows as it is typed is `oninput`'s, as before. `onsubmit=${Save}` is
-    the event alone, with a message. `ayu:` marks a word of Ayu's own: HTML has no such
-    attribute, and none is written in the page.
+    the event alone, with a message. `ayu:` marks a word of Ayu's own (`ayu:oncheck`,
+    `ayu:onfile`, `ayu:onform`): HTML has no such attribute, and none is written in the
+    page. Without the prefix it is an error that names the word meant.
 - **Drawing.** `std/browser` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -5113,8 +5115,8 @@ pub fn main() with Stdio {
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
   `true`; an `Option[String]`, absent when `None`. `onclick=${msg}` and other `on...`
-  attributes take a message, `oninput=${f}` a function from the input's text, `oncheck=${f}`
-  one from whether a checkbox is checked, `onfile=${f}` one from each file picked (an
+  attributes take a message, `oninput=${f}` a function from the input's text, `ayu:oncheck=${f}`
+  one from whether a checkbox is checked, `ayu:onfile=${f}` one from each file picked (an
   `html.File`), `ayu:onform=${f}` one from what a form holds, and `onkeydown=${html.key(key, msg)}` a key and
   its message (an element may have one for each key). A key pressed while an input
   method composes text (the Enter that accepts a Japanese conversion) sends nothing, here

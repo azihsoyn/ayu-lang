@@ -127,7 +127,7 @@ fn view(f: Form) -> html.Html[Msg] {
   <section>
     <h2>${title}</h2>
     <input value=${f.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} onkeydown=${html.key("Escape", Escape)} />
-    <label><input type="checkbox" oncheck=${ShowDone} />show done</label>
+    <label><input type="checkbox" ayu:oncheck=${ShowDone} />show done</label>
     <p>
       $if f.show_done {
         <span>showing done, ${f.pressed} keys</span>
@@ -138,7 +138,7 @@ fn view(f: Form) -> html.Html[Msg] {
     <ol>
       $for (i, r) in f.rows.enumerate() {
         <li class=${if r.done { "done" } else { "" }}>
-          <input type="checkbox" oncheck=${fn(on: Bool) -> Msg { Check(i, on) }} />
+          <input type="checkbox" ayu:oncheck=${fn(on: Bool) -> Msg { Check(i, on) }} />
           <button onclick=${Drop(i)}>${r.text} ${if f.show_done || !r.done { "shown" } else { "hidden" }}</button>
         </li>
       }

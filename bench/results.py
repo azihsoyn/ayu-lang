@@ -24,11 +24,15 @@ def keep(document):
 
 
 def index():
-    """Makes index.json again from the files that are there."""
+    """Makes index.json again from the files that are there. Of one day's, one
+    that is not listed yet is newer than those that are."""
+    listed = RESULTS / "index.json"
+    known = [f["file"] for f in json.loads(listed.read_text())["files"]] if listed.exists() else []
     files = []
     for path in RESULTS.glob("*.json"):
         if path.name != "index.json":
             d = json.loads(path.read_text())
             files.append({"file": path.name, "kind": d["kind"], "date": d["date"], "commit": d["commit"]})
-    files.sort(key=lambda f: (f["date"], f["file"]), reverse=True)
+    files.sort(key=lambda f: known.index(f["file"]) if f["file"] in known else -1)
+    files.sort(key=lambda f: f["date"], reverse=True)
     (RESULTS / "index.json").write_text(json.dumps({"format": 1, "files": files}, indent=1) + "\n")

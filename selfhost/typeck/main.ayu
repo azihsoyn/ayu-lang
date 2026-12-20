@@ -119,8 +119,25 @@ fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Boo
   }
   let g = declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
   let listed = if leave_out { listed_for(g) } else { none_listed() }
-  match link(g, prelude_starts(items), listed) {
-    Ok(all) => Ok((g, all)),
+  let all = match link(g, prelude_starts(items), listed) {
+    Ok(all) => all,
+    Err(s) => return Err(stop_text(s)),
+  }
+  if !all.any(fn(f: Linked) -> Bool { shows_personal(g, f) }) {
+    return Ok((g, all))
+  }
+  // The elements that show a `PII` say so (`marks.ayu`), and then the
+  // program is checked again.
+  let at = match personal_elements(g, prelude_starts(items)) {
+    Ok(at) => at,
+    Err(s) => return Err(stop_text(s)),
+  }
+  if !lacks_marks(items, at) {
+    return Ok((g, all))
+  }
+  let again = declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?
+  match link(again, prelude_starts(items), listed) {
+    Ok(all) => Ok((again, all)),
     Err(s) => Err(stop_text(s)),
   }
 }

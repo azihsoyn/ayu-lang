@@ -9996,6 +9996,11 @@ otel = "1.45"
 - Not here: OpenAPI, which a tool outside the compiler makes (§10.6), with its own
   versions.
 
+**Settings of other tools.** `[tool.<name>]` in `ayu.toml`, and the tables under it, are for
+tools that are not part of Ayu, as `pyproject.toml` has it: a tool reads the table of its
+own name ([x/pgtables](x/pgtables) reads `[tool.pgtables]`). Ayu does not read them, so it
+does not find a mistake in them, and will not give `tool` a meaning of its own.
+
 ### 13.9 Experimental features
 
 A new feature can be used before it is settled: a program turns it on by name, and the

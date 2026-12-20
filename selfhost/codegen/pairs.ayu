@@ -151,7 +151,7 @@ fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
 // The pair that a call of `g` gives.
 fn called(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.Code = match frame_of(cx, g) {
   Some(first) => in_place(cx, c, e, g, xs, first),
-  None => call(cx, c, e, cx.w.at.at(g), xs),
+  None => call(cx, c, e, target(cx, g, xs), xs),
 }
 
 // What an arm or a block gives: a pair where `ret` says so.

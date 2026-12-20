@@ -13,6 +13,12 @@ impl Program {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("qb")).unwrap();
         std::fs::copy("x/querybuilder/qb/qb.ayu", dir.join("qb/qb.ayu")).unwrap();
+        std::fs::create_dir_all(dir.join("pg")).unwrap();
+        std::fs::copy(
+            "x/querybuilder/pg/functions.ayu",
+            dir.join("pg/functions.ayu"),
+        )
+        .unwrap();
         std::fs::write(dir.join("ayu.toml"), "").unwrap();
         std::fs::write(dir.join("main.ayu"), main).unwrap();
         Program(dir)
@@ -370,5 +376,146 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
 pub fn main() with Db, Stdio = match go() {
   Ok(_) => {}
   Err(e) => print("${e}")
+}
+"#;
+
+/// The functions that x/pggen writes, in statements: what they give is known
+/// without a type written, also inside another one, and is an `Option` where an
+/// argument may be null.
+#[test]
+fn functions_of_postgres_in_statements() {
+    let program = Program::new("pg", FUNCTIONS);
+    let (ok, out, err) = program.ayu("run");
+    assert!(ok, "{out}{err}");
+    let said: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        said,
+        [
+            r#"left("c"."email", cast($1 as integer)), strpos("c"."note", $2)"#,
+            r#"round(avg("c"."id")), mod("c"."id", $1)"#,
+            r#"length(lower("c"."email"))"#,
+            r#"round(avg("c"."id"), cast($1 as integer)), substring("c"."email", cast($2 as integer), cast($3 as integer)), substring("c"."note", cast($4 as integer))"#,
+            r#"select "c"."id" as "c0" from "customers" as "c" where ((length(lower("c"."email")) > $1))"#,
+        ],
+        "{err}"
+    );
+    for (wrong, says) in [
+        (
+            r#"pg.lower(c.id).eq("a")"#,
+            "type Int does not implement trait",
+        ),
+        (
+            "pg.sqrt(c.email).gt(1.0)",
+            "type String does not implement trait",
+        ),
+        (r#"pg.left(c.email).eq("a")"#, "takes 2 argument(s)"),
+    ] {
+        let main = FUNCTIONS.replace("pg.length(pg.lower(c.email)).gt(3)", wrong);
+        let (ok, _, err) = Program::new("pg-wrong", &main).ayu("check");
+        assert!(!ok && err.contains(says), "{wrong}: {err}");
+    }
+}
+
+const FUNCTIONS: &str = r#"import "pg"
+import "qb"
+import "std/db"
+
+@table("customers")
+struct Customer derives Table, Row { id: Int, email: String, note: Option[String] }
+
+fn shown[T](q: qb.Query[db.Main, T]) -> String {
+  let text = q.sql().text()
+  let list = text.split(" from ").get(0).unwrap_or("").replace("select ", "")
+  (0..3).to_list().fold(list, fn(t: String, i: Int) -> String { t.replace(" as \"c${i}\"", "") })
+}
+
+pub fn main() with Stdio {
+  let c = Customer.as("c")
+  let cut: qb.Query[db.Main, (String, Option[Int])] = qb.select((pg.left(c.email, 3), pg.strpos(c.note, "@"))).from(c)
+  print(shown(cut))
+  print(shown(qb.select((pg.round(pg.avg(c.id)), pg.mod(c.id, 2))).from(c)))
+  print(shown(qb.select(pg.length(pg.lower(c.email))).from(c)))
+  let cents: qb.Query[db.Main, (Option[Decimal], String, Option[String])] = qb.select((pg.round((pg.avg(c.id), 2)), pg.substring((c.email, 1, 3)), pg.substring((c.note, 2)))).from(c)
+  print(shown(cents))
+  print(qb.select(c.id).from(c).where(pg.length(pg.lower(c.email)).gt(3)).sql().text())
+}
+"#;
+
+/// Every function that x/pggen writes is one that Postgres has, for the types
+/// Ayu sends, and gives the type that is written, when `AYU_DB_TEST_URL` names
+/// a Postgres. Those of a newer version than its own are left out.
+#[test]
+fn functions_are_those_of_postgres() {
+    let url = std::env::var("AYU_DB_TEST_URL").ok();
+    let main = EACH_FUNCTION.replace("<url>", url.as_deref().unwrap_or("postgres://none"));
+    let program = Program::new("each", &main);
+    std::fs::copy(
+        "x/querybuilder/pg/functions.tsv",
+        program.0.join("functions.tsv"),
+    )
+    .unwrap();
+    let (ok, _, err) = program.ayu("check");
+    assert!(ok, "{err}");
+    if url.is_none() {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("run")
+        .arg("main.ayu")
+        .current_dir(&program.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    let err = String::from_utf8(out.stderr).unwrap();
+    let (last, wrong) = said
+        .trim_end()
+        .rsplit_once('\n')
+        .map_or((said.trim_end(), ""), |(w, l)| (l, w));
+    assert_eq!(wrong, "", "{err}");
+    let asked: usize = last
+        .strip_prefix("asked ")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{said}{err}"));
+    assert!(asked > 400, "{said}");
+}
+
+const EACH_FUNCTION: &str = r#"import "std/db"
+
+fn each(pool: db.Pool[db.Main], lines: Array[String]) -> Result[Int, db.Error] with Db, Stdio {
+  let version: Int = pool.one(t"select cast(current_setting('server_version_num') as integer) / 10000")?
+  var asked = 0
+  for line in lines {
+    match line.split("\t") {
+      [since, call, gives] => if since.to_int().unwrap_or(0) <= version {
+        asked = asked + 1
+        let sql = db.unsafe_sql("select cast(pg_typeof((select ${call} where false)) as text) || ' ' || cast(cast('${gives}' as regtype) as text)")
+        let types: Result[String, db.Error] = pool.one(sql)
+        match types {
+          Ok(t) => match t.split_once(" ") {
+            Some(_) => if t != t.substring(0, t.len() / 2) + " " + t.substring(0, t.len() / 2) { print("${call}: ${t}") }
+            None => print("${call}: ${t}")
+          }
+          Err(e) => print("${call}: ${e}")
+        }
+      }
+      _ => {}
+    }
+  }
+  Ok(asked)
+}
+
+pub fn main() with Db, Fs, Stdio {
+  let lines = match read_file("functions.tsv") {
+    Ok(text) => text.lines()
+    Err(e) => {
+      print("${e}")
+      []
+    }
+  }
+  match db.pool(Secret.new("<url>")).open().and_then(fn(pool) { each(pool, lines) }) {
+    Ok(n) => print("asked ${n}")
+    Err(e) => print("${e}")
+  }
 }
 "#;

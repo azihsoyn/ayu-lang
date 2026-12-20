@@ -26,6 +26,7 @@ fn lower_fn(n: Names, f: typeck.Linked) -> Fn {
     name: f.name,
     closure: f.closure.is_some(),
     root: f.root,
+    shared: f.shared,
     params: f.params,
     locals: f.locals,
     named: f.named,

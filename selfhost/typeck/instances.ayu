@@ -131,17 +131,22 @@ fn stop_text(s: Stop) -> String = match s {
   Todo(what) => "todo ${what}",
 }
 
+// Whether it is a trait's function that each impl has to give.
+fn is_required(sig: FnSig) -> Bool = sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false)
+
 // Each function that the program comes to run, with its type arguments,
 // checked.
 fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]), Checked)], Stop] {
   let own = fn(i: Int) -> Bool { i >= prelude_from && !of_a_trait(g.sigs.at(i)) }
   var known: Map[Int, Map[String, List[Ty]]] = Map.new()
+  // The prelude's generic functions that are checked with any types already.
+  var looked: Map[Int, Bool] = Map.new()
   var queue: Array[(Int, List[Ty])] = []
   var seen: Map[String, Bool] = Map.new()
   for i in 0..g.sigs.len() {
     let sig = g.sigs.at(i)
-    let required = sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false)
-    if !sig.decl.generics.is_empty() && !required {
+    // (The prelude's are checked when they are called, below.)
+    if !sig.decl.generics.is_empty() && !own(i) && !is_required(sig) {
       let c = check_fn(g, prelude_from, own(i), sig, None)?
       if !c.known.is_empty() {
         known = known.insert(i, c.known)
@@ -158,6 +163,13 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
   while k < queue.len() {
     let (i, targs) = queue.at(k)
     k = k + 1
+    if own(i) && !targs.is_empty() && !looked.contains(i) && !is_required(g.sigs.at(i)) {
+      looked = looked.insert(i, true)
+      let c = check_fn(g, prelude_from, true, g.sigs.at(i), None)?
+      if !c.known.is_empty() {
+        known = known.insert(i, c.known)
+      }
+    }
     let instance = if targs.is_empty() { None } else { Some(Instance { targs: targs, known: known.get_or(i, Map.new()) }) }
     let c = check_fn(g, prelude_from, own(i), g.sigs.at(i), instance)?
     out = out.push(((i, targs), c))

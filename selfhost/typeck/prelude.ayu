@@ -34,9 +34,6 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   let defines = units.map(fn(u: List[parser.Item]) -> List[String] {
     u.fold(Nil, fn(acc: List[String], it: parser.Item) -> List[String] { cat(acc, item_names(it)) })
   })
-  let refers = units.map(fn(u: List[parser.Item]) -> Map[String, Bool] {
-    u.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] { item_refs(it, acc) })
-  })
   let pairs = units.zip(defines)
   // A type that collides is renamed, with its constructors.
   let renamed = pairs.fold(Map.new(), fn(acc: Map[String, String], p: (List[parser.Item], List[String])) -> Map[String, String] {
@@ -62,8 +59,15 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   }).to_array()
   // And so is what refers to something left out, until nothing more is.
   let defs = defines.to_array()
-  let refs = refers.to_array()
-  var changed = true
+  var changed = out.contains(true)
+  // (Nothing is, for most programs, and what each item refers to not needed.)
+  let refs = if changed {
+    units.map(fn(u: List[parser.Item]) -> Map[String, Bool] {
+      u.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] { item_refs(it, acc) })
+    }).to_array()
+  } else {
+    []
+  }
   while changed {
     changed = false
     var gone: Map[String, Bool] = Map.new()

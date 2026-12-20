@@ -19,6 +19,8 @@ pub struct Linked {
   closure: Option[Int]
   // Called from outside the program: an export, a test or a test's case.
   root: Bool
+  // Whether it is the prelude's or a standard package's.
+  shared: Bool
   // How many of the locals are parameters (a closure's first is itself).
   params: Int
   locals: Array[Ty]
@@ -186,11 +188,13 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[
   let kept = ["requires", "ensures", "same"].to_list().fold(Nil, fn(all: List[(String, TExpr)], word: String) -> List[(String, TExpr)] { cat(all, c.contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word })) })
   let d = g.sigs.at(of.0).decl
   let name = linked_name(g, of.0, of.1)
+  let shared = of.0 >= prelude_from || d.package.starts_with("std/")
   let whole = Linked {
     name: name,
     owner: name,
     closure: None,
     root: d.test_name.is_some() || is_case(d.name) || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
+    shared: shared,
     params: g.sigs.at(of.0).params.len(),
     locals: c.locals.map(fn(t: Ty) -> Ty { linked_type(k, t) }),
     named: names_of(c.named),
@@ -208,6 +212,7 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[
       owner: name,
       closure: Some(i),
       root: false,
+      shared: shared,
       params: f.params.len(),
       locals: f.locals.map(fn(t: Ty) -> Ty { linked_type(inside, t) }),
       named: names_of(f.named),

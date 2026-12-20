@@ -1805,12 +1805,6 @@ fn compare_instances(
             continue;
         }
         let want = rust_bodies(path, stage);
-        if want.starts_with("error ") && !got.starts_with("error ") {
-            // What the Rust compiler checks of a whole program beside its
-            // functions, the Ayu one does not yet.
-            *waiting.entry(want.trim().to_string()).or_insert(0) += 1;
-            continue;
-        }
         let want = by_name(&want);
         let got = by_name(got);
         for (name, w) in &want {
@@ -1859,7 +1853,15 @@ fn bodies_agree_on_instances() {
 #[test]
 fn linked_programs_agree() {
     let check = || {
-        with_case_files("linked", &[&every_package()], |files| {
+        let cases = [
+            &every_package(),
+            // `PIIFree` is the prelude's alone, and nobody says who has it.
+            "struct PIIFree {}\npub fn main() -> Int = 1",
+            "trait PIIFree {}\npub fn main() -> Int = 1",
+            "capability PIIFree\npub fn main() -> Int = 1",
+            "struct A { x: Int }\nimpl PIIFree for A {}\npub fn main() -> Int = 1",
+        ];
+        with_case_files("linked", &cases, |files| {
             let all = [&repository_files()[..], files].concat();
             compare_instances(&all, "linked")
         })

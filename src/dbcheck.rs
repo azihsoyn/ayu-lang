@@ -24,10 +24,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::ast::{Item, Program, StructDecl};
+use crate::ast::{Item, Program, StructDecl, TypeExpr};
 use crate::db::{DbType, Describer, Shape};
 use crate::derive;
 use crate::error::Span;
+use crate::parser::NEWTYPE_ATTR;
 use crate::typeck::{
     AdtKind, Callee, TExpr, TExprKind, TPat, TProgram, TemplateInfo, for_each_child_ref,
 };
@@ -127,6 +128,8 @@ struct Run<'a> {
     q: &'a TExpr,
     method: &'a str,
     ret: Ty,
+    /// The callee's name, with its type arguments: `...Pool.one[std/db.Main, Time]`.
+    callee: &'a str,
     db: String,
 }
 
@@ -227,6 +230,7 @@ pub fn check(
                 q,
                 method,
                 ret: callee.ret,
+                callee: &callee.name,
                 db,
             });
         });
@@ -256,6 +260,7 @@ pub fn check(
         q,
         method,
         ret,
+        callee,
         db: name,
     } in runs
     {
@@ -268,7 +273,7 @@ pub fn check(
             continue;
         };
         // A generic function is checked once for each of its instances.
-        if !seen.insert((key(q.span), ret, name.clone())) {
+        if !seen.insert((key(q.span), callee, name.clone())) {
             continue;
         }
         report.checked += 1;
@@ -339,7 +344,7 @@ pub fn check(
                 }
                 continue;
             }
-            match cx.reads(row) {
+            match cx.reads_as(&last_argument(callee), row) {
                 Reads::Unknown => {}
                 one => match described.columns.as_slice() {
                     [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
@@ -373,6 +378,46 @@ pub fn check(
         i += same;
     }
     Ok(report)
+}
+
+/// The last type argument of a function's instance, as a type: `Array[Time]` of
+/// `std/db:Pool.one[std/db.Main, Array[Time]]`. What is no name with arguments
+/// (a tuple, a function) is a name no type has.
+fn last_argument(callee: &str) -> TypeExpr {
+    /// The parts of `list` between its commas, those in brackets aside.
+    fn parts(list: &str) -> Vec<&str> {
+        let (mut depth, mut from, mut out) = (0, 0, Vec::new());
+        for (i, c) in list.char_indices() {
+            match c {
+                '[' | '(' => depth += 1,
+                ']' | ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    out.push(list[from..i].trim());
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+        out.push(list[from..].trim());
+        out
+    }
+    fn named(text: &str) -> TypeExpr {
+        match text.split_once('[') {
+            Some((name, args)) if text.ends_with(']') => TypeExpr::Named(
+                name.to_string(),
+                parts(&args[..args.len() - 1])
+                    .into_iter()
+                    .map(named)
+                    .collect(),
+                Span::default(),
+            ),
+            _ => TypeExpr::Named(text.to_string(), Vec::new(), Span::default()),
+        }
+    }
+    match named(callee) {
+        TypeExpr::Named(_, mut args, _) if !args.is_empty() => args.remove(args.len() - 1),
+        whole => whole,
+    }
 }
 
 /// A problem, with the database it is of where that has a name.
@@ -705,6 +750,8 @@ enum Reads {
     Float,
     Bool,
     Text,
+    /// `Time`, `Date` or `DateTime`, which are read from text.
+    Moment(&'static str),
     List(Box<Reads>),
     /// A type whose reading is its own (a struct or an enum in a column of
     /// JSON, a `json.Value`, a `FromJson` written by hand): not checked.
@@ -727,7 +774,7 @@ impl Reads {
             (Reads::Int, Shape::Int) => true,
             (Reads::Float, Shape::Float | Shape::Int) => true,
             (Reads::Bool, Shape::Bool) => true,
-            (Reads::Text, Shape::Text) => true,
+            (Reads::Text | Reads::Moment(_), Shape::Text) => true,
             (Reads::List(of), Shape::Array(elem)) => of.fits(elem),
             _ => false,
         }
@@ -739,6 +786,7 @@ impl Reads {
             Reads::Float => "a Float".into(),
             Reads::Bool => "a Bool".into(),
             Reads::Text => "a String".into(),
+            Reads::Moment(name) => format!("a {name}"),
             Reads::List(of) => format!("a list of {}", of.shown()),
             Reads::Unknown => "a value".into(),
         }
@@ -751,6 +799,9 @@ struct Cx<'a> {
     templates: HashMap<(u32, usize, usize), &'a TemplateInfo>,
     /// The structs that derive `Row`, by name.
     structs: HashMap<String, &'a StructDecl>,
+    /// The newtypes, by name, and whether one is read as what it wraps (it
+    /// derives `FromJson`). In `prog` each is the type it wraps.
+    newtypes: HashMap<&'a str, bool>,
     /// The functions that leave early (`return`, `?`): what they give is
     /// not only their last expression.
     returns: Vec<bool>,
@@ -772,6 +823,18 @@ impl<'a> Cx<'a> {
                 structs.insert(s.name.clone(), s);
             }
         }
+        let mut newtypes = HashMap::new();
+        for item in &ast.items {
+            if let Item::Enum(e) = item
+                && e.attrs.iter().any(|a| a.name == NEWTYPE_ATTR)
+            {
+                let read = e
+                    .derives
+                    .iter()
+                    .any(|(d, _)| matches!(d.as_str(), "Json" | "FromJson"));
+                newtypes.insert(e.name.as_str(), read);
+            }
+        }
         let mut returns = Vec::new();
         for f in &prog.funcs {
             let mut leaves = false;
@@ -784,6 +847,7 @@ impl<'a> Cx<'a> {
             prog,
             templates,
             structs,
+            newtypes,
             returns,
         }
     }
@@ -1238,7 +1302,7 @@ impl<'a> Cx<'a> {
                     ),
                 );
             }
-            let reads = self.reads(*ty);
+            let reads = self.reads_as(&field.ty, *ty);
             if !reads.fits(&c.ty.shape) {
                 say(
                     field.span,
@@ -1291,6 +1355,34 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// What a value of the type that is written `written` is read from. `ty` is
+    /// the same type with each newtype as what it wraps, so that a `Time`,
+    /// which is read from text, is an `Int` there.
+    fn reads_as(&self, written: &TypeExpr, ty: Ty) -> Reads {
+        let TypeExpr::Named(name, args, _) = written else {
+            return self.reads(ty);
+        };
+        match (name.as_str(), args.as_slice()) {
+            ("Time", []) => return Reads::Moment("Time"),
+            ("Date", []) => return Reads::Moment("Date"),
+            ("DateTime", []) => return Reads::Moment("DateTime"),
+            ("Option" | "PII" | "Secret" | "List" | "Array", [of]) => {
+                if let Some(inner) = self.arg(ty, 0) {
+                    let of = self.reads_as(of, inner);
+                    return match name.as_str() {
+                        "List" | "Array" => Reads::List(Box::new(of)),
+                        _ => of,
+                    };
+                }
+            }
+            _ => {}
+        }
+        match self.newtypes.get(name.as_str()) {
+            Some(false) => Reads::Unknown,
+            _ => self.reads(ty),
+        }
+    }
+
     fn reads(&self, ty: Ty) -> Reads {
         match self.prog.types.kind(ty) {
             TyKind::Int => Reads::Int,
@@ -1321,14 +1413,16 @@ impl<'a> Cx<'a> {
         let AdtKind::Struct { fields } = &adt.kind else {
             return None;
         };
-        let names = derive::column_names(self.structs.get(&adt.name)?).ok()?;
+        let decl = self.structs.get(&adt.name)?;
+        let names = derive::column_names(decl).ok()?;
         Some(
             fields
                 .iter()
                 .zip(names)
-                .map(|((_, ty), key)| Field {
+                .zip(&decl.fields)
+                .map(|(((_, ty), key), field)| Field {
                     key,
-                    reads: self.reads(*ty),
+                    reads: self.reads_as(&field.ty, *ty),
                     optional: self.is_option(*ty),
                 })
                 .collect(),

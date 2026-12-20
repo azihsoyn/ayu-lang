@@ -756,6 +756,49 @@ fn low[A: Text[N], N: Make[Out], Out](_a: A) -> Box[Out] = Box { v: N.make() }
     );
 }
 
+/// The error says what the trait's doc comment says first, and tells to add
+/// an impl only where the trait or the type is the program's.
+#[test]
+fn an_unmet_bound_says_what_the_trait_is() {
+    const DECLS: &str = r#"import "std/json"
+/// Has a name.
+/// And more of it.
+trait Named { fn name(self) -> String }
+struct P { x: Int }
+fn f[T: Named](x: T) -> String = x.name()
+fn same[T: Eq](a: T, b: T) -> Bool = a == b
+"#;
+    for (call, want) in [
+        (
+            "f(1)",
+            "type Int does not implement trait 'Named', which 'f' needs for T; add `impl Named for Int { ... }` ('Named': Has a name.)",
+        ),
+        (
+            "f(fn() -> Int { 1 })",
+            "type fn() -> Int does not implement trait 'Named', which 'f' needs for T ('Named': Has a name.)",
+        ),
+        (
+            "same(P { x: 1 }, P { x: 1 })",
+            "type P does not implement trait 'Eq', which 'same' needs for T; add `impl Eq for P { ... }`",
+        ),
+        (
+            "fn(a: json.Shape) -> Bool { same(a, a) }",
+            "type std/json.Shape does not implement trait 'Eq', which 'same' needs for T",
+        ),
+    ] {
+        let e = compile_err(&format!("{DECLS}pub fn main() {{ let _ = {call} }}"));
+        assert_eq!(
+            e.lines()
+                .next()
+                .unwrap_or("")
+                .split_once(": ")
+                .map(|(_, m)| m),
+            Some(want),
+            "{e}"
+        );
+    }
+}
+
 /// `R` is said by the bound of the impl alone, at any depth.
 #[test]
 fn an_impls_bounds_decide_type_arguments() {

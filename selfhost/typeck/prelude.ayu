@@ -140,6 +140,16 @@ fn mark_prelude(item: parser.Item) -> parser.Item {
       attrs: cat(d.attrs, attr),
       span: d.span,
     }),
+    parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
+      name: d.name,
+      about: d.about,
+      prelude: true,
+      generics: d.generics,
+      public: d.public,
+      package: d.package,
+      methods: d.methods,
+      span: d.span,
+    }),
     other => other,
   }
 }
@@ -446,6 +456,8 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   }),
   parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
     name: d.name,
+    about: d.about,
+    prelude: d.prelude,
     generics: d.generics,
     public: d.public,
     package: d.package,

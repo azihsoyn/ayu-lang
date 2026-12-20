@@ -2107,6 +2107,8 @@ struct Globals<'a> {
     insides: HashMap<usize, Insides>,
     /// The ADTs declared with `newtype` (see [`erase_newtypes`]).
     newtypes: HashSet<usize>,
+    /// The ADTs of the prelude.
+    prelude_types: HashSet<usize>,
     /// The source files' names, by [`Span::file`], for the places an
     /// error's provenance names (empty for a program given as text).
     files: Vec<String>,
@@ -2129,6 +2131,10 @@ struct Insides {
 
 struct TraitDef {
     name: String,
+    /// The first line of its doc comment, or empty.
+    about: String,
+    /// Of the prelude.
+    prelude: bool,
     /// `[P]` in `trait Hole[P]`: a method's type parameters are `Self`,
     /// then these.
     generics: Vec<String>,
@@ -3159,6 +3165,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         type_names: HashMap::new(),
         ctors: HashMap::new(),
         insides: HashMap::new(),
+        prelude_types: HashSet::new(),
         newtypes: HashSet::new(),
         fn_names: HashMap::new(),
         invariants: HashMap::new(),
@@ -3305,6 +3312,8 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 g.trait_names.insert(t.name.clone(), g.traits.len());
                 g.traits.push(TraitDef {
                     name: t.name.clone(),
+                    about: t.about.clone(),
+                    prelude: t.prelude,
                     generics: t.generics.clone(),
                     methods: Vec::new(),
                 });
@@ -3349,6 +3358,9 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         };
         let opaque = attrs.iter().any(|a| a.name == crate::parser::OPAQUE_ATTR);
         let prelude = attrs.iter().any(|a| a.name == crate::parser::PRELUDE_ATTR);
+        if prelude {
+            g.prelude_types.insert(g.adts.len());
+        }
         if opaque && !private.is_empty() {
             return Err(CompileError::new(
                 span,
@@ -5228,13 +5240,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         {
                             return self.err(span, m);
                         }
-                        let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
-                            format!(
-                                "; add the bound to this function's type parameter: `[{n}: {tr}]`"
-                            )
-                        } else {
-                            format!("; add `impl {tr} for {n} {{ ... }}`")
-                        };
+                        let hint = self.unmet_hint(ti, tr, args[i]);
                         return self.err(
                             span,
                             format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),
@@ -7323,10 +7329,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (tr, outer) = (shown(&asked), shown(app));
         let hint = match self.secret_hint(lacks) {
             Some(h) => format!(": {h}"),
-            None if matches!(self.types.kind(lacks), TyKind::Param(_)) => {
-                format!("; add the bound to this function's type parameter: `[{n}: {tr}]`")
-            }
-            None => format!("; add `impl {tr} for {n} {{ ... }}`"),
+            None => self.unmet_hint(asked.trait_, &tr, lacks),
         };
         self.err(
             span,
@@ -7334,6 +7337,41 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 "type {n} does not implement trait '{tr}', so {whole} does not implement '{outer}', which {who} needs for {param}{hint}"
             ),
         )
+    }
+
+    /// What to do where type `on` does not implement trait `ti`, written
+    /// `tr`, and what the trait's doc comment says first.
+    fn unmet_hint(&mut self, ti: usize, tr: &str, on: Ty) -> String {
+        let n = self.name(on);
+        let t = &self.g.traits[ti];
+        let outside = |name: &str, prelude: bool| {
+            let path = name.rsplit_once(['.', ':']).map_or("", |(path, _)| path);
+            prelude || path.starts_with("std/") || crate::parser::is_remote(path)
+        };
+        // An impl belongs with the trait or with the type: where neither is
+        // the program's, it has no place to write one.
+        let theirs = match self.types.kind(on) {
+            TyKind::Adt(a, _) => {
+                let name = &self.g.adts[*a as usize].name;
+                outside(name, self.g.prelude_types.contains(&(*a as usize)))
+                    || BUILT_IN_TYPES.contains(&name.as_str())
+            }
+            _ => true,
+        };
+        let how = match self.types.kind(on) {
+            TyKind::Param(_) => {
+                format!("; add the bound to this function's type parameter: `[{n}: {tr}]`")
+            }
+            // (No impl can be for one.)
+            TyKind::Fn(..) => String::new(),
+            _ if theirs && outside(&t.name, t.prelude) => String::new(),
+            _ => format!("; add `impl {tr} for {n} {{ ... }}`"),
+        };
+        if t.about.is_empty() {
+            how
+        } else {
+            format!("{how} ('{}': {})", t.name, t.about)
+        }
     }
 
     /// The error for a bound on a generic trait that a call's type argument
@@ -7393,11 +7431,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.err(span, m)
             }
             _ => {
-                let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
-                    format!("; add the bound to this function's type parameter: `[{n}: {tr}]`")
-                } else {
-                    format!("; add `impl {tr} for {n} {{ ... }}`")
-                };
+                let hint = self.unmet_hint(app.trait_, &tr, args[i]);
                 self.err(
                     span,
                     format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),

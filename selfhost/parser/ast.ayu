@@ -182,6 +182,11 @@ pub struct TraitRef {
 // own (`trait Hole[P]`).
 pub struct TraitDecl {
   name: String
+  // The first line of its doc comment (`///`), which an error about a type
+  // that does not implement it shows; empty without one.
+  about: String
+  // Of the prelude.
+  prelude: Bool
   generics: List[String]
   public: Bool
   // The import path of the package that defines it; empty for the main

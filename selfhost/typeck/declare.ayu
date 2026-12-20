@@ -66,6 +66,8 @@ pub struct TypeFacts {
   insides: Option[Insides]
   // A struct with `where` after its fields.
   checked: Bool
+  // Of the prelude.
+  prelude: Bool
 }
 
 // What packages other than a type's own may not do with it: build it, read
@@ -99,6 +101,10 @@ pub struct TraitApp {
 
 pub struct TraitDef {
   name: String
+  // The first line of its doc comment, or empty.
+  about: String
+  // Of the prelude.
+  prelude: Bool
   // `[P]` in `trait Hole[P]`: a method's type parameters are `Self`, then
   // these.
   generics: List[String]
@@ -648,7 +654,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           return err(t.span, "trait '${t.name}' is defined twice")
         }
         trait_names = trait_names.insert(t.name, traits.len())
-        traits = traits.push(TraitDef { name: t.name, generics: t.generics, methods: Nil })
+        traits = traits.push(TraitDef { name: t.name, about: t.about, prelude: t.prelude, generics: t.generics, methods: Nil })
         None
       },
       _ => None,
@@ -751,7 +757,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           }
           methods = methods.push((name, fi))
         }
-        traits = traits.set(ti, TraitDef { name: t.name, generics: t.generics, methods: methods.to_list() })
+        traits = traits.set(ti, TraitDef { name: t.name, about: t.about, prelude: t.prelude, generics: t.generics, methods: methods.to_list() })
       },
       parser.ImplItem(_) => {},
       parser.CapabilityItem(_) => {},
@@ -781,15 +787,17 @@ fn type_facts(items: List[parser.Item]) -> Map[String, TypeFacts] {
       parser.StructItem(d) => {
         let private = d.fields.filter(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }).map(fn(f: parser.Field) -> String { f.name })
         let hides = insides_of(d.package, d.attrs, private)
-        if hides.is_some() || !d.invariants.is_empty() {
-          out = out.insert(d.name, TypeFacts { newtype_of: false, insides: hides, checked: !d.invariants.is_empty() })
+        let prelude = has_attr(d.attrs, " prelude")
+        if hides.is_some() || !d.invariants.is_empty() || prelude {
+          out = out.insert(d.name, TypeFacts { newtype_of: false, insides: hides, checked: !d.invariants.is_empty(), prelude: prelude })
         }
       },
       parser.EnumItem(d) => {
         let hides = insides_of(d.package, d.attrs, Nil)
         let wraps = has_attr(d.attrs, " newtype")
-        if hides.is_some() || wraps {
-          out = out.insert(d.name, TypeFacts { newtype_of: wraps, insides: hides, checked: false })
+        let prelude = has_attr(d.attrs, " prelude")
+        if hides.is_some() || wraps || prelude {
+          out = out.insert(d.name, TypeFacts { newtype_of: wraps, insides: hides, checked: false, prelude: prelude })
         }
       },
       _ => {},

@@ -1122,6 +1122,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   default method, and `Box.make(n)` calls a trait's default function for `Box`. Every call is checked: the type argument must implement
   the traits, or for a type parameter, be bounded by them. A generic impl can require
   bounds too: `impl[T: Show] Show for List[T]`.
+  The error for a type that does not implement a trait ends with the first line of the
+  trait's doc comment (`///`), as written: for a trait that says what a function takes,
+  make that line say it. It tells to add an `impl` only where the trait or the type is the
+  program's own, or of another package of the project.
 - **Generic traits.** A trait can have type parameters, which its methods use like the
   type's: a method of `trait Hole[P]` has the type parameters `Self` and `P`.
 

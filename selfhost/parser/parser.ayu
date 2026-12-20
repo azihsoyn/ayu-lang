@@ -1936,6 +1936,23 @@ fn has_self(f: FnDecl) -> Bool = match f.params {
   Nil => false,
 }
 
+// The first line of the doc comment right above the token at `i`.
+fn doc_line(c: Cx, i: Int) -> String {
+  let from = if i > 0 { c.ts.at(i - 1).end } else { 0 }
+  var about: Option[String] = None
+  var line = ""
+  // Each line but the last, which is what is before the token on its own.
+  for next in c.src.substring(from, c.ts.at(i).start).split("\n") {
+    if line.starts_with("///") {
+      about = Some(about.unwrap_or(line.substring(3, line.len()).trim()))
+    } else {
+      about = None
+    }
+    line = next.trim()
+  }
+  about.unwrap_or("")
+}
+
 // `trait Show { fn to_string(self) -> String }`, at `trait`. A method's
 // body, if it has one, is its default.
 fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseError] {
@@ -1974,7 +1991,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
     methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded), Nil))
     j = skip_separators(c, k)?
   }
-  Ok((TraitDecl { name: name, generics: generics, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
+  Ok((TraitDecl { name: name, about: doc_line(c, if public { i - 1 } else { i }), prelude: false, generics: generics, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
 }
 
 // `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`, at

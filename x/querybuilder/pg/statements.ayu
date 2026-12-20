@@ -87,12 +87,7 @@ impl[D, T] Query[D, T] {
   /// The statement.
   pub fn sql(self) -> db.Sql {
     let p = self.parts
-    let limit: db.Sql = match p.limit {
-      Some(n) => t" limit ${n}"
-      None => t""
-    }
-    let offset: db.Sql = if p.offset > 0 { t" offset ${p.offset}" } else { t"" }
-    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${limit}${offset}"
+    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${paged(p.limit, p.offset)}"
   }
   /// A query of one column and at most one row, as a value in another: a field of
   /// its `select`, or what a column is compared with. It is null where there is no
@@ -109,6 +104,15 @@ impl[D, T: db.Row] Query[D, T] {
   pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = on.on().maybe(self.sql())
 }
 
+fn paged(limit: Option[Int], offset: Int) -> db.Sql {
+  let most: db.Sql = match limit {
+    Some(n) => t" limit ${n}"
+    None => t""
+  }
+  let from: db.Sql = if offset > 0 { t" offset ${offset}" } else { t"" }
+  t"${most}${from}"
+}
+
 fn listed(before: db.Sql, parts: Array[db.Sql], between: db.Sql) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.join(parts, between: between)}" }
 
 fn conditions(before: db.Sql, parts: Array[db.Sql]) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.all_of(parts)}" }
@@ -120,6 +124,171 @@ pub fn exists[D, T](of: Query[D, T]) -> db.Expr[Bool] = db.expr(t"exists (${of.s
 /// `in` the rows of a query of one column: `c.id.in(pg.select(o.customer_id).from(o))`.
 impl[D, V] db.In[Query[D, V]] for db.Expr[V] {
   fn in(self, of: Query[D, V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} in (${of.sql()})")
+}
+
+// ------------------------------------------------- queries put together, and locks
+
+/// What is put together with `union` and the like: a query, or queries already put
+/// together. Its rows are `T`s of the database `D`.
+pub trait Part[D, T] {
+  /// Its SQL.
+  fn part(self) -> db.Sql
+}
+
+impl[D, T] Part[D, T] for Query[D, T] {
+  fn part(self) -> db.Sql = self.sql()
+}
+
+impl[D, T] Part[D, T] for Combined[D, T] {
+  fn part(self) -> db.Sql = self.sql()
+}
+
+/// The rows of several queries whose rows are `T`s: `paid.union(refunded)`. Each is in
+/// parentheses, so it may have an order and a limit of its own, and they are put
+/// together in the order written.
+pub opaque struct Combined[D, T] {
+  // The columns of the first query, whose names those of the result are.
+  columns: Array[db.Sql]
+  queries: db.Sql
+  orders: Array[db.Sql]
+  limit: Option[Int]
+  offset: Int
+}
+
+impl[D, T] Query[D, T] {
+  /// The rows of either, each that is the same once.
+  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union", other.part())
+  /// The rows of both, one after the other, the same ones too.
+  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union all", other.part())
+  /// The rows that both have, each once.
+  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect", other.part())
+  /// The rows that both have, each as often as the one that has it less often.
+  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect all", other.part())
+  /// The rows that the other does not have, each once.
+  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except", other.part())
+  /// The rows that are left when each row of the other takes one away.
+  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except all", other.part())
+}
+
+impl[D, T] Combined[D, T] {
+  /// As a query's `union`, of what there is so far.
+  pub fn union[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union", other.part())
+  /// As a query's `union_all`, of what there is so far.
+  pub fn union_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"union all", other.part())
+  /// As a query's `intersect`, of what there is so far.
+  pub fn intersect[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect", other.part())
+  /// As a query's `intersect_all`, of what there is so far.
+  pub fn intersect_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"intersect all", other.part())
+  /// As a query's `except`, of what there is so far.
+  pub fn except[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except", other.part())
+  /// As a query's `except_all`, of what there is so far.
+  pub fn except_all[Q: Part[D, T]](self, other: Q) -> Combined[D, T] = combined(self.columns, self.sql(), t"except all", other.part())
+  /// What to order all the rows by, after what was given before: something the first
+  /// query selects, said as it is there, `o.total.desc()`. It is written as that
+  /// column's place, `order by 2 desc`, since SQL knows no table here. What the first
+  /// query does not select is the database's error.
+  pub fn order_by(self, order: db.Order) -> Combined[D, T] = Combined {
+    columns: self.columns, queries: self.queries, orders: self.orders.push(placed(self.columns, order)), limit: self.limit, offset: self.offset,
+  }
+  /// At most `n` rows of all.
+  pub fn limit(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
+    columns: self.columns, queries: self.queries, orders: self.orders, limit: Some(n), offset: self.offset,
+  }
+  /// Without the first `n` rows of all.
+  pub fn offset(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
+    columns: self.columns, queries: self.queries, orders: self.orders, limit: self.limit, offset: n,
+  }
+  /// The statement.
+  pub fn sql(self) -> db.Sql = t"${self.queries}${listed(t" order by ", self.orders, t", ")}${paged(self.limit, self.offset)}"
+  /// The statement `total` runs.
+  pub fn total_sql(self) -> db.Sql = t"select count(*) from (${self.queries}) ${db.ident("rows")}"
+  /// How many rows there are without `limit` and `offset`, for a list with pages.
+  pub fn total[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = on.on().one(self.total_sql())
+}
+
+impl[D, T: db.Row] Combined[D, T] {
+  /// The rows.
+  pub fn rows[P: db.Connection[D]](self, on: P) -> Result[Array[T], db.Error] with Db = on.on().rows(self.sql())
+  /// The one row: none, or more, is an error.
+  pub fn one[P: db.Connection[D]](self, on: P) -> Result[T, db.Error] with Db = on.on().one(self.sql())
+  /// The row, if there is one: more is an error.
+  pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = on.on().maybe(self.sql())
+}
+
+fn combined[D, T](columns: Array[db.Sql], first: db.Sql, how: db.Sql, second: db.Sql) -> Combined[D, T] = Combined {
+  columns: columns, queries: t"(${first}) ${how} (${second})", orders: [], limit: None, offset: 0,
+}
+
+// An order by one of `columns` (each `<what> as "<name>"`), by its place among them. One
+// with a parameter is left as it is: its text does not say which value it has.
+//
+// The SQL made from text is a number counted here and a word: a template would make the
+// number a parameter, which `order by` takes as a value and not as a place.
+@allow(unsafe_sql)
+fn placed(columns: Array[db.Sql], order: db.Order) -> db.Sql {
+  let text = order.sql().text()
+  let down = text.ends_with(" desc")
+  let what = if down { text.drop_last(" desc".len()) } else { text }
+  if text.contains("$") { return order.sql() }
+  match columns.enumerate().find(fn((_, c)) -> Bool { c.text().starts_with(what + " as \"") }) {
+    Some((i, _)) => db.unsafe_sql(if down { "${i + 1} desc" } else { "${i + 1}" })
+    None => order.sql()
+  }
+}
+
+/// `in` the rows of queries of one column put together.
+impl[D, V] db.In[Combined[D, V]] for db.Expr[V] {
+  fn in(self, of: Combined[D, V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} in (${of.sql()})")
+}
+
+/// A query that locks the rows it gives until its transaction ends. So it runs on a
+/// `db.Tx` alone: on a pool, the lock would be gone before the rows were read.
+pub opaque struct Locked[D, T] {
+  sql: db.Sql
+  wait: db.Sql
+}
+
+impl[D, T] Query[D, T] {
+  /// `for update`: no one else changes, deletes or locks the rows. Postgres refuses it,
+  /// and the other three, in a query that is `distinct` or has groups, and on the rows
+  /// of a `left_join`.
+  pub fn for_update(self) -> Locked[D, T] = locked(self, t"update")
+  /// `for no key update`: as `for_update`, but a row that refers to one of these can
+  /// still be inserted.
+  pub fn for_no_key_update(self) -> Locked[D, T] = locked(self, t"no key update")
+  /// `for share`: others may lock the rows so too, and no one changes or deletes them.
+  pub fn for_share(self) -> Locked[D, T] = locked(self, t"share")
+  /// `for key share`: no one deletes the rows or changes their keys.
+  pub fn for_key_share(self) -> Locked[D, T] = locked(self, t"key share")
+}
+
+fn locked[D, T](q: Query[D, T], how: db.Sql) -> Locked[D, T] = Locked { sql: t"${q.sql()} for ${how}", wait: t"" }
+
+impl[D, T] Locked[D, T] {
+  /// Without the rows that others have locked, as workers take jobs from one table.
+  /// Of this and `nowait`, the last one said holds.
+  pub fn skip_locked(self) -> Locked[D, T] = Locked { sql: self.sql, wait: t" skip locked" }
+  /// A row that another has locked is an error at once, not waited for. Of this and
+  /// `skip_locked`, the last one said holds.
+  pub fn nowait(self) -> Locked[D, T] = Locked { sql: self.sql, wait: t" nowait" }
+  /// The statement.
+  pub fn sql(self) -> db.Sql = t"${self.sql}${self.wait}"
+}
+
+impl[D, T: db.Row] Locked[D, T] {
+  /// The rows, which stay locked until the transaction ends.
+  pub fn rows(self, tx: db.Tx[D]) -> Result[Array[T], db.Error] with Db = tx.rows(self.sql())
+  /// The one row: none, or more, is an error.
+  pub fn one(self, tx: db.Tx[D]) -> Result[T, db.Error] with Db = tx.one(self.sql())
+  /// The row, if there is one: more is an error.
+  pub fn maybe(self, tx: db.Tx[D]) -> Result[Option[T], db.Error] with Db = tx.maybe(self.sql())
+}
+
+/// `in` the rows of a query that locks them, so that one statement takes rows and
+/// changes them: `pg.update(j).set([...]).where(j.id.in(next.for_update().skip_locked()))`.
+/// It may run on a pool, as a statement is a transaction.
+impl[D, V] db.In[Locked[D, V]] for db.Expr[V] {
+  fn in(self, of: Locked[D, V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} in (${of.sql()})")
 }
 
 // ----------------------------------------------------------------- changes

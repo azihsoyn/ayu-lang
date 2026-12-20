@@ -94,6 +94,14 @@ fn mistakes_do_not_compile() {
             "pg.select((o.id, o.total)).from(o).rows(pool)",
         ),
         of("Array[Int]", "pg.select(o.id).from(o).rows(pool)"),
+        of(
+            "Array[Int]",
+            "pg.select(o.id).from(o).union(pg.select(c.id).from(c)).rows(pool)",
+        ),
+        of(
+            "Array[Int]",
+            "pool.transaction(fn(tx) { pg.select(o.id).from(o).for_update().rows(tx) })",
+        ),
     ];
     for (i, src) in fits.iter().enumerate() {
         let (ok, _, err) = Program::new(&format!("fits{i}"), src).ayu("check");
@@ -133,6 +141,38 @@ fn mistakes_do_not_compile() {
                 "pg.select(c.id).from(c).where(c.plan.in(pg.select(o.customer_id).from(o))).rows(pool)",
             ),
             "does not implement trait 'std/db.In[",
+        ),
+        (
+            "queries of other rows put together",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).union(pg.select(c.plan).from(c)).rows(pool)",
+            ),
+            "'pg.Part[std/db.Main, Int]'",
+        ),
+        (
+            "queries of two databases put together",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).union(pg.select(i.id).from(i)).rows(pool)",
+            ),
+            "'pg.Part[std/db.Main, Int]'",
+        ),
+        (
+            "rows locked outside a transaction",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).for_update().rows(pool)",
+            ),
+            "type mismatch: expected std/db.Tx[std/db.Main], found std/db.Pool[std/db.Main]",
+        ),
+        (
+            "a lock of queries put together",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).union(pg.select(c.id).from(c)).for_update().rows(pool)",
+            ),
+            "has no method 'for_update'",
         ),
         (
             "a conflict of a delete",
@@ -254,6 +294,10 @@ fn statements_run_by_postgres() {
             "a table joined to itself 1<2 1<3 2<3",
             "tuples 1=1 2=1 3=1, gone (4, 5)",
             "exists [1], not [3], in [1, 2], most 1=40 2=5 3=none",
+            "union [1, 2, 3, 4], all 6, intersect [1, 2], except [3, 4], except all [1, 3, 4]",
+            "by what was selected 3:40 2:20, of 4, some [1, 2]",
+            "locked 1, skipped to 2, at once true, shared [1]",
+            "taken [1], undone true",
             "deleted [4], left 3",
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
@@ -356,6 +400,34 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let mosts: Array[(Int, Option[Int])] = pg.select((c.id, most.value())).from(c).order_by(c.id.asc()).rows(pool)?
   let said = mosts.map(fn((id, m)) -> String { "${id}=${match m { Some(n) => "${n}", None => "none" }}" }).join(" ")
   print("exists ${big}, not ${without}, in ${with_some}, most ${said}")
+  let (all, owners) = (pg.select(o.id).from(o), pg.select(o.customer_id).from(o))
+  // The orders are 1 to 4, and their customers 1, 1, 1 and 2.
+  let union = all.union(owners).order_by(o.id.asc()).rows(pool)?
+  let union_all = all.where(o.id.le(2)).union_all(owners).total(pool)?
+  let intersect = all.intersect(owners).order_by(o.id.asc()).rows(pool)?
+  let except = all.except(owners).order_by(o.id.asc()).rows(pool)?
+  let except_all = all.union_all(pg.select(o.id).from(o).where(o.id.eq(1))).except_all(pg.select(o.id).from(o).where(o.id.le(2))).order_by(o.id.asc()).rows(pool)?
+  print("union ${union}, all ${union_all}, intersect ${intersect}, except ${except}, except all ${except_all}")
+  let sized = pg.select((o.id, o.total)).from(o)
+  let ranked = sized.where(o.total.gt(10)).union(sized.where(o.total.le(10))).order_by(o.total.desc()).limit(2)
+  let top = ranked.rows(pool)?.map(fn((id, total)) -> String { "${id}:${total}" }).join(" ")
+  let some = customers(pool, c.id.in(owners.union(all.where(o.id.eq(2)))))?
+  print("by what was selected ${top}, of ${ranked.total(pool)?}, some ${some}")
+  let next = pg.select(o.id).from(o).order_by(o.id.asc()).limit(1)
+  let locks = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[String, db.Error] with Db {
+    let mine = next.for_update().one(tx)?
+    let other = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] with Db { next.for_update().skip_locked().one(tx) })?
+    let waited: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Int, db.Error] with Db { next.for_update().nowait().one(tx) })
+    Ok("locked ${mine}, skipped to ${other}, at once ${waited.is_err()}")
+  })?
+  let shared = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db {
+    let _ = next.for_share().rows(tx)?
+    pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { next.for_share().nowait().rows(tx) })
+  })?
+  print("${locks}, shared ${shared}")
+  let taken = pg.update(o).set([o.note.to(Some("taken"))]).where(o.id.in(next.for_update().skip_locked())).returning(o.id).rows(pool)?
+  let back = pg.update(o).set([o.note.to(None)]).where(o.id.in(taken)).run(pool)?
+  print("taken ${taken}, undone ${back == 1}")
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${pg.delete(o).every_row().run(pool)?}")

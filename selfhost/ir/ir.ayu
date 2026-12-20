@@ -1,0 +1,311 @@
+// The program as code generation takes it: each function and closure with
+// its own number, and trees that say who owns what. `lower.ayu` makes it of
+// what the type checker gives, and `selfhost/perceus` rewrites it.
+
+import "parser"
+import "typeck"
+
+pub struct Expr {
+  kind: Node
+  ty: typeck.Ty
+  span: parser.Span
+}
+
+pub enum Node {
+  EInt(Int)
+  // (Not which: Ayu cannot read a Float from text yet.)
+  EFloat
+  EChar(Int)
+  EBool(Bool)
+  EUnit
+  EStr(String)
+  // Whether this run shows more for debugging.
+  EDebug
+  EHole
+  ELocal(Int)
+  // The last read of a variable that owns a reference: it takes the
+  // reference, and leaves the variable empty.
+  EMove(Int)
+  ESet(Int, Expr)
+  // A call of the function of that number.
+  ECall(Int, List[Expr])
+  // A call of a function of the host's, by its name in the Rust compiler.
+  EBuiltin(String, List[Expr])
+  // A new object, kept in that local while it is filled in: the tag of an
+  // enum's constructor, and the fields.
+  EAlloc(Int, Option[Int], List[Expr])
+  // The field at that byte of an object. `true` if its reference may move
+  // out: neither the variable at the bottom nor the field is read again.
+  ELoad(Expr, Int, Bool)
+  // An operation of the compiler's, the locals it works with, and what it
+  // is done on.
+  EOp(String, List[Int], List[Expr])
+  // A call as a task of its own, which is kept in that local.
+  ESpawn(Int, Int, List[Expr])
+  // What a task does (`selfhost/typeck/tasks.ayu`), in the same way.
+  ETask(String, List[Int], List[Expr])
+  EToStr(Expr)
+  EUnary(String, Expr)
+  EBinary(String, Expr, Expr)
+  EBlock(List[Expr], Option[Expr])
+  EIf(Expr, Expr, Option[Expr])
+  EWhile(Expr, Expr)
+  ECaseRun(Int, Int, Option[Expr])
+  ECaseValue
+  EBench(String, List[Expr])
+  // The value, the local it is kept in, the arms, and the local that keeps
+  // the memory of a value no one else holds for a new one of its size.
+  EMatch(Expr, Int, List[Arm], Option[Int])
+  // The closure of that number, the local it is kept in, and what it takes.
+  EClosure(Int, Int, List[Expr])
+  // A call of a value, and the local it is kept in.
+  EApply(Expr, Int, List[Expr])
+  EReturn(Option[Expr])
+  EAssert(Expr, List[Expr])
+  EBreak
+  EContinue
+}
+
+pub struct Arm {
+  pat: typeck.TPat
+  guard: Option[Expr]
+  body: Expr
+  // The variable that was moved into the `match`, where this arm still reads
+  // it: it gets a reference back once the pattern fits.
+  restore: Option[Int]
+}
+
+pub struct Fn {
+  // `12[Int]`, and `12[Int]#0` for its first closure.
+  name: String
+  closure: Bool
+  // Called from outside the program: an export or a test.
+  root: Bool
+  // How many of the locals are parameters (a closure's first is itself).
+  params: Int
+  locals: Array[typeck.Ty]
+  // The names of those that the program names.
+  named: Map[Int, String]
+  ret: typeck.Ty
+  needs: List[Expr]
+  promises: List[Expr]
+  result_at: Option[Int]
+  body: Expr
+  // Which locals hold a value without a reference of their own; empty when
+  // none do.
+  borrowed: Array[Bool]
+}
+
+pub struct Program {
+  globals: typeck.Globals
+  funcs: Array[Fn]
+}
+
+// ------------------------------------------------------------------ trees
+
+// Where the fields of an object start: after an enum's tag, or at the start
+// of a struct.
+pub fn field_base(tag: Option[Int]) -> Int = if tag.is_some() { 8 } else { 0 }
+
+pub fn slot() -> Int = 8
+
+pub fn unit_at(s: parser.Span) -> Expr = Expr { kind: EUnit, ty: typeck.TyUnit, span: s }
+
+// What `rewrite` gives for a node: the state after it, and the node.
+fn each_of[S](xs: List[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, List[Expr]) {
+  var now = st
+  var out: Array[Expr] = []
+  for x in xs {
+    let (after, y) = f(now, x)
+    now = after
+    out = out.push(y)
+  }
+  (now, out.to_list())
+}
+
+fn maybe[S](x: Option[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Option[Expr]) = match x {
+  Some(e) => {
+    let (after, y) = f(st, e)
+    (after, Some(y))
+  },
+  None => (st, None),
+}
+
+// `e` with `f` done on the expressions directly inside it, in order, each
+// given the state that the one before left.
+pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
+  let (after, kind) = match e.kind {
+    ESet(i, x) => {
+      let (a, y) = f(st, x)
+      (a, ESet(i, y))
+    },
+    ECall(i, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, ECall(i, ys))
+    },
+    EBuiltin(name, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EBuiltin(name, ys))
+    },
+    EAlloc(tmp, tag, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EAlloc(tmp, tag, ys))
+    },
+    ELoad(x, at, take) => {
+      let (a, y) = f(st, x)
+      (a, ELoad(y, at, take))
+    },
+    EOp(name, tmps, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EOp(name, tmps, ys))
+    },
+    ESpawn(i, tmp, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, ESpawn(i, tmp, ys))
+    },
+    // A school's deadline is worked out before its body.
+    ETask("school", tmps, Cons(body, Cons(at, Nil))) => {
+      let (a, deadline) = f(st, at)
+      let (b, inside) = f(a, body)
+      (b, ETask("school", tmps, Cons(inside, Cons(deadline, Nil))))
+    },
+    ETask(name, tmps, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, ETask(name, tmps, ys))
+    },
+    EToStr(x) => {
+      let (a, y) = f(st, x)
+      (a, EToStr(y))
+    },
+    EUnary(op, x) => {
+      let (a, y) = f(st, x)
+      (a, EUnary(op, y))
+    },
+    EBinary(op, l, r) => {
+      let (a, x) = f(st, l)
+      let (b, y) = f(a, r)
+      (b, EBinary(op, x, y))
+    },
+    EBlock(xs, tail) => {
+      let (a, ys) = each_of(xs, st, f)
+      let (b, t) = maybe(tail, a, f)
+      (b, EBlock(ys, t))
+    },
+    EIf(c, t, els) => {
+      let (a, x) = f(st, c)
+      let (b, y) = f(a, t)
+      let (d, z) = maybe(els, b, f)
+      (d, EIf(x, y, z))
+    },
+    EWhile(c, body) => {
+      let (a, x) = f(st, c)
+      let (b, y) = f(a, body)
+      (b, EWhile(x, y))
+    },
+    ECaseRun(i, j, x) => {
+      let (a, y) = maybe(x, st, f)
+      (a, ECaseRun(i, j, y))
+    },
+    EBench(op, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EBench(op, ys))
+    },
+    EMatch(x, tmp, arms, reuse) => {
+      let (a, y) = f(st, x)
+      var now = a
+      var out: Array[Arm] = []
+      for arm in arms {
+        let (b, g) = maybe(arm.guard, now, f)
+        let (c, body) = f(b, arm.body)
+        now = c
+        out = out.push(Arm { pat: arm.pat, guard: g, body: body, restore: arm.restore })
+      }
+      (now, EMatch(y, tmp, out.to_list(), reuse))
+    },
+    EClosure(i, tmp, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EClosure(i, tmp, ys))
+    },
+    EApply(x, tmp, xs) => {
+      let (a, y) = f(st, x)
+      let (b, ys) = each_of(xs, a, f)
+      (b, EApply(y, tmp, ys))
+    },
+    EReturn(x) => {
+      let (a, y) = maybe(x, st, f)
+      (a, EReturn(y))
+    },
+    EAssert(c, shown) => {
+      let (a, x) = f(st, c)
+      let (b, ys) = each_of(shown, a, f)
+      (b, EAssert(x, ys))
+    },
+    EInt(_) | EFloat | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => (st, e.kind),
+  }
+  (after, Expr { kind: kind, ty: e.ty, span: e.span })
+}
+
+// What `f` makes of the expressions directly inside `e`, one after another.
+pub fn over[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S {
+  let all = fn(xs: List[Expr], from: S) -> S { xs.fold(from, f) }
+  let some = fn(x: Option[Expr], from: S) -> S {
+    match x {
+      Some(y) => f(from, y),
+      None => from,
+    }
+  }
+  match e.kind {
+    ESet(_, x) => f(st, x),
+    ELoad(x, _, _) => f(st, x),
+    EToStr(x) => f(st, x),
+    EUnary(_, x) => f(st, x),
+    ECall(_, xs) => all(xs, st),
+    EBuiltin(_, xs) => all(xs, st),
+    EAlloc(_, _, xs) => all(xs, st),
+    EOp(_, _, xs) => all(xs, st),
+    ESpawn(_, _, xs) => all(xs, st),
+    ETask(_, _, xs) => all(xs, st),
+    EBench(_, xs) => all(xs, st),
+    EClosure(_, _, xs) => all(xs, st),
+    EBinary(_, l, r) => f(f(st, l), r),
+    EWhile(c, body) => f(f(st, c), body),
+    EBlock(xs, tail) => some(tail, all(xs, st)),
+    EIf(c, t, els) => some(els, f(f(st, c), t)),
+    ECaseRun(_, _, x) => some(x, st),
+    EReturn(x) => some(x, st),
+    EMatch(x, _, arms, _) => arms.fold(f(st, x), fn(now: S, a: Arm) -> S { f(some(a.guard, now), a.body) }),
+    EApply(x, _, xs) => all(xs, f(st, x)),
+    EAssert(c, shown) => all(shown, f(st, c)),
+    EInt(_) | EFloat | EChar(_) | EBool(_) | EUnit | EStr(_) | EDebug | EHole | ELocal(_) | EMove(_) | ECaseValue | EBreak | EContinue => st,
+  }
+}
+
+// `f` on `e` and everything inside it.
+pub fn each[S](e: Expr, st: S, f: fn(S, Expr) -> S) -> S = over(e, f(st, e), fn(now: S, x: Expr) -> S { each(x, now, f) })
+
+// Whether `f` holds of `e` or anything inside it.
+pub fn has(e: Expr, f: fn(Expr) -> Bool) -> Bool = f(e) || over(e, false, fn(found: Bool, x: Expr) -> Bool { found || has(x, f) })
+
+// The locals that `p` binds.
+pub fn binds(p: typeck.TPat) -> List[Int] = match p {
+  typeck.QBind(i) => Cons(i, Nil),
+  typeck.QCtor(_, fields) => fields.fold(Nil, fn(all: List[Int], f: (typeck.TPat, typeck.Ty)) -> List[Int] { binds(f.0).fold(all, fn(xs: List[Int], i: Int) -> List[Int] { Cons(i, xs) }) }),
+  _ => Nil,
+}
+
+// The same with the type of each; `t` is the type of what `p` matches.
+pub fn binds_typed(p: typeck.TPat, t: typeck.Ty) -> List[(Int, typeck.Ty)] = match p {
+  typeck.QBind(i) => Cons((i, t), Nil),
+  typeck.QCtor(_, fields) => fields.fold(Nil, fn(all: List[(Int, typeck.Ty)], f: (typeck.TPat, typeck.Ty)) -> List[(Int, typeck.Ty)] { binds_typed(f.0, f.1).fold(all, fn(xs: List[(Int, typeck.Ty)], x: (Int, typeck.Ty)) -> List[(Int, typeck.Ty)] { Cons(x, xs) }) }),
+  _ => Nil,
+}
+
+// Whether values of `t` are reference-counted objects: strings, closures,
+// structs, enums, tasks and channels. (Listeners and connections, types 3
+// and 4, are the host's, and closed by name.)
+pub fn managed(t: typeck.Ty) -> Bool = match t {
+  typeck.TyStr => true,
+  typeck.TyFn(_, _, _) => true,
+  typeck.TyAdt(a, _) => a != 3 && a != 4,
+  _ => false,
+}

@@ -189,10 +189,12 @@ down even when it is convenient.
   - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
     `const`, `extern`, `import`, `test` and `bench`.
 
-  Two of them are names in one place: `select` and `where` right after a `.` or `fn` on
-  the same line, where neither can stand as itself. So a package or a type may have a
-  function of that name (`db.select(...)`, `fn where(self, ...)`). It is always called
-  after a `.`: `select` at the start of an expression is the one of §8.4.
+  Three of them are names in one place: `select`, `where` and `in` right after a `.` or
+  `fn` on the same line, where none can stand as itself. So a package or a type may have a
+  function of that name (`db.select(...)`, `fn where(self, ...)`, `id.in(...)`). They
+  are the three that SQL has too, so that a library which writes SQL can call each thing
+  what SQL calls it. Such a function is always called after a `.`: `select` at the start
+  of an expression is the one of §8.4.
 
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
   `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and
@@ -10079,8 +10081,10 @@ shows what makes the language different. The features are then deepened afterwar
        the packages a program imports, its own and the standard ones (not yet modules
        fetched with `ayu get`), and gives every function it comes to run, with the types
        it is called with. Some of the errors in a program are still missing;
-     - remaining: those errors, the code generator with what makes its programs fast, and
-       then the compiler compiling itself.
+     - done: reference counting before code generation (`selfhost/perceus`): what is
+       borrowed, what moves and what is reused in place (§9);
+     - remaining: those errors, the code generator with the rest of what makes its programs
+       fast, and then the compiler compiling itself.
 
 ## 15. Open questions
 

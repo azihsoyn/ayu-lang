@@ -1,0 +1,541 @@
+// Which locals hold a value without a reference of their own, as `borrow`
+// in `src/perceus.rs` decides it (its comments say why each rule is).
+//
+// A parameter can be borrowed, as the caller holds the value for the length
+// of the call; so can what a pattern binds in a value that is borrowed, and
+// a variable that is only ever given borrowed values. A local is borrowed
+// when every read of it is one that needs no reference, which for calls
+// depends on the callee: the set is the largest one consistent with itself,
+// found by starting from every candidate and dropping those with other
+// reads until nothing changes.
+
+import "ir"
+import "typeck"
+
+// ------------------------------------------------------------------- trees
+
+// The local that `e` reads, if it is a variable.
+fn var_of(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.ELocal(i) => Some(i),
+  ir.EMove(i) => Some(i),
+  _ => None,
+}
+
+fn is_var(e: ir.Expr) -> Bool = var_of(e).is_some()
+
+fn assigns(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool {
+  match y.kind {
+    ir.ESet(i, _) => i == x,
+    _ => false,
+  }
+})
+
+fn marked(flags: Array[Bool], i: Int) -> Bool = flags.get(i) == Some(true)
+
+// The size of the object an arm takes apart, if its body builds a value of
+// that size. A value without fields is a static object, which nothing
+// reuses.
+pub fn reuse_size(arm: ir.Arm) -> Option[Int] = match arm.pat {
+  typeck.QCtor(tag, fields) => {
+    let size = object_size(tag, fields.len())
+    if !fields.is_empty() && allocates(arm.body, size) { Some(size) } else { None }
+  },
+  _ => None,
+}
+
+fn object_size(tag: Option[Int], fields: Int) -> Int = ir.field_base(tag) + ir.slot() * fields
+
+fn allocates(e: ir.Expr, size: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+  match x.kind {
+    ir.EAlloc(_, tag, fields) => !fields.is_empty() && object_size(tag, fields.len()) == size,
+    _ => false,
+  }
+})
+
+// Whether a `match` on `scrut` borrows it: no arm needs to own it to reuse
+// its memory, and it is a borrowed local, or a variable that the `match`
+// lends (its own local is marked borrowed; see `may_lend`).
+pub fn borrows_scrutinee(scrut: ir.Expr, local: Int, arms: List[ir.Arm], borrowed: Array[Bool]) -> Bool {
+  let held = var_of(scrut).map(fn(i: Int) -> Bool { marked(borrowed, i) }).unwrap_or(false)
+  let lends = match scrut.kind {
+    ir.ELocal(_) => marked(borrowed, local),
+    _ => false,
+  }
+  (held || lends) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(a) == None })
+}
+
+fn parts_of(a: ir.Arm) -> List[ir.Expr] = match a.guard {
+  Some(g) => Cons(g, Cons(a.body, Nil)),
+  None => Cons(a.body, Nil),
+}
+
+// Whether a `match` on a variable the function owns may lend it: bind its
+// parts without references of their own. The variable holds them for as long
+// as an arm runs when no arm names it, and some part it binds is counted.
+// `demote` keeps the lending only if every part is only looked at.
+fn may_lend(scrut: ir.Expr, arms: List[ir.Arm]) -> Bool = match scrut.kind {
+  ir.ELocal(w) => arms.any(fn(a: ir.Arm) -> Bool { ir.binds_typed(a.pat, scrut.ty).any(fn(b: (Int, typeck.Ty)) -> Bool { ir.managed(b.1) }) }) && arms.all(fn(a: ir.Arm) -> Bool { reuse_size(a) == None && !parts_of(a).any(fn(e: ir.Expr) -> Bool { names(e, w) }) }),
+  _ => false,
+}
+
+// Whether `e` reads the variable `w`, assigns it or binds it again.
+fn names(e: ir.Expr, w: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+  match x.kind {
+    ir.ELocal(i) => i == w,
+    ir.EMove(i) => i == w,
+    ir.ESet(i, _) => i == w,
+    ir.ETask("each", Cons(i, _), _) => i == w,
+    ir.EMatch(_, _, arms, _) => arms.any(fn(a: ir.Arm) -> Bool { ir.binds(a.pat).contains(w) }),
+    _ => false,
+  }
+})
+
+// Whether `e` keeps a borrowed value in a borrowed variable.
+fn keeps_borrowed(e: ir.Expr, borrowed: Array[Bool]) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+  match x.kind {
+    ir.ESet(i, v) => marked(borrowed, i) && borrowed_source(v, borrowed),
+    _ => false,
+  }
+})
+
+// Whether `e` can be given to a borrowed variable: it reads a borrowed
+// local, or goes from one through fields and elements of arrays, so that
+// what keeps that local's value alive keeps its own.
+//
+// Not where an index may leave the function (`xs.at(place(x)?)`): that index
+// is put in a variable before the read (`keep_before_exits`).
+pub fn borrowed_source(e: ir.Expr, borrowed: Array[Bool]) -> Bool = match e.kind {
+  ir.ELocal(w) => marked(borrowed, w),
+  ir.ELoad(x, _, _) => borrowed_source(x, borrowed),
+  ir.EOp("ArrayGet", _, Cons(_, Cons(i, _))) if leaves(i) => false,
+  ir.EOp("ArrayGet", _, Cons(a, _)) => match a.kind {
+    ir.ELocal(_) => borrowed_source(a, borrowed),
+    ir.ELoad(_, _, _) => borrowed_source(a, borrowed),
+    _ => false,
+  },
+  _ => false,
+}
+
+// The indexes of the elements read on the way of a `borrowed_source`, the
+// last one first.
+fn source_indexes(e: ir.Expr) -> List[ir.Expr] = match e.kind {
+  ir.ELoad(x, _, _) => source_indexes(x),
+  ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) => Cons(i, source_indexes(a)),
+  _ => Nil,
+}
+
+// The variable at the bottom of a field read (`s` of `s.a.b`).
+fn field_root(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.ELoad(x, _, _) => match x.kind {
+    ir.ELocal(i) => Some(i),
+    _ => field_root(x),
+  },
+  _ => None,
+}
+
+// Whether the host only reads the arguments of the function of its own: the
+// caller keeps its references and drops them after the call.
+fn host_borrows(name: String) -> Bool {
+  let whole = ["Dom", "Env", "Fs", "Db", "Log", "Trace", "Process", "Signal", "Test"]
+  match name {
+    "RsaVerify" | "EcdsaVerify" | "RsaSign" | "Crc32Update" | "TermWrite" | "WriteBytes" | "ListenOn" | "HttpSend" | "HttpRange" | "HttpOpen" | "HttpBegin" | "HttpWrite" => true,
+    // (Not the host's: what the module itself knows.)
+    "LogLevel" => false,
+    _ => whole.any(fn(w: String) -> Bool { name.starts_with(w) }),
+  }
+}
+
+// Which arguments of a call of `callee` are borrowed: for a function those
+// that `params` says, and for one of the host's that only reads them, the
+// reference-counted ones.
+pub fn borrowed_args(e: ir.Expr, params: Array[Array[Bool]]) -> Array[Bool] = match e.kind {
+  ir.ECall(g, _) => params.at(g),
+  ir.EBuiltin(name, xs) if host_borrows(name) => xs.map(fn(x: ir.Expr) -> Bool { ir.managed(x.ty) }).to_array(),
+  _ => [],
+}
+
+fn conditions(f: ir.Fn) -> List[ir.Expr] = f.promises.fold(f.needs.reverse(), fn(all: List[ir.Expr], e: ir.Expr) -> List[ir.Expr] { Cons(e, all) }).reverse()
+
+fn contracts_and_body(f: ir.Fn) -> List[ir.Expr] = Cons(f.body, conditions(f))
+
+// ---------------------------------------------------------------- the start
+
+fn none(n: Int) -> Array[Bool] = Array.filled(n, false)
+
+fn setting(flags: Array[Bool], xs: List[Int]) -> Array[Bool] = xs.fold(flags, fn(now: Array[Bool], i: Int) -> Array[Bool] { now.set(i, true) })
+
+struct Uses {
+  assigned: Array[Bool]
+  bound: Array[Bool]
+  // Written by something other than an assignment.
+  filled: Array[Bool]
+  // The locals of matches that may lend what they match on.
+  lending: Array[Bool]
+}
+
+fn uses_of(f: ir.Fn) -> Uses {
+  let count = f.locals.len()
+  let filled = match f.result_at {
+    Some(r) => none(count).set(r, true),
+    None => none(count),
+  }
+  contracts_and_body(f).fold(Uses { assigned: none(count), bound: none(count), filled: filled, lending: none(count) }, fn(from: Uses, e: ir.Expr) -> Uses {
+    ir.each(e, from, fn(u: Uses, x: ir.Expr) -> Uses {
+      match x.kind {
+        ir.ESet(i, _) => Uses { assigned: u.assigned.set(i, true), bound: u.bound, filled: u.filled, lending: u.lending },
+        ir.ETask("each", Cons(i, _), _) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled.set(i, true), lending: u.lending },
+        ir.EMatch(scrut, local, arms, _) => {
+          let bound = arms.fold(u.bound, fn(now: Array[Bool], a: ir.Arm) -> Array[Bool] { setting(now, ir.binds(a.pat)) })
+          Uses { assigned: u.assigned, bound: bound, filled: u.filled, lending: u.lending.set(local, may_lend(scrut, arms)) }
+        },
+        _ => u,
+      }
+    })
+  })
+}
+
+// Every local that could be borrowed.
+fn candidates(f: ir.Fn, pinned: Bool) -> Array[Bool] {
+  let u = uses_of(f)
+  f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Bool {
+    let (i, t) = x
+    // A closure's body borrows the closure from the start, so what it
+    // captured can be borrowed too.
+    let kind = if i == 0 && f.closure { true } else if i < f.params { !pinned && !u.assigned.at(i) } else { u.bound.at(i) != u.assigned.at(i) }
+    u.lending.at(i) || (kind && !u.filled.at(i) && ir.managed(t))
+  })
+}
+
+// The functions called from outside, through a closure or by a new task:
+// those callers pass references.
+fn pinned_fns(p: ir.Program) -> Array[Bool] = p.funcs.fold(p.funcs.map(fn(f: ir.Fn) -> Bool { f.closure || f.root }), fn(all: Array[Bool], f: ir.Fn) -> Array[Bool] {
+  ir.each(f.body, all, fn(now: Array[Bool], e: ir.Expr) -> Array[Bool] {
+    match e.kind {
+      ir.ESpawn(g, _, _) => now.set(g, true),
+      _ => now,
+    }
+  })
+})
+
+// The variables that `f` updates: those assigned more than once, and those
+// changed in place by a `set`, `push` or the like. A field read into one
+// should come out of an object the function owns: from a borrowed one, every
+// update would copy it.
+fn updated_locals(f: ir.Fn) -> Array[Bool] {
+  let counts = contracts_and_body(f).fold(Array.filled(f.locals.len(), 0), fn(from: Array[Int], e: ir.Expr) -> Array[Int] {
+    ir.each(e, from, fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
+      match x.kind {
+        ir.ESet(i, _) => now.set(i, now.at(i) + 1),
+        ir.EOp(name, _, Cons(a, _)) if changes_first(name) => match var_of(a) {
+          Some(i) => now.set(i, 2),
+          None => now,
+        },
+        _ => now,
+      }
+    })
+  })
+  counts.map(fn(n: Int) -> Bool { n > 1 })
+}
+
+// Whether the operation changes the array it is given in place, when that is
+// the only reference.
+fn changes_first(name: String) -> Bool = match name {
+  "ArraySet" | "ArrayPush" | "ArrayPop" | "ArrayAppend" | "ArrayAppendStr" | "ArrayAppendWord" => true,
+  _ => false,
+}
+
+// For each variable that a pattern binds, the variable matched on.
+fn parts_table(f: ir.Fn) -> Array[Option[Int]] = contracts_and_body(f).fold(Array.filled(f.locals.len(), None), fn(from: Array[Option[Int]], e: ir.Expr) -> Array[Option[Int]] {
+  ir.each(e, from, fn(now: Array[Option[Int]], x: ir.Expr) -> Array[Option[Int]] {
+    match x.kind {
+      ir.EMatch(scrut, _, arms, _) if is_var(scrut) => arms.fold(now, fn(all: Array[Option[Int]], a: ir.Arm) -> Array[Option[Int]] { ir.binds(a.pat).fold(all, fn(t: Array[Option[Int]], i: Int) -> Array[Option[Int]] { t.set(i, var_of(scrut)) }) }),
+      _ => now,
+    }
+  })
+})
+
+// ------------------------------------------------------------------ demote
+
+// What `demote` looks at, besides what it changes.
+struct Demote {
+  // Which locals of each function are borrowed, and which parameters it
+  // changes in place, so far.
+  all: Array[Array[Bool]]
+  updates: Array[Array[Bool]]
+  // Which of the program's types are tuples.
+  tuples: Array[Bool]
+  // Of this function: the variables it updates, and what each is a part of.
+  updated: Array[Bool]
+  part_of: Array[Option[Int]]
+}
+
+// What it changes: this function's borrowed locals, and the parameters that
+// it changes in place.
+struct Mine {
+  borrowed: Array[Bool]
+  updates: Array[Bool]
+}
+
+fn owned(m: Mine, i: Int) -> Mine = Mine { borrowed: m.borrowed.set(i, false), updates: m.updates }
+
+fn updates_param(m: Mine, i: Int) -> Mine = if i < m.updates.len() { Mine { borrowed: m.borrowed, updates: m.updates.set(i, true) } } else { m }
+
+// What the local `i` is a part of is owned and changed in place too, and so
+// on outward.
+fn owns_whole(cx: Demote, m: Mine, i: Int) -> Mine {
+  var now = m
+  var at = i
+  // (A variable matched on in a loop can be a part of itself.)
+  for _ in 0..cx.part_of.len() + 2 {
+    match cx.part_of.at(at) {
+      Some(whole) if whole != at => {
+        now = updates_param(owned(now, whole), whole)
+        at = whole
+      },
+      _ => break,
+    }
+  }
+  now
+}
+
+// A field that goes where it can be updated in place: the object it is read
+// from is owned, so that the field can move out of it.
+fn owns_field(cx: Demote, m: Mine, a: ir.Expr) -> Mine = match field_root(a) {
+  Some(i) if ir.managed(a.ty) => owns_whole(cx, updates_param(owned(m, i), i), i),
+  _ => m,
+}
+
+// A variable that goes where it is changed in place: what a pattern took it
+// out of is owned.
+fn updates_var(cx: Demote, m: Mine, a: ir.Expr) -> Mine = match var_of(a) {
+  Some(i) if ir.managed(a.ty) => owns_whole(cx, updates_param(m, i), i),
+  _ => m,
+}
+
+// Whether `e` is a field of a tuple that a variable holds (`f.0`).
+fn of_tuple(cx: Demote, e: ir.Expr) -> Bool = match e.kind {
+  ir.ELoad(x, _, _) if is_var(x) => match x.ty {
+    typeck.TyAdt(a, _) => marked(cx.tuples, a),
+    _ => false,
+  },
+  _ => false,
+}
+
+fn demote_all(cx: Demote, m: Mine, xs: List[ir.Expr]) -> Mine = xs.fold(m, fn(now: Mine, x: ir.Expr) -> Mine { demote(cx, now, x) })
+
+fn demote_others(cx: Demote, m: Mine, xs: List[ir.Expr]) -> Mine = demote_all(cx, m, xs.filter(fn(x: ir.Expr) -> Bool { !is_var(x) }))
+
+// Without the locals that `e` reads in a way that needs a reference.
+fn demote(cx: Demote, m: Mine, e: ir.Expr) -> Mine = match e.kind {
+  ir.ELocal(i) => owned(m, i),
+  ir.EMove(i) => owned(m, i),
+  // A variable stays borrowed while everything assigned to it is borrowed.
+  ir.ESet(i, v) => if marked(m.borrowed, i) && borrowed_source(v, m.borrowed) {
+    demote_all(cx, m, source_indexes(v))
+  } else {
+    let own = owned(m, i)
+    let field = if marked(cx.updated, i) { updates_var(cx, owns_field(cx, own, v), v) } else { own }
+    demote(cx, field, v)
+  },
+  ir.ELoad(x, _, _) if is_var(x) => m,
+  ir.EOp("StrLen", _, Cons(x, _)) if is_var(x) => m,
+  ir.ETask("settle", _, Cons(x, _)) if is_var(x) => m,
+  ir.ETask("failure", _, Cons(x, _)) if is_var(x) => m,
+  // Comparing two strings, and reading a byte of one, needs no reference.
+  ir.EOp("StrCompare", _, xs) if xs.all(is_var) => m,
+  ir.EOp("StrByte", _, Cons(x, rest)) if is_var(x) => demote_all(cx, m, rest),
+  ir.EOp("StrWord", _, Cons(x, rest)) if is_var(x) => demote_all(cx, m, rest),
+  ir.EOp("StrFind", _, xs) if xs.any(is_var) => demote_others(cx, m, xs),
+  ir.EBinary(op, l, r) if (op == "==" || op == "!=") && l.ty == typeck.TyStr && (is_var(l) || is_var(r)) => demote_others(cx, m, Cons(l, Cons(r, Nil))),
+  ir.EOp(name, _, Cons(x, rest)) if looks_at_first(name) && is_var(x) => demote_all(cx, m, rest),
+  ir.EMatch(scrut, local, arms, _) => demote_match(cx, m, scrut, local, arms),
+  ir.ECall(g, xs) => xs.enumerate().fold(m, fn(now: Mine, x: (Int, ir.Expr)) -> Mine {
+    let (k, a) = x
+    // A variable, or a field of a borrowed one, is lent.
+    if marked(cx.all.at(g), k) && (is_var(a) || borrowed_source(a, now.borrowed)) {
+      return now
+    }
+    let updates = marked(cx.updates.at(g), k)
+    // A tuple is mostly an element that a loop looks at: its field gets a
+    // reference of its own, unless it is changed in place.
+    let field = if updates || !of_tuple(cx, a) { owns_field(cx, now, a) } else { now }
+    demote(cx, if updates { updates_var(cx, field, a) } else { field }, a)
+  }),
+  ir.EOp(name, _, Cons(a, rest)) if changes_first(name) => {
+    let now = demote(cx, updates_var(cx, owns_field(cx, m, a), a), a)
+    demote_all(cx, now, match rest {
+      Cons(from, more) if appends(name) && is_var(from) => more,
+      _ => rest,
+    })
+  },
+  ir.EBuiltin(name, xs) if host_borrows(name) => demote_others(cx, m, xs),
+  _ => ir.over(e, m, fn(now: Mine, x: ir.Expr) -> Mine { demote(cx, now, x) }),
+}
+
+// Whether the operation only looks at the array or the bytes it is given.
+pub fn looks_at_first(name: String) -> Bool = match name {
+  "ArrayLen" | "ArrayGet" | "ArrayRawStringRange" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayWord" => true,
+  _ => false,
+}
+
+// Whether it adds bytes it is given second, which it only reads.
+pub fn appends(name: String) -> Bool = name == "ArrayAppend" || name == "ArrayAppendStr"
+
+fn demote_match(cx: Demote, m: Mine, scrut: ir.Expr, local: Int, arms: List[ir.Arm]) -> Mine {
+  // What is matched on is owned, and so are the parts bound.
+  let own = fn(from: Mine) -> Mine {
+    arms.fold(demote(cx, from, scrut), fn(all: Mine, a: ir.Arm) -> Mine { ir.binds(a.pat).fold(all, owned) })
+  }
+  // What is borrowed needs no lending.
+  let held = var_of(scrut).map(fn(w: Int) -> Bool { marked(m.borrowed, w) }).unwrap_or(false)
+  let first = if held { owned(m, local) } else { m }
+  let before = if borrows_scrutinee(scrut, local, arms, first.borrowed) { first } else { own(first) }
+  let now = arms.fold(before, fn(all: Mine, a: ir.Arm) -> Mine { demote_all(cx, all, parts_of(a)) })
+  if !marked(now.borrowed, local) {
+    return now
+  }
+  // A match that lends only lets its arms look at the parts.
+  let looked_at = arms.all(fn(a: ir.Arm) -> Bool { ir.binds_typed(a.pat, scrut.ty).all(fn(b: (Int, typeck.Ty)) -> Bool { !ir.managed(b.1) || marked(now.borrowed, b.0) }) })
+  let kept = arms.any(fn(a: ir.Arm) -> Bool { parts_of(a).any(fn(e: ir.Expr) -> Bool { keeps_borrowed(e, now.borrowed) }) })
+  if looked_at && !kept { now } else { own(owned(now, local)) }
+}
+
+// ------------------------------------------------------------------- hoist
+
+struct Hoist {
+  locals: Array[typeck.Ty]
+  // The new variables that are borrowed.
+  lent: Array[Int]
+  // Where the new variables start.
+  first: Int
+}
+
+// Every call that passes a borrowed parameter passes it a variable, which
+// nothing assigns before the call: where one is not, every argument but such
+// a variable is first stored in a new one, in order.
+fn hoist(params: Array[Array[Bool]], mine: Array[Bool], st: Hoist, e: ir.Expr) -> (Hoist, ir.Expr) {
+  let (now, done) = ir.rewrite(e, st, fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { hoist(params, mine, s, x) })
+  match done.kind {
+    ir.EMatch(scrut, local, arms, reuse) => match scrut.kind {
+      // A `match` on such a call has the call itself.
+      ir.EBlock(stmts, Some(call)) if is_call(call) && stmts.all(fn(x: ir.Expr) -> Bool { sets_new(x, now.first) }) => {
+        let whole = ir.Expr { kind: ir.EMatch(call, local, arms, reuse), ty: done.ty, span: done.span }
+        (now, ir.Expr { kind: ir.EBlock(stmts, Some(whole)), ty: done.ty, span: done.span })
+      },
+      _ => (now, done),
+    },
+    ir.ECall(g, xs) => {
+      let (after, stmts, args) = hoist_args(borrowed_args(done, params), mine, now, xs, done)
+      (after, stored(stmts, ir.Expr { kind: ir.ECall(g, args), ty: done.ty, span: done.span }))
+    },
+    ir.EBuiltin(name, xs) => {
+      let (after, stmts, args) = hoist_args(borrowed_args(done, params), mine, now, xs, done)
+      (after, stored(stmts, ir.Expr { kind: ir.EBuiltin(name, args), ty: done.ty, span: done.span }))
+    },
+    _ => (now, done),
+  }
+}
+
+// `{ stmts; e }`, or `e` alone.
+fn stored(stmts: List[ir.Expr], e: ir.Expr) -> ir.Expr = if stmts.is_empty() { e } else { ir.Expr { kind: ir.EBlock(stmts, Some(e)), ty: e.ty, span: e.span } }
+
+fn is_call(e: ir.Expr) -> Bool = match e.kind {
+  ir.ECall(_, _) => true,
+  // (What the module itself knows is no call.)
+  ir.EBuiltin(name, _) => name != "LogLevel" && name != "HashSeed" && name != "TzData",
+  _ => false,
+}
+
+fn sets_new(e: ir.Expr, first: Int) -> Bool = match e.kind {
+  ir.ESet(t, _) => t >= first,
+  _ => false,
+}
+
+fn is_text(e: ir.Expr) -> Bool = match e.kind {
+  ir.EStr(_) => true,
+  _ => false,
+}
+
+fn hoist_args(borrowed: Array[Bool], mine: Array[Bool], st: Hoist, xs: List[ir.Expr], call: ir.Expr) -> (Hoist, List[ir.Expr], List[ir.Expr]) {
+  let stays = fn(a: ir.Expr) -> Bool {
+    match var_of(a) {
+      Some(x) => !xs.any(fn(b: ir.Expr) -> Bool { assigns(b, x) }),
+      None => false,
+    }
+  }
+  if xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !marked(borrowed, x.0) || stays(x.1) }) {
+    return (st, Nil, xs)
+  }
+  var now = st
+  var stmts: Array[ir.Expr] = []
+  var args: Array[ir.Expr] = []
+  for (k, a) in xs.enumerate() {
+    if stays(a) {
+      args = args.push(a)
+      continue
+    }
+    let t = now.locals.len()
+    // (A string literal is never freed, so it is lent as it is.)
+    let lent = if marked(borrowed, k) && (borrowed_source(a, mine) || is_text(a)) { now.lent.push(t) } else { now.lent }
+    now = Hoist { locals: now.locals.push(a.ty), lent: lent, first: now.first }
+    stmts = stmts.push(ir.Expr { kind: ir.ESet(t, a), ty: typeck.TyUnit, span: call.span })
+    args = args.push(ir.Expr { kind: ir.ELocal(t), ty: a.ty, span: call.span })
+  }
+  (now, stmts.to_list(), args.to_list())
+}
+
+// ------------------------------------------------------------------ borrow
+
+pub fn borrow(p: ir.Program) -> ir.Program {
+  let pinned = pinned_fns(p)
+  let tuples = p.globals.adts.map(fn(a: typeck.AdtDef) -> Bool { typeck.is_a_tuple(a.name) })
+  let updated = p.funcs.map(updated_locals)
+  let part_of = p.funcs.map(parts_table)
+  var borrowed = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Array[Bool] { candidates(x.1, pinned.at(x.0)) })
+  var updates = p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { none(f.params) })
+  var changed = true
+  while changed {
+    changed = false
+    for (i, f) in p.funcs.enumerate() {
+      let cx = Demote { all: borrowed, updates: updates, tuples: tuples, updated: updated.at(i), part_of: part_of.at(i) }
+      let now = demote_all(cx, Mine { borrowed: borrowed.at(i), updates: updates.at(i) }, contracts_and_body(f))
+      if now.borrowed != borrowed.at(i) || now.updates != updates.at(i) {
+        borrowed = borrowed.set(i, now.borrowed)
+        updates = updates.set(i, now.updates)
+        changed = true
+      }
+    }
+  }
+  // Whoever calls a closure holds it until the call returns.
+  let settled = borrowed.zip(p.funcs).map(fn(x: (Array[Bool], ir.Fn)) -> Array[Bool] { if x.1.closure { x.0.set(0, true) } else { x.0 } })
+  let params = settled.zip(p.funcs).map(fn(x: (Array[Bool], ir.Fn)) -> Array[Bool] { x.0.take(x.1.params) })
+  ir.Program { globals: p.globals, funcs: p.funcs.zip(settled).map(fn(x: (ir.Fn, Array[Bool])) -> ir.Fn { hoist_fn(params, x.1, x.0) }) }
+}
+
+fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
+  let go = fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { hoist(params, mine, s, x) }
+  let (a, body) = go(Hoist { locals: f.locals, lent: [], first: f.locals.len() }, f.body)
+  let (b, needs) = in_order(f.needs, a, go)
+  let (c, promises) = in_order(f.promises, b, go)
+  let all = c.lent.fold(padded(mine, c.locals.len()), fn(now: Array[Bool], t: Int) -> Array[Bool] { now.set(t, true) })
+  ir.Fn { name: f.name, closure: f.closure, root: f.root, params: f.params, locals: c.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, borrowed: if all.contains(true) { all } else { [] } }
+}
+
+fn padded(flags: Array[Bool], n: Int) -> Array[Bool] {
+  var out = flags
+  while out.len() < n {
+    out = out.push(false)
+  }
+  out
+}
+
+fn in_order[S](xs: List[ir.Expr], st: S, f: fn(S, ir.Expr) -> (S, ir.Expr)) -> (S, List[ir.Expr]) {
+  var now = st
+  var out: Array[ir.Expr] = []
+  for x in xs {
+    let (after, y) = f(now, x)
+    now = after
+    out = out.push(y)
+  }
+  (now, out.to_list())
+}

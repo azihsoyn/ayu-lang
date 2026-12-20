@@ -164,7 +164,7 @@ def main():
     for n in names:
         print(row(n, [median(t) / 1e6 if t else None for t in times[n].values()]))
     print()
-    print(f"{rounds} rounds of {runs} runs, on {machine['cpu']['model']}, {machine['os']}; "
+    print(f"{rounds} round{'s' if rounds > 1 else ''} of {runs} runs, on {machine['cpu']['model']}, {machine['os']}; "
           + ", ".join(f"{k} {v}" for k, v in versions.items()))
 
     if args.save:

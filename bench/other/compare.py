@@ -9,7 +9,7 @@ The first table has each language as it is usually run: Ayu from `ayu-bench`, Ru
 and run by the `wasmtime` command: Rust (`rust/`, for wasm32-wasip1), Go
 (GOOS=wasip1) and MoonBit (its `wasm` target, which always runs every
 benchmark 15 times); and MoonBit's wasm-gc, which `moon` runs on V8. A column
-whose toolchain is not installed is left out. Fails if a program's result
+whose toolchain is not installed, or is too old for its program, is left out. Fails if a program's result
 differs from Ayu's.
 """
 
@@ -85,7 +85,8 @@ def build(cmd, cwd, env=None):
     env = None if env is None else {**os.environ, **env}
     done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
     if done.returncode != 0:
-        print(f"skipped: {' '.join(cmd)} failed", file=sys.stderr)
+        why = (done.stderr.strip().splitlines() or ["it said nothing"])[-1].strip()
+        print(f"left out: {' '.join(cmd)} failed: {why}", file=sys.stderr)
     return done.returncode == 0
 
 
@@ -136,8 +137,9 @@ def main():
     moonbit = {}
     if shutil.which("moon"):
         for target in ["native", "wasm-gc"]:
-            cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
-            moonbit[target] = lines(cmd, HERE / "moonbit")
+            if build(["moon", "build", "--release", "--target", target], HERE / "moonbit"):
+                cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
+                moonbit[target] = lines(cmd, HERE / "moonbit")
 
     columns = [ayu_column, ("rust", rust)]
     if go:

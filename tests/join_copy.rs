@@ -108,3 +108,15 @@ fn every_part_of_a_text_is_cut_whole() {
 fn parts_of_every_length_are_split_whole() {
     assert_eq!(call(PROGRAM, "split", &[100]), Some(0));
 }
+
+/// The compiler written in Ayu joins, cuts and splits them the same way.
+#[test]
+fn the_compiler_in_ayu_copies_them_whole_too() {
+    let wasm = by_selfhost("join-copy", PROGRAM);
+    for (f, n) in [("joined", 85), ("cut", 100), ("split", 100)] {
+        assert_eq!(run_and_measure(&wasm, f, n).0, 0, "{f}");
+    }
+    for step in 0..=85 {
+        assert_eq!(run_and_measure(&wasm, "grown", step).0, 0, "step {step}");
+    }
+}

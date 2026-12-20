@@ -109,3 +109,13 @@ fn a_part_not_inside_the_input_is_refused() {
         run_err(PROGRAM, "outside", &[from, to]);
     }
 }
+
+/// The compiler written in Ayu copies them the same way.
+#[test]
+fn every_part_is_copied_whole_by_the_compiler_in_ayu_too() {
+    let wasm = by_selfhost("text-copy", PROGRAM);
+    assert_eq!(run_and_measure(&wasm, "parts", 90).0, 0);
+    let (_, small) = run_and_measure(&wasm, "again", 2_100);
+    let (sum, large) = run_and_measure(&wasm, "again", 42_000);
+    assert_eq!((sum, small), (600 * 2_415, large));
+}

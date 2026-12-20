@@ -1445,8 +1445,7 @@ impl Response {
   /// The first header of that name, whatever its letters' case: what a
   /// client reads of a response.
   pub fn header(self, name: String) -> Option[String] {
-    let wanted = lower(name)
-    match self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }) {
+    match self.headers.find(fn(h: (String, String)) -> Bool { same_name(h.0, name) }) {
       Some((_, value)) => Some(value)
       None => None
     }
@@ -1474,13 +1473,13 @@ fn gzip_headers(res: Response, takes: Bool) -> Option[(Array[(String, String)], 
     }
     None => return None
   }
-  let varies = res.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == "vary" && (h.1.trim() == "*" || lower(h.1).find("accept-encoding").is_some()) }).is_some()
+  let varies = res.headers.find(fn(h: (String, String)) -> Bool { same_name(h.0, "vary") && (h.1.trim() == "*" || lower(h.1).find("accept-encoding").is_some()) }).is_some()
   let said = if varies { res.headers } else { res.headers.push(("Vary", "Accept-Encoding")) }
   if !takes {
     return Some((said, false))
   }
   let headers = said.map(fn(h: (String, String)) -> (String, String) {
-    if lower(h.0) == "etag" && h.1.starts_with("\"") { (h.0, "W/" + h.1) } else { h }
+    if same_name(h.0, "etag") && h.1.starts_with("\"") { (h.0, "W/" + h.1) } else { h }
   })
   Some((headers.push(("Content-Encoding", "gzip")), true))
 }
@@ -1558,7 +1557,7 @@ impl Request {
     var h = self.headers.len() - 1
     while h >= 0 {
       let (name, value) = self.headers.get(h).unwrap_or(("", ""))
-      if lower(name) == "x-forwarded-for" {
+      if same_name(name, "x-forwarded-for") {
         let items = value.split(",")
         var i = items.len() - 1
         while i >= 0 {
@@ -1583,11 +1582,7 @@ impl Request {
 
   /// The first header of that name, whatever its letters' case.
   pub fn header(self, name: String) -> Option[String] {
-    let wanted = lower(name)
-    match self.headers.find(fn(h: (String, String)) -> Bool {
-      let (n, _) = h
-      lower(n) == wanted
-    }) {
+    match self.headers.find(fn(h: (String, String)) -> Bool { same_name(h.0, name) }) {
       Some((_, value)) => Some(value)
       None => None
     }
@@ -1924,7 +1919,7 @@ impl Request {
   pub fn cookies(self, name: String) -> Array[String] {
     var out: Array[String] = []
     for (header, value) in self.headers {
-      if lower(header) == "cookie" {
+      if same_name(header, "cookie") {
         for pair in value.split(";") {
           let p = pair.trim()
           match p.find("=") {
@@ -2459,7 +2454,7 @@ fn takes_gzip(req: Request) -> Bool {
   var any = false
   var refused = false
   for h in req.headers {
-    if lower(h.0) == "accept-encoding" {
+    if same_name(h.0, "accept-encoding") {
       for part in h.1.split(",") {
         let (coding, wanted) = match part.find(";") {
           Some(i) => (lower(part.substring(0, i).trim()), weighted(part.substring(i + 1, part.len())))
@@ -2507,20 +2502,11 @@ fn weighted(params: String) -> Bool {
 }
 
 // ASCII letters in lower case: header names are compared so.
-fn lower(s: String) -> String {
-  let b = s.to_bytes()
-  var out = Bytes.new()
-  var i = 0
-  while i < b.len() {
-    let c = byte(b, i)
-    out = out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
-    i = i + 1
-  }
-  match out.decode_utf8() {
-    Some(text) => text
-    None => s
-  }
-}
+fn lower(s: String) -> String = s.to_lower()
+
+// Whether two header names are one, whatever their letters' case. Most are
+// of other lengths, or written the same: neither makes a string.
+fn same_name(a: String, b: String) -> Bool = a.len() == b.len() && (a == b || lower(a) == lower(b))
 
 // ------------------------------------------------------------- middleware
 //
@@ -2786,7 +2772,7 @@ impl Cors {
   pub fn apply[e](self, req: Request, next: fn(Request) -> Response with e) -> Response with e {
     // A request with no origin, or with two, is not a page of another
     // site's that a browser would let read.
-    let origins = req.headers.filter(fn(h: (String, String)) -> Bool { lower(h.0) == "origin" })
+    let origins = req.headers.filter(fn(h: (String, String)) -> Bool { same_name(h.0, "origin") })
     if origins.len() != 1 {
       return self.varied(next(req))
     }
@@ -3484,10 +3470,8 @@ fn has_control(s: String) -> Bool {
 }
 
 // The values of the headers of that name, whatever its letters' case.
-fn all_of(req: Request, name: String) -> Array[String] {
-  let wanted = lower(name)
-  req.headers.filter(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }).map(fn(h: (String, String)) -> String { h.1 })
-}
+fn all_of(req: Request, name: String) -> Array[String] =
+  req.headers.filter(fn(h: (String, String)) -> Bool { same_name(h.0, name) }).map(fn(h: (String, String)) -> String { h.1 })
 
 // The number a `Content-Length` writes: digits only, or -1.
 fn length_of(s: String) -> Int {
@@ -5452,10 +5436,7 @@ fn read_gzip(res: Response, asked: Bool, limit: Int) -> Result[Response, ClientE
   match gzip.decompress(res.body, limit: limit) {
     Ok(body) => Ok(Response {
       status: res.status,
-      headers: res.headers.filter(fn(h: (String, String)) -> Bool {
-        let name = lower(h.0)
-        name != "content-encoding" && name != "content-length"
-      }),
+      headers: res.headers.filter(fn(h: (String, String)) -> Bool { !same_name(h.0, "content-encoding") && !same_name(h.0, "content-length") }),
       body: body,
       as_is: false,
       sent: false,

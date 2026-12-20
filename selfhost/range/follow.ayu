@@ -113,7 +113,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.EInt(n) => (w, st, exact(n)),
     ir.ELocal(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EMove(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
-    ir.EFloat | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
+    ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
     ir.EHole => (w, not_reached(), top()),
     ir.ESet(l, v) => {
       let (x, after, value) = follow(k, w, st, v)

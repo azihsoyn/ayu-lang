@@ -25,7 +25,8 @@ pub struct TExpr {
 pub enum TKind {
   XInt(Int)
   // (Not which: Ayu cannot read a Float from text yet.)
-  XFloat
+  // The literal's text.
+  XFloat(String)
   // Whether this run shows more for debugging.
   XDebug
   XChar(Int)
@@ -485,9 +486,9 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
   let just = fn(kind: TKind, ty: Ty) -> Result[(St, TExpr), Stop] { Ok((st, TExpr { kind: kind, ty: ty, span: s })) }
   match e.kind {
     parser.EInt(n) => just(XInt(n), TyInt),
-    parser.EFloat(_) => {
+    parser.EFloat(text) => {
       let v = st.vars.len()
-      Ok((with_vars(st, st.vars.push(None)), TExpr { kind: XFloat, ty: TyLiteral(v), span: s }))
+      Ok((with_vars(st, st.vars.push(None)), TExpr { kind: XFloat(text), ty: TyLiteral(v), span: s }))
     },
     parser.EChar(c) => just(XChar(c), TyChar),
     parser.EBool(b) => just(XBool(b), TyBool),
@@ -1366,7 +1367,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
   }
   let (kind, parts) = match e.kind {
     XInt(n) => ("int", " ${n}"),
-    XFloat => ("float", ""),
+    XFloat(_) => ("float", ""),
     XDebug => ("debug", ""),
     XChar(c) => ("char", " ${c}"),
     XBool(b) => ("bool", " ${b}"),

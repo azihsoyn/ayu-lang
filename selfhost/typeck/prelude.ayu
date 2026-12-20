@@ -5,7 +5,8 @@
 // definition is what the name means. The prelude's type of that name (and
 // its constructors) stays, renamed `prelude:Name`, and so does its function,
 // though the prelude's bodies keep the plain name. Its trait of that name is
-// left out, and so is every prelude item that refers to a name left out.
+// left out, and so is every prelude item that refers to a name left out. (Not
+// for a constructor of that name, which is no trait.)
 
 import "parser"
 
@@ -30,6 +31,14 @@ fn same_span(a: parser.Span, b: parser.Span) -> Bool = a.line == b.line && a.col
 // The program's items, then the prelude's that it keeps.
 pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.Program {
   let ours = program.items.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] { add_all(acc, item_names(it)) })
+  // A constructor is no trait, nor a method's owner: one called `Show` hides
+  // neither the trait `Show` nor what refers to it.
+  let hiding = program.items.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] {
+    match item_names(it) {
+      Cons(n, _) => add(acc, n),
+      Nil => acc,
+    }
+  })
   let units = impl_units(prelude.items)
   let defines = units.map(fn(u: List[parser.Item]) -> List[String] {
     u.fold(Nil, fn(acc: List[String], it: parser.Item) -> List[String] { cat(acc, item_names(it)) })
@@ -51,7 +60,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
       Some(owner) => renamed.contains(owner),
       None => false,
     }
-    ours.contains(n) && !owner_renamed
+    hiding.contains(n) && !owner_renamed
   }
   var out = pairs.map(fn(p: (List[parser.Item], List[String])) -> Bool {
     let (u, ns) = p

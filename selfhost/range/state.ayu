@@ -84,7 +84,7 @@ fn tracked(c: Known, l: Int) -> Bool = !c.hidden.at(l)
 // holds, once it ran, the value it compared.
 fn pure(e: ir.Expr) -> Bool {
   let itself = match e.kind {
-    ir.EInt(_) | ir.EBool(_) | ir.EChar(_) | ir.EFloat | ir.EStr(_) | ir.EUnit | ir.ELocal(_) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.ECall(_, _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
+    ir.EInt(_) | ir.EBool(_) | ir.EChar(_) | ir.EFloat(_) | ir.EStr(_) | ir.EUnit | ir.ELocal(_) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.ECall(_, _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
     ir.EBuiltin(name, _) => !host_reads(name),
     _ => false,
   }

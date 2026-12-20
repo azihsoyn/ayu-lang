@@ -937,12 +937,20 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
 ///   which `typeck` looks up there first: a program need not know the names
 ///   of the prelude's own functions to be free of them.
 /// - The prelude's trait of that name is left out, and so is every prelude
-///   item that refers to a name left out.
+///   item that refers to a name left out. (Not for a constructor of that
+///   name, which is no trait.)
 fn add_prelude(program: &mut ast::Program) {
     use std::collections::HashSet;
     let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
     let prelude = parser::parse(tokens, PRELUDE).expect("the prelude parses");
     let ours: HashSet<&str> = program.items.iter().flat_map(item_names).collect();
+    // A constructor is no trait, nor a method's owner: one called `Show`
+    // hides neither the trait `Show` nor what refers to it.
+    let hiding: HashSet<&str> = program
+        .items
+        .iter()
+        .filter_map(|i| item_names(i).first().copied())
+        .collect();
     // An impl block stays or goes as a whole: its header and its methods.
     let mut units: Vec<Vec<&ast::Item>> = Vec::new();
     for item in &prelude.items {
@@ -986,7 +994,7 @@ fn add_prelude(program: &mut ast::Program) {
         .map(|(d, u)| {
             // A method of a renamed type (`Range.len`) is renamed with it.
             let collides = |n: &&str| {
-                ours.contains(n)
+                hiding.contains(n)
                     && !n
                         .split_once('.')
                         .is_some_and(|(owner, _)| renamed.contains_key(owner))

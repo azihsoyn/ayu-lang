@@ -27,7 +27,6 @@ fn host_function(name: String) -> Option[(String, String, wasm.FuncType)] {
 
 // What of `e` this package has no code for yet.
 fn missing_in(e: ir.Expr) -> Option[String] = match e.kind {
-  ir.EFloat => Some("a Float's literal"),
   ir.EDebug => Some("the debug switch"),
   ir.ESpawn(_, _, _) => Some("a task"),
   ir.ETask(name, _, _) => Some("a task's ${name}"),

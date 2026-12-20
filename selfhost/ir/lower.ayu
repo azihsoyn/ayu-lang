@@ -47,7 +47,7 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
   let all = fn(xs: List[typeck.TExpr]) -> List[Expr] { xs.map(one) }
   let kind = match e.kind {
     typeck.XInt(i) => EInt(i),
-    typeck.XFloat => EFloat,
+    typeck.XFloat(text) => EFloat(text),
     typeck.XDebug => EDebug,
     typeck.XChar(c) => EChar(c),
     typeck.XBool(b) => EBool(b),

@@ -6,9 +6,31 @@
 //! Prints `name result ms`. `owned` copies each string out of the text, as
 //! Ayu, serde_json, Go and Node do; `borrowed` leaves them there, so its tree
 //! is of use only while the text is kept. simd-json writes into the text it
-//! reads, so each round reads a copy of it, which is in its time.
+//! reads, so each round reads a copy of it. Making the copy is not in its
+//! time: a program reads a text once, and serde-rs/json-benchmark leaves it
+//! out too.
+use std::cell::Cell;
 use std::hint::black_box;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The Rust versions allocate with mimalloc, as serde_json's author measures
+/// JSON libraries with jemalloc (serde-rs/json-benchmark) and simd-json's
+/// readme advises: the system's allocator is slow on some systems.
+#[cfg(not(target_family = "wasm"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+thread_local! {
+    /// What this run has spent on copies.
+    static COPYING: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
+fn copy_of(text: &[u8]) -> Vec<u8> {
+    let start = Instant::now();
+    let copy = black_box(text).to_vec();
+    COPYING.set(COPYING.get() + start.elapsed());
+    copy
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Order {
@@ -45,7 +67,7 @@ fn json_read() -> i64 {
     let text = serde_json::to_string(&orders(black_box(10_000))).unwrap();
     let mut total = 0;
     for _ in 0..10 {
-        let mut copy = black_box(&text).as_bytes().to_vec();
+        let mut copy = copy_of(text.as_bytes());
         let all: Vec<Order> = simd_json::serde::from_slice(&mut copy).unwrap();
         for o in all {
             total += o.amount + o.day + o.customer.len() as i64;
@@ -95,7 +117,7 @@ fn json_value(borrowed: bool, text: &[u8]) -> i64 {
     let rounds = 20_000_000 / text.len() as i64 + 1;
     let mut total = 0;
     for _ in 0..rounds {
-        let mut copy = black_box(text).to_vec();
+        let mut copy = copy_of(text);
         total += if borrowed {
             count_borrowed(&simd_json::to_borrowed_value(&mut copy).unwrap())
         } else {
@@ -105,7 +127,7 @@ fn json_value(borrowed: bool, text: &[u8]) -> i64 {
     total
 }
 
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, &str); 11] = [
     ("json_twitter", "twitter.json"),
     ("json_citm", "citm_catalog.json"),
     ("json_canada", "canada.json"),
@@ -114,6 +136,9 @@ const FILES: [(&str, &str); 8] = [
     ("json_marine", "marine_ik.json"),
     ("json_instruments", "instruments.json"),
     ("json_random", "random.json"),
+    ("json_fhir", "synthea_fhir.json"),
+    ("json_gosource", "golang_source.json"),
+    ("json_unicode", "string_unicode.json"),
 ];
 
 fn main() {
@@ -136,9 +161,10 @@ fn main() {
         let mut result = 0;
         let mut times: Vec<f64> = (0..runs)
             .map(|_| {
+                COPYING.set(Duration::ZERO);
                 let start = Instant::now();
                 result = run();
-                start.elapsed().as_secs_f64() * 1000.0
+                (start.elapsed() - COPYING.get()).as_secs_f64() * 1000.0
             })
             .collect();
         times.sort_by(f64::total_cmp);

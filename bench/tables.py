@@ -1,6 +1,5 @@
 """The one form of the tables in bench/README.md: a row for each benchmark, its
-times in milliseconds, Ayu's first, and last how Ayu's compares with the
-column after it."""
+times in milliseconds, Ayu's first, with the fastest in bold."""
 
 WHAT = {
     "fib": "function calls",
@@ -27,6 +26,9 @@ WHAT = {
     "json_marine": "a 3D model, mostly numbers",
     "json_instruments": "small whole numbers",
     "json_random": "small objects",
+    "json_fhir": "a patient's record, made up",
+    "json_gosource": "a tree of Go's source",
+    "json_unicode": "texts in many scripts",
     "pingpong": "an unbuffered channel",
     "spawn": "10,000 tasks started and joined",
     "pipeline": "a channel shared by 4 workers",
@@ -37,23 +39,19 @@ WHAT = {
 def header(columns):
     """The first two lines of a table with these columns."""
     times = [f"{column} (ms)" for column in columns]
-    names = ["benchmark", "what it does", *times, f"ayu next to {columns[1]}"]
-    rule = ["---", "---", *["---:"] * len(columns), "---"]
+    names = ["benchmark", "what it does", *times]
+    rule = ["---", "---", *["---:"] * len(columns)]
     return "| " + " | ".join(names) + " |\n| " + " | ".join(rule) + " |"
 
 
 def row(name, times):
     """The line of one benchmark: a time in milliseconds for each column, or
-    None where the language does not have the program."""
-    cells = ["" if ms is None else f"{ms:.1f}" for ms in times]
-    return "| " + " | ".join([f"`{name}`", WHAT.get(name, ""), *cells, beside(*times[:2])]) + " |"
+    None where the language does not have the program. The fastest is in bold,
+    and so is one within 5% of it: the runs vary by about as much."""
+    best = min(ms for ms in times if ms is not None)
+    cells = ["" if ms is None else bold(f"{ms:.1f}", ms <= best * 1.05) for ms in times]
+    return "| " + " | ".join([f"`{name}`", WHAT.get(name, ""), *cells]) + " |"
 
 
-def beside(ayu, other):
-    """How Ayu's time compares: as `ayu-bench` says it."""
-    if ayu is None or other is None:
-        return ""
-    ratio = ayu / other
-    if 0.95 <= ratio <= 1.05:
-        return "the same"
-    return f"{ratio:.1f}x slower" if ratio > 1 else f"{1 / ratio:.1f}x faster"
+def bold(text, yes):
+    return f"**{text}**" if yes else text

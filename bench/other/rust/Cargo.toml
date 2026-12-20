@@ -1,5 +1,6 @@
 # The Rust versions of the benchmarks (../../src/native.rs) as a program of
-# their own, so that they can be built for Wasm and run by Wasmtime:
+# their own, so that they are built with Rust's best settings (in `ayu-bench`
+# those would be Wasmtime's too), and can be built for Wasm and run by Wasmtime:
 #
 #   cargo build --release --target wasm32-wasip1
 #   wasmtime target/wasm32-wasip1/release/ayu-bench-rust.wasm --runs 15
@@ -17,5 +18,11 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc = { version = "0.1.52", default-features = false }
+
+# As kostya/benchmarks builds its Rust programs.
 [profile.release]
 opt-level = 3
+lto = true
+codegen-units = 1

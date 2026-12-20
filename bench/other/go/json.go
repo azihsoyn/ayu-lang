@@ -1,9 +1,9 @@
 package main
 
-import "encoding/json"
+import "encoding/json/v2"
 
 // The orders of programs/json_read.ayu and json_write.ayu, read and written
-// with encoding/json.
+// with encoding/json/v2, which Go has from 1.27 on.
 type order struct {
 	ID       int64  `json:"id"`
 	Customer string `json:"customer"`

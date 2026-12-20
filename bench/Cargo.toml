@@ -11,3 +11,5 @@ ayu-lang = { path = ".." }
 # For the json benchmarks' Rust versions.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# What the Rust versions allocate with.
+mimalloc = { version = "0.1.52", default-features = false }

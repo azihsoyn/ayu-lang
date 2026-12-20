@@ -50,6 +50,8 @@ struct Whole {
   // The globals that hold the value of `run case(v)` while the case runs, by
   // the type of their values.
   cells: Map[Int, Int]
+  // The first global of what benchmarks count, in a module with one.
+  counts: Option[Int]
 }
 
 // One function's, where the code being written is.
@@ -147,6 +149,30 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   ret: cx.ret,
   land: cx.land,
   loops: loops,
+  school_list: cx.school_list,
+  bodies: cx.bodies,
+}
+
+fn with_owners(cx: Cx, owners: Array[Bool]) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  shells: cx.shells,
+  scratch: cx.scratch,
+  reuse: cx.reuse,
+  depth: cx.depth,
+  out: cx.out,
+  again: cx.again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
+  ret: cx.ret,
+  land: cx.land,
+  loops: cx.loops,
   school_list: cx.school_list,
   bodies: cx.bodies,
 }
@@ -348,6 +374,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.ESpawn(g, tmp, xs) => spawned(cx, c, g, tmp, xs),
   ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),
+  ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if built_at(cx, e).is_some() => c.i32_const(built_at(cx, e).unwrap_or(0)),
   ir.EAlloc(tmp, tag, xs) => {
     let made = make(cx, c, tmp, tag, xs)
     match cx.w.drops.marks.get(key_of(e.ty)) {
@@ -413,6 +440,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   },
   ir.EDebug => c.global_get(cx.w.debug),
   ir.EHole(_) => fail(cx, c, e),
+  ir.EBench(op, xs) => bench_part(cx, c, op, xs),
   ir.ECaseRun(_, i, value) => run_case(cx, c, i, value),
   // The case's own reference to the value that `run case` keeps.
   ir.ECaseValue => match case_cell(cx.w, e.ty) {
@@ -544,7 +572,7 @@ fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
 // The body of `g` inside `cx`.
 fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
   let f = cx.w.p.funcs.at(g)
-  Cx {
+  let body = Cx {
     w: cx.w,
     f: g,
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
@@ -568,6 +596,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     school_list: None,
     bodies: Nil,
   }
+  if cx.w.pairs.at(g) { with_owners(body, holding(body, f)) } else { body }
 }
 
 // Drops the arguments that were read for the last time.
@@ -678,8 +707,9 @@ fn is_local(e: ir.Expr) -> Bool = match e.kind {
 // An object of `size` bytes: one that was freed, or a new one.
 fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
   let alloc = runtime(cx, "alloc")
-  // (Threads share the lists, which a lock guards.)
-  if size > small_max || cx.w.crew.is_some() {
+  // (Threads share the lists, which a lock guards; and for `ayu bench`,
+  // `ayu.alloc` counts every object.)
+  if size > small_max || cx.w.crew.is_some() || cx.w.counts.is_some() {
     return c.i32_const(size).call(alloc)
   }
   let list = free_lists + (size + 7) / 8 * 4

@@ -22,6 +22,11 @@ pub fn tests_by_selfhost(name: &str, src: &str) -> Vec<u8> {
     selfhost_module(name, src, &["--tests"])
 }
 
+/// The module of `src` with its benchmarks, which `selfhost/codegen` makes.
+pub fn benches_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--benches"])
+}
+
 fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();

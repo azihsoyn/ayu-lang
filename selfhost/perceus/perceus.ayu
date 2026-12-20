@@ -45,7 +45,7 @@ pub fn owners(f: ir.Fn) -> Array[Bool] {
 // The locals of the values that the arms of a `select` receive. An arm has
 // four numbers: whether it waits for the close, and the locals of its
 // channel, its value and a count. After the arms come four more.
-fn received(numbers: List[Int]) -> List[Int] {
+pub fn received(numbers: List[Int]) -> List[Int] {
   let all = numbers.to_array()
   var out: Array[Int] = []
   for k in 0..(all.len() - 4) / 4 {

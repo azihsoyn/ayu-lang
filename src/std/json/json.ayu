@@ -773,7 +773,12 @@ fn nested(b: Bytes, i: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
     return syntax(b, i, "nested deeper than ${max_depth()} levels")
   }
   if byte(b, i) == 123 {
-    return object(b, i + 1, depth + 1, fields_of(like))
+    // (In the `match`, so that `like`'s fields are lent: a function that gave
+    // them would add a reference for each object.)
+    return match like {
+      Object(fields) => object(b, i + 1, depth + 1, fields)
+      _ => object(b, i + 1, depth + 1, [])
+    }
   }
   let first = skip_run(b, i + 1)
   if byte(b, first) == 123 { objects(b, first, depth + 1, first_of(like)) } else { array(b, i + 1, depth + 1) }
@@ -796,21 +801,22 @@ fn element_word(b: Bytes, i: Int) -> Int {
   }
 }
 
-// What the value of an object's next field may resemble: that of the field of
-// `like` with its name, at `at`, or else the value of the field before it.
-fn hint(like: Array[(String, Value)], at: Int, fields: Array[(String, Value)]) -> Value =
+// The object or array at `i`, the value of an object's next field. It may
+// resemble the value of the field of `like` with its name, at `at`, or else
+// that of the field before it. (A function that is lent the fields: what it
+// hands on of them is lent too, and no reference is added.)
+fn nested_field(b: Bytes, i: Int, depth: Int, like: Array[(String, Value)], at: Int, fields: Array[(String, Value)]) -> Result[Parsed, Error] =
   if 0 <= at && at < like.len() {
-    like.at(at).1
+    nested(b, i, depth, like.at(at).1)
   } else if fields.len() > 0 {
-    fields.at(fields.len() - 1).1
+    nested(b, i, depth, fields.at(fields.len() - 1).1)
   } else {
-    Null
+    nested(b, i, depth, Null)
   }
 
-fn fields_of(v: Value) -> Array[(String, Value)] = match v {
-  Object(fields) => fields
-  _ => []
-}
+// The same for the next item of an array: the item before it, or `like`.
+fn nested_item(b: Bytes, i: Int, depth: Int, items: Array[Value], like: Value) -> Result[Parsed, Error] =
+  if items.len() > 0 { nested(b, i, depth, items.at(items.len() - 1)) } else { nested(b, i, depth, like) }
 
 fn first_of(v: Value) -> Value = match v {
   Array(items) => if items.len() > 0 { items.at(0) } else { Null }
@@ -883,12 +889,11 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
   while true
     invariant first < 0 || (0 <= i && i < b.len())
   {
-    let n = items.len()
     // (Each is taken apart and put in where it is read: a `Parsed` is never
     // made, and no variable holds the value.)
     var at = i
     if first == 123 {
-      let Parsed { value: x, next: end } = nested(b, i, depth, if n > 0 { items.at(n - 1) } else { like })?
+      let Parsed { value: x, next: end } = nested_item(b, i, depth, items, like)?
       items = items.push(x)
       at = end
     } else {
@@ -1021,7 +1026,7 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     // made, and no variable holds the value.)
     var at = i
     if opens(first) {
-      let Parsed { value: x, next: end } = nested(b, i, depth, hint(like, if known >= 0 { next - 1 } else { -1 }, fields))?
+      let Parsed { value: x, next: end } = nested_field(b, i, depth, like, if known >= 0 { next - 1 } else { -1 }, fields)?
       fields = fields.push((name, x))
       at = end
     } else {

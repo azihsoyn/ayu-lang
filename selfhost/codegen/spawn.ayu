@@ -295,12 +295,12 @@ fn thread_start(w: Whole, order: Array[Int], waits: Waits) -> (wasm.Code, Array[
     let dropped = woken.local_get(task).call(drop_number(w.drops, typeck.TyAdt(task_type, Nil)))
     leave_cache(give_back(dropped, cell, object, size, true), cache, head)
   }
-  s = ended(s.local_get(task).i32_const(1).i32_atomic_store(task_state)).return_().end().end()
+  s = ended(bench_leave(s, w.counts).local_get(task).i32_const(1).i32_atomic_store(task_state)).return_().end().end()
   // The task failed.
   s = s.local_get(task).global_get(fail_site).i32_store(task_site)
   s = s.local_get(task).global_get(fail_left).i64_store(task_left)
   s = s.local_get(task).global_get(fail_left + 1).i64_store(task_right)
-  s = s.local_get(task).i32_const(2).i32_atomic_store(task_state)
+  s = bench_leave(s, w.counts).local_get(task).i32_const(2).i32_atomic_store(task_state)
   s = s.i32_const(0).i32_const(1).i32_atomic_rmw_add(failures).drop()
   let i = wasm.type_i32()
   (ended(s).end(), [i, wasm.type_i64(), i, i, i])

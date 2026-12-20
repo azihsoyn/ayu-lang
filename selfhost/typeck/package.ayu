@@ -280,6 +280,8 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
     }),
     parser.TraitItem(t) => parser.TraitItem(parser.TraitDecl {
       name: name(t.public, t.name),
+      about: t.about,
+      prelude: t.prelude,
       generics: t.generics,
       public: t.public,
       package: path,

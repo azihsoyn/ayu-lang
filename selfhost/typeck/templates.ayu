@@ -217,8 +217,7 @@ fn check_inside(fx: Fx, vars: Array[Option[Ty]], c: Bounded, targs: List[Ty]) ->
           }
           let shown = fn(x: TraitApp) -> String { show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, x) }
           let n = ty_named(fx, lacks)
-          let hint = if is_param(lacks) { "add the bound to this function's type parameter: `[${n}: ${shown(asked)}]`" } else { "add `impl ${shown(asked)} for ${n} { ... }`" }
-          return wrong(c.span, "type ${n} does not implement trait '${shown(asked)}', so ${ty_named(fx, on)} does not implement '${shown(app)}', which ${who} needs for ${param}; ${hint}")
+          return wrong(c.span, "type ${n} does not implement trait '${shown(asked)}', so ${ty_named(fx, on)} does not implement '${shown(app)}', which ${who} needs for ${param}${unmet_hint(fx, asked.trait_index, shown(asked), lacks)}")
         },
         None => {},
       }
@@ -257,8 +256,7 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
         None => "'${d.name}'",
       }
       let tr = show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, TraitApp { trait_index: u.app.trait_index, args: u.app.args.map(known) })
-      let hint = if is_param(known(c.targs.get(u.place).unwrap_or(TyNever))) { "add the bound to this function's type parameter: `[${n}: ${tr}]`" } else { "add `impl ${tr} for ${n} { ... }`" }
-      wrong(c.span, "type ${n} does not implement trait '${tr}', which ${who} needs for ${d.generics.get(u.place).unwrap_or("")}; ${hint}")
+      wrong(c.span, "type ${n} does not implement trait '${tr}', which ${who} needs for ${d.generics.get(u.place).unwrap_or("")}${unmet_hint(fx, u.app.trait_index, tr, known(c.targs.get(u.place).unwrap_or(TyNever)))}")
     },
   }
 }

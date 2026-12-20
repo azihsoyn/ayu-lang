@@ -40,8 +40,7 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
               Some(o) => "the method '${o.method}'",
               None => "'${d.name}'",
             }
-            let hint = if is_param(t) { "add the bound to this function's type parameter: `[${n}: ${tr}]`" } else { "add `impl ${tr} for ${n} { ... }`" }
-            return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}; ${hint}")
+            return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}${unmet_hint(fx, app.trait_index, tr, t)}")
           }
         }
         types = types_left
@@ -112,4 +111,33 @@ fn holds_personal(fx: Fx, t: Ty, outer: Bool, seen: List[Int]) -> Bool = match t
     }
   },
   _ => false,
+}
+
+// Whether `name` is one of a standard package or of a dependency.
+fn from_outside(name: String) -> Bool {
+  let path = name.substring(0, name.len() - last_part(name).len())
+  path.starts_with("std/") || is_remote(path)
+}
+
+// What to do where type `on` does not implement trait `ti`, written `tr`, and
+// what the trait's doc comment says first.
+fn unmet_hint(fx: Fx, ti: Int, tr: String, on: Ty) -> String {
+  let n = ty_named(fx, on)
+  let t = fx.g.traits.at(ti)
+  // An impl belongs with the trait or with the type: where neither is the
+  // program's, it has no place to write one.
+  let theirs = match on {
+    TyAdt(a, _) => {
+      let name = fx.g.adts.at(a).name
+      built_in_type(name) || facts_of(fx, name).prelude || from_outside(name)
+    },
+    _ => true,
+  }
+  let how = match on {
+    TyParam(_) => "; add the bound to this function's type parameter: `[${n}: ${tr}]`",
+    // (No impl can be for one.)
+    TyFn(_, _, _) => "",
+    _ => if theirs && (t.prelude || from_outside(t.name)) { "" } else { "; add `impl ${tr} for ${n} { ... }`" },
+  }
+  if t.about == "" { how } else { "${how} ('${t.name}': ${t.about})" }
 }

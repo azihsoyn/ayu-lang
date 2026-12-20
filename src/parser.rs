@@ -1210,9 +1210,24 @@ impl Parser<'_> {
         Ok(methods)
     }
 
+    /// The first line of the doc comment right above the token at `pos`.
+    fn doc_line(&self, pos: usize) -> String {
+        let from = pos.checked_sub(1).map_or(0, |p| self.tokens[p].end);
+        let mut lines = self.src[from..self.tokens[pos].start].rsplit('\n');
+        // (What is before the token on its own line.)
+        lines.next();
+        let first = lines
+            .map_while(|l| l.trim().strip_prefix("///"))
+            .last()
+            .unwrap_or("");
+        first.trim().to_string()
+    }
+
     /// `trait Show { fn to_string(self) -> String }`. A method's body, if it
     /// has one, is its default.
-    fn trait_decl(&mut self) -> PResult<TraitDecl> {
+    /// Its first token (`pub` or `trait`) is at `first`.
+    fn trait_decl(&mut self, first: usize) -> PResult<TraitDecl> {
+        let about = self.doc_line(first);
         let span = self.bump().span;
         let (name, name_span) = self.upper("a trait name")?;
         let generics = self.generics()?;
@@ -1267,6 +1282,8 @@ impl Parser<'_> {
         self.bump();
         Ok(TraitDecl {
             name,
+            about,
+            prelude: false,
             generics,
             public: false,
             package: String::new(),
@@ -1587,10 +1604,11 @@ impl Parser<'_> {
                 self.bump();
                 self.capability_decl(true)
             }
-            Tok::Lower(w) if w == "trait" => self.trait_decl().map(Item::Trait),
+            Tok::Lower(w) if w == "trait" => self.trait_decl(self.pos).map(Item::Trait),
             Tok::Pub if matches!(self.peek_at(1), Tok::Lower(w) if w == "trait") => {
+                let first = self.pos;
                 self.bump();
-                let mut t = self.trait_decl()?;
+                let mut t = self.trait_decl(first)?;
                 t.public = true;
                 Ok(Item::Trait(t))
             }

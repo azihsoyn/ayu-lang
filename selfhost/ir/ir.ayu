@@ -15,7 +15,6 @@ pub struct Expr {
 
 pub enum Node {
   EInt(Int)
-  // (Not which: Ayu cannot read a Float from text yet.)
   // The literal's text.
   EFloat(String)
   EChar(Int)
@@ -101,6 +100,8 @@ pub struct Fn {
   // Which locals hold a value without a reference of their own; empty when
   // none do.
   borrowed: Array[Bool]
+  // Where an index is proved to be in range (`typeck.place_of`).
+  sure: Map[Int, Bool]
 }
 
 pub struct Program {
@@ -328,7 +329,7 @@ fn number_fn(f: Fn) -> Fn {
   let (a, needs) = each_of(f.needs, 0, number)
   let (b, promises) = each_of(f.promises, a, number)
   let (size, body) = number(b, f.body)
-  Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: size, borrowed: f.borrowed }
+  Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: needs, promises: promises, result_at: f.result_at, body: body, size: size, borrowed: f.borrowed, sure: f.sure }
 }
 
 fn number(next: Int, e: Expr) -> (Int, Expr) {

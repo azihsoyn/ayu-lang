@@ -158,7 +158,7 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
       _ => {},
     }
   }
-  Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list()), TyUnit))), TyUnit)))
+  Ok((now, e(XBlock(sets, Some(e(XAssert(cond, shown.to_list(), ""), TyUnit))), TyUnit)))
 }
 
 // What a debug run shows a `t` by, if that is more than its `to_string()`.

@@ -151,6 +151,30 @@ fn with_loops(cx: Cx, loops: Loops) -> Cx = Cx {
   bodies: cx.bodies,
 }
 
+fn with_owners(cx: Cx, owners: Array[Bool]) -> Cx = Cx {
+  w: cx.w,
+  f: cx.f,
+  locals: cx.locals,
+  tys: cx.tys,
+  owners: owners,
+  borrowed: cx.borrowed,
+  kept: cx.kept,
+  shells: cx.shells,
+  scratch: cx.scratch,
+  reuse: cx.reuse,
+  depth: cx.depth,
+  out: cx.out,
+  again: cx.again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
+  ret: cx.ret,
+  land: cx.land,
+  loops: cx.loops,
+  school_list: cx.school_list,
+  bodies: cx.bodies,
+}
+
 // Where the tasks started are in the school whose list is in that local.
 fn in_school(cx: Cx, list: Int) -> Cx = Cx {
   w: cx.w,
@@ -545,7 +569,7 @@ fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
 // The body of `g` inside `cx`.
 fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
   let f = cx.w.p.funcs.at(g)
-  Cx {
+  let body = Cx {
     w: cx.w,
     f: g,
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
@@ -569,6 +593,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]]) -> Cx {
     school_list: None,
     bodies: Nil,
   }
+  if cx.w.pairs.at(g) { with_owners(body, holding(body, f)) } else { body }
 }
 
 // Drops the arguments that were read for the last time.

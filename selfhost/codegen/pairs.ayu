@@ -284,6 +284,49 @@ fn fused(cx: Cx, set: ir.Expr, next: ir.Expr) -> Option[(Int, ir.Expr)] = match 
   _ => None,
 }
 
+// The owners of `f`, the function of `cx`, without the variables that never
+// hold an object: one written only where `fused` keeps a call for the `match`
+// after it, and the own variable of a `match` that takes such a call apart.
+// They are empty at every return, where each would be asked.
+fn holding(cx: Cx, f: ir.Fn) -> Array[Bool] {
+  if !cx.w.pairs.any(fn(b: Bool) -> Bool { b }) {
+    return cx.owners
+  }
+  // The expressions that leave their variable as it is, by number.
+  let apart = ir.roots(f).fold(Map.new(), fn(from: Map[Int, Bool], e: ir.Expr) -> Map[Int, Bool] {
+    ir.each(e, from, fn(now: Map[Int, Bool], x: ir.Expr) -> Map[Int, Bool] {
+      match x.kind {
+        ir.EBlock(xs, last) => in_turn(cx, now, match last {
+          Some(y) => xs.append(y),
+          None => xs,
+        }),
+        ir.EMatch(scrut, _, arms, _) if pair_callee(cx, scrut) && takes_pair(cx, scrut.ty, arms) => now.insert(x.id, true),
+        _ => now,
+      }
+    })
+  })
+  let start = cx.owners.enumerate().map(fn(x: (Int, Bool)) -> Bool { x.0 < f.params || Some(x.0) == f.result_at })
+  let set = fn(held: Array[Bool], all: List[Int]) -> Array[Bool] { all.fold(held, fn(now: Array[Bool], i: Int) -> Array[Bool] { now.set(i, true) }) }
+  let held = ir.roots(f).fold(start, fn(from: Array[Bool], e: ir.Expr) -> Array[Bool] {
+    ir.each(e, from, fn(now: Array[Bool], x: ir.Expr) -> Array[Bool] {
+      match x.kind {
+        ir.ESet(i, _) if !apart.contains(x.id) => now.set(i, true),
+        ir.ETask("each", Cons(i, _), _) => now.set(i, true),
+        ir.ETask("select", numbers, _) => set(now, perceus.received(numbers)),
+        ir.EMatch(_, i, arms, _) => arms.fold(if apart.contains(x.id) { now } else { now.set(i, true) }, fn(all: Array[Bool], a: ir.Arm) -> Array[Bool] { set(all, ir.binds(a.pat)) }),
+        _ => now,
+      }
+    })
+  })
+  cx.owners.enumerate().map(fn(x: (Int, Bool)) -> Bool { x.1 && held.at(x.0) })
+}
+
+// With each call kept for the `match` after it, and that `match`.
+fn in_turn(cx: Cx, found: Map[Int, Bool], xs: List[ir.Expr]) -> Map[Int, Bool] = match xs {
+  Cons(x, Cons(next, rest)) => in_turn(cx, if fused(cx, x, next).is_some() { found.insert(x.id, true).insert(next.id, true) } else { found }, Cons(next, rest)),
+  _ => found,
+}
+
 // Whether a `match` with these arms can take a pair apart: each is a case
 // whose value gets a name or none, or `_`.
 fn takes_pair(cx: Cx, t: typeck.Ty, arms: List[ir.Arm]) -> Bool = arms.all(fn(a: ir.Arm) -> Bool {

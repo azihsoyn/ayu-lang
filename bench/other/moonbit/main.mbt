@@ -56,7 +56,7 @@ fn lists() -> Int64 {
   // On linked lists, as the Ayu program is: the core library's `List`.
   let mut total = 0L
   for round = 0L; round < 20; round = round + 1 {
-    let mut xs : @list.List[Int64] = @list.List::new()
+    let mut xs : @list.List[Int64] = @list.List([])
     for i = 99999L; i >= 0; i = i - 1 {
       xs = xs.prepend(i)
     }
@@ -104,7 +104,7 @@ fn sieve() -> Int64 {
       }
     }
   }
-  let counts : Array[Int64] = Array::new(capacity=n + 1)
+  let counts : Array[Int64] = Array(capacity=n + 1)
   let mut seen = 0L
   for k, c in composite {
     if k >= 2 && !c {
@@ -174,7 +174,7 @@ fn maps() -> Int64 {
 fn strings() -> Int64 {
   let mut total = 0
   for round = 0; round < 1000; round = round + 1 {
-    let line = StringBuilder::new()
+    let line = StringBuilder()
     for i = 0; i < 200; i = i + 1 {
       line.write_char('w')
       line.write_object(i * round)
@@ -194,7 +194,7 @@ fn strings() -> Int64 {
 
 ///|
 fn words() -> Int64 {
-  let words : Array[String] = Array::new(capacity=50000)
+  let words : Array[String] = Array(capacity=50000)
   let mut x = 12345L
   for i = 0; i < 50000; i = i + 1 {
     x = (x * 1103515245 + 12345) % 2147483648
@@ -209,7 +209,7 @@ fn words() -> Int64 {
   // The report lists the words in order, as Ayu's and Rust's maps do.
   let entries = counts.to_array()
   entries.sort_by_key(e => e.0)
-  let report = StringBuilder::new()
+  let report = StringBuilder()
   for i, e in entries {
     if i > 0 {
       report.write_char(',')

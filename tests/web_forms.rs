@@ -418,3 +418,150 @@ for (let i = 0; i < 2; i++) {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const SHOWN: &str = r#"import "std/browser"
+import "std/html"
+
+struct Model { digits: String, country: String, on: Bool, locked: Bool, ticks: Int }
+
+enum Msg { Typed(String), Check(Bool), Tick, Move }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Typed(s) => if s == "" || s.to_int().is_some() { Model { digits: s, country: m.country, on: m.on, locked: m.locked, ticks: m.ticks } } else { m }
+  Check(on) => if m.locked { m } else { Model { digits: m.digits, country: m.country, on: on, locked: true, ticks: m.ticks } }
+  Tick => Model { digits: m.digits, country: m.country, on: m.on, locked: m.locked, ticks: m.ticks + 1 }
+  Move => Model { digits: m.digits, country: "Peru", on: m.on, locked: m.locked, ticks: m.ticks }
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <button onclick=${Tick}>tick</button>
+    <button onclick=${Move}>move</button>
+    <input aria-label="Digits" value=${m.digits} oninput=${Typed}/>
+    <input aria-label="Country" value=${m.country}/>
+    <input aria-label="Once" type="checkbox" checked=${m.on} ayu:oncheck=${Check}/>
+    <input aria-label="Heard" type="checkbox" ayu:oncheck=${Check}/>
+    <input aria-label="Alone" type="checkbox" checked=${m.on}/>
+    <p>${m.ticks}</p>
+  </div>
+
+pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { digits: "", country: "Japan", on: false, locked: false, ticks: 0 }, update, view)
+"#;
+
+/// Elsewhere, text an app refuses stays in the input, or what is typed in an
+/// input the app does not hear is lost when another part of the page changes.
+#[test]
+fn an_input_the_app_hears_shows_its_state_and_another_what_was_typed() {
+    let dir = std::env::temp_dir().join(format!("ayu-shown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("shown.ayu");
+    std::fs::write(
+        &app,
+        "import \"std/html\"\n\nfn box(on: Bool) -> html.Html[Int] = <input type=\"checkbox\" checked=${on}/>\n\npub fn main() with Stdio { print(html.render(box(true)) + html.render(box(false))) }\n",
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", app.to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "<input type=\"checkbox\" checked><input type=\"checkbox\">\n"
+    );
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    std::fs::write(&app, SHOWN).unwrap();
+    for vdom in [false, true] {
+        let out = dir.join(if vdom { "vdom" } else { "web" });
+        let mut args = vec![
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if vdom {
+            args.push("--vdom");
+        }
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        assert!(!err.contains("not derived"), "{err}");
+        std::fs::write(
+            out.join("drive.mjs"),
+            r##"
+import { start } from "./ayu.js";
+import { document, mount as element } from "./dom.js";
+import { readFileSync } from "node:fs";
+globalThis.document = document;
+const mount = element();
+const all = (n) => [n, ...n.childNodes.flatMap(all)];
+Object.assign(Object.getPrototypeOf(mount), {
+  addEventListener(kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); },
+});
+await start(readFileSync(new URL("./shown.wasm", import.meta.url)), mount);
+const tags = (t) => all(mount).filter((n) => n.tag === t);
+const [digits, country, once, heard, alone] = tags("input");
+for (const n of [once, heard, alone]) n.type = "checkbox";
+const fire = (kind, target, more = {}) => {
+  for (let at = target; at; at = at.parentNode) {
+    for (const f of at.heard?.[kind] ?? []) f({ target, currentTarget: at, preventDefault() {}, ...more });
+  }
+};
+const say = (what) => console.log(`${what}: [${digits.value}] [${country.value}] ${[once, heard, alone].map((n) => Boolean(n.checked)).join(" ")}`);
+const type = (text, more) => { digits.value = text; fire("input", digits, more); };
+country.value = "France";
+fire("click", tags("button")[0]);
+say("typed where the app does not hear");
+type("12");
+type("12a");
+say("refused");
+type("12k", { isComposing: true });
+say("being composed");
+fire("compositionend", digits);
+say("composed");
+heard.checked = true;
+alone.checked = true;
+once.checked = true;
+fire("change", once);
+say("checked");
+once.checked = false;
+fire("change", once);
+heard.checked = false;
+fire("change", heard);
+alone.checked = false;
+fire("click", tags("button")[0]);
+say("unchecking refused");
+fire("click", tags("button")[1]);
+say("another value");
+"##,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&node.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "typed where the app does not hear: [] [France] false false false",
+                "refused: [12] [France] false false false",
+                "being composed: [12k] [France] false false false",
+                "composed: [12] [France] false false false",
+                "checked: [12] [France] true true true",
+                "unchecking refused: [12] [France] true false false",
+                "another value: [12] [Peru] true false false",
+            ],
+            "vdom {vdom}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

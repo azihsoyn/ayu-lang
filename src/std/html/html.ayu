@@ -519,7 +519,9 @@ pub fn text_of[H: MaybeText](x: H) -> Option[String] = x.to_text()
 /// An attribute whose value is a hole: absent for `false` and `None`.
 pub fn attr_of[M, V: AttrValue](name: String, v: V) -> Option[Attr[M]] = match v.attr_text() {
   Some(t) => Some(Prop(name, t))
-  None => None
+  // Not checked is drawn, so that the page can tell it from a box the app
+  // says nothing about.
+  None => if name == "checked" { Some(Prop(name, "false")) } else { None }
 }
 
 /// An attribute that holds an address (`href`, `src`, `action`, ...), whose
@@ -655,6 +657,8 @@ fn render_node[M](h: Html[M]) -> String = match h {
     var out = "<" + tag
     for a in attrs {
       match a {
+        // In HTML a box is checked by the attribute, whatever it says.
+        Prop(name, "false") if name == "checked" => {}
         Prop(name, "") => {
           out = out + " " + name
         }

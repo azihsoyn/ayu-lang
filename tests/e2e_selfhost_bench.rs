@@ -85,12 +85,12 @@ fn tasks_allocate_the_same() {
             .map(|k| measured(&module, 500 << k).remove(0).1.unwrap())
             .find(|s| s.rounds >= ROUNDS)
             .expect("enough rounds");
-        // Each round allocates 156 objects of 5008 bytes. What is left is
+        // Each round allocates 156 objects of 3808 bytes. What is left is
         // allocated once: less than one object, or 8 bytes, a round, and a
         // size is a multiple of 8, so no other numbers would do.
         let rounds = s.rounds as f64;
         let objects = (s.objects * rounds).round() - 156.0 * rounds;
-        let bytes = (s.bytes * rounds).round() - 5008.0 * rounds;
+        let bytes = (s.bytes * rounds).round() - 3808.0 * rounds;
         assert!((0.0..rounds).contains(&objects), "{objects} of {rounds}");
         assert!((0.0..8.0 * rounds).contains(&bytes), "{bytes} of {rounds}");
     }

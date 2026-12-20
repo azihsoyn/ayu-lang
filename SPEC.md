@@ -4121,8 +4121,12 @@ Ordinary builds do not include the shim and pay nothing for it.
   - **An enum with an Int and a Float is one 64-bit word.** In an enum without type
     parameters whose variants have at most one field, with one variant of an `Int` alone
     and one of a `Float` alone, as `json.Value` is, a number has no object: the value is
-    the number. A word below 2^49 is the address of an object, for the other variants;
-    the Floats follow, as their bits plus 2^49; the highest words are the Ints of 51 bits.
+    the number. A variant of one object (`String(s)`, `Array(xs)`) has none of its own
+    either: the low half of the word is the address of the string or the array, whose
+    count is the value's, and the high half is the variant's tag plus one. Below 2^32 a
+    word is the address of an object, for the other variants; the Floats start at 2^49, as
+    their bits plus that; the highest words are the Ints of 51 bits. (A type with a variant
+    of its own type, or a variant past the 64th, has an object for it.)
     A larger Int has an object as before, and nothing of this shows in a program. It is a
     rule on the shape and not on a name. Reading and dropping the numbers of a JSON text
     allocates nothing for them, which takes 11% off `json_marine` in `bench/`. `ayu why`

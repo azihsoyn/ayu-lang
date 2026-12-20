@@ -429,3 +429,114 @@ fn ayu_why_shows_a_value_held_in_a_word() {
     assert!(ok, "{err}");
     assert!(why.contains("L([I(41), F(0.5), S(\"t\")])"), "{why}");
 }
+
+/// A value that is a string or an array has that object's count and no other,
+/// so whoever holds the object beside the value is seen by a change.
+#[test]
+fn an_array_held_by_a_value_and_a_variable_is_copied_when_changed() {
+    let out = program(
+        r#"
+fn more(v: N) -> N = match v {
+  L(xs) => L(xs.push(I(xs.len())))
+  S(s) => S(s + "+")
+  other => other
+}
+pub fn main() with Stdio {
+  var xs = [I(0)]
+  let v = L(xs)
+  xs = xs.push(S("x" + 1.to_string()))
+  let w = more(v)
+  let again = more(more(w))
+  print("${show(v)} ${show(L(xs))} ${show(w)} ${show(again)}")
+  let name = "n" + 1.to_string()
+  let s = S(name)
+  print("${show(more(s))} ${show(s)} ${name}")
+  match v {
+    L(ys) if ys.len() > 5 => print("no")
+    L(ys) => print("${ys.push(I(9)).len()} ${show(v)}")
+    _ => print("no")
+  }
+  match w {
+    L(_) => print(show(w))
+    _ => print("no")
+  }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "[i0] [i0 sx1] [i0 i1] [i0 i1 i2 i3]",
+            "sn1+ sn1 n1",
+            "2 [i0]",
+            "[i0 i1]"
+        ]
+    );
+}
+
+/// The tag of a variant of one object is in the word, for the first 64.
+#[test]
+fn an_enum_of_many_variants_keeps_them_apart() {
+    let names: String = (0..70).map(|k| format!(", V{k}(String)")).collect();
+    let arms: String = (0..70)
+        .map(|k| format!("  V{k}(s) => \"{k}\" + s\n"))
+        .collect();
+    let made: String = (0..70)
+        .map(|k| format!("V{k}(\"-\" + {k}.to_string()), "))
+        .collect();
+    let out = lines(&format!(
+        "enum M {{ I(Int), F(Float){names} }}\nfn show(m: M) -> String = match m {{\n  I(n) => \"i${{n}}\"\n  F(x) => \"f${{x}}\"\n{arms}}}\npub fn main() with Stdio {{\n  let all = [{made}I(5), F(0.5)]\n  print(all.map(show).join(\" \"))\n}}\n"
+    ));
+    let want: Vec<String> = (0..70).map(|k| format!("{k}-{k}")).collect();
+    assert_eq!(out, [want.join(" ") + " i5 f0.5"]);
+}
+
+/// Strings and arrays in values have no cells beside them.
+#[test]
+fn an_object_in_a_value_has_no_cell() {
+    let src = format!(
+        r#"{TYPES}
+pub fn many(n: Int) -> Int {{
+  let one = "a" + n.to_string()
+  var xs: Array[N] = []
+  for i in 0..n {{ xs = xs.push(if i % 2 == 0 {{ S(one) }} else {{ O(None) }}) }}
+  xs.len()
+}}
+"#
+    );
+    let (len, pages) = run_and_measure(&wasm(&src), "many", 1_000_000);
+    assert_eq!(len, 1_000_000);
+    // 8 MB of words; a cell for each would be 24 MB more.
+    assert!(pages * 65536 < 20_000_000, "{pages} pages");
+}
+
+/// A type with a variant of its own type has a cell for every object, also
+/// where that variant is past those whose tags a word can hold: the loop that
+/// drops such a chain reads each link as a cell. The text's length is the tag
+/// of `Me`, so taken for a cell it would be one more link.
+#[test]
+fn a_variant_of_its_own_type_past_the_64th_is_found() {
+    let names: String = (0..62).map(|k| format!(", V{k}")).collect();
+    let src = format!(
+        r#"
+enum M {{ I(Int), F(Float), S(String){names}, Me(M) }}
+fn made(n: Int) -> M = Me(S("xx\u{{0}}\u{{0}}\u{{0}}xxx".repeat(8) + (n % 10).to_string()))
+fn size(m: M) -> Int = match m {{
+  Me(x) => size(x)
+  S(s) => s.len()
+  _ => 0
+}}
+pub fn churn(n: Int) -> Int {{
+  var sum = 0
+  for i in 0..n {{ sum = sum + size(made(i)) }}
+  sum
+}}
+"#
+    );
+    let wasm = wasm(&src);
+    let (sum, few) = run_and_measure(&wasm, "churn", 1_000);
+    assert_eq!(sum, 65_000);
+    let (sum, many) = run_and_measure(&wasm, "churn", 100_000);
+    assert_eq!(sum, 6_500_000);
+    assert_eq!(few, many, "memory grows with the rounds");
+}

@@ -37,6 +37,7 @@ fn lower_fn(n: Names, f: typeck.Linked) -> Fn {
     body: lower_expr(n, f.body),
     size: 0,
     borrowed: [],
+    sure: f.sure,
   }
 }
 
@@ -79,7 +80,7 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
     typeck.XClosure(i, tmp, xs) => EClosure(n.numbers.get_or("${n.within}#${i}", 0), tmp, all(xs)),
     typeck.XApply(f, tmp, xs) => EApply(one(f), tmp, all(xs)),
     typeck.XReturn(x) => EReturn(x.map(one)),
-    typeck.XAssert(c, shown) => EAssert(one(c), all(shown)),
+    typeck.XAssert(c, shown, _) => EAssert(one(c), all(shown)),
     typeck.XBreak => EBreak,
     typeck.XContinue => EContinue,
   }

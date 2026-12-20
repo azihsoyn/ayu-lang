@@ -161,6 +161,40 @@ pub fn linked(program: &Program) -> Result<String, CompileError> {
     Ok(dump_linked(&typed, &names, false))
 }
 
+/// The same as a build takes it, without the checks of the standard packages
+/// that are proved ([`crate::std_proofs`]), and where the index of an array
+/// is proved to be in range at the end of each function's line.
+pub fn built(program: &Program) -> Result<String, CompileError> {
+    let mut typed = check_versioned(program, &[], Versions::default())?;
+    let names = linked_names(program, &typed)?;
+    crate::std_proofs::apply(&mut typed);
+    let mut out = String::new();
+    for (line, f) in dump_linked(&typed, &names, false).lines().zip(&typed.funcs) {
+        let mut sure = std::collections::BTreeSet::new();
+        crate::verify::each_expr(&f.body, &mut |e| {
+            if let TExprKind::ArrayOp(
+                ArrayOp::Get(site)
+                | ArrayOp::Set(site)
+                | ArrayOp::Append(site)
+                | ArrayOp::AppendStr(site)
+                | ArrayOp::AppendWord(site)
+                | ArrayOp::Word(site),
+                ..,
+            ) = &e.kind
+                && typed.proved_bounds.contains(site)
+            {
+                sure.insert((e.span.line, e.span.col));
+            }
+        });
+        out += line;
+        for (line, col) in sure {
+            out += &format!(" sure {line}:{col}");
+        }
+        out += "\n";
+    }
+    Ok(out)
+}
+
 /// The same after [`crate::perceus::optimize`], with the locals that are
 /// borrowed, and without `same as`, which is no part of a build.
 pub fn counted(program: &Program) -> Result<String, CompileError> {

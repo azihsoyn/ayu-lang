@@ -33,15 +33,18 @@ pub struct Linked {
   // The local that holds the result while the contracts read it.
   result_at: Option[Int]
   body: TExpr
+  // Where an index is proved to be in range (`place_of`).
+  sure: Map[Int, Bool]
 }
 
 // What the trees of one function are read with: what its type variables are,
-// what each newtype wraps, and the companions that go.
+// what each newtype wraps, the companions that go, and what is proved.
 struct Link {
   g: Globals
   vars: Array[Option[Ty]]
   wraps: Map[Int, Ty]
   gone: Map[Int, Bool]
+  proved: Proved
 }
 
 fn wrapped_types(g: Globals) -> Map[Int, Ty] {
@@ -106,11 +109,15 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XAlloc(tmp, xs) => XAlloc(tmp, all(xs)),
     XCtor(tag, tmp, xs) => XCtor(tag, tmp, all(xs)),
     XLoad(x, i) => XLoad(one(x), i),
-    XOp(name, tmps, xs) => XOp(name, tmps, all(xs)),
+    XOp(name, tmps, xs) => XOp(operation_name(name), tmps, all(xs)),
     XTask(name, tmps, xs) => XTask(name, tmps, all(xs)),
     XToStr(x) => XToStr(one(x)),
+    XUnary("-", x) if x.ty == TyInt && k.proved.fits.contains(place_of(e.span)) => XOp("NumWrappingNeg", Nil, Cons(one(x), Nil)),
     XUnary(op, x) => XUnary(op, one(x)),
-    XBinary(op, l, r) => XBinary(op, one(l), one(r)),
+    XBinary(op, l, r) => match wrapping_of(op) {
+      Some(name) if l.ty == TyInt && k.proved.fits.contains(place_of(e.span)) => XOp(name, Nil, Cons(one(l), Cons(one(r), Nil))),
+      _ => XBinary(op, one(l), one(r)),
+    },
     XBlock(xs, tail) => XBlock(all(xs), tail.map(one)),
     XIf(c, t, f) => XIf(one(c), one(t), f.map(one)),
     XWhile(c, b) => XWhile(one(c), one(b)),
@@ -123,13 +130,22 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XClosure(i, tmp, xs) => XClosure(i, tmp, all(xs)),
     XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
     XReturn(x) => XReturn(x.map(one)),
-    XAssert(c, shown) => XAssert(one(c), all(shown)),
+    XAssert(_, _, clause) if clause != "" && k.proved.holds.contains(place_of(e.span)) => XUnit,
+    XAssert(c, shown, clause) => XAssert(one(c), all(shown), clause),
     XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole | XCaseValue | XBreak | XContinue => e.kind,
   }
   TExpr { kind: kind, ty: linked_type(k, e.ty), span: e.span }
 }
 
 // `p`, which matches a value of type `t`, its newtypes as written.
+// The operation that does as `op` does on Ints, but for its check.
+fn wrapping_of(op: String) -> Option[String] = match op {
+  "+" => Some("NumWrappingAdd"),
+  "-" => Some("NumWrappingSub"),
+  "*" => Some("NumWrappingMul"),
+  _ => None,
+}
+
 fn linked_pat(k: Link, p: TPat, t: Ty) -> TPat = match p {
   QBind(i) if k.gone.contains(i) => QWild,
   QCtor(tag, fields) => match fields {
@@ -180,12 +196,15 @@ fn names_of(named: Map[Int, (String, parser.Span)]) -> Map[Int, String] =
   named.entries().fold(Map.new(), fn(m: Map[Int, String], x: (Int, (String, parser.Span))) -> Map[Int, String] { if x.1.0.starts_with("?") { m } else { m.insert(x.0, x.1.0) } })
 
 // The checked function `of`, then its closures.
-fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[Ty]), c: Checked) -> List[Linked] {
-  let with_gone = fn(companions: List[Int], trees: List[TExpr]) -> Link { Link { g: g, vars: c.vars, wraps: wraps, gone: unread(companions, trees) } }
-  let whole_of = with_gone(Nil, Nil)
-  let k = with_gone(c.companions, Cons(c.body, c.contracts.map(fn(x: (String, TExpr)) -> TExpr { x.1 })))
+fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], listed: Listed, unverified: Map[Int, Bool], of: (Int, List[Ty]), c: Checked) -> List[Linked] {
+  let proved = proved_in(g, listed, of, c)
+  let contracts = kept_contracts(g, proved, unverified, of.0, c)
+  let with_gone = fn(companions: List[Int], trees: List[TExpr], proved: Proved) -> Link { Link { g: g, vars: c.vars, wraps: wraps, gone: unread(companions, trees), proved: proved } }
+  // (The operators in a contract keep their checks.)
+  let whole_of = with_gone(Nil, Nil, none_proved())
+  let k = with_gone(c.companions, Cons(c.body, c.contracts.map(fn(x: (String, TExpr)) -> TExpr { x.1 })), proved)
   // (What the prelude ensures is trusted: only the verifier reads it.)
-  let kept = ["requires", "ensures", "same"].to_list().fold(Nil, fn(all: List[(String, TExpr)], word: String) -> List[(String, TExpr)] { cat(all, c.contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word })) })
+  let kept = ["requires", "ensures", "same"].to_list().fold(Nil, fn(all: List[(String, TExpr)], word: String) -> List[(String, TExpr)] { cat(all, contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word })) })
   let d = g.sigs.at(of.0).decl
   let name = linked_name(g, of.0, of.1)
   let shared = of.0 >= prelude_from || d.package.starts_with("std/")
@@ -203,10 +222,11 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[
     contracts: kept.map(fn(x: (String, TExpr)) -> (String, TExpr) { (x.0, linked_expr(whole_of, x.1)) }),
     result_at: c.result_at,
     body: linked_expr(k, c.body),
+    sure: proved.sure,
   }
   let closures = c.closures.enumerate().to_list().map(fn(x: (Int, Closure)) -> Linked {
     let (i, f) = x
-    let inside = with_gone(f.companions, Cons(f.body, Nil))
+    let inside = with_gone(f.companions, Cons(f.body, Nil), proved)
     Linked {
       name: "${name}#${i}",
       owner: name,
@@ -220,17 +240,21 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], of: (Int, List[
       contracts: Nil,
       result_at: None,
       body: linked_expr(inside, f.body),
+      sure: Map.new(),
     }
   })
   Cons(whole, closures)
 }
 
 // The program, its own functions first, each followed by its closures.
-pub fn link(g: Globals, prelude_from: Int) -> Result[Array[Linked], Stop] {
+// Without the checks `listed` says are proved.
+pub fn link(g: Globals, prelude_from: Int, listed: Listed) -> Result[Array[Linked], Stop] {
   let wraps = wrapped_types(g)
   var out: Array[Linked] = []
-  for (of, c) in instances_of(g, prelude_from)? {
-    for f in linked_fn(g, prelude_from, wraps, of, c) {
+  let all = instances_of(g, prelude_from)?
+  let unverified = if listed.packages.is_empty() { Map.new() } else { unverified_calls(g, prelude_from, all) }
+  for (of, c) in all {
+    for f in linked_fn(g, prelude_from, wraps, listed, unverified, of, c) {
       out = out.push(f)
     }
   }
@@ -245,7 +269,7 @@ pub fn shown_pat(g: Globals, p: TPat) -> String = dump_pat(g, [], p)
 // Each function of the program, one a line: its name, how many parameters it
 // has, the type of its result, its locals, the local of its result, its
 // contracts and its body.
-pub fn dump_linked(g: Globals, prelude_from: Int) -> String = match link(g, prelude_from) {
+pub fn dump_linked(g: Globals, prelude_from: Int, listed: Listed) -> String = match link(g, prelude_from, listed) {
   Ok(all) => all.map(fn(f: Linked) -> String { dump_one(g, f) }).join("\n"),
   Err(s) => stop_text(s),
 }
@@ -257,7 +281,7 @@ fn dump_one(g: Globals, f: Linked) -> String {
   }).join(", ")
   let result_at = f.result_at.map(fn(i: Int) -> String { "${i}" }).unwrap_or("-")
   let contracts = f.contracts.map(fn(c: (String, TExpr)) -> String { "${c.0} ${dump(g, [], c.1)} " }).join("")
-  "${f.name}\t${f.params} -> ${shown(g, f.ret)} [${locals}] ${result_at} ${contracts}${dump(g, [], f.body)}"
+  "${f.name}\t${f.params} -> ${shown(g, f.ret)} [${locals}] ${result_at} ${contracts}${dump(g, [], f.body)}${f.sure.keys().map(fn(at: Int) -> String { " sure ${at / 1048576}:${at % 1048576}" }).join("")}"
 }
 
 // `t`, a type in a declaration, with the declaration's type parameters as

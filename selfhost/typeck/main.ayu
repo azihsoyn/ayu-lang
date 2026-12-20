@@ -33,7 +33,7 @@ pub fn main() with Stdio, Fs, Env {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
-    } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" || stage == "linked" {
+    } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" || stage == "linked" || stage == "built" {
       let t = bodies_at(path, prelude, stage)
       if t != "" {
         print(t)
@@ -84,7 +84,13 @@ fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String wit
 
 // The program at `path` as the later stages take it, with its declarations,
 // or the error that stops it as it is printed.
-pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs {
+pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, false)
+
+// The same without the checks of the standard packages that the verifier has
+// proved: what a build makes code of.
+pub fn built_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, true)
+
+fn linked_with(path: String, prelude: parser.Program, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
   let p = match load(path) {
     Ok(p) => p,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
@@ -98,10 +104,22 @@ pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Arra
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
   let g = declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
-  match link(g, prelude_starts(items)) {
+  let listed = if leave_out { listed_for(g) } else { none_listed() }
+  match link(g, prelude_starts(items), listed) {
     Ok(all) => Ok((g, all)),
     Err(s) => Err(stop_text(s)),
   }
+}
+
+// The proofs of the standard packages in the program.
+fn listed_for(g: Globals) -> Listed with Fs {
+  var paths: Map[String, Bool] = Map.new()
+  for s in g.sigs {
+    if s.decl.package.starts_with("std/") {
+      paths = paths.insert(s.decl.package, true)
+    }
+  }
+  read_listed(paths.keys().to_list(), prelude_text().unwrap_or(""))
 }
 
 // The prelude, or why it cannot be read.
@@ -129,7 +147,7 @@ fn declared(p: parser.Program, prelude: parser.Program) -> String = match declar
 }
 
 // The bodies of `p`, whose functions come before the prelude's.
-fn bodies_of(p: parser.Program, prelude: parser.Program, stage: String) -> String {
+fn bodies_of(p: parser.Program, prelude: parser.Program, stage: String) -> String with Fs {
   match duplicate_test(p) {
     Some(e) => return "error ${e.line}:${e.col}: ${e.message}",
     None => {},
@@ -149,12 +167,13 @@ fn prelude_starts(items: List[parser.Item]) -> Int = items.fold(0, fn(n: Int, it
   }
 })
 
-fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> String = match declare_all(p, prelude) {
+fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> String with Fs = match declare_all(p, prelude) {
   Ok(g) => {
     let prelude_from = prelude_starts(p.items)
     match stage {
       "instances" => dump_instances(g, prelude_from),
-      "linked" => dump_linked(g, prelude_from),
+      "linked" => dump_linked(g, prelude_from, none_listed()),
+      "built" => dump_linked(g, prelude_from, listed_for(g)),
       _ => dump_bodies(g, prelude_from, stage == "all_bodies"),
     }
   },
@@ -278,7 +297,7 @@ test "declarations of derived structs" with Fs {
 }
 
 // The bodies of a program given as text.
-fn bodies(src: String, prelude: parser.Program) -> String = match parser.parse(src) {
+fn bodies(src: String, prelude: parser.Program) -> String with Fs = match parser.parse(src) {
   Ok(p) => bodies_of(p, prelude, "bodies"),
   Err(e) => "error ${e.line}:${e.col}: ${e.message}",
 }

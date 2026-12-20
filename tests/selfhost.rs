@@ -1715,6 +1715,7 @@ fn rust_bodies(path: &Path, stage: &str) -> String {
         match stage {
             "instances" => ayu::typeck::instances(&program),
             "linked" => ayu::typeck::linked(&program),
+            "built" => ayu::typeck::built(&program),
             "counted" => ayu::typeck::counted(&program),
             "ranges" => ayu::typeck::ranges(&program),
             _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
@@ -1771,7 +1772,7 @@ fn every_package() -> String {
     imports.concat()
 }
 
-/// What `stage` (`instances`, `linked`, `counted` or `ranges`) prints of `files`, compared: the
+/// What `stage` (`instances`, `linked`, `built`, `counted` or `ranges`) prints of `files`, compared: the
 /// functions each program comes to run, in whichever order, and their bodies
 /// (in `instances` those of the generic ones).
 fn compare_instances(
@@ -1869,6 +1870,28 @@ fn linked_programs_agree() {
     println!("{same} linked functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(same >= 57500, "only {same} functions agree");
+}
+
+/// The same without the checks of the standard packages that the verifier has
+/// proved (`src/std_proofs.rs` and `selfhost/typeck/proofs.ayu`). Each
+/// package's hash is worked out too: with another, its checks would stay.
+#[test]
+fn proved_checks_agree() {
+    let check = || {
+        with_case_files("built", &[&every_package()], |files| {
+            compare_instances(files, "built")
+        })
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} functions without proved checks agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 2540, "only {same} functions agree");
 }
 
 /// The same once what is borrowed and what moves is decided

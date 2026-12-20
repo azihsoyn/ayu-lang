@@ -5053,11 +5053,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // arguments, now that the body's types are known (a later call may
         // decide what an earlier one needs), and before a type left open
         // is an error: one that more than one impl fits says so.
-        for (fi, args, span) in self.pending.clone() {
-            if let Some((i, app, fit @ Fit::Many(_))) = self.bound_fits(fi, &args) {
+        // Again while that decides more: a call may need what one after it
+        // decides.
+        let calls = self.pending.clone();
+        let mut left = usize::MAX;
+        loop {
+            let mut open = 0;
+            let mut unclear = None;
+            for (fi, args, span) in &calls {
+                let (unmet, undecided) = self.bound_fits(*fi, args);
+                open += undecided;
+                if let Some((i, app, fit @ Fit::Many(_))) = unmet {
+                    unclear.get_or_insert((*fi, args, i, app, fit, *span));
+                }
+            }
+            if open > 0 && open < left {
+                left = open;
+                continue;
+            }
+            if let Some((fi, args, i, app, fit, span)) = unclear {
                 let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
                 return self.bound_error(fi, &args, i, &app, fit, span);
             }
+            break;
         }
         self.finish(&mut body)?;
         for (_, c) in requires
@@ -5131,7 +5149,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
             let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
-            if let Some((i, app, fit)) = self.bound_fits(fi, &args) {
+            if let (Some((i, app, fit)), _) = self.bound_fits(fi, &args) {
                 return self.bound_error(fi, &args, i, &app, fit, span);
             }
             let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
@@ -7090,33 +7108,47 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// Decides what the bounds of `fi` on generic traits say about the type
-    /// arguments `targs` of a call; the first bound that does not hold, and
-    /// how.
-    fn bound_fits(&mut self, fi: usize, targs: &[Ty]) -> Option<(usize, TraitApp, Fit)> {
+    /// arguments `targs` of a call: the first bound that does not hold, and
+    /// how, and the number of bounds that decide nothing yet. One bound may
+    /// decide what another needs, in whatever order the function lists them,
+    /// so they are read again as long as that number falls.
+    fn bound_fits(&mut self, fi: usize, targs: &[Ty]) -> (Option<(usize, TraitApp, Fit)>, usize) {
         let bounds = self.g.sigs[fi].bounds.clone();
-        for (i, traits) in bounds.iter().enumerate() {
-            for b in traits {
-                if self.g.traits[b.trait_].generics.is_empty() {
-                    continue;
-                }
-                let args: Vec<Ty> = b.args.iter().map(|a| self.types.subst(*a, targs)).collect();
-                match self.fit(targs[i], b.trait_, &args) {
-                    Fit::One | Fit::Unknown => {}
-                    fit => {
-                        let args = args.iter().map(|a| self.zonk(*a)).collect();
-                        return Some((
-                            i,
-                            TraitApp {
+        let mut left = usize::MAX;
+        loop {
+            let mut open = 0;
+            let mut unclear = None;
+            for (i, traits) in bounds.iter().enumerate() {
+                for b in traits {
+                    if self.g.traits[b.trait_].generics.is_empty() {
+                        continue;
+                    }
+                    let args: Vec<Ty> =
+                        b.args.iter().map(|a| self.types.subst(*a, targs)).collect();
+                    let fit = self.fit(targs[i], b.trait_, &args);
+                    match fit {
+                        Fit::One => continue,
+                        Fit::Unknown => open += 1,
+                        Fit::No | Fit::Many(_) => {
+                            let never = matches!(fit, Fit::No);
+                            let app = TraitApp {
                                 trait_: b.trait_,
-                                args,
-                            },
-                            fit,
-                        ));
+                                args: args.iter().map(|a| self.zonk(*a)).collect(),
+                            };
+                            if never {
+                                return (Some((i, app, fit)), open);
+                            }
+                            open += 1;
+                            unclear.get_or_insert((i, app, fit));
+                        }
                     }
                 }
             }
+            if open == 0 || open >= left {
+                return (unclear, open);
+            }
+            left = open;
         }
-        None
     }
 
     /// The error for a bound on a generic trait that a call's type argument

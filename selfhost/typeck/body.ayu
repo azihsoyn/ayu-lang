@@ -1260,15 +1260,29 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
   }
   let fitted = check_templates(fx, expect(fx, checked, sig.ret, body, d.body.span)?)?
   var vars = fitted.vars
-  for c in fitted.bounded {
-    let (now, unmet) = bound_fits(fx, vars, c.callee, c.targs)
-    vars = now
-    match unmet {
-      Some(u) => match u.how {
-        FitMany(_) => return unmet_error(fx, vars, c, u),
-        _ => {},
-      },
-      None => {},
+  // Again while that decides more: a call may need what one after it decides.
+  var left = -1
+  var again = true
+  while again {
+    var open = 0
+    var unclear: Option[(Bounded, Unmet)] = None
+    for c in fitted.bounded {
+      let (now, unmet, undecided) = bound_fits(fx, vars, c.callee, c.targs)
+      vars = now
+      open = open + undecided
+      match unmet {
+        Some(u) => match u.how {
+          FitMany(_) if unclear.is_none() => unclear = Some((c, u)),
+          _ => {},
+        },
+        None => {},
+      }
+    }
+    again = open > 0 && (left < 0 || open < left)
+    left = open
+    match unclear {
+      Some((c, u)) if !again => return unmet_error(fx, vars, c, u),
+      _ => {},
     }
   }
   let done = settle_effects(fx, default_messages(fx, with_vars(fitted, vars)))?

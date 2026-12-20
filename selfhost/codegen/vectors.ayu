@@ -1,0 +1,172 @@
+// `map` over an `Array[Float]` or an `Array[Float32]` with a closure of
+// arithmetic alone: sixteen bytes at a time (two Floats, four Float32s), and
+// then the elements left. Each operation is one instruction with one result
+// for a lane as for a single number, so the array is the one that the loop in
+// the prelude makes (`float_map` of `src/codegen.rs`).
+
+import "ir"
+import "typeck"
+import "wasm"
+
+// Whether `e` is arithmetic of `t`s alone. (Not `min` and `max`, whose NaN
+// could have other bits for two numbers than for one.)
+fn arithmetic(e: ir.Expr, t: typeck.Ty) -> Bool = e.ty == t && match e.kind {
+  ir.EFloat(_) => true,
+  ir.ELocal(_) | ir.EMove(_) => !is_it(e, 0),
+  ir.EBinary(op, l, r) => ["+", "-", "*", "/"].contains(op) && arithmetic(l, t) && arithmetic(r, t),
+  ir.EUnary("-", x) => arithmetic(x, t),
+  ir.EOp(name, _, xs) => ["NumSqrt", "NumAbs", "NumFloor", "NumCeil", "NumTrunc"].contains(name) && xs.all(fn(x: ir.Expr) -> Bool { arithmetic(x, t) }),
+  ir.EBlock(Nil, Some(x)) => arithmetic(x, t),
+  _ => false,
+}
+
+// The last expression of a closure's body, after what reads the values that
+// it captured.
+fn result_of_body(f: ir.Fn) -> ir.Expr = match f.body.kind {
+  ir.EBlock(Cons(_, _), Some(last)) => last,
+  _ => f.body,
+}
+
+// The type of the elements, where `f`, compiled for the closure `c`, is such
+// a `map`.
+fn vector_map(p: ir.Program, f: ir.Fn, c: ir.Fn) -> Option[typeck.Ty] {
+  if !f.shared || f.params != 2 || c.params != 2 || !span_name(p, f).starts_with("array_map[") {
+    return None
+  }
+  let t = c.locals.at(1)
+  let floats = fn(a: typeck.Ty) -> Bool { a == typeck.TyAdt(array_type, Cons(t, Nil)) }
+  let one_type = (t == typeck.TyFloat || t == typeck.TyFloat32) && c.ret == t && c.locals.window(1, c.locals.len() - 1).all(fn(l: typeck.Ty) -> Bool { l == t })
+  // (A call in the body is no arithmetic.)
+  if one_type && floats(f.locals.at(0)) && floats(f.ret) && closure_inlinable(c, Array.filled(p.funcs.len(), false)) && arithmetic(result_of_body(c), t) { Some(t) } else { None }
+}
+
+// The locals that the loop has: three i32s, a number for the element and one
+// for each variable of the closure, and a vector.
+fn vector_locals(c: ir.Fn, t: typeck.Ty) -> Array[Int] {
+  let number = if t == typeck.TyFloat32 { wasm.type_f32() } else { wasm.type_f64() }
+  Array.filled(3, wasm.type_i32()).concat(Array.filled(1 + c.locals.len(), number)).push(wasm.type_v128())
+}
+
+// How a number is worked out: of a vector or of one element, in the local
+// `x`, with the variables of the closure from the local `vars` on.
+struct Lanes {
+  single: Bool
+  wide: Bool
+  x: Int
+  vars: Int
+}
+
+// The variable `k` of the closure, in each lane.
+fn captured_in_lanes(c: wasm.Code, k: Int, v: Lanes) -> wasm.Code {
+  let one = c.local_get(v.vars + k - 2)
+  if !v.wide { one } else if v.single { one.f32x4_splat() } else { one.f64x2_splat() }
+}
+
+fn in_lanes(c: wasm.Code, e: ir.Expr, v: Lanes) -> wasm.Code = match e.kind {
+  ir.EFloat(text) if v.wide => {
+    let x = text.to_float().unwrap_or(0.0)
+    let bits = if v.single { float_bits(x.to_float32().to_float(), 23, -149) } else { float_bits(x, 52, -1074) }
+    let both = if v.single { bits.bit_or(bits.shift_left(32)) } else { bits }
+    c.v128_const(both, both)
+  },
+  ir.EFloat(text) => float_const(c, text, e.ty),
+  ir.ELocal(1) | ir.EMove(1) => c.local_get(v.x),
+  ir.ELocal(k) => captured_in_lanes(c, k, v),
+  ir.EMove(k) => captured_in_lanes(c, k, v),
+  ir.EBinary(op, l, r) => {
+    let both = in_lanes(in_lanes(c, l, v), r, v)
+    match (op, v.single, v.wide) {
+      ("+", false, true) => both.f64x2_add(),
+      ("-", false, true) => both.f64x2_sub(),
+      ("*", false, true) => both.f64x2_mul(),
+      (_, false, true) => both.f64x2_div(),
+      ("+", false, false) => both.f64_add(),
+      ("-", false, false) => both.f64_sub(),
+      ("*", false, false) => both.f64_mul(),
+      (_, false, false) => both.f64_div(),
+      ("+", true, true) => both.f32x4_add(),
+      ("-", true, true) => both.f32x4_sub(),
+      ("*", true, true) => both.f32x4_mul(),
+      (_, true, true) => both.f32x4_div(),
+      ("+", true, false) => both.f32_add(),
+      ("-", true, false) => both.f32_sub(),
+      ("*", true, false) => both.f32_mul(),
+      (_, true, false) => both.f32_div(),
+    }
+  },
+  ir.EUnary(_, x) => {
+    let of = in_lanes(c, x, v)
+    match (v.single, v.wide) {
+      (false, true) => of.f64x2_neg(),
+      (false, false) => of.f64_neg(),
+      (true, true) => of.f32x4_neg(),
+      (true, false) => of.f32_neg(),
+    }
+  },
+  ir.EOp(name, _, Cons(x, _)) => {
+    let of = in_lanes(c, x, v)
+    match (name, v.single, v.wide) {
+      ("NumSqrt", false, true) => of.f64x2_sqrt(),
+      ("NumAbs", false, true) => of.f64x2_abs(),
+      ("NumFloor", false, true) => of.f64x2_floor(),
+      ("NumCeil", false, true) => of.f64x2_ceil(),
+      (_, false, true) => of.f64x2_trunc(),
+      ("NumSqrt", false, false) => of.f64_sqrt(),
+      ("NumAbs", false, false) => of.f64_abs(),
+      ("NumFloor", false, false) => of.f64_floor(),
+      ("NumCeil", false, false) => of.f64_ceil(),
+      (_, false, false) => of.f64_trunc(),
+      ("NumSqrt", true, true) => of.f32x4_sqrt(),
+      ("NumAbs", true, true) => of.f32x4_abs(),
+      ("NumFloor", true, true) => of.f32x4_floor(),
+      ("NumCeil", true, true) => of.f32x4_ceil(),
+      (_, true, true) => of.f32x4_trunc(),
+      ("NumSqrt", true, false) => of.f32_sqrt(),
+      ("NumAbs", true, false) => of.f32_abs(),
+      ("NumFloor", true, false) => of.f32_floor(),
+      ("NumCeil", true, false) => of.f32_ceil(),
+      (_, true, false) => of.f32_trunc(),
+    }
+  },
+  ir.EBlock(_, Some(x)) => in_lanes(c, x, v),
+  _ => c.unreachable(),
+}
+
+// The body of `map` for the closure `f`: a new array of as many `t`s. The
+// array and the closure are only read. `first` is the first of its locals.
+fn vector_loop(cx: Cx, c: wasm.Code, f: ir.Fn, t: typeck.Ty, first: Int) -> wasm.Code {
+  let single = t == typeck.TyFloat32
+  let (shift, bytes) = if single { (2, 4) } else { (3, 8) }
+  let (len, out, i, x) = (first, first + 1, first + 2, first + 3)
+  let vars = x + 1
+  let wide = vars + f.locals.len()
+  // What the closure captured, read out of it once.
+  let captured = match f.body.kind {
+    ir.EBlock(xs, Some(_)) => xs.fold(c, fn(now: wasm.Code, e: ir.Expr) -> wasm.Code {
+      match e.kind {
+        ir.ESet(k, v) => match v.kind {
+          ir.ELoad(_, at, _) => load(fetch(cx, now, 1), t, at).local_set(vars + k - 2),
+          _ => now.unreachable(),
+        },
+        _ => now.unreachable(),
+      }
+    }),
+    _ => c,
+  }
+  let result = result_of_body(f)
+  let end = fn(s: wasm.Code) -> wasm.Code { s.local_get(len).i32_const(shift).i32_shl() }
+  let at = fn(s: wasm.Code, array: Int) -> wasm.Code { s.local_get(array).local_get(i).i32_add() }
+  let next = fn(s: wasm.Code, n: Int) -> wasm.Code { s.local_get(i).i32_const(n).i32_add().local_set(i).br(0).end().end() }
+  var s = fetch(cx, captured, 0).i32_load(arr_len).local_tee(len).i64_extend_i32_u().i32_const(shift).call(runtime(cx, "array_alloc")).local_set(out)
+  // A vector at a time, while one is left; `i` counts bytes. (It starts at 0:
+  // this is the whole function, and runs once.)
+  s = end(s.block(wasm.NoValue).loop_(wasm.NoValue).local_get(i).i32_const(16).i32_add()).i32_gt_u().br_if(1)
+  s = at(s, cx.locals.at(0)).v128_load(arr_slots).local_set(wide)
+  s = in_lanes(at(s, out), result, Lanes { single: single, wide: true, x: wide, vars: vars }).v128_store(arr_slots)
+  s = next(s, 16)
+  // The ones left: one Float, up to three Float32s.
+  s = end(s.block(wasm.NoValue).loop_(wasm.NoValue).local_get(i)).i32_ge_u().br_if(1)
+  s = load(at(s, cx.locals.at(0)), t, arr_slots).local_set(x)
+  s = store(in_lanes(at(s, out), result, Lanes { single: single, wide: false, x: x, vars: vars }), t, arr_slots)
+  next(s, bytes).local_get(out).local_get(len).i32_store(arr_len).local_get(out)
+}

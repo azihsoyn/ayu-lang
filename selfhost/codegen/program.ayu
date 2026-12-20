@@ -139,7 +139,11 @@ fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_
 
 fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
-fn context(w: Whole, i: Int) -> Cx {
+// Where the variables of the bodies written in `f` are: after its own.
+fn frames(w: Whole, f: ir.Fn, i: Int, first: Int) -> Frames = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.p, w.inline, e, Cons(i, Nil), first, now) })
+
+// With the types of the locals that the bodies written in it add.
+fn context(w: Whole, i: Int) -> (Cx, Array[Int]) {
   let f = w.p.funcs.at(i)
   // A parameter that takes no place has no local.
   var next = 0
@@ -157,19 +161,21 @@ fn context(w: Whole, i: Int) -> Cx {
     }
   })
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
-  Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0 }
+  let inside = frames(w, f, i, next + scratch_types().len())
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None }
+  (cx, inside.types)
 }
 
 // A function's code. Where it has promises, its body is a function of its
 // own, at `inner`, whose result they look at.
 fn compiled(w: Whole, i: Int, inner: Option[Int]) -> Array[wasm.Function] {
   let f = w.p.funcs.at(i)
-  let cx = context(w, i)
+  let (cx, more) = context(w, i)
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(wasm.no_code(), held)
   let t = type_of(f)
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
-    wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f), code: code, name: name }
+    wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
   }
   let body = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, expr(cx, now, f.body)).end() }
   match (inner, f.result_at) {
@@ -293,6 +299,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     drops: drops,
     statics: collect(fs, slots, bodies.len()),
     sites: sites,
+    inline: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { inlinable(x.1, x.0) }),
   }
   var functions: Array[wasm.Function] = []
   var inside: Array[wasm.Function] = []

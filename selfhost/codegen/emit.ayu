@@ -29,6 +29,8 @@ struct Whole {
   statics: Statics
   // The site of each expression that can fail, by function and number.
   sites: Array[Array[Int]]
+  // Which functions are written in place of their calls (`inline.ayu`).
+  inline: Array[Bool]
 }
 
 // One function's, where the code being written is.
@@ -53,6 +55,11 @@ struct Cx {
   depth: Int
   out: Int
   again: Int
+  // The functions whose bodies this is inside, the innermost first, with
+  // their locals, and the block that a `return` in such a body leaves.
+  within: List[Int]
+  frames: Map[Int, Int]
+  back: Option[Int]
 }
 
 const fail_site: Int = 1
@@ -76,6 +83,9 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   depth: depth,
   out: out,
   again: again,
+  within: cx.within,
+  frames: cx.frames,
+  back: cx.back,
 }
 
 fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
@@ -222,7 +232,10 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     }
   },
   ir.ESet(i, x) => assign(cx, c, i, x),
-  ir.ECall(g, xs) => call(cx, c, e, cx.w.at.at(g), xs),
+  ir.ECall(g, xs) => match if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
+    Some(first) => in_place(cx, c, e, g, xs, first),
+    None => call(cx, c, e, cx.w.at.at(g), xs),
+  },
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.EAlloc(tmp, tag, xs) => make(cx, c, tmp, tag, xs),
   ir.ELoad(x, at, true) if ir.managed(e.ty) => take_field(cx, c, x, at, e.ty),
@@ -276,7 +289,10 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       Some(v) => expr(cx, c, v),
       None => c,
     }
-    drop_owners(cx, now).return_()
+    match cx.back {
+      Some(outside) => now.br(cx.depth - outside),
+      None => drop_owners(cx, now).return_(),
+    }
   },
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse),
   ir.EClosure(g, tmp, xs) => closure(cx, c, g, tmp, xs),
@@ -337,7 +353,40 @@ fn borrowed_read(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
 
 fn call(cx: Cx, c: wasm.Code, e: ir.Expr, target: Int, xs: List[ir.Expr]) -> wasm.Code {
   let given = given(cx, c, e, xs)
-  given.1.fold(given.0.call(target), fn(now: wasm.Code, x: ir.Expr) -> wasm.Code {
+  after_call(cx, given.0.call(target), given.1)
+}
+
+// The body of `g` in place of a call, its variables from the local `first` on.
+fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: Int) -> wasm.Code {
+  let f = cx.w.p.funcs.at(g)
+  let given = given(cx, c, e, xs)
+  var now = given.0
+  for k in 0..f.params {
+    now = now.local_set(first + f.params - 1 - k)
+  }
+  let body = Cx {
+    w: cx.w,
+    f: g,
+    locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
+    tys: f.locals,
+    owners: Array.filled(f.locals.len(), false),
+    borrowed: f.borrowed,
+    kept: Nil,
+    scratch: cx.scratch,
+    reuse: None,
+    depth: cx.depth + 1,
+    out: 0,
+    again: 0,
+    within: Cons(g, cx.within),
+    frames: cx.frames,
+    back: Some(cx.depth + 1),
+  }
+  after_call(cx, expr(body, now.block(block_of(f.ret)), f.body).end(), given.1)
+}
+
+// Drops the arguments that were read for the last time.
+fn after_call(cx: Cx, c: wasm.Code, after: List[ir.Expr]) -> wasm.Code {
+  after.fold(c, fn(now: wasm.Code, x: ir.Expr) -> wasm.Code {
     match x.kind {
       ir.EMove(i) => put(cx, drop_value(cx, fetch(cx, now, i), x.ty).i32_const(0), i),
       _ => now,

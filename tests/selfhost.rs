@@ -2534,6 +2534,11 @@ fn generated_modules_agree() {
         "fn half(n: Int) -> Int\n  requires n >= 2\n  ensures result * 2 == n\n= n / 2\n\npub fn run(n: Int) -> Int {\n  let h = half(n)\n  assert(h != 3)\n  h\n}",
         // Floats: everything but a literal.
         "pub fn run(n: Int) -> Int {\n  let x = n.to_float() / 3.to_float()\n  let y = -x * x + n.to_float().sqrt()\n  let more = if x < y || x >= 2.to_float() { 1000 } else { 0 }\n  (y * 100.to_float()).floor().to_int() + x.max(y).ceil().to_int() + more + [x, y].len()\n}",
+        // Calls written as the body of what they call: in one another, with
+        // an early `return`, an array that is lent, a failure inside, and
+        // a function that calls itself.
+        "fn digit(c: Int) -> Int {\n  if c < 0 || c > 9 {\n    return -1\n  }\n  c * 2\n}\n\nfn two(a: Int, b: Int) -> Int {\n  let x = digit(a)\n  let y = digit(digit(b))\n  if x < 0 || y < 0 { -1 } else { x * 100 + y }\n}\n\nfn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n\npub fn run(n: Int) -> Int = two(n, digit(n / 3)) + two(digit(1), n) * 1000 + fib(n)",
+        "fn pair(xs: Array[Int], i: Int) -> Int = xs.at(i) * 10 + xs.at(i + 1)\n\npub fn run(n: Int) -> Int {\n  let xs = [4, 5, 6, 7].push(n)\n  var sum = 0\n  for i in 0..n {\n    sum = sum + pair(xs, i)\n  }\n  sum + pair(xs, 0) * xs.len()\n}",
         // A way out of a loop and of a match, with values still held.
         "fn first(xs: List[String], n: Int) -> Option[String] {\n  var rest = xs\n  while true {\n    match rest {\n      Cons(x, more) if x.len() > n => return Some(\"${x}!\"),\n      Cons(_, more) => {\n        rest = more\n      },\n      Nil => break,\n    }\n  }\n  None\n}\n\npub fn run(n: Int) -> Int with Stdio {\n  let found = first([\"a\", \"bbb\", \"ccccc\"].to_list(), n)\n  print(found.unwrap_or(\"none\"))\n  found.map(fn(s: String) -> Int { s.len() }).unwrap_or(0)\n}",
     ];

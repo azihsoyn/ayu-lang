@@ -9322,9 +9322,12 @@ impl Ctx<'_> {
                 }
                 s.call(self.str_base + str_op_index(*op));
             }
-            // A part of a constant laid out as a static object.
+            // A part of a constant, or a cell that is always the same, laid out
+            // as a static object. (Not where memory waits to be used again:
+            // the value is made in that.)
             TExprKind::Alloc { .. } | TExprKind::ArrayOp(ArrayOp::New, ..)
-                if let Some(at) = self.strings.statics.get(&(e as *const TExpr as usize)) =>
+                if self.reuse.is_none()
+                    && let Some(at) = self.strings.statics.get(&(e as *const TExpr as usize)) =>
             {
                 s.i32_const(*at as i32);
                 if self.types.is_word(e.ty) {
@@ -13093,6 +13096,47 @@ struct StaticLayout<'a> {
 }
 
 impl StaticLayout<'_> {
+    /// Lays out the cells that `e` makes for variants of a word (see
+    /// [`crate::types::Word`]) whose field is a `Bool`, a `Char` or an `Int`
+    /// literal: `cells` has those there are, by tag and field.
+    fn word_cells(&mut self, e: &TExpr, cells: &mut HashMap<(i32, i64), u32>) {
+        let types = &self.program.types;
+        if let TExprKind::Alloc {
+            tag: Some(tag),
+            fields,
+            ..
+        } = &e.kind
+            && let [x] = &fields[..]
+            && let Some(w) = types.word(e.ty)
+            && *tag != w.int
+            && *tag != w.float
+            && let Some(field) = match x.kind {
+                TExprKind::Bool(b) => Some(StaticValue::I32(b as u32)),
+                TExprKind::Char(c) => Some(StaticValue::I32(c)),
+                TExprKind::Int(n) => Some(StaticValue::I64(n)),
+                _ => None,
+            }
+        {
+            let key = match field {
+                StaticValue::I64(n) => (*tag, n),
+                StaticValue::I32(n) => (*tag, n as i64),
+                _ => unreachable!("a literal of those types"),
+            };
+            match cells.get(&key) {
+                Some(at) => {
+                    self.exprs.insert(e as *const TExpr as usize, *at);
+                }
+                None => {
+                    let mut object = Vec::new();
+                    StaticValue::I32(*tag as u32).bytes(&mut object, ENUM_HEADER as usize);
+                    field.bytes(&mut object, SLOT as usize);
+                    cells.insert(key, self.object(e, object));
+                }
+            }
+        }
+        crate::typeck::for_each_child_ref(e, &mut |c| self.word_cells(c, cells));
+    }
+
     /// The value of constant `i`, laid out if it is not yet.
     fn func(&mut self, i: usize) -> Option<StaticValue> {
         if let Some(v) = self.funcs.get(&i) {
@@ -13492,6 +13536,16 @@ impl Strings {
             for (i, f) in program.funcs.iter().enumerate() {
                 if f.constant && f.params.is_empty() && live[i] {
                     lay.func(i);
+                }
+            }
+            // And the cells of values held in a word that are the same each
+            // time (`Bool(true)` of `json.Value`), one for all that are equal.
+            let mut cells = HashMap::new();
+            for (f, _) in program.funcs.iter().zip(live).filter(|(_, live)| **live) {
+                for e in std::iter::once(&f.body)
+                    .chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+                {
+                    lay.word_cells(e, &mut cells);
                 }
             }
         }

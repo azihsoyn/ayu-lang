@@ -2533,6 +2533,46 @@ pub fn run(n: Int) -> Int with Stdio {
   sum
 }
 "#,
+        // Cells that are the same each time are one static object.
+        r#"enum V derives Eq { Nil0, I(Int), F(Float), B(Bool), C(Char), S(String), L(Array[V]) }
+
+const fixed: Array[V] = [B(true), C('x'), B(false)]
+
+fn show(v: V) -> String = match v {
+  Nil0 => "nil"
+  I(n) => "i${n}"
+  F(x) => "f${x}"
+  B(b) => "b${b}"
+  C(c) => "c${c}"
+  S(s) => "s${s}"
+  L(xs) => "[" + xs.map(show).join(" ") + "]"
+}
+
+fn flip(v: V) -> V = match v {
+  B(b) => if b { B(false) } else { B(true) }
+  C(c) => if c == 'x' { C('y') } else { B(true) }
+  S(s) => if s.len() > 2 { C('x') } else { B(s == "a1") }
+  other => other
+}
+
+fn is(b: Bool) -> V = B(b)
+
+fn round(n: Int) -> String {
+  var v = if n % 3 == 0 { B(true) } else if n % 3 == 1 { S("a" + n.to_string()) } else { is(n % 2 == 0) }
+  let kept = [v, v]
+  for _ in 0..5 { v = flip(v) }
+  show(L([v, B(true), B(false), C('x'), C('y'), Nil0])) + show(L(kept)) + show(L(fixed.map(flip))) + " ${v == B(true)} ${is(true) == B(true)} ${B(true) == B(false)}"
+}
+
+pub fn run(n: Int) -> Int with Stdio {
+  print(round(n))
+  var sum = 0
+  for i in 0..n {
+    sum = sum + round(i % 12).len()
+  }
+  sum
+}
+"#,
         &apart,
         &own,
     ];

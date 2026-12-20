@@ -173,20 +173,67 @@ fn let_go_shared(c: wasm.Code, object: Int) -> wasm.Code {
   count(static).i32_const(1).i32_atomic_rmw_sub(hdr_rc).i32_const(1).i32_gt_s().if_(wasm.NoValue).return_().end()
 }
 
+// Writes the count of the object in local `object`, which is in `count`, less
+// one.
+fn one_less(c: wasm.Code, object: Int, count: Int) -> wasm.Code = c.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc)
+
+// Drops a field of a struct or a tuple, whose address is on the stack. A text
+// that others hold too (a field's name, which the objects of a JSON text
+// share) is counted down here, without a call; a static one, whose count is
+// below 0, stays as it is. `text` and `count` are scratch.
+fn drop_field(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, text: Int, count: Int) -> wasm.Code {
+  let is_text = match t {
+    typeck.TyStr => true,
+    _ => false,
+  }
+  if !is_text || d.shared.is_some() {
+    return c.i32_load(offset).call(drop_number(d, t))
+  }
+  let held = c.i32_load(offset).local_tee(text).if_(wasm.NoValue).local_get(text).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
+  let last = held.i32_const(1).i32_eq().if_(wasm.NoValue).local_get(text).call(drop_number(d, t)).else_()
+  one_less(last.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue), text, count).end().end().end()
+}
+
+// The counted fields of `t`, with where they are, if an array of it drops its
+// elements in its own loop, without a call for each: if it is a struct or a
+// tuple that is always in a page and has no field of its own type.
+fn dropped_inside(g: typeck.Globals, d: Drops, t: typeck.Ty) -> Option[Array[(Int, typeck.Ty)]] {
+  let own = key_of(t)
+  if d.shared.is_some() || d.marks.contains(own) {
+    return None
+  }
+  match cases_of(g, t) {
+    Cons((tag, fields), Nil) if ir.field_base(tag) + ir.slot() * fields.len() <= paged_max && !fields.any(fn(x: typeck.Ty) -> Bool { key_of(x) == own }) => {
+      let placed = fields.to_array().enumerate().map(fn(x: (Int, typeck.Ty)) -> (Int, typeck.Ty) { (ir.field_base(tag) + ir.slot() * x.0, x.1) })
+      Some(placed.filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) }))
+    },
+    _ => None,
+  }
+}
+
+// Drops the struct or the tuple whose address is on the stack, as its own
+// drop function does, for an array's loop. The locals are scratch.
+fn drop_inside(d: Drops, c: wasm.Code, fields: Array[(Int, typeck.Ty)], item: Int, count: Int, page: Int, text: Int) -> wasm.Code {
+  let open = c.local_set(item).block(wasm.NoValue).local_get(item).i32_eqz().br_if(0)
+  let counted = open.local_get(item).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count).i32_const(1).i32_ne().if_(wasm.NoValue)
+  let last = one_less(counted.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue), item, count).end().br(1).end()
+  let empty = fields.fold(last, fn(s: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { drop_field(d, s.local_get(item), x.1, x.0, text, count) })
+  free_object(empty, true, item, count, page).end()
+}
+
 // The function that drops one reference to a `t`: at the last, what the
 // object holds is dropped and its memory freed. The last field of the
 // object's own type (the tail of a list) is dropped by looping, so that a
 // long list does not exhaust the stack.
 fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
   let (object, count, next, kind, page) = (0, 1, 2, 3, 4)
-  let at = 5
+  let (text, item, at) = (5, 6, 7)
   let again = holds_itself_last(g, t)
   var c = wasm.no_code()
   if again {
     c = c.loop_(wasm.NoValue)
   }
   c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
-  let one_less = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc) }
   let counted = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count) }
   if d.shared.is_some() {
     c = let_go_shared(c, object).i32_const(0).local_set(next)
@@ -194,13 +241,13 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
     // Static objects are as common as others (the `Nil` at the end of each
     // list, the leaves of a tree): they are asked for first.
     c = counted(c).i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
-    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).return_().end()
+    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue), object, count).return_().end()
     c = c.i32_const(0).local_set(next)
   } else {
     // Most objects have one reference: one test for those. Of the others, a
     // static one has a count below 0, which stays.
     c = counted(c).i32_const(1).i32_ne().if_(wasm.NoValue)
-    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).end().return_().end()
+    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue), object, count).end().return_().end()
   }
   var paged = false
   match t {
@@ -211,7 +258,11 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       if ir.managed(x) {
         c = c.i32_const(0).local_set(kind).block(wasm.NoValue).loop_(wasm.NoValue)
         c = c.local_get(kind).local_get(object).i32_load(arr_len).i32_ge_u().br_if(1)
-        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots).call(drop_number(d, x))
+        c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add().i32_load(arr_slots)
+        c = match dropped_inside(g, d, x) {
+          Some(fields) => drop_inside(d, c, fields, item, count, page, text),
+          None => c.call(drop_number(d, x)),
+        }
         c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
       }
     },
@@ -228,7 +279,9 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       let cases = cases_of(g, t)
       let own = key_of(t)
       paged = !cases.is_empty() && cases.all(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { ir.field_base(x.0) + ir.slot() * x.1.len() <= paged_max })
-      if cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { x.0.is_some() }) {
+      // (A struct, or an enum of one variant, as a tuple is, has no other.)
+      let one = cases.len() == 1
+      if !one && cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { x.0.is_some() }) {
         c = c.local_get(object).i32_load(0).local_set(kind)
       }
       // The variants that hold something, each tested in the `else` of the
@@ -238,18 +291,25 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         let held = fields.to_array().enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) })
         if !held.is_empty() {
           match tag {
-            Some(n) => {
+            Some(n) if !one => {
               if tested > 0 {
                 c = c.else_()
               }
               tested = tested + 1
               c = c.local_get(kind).i32_const(n).i32_eq().if_(wasm.NoValue)
             },
-            None => {},
+            _ => {},
           }
           for (n, (i, x)) in held.enumerate() {
-            c = c.local_get(object).i32_load(ir.field_base(tag) + ir.slot() * i)
-            c = if n + 1 == held.len() && key_of(x) == own { c.local_set(next) } else { c.call(drop_number(d, x)) }
+            let offset = ir.field_base(tag) + ir.slot() * i
+            c = c.local_get(object)
+            c = if n + 1 == held.len() && key_of(x) == own {
+              c.i32_load(offset).local_set(next)
+            } else if one {
+              drop_field(d, c, x, offset, text, count)
+            } else {
+              c.i32_load(offset).call(drop_number(d, x))
+            }
           }
         }
       }
@@ -273,7 +333,7 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
   if again {
     c = c.local_get(next).local_set(object).br(0).end()
   }
-  let locals = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()]
+  let locals = Array.filled(6, wasm.type_i32())
   let is_chan = match t {
     typeck.TyAdt(a, _) => a == chan_type,
     _ => false,

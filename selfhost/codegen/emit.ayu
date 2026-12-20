@@ -45,6 +45,11 @@ struct Whole {
   // The level that each function writes logs from, if it says so; none has
   // one in a program that never asks.
   logs: Array[Option[Int]]
+  // The global that says whether this is a debug run, if code reads it.
+  debug: Int
+  // The globals that hold the value of `run case(v)` while the case runs, by
+  // the type of their values.
+  cells: Map[Int, Int]
 }
 
 // One function's, where the code being written is.
@@ -423,7 +428,14 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     })
     fail(cx, now, e).end()
   },
+  ir.EDebug => c.global_get(cx.w.debug),
   ir.EHole(_) => fail(cx, c, e),
+  ir.ECaseRun(_, i, value) => run_case(cx, c, i, value),
+  // The case's own reference to the value that `run case` keeps.
+  ir.ECaseValue => match case_cell(cx.w, e.ty) {
+    Some(cell) => dup(cx, c.global_get(cell), e.ty),
+    None => c,
+  },
   // (`missing` has turned these down.)
   _ => c.unreachable(),
 }

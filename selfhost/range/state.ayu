@@ -84,13 +84,14 @@ fn tracked(c: Known, l: Int) -> Bool = !c.hidden.at(l)
 
 // Whether a condition writes no local, so that each local it compares still
 // holds, once it ran, the value it compared.
-fn pure(e: ir.Expr) -> Bool {
-  let itself = match e.kind {
-    ir.EInt(_) | ir.EBool(_) | ir.EChar(_) | ir.EFloat(_) | ir.EStr(_) | ir.EUnit | ir.ELocal(_) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.ECall(_, _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
-    ir.EBuiltin(name, _) => !host_reads(name),
-    _ => false,
+fn pure(e: ir.Expr) -> Bool = !ir.has(e, may_write)
+
+fn may_write(e: ir.Expr) -> Bool {
+  match e.kind {
+    ir.EInt(_) | ir.EBool(_) | ir.EChar(_) | ir.EFloat(_) | ir.EStr(_) | ir.EUnit | ir.ELocal(_) | ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.ECall(_, _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => false,
+    ir.EBuiltin(name, _) => host_reads(name),
+    _ => true,
   }
-  itself && ir.over(e, true, fn(all: Bool, x: ir.Expr) -> Bool { all && pure(x) })
 }
 
 // What the Rust compiler has kinds of expression of their own for.

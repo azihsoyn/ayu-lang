@@ -38,9 +38,11 @@ pub fn main() with Stdio, Fs, Env {
     Ok(p) => p,
     Err(e) => return print(e),
   }
-  for path in args() {
+  // (After `--tests`, with their tests.)
+  let tests = args().contains("--tests")
+  for path in args().filter(fn(a: String) -> Bool { a != "--tests" }) {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(without_tests(ir.lower(g, linked))))),
+      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(if tests { ir.lower(g, linked) } else { without_tests(ir.lower(g, linked)) }))),
       Err(e) => Err(e),
     }
     match made {

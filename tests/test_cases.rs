@@ -182,7 +182,7 @@ test \"lists\" with Stdio {
 
 #[test]
 fn each_case_and_its_case_are_exports_the_cases_section_lists() {
-    let wasm = ayu::compile_tests(BILLING).unwrap();
+    let wasm = common::tests_wasm(BILLING);
     let mut exports = Vec::new();
     let mut section = None;
     for payload in wasmparser::Parser::new(0).parse_all(&wasm) {

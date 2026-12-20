@@ -122,8 +122,10 @@ fn growth_name(e: parser.Expr) -> Option[String] = match e.kind {
   _ => None,
 }
 
-// Checks a `cost`, which `ayu test` measures: it is no condition.
-fn check_cost(d: parser.FnDecl, c: parser.Contract) -> Result[(), Stop] {
+// Reads a `cost`, which `ayu test` measures, as it is no condition: the
+// constructor of the prelude's `Growth`, and the parameter that gives the
+// size.
+fn cost_of(d: parser.FnDecl, c: parser.Contract) -> Result[(String, String), Stop] {
   let (lets, growth) = match c.expr.kind {
     parser.EBlock(parser.Block { stmts, tail: Some(growth), span: _ }) => (stmts, growth),
     _ => return todo("a `cost` without its growth"),
@@ -160,21 +162,22 @@ fn check_cost(d: parser.FnDecl, c: parser.Contract) -> Result[(), Stop] {
       _ => false,
     }
   }
-  let known = match growth.kind {
-    parser.EBinary("*", a, b) => is(a) && is(b) || is(a) && log(b) || log(a) && is(b),
-    _ => constant || is(growth) || log(growth),
-  }
-  if !known {
-    return wrong(growth.span, "`cost` is one of 1, log(n), n, n * log(n) and n * n, of one size n")
+  let grows = match growth.kind {
+    parser.EInt(1) => "GrowsConstant",
+    parser.EBinary("*", a, b) if is(a) && is(b) => "GrowsQuadratic",
+    parser.EBinary("*", a, b) if is(a) && log(b) || log(a) && is(b) => "GrowsNLogN",
+    _ if is(growth) => "GrowsLinear",
+    _ if log(growth) => "GrowsLog",
+    _ => return wrong(growth.span, "`cost` is one of 1, log(n), n, n * log(n) and n * n, of one size n"),
   }
   let (param, len, at) = match size {
     Some((_, param, len, at)) => (param, len, at),
     None => {
       if constant {
-        if d.params.any(fn(p: parser.Param) -> Bool { sized(p.ty).is_some() }) {
-          return Ok(())
+        return match d.params.find(fn(p: parser.Param) -> Bool { sized(p.ty).is_some() }) {
+          Some(p) => Ok((grows, p.name)),
+          None => wrong(c.span, "`cost 1` needs a parameter of type Int, or an array, a list or a string, to grow"),
         }
-        return wrong(c.span, "`cost 1` needs a parameter of type Int, or an array, a list or a string, to grow")
       }
       if !d.params.any(fn(p: parser.Param) -> Bool { p.name == n }) {
         return wrong(growth.span, "'${n}' is not a parameter; name the size with `where ${n} = ...`")
@@ -184,7 +187,7 @@ fn check_cost(d: parser.FnDecl, c: parser.Contract) -> Result[(), Stop] {
   }
   let kind = d.params.find(fn(p: parser.Param) -> Bool { p.name == param }).and_then(fn(p: parser.Param) -> Option[Bool] { sized(p.ty) })
   if kind == Some(len) {
-    Ok(())
+    Ok((grows, param))
   } else if len {
     wrong(at, "len() is the size of an array, a list or a string")
   } else {

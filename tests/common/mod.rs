@@ -13,6 +13,12 @@ pub fn wasm(src: &str) -> Vec<u8> {
     wasm
 }
 
+/// The module of `src` with its tests, as `ayu test` makes it.
+pub fn tests_wasm(src: &str) -> Vec<u8> {
+    by_named_compiler(src, &["--tests", "--trace"])
+        .unwrap_or_else(|| ayu::compile_tests(src).unwrap_or_else(|e| panic!("compile error: {e}")))
+}
+
 /// The module of `src` by the compiler that `TEST_AYU_COMPILER` names, if it
 /// does: the one written in Ayu, as a program of its own (`ayu build
 /// selfhost/codegen --exe -o <file>`). So every test that makes its module
@@ -180,7 +186,7 @@ pub fn f(x: Int) -> Int = abs(x)
 pub use ayu::runtime::{TestResult, run_tests, test_names};
 
 pub fn tests(src: &str) -> Vec<TestResult> {
-    let wasm = ayu::compile_tests(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = tests_wasm(src);
     wasmparser::validate(&wasm).expect("generated module must validate");
     run_tests(&wasm, "")
 }
@@ -754,7 +760,7 @@ test "interleaving" with Spawn, Stdio {
 "#;
 
 pub fn scheduled(filter: &str, seed: u64, explore: u64) -> TestResult {
-    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let wasm = tests_wasm(SCHEDULED);
     let mut results = ayu::runtime::run_tests_with(
         &wasm,
         filter,
@@ -769,7 +775,7 @@ pub fn scheduled(filter: &str, seed: u64, explore: u64) -> TestResult {
 }
 
 pub fn systematic(filter: &str, preemptions: u32) -> TestResult {
-    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let wasm = tests_wasm(SCHEDULED);
     let mut results = ayu::runtime::run_tests_with(
         &wasm,
         filter,

@@ -35,7 +35,7 @@ fn check_contracts(fx: Fx, st: St) -> Result[(St, List[(String, TExpr)], Option[
   for c in d.contracts {
     if c.kind == "cost" {
       // Measured by `ayu test`, not a condition.
-      check_cost(d, c)?
+      let _ = cost_of(d, c)?
       continue
     }
     let after_it = c.kind != "requires"

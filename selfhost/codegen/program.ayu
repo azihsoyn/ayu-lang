@@ -130,12 +130,15 @@ fn shift_name(op: String) -> String = match op {
 // its tree, as the program writes it.
 fn conditions_of(p: ir.Program, f: ir.Fn) -> List[(Int, String)] = match declared(p, f) {
   Some(decl) => {
-    let of = fn(kind: String, trees: List[ir.Expr]) -> List[(Int, String)] {
-      decl.contracts.filter(fn(c: parser.Contract) -> Bool { c.kind == kind }).zip(trees).map(fn(x: (parser.Contract, ir.Expr)) -> (Int, String) {
-        (x.1.id, "${kind}\t${name_of(p, f)}\t${x.0.span.line}\t${x.0.span.col}\t${on_one_line(x.0.text)}\n")
+    let written = fn(kind: String) -> List[parser.Contract] { decl.contracts.filter(fn(c: parser.Contract) -> Bool { c.kind == kind }) }
+    let of = fn(contracts: List[parser.Contract], trees: List[ir.Expr]) -> List[(Int, String)] {
+      contracts.zip(trees).map(fn(x: (parser.Contract, ir.Expr)) -> (Int, String) {
+        (x.1.id, "${x.0.kind}\t${name_of(p, f)}\t${x.0.span.line}\t${x.0.span.col}\t${on_one_line(x.0.text)}\n")
       })
     }
-    of("ensures", f.promises).fold(of("requires", f.needs), fn(all: List[(Int, String)], x: (Int, String)) -> List[(Int, String)] { all.append(x) })
+    // (Those of `same as` are there in a test only.)
+    let promises = written("same").fold(written("ensures"), fn(all: List[parser.Contract], c: parser.Contract) -> List[parser.Contract] { all.append(c) })
+    of(promises, f.promises).fold(of(written("requires"), f.needs), fn(all: List[(Int, String)], x: (Int, String)) -> List[(Int, String)] { all.append(x) })
   },
   None => Nil,
 }

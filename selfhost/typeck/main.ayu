@@ -113,7 +113,11 @@ fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Boo
     Some(e) => return Err("error ${e.line}:${e.col}: ${e.message}"),
     None => {},
   }
-  let items = match lower_tests(p.items) {
+  let testing = match how {
+    Testing => true,
+    _ => false,
+  }
+  let items = match lower_tests(if testing { with_own_tests(p.items) } else { p.items }) {
     Ok(items) => items,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
@@ -124,7 +128,7 @@ fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Boo
     Err(s) => return Err(stop_text(s)),
   }
   if !all.any(fn(f: Linked) -> Bool { shows_personal(g, f) }) {
-    return Ok((g, all))
+    return Ok((g, if testing { all.map(compared) } else { all }))
   }
   // The elements that show a `PII` say so (`marks.ayu`), and then the
   // program is checked again.
@@ -133,13 +137,31 @@ fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Boo
     Err(s) => return Err(stop_text(s)),
   }
   if !lacks_marks(items, at) {
-    return Ok((g, all))
+    return Ok((g, if testing { all.map(compared) } else { all }))
   }
   let again = declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?
   match link(again, prelude_starts(items), listed) {
-    Ok(all) => Ok((again, all)),
+    Ok(all) => Ok((again, if testing { all.map(compared) } else { all })),
     Err(s) => Err(stop_text(s)),
   }
+}
+
+// `f` with what `same as` says among what it ensures: only a test runs both
+// functions.
+fn compared(f: Linked) -> Linked = Linked {
+  name: f.name,
+  owner: f.owner,
+  closure: f.closure,
+  root: f.root,
+  shared: f.shared,
+  params: f.params,
+  locals: f.locals,
+  named: f.named,
+  ret: f.ret,
+  contracts: f.contracts.map(fn(c: (String, TExpr)) -> (String, TExpr) { if c.0 == "same" { ("ensures", c.1) } else { c } }),
+  result_at: f.result_at,
+  body: f.body,
+  sure: f.sure,
 }
 
 // The proofs of the standard packages in the program.

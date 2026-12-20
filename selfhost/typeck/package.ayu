@@ -135,9 +135,11 @@ struct Loader {
 }
 
 // What a program is loaded for: a page has its updates derived
-// (`selfhost/updates`), and may count what they cost.
+// (`selfhost/updates`), and may count what they cost; the tests have those
+// that `ayu test` writes itself (`own_tests.ayu`).
 pub enum Build {
   Plain
+  Testing
   Page
   CountingPage
 }
@@ -188,6 +190,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   } else {
     match l.how {
       Plain => None,
+      Testing => None,
       Page => Some(updates.add(written, now.items, false)),
       CountingPage => Some(updates.add(written, now.items, true)),
     }
@@ -213,6 +216,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
 
 fn is_plain(how: Build) -> Bool = match how {
   Plain => true,
+  Testing => true,
   Page => false,
   CountingPage => false,
 }

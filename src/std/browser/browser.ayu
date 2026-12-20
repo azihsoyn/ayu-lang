@@ -93,6 +93,8 @@ pub opaque enum Cmd[M] {
   Focus(String)
   // Scroll the element with this `id` into view.
   ScrollTo(String)
+  // Put what the form with this `id` holds back to what `view` draws.
+  Reset(String)
   // A timer or a call of the request of this name, in place of the one it
   // waits for.
   Named(String, Cmd[M])
@@ -111,6 +113,7 @@ impl[M: Eq] Eq for Cmd[M] {
     (Go(a, x), Go(b, y)) => a == b && x == y
     (Focus(a), Focus(b)) => a == b
     (ScrollTo(a), ScrollTo(b)) => a == b
+    (Reset(a), Reset(b)) => a == b
     (Named(a, x), Named(b, y)) => a == b && x == y
     (Cancel(a), Cancel(b)) => a == b
     _ => false
@@ -128,6 +131,7 @@ impl[M: Show] Show for Cmd[M] {
     Go(path, true) => "Replace(${path.shown()})"
     Focus(id) => "Focus(${id.shown()})"
     ScrollTo(id) => "ScrollTo(${id.shown()})"
+    Reset(id) => "Reset(${id.shown()})"
     Named(name, cmd) => "request(${name.shown()}).${cmd}"
     Cancel(name) => "request(${name.shown()}).Cancel"
   }
@@ -183,6 +187,18 @@ pub fn focus[M](id: String) -> Cmd[M] = Focus(id)
 /// Where there is no such element nothing happens, and the browser's console
 /// says so.
 pub fn scroll_to[M](id: String) -> Cmd[M] = ScrollTo(id)
+
+/// A command that puts the form of the app whose `id` is `id` back as `view`
+/// draws it: what was typed, checked and picked in it is gone. An input with a
+/// `value` has that again, and any other is empty. For a form read when it is
+/// sent (`ayu:onform`), once what it held is saved:
+///
+///   Saved(Ok(_)) => (m, [browser.reset("new-user")])
+///
+/// Sending a form does not do it, so what was typed is still there when the
+/// save fails. The page is drawn first, as for `focus`. Where there is no such
+/// form nothing happens, and the browser's console says so.
+pub fn reset[M](id: String) -> Cmd[M] = Reset(id)
 
 /// A command that calls `endpoint` of the page's own server with `req`
 /// (SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
@@ -550,6 +566,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       Go(path, true) => dom_emit("replace", path)
       Focus(id) => dom_emit("focus", id)
       ScrollTo(id) => dom_emit("scroll", id)
+      Reset(id) => dom_emit("reset", id)
       // Done above; and only a timer or a call is a request's.
       Cancel(_) => {}
       Named(_, _) => {}

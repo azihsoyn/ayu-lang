@@ -845,3 +845,178 @@ console.log(lines.join("\n"));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const RESET: &str = r#"
+import "std/browser"
+import "std/html"
+
+struct Model derives Eq, Show {
+  city: String
+  news: Bool
+}
+
+enum Msg derives Eq, Show {
+  Moved
+  Saved
+  Lost
+}
+
+fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
+  Moved => (Model { city: "Osaka", news: !m.news }, [])
+  Saved => (m, [browser.reset("new \"user\"")])
+  Lost => (m, [browser.reset("outside"), browser.reset("title")])
+}
+
+fn view(m: Model) -> html.Html[Msg] =
+  <div>
+    <h1 id="title">Users</h1>
+    <button onclick=${Moved}>move</button>
+    <button onclick=${Saved}>save</button>
+    <button onclick=${Lost}>lost</button>
+    <form id=${"new \"user\""}>
+      <input name="reset" aria-label="Name"/>
+      <input name="country" aria-label="Country" value="Japan"/>
+      <input name="elements" aria-label="City" value=${m.city}/>
+      <input name="terms" type="checkbox" aria-label="Terms" checked="true"/>
+      <input name="news" type="checkbox" aria-label="News" checked=${m.news}/>
+    </form>
+  </div>
+
+pub fn main() -> browser.App[Model, Msg] with Dom =
+  browser.program((Model { city: "Tokyo", news: true }, []), update, view)
+
+test "putting a form back is a value" {
+  let (_, cmds) = update(Model { city: "", news: false }, Saved)
+  assert_eq(cmds, [browser.reset("new \"user\"")])
+  assert(cmds != [browser.reset("other")])
+  assert(cmds != [browser.focus("new \"user\"")])
+  assert_eq("${cmds}", "[Reset(\"new \\\"user\\\"\")]")
+}
+"#;
+
+/// Elsewhere, a form put back forgets the values the page set as properties,
+/// and an input named "reset" or "elements" hides the form's own.
+#[test]
+fn a_form_put_back_is_as_the_page_draws_it() {
+    let dir = std::env::temp_dir().join(format!("ayu-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("reset.ayu");
+    std::fs::write(&app, RESET).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("1 passed"), "{out}{err}");
+    let (page, _) = RESET.split_once("\ntest \"").unwrap();
+    std::fs::write(&app, page).unwrap();
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    for vdom in [false, true] {
+        let out = dir.join(if vdom { "vdom" } else { "web" });
+        let mut args = vec![
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ];
+        if vdom {
+            args.push("--vdom");
+        }
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        assert!(!err.contains("not derived"), "{err}");
+        // The page is drawn into the stand-in for the DOM, given a form whose
+        // `reset` knows attributes alone and whose inputs hide its own names,
+        // as a browser's does.
+        std::fs::write(
+            out.join("drive.mjs"),
+            r##"
+import { start } from "./ayu.js";
+import { document, mount as element } from "./dom.js";
+import { readFileSync } from "node:fs";
+const lines = [];
+console.warn = (text) => lines.push(`warned: ${text}`);
+globalThis.document = document;
+globalThis.CSS = { escape: (s) => s.replace(/["\\]/g, "\\$&") };
+const all = (n) => [n, ...n.childNodes.flatMap(all)];
+const id = (n) => n.id ?? n.getAttribute("id");
+globalThis.window = {
+  HTMLFormElement: class {
+    static [Symbol.hasInstance](n) { return n.tag === "form"; }
+    get elements() { return all(this).filter((n) => n.tag === "input"); }
+    reset() {
+      for (const n of all(this).filter((n) => n.tag === "input")) {
+        n.value = n.getAttribute("value") ?? "";
+        n.checked = n.getAttribute("checked") != null;
+      }
+    }
+  },
+};
+const body = element();
+const outside = document.createElement("form");
+outside.setAttribute("id", "outside");
+body.appendChild(outside);
+const mount = element();
+body.appendChild(mount);
+Object.assign(Object.getPrototypeOf(mount), {
+  querySelector(selector) {
+    const wanted = JSON.parse(selector.match(/^\[id=(".*")\]$/)[1]);
+    return all(this).slice(1).find((n) => n.tag && id(n) === wanted) ?? null;
+  },
+  addEventListener(kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); },
+});
+await start(readFileSync(new URL("./reset.wasm", import.meta.url)), mount);
+const form = all(mount).find((n) => n.tag === "form");
+const inputs = all(form).filter((n) => n.tag === "input");
+form.reset = inputs[0];
+form.elements = inputs[2];
+const click = (n) => {
+  const target = all(mount).filter((n) => n.tag === "button")[n];
+  for (let at = target; at; at = at.parentNode) {
+    for (const f of at.heard?.click ?? []) f({ target, currentTarget: at, preventDefault() {} });
+  }
+};
+const say = (what) => lines.push(`${what}: ${inputs.map((n, i) => (i < 3 ? n.value ?? "" : Boolean(n.checked))).join(" | ")}`);
+const fill = () => {
+  for (const n of inputs.slice(0, 3)) n.value = "typed";
+  inputs[3].checked = false;
+  inputs[4].checked = !inputs[4].checked;
+};
+fill();
+click(1);
+say("saved");
+click(0);
+fill();
+click(1);
+say("moved, and saved");
+click(2);
+console.log(lines.join("\n"));
+"##,
+        )
+        .unwrap();
+        let node = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&node.stdout);
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            [
+                "saved:  | Japan | Tokyo | true | true",
+                "moved, and saved:  | Japan | Osaka | true | false",
+                "warned: browser.reset: the app shows no element with the id \"outside\"",
+                "warned: browser.reset: the element with the id \"title\" is not a form",
+            ],
+            "vdom {vdom}: {}",
+            String::from_utf8_lossy(&node.stderr)
+        );
+        assert!(node.status.success(), "{:?}", node);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

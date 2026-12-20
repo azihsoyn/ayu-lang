@@ -773,7 +773,12 @@ fn nested(b: Bytes, i: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
     return syntax(b, i, "nested deeper than ${max_depth()} levels")
   }
   if byte(b, i) == 123 {
-    return object(b, i + 1, depth + 1, fields_of(like))
+    // (In the `match`, so that `like`'s fields are lent: a function that gave
+    // them would add a reference for each object.)
+    return match like {
+      Object(fields) => object(b, i + 1, depth + 1, fields)
+      _ => object(b, i + 1, depth + 1, [])
+    }
   }
   let first = skip_run(b, i + 1)
   if byte(b, first) == 123 { objects(b, first, depth + 1, first_of(like)) } else { array(b, i + 1, depth + 1) }
@@ -806,11 +811,6 @@ fn hint(like: Array[(String, Value)], at: Int, fields: Array[(String, Value)]) -
   } else {
     Null
   }
-
-fn fields_of(v: Value) -> Array[(String, Value)] = match v {
-  Object(fields) => fields
-  _ => []
-}
 
 fn first_of(v: Value) -> Value = match v {
   Array(items) => if items.len() > 0 { items.at(0) } else { Null }

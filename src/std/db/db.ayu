@@ -815,7 +815,9 @@ fn failed(text: String) -> Error {
   let constraint = said(v, "constraint")
   if code == "23505" {
     Unique(constraint)
-  } else if code == "23503" {
+  } else if code == "23503" || code == "23001" {
+    // 23001 is what Postgres 18 and later say of a row that `on delete
+    // restrict` (or `on update restrict`) keeps; before, it was 23503 too.
     ForeignKey(constraint)
   } else if code == "23502" {
     NotNull(message)

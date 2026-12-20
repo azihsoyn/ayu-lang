@@ -619,7 +619,10 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   // connection closed: which comes first is not decided), and the next
   // gets a new connection.
   let ended: Result[Int, db.Error] = pool.run(t"select pg_terminate_backend(pg_backend_pid())")
-  print("${{ended.ok()}}")
+  print(match ended {{
+    Err(db.Lost(_)) => "lost"
+    _ => why(ended)
+  }})
   let next: Result[Int, db.Error] = pool.one(t"select 3")
   print("${{next.ok()}}")
   // Connections closed while they lie idle (a failover, a proxy's idle
@@ -660,7 +663,7 @@ pub fn main() with Db, Stdio {{
         [
             "not reached: no connection of the pool came free in 3000 ms: all 2 are in use",
             "Some(2)",
-            "None",
+            "lost",
             "Some(3)",
             "Some(1)",
             "2",

@@ -162,7 +162,8 @@ stopped.
 - **`db.Error`** is an enum to match on: `Unique(constraint)`,
 `ForeignKey(constraint)`, `NotNull(message)`, `Check(constraint)`, `Conflict` (a
 serialization failure or a deadlock: the same statements may pass when run again),
-`Timeout`, `Cancelled`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`,
+`Timeout`, `Cancelled`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`
+(no connection was made, and nothing was sent), `Lost(message)` (below),
 `Row(json.Error)` (a row is not what the type reads) and `Other(code, message)`.
 - **An error does not say what a row or a parameter held.** The database's detail
 (`Key (email)=(...) already exists`) is left out; a row that does not fit says
@@ -191,7 +192,12 @@ a proxy's idle timeout) is found when the next statement is prepared on it, whic
 runs nothing: it is dropped and the statement goes to another connection, so no call
 fails for it. A statement that may have run is never run again, since it could change
 the rows twice: if the connection is lost while it runs, or in a transaction, the call
-is `Connect`, and the connection is not used again.
+is `Lost`, and the connection is not used again.
+- **After `Lost`, whether the statement took effect is not known**: the database may
+have run it, and only its answer was lost. So it is not `Connect`, after which a
+statement may be run again. What to do is the program's to say: read whether the row is
+there, or write so that a second run changes nothing (`on conflict do nothing`, with a
+key the program made). A transaction whose `commit` is lost is `Lost` too.
 - **`db.ping(url)` says whether the database answers**: it connects, runs `select 1`
 and closes, with 500 ms for connecting and 500 ms for the statement, and gives
 `Result[(), db.Error]`. It is for a readiness check (`@health(ready)`, §12.9), which
@@ -466,8 +472,12 @@ pub enum Error derives Eq {
   ManyRows
   // The pool was closed, or the transaction ended.
   Closed
-  // The database could not be reached.
+  // No connection could be made, or none of the pool's came free: nothing
+  // was sent.
   Connect(String)
+  // The connection was lost after it was made, or the server shut down: the
+  // database may have run the statement, or committed the transaction.
+  Lost(String)
   // A row is not what the type reads: where, and why.
   Row(json.Error)
   // Anything else: the database's code for it, and what it says, without

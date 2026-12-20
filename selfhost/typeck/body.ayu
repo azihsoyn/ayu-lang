@@ -67,7 +67,8 @@ pub enum TKind {
   XIf(TExpr, TExpr, Option[TExpr])
   XWhile(TExpr, TExpr)
   // A hole, `?name`.
-  XHole
+  // Its name.
+  XHole(String)
   // A run of a test's case: the test's number, the case's, and its value.
   XCaseRun(Int, Int, Option[TExpr])
   // The value that this case was given.
@@ -595,12 +596,12 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
     parser.ESchool(body, deadline) => school_expr(fx, st, body, deadline, s),
     parser.ESelect(arms, otherwise, stopped) => select_expr(fx, st, arms, otherwise, stopped, s),
     parser.EMeasure(body) => measure(fx, st, body, s),
-    parser.EHole(_) => {
+    parser.EHole(name) => {
       if fx.in_contract {
         return wrong(s, "holes are not allowed in contracts")
       }
       let (after, ty) = a_fresh(st)
-      Ok((after, TExpr { kind: XHole, ty: ty, span: s }))
+      Ok((after, TExpr { kind: XHole(name), ty: ty, span: s }))
     },
     parser.ECaseRun(i, j, value, takes) => case_run(fx, st, i, j, value, takes, s),
     parser.ECaseValue(t) => Ok((st, TExpr { kind: XCaseValue, ty: written_type(fx, t)?, span: s })),
@@ -1382,7 +1383,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XChar(c) => ("char", " ${c}"),
     XBool(b) => ("bool", " ${b}"),
     XUnit => ("unit", ""),
-    XHole => ("hole", ""),
+    XHole(_) => ("hole", ""),
     XCaseRun(i, j, x) => ("case_run", " ${i} ${j}${opt(x)}"),
     XCaseValue => ("case_value", ""),
     XBench(op, xs) => ("bench", " ${op}${all(xs)}"),

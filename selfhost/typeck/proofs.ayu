@@ -274,7 +274,7 @@ fn meet(m: Met, listed: Listed, kind: String, text: String, at: parser.Span) -> 
 }
 
 // What the check of an operation on an array, a `t`, says.
-fn index_check(op: String, t: Ty) -> Option[String] = match op {
+pub fn index_check(op: String, t: Ty) -> Option[String] = match op {
   "ArrayGet" => Some("'at' 0 <= index < len()"),
   "ArraySet" => Some(if t == bytes_type() { "'set' 0 <= index < len() && 0 <= byte <= 255" } else { "'set' 0 <= index < len()" }),
   "ArrayWord" => Some("'raw_word' 0 <= index && index + 8 <= len()"),
@@ -303,7 +303,7 @@ fn meet_all(m: Met, listed: Listed, e: TExpr, in_closure: Bool) -> Met {
   match e.kind {
     XBinary(op, l, _) if l.ty == TyInt && wrapping_of(op).is_some() => meet(inside, listed, "overflow", op, e.span),
     XUnary("-", x) if x.ty == TyInt && !is_number(x) => meet(inside, listed, "overflow", "-", e.span),
-    XAssert(_, _, clause) => match clause.split_once(" ") {
+    XAssert(_, _, clause) if is_loop_clause(clause) => match clause.split_once(" ") {
       Some((kind, text)) => meet(inside, listed, kind, text, e.span),
       None => inside,
     },
@@ -335,9 +335,12 @@ fn loop_parts(cond: TExpr, body: TExpr) -> List[TExpr] {
 }
 
 fn is_clause(e: TExpr) -> Bool = match e.kind {
-  XAssert(_, _, clause) => clause != "",
+  XAssert(_, _, clause) => is_loop_clause(clause),
   _ => false,
 }
+
+// Of a loop's `invariant` or `decreases`, not of an `assert_eq`.
+fn is_loop_clause(clause: String) -> Bool = clause.starts_with("invariant ") || clause.starts_with("decreases ")
 
 // What is proved of the function `of`, which `c` is the check of. A generic
 // one's checks are not listed: a program may make one of a type that was not

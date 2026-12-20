@@ -189,9 +189,10 @@ fn new_local(st: St, ty: Ty) -> (St, Int) =
   (St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
-// its own (SPEC §4).
-fn find_fn(fx: Fx, name: String) -> Option[Int] = match (match own_prelude_fn(fx, name) {
-  Some(fi) if fx.in_prelude => Some(fi),
+// its own (SPEC §4). `prelude:name`, which the calls the compiler writes say,
+// is the prelude's, whatever the program calls its functions.
+fn find_fn(fx: Fx, name: String) -> Option[Int] = match (match own_prelude_fn(fx, if name.starts_with(prefix()) { name.substring(prefix().len(), name.len()) } else { name }) {
+  Some(fi) if fx.in_prelude || name.starts_with(prefix()) => Some(fi),
   _ => find(fx.g.fn_names, fx.sig.decl.package, name),
 }) {
   Some(fi) => if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs.at(fi).decl.public { Some(fi) } else { None },

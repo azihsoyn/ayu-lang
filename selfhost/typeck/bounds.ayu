@@ -28,7 +28,7 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
             return todo("a PII or a Secret where none may be")
           }
           if tr != "PIIFree" && !implements(fx, t, app) {
-            if d.name.starts_with("std/html.") || d.name == "gen_input" {
+            if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
               return todo("a value that markup or a test's input cannot be")
             }
             match t {

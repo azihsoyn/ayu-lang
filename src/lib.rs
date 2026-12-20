@@ -703,7 +703,7 @@ pub fn lower_cases(program: &mut ast::Program) -> Result<(), CompileError> {
                 made(
                     p,
                     ExprKind::Call(
-                        "gen_input".into(),
+                        format!("{PRELUDE_PREFIX}gen_input"),
                         vec![Expr {
                             kind: ExprKind::Str(p.name.clone()),
                             span: p.span,
@@ -844,7 +844,7 @@ pub fn lower_for_tests(program: &mut ast::Program) {
             .map(|p| Stmt::Let {
                 value: Expr {
                     kind: ExprKind::Call(
-                        "gen_input".into(),
+                        format!("{PRELUDE_PREFIX}gen_input"),
                         vec![Expr {
                             kind: ExprKind::Str(p.name.clone()),
                             span: p.span,

@@ -3600,7 +3600,8 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
 /// The error for an input of a `for` test whose type has no `Arbitrary`
 /// (see `crate::lower_for_tests`, which calls `gen_input` for each).
 fn for_input_error(callee: &str, ty: &str) -> Option<String> {
-    (callee == "gen_input").then(|| {
+    let name = callee.strip_prefix(crate::PRELUDE_PREFIX);
+    (name.unwrap_or(callee) == "gen_input").then(|| {
         format!(
             "a `for` test's inputs are made from their types, and {ty} does not implement 'Arbitrary', which says how; add `impl Arbitrary for {ty} {{ ... }}`"
         )

@@ -52,6 +52,8 @@ struct Whole {
   cells: Map[Int, Int]
   // The first global of what benchmarks count, in a module with one.
   counts: Option[Int]
+  // Whether a reference is added by a call, which is smaller.
+  compact: Bool
   // Its trace points, in a module built with them.
   traced: Option[Traced]
 }
@@ -226,7 +228,7 @@ fn dup(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code {
   if !ir.managed(t) {
     return c
   }
-  if cx.w.crew.is_some() {
+  if cx.w.crew.is_some() || cx.w.compact {
     return c.call(runtime(cx, "dup"))
   }
   let d = cx.scratch + 2

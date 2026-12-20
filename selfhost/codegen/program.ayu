@@ -297,12 +297,25 @@ fn reads_debug(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
   })
 })
 
+// How a module is built.
+pub struct Build {
+  // With a trace point at each function's start and end.
+  traces: Bool
+  // For a run that is recorded.
+  records: Bool
+  // Smaller where it costs little time, for a page.
+  compact: Bool
+  // With `ayu_copied`, for a page that says what each message cost.
+  copies: Bool
+}
+
 // The module of `p`, which `ir.numbered` has numbered, or what of it there is
 // no code for yet.
 // `zones` is zones.bin, if the program reads time zones.
-// With `traces`, every call is a span: none is written in place of itself,
+// With trace points, every call is a span: none is written in place of itself,
 // and each function is compiled once.
-pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool) -> Result[Bytes, String] {
+pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes, String] {
+  let traces = how.traces
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
@@ -331,7 +344,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     host = trace_host(host)
   }
   // (Without threads, the host's answers are all that a replay needs.)
-  let told = records && crew
+  let told = how.records && crew
   if told {
     host = replay_host(host)
   }
@@ -392,7 +405,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
   let waits = Waits { wake_all: host_number(hosts, "WakeAll"), me: task_global, deadlines: host.contains("ClockDeadline"), sched: if ordered { Some(sched_of(hosts)) } else { None }, replay: if told { Some(replay_of(hosts)) } else { None } }
   let threads = Threads { waits: waits, passed: None, task_drop: None, heap_start: 0 }
   // (Their names do not depend on where they are.)
-  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None }, counts: None }
+  let nowhere = Places { alloc: 0, drop_str: 0, free: 0, dup: 0, array_alloc: 0, str_concat: 0, str_slice: 0, wipes: false, threads: if crew { Some(threads) } else { None }, counts: None, copied: None }
   let names = helpers(nowhere).map(fn(h: Helper) -> String { h.name })
   let numbers = names.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1.substring(4, x.1.len()), own + x.0) })
   let named = hosts.enumerate().fold(numbers, fn(m: Map[String, Int], x: (Int, String)) -> Map[String, Int] { m.insert(x.1, x.0) })
@@ -466,8 +479,10 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
   let first_count = debug_global + (if debugs { 1 } else { 0 })
   let counts = if benches { Some(first_count) } else { None }
   let trace_global = first_count + (if benches { 3 } else { 0 })
-  let first_cell = trace_global + (if traces { 1 } else { 0 })
-  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest, counts: counts })
+  let copies_global = trace_global + (if traces { 1 } else { 0 })
+  let copied = if how.copies { Some(copies_global) } else { None }
+  let first_cell = copies_global + (if how.copies { 1 } else { 0 })
+  let runtimes = helpers(Places { alloc: of("alloc"), drop_str: drop_number(drops, typeck.TyStr), free: of("free"), dup: of("dup"), array_alloc: of("array_alloc"), str_concat: of("str_concat"), str_slice: of("str_slice"), wipes: !marks.is_empty(), threads: rest, counts: counts, copied: copied })
   for h in runtimes {
     types = type_added(types, wasm.FuncType { params: h.params, results: h.results })
   }
@@ -512,6 +527,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     debug: debug_global,
     cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, first_cell + x.0) }),
     counts: counts,
+    compact: how.compact,
     traced: if traces { Some(Traced { on: trace_global, lines: traced_at }) } else { None },
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
@@ -566,8 +582,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], traces: Bool, records: Bool
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
-    exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(if how.copies { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
+    exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }).concat(if how.copies { [("ayu_copied", wasm.ExportGlobal(copies_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     // (What drops a function value calls through it, in a program that makes
     // none too.)

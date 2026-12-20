@@ -37,6 +37,12 @@ struct PerPlan derives Row {
   total: Option[Decimal]
 }
 
+// What a customer's orders come to: a table of other queries below.
+struct Spent derives Row {
+  customer_id: Int
+  orders: Int
+}
+
 fn orders_of(tenant: Int) -> pg.Query[db.Main, Line] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   pg.select(Line.columns(o, c))
@@ -300,7 +306,7 @@ test "what queries put together are ordered by" {
   let ids = pg.select(o.id).from(o)
   assert(written(ids.union(ids).order_by(c.plan.asc()).sql()).ends_with(") order by c.plan"))
   // `o.id` is not the beginning of another column's name.
-  let similar = pg.select((db.column(t"o", "id_old"), o.id)).from(o)
+  let similar = pg.select((db.expr(t"${db.ident("o")}.${db.ident("id_old")}"), o.id)).from(o)
   let ordered: pg.Combined[db.Main, (Int, Int)] = similar.union(similar)
   assert(written(ordered.order_by(o.id.asc()).sql()).ends_with(") order by 2"))
 }
@@ -317,5 +323,50 @@ test "rows that are locked" {
   assert_eq(
     maybe_written(pg.update(o).set([o.total.to(0)]).where(o.id.in(next.for_update().skip_locked())).sql())
     "update orders as o set total = $1 where ((o.id in (select o.id as c0 from orders as o order by o.id limit $2 for update skip locked))) [0, 1]"
+  )
+}
+
+fn spent(least: Int) -> SpentColumns[db.Main] {
+  let o = Order.as("o")
+  pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count())).from(o).where(o.total.ge(least)).group_by(o.customer_id).as("spent")
+}
+
+test "a query as a table" {
+  let (c, s) = (Customer.as("c"), spent(5))
+  let inner = "select o.customer_id as customer_id, count(*) as orders from orders as o where ((o.total >= $1)) group by o.customer_id"
+  let found = pg.select((c.plan, s.orders)).from(c).join(s, s.customer_id.same(c.id)).where(s.orders.gt(2))
+  assert_eq(
+    written(found.sql())
+    "select c.plan as c0, spent.orders as c1 from crm.customers as c join (${inner}) as spent on spent.customer_id = c.id where ((spent.orders > $2)) [5, 2]"
+  )
+  // Its rows are read again as they are, or by their fields.
+  assert_eq(written(pg.select(s.orders).from(s).sql()), "select spent.orders as c0 from (${inner}) as spent [5]")
+  // One whose rows are a table's has the table's columns.
+  let o = Order.as("o")
+  let dear = pg.select(Order.columns(o)).from(o).order_by(o.total.desc()).limit(3).as("dear")
+  assert(written(pg.select(Order.columns(dear)).from(dear).sql()).ends_with("from (select o.id as id, o.customer_id as customer_id, o.total as total, o.note as note from orders as o order by o.total desc limit $1) as dear [3]"))
+  let both = orders_of(1).union(orders_of(2)).as("both")
+  assert(written(pg.select(both.total).from(both).sql()).starts_with("select both.total as c0 from ((select o.id"))
+}
+
+test "queries before a statement are written once" {
+  let (c, s) = (Customer.as("c"), spent(5))
+  let head = "with spent as (select o.customer_id as customer_id, count(*) as orders from orders as o where ((o.total >= $1)) group by o.customer_id)"
+  let of = "select c.id as c0 from crm.customers as c join spent on spent.customer_id = c.id"
+  let found = pg.with(s).select(c.id).from(c).join(s, s.customer_id.same(c.id))
+  assert_eq(written(found.sql()), "${head} ${of} [5]")
+  // Also in a query inside, and where they are counted or put together.
+  let most = pg.select(pg.max(s.orders)).from(s)
+  assert_eq(written(found.where(pg.exists(pg.select(s.orders).from(s).where(s.orders.gt(9)))).sql()), "${head} ${of} where ((exists (select spent.orders as c0 from spent where ((spent.orders > $2))))) [5, 9]")
+  assert_eq(written(found.limit(1).total_sql()), "${head} select count(*) from (${of}) rows [5]")
+  assert_eq(written(found.union(pg.select(s.customer_id).from(s)).sql()), "${head} (${of}) union (select spent.customer_id as c0 from spent) [5]")
+  assert_eq(written(pg.with(s).select(most.value()).from(c).sql()), "${head} select (select max(spent.orders) as c0 from spent) as c0 from crm.customers as c [5]")
+  // Another query of the same name is another one, if only by a value in it.
+  assert(written(pg.with(s).select(s.orders).from(s).where(s.customer_id.in(pg.select(spent(6).customer_id).from(spent(6)))).sql()).ends_with("in (select spent.customer_id as c0 from (select o.customer_id as customer_id, count(*) as orders from orders as o where ((o.total >= $2)) group by o.customer_id) as spent))) [5, 6]"))
+  // A later one has those before it, and a table's columns are no query.
+  let top = pg.select(Spent.columns(customer_id: s.customer_id, orders: s.orders)).from(s).limit(1).as("top")
+  assert_eq(
+    written(pg.with(s).with(top).with(c).select(top.orders).from(top).sql())
+    "${head}, top as (select spent.customer_id as customer_id, spent.orders as orders from spent limit $2) select top.orders as c0 from top [5, 1]"
   )
 }

@@ -582,6 +582,15 @@ pub opaque struct Expr[V]
 An expression of a statement whose value is a `V`: a column of a table, or
 what is made of some. It is SQL, and holds no value of its own.
 
+### Alias
+
+```ayu fragment
+pub opaque struct Alias
+```
+
+A table, or a query used as one, and what a statement calls it. (For `derives
+Table` and `derives Row`, which make the columns of one.)
+
 ### Database
 
 ```ayu fragment
@@ -626,6 +635,19 @@ pub trait Source[D] {
 The columns of a table of the database `D` in a statement, as `Order.as("o")`
 gives them: they say which table they are of. `derives Table` writes it for
 the struct of the columns.
+
+### AsTable
+
+```ayu fragment
+pub trait AsTable[D, C] {
+  /// The columns, of the query that `of` is.
+  fn as_table(_of: Option[Self], of: Alias) -> C
+}
+```
+
+A type that a row is read as, whose rows can be a table of another statement: `C` is
+its columns there. `derives Row` writes it, with the struct of the columns:
+`SpentColumns` for `Spent`, of the database its query is of.
 
 ### Selected
 
@@ -1312,7 +1334,7 @@ The table's columns, where a statement calls the table `alias`.
 ### table_of
 
 ```ayu fragment
-fn db.table_of[D: db.Database, C](path: Array[String], columns: fn(db.Sql) -> C) -> db.Table[D, C]
+fn db.table_of[D: db.Database, C](path: Array[String], columns: fn(db.Alias) -> C) -> db.Table[D, C]
 ```
 
 The table whose name is `path`, each part in quotes and a `.` between.
@@ -1321,19 +1343,41 @@ The table whose name is `path`, each part in quotes and a `.` between.
 ### column
 
 ```ayu fragment
-fn db.column[V](of: db.Sql, name: String) -> db.Expr[V]
+fn db.column[V](of: db.Alias, name: String) -> db.Expr[V]
 ```
 
-The column `name` of the table a statement calls `of`. (For `derives Table`.)
+The column `name` of the table `of`. (For `derives Table`.)
 
 ### source_of
 
 ```ayu fragment
-fn db.source_of[D, C, V](table: db.Table[D, C], column: db.Expr[V]) -> db.Sql
+fn db.source_of[V](column: db.Expr[V]) -> db.Sql
 ```
 
-The table, called what the statement that `column` is in calls it. (For
-`derives Table`.)
+The table that `column` is of, with what the statement calls it. (For `derives
+Table`.)
+
+### queried
+
+```ayu fragment
+fn db.queried(q: db.Sql, alias: String) -> db.Alias
+```
+
+A query as a table that a statement calls `alias`: `(select ...) as "spent"`. (For a
+library that writes statements: `T.as_table(None, db.queried(q, alias))` is its
+columns, for rows that are `T`s.)
+
+### with_queries
+
+```ayu fragment
+fn db.with_queries(tables: Array[db.Sql], q: db.Sql) -> db.Sql
+```
+
+`q` after the queries of `tables`, each written once: `with "spent" as (select ...)
+select ...`. Where `q` has one of them as a table, also in a query inside it, there is
+its name; and so in those after it in `tables`. Each is what `source()` gives for the
+columns of a query; one that is a table's is left out, as it has no query to write.
+(For a library that writes statements.)
 
 ### Selected.columns
 

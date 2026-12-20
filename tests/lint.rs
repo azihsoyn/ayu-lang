@@ -501,6 +501,23 @@ fn the_columns_of_a_table_are_not_unread_fields() {
     assert_eq!(found(&dir), [(10, 3, "unread_field")]);
 }
 
+/// A row's struct whose query is a table of another one: a column used there reads the
+/// field, and the struct of the columns, which the derive writes, is not reported.
+#[test]
+fn the_columns_of_a_query_read_its_rows_fields() {
+    let dir = project(
+        "unread-query-column",
+        "import \"std/db\"\n\n\
+         struct Sum derives Row {\n  who: Int\n  total: Int\n  never: Int\n}\n\n\
+         fn sums() -> SumColumns[db.Main] = Sum.as_table(None, db.queried(t\"select 1 as who, 2 as total, 3 as never\", \"s\"))\n\n\
+         pub fn main() with Db, Stdio {\n  \
+           let rows: Result[Array[Sum], db.Error] = db.open(Secret.new(\"\")).and_then(fn(pool) { pool.rows(t\"select 1\") })\n  \
+           print(\"${rows.map(fn(r) { r.len() })} ${sums().who.sql().text()} ${sums().total.sql().text()}\")\n}\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(6, 3, "unread_field")]);
+}
+
 /// What a `Secret` held, compared with `==`: as it is, in a `Some`, in a
 /// text made with it, and through a `let`.
 #[test]

@@ -9819,6 +9819,12 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   Where a field is not a column of a table (a count, a sum), each field is given an
   expression of its type, by its name: `PerPlan.columns(plan: c.plan, orders: ...)`. So a
   field that is forgotten, or is of another type, does not compile.
+- A query is a table of another one by the same struct: `derives Row` also writes
+  `struct SpentColumns` for `Spent`, its fields as columns, and `db.AsTable`, with which a
+  library gives them for a query whose rows are `Spent`s (`db.queried(q, "spent")`). It is
+  of the database of that query, `SpentColumns[db.Main]`; a table's own struct has the
+  columns it has already. `db.with_queries` writes such queries once, before a statement
+  (SQL's `with`).
 - A `select` takes a `db.Choice[T]`: a `db.Selected[T]`, one expression, or a tuple of two
   to six, `(o.id, o.total)`, whose rows are `(Int, Int)`.
 - What does not show in a type is whether a statement joins the tables its columns are of,

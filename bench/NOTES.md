@@ -79,7 +79,8 @@ slower.
   over the heap). A list is not the sequence to reach for, though: `arrays` is the same
   work on Ayu's `Array`, several times faster.
 - **`results`**: the three small functions are expanded in place, as Rust's are, and
-  each goes straight to the arm of the `?` that takes its result apart (SPEC §12.7);
+  each goes straight to the arm of the `?` that takes its result apart (SPEC §12.7).
+  A check that the caller's arguments decide is left out there (SPEC §4);
   what is left is the arithmetic, the divisions and the overflow checks.
 - **`fib`, `parallel`, `collatz`**: the machine code is Cranelift's, from Wasm, against
   LLVM's and Go's own, and `Int` arithmetic checks for overflow.

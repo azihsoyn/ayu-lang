@@ -25,6 +25,10 @@
 //! `push` and `pop` add and take one, and a parameter is as long as every
 //! call's argument is (see [`given`]).
 //!
+//! A small function that codegen writes in place of a call is followed once
+//! more with the arguments of that call alone (see [`Ranges::expanded`]):
+//! what is proved then holds in that copy of its body only.
+//!
 //! What a function returns has an interval too, found from its body and
 //! used where it is called. An object (`Ok(n)`, `Some(n)`, a struct, a
 //! tuple) has the interval that holds its `Int` fields, which a constructor
@@ -53,7 +57,31 @@ use crate::types::Types;
 /// What the analysis proved of the program's `Int` operations.
 #[derive(Default)]
 pub struct Ranges {
+    /// What holds wherever the code runs.
+    all: Rc<Everywhere>,
+    /// What holds besides in the body of one function expanded where it is
+    /// called, from the arguments it is given there (see
+    /// [`Ranges::expanded`]).
+    here: Known,
+}
+
+/// What is proved of the whole program, and what following one more body
+/// needs.
+#[derive(Default)]
+struct Everywhere {
+    known: Known,
+    returns: Vec<Iv>,
+    fills: Vec<Option<usize>>,
+}
+
+/// Findings, by the address of the expression each is about.
+#[derive(Default)]
+struct Known {
     proved: HashMap<usize, Proof>,
+    /// The arguments of calls (see [`Analysis::passed`]).
+    passed: HashMap<usize, Vec<Iv>>,
+    /// Which arms of an `if` are reached: the first, the second.
+    arms: HashMap<usize, (bool, bool)>,
 }
 
 /// What cannot happen at one operation.
@@ -121,35 +149,111 @@ impl Ranges {
         }
         // What was proved knowing the arguments each function is given is
         // true as well: an operation is safe when either pass shows it.
-        for (at, p) in given(types, funcs, live, checked, &returns, &fills) {
+        let (more, passed, arms) = given(types, funcs, live, checked, &returns, &fills);
+        for (at, p) in more {
             let q = proved.entry(at).or_insert(p);
             q.overflow |= p.overflow;
             q.zero |= p.zero;
             q.unsigned |= p.unsigned;
         }
-        Ranges { proved }
+        Ranges {
+            all: Rc::new(Everywhere {
+                known: Known {
+                    proved,
+                    passed,
+                    arms,
+                },
+                returns,
+                fills,
+            }),
+            here: Known::default(),
+        }
+    }
+
+    /// What holds in the body of `f` where the call `e` is replaced by it:
+    /// all that holds anywhere, and what follows from the arguments of this
+    /// call, which may say more than those of every call together.
+    /// (`digit(i % 10)` has no digit to refuse, whatever others give it.)
+    pub fn expanded(
+        &self,
+        types: &Types,
+        f: &TFunc,
+        e: &TExpr,
+        checked: &dyn Fn(&TExpr) -> bool,
+    ) -> Ranges {
+        let passed = self
+            .here
+            .passed
+            .get(&addr(e))
+            .or_else(|| self.all.known.passed.get(&addr(e)));
+        let here = match passed {
+            Some(args) => {
+                let args: Vec<Iv> = args
+                    .iter()
+                    .map(|iv| if iv.lo <= iv.hi { *iv } else { TOP })
+                    .collect();
+                let all = &*self.all;
+                let found =
+                    Analysis::run_given(types, f, checked, &all.returns, &all.fills, Some(&args));
+                Known {
+                    proved: found.proved,
+                    passed: found.passed,
+                    arms: found.arms,
+                }
+            }
+            None => Known::default(),
+        };
+        Ranges {
+            all: self.all.clone(),
+            here,
+        }
+    }
+
+    fn proof(&self, e: &TExpr, holds: impl Fn(&Proof) -> bool) -> bool {
+        [&self.here, &self.all.known]
+            .iter()
+            .any(|k| k.proved.get(&addr(e)).is_some_and(&holds))
+    }
+
+    /// Whether the condition of `e`, an `if`, is always true or always
+    /// false. Only of a condition that does nothing but compare `Int`
+    /// variables and literals, which can be left out.
+    pub fn decided(&self, e: &TExpr) -> Option<bool> {
+        let TExprKind::If(cond, ..) = &e.kind else {
+            return None;
+        };
+        if !compares(cond) {
+            return None;
+        }
+        [&self.here, &self.all.known]
+            .iter()
+            .find_map(|k| match k.arms.get(&addr(e)) {
+                Some((true, false)) => Some(true),
+                Some((false, true)) => Some(false),
+                _ => None,
+            })
     }
 
     /// Whether `e`, an `Int` `+`, `-`, `*`, unary `-`, `/` or `%`, cannot
     /// overflow (`MIN / -1` and `MIN % -1` for the last two).
     pub fn no_overflow(&self, e: &TExpr) -> bool {
-        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+        self.proof(e, |p| p.overflow)
     }
 
     /// Whether the amount of `e`, a shift, is in 0 to 63.
     pub fn shift_in_range(&self, e: &TExpr) -> bool {
-        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+        self.proof(e, |p| p.overflow)
     }
 
     /// Whether the index of `e`, an element's read or `set`, is within
     /// the array.
     pub fn in_bounds(&self, e: &TExpr) -> bool {
-        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+        self.proof(e, |p| p.overflow)
     }
 
     /// Whether the divisor of `e`, an `Int` `/` or `%`, cannot be 0.
     pub fn nonzero_divisor(&self, e: &TExpr) -> bool {
-        self.proved.get(&addr(e)).is_some_and(|p| p.zero)
+        self.proof(e, |p| p.zero)
     }
 
     /// Whether `e`, an `Int` `/` or `%`, has a dividend that cannot be
@@ -157,7 +261,7 @@ impl Ranges {
     /// gives what the signed one does, and is the cheaper one by a
     /// constant (no correction for a negative dividend).
     pub fn unsigned_division(&self, e: &TExpr) -> bool {
-        self.proved.get(&addr(e)).is_some_and(|p| p.unsigned)
+        self.proof(e, |p| p.unsigned)
     }
 }
 
@@ -191,7 +295,7 @@ fn given(
     checked: &dyn Fn(&TExpr) -> bool,
     returns: &[Iv],
     fills: &[Option<usize>],
-) -> HashMap<usize, Proof> {
+) -> Given {
     fn walk(e: &TExpr, calls: &mut Vec<(usize, usize)>, wild: &mut Vec<usize>) {
         match &e.kind {
             TExprKind::Call(crate::typeck::Callee::Func(g), _) => calls.push((addr(e), *g)),
@@ -229,14 +333,13 @@ fn given(
         }
     }
     let mut grown = vec![0usize; funcs.len()];
-    let mut found: Vec<Option<HashMap<usize, Proof>>> = vec![None; funcs.len()];
+    let mut found: Vec<Option<Found>> = funcs.iter().map(|_| None).collect();
     while let Some(i) = work.pop() {
         let f = &funcs[i];
         if !live[i] || f.import.is_some() {
             continue;
         }
         let out = Analysis::run_given(types, f, checked, returns, fills, args[i].as_deref());
-        found[i] = Some(out.proved);
         for (at, g) in &calls[i] {
             let callee = &funcs[*g];
             let passed = out.passed.get(at);
@@ -267,12 +370,38 @@ fn given(
                 }
             }
         }
+        found[i] = Some(out);
     }
-    let mut proved = HashMap::new();
+    let (mut proved, mut passed, mut arms) = Given::default();
     for f in found.into_iter().flatten() {
-        proved.extend(f);
+        proved.extend(f.proved);
+        passed.extend(f.passed);
+        arms.extend(f.arms);
     }
-    proved
+    (proved, passed, arms)
+}
+
+/// The findings of [`given`], as [`Known`] has them.
+type Given = (
+    HashMap<usize, Proof>,
+    HashMap<usize, Vec<Iv>>,
+    HashMap<usize, (bool, bool)>,
+);
+
+/// Whether `c` only compares `Int` variables and literals.
+fn compares(c: &TExpr) -> bool {
+    let plain =
+        |x: &TExpr| x.ty == Types::INT && matches!(x.kind, TExprKind::Int(_) | TExprKind::Local(_));
+    match &c.kind {
+        TExprKind::Unary(UnOp::Not, x) => compares(x),
+        TExprKind::Binary(BinOp::And | BinOp::Or, l, r) => compares(l) && compares(r),
+        TExprKind::Binary(
+            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne,
+            l,
+            r,
+        ) => plain(l) && plain(r),
+        _ => false,
+    }
 }
 
 // ------------------------------------------------------------ intervals
@@ -463,6 +592,8 @@ struct Analysis<'p> {
     /// The arguments each call of a function gives, by the call's address:
     /// of the calls followed to the end where what is found counts.
     passed: HashMap<usize, Vec<Iv>>,
+    /// See [`Known::arms`].
+    arms: HashMap<usize, (bool, bool)>,
     /// Locals the compiler writes without a `SetLocal`: never known.
     untracked: HashSet<u32>,
     /// Whether an operation has an overflow check (see [`Ranges::analyze`]).
@@ -491,6 +622,8 @@ struct Found {
     calls: HashSet<usize>,
     /// See [`Analysis::passed`].
     passed: HashMap<usize, Vec<Iv>>,
+    /// See [`Known::arms`].
+    arms: HashMap<usize, (bool, bool)>,
 }
 
 /// The interval of a value with no `Int` in it: the hull of it and another
@@ -579,6 +712,7 @@ impl<'p> Analysis<'p> {
             returned: NONE,
             calls: HashSet::new(),
             passed: HashMap::new(),
+            arms: HashMap::new(),
             untracked: untracked(f),
             checked,
             record: true,
@@ -612,6 +746,7 @@ impl<'p> Analysis<'p> {
                 returned: TOP,
                 calls: a.calls,
                 passed: HashMap::new(),
+                arms: HashMap::new(),
             };
         }
         // One that never returns has no value to speak of.
@@ -626,6 +761,7 @@ impl<'p> Analysis<'p> {
             returned,
             calls: a.calls,
             passed: a.passed,
+            arms: a.arms,
         }
     }
 
@@ -760,6 +896,11 @@ impl<'p> Analysis<'p> {
                 self.expr(c, st);
                 let mut then = self.refine(c, true, st);
                 let mut els = self.refine(c, false, st);
+                if self.record && st.live {
+                    let (yes, no) = self.arms.entry(addr(e)).or_default();
+                    *yes |= then.live;
+                    *no |= els.live;
+                }
                 let a = self.expr(t, &mut then);
                 let b = match f {
                     Some(f) => self.expr(f, &mut els),

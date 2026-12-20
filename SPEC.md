@@ -279,8 +279,13 @@ methods, not operators (below).
   is known too, from the calls of it in the program: `make(depth - 1)` has no check when
   every call gives `make` 0 to 20 and it stops at 0 (2% of `bench/`'s `trees`). A `pub`
   function, a test, a closure and a spawned function are given anything, as is one
-  whose arguments have not settled after 64 rounds. So `n - 1` in the
-  `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
+  whose arguments have not settled after 64 rounds. Where a small function that returns a
+  `Result` or an `Option` is expanded in place of a call (§12.7), its body is followed
+  again with the arguments of that call alone, and an `if` there that only compares `Int`
+  variables and literals, and always goes one way, is that arm: `digit(i % 10)` asks
+  nothing, though another call gives `digit` a 10 (`bench/`'s `results` takes 11% less
+  time). So `n - 1` in the `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no
+  check; a division has no
   zero check where its divisor cannot be 0, no `MIN / -1` check where the dividend
   cannot be `MIN` or the divisor -1, and a shift none where its amount is 0 to 63
   (`x.shift_left(n.bit_and(63))`). A product by a constant is a multiple of it, so

@@ -172,7 +172,8 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
   var elses = Array.filled(len, -1)
   var starts = Array.filled(len + 1, false)
   var open: List[Int] = Nil
-  for (i, op) in ops.op.enumerate() {
+  for i in 0..len {
+    let op = ops.op.at(i)
     if opens(op) {
       open = Cons(i, open)
     } else if op == 5 && !open.is_empty() {
@@ -199,7 +200,8 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
   var next: Array[Int] = []
   var after = [0]
   open = Nil
-  for (i, op) in ops.op.enumerate() {
+  for i in 0..len {
+    let op = ops.op.at(i)
     let inside = open
     if opens(op) {
       open = Cons(i, open)
@@ -343,9 +345,9 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
 fn kept(ops: Ops, out: Array[Bool]) -> Ops {
   let some = fn(xs: Array[Int]) -> Array[Int] {
     var now: Array[Int] = []
-    for (i, x) in xs.enumerate() {
+    for i in 0..xs.len() {
       if !out.at(i) {
-        now = now.push(x)
+        now = now.push(xs.at(i))
       }
     }
     now
@@ -519,7 +521,8 @@ fn place_for(s: Shared, l: Locals, x: Int, t: Int, words: Int) -> Int {
 // Each local, in order of first use, takes its place.
 fn shared(ops: Ops, l: Locals, types: Array[Int], params: Int, words: Int) -> Shared {
   var s = Shared { types: [], used: [], members: [], apart: [], of: Array.filled(types.len(), -1) }
-  for (i, op) in ops.op.enumerate() {
+  for i in 0..ops.op.len() {
+    let op = ops.op.at(i)
     let x = ops.arg.at(i) - params
     if op >= 32 && op <= 34 && x >= 0 && !l.out.at(i) && s.of.at(x) < 0 {
       let t = types.at(x)
@@ -644,8 +647,9 @@ pub fn coalesced(code: Code, params: Int, types: Array[Int]) -> (Code, Array[Int
       let order = ordered(s, params)
       let numbers = order.enumerate().fold(Array.filled(order.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, params + x.0) })
       var w = Written { op: [], arg: [], like: [] }
-      for (i, op) in ops.op.enumerate() {
+      for i in 0..ops.op.len() {
         if !l.out.at(i) {
+          let op = ops.op.at(i)
           let arg = ops.arg.at(i)
           w = put_op(w, op, if op >= 32 && op <= 34 && arg >= params { numbers.at(s.of.at(arg - params)) } else { arg }, i)
         }
@@ -658,7 +662,8 @@ pub fn coalesced(code: Code, params: Int, types: Array[Int]) -> (Code, Array[Int
 
 fn bytes_of(b: Bytes, ops: Ops, w: Written) -> Bytes {
   var out = Bytes.with_capacity(b.len())
-  for (i, op) in w.op.enumerate() {
+  for i in 0..w.op.len() {
+    let op = w.op.at(i)
     if op >= 32 && op <= 34 {
       out = unsigned(out.push(op), w.arg.at(i))
     } else if op >= 69 && op <= 196 {

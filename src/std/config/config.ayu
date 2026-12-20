@@ -182,18 +182,21 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
   var names: List[(List[String], List[String])] = Nil
   // The variable that gave each place: two that differ only in their case
   // (`PORT` and `port`) are one setting, and which of them the program
-  // would read is not for the order of the environment to say.
+  // would read is not for the order of the environment to say. One that is no
+  // setting of the type is not its business (`all_proxy` and `ALL_PROXY` are
+  // often both set), unless the type does not say what it has.
   var given_by: Map[String, String] = Map.new()
   for v in vars {
     if v.0.starts_with(prefix) {
       let name = cased(v.0.substring(prefix.len(), v.0.len()), false)
+      let placed = places(name, fields)
       match given_by.get(name) {
-        Some(other) => if other != v.0 {
+        Some(other) => if other != v.0 && (placed != Nil || fields.is_empty()) {
           return Err(json.Error { path: v.0, message: "is the same setting as `${other}`, in another case: set one of them", found: None })
         }
         None => given_by = given_by.insert(name, v.0)
       }
-      match places(name, fields) {
+      match placed {
         Nil => names = Cons(([name].to_list(), [v.1].to_list()), names)
         Cons(place, Nil) => {
           // A list with nothing between two commas, or after the last:

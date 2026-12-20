@@ -1118,3 +1118,252 @@ pub fn from_a_parameter(n: Int) -> Int {
         }
     }
 }
+
+/// A condition on `a`, `b` and literals, for a small function's `if`.
+fn condition(rng: &mut Rng, depth: usize) -> String {
+    if depth > 0 && rng.below(3) == 0 {
+        let (l, r) = (condition(rng, depth - 1), condition(rng, depth - 1));
+        return match rng.below(3) {
+            0 => format!("({l} && {r})"),
+            1 => format!("({l} || {r})"),
+            _ => format!("!({l})"),
+        };
+    }
+    let l = ["a", "b"][rng.below(2)];
+    let op = ["<", "<=", ">", ">=", "==", "!="][rng.below(6)];
+    let r = match rng.below(4) {
+        0 => "b".to_string(),
+        1 => literal(EDGES[rng.below(EDGES.len())]),
+        _ => literal(rng.below(14) as i64 - 2),
+    };
+    format!("{l} {op} {r}")
+}
+
+/// What a small function returns: its arguments in a variant, through
+/// another `if` or after a loop now and then.
+fn verdict(rng: &mut Rng, depth: usize) -> String {
+    match rng.below(if depth > 0 { 5 } else { 3 }) {
+        0 => "Ok(a)".to_string(),
+        1 => "Err(b)".to_string(),
+        2 => format!("Ok({})", rng.below(50)),
+        _ => format!(
+            "if {} {{ {} }} else {{ {} }}",
+            condition(rng, 1),
+            verdict(rng, depth - 1),
+            verdict(rng, depth - 1)
+        ),
+    }
+}
+
+/// A small function that returns a `Result` is expanded where it is called,
+/// and an `if` in it that this call's arguments decide has one arm left. The
+/// same function is called with arguments that decide it and with others, by
+/// itself, through another small function and in a loop: the arm taken out for
+/// one call must still be there for the next.
+#[test]
+fn arms_left_out_for_one_call_are_there_for_another() {
+    let mut rng = Rng(0x5eed_1329);
+    for round in 0..120 {
+        let mut src = String::new();
+        for f in ["f", "g"] {
+            src += &format!(
+                "fn {f}(a: Int, b: Int) -> Result[Int, Int] = if {} {{ {} }} else {{ {} }}\n",
+                condition(&mut rng, 2),
+                verdict(&mut rng, 2),
+                verdict(&mut rng, 1)
+            );
+        }
+        src += &format!(
+            "fn n(a: Int, b: Int) -> Int = if {} {{ a }} else if {} {{ b }} else {{ 5 }}\n",
+            condition(&mut rng, 2),
+            condition(&mut rng, 1)
+        );
+        src += "fn h(a: Int, b: Int) -> Result[Int, Int] {
+  let x = f(a, b)?
+  let y = g(b, 3)?
+  Ok(x.wrapping_mul(31).wrapping_add(y))
+}
+fn told(r: Result[Int, Int]) -> Int = match r {
+  Ok(n) => n.wrapping_mul(2)
+  Err(n) => n.wrapping_mul(2).wrapping_add(1)
+}
+";
+        src += "pub fn main(x: Int, y: Int) -> Int {\n  var all = 7\n";
+        let mut calls = Vec::new();
+        for _ in 0..8 {
+            let f = ["f", "g", "h", "n"][rng.below(4)];
+            let mut arg = || match rng.below(6) {
+                0 => "x".to_string(),
+                1 => "y".to_string(),
+                2 => format!("x % {}", 1 + rng.below(12)),
+                3 => format!("y.bit_and({})", rng.below(16)),
+                _ => literal(rng.below(14) as i64 - 2),
+            };
+            let call = format!("{f}({}, {})", arg(), arg());
+            calls.push(if f == "n" {
+                format!("f({call}, x)")
+            } else {
+                call
+            });
+        }
+        for c in &calls {
+            src += &format!(
+                "  match {c} {{\n    Ok(n) => all = all.wrapping_mul(33).wrapping_add(n)\n    \
+                 Err(n) => all = all.wrapping_mul(37).wrapping_sub(n)\n  }}\n"
+            );
+        }
+        src += "  for i in 0..12 {\n    all = all.wrapping_mul(41).wrapping_add(told(h(i, x)))\n    \
+                match f(i, i) {\n      Ok(n) => all = all.wrapping_add(n)\n      \
+                Err(n) => all = all.wrapping_mul(3).wrapping_sub(n)\n    }\n  }\n  all\n}\n";
+        let (with, without) = (
+            Runner::new(&build(&src, true)).unwrap(),
+            Runner::new(&build(&src, false)).unwrap(),
+        );
+        for x in EDGES {
+            for y in [i64::MIN, -1, 0, 3, 9, 10, i64::MAX] {
+                assert_eq!(
+                    outcome(&with, "main", &[x, y]),
+                    outcome(&without, "main", &[x, y]),
+                    "round {round}, main({x}, {y}) of\n{src}"
+                );
+            }
+        }
+    }
+}
+
+/// What is found for one copy of a body stays in it: the same functions are
+/// expanded with opposite literals, with a variable that another statement
+/// changes between two calls, one inside the other, and in a loop whose later
+/// rounds go the other way. `small` returns a `Result`, `sign` a number; they
+/// are expanded by different code.
+#[test]
+fn one_copy_of_a_body_does_not_take_the_ranges_of_another() {
+    let src = r#"
+fn small(n: Int) -> Result[Int, Int] = if n < 10 { Ok(n) } else { Err(n) }
+fn sign(n: Int) -> Int = if n < 0 { -1 } else if n == 0 { 0 } else { 1 }
+fn sum(a: Int, b: Int) -> Result[Int, Int] {
+  var t = a
+  let x = small(t)?
+  t = t + b
+  let y = small(t)?
+  Ok(x * 100 + y)
+}
+fn signs(a: Int, b: Int) -> Int {
+  var t = a
+  let x = sign(t)
+  t = t + b
+  x * 10 + sign(t)
+}
+fn told(r: Result[Int, Int]) -> Int = match r {
+  Ok(n) => n
+  Err(n) => 0 - n
+}
+pub fn low() -> Int = told(small(3))
+pub fn high() -> Int = told(small(30))
+pub fn both(n: Int) -> Int = told(small(3)) * 10000 + told(small(30)) * 100 + told(small(n))
+pub fn stays() -> Int = told(sum(3, 4))
+pub fn crosses() -> Int = told(sum(3, 40))
+pub fn starts_past() -> Int = told(sum(30, 4))
+pub fn turns() -> Int = signs(-5, 9)
+pub fn back() -> Int = signs(5, -9)
+pub fn to_zero() -> Int = signs(5, -5)
+pub fn rounds() -> Int {
+  var all = 0
+  for i in 8..12 {
+    all = all * 100 + told(small(i)) + sign(i - 10)
+  }
+  all
+}
+"#;
+    let calls: [(&str, &[i64], i64); 11] = [
+        ("low", &[], 3),
+        ("high", &[], -30),
+        ("both", &[9], 30000 - 3000 + 9),
+        ("both", &[10], 30000 - 3000 - 10),
+        ("stays", &[], 307),
+        ("crosses", &[], -43),
+        ("starts_past", &[], -30),
+        ("turns", &[], -9),
+        ("back", &[], 9),
+        ("to_zero", &[], 10),
+        // 8 - 1, 9 - 1, -10 + 0, -11 + 1
+        ("rounds", &[], ((7 * 100 + 8) * 100 - 10) * 100 - 10),
+    ];
+    for ranges in [true, false] {
+        let runner = Runner::new(&build(src, ranges)).unwrap();
+        for (name, args, want) in calls {
+            assert_eq!(
+                outcome(&runner, name, args),
+                Ok(Some(want)),
+                "{name}({args:?}), ranges: {ranges}"
+            );
+        }
+    }
+}
+
+/// An arm left out of one copy still fails where another call takes it, at its
+/// own place.
+#[test]
+fn a_check_in_an_arm_left_out_fails_for_the_call_that_takes_it() {
+    let src = "fn scaled(n: Int, by: Int) -> Result[Int, Int] =
+  if n < 10 { Ok(n) } else { Err(n * by) }
+fn told(r: Result[Int, Int]) -> Int = match r {
+  Ok(n) => n
+  Err(n) => n
+}
+pub fn small(by: Int) -> Int = told(scaled(3, by))
+pub fn large(by: Int) -> Int = told(scaled(30, by))
+";
+    let runner = Runner::new(&build(src, true)).unwrap();
+    assert_eq!(outcome(&runner, "small", &[i64::MAX]), Ok(Some(3)));
+    assert_eq!(outcome(&runner, "large", &[2]), Ok(Some(60)));
+    let failed = outcome(&runner, "large", &[i64::MAX]).unwrap_err();
+    assert!(
+        failed.contains("overflow in `*` at 2:36 in 'scaled'"),
+        "{failed}"
+    );
+    let without = Runner::new(&build(src, false)).unwrap();
+    assert_eq!(outcome(&without, "large", &[i64::MAX]).unwrap_err(), failed);
+}
+
+/// How many `if`s the exported `main` has.
+fn branches(wasm: &[u8]) -> usize {
+    let mut first = None;
+    for part in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = part.unwrap() {
+            let ops = body.get_operators_reader().unwrap();
+            first.get_or_insert(
+                ops.into_iter()
+                    .filter(|op| matches!(op, Ok(wasmparser::Operator::If { .. })))
+                    .count(),
+            );
+        }
+    }
+    first.expect("a function")
+}
+
+/// `digit(i % 10)` asks nothing where it is expanded, though another call
+/// gives `digit` anything.
+#[test]
+fn a_check_the_caller_made_sure_of_is_left_out() {
+    let program = |a: &str, b: &str| {
+        format!(
+            "fn digit(d: Int) -> Result[Int, Int] = if d >= 0 && d <= 9 {{ Ok(d) }} else {{ Err(d) }}
+fn both(a: Int, b: Int) -> Result[Int, Int] {{
+  let x = digit(a)?
+  let y = digit(b)?
+  Ok(x * 10 + y)
+}}
+pub fn main(n: Int) -> Int = match both({a}, {b}) {{
+  Ok(n) => n
+  Err(n) => n
+}}
+"
+        )
+    };
+    let count = |a: &str, b: &str| branches(&build(&program(a, b), true));
+    let none = count("n", "n");
+    let one = count("n.bit_and(7)", "n");
+    let two = count("n.bit_and(7)", "n.bit_and(1)");
+    assert!(none > one && one > two, "{none}, {one}, {two}");
+}

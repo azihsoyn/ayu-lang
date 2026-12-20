@@ -82,6 +82,8 @@ fn collect(fs: Array[ir.Fn], slots: Array[Int], closures: Int) -> Statics {
         match x.kind {
           ir.EStr(t) => text_added(now, t),
           ir.EAlloc(_, tag, Nil) => empty_added(now, tag.unwrap_or(-1)),
+          // No elements and no room: the same bytes as the case numbered 0.
+          ir.EOp("ArrayNew", _, Cons(n, Nil)) if is_zero(n) => empty_added(now, 0),
           ir.EClosure(g, _, Nil) => closure_added(now, g, slots.at(g), closures),
           ir.EToStr(y) if y.ty == typeck.TyBool => text_added(text_added(now, "true"), "false"),
           ir.EMatch(_, _, arms, _) => arms.fold(now, fn(s: Statics, a: ir.Arm) -> Statics { texts_in(s, a.pat) }),

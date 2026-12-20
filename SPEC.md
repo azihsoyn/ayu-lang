@@ -4116,6 +4116,8 @@ Ordinary builds do not include the shim and pay nothing for it.
   - A value without fields (`Nil`, `None`, a struct with no fields) is a static object,
     one per constructor tag for the whole program, since such a value is only its tag.
     Building one allocates nothing, and counting ignores it.
+    The empty array `[]` is one too, for every type of array: the first `push` makes the
+    array.
   - **An enum with an Int and a Float is one 64-bit word.** In an enum without type
     parameters whose variants have at most one field, with one variant of an `Int` alone
     and one of a `Float` alone, as `json.Value` is, a number has no object: the value is

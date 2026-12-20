@@ -1,0 +1,147 @@
+// The functions that nothing reaches are left out (as `src/prune.rs` does
+// for the Rust compiler).
+//
+// Code generation writes a function for each one that the program may call,
+// and some that it then never does: a helper of the runtime, or a function
+// whose every call has its body in its place. A function is reached from an
+// export or the table (what `call_indirect` may call), and from a call in a
+// function that is reached. The others are left out and the rest numbered
+// again. Imports stay: they are what the module asks of its host.
+
+// Where the calls of `b` are, and the number of the function that each
+// calls; nothing if it holds an instruction that is not read here.
+fn calls_of(b: Bytes) -> Option[Array[(Int, Int)]] {
+  var out: Array[(Int, Int)] = []
+  var i = 0
+  while i < b.len() {
+    let next = after(b, i)
+    if next < 0 {
+      return None
+    }
+    if b.at(i) == 16 {
+      out = out.push((i, number_at(b, i + 1)))
+    }
+    i = next
+  }
+  Some(out)
+}
+
+// `b` with each function called by its new number.
+fn renumbered(b: Bytes, calls: Array[(Int, Int)], numbers: Array[Int]) -> Bytes {
+  var out = Bytes.with_capacity(b.len())
+  var from = 0
+  for (i, f) in calls {
+    for j in from..i + 1 {
+      out = out.push(b.at(j))
+    }
+    out = unsigned(out, numbers.at(f))
+    from = after_number(b, i + 1)
+  }
+  for j in from..b.len() {
+    out = out.push(b.at(j))
+  }
+  out
+}
+
+fn with_functions(m: Module, functions: Array[Function], exports: Array[(String, Exported)], table: Array[Int]) -> Module = Module {
+  types: m.types,
+  imports: m.imports,
+  functions: functions,
+  globals: m.globals,
+  exports: exports,
+  table: table,
+  pages: m.pages,
+  data: m.data,
+  custom: m.custom,
+}
+
+// `m` without the functions that nothing reaches. It is as it was if one of
+// them holds an instruction that is not read here.
+pub fn without_unused(m: Module) -> Module {
+  let imported = m.imports.len()
+  var calls: Array[Array[(Int, Int)]] = []
+  for f in m.functions {
+    match calls_of(f.code.code) {
+      Some(found) => calls = calls.push(found),
+      None => return m,
+    }
+  }
+  var work = m.table.to_list()
+  for (_, e) in m.exports {
+    match e {
+      ExportFunc(f) => work = Cons(f, work),
+      _ => {},
+    }
+  }
+  var reached = Array.filled(m.functions.len(), false)
+  while true {
+    let f = match work {
+      Cons(first, more) => {
+        work = more
+        first - imported
+      },
+      Nil => break,
+    }
+    if f >= 0 && !reached.at(f) {
+      reached = reached.set(f, true)
+      for (_, g) in calls.at(f) {
+        work = Cons(g, work)
+      }
+    }
+  }
+  var numbers = Array.filled(imported + m.functions.len(), 0)
+  for i in 0..imported {
+    numbers = numbers.set(i, i)
+  }
+  var next = imported
+  for (i, r) in reached.enumerate() {
+    if r {
+      numbers = numbers.set(imported + i, next)
+      next = next + 1
+    }
+  }
+  var kept: Array[Function] = []
+  for (i, f) in m.functions.enumerate() {
+    if reached.at(i) {
+      kept = kept.push(Function { of: f.of, locals: f.locals, code: Code { code: renumbered(f.code.code, calls.at(i), numbers) }, name: f.name })
+    }
+  }
+  let now = numbers
+  let exports = m.exports.map(fn(x: (String, Exported)) -> (String, Exported) {
+    match x.1 {
+      ExportFunc(f) => (x.0, ExportFunc(now.at(f))),
+      _ => x,
+    }
+  })
+  with_functions(m, kept, exports, m.table.map(fn(f: Int) -> Int { now.at(f) }))
+}
+
+// `m` with the locals of each function coalesced.
+pub fn with_fewer_locals(m: Module) -> Module {
+  let functions = m.functions.map(fn(f: Function) -> Function {
+    let (code, locals) = coalesced(f.code, m.types.at(f.of).params.len(), f.locals)
+    Function { of: f.of, locals: locals, code: code, name: f.name }
+  })
+  with_functions(m, functions, m.exports, m.table)
+}
+
+test "what nothing calls is left out" {
+  let f = fn(name: String, code: Code) -> Function { Function { of: 0, locals: [], code: code.end(), name: name } }
+  let m = Module {
+    types: [FuncType { params: [], results: [] }],
+    imports: [Import { module: "host", name: "log", of: 0 }],
+    // 1 to 5: `c` and `d` call each other and nothing else calls them.
+    functions: [f("a", no_code().call(0).call(5)), f("b", no_code()), f("c", no_code().call(4)), f("d", no_code().call(3)), f("e", no_code().call(2))],
+    globals: [],
+    exports: [("a", ExportFunc(1)), ("memory", ExportMemory(0))],
+    table: [2],
+    pages: 1,
+    data: [],
+    custom: [],
+  }
+  let kept = without_unused(m)
+  assert(kept.functions.map(fn(x: Function) -> String { x.name }) == ["a", "b", "e"])
+  assert(kept.functions.at(0).code.code == no_code().call(0).call(3).end().code)
+  assert(kept.functions.at(2).code.code == no_code().call(2).end().code)
+  assert(kept.table == [2])
+}

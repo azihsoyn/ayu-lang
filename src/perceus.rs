@@ -1275,9 +1275,43 @@ fn words(prog: &TProgram) -> Vec<crate::types::Word> {
             adt,
             int: only(Types::INT)?,
             float: only(Types::FLOAT)?,
+            held: 0,
         })
     };
-    prog.adts.iter().enumerate().filter_map(word).collect()
+    let mut words: Vec<crate::types::Word> =
+        prog.adts.iter().enumerate().filter_map(word).collect();
+    // The variants of one object, which is not itself a word. Dropping a
+    // value with one of its own type in it goes from cell to cell, so a type
+    // with such a variant has a cell for each.
+    let adts: Vec<usize> = words.iter().map(|w| w.adt).collect();
+    let of = |t: Ty| match prog.types.kind(t) {
+        TyKind::Adt(a, _) if adts.contains(a) => Some(*a),
+        _ => None,
+    };
+    for w in &mut words {
+        let crate::typeck::AdtKind::Enum { variants } = &prog.adts[w.adt].kind else {
+            continue;
+        };
+        let fields = || {
+            (0..64)
+                .zip(variants)
+                .filter_map(|(k, v)| Some((k, *v.fields.first()?)))
+        };
+        // All of them, not only those whose tags fit.
+        if variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .any(|t| of(*t) == Some(w.adt))
+        {
+            continue;
+        }
+        for (tag, t) in fields() {
+            if of(t).is_none() && managed(&prog.types, t) {
+                w.held |= 1 << tag;
+            }
+        }
+    }
+    words
 }
 
 /// Gives each `match` that can reuse its scrutinee a reuse local.

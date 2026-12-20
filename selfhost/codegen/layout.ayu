@@ -149,13 +149,26 @@ fn drop_number(d: Drops, t: typeck.Ty) -> Int = d.first + d.numbers.get_or(key_o
 // long list does not exhaust the stack.
 fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array[Int]) {
   let (object, count, next, kind, page) = (0, 1, 2, 3, 4)
-  var c = wasm.no_code().loop_(wasm.NoValue)
+  let again = holds_itself_last(g, t)
+  var c = wasm.no_code()
+  if again {
+    c = c.loop_(wasm.NoValue)
+  }
   c = c.local_get(object).i32_eqz().if_(wasm.NoValue).return_().end()
   c = c.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
-  c = c.i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
-  c = c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)
-  c = c.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc).return_().end()
-  c = c.i32_const(0).local_set(next)
+  let one_less = fn(x: wasm.Code) -> wasm.Code { x.local_get(object).i32_const(header_bytes).i32_sub().local_get(count).i32_const(1).i32_sub().i32_store(hdr_rc) }
+  if again {
+    // Static objects are as common as others (the `Nil` at the end of each
+    // list, the leaves of a tree): they are asked for first.
+    c = c.i32_const(0).i32_lt_s().if_(wasm.NoValue).return_().end()
+    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).return_().end()
+    c = c.i32_const(0).local_set(next)
+  } else {
+    // Most objects have one reference: one test for those. Of the others, a
+    // static one has a count below 0, which stays.
+    c = c.i32_const(1).i32_ne().if_(wasm.NoValue)
+    c = one_less(c.local_get(count).i32_const(1).i32_gt_s().if_(wasm.NoValue)).end().return_().end()
+  }
   var paged = false
   match t {
     typeck.TyFn(_, _, _) => {
@@ -176,11 +189,18 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
       if cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { x.0.is_some() }) {
         c = c.local_get(object).i32_load(0).local_set(kind)
       }
+      // The variants that hold something, each tested in the `else` of the
+      // one before.
+      var tested = 0
       for (tag, fields) in cases {
         let held = fields.to_array().enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { ir.managed(x.1) })
         if !held.is_empty() {
           match tag {
             Some(n) => {
+              if tested > 0 {
+                c = c.else_()
+              }
+              tested = tested + 1
               c = c.local_get(kind).i32_const(n).i32_eq().if_(wasm.NoValue)
             },
             None => {},
@@ -189,15 +209,26 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
             c = c.local_get(object).i32_load(ir.field_base(tag) + ir.slot() * i)
             c = if n + 1 == held.len() && key_of(x) == own { c.local_set(next) } else { c.call(drop_number(d, x)) }
           }
-          if tag.is_some() {
-            c = c.end()
-          }
         }
+      }
+      for _ in 0..tested {
+        c = c.end()
       }
     },
   }
   c = free_object(c, paged, object, count, page)
-  (c.local_get(next).local_set(object).br(0).end().end(), [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+  if again {
+    c = c.local_get(next).local_set(object).br(0).end()
+  }
+  (c.end(), [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+}
+
+// Whether the last field that an object of type `t` counts is another `t`.
+fn holds_itself_last(g: typeck.Globals, t: typeck.Ty) -> Bool {
+  let own = key_of(t)
+  cases_of(g, t).any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool {
+    x.1.fold(false, fn(last: Bool, f: typeck.Ty) -> Bool { if ir.managed(f) { key_of(f) == own } else { last } })
+  })
 }
 
 // What drops the captured values of a closure, of these types, when the

@@ -48,14 +48,28 @@ pub struct Types {
 }
 
 /// An enum of variants with at most one field, one an Int and one a Float,
-/// that is held in one 64-bit word wherever it is: below 2^49, the address
-/// of its cell; from [`WORD_INT`] on, an Int of 51 bits; between them, the
-/// bits of a Float plus 2^49. An Int that does not fit has a cell.
+/// that is held in one 64-bit word wherever it is: below 2^32, the address
+/// of its cell; below 2^49, the variant's tag plus one in the high half and,
+/// for a variant of one object, that object's address in the low one; from
+/// [`WORD_INT`] on, an Int of 51 bits; between them, the bits of a Float plus
+/// 2^49. An Int that does not fit has a cell. So a word below 2^49 has the
+/// address of an object with a count in its low half, whichever it is.
 #[derive(Clone, Copy, Debug)]
 pub struct Word {
     pub adt: usize,
     pub int: i32,
     pub float: i32,
+    /// The variants without a cell whose one field is an object, a bit for
+    /// each tag.
+    pub held: u64,
+}
+
+impl Word {
+    /// The high half of the words of variant `tag`, if they are the address
+    /// of its field.
+    pub fn high(&self, tag: i32) -> Option<i32> {
+        ((0..64).contains(&tag) && self.held >> tag & 1 == 1).then_some(tag + 1)
+    }
 }
 
 /// Words from here on (unsigned) are Ints.

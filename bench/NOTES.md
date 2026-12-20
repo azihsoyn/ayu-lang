@@ -176,6 +176,18 @@ Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain
   its language with what its standard library has: buffers given their size, numbers
   written straight into the text being built, no list made only to be counted. A faster
   way to write one of them is a welcome change.
+- The JSON programs follow [serde-rs/json-benchmark](https://github.com/serde-rs/json-benchmark),
+  by serde_json's author, in two things. Every Rust version allocates with a general
+  allocator made to be fast (there jemalloc, here mimalloc), not with the system's, which
+  simd-json's readme advises too. And the copy of the text that simd-json needs, since it
+  writes into what it reads, is not in its time.
+- The programs are the plain use of each library or language, as
+  [kostya/benchmarks](https://github.com/kostya/benchmarks) asks: what its documentation
+  shows, with the usual data structures. `std/json` itself is tuned by hand, as
+  simd-json is, and it was tuned on the files measured here.
+- Rust is built with Cargo's default release settings, without link-time optimization.
+- On Node, the count of a tree adds up the strings' lengths as JavaScript has them. The
+  count in bytes, which the other languages return, is made once, outside the time.
 - Every time is the median of the program's own runs, so starting a process or a virtual
   machine is not in it.
 - `moonbit` among the programs is MoonBit's C backend. `moonbit wasm-gc` is a Wasm module

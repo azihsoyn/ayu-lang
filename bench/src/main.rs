@@ -26,6 +26,12 @@ use std::time::{Duration, Instant};
 
 use ayu::runtime::{RunOptions, Runner};
 
+/// The Rust versions allocate with mimalloc, as serde_json's author measures
+/// JSON libraries with jemalloc (serde-rs/json-benchmark) and simd-json's
+/// readme advises: the system's allocator is slow on some systems.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 struct Bench {
     name: &'static str,
     source: &'static str,

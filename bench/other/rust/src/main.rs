@@ -9,6 +9,14 @@ mod native;
 
 use std::time::Instant;
 
+/// The Rust versions allocate with mimalloc, as serde_json's author measures
+/// JSON libraries with jemalloc (serde-rs/json-benchmark) and simd-json's
+/// readme advises: the system's allocator is slow on some systems.
+/// (Wasm has only its own.)
+#[cfg(not(target_family = "wasm"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const BENCHES: &[(&str, fn() -> i64)] = &[
     ("fib", native::fib),
     ("collatz", native::collatz),

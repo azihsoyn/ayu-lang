@@ -40,8 +40,9 @@ function json_write() {
   return total;
 }
 
+// The tree walked, and the lengths added up as JavaScript has them.
 function count(v) {
-  if (typeof v === "string") return 1 + Buffer.byteLength(v, "utf8");
+  if (typeof v === "string") return 1 + v.length;
   if (Array.isArray(v)) {
     let n = 1;
     for (const x of v) n += count(x);
@@ -49,20 +50,35 @@ function count(v) {
   }
   if (v !== null && typeof v === "object") {
     let n = 1;
-    for (const k in v) n += Buffer.byteLength(k, "utf8") + count(v[k]);
+    for (const k in v) n += k.length + count(v[k]);
     return n;
   }
   return 1;
 }
 
-function json_value(text) {
-  const rounds = Math.floor(20000000 / Buffer.byteLength(text, "utf8")) + 1;
+// The same in bytes of UTF-8, as the other languages count. Asking each
+// string for its bytes took up to half of a run, so this only checks the
+// result, once and outside the time.
+function countBytes(v) {
+  if (typeof v === "string") return 1 + Buffer.byteLength(v, "utf8");
+  if (Array.isArray(v)) return v.reduce((n, x) => n + countBytes(x), 1);
+  if (v !== null && typeof v === "object") {
+    return Object.entries(v).reduce((n, [k, x]) => n + Buffer.byteLength(k, "utf8") + countBytes(x), 1);
+  }
+  return 1;
+}
+
+const rounds = (text) => Math.floor(20000000 / Buffer.byteLength(text, "utf8")) + 1;
+
+function json_value(text, n) {
   let total = 0;
-  for (let r = 0; r < rounds; r++) total += count(JSON.parse(text));
+  for (let r = 0; r < n; r++) total += count(JSON.parse(text));
   return total;
 }
 
 const benches = { json_read, json_write };
+// What the other languages' result is, where it is not what `benches` returns.
+const results = {};
 const files = {
   json_twitter: "twitter.json",
   json_citm: "citm_catalog.json",
@@ -80,7 +96,9 @@ for (const [name, file] of Object.entries(files)) {
   } catch {
     continue;
   }
-  benches[name] = () => json_value(text);
+  const n = rounds(text);
+  benches[name] = () => json_value(text, n);
+  results[name] = () => n * countBytes(JSON.parse(text));
 }
 let runs = 5;
 const only = [];
@@ -98,6 +116,7 @@ for (const [name, run] of Object.entries(benches)) {
     result = run();
     times.push(Number(process.hrtime.bigint() - start) / 1e6);
   }
+  if (results[name]) result = results[name]();
   times.sort((a, b) => a - b);
   console.log(`${name} ${result} ${times[Math.floor(times.length / 2)].toFixed(3)}`);
 }

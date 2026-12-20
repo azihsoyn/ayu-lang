@@ -4,7 +4,6 @@
 package main
 
 import (
-	"fmt"
 	"math"
 	"runtime"
 	"strconv"
@@ -33,23 +32,28 @@ func checkRow(row string) int64 {
 
 func csvRows() []string {
 	rows := make([]string, 0, 100_000)
+	var row []byte
 	x := seed
 	for i := 0; i < 100_000; i++ {
 		x = (x*1103515245 + 12345) % 2147483648
-		email := fmt.Sprintf("user%d@example.com", i)
-		if x%7 == 0 {
-			email = fmt.Sprintf("user%d.example.com", i)
+		row = strconv.AppendInt(row[:0], int64(i), 10)
+		row = append(row, ",n"...)
+		row = strconv.AppendInt(row, x%1000, 10)
+		row = append(row, ',')
+		if x%13 != 0 && x%17 == 0 {
+			row = append(row, 'x')
 		}
-		var row string
-		switch {
-		case x%13 == 0:
-			row = fmt.Sprintf("%d,n%d,%d", i, x%1000, x%200)
-		case x%17 == 0:
-			row = fmt.Sprintf("%d,n%d,x%d,%s", i, x%1000, x%200, email)
-		default:
-			row = fmt.Sprintf("%d,n%d,%d,%s", i, x%1000, x%200, email)
+		row = strconv.AppendInt(row, x%200, 10)
+		if x%13 != 0 {
+			row = append(row, ",user"...)
+			row = strconv.AppendInt(row, int64(i), 10)
+			if x%7 == 0 {
+				row = append(row, ".example.com"...)
+			} else {
+				row = append(row, "@example.com"...)
+			}
 		}
-		rows = append(rows, row)
+		rows = append(rows, string(row))
 	}
 	return rows
 }

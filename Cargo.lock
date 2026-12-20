@@ -135,6 +135,7 @@ name = "ayu-bench"
 version = "0.1.0"
 dependencies = [
  "ayu-lang",
+ "mimalloc",
  "serde",
  "serde_json",
 ]

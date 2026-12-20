@@ -166,21 +166,26 @@ pub fn sieve() -> i64 {
 }
 
 pub fn trees() -> i64 {
-    enum Tree {
-        Leaf,
-        Node(Box<Tree>, Box<Tree>),
+    // A leaf is `None`, so that it allocates nothing: nor does Ayu's or Go's.
+    struct Node {
+        left: Tree,
+        right: Tree,
     }
+    type Tree = Option<Box<Node>>;
     fn make(depth: i64) -> Tree {
         if depth == 0 {
-            Tree::Leaf
+            None
         } else {
-            Tree::Node(Box::new(make(depth - 1)), Box::new(make(depth - 1)))
+            Some(Box::new(Node {
+                left: make(depth - 1),
+                right: make(depth - 1),
+            }))
         }
     }
     fn count(t: &Tree) -> i64 {
         match t {
-            Tree::Leaf => 1,
-            Tree::Node(l, r) => 1 + count(l) + count(r),
+            None => 1,
+            Some(node) => 1 + count(&node.left) + count(&node.right),
         }
     }
     let max = black_box(20);

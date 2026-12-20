@@ -15,7 +15,9 @@ fn highest() -> Int = 9223372036854775807
 fn iv(lo: Int, hi: Int) -> Iv = Iv { lo: lo, hi: hi }
 
 // Any value.
-fn top() -> Iv = iv(lowest(), highest())
+const anything: Iv = Iv { lo: -9223372036854775807 - 1, hi: 9223372036854775807 }
+
+fn top() -> Iv = anything
 
 // The interval of a value with no `Int` in it: the hull of it and another is
 // the other.
@@ -23,7 +25,7 @@ fn no_int() -> Iv = iv(highest(), lowest())
 
 fn exact(n: Int) -> Iv = iv(n, n)
 
-fn is_top(a: Iv) -> Bool = a == top()
+fn is_top(a: Iv) -> Bool = a.lo == lowest() && a.hi == highest()
 
 fn is_none(a: Iv) -> Bool = a.lo > a.hi
 

@@ -241,6 +241,34 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 
+**A query in a query.** Its conditions may name the tables of the one it is in:
+
+```ayu fragment
+let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
+qb.select(Customer.columns(c)).from(c).where(qb.exists(theirs))
+
+qb.select(c.id).from(c).where(c.id.in(qb.select(o.customer_id).from(o)))
+
+// As a value: one column, and at most one row.
+let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
+qb.select((c.id, most.value())).from(c)      // (Int, Option[Int])
+```
+
+**A row that may be there.** `Customer.as("excluded")` is what was to be inserted, as SQL
+calls it:
+
+```ayu fragment
+let new = Customer.as("excluded")
+qb.insert(c)
+  .values([[c.email.to(email), c.plan.to("pro")]])
+  .on_conflict(c.email)
+  .do_update([c.plan.to_expr(new.plan)])     // or .do_nothing()
+  .run(pool)
+```
+
+The key is a column or a tuple of them, `on_conflict((c.tenant_id, c.email))`. That the
+database has a unique index of it is the database's to say.
+
 **What a screen asks for.** `.search(asked, fields)` adds the filters and the order a
 person chose, sent as JSON, to a query. `fields` lists what they may use, and the query's
 own conditions (a tenant's rows) hold whatever is asked:
@@ -263,7 +291,7 @@ neither grouped nor aggregated. A null of a left join that is not read as an `Op
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `union`, subqueries, `on conflict`, locks (`for update`), and other databases'
+Not there yet: `union`, a query as a table of `from`, `with`, locks (`for update`), and other databases'
 SQL. What differs between them is a `qb.Dialect`, and a database with a name says which it
 speaks with `impl qb.Speaks`.
 

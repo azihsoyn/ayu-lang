@@ -279,3 +279,29 @@ test "an update and a delete" {
   assert_eq(maybe_written(qb.update(o).set([]).where(o.id.eq(1)).sql()), "nothing")
   assert_eq(maybe_written(qb.delete(o).where(o.id.eq(1).and(o.total.eq(0))).sql()), "delete from orders as o where (((o.id = $1 and o.total = $2))) [1, 0]")
 }
+
+test "an insert of a row that may be there" {
+  let (c, new) = (Customer.as("c"), Customer.as("excluded"))
+  let row = [c.tenant_id.to(1), c.email.to(PII.new("a@example.com")), c.plan.to("pro")]
+  let insert = "insert into crm.customers as c (tenant_id, email, plan) values ($1, $2, $3) on conflict"
+  assert_eq(
+    maybe_written(qb.insert(c).values([row]).on_conflict((c.tenant_id, c.email)).do_update([c.plan.to_expr(new.plan)]).sql())
+    "${insert} (tenant_id, email) do update set plan = excluded.plan [1, 'a@example.com', 'pro']"
+  )
+  assert_eq(maybe_written(qb.insert(c).values([row]).on_conflict(c.email).do_nothing().sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
+  assert_eq(maybe_written(qb.insert(c).values([row]).on_conflict(c.email).do_update([]).sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
+  assert_eq(maybe_written(qb.insert(c).values([]).on_conflict(c.email).do_nothing().sql()), "nothing")
+}
+
+test "a query in a query" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let theirs = qb.select(o.id).from(o).where(o.customer_id.same(c.id)).where(o.total.gt(100))
+  let of = "select c.id as c0 from crm.customers as c where"
+  let inner = "select o.id as c0 from orders as o where ((o.customer_id = c.id) and (o.total > "
+  assert_eq(written(qb.select(c.id).from(c).where(c.plan.eq("pro")).where(qb.exists(theirs)).sql()), "${of} ((c.plan = $1) and (exists (${inner}$2))))) ['pro', 100]")
+  assert_eq(written(qb.select(c.id).from(c).where(qb.not(qb.exists(theirs))).sql()), "${of} ((not (exists (${inner}$1)))))) [100]")
+  assert_eq(written(qb.select(c.id).from(c).where(c.id.in(qb.select(o.customer_id).from(o))).sql()), "${of} ((c.id in (select o.customer_id as c0 from orders as o)))")
+  let most = qb.select(qb.max(o.total)).from(o).where(o.customer_id.same(c.id))
+  let rows: qb.Query[db.Main, (Int, Option[Int])] = qb.select((c.id, most.value())).from(c)
+  assert_eq(written(rows.sql()), "select c.id as c0, (select max(o.total) as c0 from orders as o where ((o.customer_id = c.id))) as c1 from crm.customers as c")
+}

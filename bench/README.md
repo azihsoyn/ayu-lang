@@ -33,7 +33,7 @@ behind.
 ## JSON
 
 Reading and writing with `std/json`, next to Rust's `serde_json` and simd-json, `JSON.parse`
-on Node, and Go's `encoding/json`. `simd-json owned` copies the strings out of the text, as
+on Node, and Go's `encoding/json/v2`. `simd-json owned` copies the strings out of the text, as
 Ayu does; `simd-json borrowed` leaves them in it, so the text has to be kept. It also writes
 into the text, and the copy made for that is not in its time. `std/json` was tuned on
 these files, except the last three.

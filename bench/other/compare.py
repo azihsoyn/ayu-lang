@@ -30,9 +30,14 @@ sys.path.insert(0, str(HERE.parent))
 from tables import header, row  # noqa: E402 (bench/tables.py)
 
 
-def lines(cmd, cwd):
+# Go's newer JSON package, much faster at reading, is still behind an experiment.
+GO = {"GOEXPERIMENT": "jsonv2"}
+
+
+def lines(cmd, cwd, env=None):
     """What `cmd` prints, as {name: (result, ms)} from `name result ms` lines."""
-    out = subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+    env = None if env is None else {**os.environ, **env}
+    out = subprocess.run(cmd, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
     rows = {}
     for line in out.splitlines():
         parts = line.split()
@@ -100,7 +105,7 @@ def on_wasmtime(args, scratch):
             columns.append(("rust", lines(["wasmtime", "run", str(module), *args], HERE)))
     if shutil.which("go"):
         module = pathlib.Path(scratch) / "go.wasm"
-        wasi = {"GOOS": "wasip1", "GOARCH": "wasm"}
+        wasi = {**GO, "GOOS": "wasip1", "GOARCH": "wasm"}
         if build(["go", "build", "-o", str(module), "."], HERE / "go", wasi):
             columns.append(("go", lines(["wasmtime", "run", str(module), *args], HERE)))
     if shutil.which("moon"):
@@ -129,7 +134,7 @@ def main():
     if not build(["cargo", "build", "--release", "--quiet"], HERE / "rust"):
         sys.exit("the Rust versions did not build")
     rust = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
-    go = lines(["go", "run", ".", *args], HERE / "go") if shutil.which("go") else {}
+    go = lines(["go", "run", ".", *args], HERE / "go", GO) if shutil.which("go") else {}
     moonbit = {}
     if programs and shutil.which("moon"):
         for target in ["native", "wasm-gc"]:

@@ -65,9 +65,9 @@ slower.
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; the three functions are expanded in place where they are called (SPEC §12.7), as Rust's compiler expands them; what is left is the divisions and the checked arithmetic. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
-| `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; `other/` has it in Go (`encoding/json`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
+| `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; `other/` has it in Go (`encoding/json/v2`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
 | `json_write` | the same orders written with `json.write`, 10 times | against `serde_json::to_string`, `json.Marshal` and `JSON.stringify` |
-| `json_twitter`, `json_citm`, `json_canada`, `json_github`, `json_gsoc`, `json_marine`, `json_instruments`, `json_random`, `json_fhir`, `json_gosource`, `json_unicode` | [json_value.ayu](programs/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
+| `json_twitter`, `json_citm`, `json_canada`, `json_github`, `json_gsoc`, `json_marine`, `json_instruments`, `json_random`, `json_fhir`, `json_gosource`, `json_unicode` | [json_value.ayu](programs/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json/v2` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
 
 ## Why some are behind
 
@@ -196,6 +196,9 @@ Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain
 - The script builds Rust with link-time optimization and one codegen unit, as
   kostya/benchmarks does. The `rust` column of `ayu-bench` itself has the same functions
   with Cargo's default release settings, which are up to a sixth slower.
+- Go's JSON is `encoding/json/v2`, which Go 1.26 has behind `GOEXPERIMENT=jsonv2` (the
+  script sets it). It reads these files in about half the time of `encoding/json`, and
+  writes `json_write` about a quarter slower.
 - On Node, the count of a tree adds up the strings' lengths as JavaScript has them. The
   count in bytes, which the other languages return, is made once, outside the time.
 - Every time is the median of the program's own runs, so starting a process or a virtual

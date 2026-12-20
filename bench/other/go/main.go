@@ -2,7 +2,7 @@
 // as the programs in ../../programs. Prints `name result ms` for each, the
 // median of the runs.
 //
-//	go run . [--runs N] [name...]
+//	GOEXPERIMENT=jsonv2 go run . [--runs N] [name...]
 package main
 
 import (

@@ -31,6 +31,10 @@ struct Whole {
   sites: Array[Array[Int]]
   // Which functions are written in place of their calls (`inline.ayu`).
   inline: Array[Bool]
+  // Which return a pair (`pairs.ayu`), and the number of their types,
+  // by how many values they have.
+  pairs: Array[Bool]
+  pair: Array[Int]
 }
 
 // One function's, where the code being written is.
@@ -60,6 +64,8 @@ struct Cx {
   within: List[Int]
   frames: Map[Int, Int]
   back: Option[Int]
+  // Whether the function returns a pair.
+  ret: Bool
 }
 
 const fail_site: Int = 1
@@ -86,6 +92,7 @@ fn with_places(cx: Cx, reuse: Option[(Int, Int)], depth: Int, out: Int, again: I
   within: cx.within,
   frames: cx.frames,
   back: cx.back,
+  ret: cx.ret,
 }
 
 fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
@@ -234,7 +241,10 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.ESet(i, x) => assign(cx, c, i, x),
   ir.ECall(g, xs) => match if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
     Some(first) => in_place(cx, c, e, g, xs, first),
-    None => call(cx, c, e, cx.w.at.at(g), xs),
+    None => {
+      let called = call(cx, c, e, cx.w.at.at(g), xs)
+      if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { called }
+    },
   },
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.EAlloc(tmp, tag, xs) => make(cx, c, tmp, tag, xs),
@@ -262,13 +272,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     }
   },
   ir.EBinary(op, l, r) => binary(cx, c, e, op, l, r),
-  ir.EBlock(xs, tail) => {
-    let now = xs.fold(c, fn(before: wasm.Code, x: ir.Expr) -> wasm.Code { statement(cx, before, x) })
-    match tail {
-      Some(t) => expr(cx, now, t),
-      None => now,
-    }
-  },
+  ir.EBlock(xs, last) => block(cx, c, xs, last, false),
   ir.EIf(cond, yes, no) => {
     let in_it = deeper(cx, 1)
     let now = branch(in_it, expr(cx, c, cond).if_(block_of(e.ty)), yes, e.ty)
@@ -286,7 +290,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EContinue => unused_memory(cx, c).br(cx.depth - cx.again),
   ir.EReturn(x) => {
     let now = match x {
-      Some(v) => expr(cx, c, v),
+      Some(v) => if cx.ret { tail(cx, c, v) } else { expr(cx, c, v) },
       None => c,
     }
     match cx.back {
@@ -294,7 +298,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
       None => drop_owners(cx, now).return_(),
     }
   },
-  ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse),
+  ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),
   ir.EClosure(g, tmp, xs) => closure(cx, c, g, tmp, xs),
   ir.EApply(f, tmp, xs) => apply(cx, c, f, tmp, xs),
   ir.EAssert(cond, shown) => {
@@ -380,6 +384,7 @@ fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: 
     within: Cons(g, cx.within),
     frames: cx.frames,
     back: Some(cx.depth + 1),
+    ret: false,
   }
   after_call(cx, expr(body, now.block(block_of(f.ret)), f.body).end(), given.1)
 }

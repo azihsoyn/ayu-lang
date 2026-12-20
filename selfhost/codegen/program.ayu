@@ -82,7 +82,9 @@ fn results_of(t: typeck.Ty) -> Array[Int] = match value_type(t) {
   None => [],
 }
 
-fn type_of(f: ir.Fn) -> wasm.FuncType = wasm.FuncType { params: placed(f.locals.take(f.params).to_list()), results: results_of(f.ret) }
+fn type_of(g: typeck.Globals, f: ir.Fn) -> wasm.FuncType = wasm.FuncType { params: placed(f.locals.take(f.params).to_list()), results: if returns_pair(f) { pair_results(pair_width(g, f.ret)) } else { results_of(f.ret) } }
+
+fn pair_results(width: Int) -> Array[Int] = [wasm.type_i32()].concat(Array.filled(width, wasm.type_i64()))
 
 // The body of a closure takes the closure before its arguments.
 fn closure_type(t: typeck.Ty) -> wasm.FuncType = match t {
@@ -135,7 +137,7 @@ fn name_of(p: ir.Program, f: ir.Fn) -> String {
 
 // ------------------------------------------------------------------ module
 
-fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64()]
+fn scratch_types() -> Array[Int] = [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64(), wasm.type_i64(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_i64()]
 
 fn local_types(f: ir.Fn) -> Array[Int] = f.locals.window(f.params, f.locals.len() - f.params).map(fn(t: typeck.Ty) -> Int { value_type(t).unwrap_or(wasm.type_i32()) }).concat(scratch_types())
 
@@ -162,7 +164,7 @@ fn context(w: Whole, i: Int) -> (Cx, Array[Int]) {
   })
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, next + scratch_types().len())
-  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None }
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: perceus.owners(f), borrowed: borrowed, kept: kept, scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i) }
   (cx, inside.types)
 }
 
@@ -173,11 +175,11 @@ fn compiled(w: Whole, i: Int, inner: Option[Int]) -> Array[wasm.Function] {
   let (cx, more) = context(w, i)
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(wasm.no_code(), held)
-  let t = type_of(f)
+  let t = type_of(w.p.globals, f)
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
     wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(f).concat(more), code: code, name: name }
   }
-  let body = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, expr(cx, now, f.body)).end() }
+  let body = fn(now: wasm.Code) -> wasm.Code { drop_owners(cx, if cx.ret { tail(cx, now, f.body) } else { expr(cx, now, f.body) }).end() }
   match (inner, f.result_at) {
     (Some(target), Some(result)) => {
       let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
@@ -212,7 +214,7 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   var held: List[typeck.Ty] = [typeck.TyStr].to_list()
   var types = Types { all: [], numbers: Map.new() }
   for f in fs {
-    types = type_added(types, type_of(f))
+    types = type_added(types, type_of(p.globals, f))
     for t in f.locals.push(f.ret) {
       held = Cons(t, held)
     }
@@ -250,6 +252,10 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
   let first_drop = own + names.len()
   let pointer = wasm.FuncType { params: [wasm.type_i32()], results: [] }
   types = type_added(types, pointer)
+  let pair = [0, 1, 2].map(fn(n: Int) -> wasm.FuncType { wasm.FuncType { params: [], results: pair_results(n) } })
+  for f in pair {
+    types = type_added(types, f)
+  }
   let drops = Drops {
     numbers: order.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), x.0) }),
     order: order,
@@ -299,6 +305,8 @@ pub fn generate(p: ir.Program) -> Result[Bytes, String] {
     drops: drops,
     statics: collect(fs, slots, bodies.len()),
     sites: sites,
+    pairs: p.funcs.map(returns_pair),
+    pair: pair.map(kind),
     inline: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { inlinable(x.1, x.0) }),
   }
   var functions: Array[wasm.Function] = []

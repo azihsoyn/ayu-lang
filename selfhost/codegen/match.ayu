@@ -106,7 +106,10 @@ fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, base: Int, fields: L
   put(cx, put(cx, fetch(cx, dropped, i), token).i32_const(0), i).end()
 }
 
-fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: List[ir.Arm], reuse: Option[Int]) -> wasm.Code {
+fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: List[ir.Arm], reuse: Option[Int], ret: Bool) -> wasm.Code {
+  if pair_callee(cx, scrut) && takes_pair(cx, arms) {
+    return match_pair(cx, c, e, scrut, arms, ret)
+  }
   let start = if perceus.borrows_scrutinee(scrut, i, arms, cx.borrowed) {
     match scrut.kind {
       ir.ELocal(w) => put(cx, fetch(cx, c, w), i),
@@ -124,16 +127,16 @@ fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: Li
     Some((from, otherwise)) => {
       // A block for each arm, the first innermost, ends where the arm
       // starts, so that one that does not fit goes on to the next.
-      let opened = all.fold(start.block(block_of(e.ty)).block(wasm.NoValue), fn(now: wasm.Code, _a: ir.Arm) -> wasm.Code { now.block(wasm.NoValue) })
+      let opened = all.fold(start.block(outcome_block(cx, e.ty, ret)).block(wasm.NoValue), fn(now: wasm.Code, _a: ir.Arm) -> wasm.Code { now.block(wasm.NoValue) })
       let jump = fetch(cx, opened, i).i32_load(0).br_table(from, otherwise)
       let n = all.len()
       all.enumerate().fold(jump, fn(now: wasm.Code, a: (Int, ir.Arm)) -> wasm.Code {
         // (Left open here: the blocks of the arms after this one, and the
         // one after them all.)
-        one_arm(deeper(here, n - a.0), now.end(), e, scrut, i, a.1, reuse, n - a.0)
+        one_arm(deeper(here, n - a.0), now.end(), e, scrut, i, a.1, reuse, n - a.0, ret)
       }).end()
     },
-    None => all.fold(start.block(block_of(e.ty)), fn(now: wasm.Code, a: ir.Arm) -> wasm.Code { one_arm(deeper(here, 1), now.block(wasm.NoValue), e, scrut, i, a, reuse, 1).end() }),
+    None => all.fold(start.block(outcome_block(cx, e.ty, ret)), fn(now: wasm.Code, a: ir.Arm) -> wasm.Code { one_arm(deeper(here, 1), now.block(wasm.NoValue), e, scrut, i, a, reuse, 1, ret).end() }),
   }
   // The type checker proved that some arm fits.
   tried.unreachable().end()
@@ -160,7 +163,7 @@ fn choose(cx: Cx, t: typeck.Ty, arms: Array[ir.Arm]) -> Option[(Array[Int], Int)
 
 // One arm: `done` blocks out is where the `match` ends, and 0 out is where
 // the next arm starts.
-fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm, reuse: Option[Int], done: Int) -> wasm.Code {
+fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm, reuse: Option[Int], done: Int, ret: Bool) -> wasm.Code {
   let t = scrut.ty
   let tested = if always(arm.pat) { c } else { fits(cx, c, arm.pat, i, Nil, t).i32_eqz().br_if(0) }
   // The variable that was moved here and that this arm still reads gets a
@@ -189,9 +192,9 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
     (Some(k), Some(n), typeck.QCtor(tag, fields)) => {
       let taken = if apart.is_some() { guarded } else { take_for_reuse(cx, guarded, i, k, ir.field_base(tag), fields) }
       // (Memory that this way through the arm did not use is freed.)
-      free_kept(cx, branch(with_places(cx, Some((k, n)), cx.depth, cx.out, cx.again), taken, arm.body, e.ty), k)
+      free_kept(cx, outcome(with_places(cx, Some((k, n)), cx.depth, cx.out, cx.again), taken, arm.body, e.ty, ret), k)
     },
-    _ => branch(cx, guarded, arm.body, e.ty),
+    _ => outcome(cx, guarded, arm.body, e.ty, ret),
   }
   body.br(done)
 }

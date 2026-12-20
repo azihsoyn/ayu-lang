@@ -911,7 +911,7 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
     i = i + 1
     first = byte(b, i)
     if first <= 32 {
-      i = skip_run(b, i)
+      i = if first == 10 { b.raw_skip_space(i + 1) } else { skip_run(b, i) }
       first = byte(b, i)
     }
   }
@@ -928,7 +928,18 @@ fn room_like(like: Array[(String, Value)]) -> Array[(String, Value)] {
 
 // The fields of an object, after its `{`.
 fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Result[Parsed, Error] {
-  var i = skip_run(b, start)
+  // (An object written over lines has a line's end and an indent before each
+  // field. The line's end is passed here, and an indent with one call; a line
+  // without one makes no call.)
+  var i = start
+  if byte(b, i) == 10 {
+    i = i + 1
+    if byte(b, i) <= 32 {
+      i = b.raw_skip_space(i)
+    }
+  } else {
+    i = skip_run(b, i)
+  }
   if byte(b, i) == 125 {
     return Ok(Parsed { value: Object([]), next: i + 1 })
   }
@@ -995,8 +1006,7 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
       }
     }
     // After the `:` there is most often one space, or none. (`skip_run` is
-    // called where there is more. After a `,` it always is: an object
-    // written over lines has an indent there.)
+    // called where there is more.)
     i = i + 1
     var first = byte(b, i)
     if first == 32 {
@@ -1025,7 +1035,7 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     i = at
     var c = byte(b, i)
     if c <= 32 {
-      i = skip_run(b, i)
+      i = if c == 10 { b.raw_skip_space(i + 1) } else { skip_run(b, i) }
       c = byte(b, i)
     }
     if c == 125 {
@@ -1034,7 +1044,15 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     if c != 44 {
       return syntax(b, i, "expected ',' or '}'")
     }
-    i = skip_run(b, i + 1)
+    i = i + 1
+    if byte(b, i) == 10 {
+      i = i + 1
+      if byte(b, i) <= 32 {
+        i = b.raw_skip_space(i)
+      }
+    } else {
+      i = skip_run(b, i)
+    }
   }
   syntax(b, i, "expected '}'")
 }

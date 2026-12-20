@@ -38,7 +38,7 @@ fn written(b: Bytes) -> String = match json.parse_bytes(b) {
 
 test "spaces at each place" {
   for at in 0..13 {
-    for gap in [" ", "\n", "\r", "\t", "  ", "\r\n\t ", "\n                                  "] {
+    for gap in [" ", "\n", "\r", "\t", "  ", "\r\n\t ", "\n\n", "\n \n\t", "\n\r\n  ", "\n                                  "] {
       if at < 7 {
         assert_eq(written(text(items(), gap.to_bytes(), at)), "[1,[],-2.5]")
       }
@@ -54,7 +54,7 @@ test "bytes below a space that are not whitespace" {
   for at in 0..13 {
     for c in 0..32 {
       if c != 9 && c != 10 && c != 13 {
-        for gap in [Bytes.filled(1, c), " ".to_bytes().push(c), "  ".to_bytes().push(c)] {
+        for gap in [Bytes.filled(1, c), " ".to_bytes().push(c), "  ".to_bytes().push(c), "\n".to_bytes().push(c), "\n  ".to_bytes().push(c)] {
           if at < 7 {
             assert_eq(written(text(items(), gap, at)), "refused")
           }
@@ -69,7 +69,7 @@ test "bytes below a space that are not whitespace" {
 }
 
 test "cut off after each byte" {
-  for whole in ["[ 1 , [ ] , -2.5 ]", "[ { } , -1 , {\"a\":1} ]", "[{},-1,{}]", "{ \"a\" : 1 , \"b\" : { } }", "{\"a\":1,\"b\":{}}"] {
+  for whole in ["[ 1 , [ ] , -2.5 ]", "[ { } , -1 , {\"a\":1} ]", "[{},-1,{}]", "{ \"a\" : 1 , \"b\" : { } }", "{\"a\":1,\"b\":{}}", "[\n  {\n    \"a\": 1,\n    \"b\": {\n    }\n  },\n  {\n  }\n]", "{\n\"a\": 1,\n\"b\": 2\n}"] {
     let b = whole.to_bytes()
     for n in 0..b.len() {
       assert_eq(written(b.subbytes(0, n)), "refused")

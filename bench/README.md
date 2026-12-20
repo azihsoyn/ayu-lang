@@ -7,7 +7,8 @@ each row is in **bold**, and so is one within 5% of it. An empty cell means that
 program is not written in that language.
 
 Measured on 2026-12-20 on an arm64 laptop, each time the median of several rounds. Ayu always
-runs as Wasm; the other languages run as native programs, except in the last table.
+runs as Wasm; the other languages run as native programs, except in the last table. Rust is
+built with LTO (link-time optimization, `lto = true`) and, but for Wasm, allocates with mimalloc.
 [NOTES.md](NOTES.md) says how it is measured, what each program does, and why some are
 behind.
 

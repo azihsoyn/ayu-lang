@@ -123,7 +123,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 
 `cargo run --release -p ayu-bench` runs the programs in `bench/` and the same algorithms
 in idiomatic Rust, and checks that they agree. Some of them, in milliseconds on an arm64
-laptop (less is faster, the fastest in bold):
+laptop (less is faster, the fastest in bold; Rust with LTO and mimalloc):
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: |

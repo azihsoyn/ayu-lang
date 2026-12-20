@@ -1,7 +1,7 @@
 // Reading a JSON file into `json.Value` (a tree of any JSON), as
 // nativejson-benchmark's "Parse" does: twitter.json, citm_catalog.json,
-// canada.json and github_events.json (bench/data/fetch.sh fetches them; see
-// bench/NOTES.md). Read 20 MB's worth of times over, and each time the
+// canada.json and github_events.json (bench/json/data/fetch.sh fetches them;
+// see bench/json/README.md). Read 20 MB's worth of times over, and each time the
 // tree counted: one for each value, and the bytes of each string and key.
 import "std/json"
 

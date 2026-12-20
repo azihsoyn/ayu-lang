@@ -1,7 +1,7 @@
 """The one form of the tables in bench/README.md: a row for each benchmark, its
 times in milliseconds, Ayu's first, with the fastest in bold."""
 
-WHAT = {
+PROGRAMS = {
     "fib": "function calls",
     "collatz": "a loop of arithmetic",
     "lists": "a linked list mapped, filtered, reversed",
@@ -16,6 +16,9 @@ WHAT = {
     "csvcheck": "100,000 CSV rows checked",
     "topk": "the nearest of 50,000 vectors",
     "routes": "an HTTP router, 203 routes",
+}
+
+JSON = {
     "json_read": "10,000 orders into structs",
     "json_write": "10,000 orders written",
     "json_twitter": "tweets",
@@ -29,11 +32,16 @@ WHAT = {
     "json_fhir": "a patient's record, made up",
     "json_gosource": "a tree of Go's source",
     "json_unicode": "texts in many scripts",
+}
+
+TASKS = {
     "pingpong": "an unbuffered channel",
     "spawn": "10,000 tasks started and joined",
     "pipeline": "a channel shared by 4 workers",
     "parallel": "`fib` in 8 tasks",
 }
+
+WHAT = {**PROGRAMS, **JSON, **TASKS}
 
 
 def header(columns):

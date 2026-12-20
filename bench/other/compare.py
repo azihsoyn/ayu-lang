@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Runs the benchmarks in Ayu, Rust, Go and MoonBit (and the json ones in
-JavaScript, on Node, and in Rust with simd-json) and prints the tables of
-bench/README.md.
+"""Runs the programs in Ayu, Rust, Go and MoonBit and prints the tables of
+bench/README.md. (The JSON ones are bench/json/run.sh's.)
 
     python3 bench/other/compare.py [--runs N] [name...]
 
-The first tables, of the programs and of JSON, have each language as it is
-usually run: Ayu from `ayu-bench`, Rust from `rust/`, Go from `go/`, MoonBit from
+The first table has each language as it is usually run: Ayu from `ayu-bench`, Rust from `rust/`, Go from `go/`, MoonBit from
 `moonbit/`, built for native. The last is the same programs compiled to Wasm
 and run by the `wasmtime` command: Rust (`rust/`, for wasm32-wasip1), Go
 (GOOS=wasip1) and MoonBit (its `wasm` target, which always runs every
@@ -15,6 +13,7 @@ whose toolchain is not installed is left out. Fails if a program's result
 differs from Ayu's.
 """
 
+import argparse
 import json
 import os
 import pathlib
@@ -27,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 
-from tables import header, row  # noqa: E402 (bench/tables.py)
+from tables import PROGRAMS, header, row  # noqa: E402 (bench/tables.py)
 
 
 def lines(cmd, cwd):
@@ -112,7 +111,13 @@ def on_wasmtime(args, scratch):
 
 
 def main():
-    args = sys.argv[1:]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("names", nargs="*", metavar="name")
+    given = parser.parse_args()
+    if unknown := [n for n in given.names if n not in PROGRAMS]:
+        parser.error(f"no program {', '.join(unknown)}; there are {', '.join(PROGRAMS)}")
+    args = ["--runs", str(given.runs), *(given.names or PROGRAMS)]
     ayu = json.loads(
         subprocess.run(
             ["cargo", "run", "--release", "--quiet", "-p", "ayu-bench", "--", "--json", *args],
@@ -122,8 +127,6 @@ def main():
             text=True,
         ).stdout
     )["benchmarks"]
-    programs = [b for b in ayu if not b["name"].startswith("json_")]
-    documents = [b for b in ayu if b["name"].startswith("json_")]
     ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
     # The same functions as `ayu-bench` runs, built with Rust's best settings.
     if not build(["cargo", "build", "--release", "--quiet"], HERE / "rust"):
@@ -131,40 +134,22 @@ def main():
     rust = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
     go = lines(["go", "run", ".", *args], HERE / "go") if shutil.which("go") else {}
     moonbit = {}
-    if programs and shutil.which("moon"):
+    if shutil.which("moon"):
         for target in ["native", "wasm-gc"]:
             cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
             moonbit[target] = lines(cmd, HERE / "moonbit")
-    agree = True
 
-    if programs:
-        columns = [ayu_column, ("rust", rust)]
-        if go:
-            columns.append(("go", go))
-        if "native" in moonbit:
-            columns.append(("moonbit", moonbit["native"]))
-        print("Programs:")
-        print()
-        agree = table(programs, columns) and agree
-        agree = by_hand(ayu, go) and agree
+    columns = [ayu_column, ("rust", rust)]
+    if go:
+        columns.append(("go", go))
+    if "native" in moonbit:
+        columns.append(("moonbit", moonbit["native"]))
+    print("Programs:")
+    print()
+    agree = table(ayu, columns)
+    agree = by_hand(ayu, go) and agree
 
-    if documents:
-        columns = [ayu_column, ("serde_json", rust)]
-        simdjson = HERE / "simdjson"
-        if shutil.which("cargo") and build(["cargo", "build", "--release", "--quiet"], simdjson):
-            program = str(simdjson / "target/release/ayu-bench-simdjson")
-            for kind in ["owned", "borrowed"]:
-                columns.append((f"simd-json {kind}", lines([program, kind, *args], simdjson)))
-        if shutil.which("node"):
-            columns.append(("node", lines(["node", "main.mjs", *args], HERE / "node")))
-        if go:
-            columns.append(("go", go))
-        print()
-        print("JSON:")
-        print()
-        agree = table(documents, columns) and agree
-
-    if programs and shutil.which("wasmtime"):
+    if shutil.which("wasmtime"):
         with tempfile.TemporaryDirectory() as scratch:
             columns = [ayu_column, *on_wasmtime(args, scratch)]
         if "wasm-gc" in moonbit:
@@ -173,7 +158,7 @@ def main():
             print()
             print("On Wasmtime:")
             print()
-            agree = table(programs, columns) and agree
+            agree = table(ayu, columns) and agree
     sys.exit(0 if agree else 1)
 
 

@@ -1,9 +1,9 @@
-//! The json benchmarks (`../../src/native.rs` has them with serde_json) with
+//! The json benchmarks (`../rust-serde` has them with serde_json) with
 //! simd-json, a port of simdjson to Rust:
 //!
 //!     ayu-bench-simdjson owned|borrowed [--runs N] [--data DIR] [name...]
 //!
-//! Prints `name result ms`. `owned` copies each string out of the text, as
+//! Prints `name result ns ns ...`, the time of each run. `owned` copies each string out of the text, as
 //! Ayu, serde_json, Go and Node do; `borrowed` leaves them there, so its tree
 //! is of use only while the text is kept. simd-json writes into the text it
 //! reads, so each round reads a copy of it. Making the copy is not in its
@@ -159,16 +159,15 @@ fn main() {
     let wanted = |name: &str| names.is_empty() || names.iter().any(|n| n == name);
     let time = |name: &str, run: &dyn Fn() -> i64| {
         let mut result = 0;
-        let mut times: Vec<f64> = (0..runs)
+        let times: Vec<String> = (0..runs.max(1))
             .map(|_| {
                 COPYING.set(Duration::ZERO);
                 let start = Instant::now();
                 result = run();
-                (start.elapsed() - COPYING.get()).as_secs_f64() * 1000.0
+                (start.elapsed() - COPYING.get()).as_nanos().to_string()
             })
             .collect();
-        times.sort_by(f64::total_cmp);
-        println!("{name} {result} {:.3}", times[times.len() / 2]);
+        println!("{name} {result} {}", times.join(" "));
     };
     if wanted("json_read") {
         time("json_read", &json_read);

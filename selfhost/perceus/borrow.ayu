@@ -440,16 +440,30 @@ fn is_text(e: ir.Expr) -> Bool = match e.kind {
   _ => false,
 }
 
+// Whether `a` is a variable that none of the arguments `xs` assigns.
+fn stays_in(xs: List[ir.Expr], a: ir.Expr) -> Bool = match var_of(a) {
+  Some(x) => !xs.any(fn(b: ir.Expr) -> Bool { assigns(b, x) }),
+  None => false,
+}
+
+fn all_stay(borrowed: Array[Bool], xs: List[ir.Expr]) -> Bool = !borrowed.contains(true) || xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !marked(borrowed, x.0) || stays_in(xs, x.1) })
+
+// Whether `hoist` changes `e` itself.
+fn hoists(params: Array[Array[Bool]], e: ir.Expr) -> Bool = match e.kind {
+  ir.ECall(_, xs) => !all_stay(borrowed_args(e, params), xs),
+  ir.EBuiltin(_, xs) => !all_stay(borrowed_args(e, params), xs),
+  ir.EMatch(scrut, _, _, _) => match scrut.kind {
+    ir.EBlock(Nil, Some(call)) => is_call(call),
+    _ => false,
+  },
+  _ => false,
+}
+
 fn hoist_args(borrowed: Array[Bool], mine: Array[Bool], st: Hoist, xs: List[ir.Expr], call: ir.Expr) -> (Hoist, List[ir.Expr], List[ir.Expr]) {
-  let stays = fn(a: ir.Expr) -> Bool {
-    match var_of(a) {
-      Some(x) => !xs.any(fn(b: ir.Expr) -> Bool { assigns(b, x) }),
-      None => false,
-    }
-  }
-  if xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !marked(borrowed, x.0) || stays(x.1) }) {
+  if all_stay(borrowed, xs) {
     return (st, Nil, xs)
   }
+  let stays = fn(a: ir.Expr) -> Bool { stays_in(xs, a) }
   var now = st
   var stmts: Array[ir.Expr] = []
   var args: Array[ir.Expr] = []
@@ -521,7 +535,9 @@ fn callers_of(p: ir.Program) -> Array[List[Int]] = p.funcs.enumerate().fold(p.fu
 })
 
 fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
-  let go = fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { hoist(params, mine, s, x) }
+  // (What is hoisted inside a call leaves what is asked of the call as it was.)
+  let any = contracts_and_body(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, fn(x: ir.Expr) -> Bool { hoists(params, x) }) })
+  let go = fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { if any { hoist(params, mine, s, x) } else { (s, x) } }
   let (a, body) = go(Hoist { locals: f.locals, lent: [], first: f.locals.len() }, f.body)
   let (b, needs) = in_order(f.needs, a, go)
   let (c, promises) = in_order(f.promises, b, go)

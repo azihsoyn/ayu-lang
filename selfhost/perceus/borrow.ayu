@@ -493,15 +493,24 @@ pub fn borrow(p: ir.Program) -> ir.Program {
   let part_of = p.funcs.map(parts_table)
   var borrowed = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Array[Bool] { candidates(x.1, pinned.at(x.0)) })
   var updates = p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { none(f.params) })
+  // A function is gone through again when it changed itself, or one that it
+  // calls did.
+  let callers = callers_of(p)
+  var stale = p.funcs.map(fn(_: ir.Fn) -> Bool { true })
   var changed = true
   while changed {
     changed = false
     for (i, f) in p.funcs.enumerate() {
+      if !stale.at(i) {
+        continue
+      }
+      stale = stale.set(i, false)
       let cx = Demote { all: borrowed, updates: updates, tuples: tuples, updated: updated.at(i), part_of: part_of.at(i) }
       let now = demote_all(cx, Mine { borrowed: borrowed.at(i), updates: updates.at(i) }, contracts_and_body(f))
       if now.borrowed != borrowed.at(i) || now.updates != updates.at(i) {
         borrowed = borrowed.set(i, now.borrowed)
         updates = updates.set(i, now.updates)
+        stale = setting(stale.set(i, true), callers.at(i))
         changed = true
       }
     }
@@ -511,6 +520,22 @@ pub fn borrow(p: ir.Program) -> ir.Program {
   let params = settled.zip(p.funcs).map(fn(x: (Array[Bool], ir.Fn)) -> Array[Bool] { x.0.take(x.1.params) })
   ir.Program { globals: p.globals, funcs: p.funcs.zip(settled).map(fn(x: (ir.Fn, Array[Bool])) -> ir.Fn { hoist_fn(params, x.1, x.0) }) }
 }
+
+// The functions that call each function.
+fn callers_of(p: ir.Program) -> Array[List[Int]] = p.funcs.enumerate().fold(p.funcs.map(fn(_: ir.Fn) -> List[Int] { Nil }), fn(all: Array[List[Int]], x: (Int, ir.Fn)) -> Array[List[Int]] {
+  contracts_and_body(x.1).fold(all, fn(from: Array[List[Int]], e: ir.Expr) -> Array[List[Int]] {
+    ir.each(e, from, fn(now: Array[List[Int]], c: ir.Expr) -> Array[List[Int]] {
+      match c.kind {
+        ir.ECall(g, _) => match now.at(g) {
+          // (Those of one function come one after another.)
+          Cons(last, _) if last == x.0 => now,
+          others => now.set(g, Cons(x.0, others)),
+        },
+        _ => now,
+      }
+    })
+  })
+})
 
 fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
   let go = fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { hoist(params, mine, s, x) }

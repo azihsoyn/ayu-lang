@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "292759e8ebd651a4"
+hash = "7816886c32592c65"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -118,6 +118,7 @@ prelude = [
   "sort_runs",
   "string_chars",
   "string_split",
+  "string_to_lower",
 ]
 proved = [
   { fn = "std/http.cors", kind = "overflow", nth = 0, check = "+" },
@@ -190,7 +191,10 @@ proved = [
   { fn = "std/http:feed", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/http:feed", kind = "overflow", nth = 10, check = "+" },
   { fn = "std/http:feed", kind = "overflow", nth = 11, check = "+" },
+  { fn = "std/http:feed", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http:feed", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/http:feed", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/http:feed", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/http:feed", kind = "overflow", nth = 4, check = "-" },
   { fn = "std/http:field", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:field", kind = "overflow", nth = 4, check = "+" },
@@ -222,8 +226,6 @@ proved = [
   { fn = "std/http:line_end_in", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:line_end_in", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:line_end_in", kind = "overflow", nth = 2, check = "+" },
-  { fn = "std/http:lower", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/http:lower", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:matched", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:media", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:media", kind = "overflow", nth = 1, check = "+" },

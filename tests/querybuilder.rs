@@ -167,7 +167,7 @@ fn mistakes_do_not_compile() {
         ),
         (
             "a column set to a value of another type",
-            changes("qb.insert(o).values([o.total.to(\"1\")])"),
+            changes("qb.insert(o).values([[o.total.to(\"1\")]])"),
             "type mismatch: expected Int, found String",
         ),
         (
@@ -213,7 +213,7 @@ fn statements_run_by_postgres() {
             "plans pro=3/70 free=1/5",
             "distinct 2",
             "null [1, 3, 4], not null [2]",
-            "among [1, 3], [], contains [2], not a pattern []",
+            "in [1, 3], [], like [2], not a pattern []",
             "email [1]",
             "search [3, 2]",
             "updated 1, nothing 0, returned pro",
@@ -250,17 +250,17 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let _ = pool.run(t"create table ayu_qb_orders (id bigint generated always as identity primary key, customer_id bigint not null references ayu_qb_customers, total bigint not null, note text)")?
 
   let people = [("Ann@example.com", Some("pro")), ("bo@example.com", None), ("cy@example.com", None)]
-  let made = qb.insert(c).each(people, fn((email, plan)) {
+  let made = qb.insert(c).values(people.map(fn((email, plan)) {
     match plan {
       Some(p) => [c.email.to(PII.new(email)), c.plan.to(p)]
       None => [c.email.to(PII.new(email))]
     }
-  }).returning(Customer.columns(c)).rows(pool)?
+  })).returning(Customer.columns(c)).rows(pool)?
   print("inserted ${made.map(fn(c: Customer) -> Int { c.id })}")
   let totals = [(1, 10, None), (1, 20, Some("50% off")), (1, 40, None), (2, 5, None)]
-  let n = qb.insert(o).each(totals, fn((who, total, note)) { [o.customer_id.to(who), o.total.to(total), o.note.to(note)] }).run(pool)?
+  let n = qb.insert(o).values(totals.map(fn((who, total, note)) { [o.customer_id.to(who), o.total.to(total), o.note.to(note)] })).run(pool)?
   let no_one: Array[Int] = []
-  let none = qb.insert(o).each(no_one, fn(t) { [o.total.to(t)] }).run(pool)?
+  let none = qb.insert(o).values(no_one.map(fn(t) { [o.total.to(t)] })).run(pool)?
   print("orders ${n}, none ${none}")
 
   let lines = qb.select(Line.columns(o, c)).from(o).join(c, o.customer_id.same(c.id)).where(c.plan.eq("pro"))
@@ -276,11 +276,11 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let plans = qb.select(Sums.columns(plan: c.plan, orders: qb.count(), total: qb.sum(o.total))).from(o).join(c, o.customer_id.same(c.id))
     .group_by(c.plan).having(qb.count().ge(1)).order_by(qb.count().desc()).rows(pool)?
   print("plans ${plans.map(fn(p: Sums) -> String { "${p.plan}=${p.orders}/${p.total.unwrap_or(0)}" }).join(" ")}")
-  let each_plan = qb.select(Plan.columns(c)).from(c).distinct().rows(pool)?
+  let each_plan = qb.select_distinct(Plan.columns(c)).from(c).rows(pool)?
   print("distinct ${each_plan.filter(fn(p: Plan) -> Bool { p.plan != "" }).len()}")
 
   print("null ${ids(pool, fn(o) { o.note.eq(None) })?}, not null ${ids(pool, fn(o) { o.note.ne(None) })?}")
-  print("among ${ids(pool, fn(o) { o.id.among([1, 3]) })?}, ${ids(pool, fn(o) { o.id.among([]) })?}, contains ${ids(pool, fn(o) { o.note.contains("50%") })?}, not a pattern ${ids(pool, fn(o) { o.note.contains("5%f") })?}")
+  print("in ${ids(pool, fn(o) { o.id.in([1, 3]) })?}, ${ids(pool, fn(o) { o.id.in([]) })?}, like ${ids(pool, fn(o) { o.note.like("%" + db.like_exact("50%") + "%") })?}, not a pattern ${ids(pool, fn(o) { o.note.like("%" + db.like_exact("5%f") + "%") })?}")
   let ann = qb.select(Customer.columns(c)).from(c).where(c.email.lower().starts_with("ann@")).rows(pool)?
   print("email ${ann.map(fn(c: Customer) -> Int { c.id })}")
   let asked: Result[qb.Search, json.Error] = json.read("{\"filter\": {\"any\": [{\"field\": \"total\", \"op\": \"gt\", \"value\": 30}, {\"field\": \"note\", \"op\": \"contains\", \"value\": \"OFF\"}, {\"field\": \"total\", \"op\": \"in\", \"value\": [5]}]}, \"sort\": [{\"field\": \"total\", \"desc\": true}]}")
@@ -315,7 +315,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let gone = qb.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${qb.delete(o).every_row().run(pool)?}")
-  let missing = qb.insert(o).values([o.total.to(1)]).run(pool)
+  let missing = qb.insert(o).values([[o.total.to(1)]]).run(pool)
   print("missing a required column: ${missing.is_err()}")
   let _ = pool.run(t"drop table ayu_qb_orders")?
   let _ = pool.run(t"drop table ayu_qb_customers")?

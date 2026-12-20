@@ -225,16 +225,19 @@ a left join may be null, and is said to be: `(c.id, o.total.optional())` is an
 A column that is not there, a field left out, a value of another type, and a table or a
 pool of another database do not compile.
 
+What SQL has a word for is called that word. Only what it writes as a sign has a name of
+its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
+
 | | |
 | --- | --- |
-| `select`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset`, `distinct` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
+| `select`, `select_distinct`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
-| `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `among` | a column and a value, always a parameter. `eq(None)` is `is null`; `among([])` is no row |
-| `same`, `is_null`, `is_not_null`, `and`, `or`, `negated` | a column and a column; conditions |
-| `contains`, `starts_with`, `lower` | text. A `%` in what is searched for is a `%` |
-| `count`, `sum`, `sum_decimal`, `min`, `max` | of a group |
+| `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
+| `same`, `is_null`, `is_not_null`, `and`, `or`, `qb.not(...)` | a column and a column; conditions |
+| `like`, `starts_with`, `lower` | text. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
+| `count`, `sum`, `min`, `max` | of a group |
 | `db.expr(t"...")` | anything else SQL has, in any of these places, such as a computed column: `let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")`. Its type is what you say, and is not checked |
-| `insert(c).values([c.plan.to("pro")])`, `.each(items, f)` | one row, or one for each item; a column that is not set has its default |
+| `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 

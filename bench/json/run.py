@@ -18,6 +18,7 @@ ROOT = HERE.parent.parent
 LANGS = HERE / "langs"
 sys.path.insert(0, str(HERE.parent))
 
+from results import keep  # noqa: E402 (bench/results.py)
 from tables import JSON, header, row  # noqa: E402 (bench/tables.py)
 
 # What the table in bench/README.md was measured with, where no file here
@@ -186,12 +187,17 @@ def main():
     parser.add_argument("--runs", type=int, default=15, help="runs of a benchmark in a round (15)")
     parser.add_argument("--quick", action="store_true", help="one round of 3 runs: a first look")
     parser.add_argument("--save", metavar="FILE", help="write every time, as JSON, to FILE")
+    parser.add_argument("--keep", action="store_true", help="the same, in bench/results, for the site")
     parser.add_argument("names", nargs="*", metavar="name", help=", ".join(JSON))
     args = parser.parse_args()
     if unknown := [n for n in args.names if n not in JSON]:
         parser.error(f"no benchmark {', '.join(unknown)}; there are {', '.join(JSON)}")
     rounds, runs = (1, 3) if args.quick else (max(args.rounds, 1), max(args.runs, 1))
     names = [n for n in JSON if not args.names or n in args.names]
+    if args.keep and (args.quick or args.names):
+        parser.error("--keep is for a whole measurement: leave out --quick and the names")
+    if args.keep and output(["git", "status", "--porcelain"]):
+        parser.error("--keep is for a measurement of a commit: commit the changes first")
 
     columns, versions, missing = prepare()
     shown = {e["id"]: e["name"] for e in ENTRANTS}
@@ -228,7 +234,7 @@ def main():
     print(f"{rounds} round{'s' if rounds > 1 else ''} of {runs} runs, on {machine['cpu']['model']}, {machine['os']}; "
           + ", ".join(f"{k} {v}" for k, v in versions.items()))
 
-    if args.save:
+    if args.save or args.keep:
         document = {
             "format": 1,
             "kind": "json",
@@ -263,8 +269,11 @@ def main():
                 for n in names
             ],
         }
-        pathlib.Path(args.save).write_text(json.dumps(document, separators=(",", ":")) + "\n")
-        print(f"saved in {args.save}", file=sys.stderr)
+        if args.save:
+            pathlib.Path(args.save).write_text(json.dumps(document, separators=(",", ":")) + "\n")
+            print(f"saved in {args.save}", file=sys.stderr)
+        if args.keep:
+            print(f"kept in {keep(document)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ bench/json/run.sh                 # everything: about what README.md's table is 
 bench/json/run.sh --quick         # one round of 3 runs, for a first look
 bench/json/run.sh json_twitter    # some of them
 bench/json/run.sh --save out.json # every time of every run, for tools
+bench/json/run.sh --keep          # the same, kept in bench/results for the site
 ```
 
 It needs `cargo` and `python3`; `node` and `go` are left out if they are not installed. The
@@ -38,6 +39,9 @@ the other versions, the `entrants` (what is compared, each with an `id` that doe
 change, and a `note` where it does something else than the others), and for each benchmark
 its `result`, the `bytes` of JSON one run reads or writes, and for each entrant the median
 and every run of every round, in nanoseconds. Where there is no time, `missing` says why.
+`--keep` writes it to [../results](../results.py), a file for each measurement, and lists it in
+`index.json` there, newest first. It wants a whole measurement of a commit: no names, no
+`--quick` and nothing uncommitted.
 
 ## The benchmarks
 

@@ -184,7 +184,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, bodies, next + scratch_types().len())
   let owners = perceus.owners(f)
-  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies }
+  let cx = Cx { w: w, f: i, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies, forward: None }
   (with_owners(cx, holding(cx, f)), inside.types)
 }
 
@@ -201,8 +201,10 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
     _ => None,
   }
   let first = cx.scratch + scratch_types().len() + frames.len()
+  let forward = if vector.is_none() { forward_loop(cx, f, first) } else { None }
   let more = match vector {
     Some((c, of)) => frames.concat(vector_locals(c, of)),
+    None if forward.is_some() => frames.concat(forward_locals()),
     None => frames,
   }
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
@@ -221,6 +223,10 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
       }
       return [made(span_name(w.p, f), way_out(cx, checked).end())]
     },
+    None => {},
+  }
+  match forward {
+    Some(at) => return [made(span_name(w.p, f), round(cx, start, at, f.body).end())],
     None => {},
   }
   let whole = fn(now: wasm.Code) -> wasm.Code {

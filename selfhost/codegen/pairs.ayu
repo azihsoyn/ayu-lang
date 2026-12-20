@@ -185,8 +185,10 @@ fn leave(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.land {
 // The tag is in its local.
 fn jump(cx: Cx, c: wasm.Code, arms: Array[Int]) -> wasm.Code = c.local_get(pair_tag(cx)).br_if(cx.depth - arms.at(1)).br(cx.depth - arms.at(0))
 
-// The value of `e` as a pair: what a function that returns one ends in.
+// The value of `e` as a pair: what a function that returns one ends in. (Or
+// what one that builds a list front to back ends in, which then goes on.)
 fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
+  _ if cx.forward.is_some() => onward(cx, c, e),
   _ if e.ty == typeck.TyNever => expr(cx, c, e),
   ir.EAlloc(_, Some(tag), xs) => {
     let (given, apart) = match (split_by(cx, e.ty, tag), xs) {
@@ -236,7 +238,7 @@ fn called(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.C
 fn outcome(cx: Cx, c: wasm.Code, e: ir.Expr, t: typeck.Ty, ret: Bool) -> wasm.Code = if ret { tail(cx, c, e) } else { branch(cx, c, e, t) }
 
 // (Where the body lands in an arm, each way through it goes there itself.)
-fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if !ret { block_of(t) } else if cx.land.is_some() { wasm.NoValue } else { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) }
+fn outcome_block(cx: Cx, t: typeck.Ty, ret: Bool) -> wasm.Block = if !ret { block_of(t) } else if cx.land.is_some() || cx.forward.is_some() { wasm.NoValue } else { pair_block(cx, cx.w.p.funcs.at(cx.f).ret) }
 
 // The statements of a block and what it gives. `let v = f(x)` and then a
 // `match` that moves `v` (as `f(x)?` is) is a `match` on the call.

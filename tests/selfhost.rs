@@ -2884,6 +2884,316 @@ fn generated_modules_free_what_they_make() {
     });
 }
 
+/// Functions that build a list front to back are loops, as the Rust
+/// compiler's are: they give, print and keep the same, and take a list that
+/// is longer than the stack.
+#[test]
+fn lists_built_forward_agree() {
+    let cases = [
+        // Each shape that becomes a loop, and some that stay calls.
+        r#"enum Chain { End(Int), Link(String, Chain) }
+struct Step { name: String, at: Int }
+enum Steps { Done, Then(Step, Steps) }
+
+fn upto(i: Int, n: Int) -> List[Int] = if i >= n { Nil } else { Cons(i, upto(i + 1, n)) }
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, b: Int) -> Int { (a * 31 + b) % 1000003 })
+
+fn each(xs: List[Int], f: fn(Int) -> Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(f(x), each(rest, f))
+}
+
+// The last act is the call itself in one branch.
+fn some(xs: List[Int], k: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => if x % k == 0 { Cons(x, some(rest, k)) } else { some(rest, k) }
+}
+
+// Two cells a round.
+fn twice(xs: List[Int]) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, Cons(-x, twice(rest)))
+}
+
+// The last field is one of several things.
+fn cut(xs: List[Int], n: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, if n == 0 { Cons(-1, Nil) } else { cut(rest, n - 1) })
+}
+
+// The arguments change places.
+fn swap(a: List[String], b: List[String]) -> List[String] = match a {
+  Nil => b
+  Cons(x, rest) => Cons(x + "'", swap(b, rest))
+}
+
+// Another type, ended by a variant with a field, with values made each round.
+fn chain(n: Int) -> Chain = if n == 0 { End(7) } else {
+  let name = "n" + n.to_string()
+  Link(name + name, chain(n - 1))
+}
+fn length(c: Chain) -> Int {
+  var at = c
+  var n = 0
+  var going = true
+  while going {
+    match at {
+      End(k) => { n = n + k; going = false }
+      Link(s, rest) => { n = n + s.len(); at = rest }
+    }
+  }
+  n
+}
+
+// A struct in the cell, and a `return` out of a loop.
+fn steps(n: Int) -> Steps {
+  var i = 0
+  while i < 10 {
+    if n == i { return Done }
+    if i == 3 { return Then(Step { name: "s${n}", at: i }, steps(n - 1)) }
+    i = i + 1
+  }
+  Done
+}
+fn count(s: Steps) -> Int {
+  var at = s
+  var n = 0
+  var going = true
+  while going {
+    match at {
+      Done => going = false
+      Then(t, rest) => { n = n + t.name.len() + t.at; at = rest }
+    }
+  }
+  n
+}
+
+// A `return` in the last field leaves without the cell.
+fn before(xs: List[Int], stop: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(x, {
+    if x == stop { return Nil }
+    before(rest, stop)
+  })
+}
+
+// A `return` in another field comes before the cell is in the list.
+fn until(xs: List[Int], stop: Int) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons(if x == stop { return Cons(-5, Nil) } else { x }, until(rest, stop))
+}
+
+fn forward(n: Int) -> Int = sum(each(upto(0, n), fn(x: Int) -> Int { x * 3 }))
+fn captured(n: Int) -> Int {
+  let by = [n, 2]
+  sum(each(upto(0, n), fn(x: Int) -> Int { x + by.at(1) }))
+}
+fn chosen(n: Int) -> Int = sum(some(upto(0, n), 3))
+fn doubled(n: Int) -> Int = sum(twice(upto(0, n)))
+fn cut_off(n: Int) -> Int = sum(cut(upto(0, n), n / 2))
+fn other_type(n: Int) -> Int = length(chain(n))
+fn returned(n: Int) -> Int = count(steps(n))
+// The list that is read is held elsewhere too, and is unchanged after.
+fn shared(n: Int) -> Int {
+  let xs = upto(0, n)
+  let ys = each(xs, fn(x: Int) -> Int { x + 1 })
+  let zs = some(xs, 2)
+  (sum(xs) * 7 + sum(ys)) * 7 + sum(zs)
+}
+fn swapped(n: Int) -> Int {
+  let a = each_name(upto(0, n % 50))
+  let b = each_name(upto(0, n % 7))
+  swap(a, b).join(",").len() + a.join(",").len() + b.join(",").len()
+}
+fn each_name(xs: List[Int]) -> List[String] = match xs {
+  Nil => Nil
+  Cons(x, rest) => Cons("x${x}", each_name(rest))
+}
+fn left_in_last(n: Int) -> Int = sum(before(upto(0, n % 100), 5))
+fn left_in_first(n: Int) -> Int = sum(until(upto(0, n % 100), 5))
+
+// Every one of them again and again.
+fn again(n: Int) -> Int {
+  var t = 0
+  var i = 0
+  while i < n {
+    let k = i % 40
+    t = (t + forward(k) + captured(k) + chosen(k) + doubled(k) + cut_off(k) + other_type(k) +
+      returned(k) + shared(k) + swapped(k) + left_in_last(k) + left_in_first(k)) % 1000003
+    i = i + 1
+  }
+  t
+}
+
+// A variable that only some rounds set holds nothing in the others.
+fn mixed(n: Int) -> List[String] = if n == 0 { Nil } else if n % 2 == 0 {
+  let a = "a${n}"
+  if n % 8 == 0 { Cons(a, mixed(n - 1)) } else { Cons("c${n}", mixed(n - 1)) }
+} else {
+  let b = "b${n}"
+  if n % 5 == 0 { Cons(b, mixed(n - 1)) } else { Cons("d${n}", mixed(n - 1)) }
+}
+
+// `n` rounds of all, and once each with a list longer than the stack.
+pub fn run(n: Int) -> Int with Stdio {
+  for k in [0, 1, 2, 3, 7, 50] {
+    print("${forward(k)} ${captured(k)} ${chosen(k)} ${doubled(k)} ${cut_off(k)} ${other_type(k)} ${returned(k)} ${shared(k)} ${swapped(k)} ${left_in_last(k)} ${left_in_first(k)}")
+  }
+  print(mixed(60).join(","))
+  print("${forward(300000)} ${captured(300000)} ${chosen(300000)} ${doubled(300000)} ${cut_off(300000)} ${other_type(300000)} ${returned(300000)} ${shared(300000)}")
+  again(n)
+}
+"#,
+        // What a round made itself is not lent to the next.
+        r#"struct Two { a: List[String], b: Int }
+struct Outer { two: Two, c: Int }
+
+fn made(n: Int, tag: String) -> List[String] = if n == 0 { Nil } else { Cons("${tag}-${n}", made(n - 1, tag)) }
+fn hashed(xs: List[String]) -> Int = xs.fold(7, fn(h: Int, s: String) -> Int {
+  let bytes = s.to_bytes()
+  var out = h
+  for i in 0..bytes.len() { out = (out * 31 + bytes.at(i)) % 1000003 }
+  out
+})
+// It takes the freed memory, and then reads what it was lent.
+fn next(xs: List[String], k: Int) -> List[String] {
+  let fresh = made(8, "fresh")
+  let seen = hashed(xs)
+  if k == 0 || fresh.is_empty() { Nil } else { Cons("a${seen}", Cons("b${k}", Cons("c", Nil))) }
+}
+
+fn two(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { Cons("${hashed(a) + b}", two(a, k - 1)) }
+  }
+}
+fn two_called(xs: List[String], k: Int) -> List[String] {
+  let p = Two { a: next(xs, k), b: k }
+  match p {
+    Two { a, b } => if a.is_empty() { Nil } else { { let rest = two_called(a, k - 1); Cons("${hashed(a) + b}", rest) } }
+  }
+}
+fn option(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => Cons("${hashed(a)}", option(a, k - 1))
+    None => Nil
+  }
+}
+fn option_called(xs: List[String], k: Int) -> List[String] {
+  let found = if k == 0 { None } else { Some(next(xs, k)) }
+  match found {
+    Some(a) => { let rest = option_called(a, k - 1); Cons("${hashed(a)}", rest) }
+    None => Nil
+  }
+}
+fn outer(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { Cons("${hashed(two.a) + c}", outer(two.a, k - 1)) }
+  }
+}
+fn outer_called(xs: List[String], k: Int) -> List[String] {
+  let p = Outer { two: Two { a: next(xs, k), b: k }, c: 1 }
+  match p {
+    Outer { two, c } => if two.a.is_empty() { Nil } else { { let rest = outer_called(two.a, k - 1); Cons("${hashed(two.a) + c}", rest) } }
+  }
+}
+
+fn one(which: Int) -> Int {
+  let xs = made(6, "x")
+  hashed(match which {
+    0 => two(xs, 40)
+    1 => two_called(xs, 40)
+    2 => option(xs, 40)
+    3 => option_called(xs, 40)
+    4 => outer(xs, 40)
+    _ => outer_called(xs, 40)
+  })
+}
+
+pub fn run(n: Int) -> Int with Stdio {
+  var sum = 0
+  for i in 0..n.min(200) {
+    for which in 0..6 {
+      sum = (sum * 31 + one(which)) % 1000003
+    }
+  }
+  for which in 0..6 {
+    print(one(which))
+  }
+  sum
+}
+"#,
+        // The order of effects, and where a round fails.
+        r#"fn loud(n: Int) -> List[Int] with Stdio = if n == 0 { print("end"); Nil } else {
+  print("round ${n}")
+  Cons({ print("field ${n}"); n }, loud({ print("argument ${n}"); n - 1 }))
+}
+fn divides(i: Int) -> List[Int] = if i < -5 { Nil } else { Cons(100 / i, divides(i - 1)) }
+pub fn run(n: Int) -> Int with Stdio {
+  print(loud(3).len())
+  divides(n).len()
+}
+"#,
+        // In tasks, some of which stop half way.
+        r#"fn job(n: Int, bad: Int) -> List[String] = if n == 0 { Nil } else {
+  Cons("${100 / (n - bad)}", job(n - 1, bad))
+}
+fn size(n: Int, bad: Int) -> Int = job(n, bad).len()
+fn patient(n: Int) -> List[Int] with Spawn = if cancelled() { Nil } else { Cons(n, patient(n + 1)) }
+fn waits() -> Int with Spawn { let xs = patient(0); if xs.len() >= 0 { 1 } else { 0 } }
+
+fn fine(n: Int) -> Int with Spawn {
+  var t = 0
+  for i in 0..n { t = t + (spawn size(30, -1)).join().unwrap_or(-1000) }
+  t
+}
+fn fails(n: Int) -> Int with Spawn {
+  var t = 0
+  for i in 0..n {
+    match (spawn size(30, 10)).try_join() {
+      Ok(_) => t = t + 1000000
+      Err(_) => t = t + size(20, -1)
+    }
+  }
+  t
+}
+fn stopped() -> Int with Spawn {
+  let t = spawn waits()
+  t.cancel()
+  let _ = t.try_join()
+  size(20, -1)
+}
+
+pub fn run(n: Int) -> Int with Spawn {
+  fine(n.min(2000)) * 7 + fails(20) * 3 + stopped()
+}
+"#,
+    ];
+    with_case_files("codegen-forward", &cases, |files| {
+        let paths: Vec<&str> = files.iter().map(|f| f.to_str().unwrap()).collect();
+        let text = printed("selfhost/codegen", &paths);
+        assert_eq!(text.lines().count(), cases.len(), "{text}");
+        for (line, src) in text.lines().zip(cases) {
+            assert!(!line.starts_with("error"), "{line}\n{src}");
+            let (ours, rust) = (bytes_of(line), ayu::compile(src).unwrap());
+            for n in [3, 400] {
+                assert_eq!(outcome(&ours, "run", n), outcome(&rust, "run", n), "{src}");
+            }
+            let pages = |wasm: &[u8]| {
+                let ran = ayu::runtime::run(wasm, "run", &[40_000], false);
+                ran.ok().map(|(_, host)| host.memory_pages)
+            };
+            if let (Some(ours), Some(rust)) = (pages(&ours), pages(&rust)) {
+                assert!(ours <= rust + 16, "{ours} pages, not {rust}:\n{src}");
+            }
+        }
+    });
+}
+
 /// The compiler written in Ayu compiles itself: what the Rust compiler makes
 /// of it gives a module, and that module gives the same one again.
 #[test]

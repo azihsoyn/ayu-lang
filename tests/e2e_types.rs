@@ -697,6 +697,65 @@ pub fn main() with Stdio {
     }
 }
 
+/// What an impl asks of its own type parameters is checked where a call
+/// needs the impl, not in the impl's body.
+#[test]
+fn what_an_impl_asks_is_checked_at_the_call() {
+    const DECLS: &str = r#"trait Arg[T] { fn arg(self) -> String }
+impl Arg[Int] for Int { fn arg(self) -> String = "${self}" }
+trait RoundArgs[R] { fn round_args(self) -> String }
+impl[A: Arg[X], X, B: Arg[Int]] RoundArgs[A] for (A, B) {
+  fn round_args(self) -> String = self.0.arg() + "," + self.1.arg()
+}
+fn round[A: RoundArgs[R], R](a: A) -> String = a.round_args()
+trait Name { fn name(self) -> String }
+impl Name for Int { fn name(self) -> String = "int" }
+impl[T: Name] Name for List[T] {
+  fn name(self) -> String = self.map(fn(x: T) -> String { x.name() }).join(" ")
+}
+fn named[T: Name](x: T) -> String = x.name()
+struct Box[T] { v: T }
+trait Make[R] { fn make() -> R }
+trait Text[N] { fn text(self) -> String }
+impl[N] Text[N] for String { fn text(self) -> String = self }
+fn low[A: Text[N], N: Make[Out], Out](_a: A) -> Box[Out] = Box { v: N.make() }
+"#;
+    let err = |rest: &str| compile_err(&format!("{DECLS}{rest}"));
+    let at = DECLS.lines().count() + 1;
+    for (call, col, want) in [
+        (
+            "pub fn main() { let _ = round((1, \"2\")) }",
+            25,
+            "type String does not implement trait 'Arg[Int]', so (Int, String) does not implement 'RoundArgs[Int]', which 'round' needs for A; add `impl Arg[Int] for String { ... }`",
+        ),
+        (
+            "pub fn main() { let _ = named(Cons(Cons(\"a\", Nil), Nil)) }",
+            25,
+            "type String does not implement trait 'Name', so List[List[String]] does not implement 'Name', which 'named' needs for T; add `impl Name for String { ... }`",
+        ),
+        (
+            "fn f[T](x: T) -> String = named(Cons(x, Nil))",
+            27,
+            "type T does not implement trait 'Name', so List[T] does not implement 'Name', which 'named' needs for T; add the bound to this function's type parameter: `[T: Name]`",
+        ),
+        // Not "cannot infer the type of 'x'".
+        (
+            "pub fn main() { let x = low(1) }",
+            25,
+            "type Int does not implement trait 'Text[_]', which 'low' needs for A",
+        ),
+    ] {
+        let e = err(call);
+        assert!(e.contains(&format!("{at}:{col}: {want}")), "{e}");
+    }
+    assert_eq!(
+        lines(&format!(
+            "{DECLS}pub fn main() with Stdio {{ print(round((1, 2)))\n print(named(Cons(Cons(3, Nil), Nil))) }}"
+        )),
+        ["1,2", "int"]
+    );
+}
+
 #[test]
 fn generic_trait_errors() {
     let err = |rest: &str| compile_err(&format!("{GENERIC_TRAITS}{rest}"));

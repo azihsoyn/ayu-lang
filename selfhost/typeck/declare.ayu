@@ -136,6 +136,8 @@ pub struct ImplDef {
   generics: List[String]
   self_ty: Ty
   args: List[Ty]
+  // The bounds of each type parameter.
+  bounds: List[List[TraitApp]]
   shown: String
   line: Int
   methods: List[(String, Int)]
@@ -896,6 +898,7 @@ struct Block {
   type_name: String
   given: List[(String, Int)]
   generics: List[String]
+  bounds: List[List[TraitApp]]
   // The function of its `to_string`, if it gives one (-1 if not).
   to_string: Int
   span: parser.Span
@@ -911,6 +914,7 @@ fn giving(b: Block, name: String, index: Int) -> Block = Block {
   type_name: b.type_name,
   given: b.given.append((name, index)),
   generics: b.generics,
+  bounds: b.bounds,
   to_string: if name == "to_string" { index } else { b.to_string },
   span: b.span,
 }
@@ -1002,6 +1006,15 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
               type_name: tname,
               given: Nil,
               generics: imp.generics,
+              // (One that is wrong is an error of the block's methods.)
+              bounds: imp.bounds.map(fn(of: List[parser.TraitRef]) -> List[TraitApp] {
+                of.fold(Nil, fn(all: List[TraitApp], b: parser.TraitRef) -> List[TraitApp] {
+                  match resolve_trait(g.adts, g.type_names, g.traits, g.trait_names, imp.package, imp.generics, imp.effect_params, b) {
+                    Ok(app) => all.append(app),
+                    Err(_) => all,
+                  }
+                })
+              }),
               to_string: -1,
               span: imp.span,
             })
@@ -1136,7 +1149,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       Some(x) => x,
       None => continue,
     }
-    let way = ImplDef { generics: block.generics, self_ty: block.self_ty, args: block.args, shown: block.shown, line: block.span.line, methods: block.given }
+    let way = ImplDef { generics: block.generics, self_ty: block.self_ty, args: block.args, bounds: block.bounds, shown: block.shown, line: block.span.line, methods: block.given }
     let place_of = "${block.trait_index} ${block.head}"
     ways = ways.insert(place_of, ways.get_or(place_of, []).push(way))
     let tr = g.traits.at(block.trait_index)

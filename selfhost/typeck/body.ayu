@@ -1263,6 +1263,8 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
   // Again while that decides more: a call may need what one after it decides.
   var left = -1
   var again = true
+  // The first bound that cannot hold, whatever is decided yet.
+  var unmet_bound: Option[(Bounded, Unmet)] = None
   while again {
     var open = 0
     var unclear: Option[(Bounded, Unmet)] = None
@@ -1273,6 +1275,7 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
       match unmet {
         Some(u) => match u.how {
           FitMany(_) if unclear.is_none() => unclear = Some((c, u)),
+          FitNo if unmet_bound.is_none() => unmet_bound = Some((c, u)),
           _ => {},
         },
         None => {},
@@ -1286,14 +1289,12 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
     }
   }
   let done = settle_effects(fx, default_messages(fx, with_vars(fitted, vars)))?
-  decided_locals(fx, done, done.locals, done.named, Cons(body, contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 })))?
-  decided_expr(fx, done, body)?
-  for (_, c) in contracts {
-    decided_expr(fx, done, c)?
-  }
-  for c in done.cx.closures {
-    decided_locals(fx, done, c.locals, c.named, Cons(c.body, Nil))?
-    decided_expr(fx, done, c.body)?
+  // A type may be left open because of a bound that does not hold: then that
+  // is what is wrong.
+  match (all_decided(fx, done, body, contracts), unmet_bound) {
+    (Err(_), Some((c, u))) => return unmet_error(fx, done.vars, c, u),
+    (Err(open), None) => return Err(open),
+    _ => {},
   }
   for c in done.bounded {
     let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(done.vars, t)) })
@@ -1302,6 +1303,10 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
       None => {},
     }
     check_bounds(fx, c.callee, targs, c.span)?
+    // (An instance's calls are those of the function it is made of.)
+    if instance.is_none() {
+      check_inside(fx, done.vars, c, targs)?
+    }
   }
   let locals = done.locals.map(fn(t: Ty) -> Ty { with_effects(settled(done.vars, t), shown_open) })
   // What the prelude ensures is trusted, and no part of the function.

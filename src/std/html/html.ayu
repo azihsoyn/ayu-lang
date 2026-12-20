@@ -36,7 +36,7 @@ pub enum Attr[M] {
   // (`"Enter"`, `"Escape"`, `"a"`), and the message it sends.
   OnKey(String, M)
   // A file input's `change`: each file picked sends the message made of it,
-  // in order (`<input type="file" onfile=${Picked}>`).
+  // in order (`<input type="file" ayu:onfile=${Picked}>`).
   OnFile(fn(File) -> M)
   // A form's `submit`, whose message is made from what its inputs hold, as
   // the page writes it (see `form_of`).
@@ -130,11 +130,12 @@ pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
 
 /// A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when
-/// it is checked and `Toggled(false)` when it is not.
+/// it is checked and `Toggled(false)` when it is not: markup's
+/// `ayu:oncheck=${Toggled}`.
 pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
 
 /// The message made of each file picked in a file input, in order: markup's
-/// `onfile=${Picked}`.
+/// `ayu:onfile=${Picked}`.
 pub fn on_file[M](make: fn(File) -> M) -> Attr[M] = OnFile(make)
 
 /// A key pressed in the element: `html.on_key("Enter", Add)`. `key` is the

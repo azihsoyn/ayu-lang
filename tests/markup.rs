@@ -654,7 +654,7 @@ pub fn main() with Stdio {
 
 #[test]
 fn a_checkbox_and_a_key_have_markups_own_words() {
-    // `oncheck=${f}` is `html.on_check(f)`, and `onkeydown=${html.key(k, m)}`
+    // `ayu:oncheck=${f}` is `html.on_check(f)`, and `onkeydown=${html.key(k, m)}`
     // is `html.on_key(k, m)`: `ayu screens` checks the box and presses the key.
     let src = r#"import "std/browser"
 import "std/html"
@@ -671,7 +671,7 @@ fn update(m: Model, msg: Msg) -> Model = match msg {
 
 fn view(m: Model) -> html.Html[Msg] =
   <div>
-    <input type="checkbox" aria-label="Done" checked=${m.done} oncheck=${Toggled} />
+    <input type="checkbox" aria-label="Done" checked=${m.done} ayu:oncheck=${Toggled} />
     <input aria-label="Draft" value=${m.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} />
     <p>${if m.done { "done" } else { "open" }} ${m.added}</p>
   </div>

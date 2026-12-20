@@ -1,4 +1,4 @@
-// Files in and out of a page (SPEC §10.4): a file input's `onfile` hands the
+// Files in and out of a page (SPEC §10.4): a file input's `ayu:onfile` hands the
 // app each file picked, and `browser.download` hands the browser a file the
 // app made to save. The bytes go both ways as they are.
 mod common;
@@ -25,7 +25,7 @@ fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
 
 fn view(m: Model) -> html.Html[Msg] =
   <div>
-    <input type="file" multiple=${true} onfile=${Picked} />
+    <input type="file" multiple=${true} ayu:onfile=${Picked} />
     <button onclick=${Save}>Save</button>
     <span>${m.said}</span>
   </div>

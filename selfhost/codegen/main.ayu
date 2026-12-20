@@ -42,7 +42,7 @@ pub fn main() with Stdio, Fs, Env {
   let kept = if args().contains("--tests") { Tests } else if args().contains("--benches") { Benches } else { Neither }
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let made = match typeck.built_at(path, prelude) {
-      Ok((g, linked)) => module_of(ir.numbered(perceus.optimize(built_for(ir.lower(g, linked), kept)))),
+      Ok((g, linked)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize(built_for(ir.lower(g, linked), kept))))),
       Err(e) => Err(e),
     }
     match made {

@@ -76,6 +76,7 @@ fn keep(cx: Cx, c: wasm.Code, x: ir.Expr, i: Int) -> wasm.Code = if has_value(x.
 fn byte_check(cx: Cx, c: wasm.Code, e: ir.Expr, tx: Int, t: typeck.Ty, size: Int) -> wasm.Code = if size == 0 && t == typeck.TyInt { fail_if(cx, fetch(cx, c, tx).i64_const(255).i64_gt_u(), e) } else { c }
 
 fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: List[ir.Expr]) -> wasm.Code = match (name, xs) {
+  _ if name == ir.unreachable_op => c.unreachable(),
   ("ArrayGet", _) => element_at(cx, c, e, true),
   ("ArrayLen", Cons(a, _)) if kept_len(cx, a).is_some() => c.local_get(kept_len(cx, a).unwrap_or(0)).i64_extend_i32_u(),
   ("ArrayLen", Cons(a, _)) => looking(cx, c, a, fn(now: wasm.Code) -> wasm.Code { now.i32_load(arr_len).i64_extend_i32_u() }),
@@ -385,4 +386,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros"]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

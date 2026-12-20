@@ -406,6 +406,9 @@ fn number(next: Int, e: Expr) -> (Int, Expr) {
 // `f` for a program in which nothing outside calls it.
 pub fn not_a_root(f: Fn) -> Fn = Fn { name: f.name, closure: f.closure, root: false, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: f.body, size: f.size, borrowed: f.borrowed, sure: f.sure }
 
+// `f` with `on` done on its body and its contracts.
+fn with_bodies(f: Fn, on: fn(Expr) -> Expr) -> Fn = Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: f.needs.map(on), promises: f.promises.map(on), result_at: f.result_at, body: on(f.body), size: f.size, borrowed: f.borrowed, sure: f.sure }
+
 // Which functions can run: those that the exports and the tests reach through
 // calls, spawns and closures. The others are checked, and not compiled.
 pub fn reachable(p: Program) -> Array[Bool] {

@@ -115,6 +115,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     ir.EMove(l) => (w, st, if follows(k, l, e.ty) { known(st, l) } else { top() }),
     ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.EDebug | ir.ECaseValue => (w, st, top()),
     ir.EHole(_) => (w, not_reached(), top()),
+    ir.EOp(name, _, _) if name == ir.unreachable_op => (w, not_reached(), top()),
     ir.ESet(l, v) => {
       let (x, after, value) = follow(k, w, st, v)
       (x, if after.live { with_known(after, l, if follows(k, l, v.ty) { value } else { top() }) } else { after }, top())

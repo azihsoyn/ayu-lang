@@ -82,6 +82,34 @@ pub struct Waits {
   deadlines: Bool
   // What decides who runs, in a module of tests.
   sched: Option[Sched]
+  // What a recording is told, in a module built for one.
+  replay: Option[Replay]
+}
+
+// The imports of a recording (SPEC §12.8), which a replay answers: the
+// address of a channel when it is made, before its lock is taken and once it
+// is held; and every check of whether the task is cancelled, whose answer
+// passes through `cancelled`.
+pub struct Replay {
+  chan: Int
+  lock: Int
+  locked: Int
+  cancelled: Int
+}
+
+// The kinds of these checks: one whose count is the program's own, and those
+// inside a wait whose turns no event records.
+const cancel_asked: Int = 0
+
+const cancel_waiting: Int = 1
+
+// Whether the replay says that the wait about to start is cancelled; 0 in
+// the recorded run, whose checks inside the wait decide.
+fn wait_decided(c: wasm.Code, me: Int, r: Replay) -> wasm.Code = c.global_get(me).if_(wasm.OneValue(wasm.type_i32())).i32_const(-1).i32_const(cancel_waiting).call(r.cancelled).else_().i32_const(0).end()
+
+fn passed_through(c: wasm.Code, replay: Option[Replay], kind: Int) -> wasm.Code = match replay {
+  Some(r) => c.i32_const(kind).call(r.cancelled),
+  None => c,
 }
 
 // The imports of the deterministic scheduler, in a module of tests: one
@@ -194,19 +222,23 @@ fn task_wait_function(waits: Waits, fail: Int) -> (wasm.Code, Array[Int]) {
 // Leaves 1 if the running task is cancelled and about to wait at the address
 // `at` pushes, 0 otherwise. The address is stored first, so a `cancel` that
 // comes after the check wakes it.
-fn cancel_check(before: wasm.Code, me: Int, cancelled: Int, at: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
-  let s = at(before.global_get(me).if_(wasm.OneValue(wasm.type_i32())).global_get(me))
+fn cancel_check(before: wasm.Code, waits: Waits, cancelled: Int, kind: Int, at: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  let s = at(before.global_get(waits.me).if_(wasm.OneValue(wasm.type_i32())).global_get(waits.me))
   // The main thread is never cancelled.
-  s.i32_atomic_store(task_waiting).call(cancelled).else_().i32_const(0).end()
+  passed_through(s.i32_atomic_store(task_waiting).call(cancelled), waits.replay, kind).else_().i32_const(0).end()
 }
 
 // Waits until the task in local 0 has ended, or returns `answer` if the
 // running task was cancelled first.
 fn wait_or_return(waits: Waits, cancelled: Int, answer: Int) -> wasm.Code {
   let task = 0
-  var s = wasm.no_code().block(wasm.NoValue).loop_(wasm.NoValue)
+  var s = match waits.replay {
+    Some(r) => wait_decided(wasm.no_code(), waits.me, r).if_(wasm.NoValue).i32_const(answer).return_().end(),
+    None => wasm.no_code(),
+  }
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
   s = s.local_get(task).i32_atomic_load(task_state).br_if(1)
-  s = cancel_check(s, waits.me, cancelled, fn(c: wasm.Code) -> wasm.Code { c.local_get(task).i32_const(task_state).i32_add() })
+  s = cancel_check(s, waits, cancelled, cancel_waiting, fn(c: wasm.Code) -> wasm.Code { c.local_get(task).i32_const(task_state).i32_add() })
   s = s.if_(wasm.NoValue).i32_const(answer).return_().end()
   s = timeout(s.local_get(task).i32_const(0), waits, true)
   wait_at(s, waits, task_state, false, for_task).br(0).end().end()

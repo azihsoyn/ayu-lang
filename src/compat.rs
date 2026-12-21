@@ -48,6 +48,9 @@ pub const NOT_CHECKED: &str = "behavior the contracts do not state (`ayu diff` c
 pub struct Version {
     ast: Program,
     typed: TProgram,
+    /// The import path of the package whose API is compared: empty for the
+    /// main package, `std/json` for a standard package.
+    package: String,
 }
 
 impl Version {
@@ -55,7 +58,32 @@ impl Version {
     pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Version, CompileError> {
         let (ast, versions) = crate::package::load_versioned(path, files)?;
         let typed = crate::check_program(ast.clone(), crate::Mode::Build, files, versions)?;
-        Ok(Version { ast, typed })
+        Ok(Version {
+            ast,
+            typed,
+            package: String::new(),
+        })
+    }
+
+    /// The standard package `std/<name>`, with the standard packages read
+    /// from `std_root` (a version's `src/std`) instead of the compiler's own.
+    pub fn load_std(
+        name: &str,
+        std_root: &Path,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<Version, CompileError> {
+        let package = format!("std/{name}");
+        crate::on_compiler_stack(|| {
+            let src = format!("import {package:?}\n");
+            let ast = crate::package::load_text_with(&src, files, Some(std_root))?;
+            let typed =
+                crate::check_program(ast.clone(), crate::Mode::Build, files, Default::default())?;
+            Ok(Version {
+                ast,
+                typed,
+                package: package.clone(),
+            })
+        })
     }
 
     /// A program given as text.
@@ -64,7 +92,11 @@ impl Version {
         let ast = crate::package::load_text_into(src, &mut files)?;
         let typed =
             crate::check_program(ast.clone(), crate::Mode::Build, &files, Default::default())?;
-        Ok(Version { ast, typed })
+        Ok(Version {
+            ast,
+            typed,
+            package: String::new(),
+        })
     }
 }
 
@@ -159,7 +191,7 @@ struct Api<'a> {
     all: BTreeSet<String>,
 }
 
-fn api(p: &Program) -> Api<'_> {
+fn api<'a>(p: &'a Program, package: &str) -> Api<'a> {
     let mut api = Api {
         fns: Vec::new(),
         structs: Vec::new(),
@@ -168,20 +200,20 @@ fn api(p: &Program) -> Api<'_> {
     };
     for item in &p.items {
         match item {
-            Item::Fn(f) if f.package.is_empty() && !f.prelude && f.test.is_none() => {
-                api.all.insert(f.name.clone());
+            Item::Fn(f) if f.package == package && !f.prelude && f.test.is_none() => {
+                api.all.insert(short(package, &f.name).to_string());
                 if f.public {
                     api.fns.push(f);
                 }
             }
-            Item::Struct(s) if s.package.is_empty() => {
-                api.all.insert(s.name.clone());
+            Item::Struct(s) if s.package == package => {
+                api.all.insert(short(package, &s.name).to_string());
                 if s.public {
                     api.structs.push(s);
                 }
             }
-            Item::Enum(e) if e.package.is_empty() => {
-                api.all.insert(e.name.clone());
+            Item::Enum(e) if e.package == package => {
+                api.all.insert(short(package, &e.name).to_string());
                 if e.public {
                     api.enums.push(e);
                 }
@@ -192,11 +224,25 @@ fn api(p: &Program) -> Api<'_> {
     api
 }
 
+/// An item's name as its own package writes it: an imported package's
+/// items are named `std/json.text` (public) or `std/json:digits` (private).
+fn short<'a>(package: &str, name: &'a str) -> &'a str {
+    if package.is_empty() {
+        return name;
+    }
+    name.strip_prefix(package)
+        .and_then(|n| n.strip_prefix(['.', ':']))
+        .unwrap_or(name)
+}
+
 /// Compares the public API of `old` with `new`: the changes, breaking
 /// first, then unknown, then compatible (each in the new version's order,
 /// removed items last), and the count of those unchanged.
 pub fn compare(old: &Version, new: &Version) -> Result<Report, String> {
-    let (oa, na) = (api(&old.ast), api(&new.ast));
+    let (oa, na) = (api(&old.ast, &old.package), api(&new.ast, &new.package));
+    // The names as the package writes them, so the two versions match.
+    let os = |n: &str| short(&old.package, n).to_string();
+    let ns = |n: &str| short(&new.package, n).to_string();
     let mut entries = Vec::new();
     let mut unchanged = 0;
     let mut removed = Vec::new();
@@ -219,39 +265,39 @@ pub fn compare(old: &Version, new: &Version) -> Result<Report, String> {
         out.extend(found);
     };
     for f in &na.fns {
-        let item = format!("fn {}", f.name);
-        match oa.fns.iter().find(|o| o.name == f.name) {
+        let item = format!("fn {}", ns(&f.name));
+        match oa.fns.iter().find(|o| os(&o.name) == ns(&f.name)) {
             None => entries.push(Entry::new(&item, Verdict::Compatible, "added")),
             Some(o) => tally(compare_fn(&item, old, o, new, f)?, &mut entries),
         }
     }
     for s in &na.structs {
-        let item = format!("struct {}", s.name);
-        match oa.structs.iter().find(|o| o.name == s.name) {
+        let item = format!("struct {}", ns(&s.name));
+        match oa.structs.iter().find(|o| os(&o.name) == ns(&s.name)) {
             None => entries.push(Entry::new(&item, Verdict::Compatible, "added")),
             Some(o) => tally(compare_struct(&item, o, s), &mut entries),
         }
     }
     for e in &na.enums {
-        let item = format!("enum {}", e.name);
-        match oa.enums.iter().find(|o| o.name == e.name) {
+        let item = format!("enum {}", ns(&e.name));
+        match oa.enums.iter().find(|o| os(&o.name) == ns(&e.name)) {
             None => entries.push(Entry::new(&item, Verdict::Compatible, "added")),
             Some(o) => tally(compare_enum(&item, o, e), &mut entries),
         }
     }
     for f in &oa.fns {
-        if !na.fns.iter().any(|n| n.name == f.name) {
-            gone("fn", &f.name, &mut removed);
+        if !na.fns.iter().any(|n| ns(&n.name) == os(&f.name)) {
+            gone("fn", &os(&f.name), &mut removed);
         }
     }
     for s in &oa.structs {
-        if !na.structs.iter().any(|n| n.name == s.name) {
-            gone("struct", &s.name, &mut removed);
+        if !na.structs.iter().any(|n| ns(&n.name) == os(&s.name)) {
+            gone("struct", &os(&s.name), &mut removed);
         }
     }
     for e in &oa.enums {
-        if !na.enums.iter().any(|n| n.name == e.name) {
-            gone("enum", &e.name, &mut removed);
+        if !na.enums.iter().any(|n| ns(&n.name) == os(&e.name)) {
+            gone("enum", &os(&e.name), &mut removed);
         }
     }
     entries.extend(removed);

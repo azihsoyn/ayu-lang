@@ -2782,14 +2782,19 @@ fn compat(args: &[String]) -> Result<bool> {
     };
     let old_tree = GitTree::extract(&old_rev)?;
     let new_tree = new_rev.as_deref().map(GitTree::extract).transpose()?;
+    // A standard package is read with the standard packages of its version.
+    let std = std_package_dir(program);
     let load_at = |root: Option<&GitTree>| -> Result<compat::Version> {
-        let path = match root {
-            Some(t) => t.path_of(program),
-            None => PathBuf::from(program),
+        let at = |p: &str| match root {
+            Some(t) => t.path_of(p),
+            None => PathBuf::from(p),
         };
         let mut files = Vec::new();
-        compat::Version::load(&path, &mut files)
-            .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+        match &std {
+            Some((name, dir)) => compat::Version::load_std(name, &at(dir), &mut files),
+            None => compat::Version::load(&at(program), &mut files),
+        }
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
     };
     let new_name = new_rev.as_deref().unwrap_or("working tree");
     let old = load_at(Some(&old_tree)).with_context(|| format!("at {old_rev}"))?;

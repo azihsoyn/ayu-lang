@@ -364,3 +364,55 @@ fn the_command_checks_the_bump_between_tags() {
     assert!(err.contains("'no-such-rev' is not a revision"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_standard_package_is_compared_with_its_older_version() {
+    let dir = std::env::temp_dir().join(format!("ayu-compat-std-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pkg = dir.join("src").join("std").join("base64");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    // The package as the compiler has it, with a public function it does
+    // not have: found only if each version is read from its own files.
+    let (_, text) = ayu::package::std_files("std/base64").unwrap()[0];
+    let file = pkg.join("base64.ayu");
+    std::fs::write(&file, format!("{text}\npub fn probe(x: Int) -> Int = x\n")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    // No longer public, and one more added.
+    std::fs::write(
+        &file,
+        format!("{text}\nfn probe(x: Int) -> Int = x\npub fn added() -> Int = 1\n"),
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["compat", "HEAD", "src/std/base64"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        stdout.starts_with(
+            "breaking: fn probe: no longer public\n\
+             compatible: fn added: added\n\
+             compat HEAD..working tree: 1 breaking, 1 compatible, 0 unknown,"
+        ),
+        "{stdout}{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

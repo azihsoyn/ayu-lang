@@ -3312,6 +3312,16 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     capabilities.
   - `--json` gives `{"old", "new", "changes", "unchanged", "needs", "bump", "ok",
     "not_checked"}`, each change `{"item", "verdict", "reason", "example"}`.
+  - A standard package is compared by its directory (`ayu compat <rev> src/std/json`), as
+    `ayu diff` compares one: its `pub` items, with each version's standard packages read
+    from its `src/std`.
+- **The change certificate.** For a branch that changes a standard package or the
+  benchmarks, CI writes what the change does into the run's summary, as evidence for the
+  review (`.github/workflows/certificate.yml`): for each package changed, `ayu compat` and
+  `ayu diff` against where the branch left main, with the functions in the changed lines
+  first; and `bench/`'s programs built before and after the change and run in turn
+  (`ayu-bench --save` and `--compare`). It reports and fails nothing. Running the package's
+  tests, or generated inputs, through both versions is to come.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per

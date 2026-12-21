@@ -8,6 +8,13 @@
 //
 // Generic functions take type parameters in square brackets: `largest[T: Ord]`
 // works for any type that can be ordered.
+//
+// `numbers` is given to `filter`, `squares` and `largest`, and is still the
+// same list afterwards: a value never changes once it is made, so passing it
+// on is always safe. There is no borrowing to write and no lifetimes to name,
+// and no copy is made either. Memory is freed when the last reference goes,
+// and where a value has only one reference, as in `a = a.push(x)`, it is
+// changed in place.
 
 fn squares(xs: List[Int]) -> List[Int] = xs.map(fn(x) { x * x })
 

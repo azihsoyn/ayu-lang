@@ -157,7 +157,7 @@ says where each stands and why.
 
 Reading JSON takes less time than `serde_json` on ten of eleven files and more on one,
 and less than Go on all of them; simd-json, copying the strings out as Ayu does, is
-faster on three and about the same on one.
+faster on two and about the same on one.
 Starting a task takes 1.7 times as long as in Go. [bench/README.md](bench/README.md) has all the tables.
 Tasks are green threads that `ayu run` schedules on
 [greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs

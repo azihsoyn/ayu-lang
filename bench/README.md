@@ -6,7 +6,7 @@ The same algorithm in Ayu and in other languages, each checked to give the same 
 each row is in **bold**, and so is one within 5% of it. An empty cell means that the
 program is not written in that language.
 
-Measured on 2026-12-20 (the JSON table on 2026-12-21) on an arm64 laptop, each time the median of several rounds. Ayu always
+Measured on 2026-12-20 (the JSON table on 2026-12-22) on an arm64 laptop, each time the median of several rounds. Ayu always
 runs as Wasm; the other languages run as native programs, except in the last table. Rust is
 built with LTO (link-time optimization, `lto = true`) and, but for Wasm, allocates with mimalloc.
 [NOTES.md](NOTES.md) says how it is measured, what each program does, and why some are
@@ -40,26 +40,26 @@ into the text, and the copy made for that is not in its time. `std/json` was tun
 these files, except the last three.
 
 Among those that copy the strings, Ayu is the fastest with structs (`json_read` and
-`json_write`). Reading any JSON into a tree, it is ahead of simd-json on seven files, level
-on one and up to 1.2x behind on the other three; it is ahead of `serde_json` on ten and
+`json_write`). Reading any JSON into a tree, it is ahead of simd-json on eight files, level
+on one and up to 1.16x behind on the other two; it is ahead of `serde_json` on ten and
 behind on one. [json/](json/README.md) has the programs, and one command
 that runs them all.
 
 | benchmark | what it does | ayu (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | node (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json_read` | 10,000 orders into structs | **6.8** | 9.8 | 8.0 | 8.0 | 11.1 | 22.8 |
-| `json_write` | 10,000 orders written | **5.1** | 5.7 | 5.6 | 5.5 | 7.6 | 10.6 |
-| `json_twitter` | tweets | 14.1 | 20.4 | 14.8 | **12.5** | 21.0 | 48.6 |
-| `json_citm` | a catalogue, indented | 11.5 | 15.7 | 11.3 | **9.9** | 16.8 | 38.0 |
-| `json_canada` | numbers with fractions | 25.4 | 29.6 | **22.3** | **22.5** | 42.3 | 77.2 |
-| `json_github` | API events | 13.8 | 16.2 | 11.4 | **8.7** | 18.1 | 37.6 |
-| `json_gsoc` | long texts | 8.0 | 8.7 | 8.7 | **6.8** | 16.4 | 28.7 |
-| `json_marine` | a 3D model, mostly numbers | **24.1** | 32.7 | **25.1** | 25.5 | 39.5 | 94.6 |
-| `json_instruments` | small whole numbers | 14.1 | 23.5 | 15.1 | **13.0** | 19.3 | 54.6 |
-| `json_random` | small objects | 21.5 | 32.7 | 22.5 | **16.0** | 35.0 | 78.6 |
-| `json_fhir` | a patient's record, made up | 16.0 | 20.2 | 14.0 | **10.3** | 26.1 | 43.8 |
-| `json_gosource` | a tree of Go's source | 24.2 | 36.8 | 27.2 | **21.3** | 34.8 | 80.5 |
-| `json_unicode` | texts in many scripts | 5.4 | **4.5** | 6.4 | 5.6 | 5.6 | 23.8 |
+| `json_read` | 10,000 orders into structs | **6.7** | 9.8 | 8.2 | 8.1 | 11.1 | 22.9 |
+| `json_write` | 10,000 orders written | **5.0** | 5.8 | 5.7 | 5.7 | 7.7 | 10.3 |
+| `json_twitter` | tweets | **13.2** | 20.2 | 14.9 | **12.6** | 21.5 | 48.9 |
+| `json_citm` | a catalogue, indented | **10.5** | 15.7 | 11.3 | **10.0** | 17.2 | 38.1 |
+| `json_canada` | numbers with fractions | **23.5** | 30.1 | **22.6** | **22.9** | 42.4 | 78.3 |
+| `json_github` | API events | 13.2 | 16.3 | 11.4 | **8.9** | 18.1 | 37.1 |
+| `json_gsoc` | long texts | **7.0** | 8.9 | 8.8 | **6.9** | 16.5 | 27.0 |
+| `json_marine` | a 3D model, mostly numbers | **23.1** | 33.3 | 25.0 | 24.5 | 39.8 | 94.2 |
+| `json_instruments` | small whole numbers | **13.6** | 23.9 | 15.3 | **13.1** | 19.4 | 54.1 |
+| `json_random` | small objects | 20.1 | 33.1 | 22.4 | **16.1** | 35.4 | 78.4 |
+| `json_fhir` | a patient's record, made up | 14.6 | 20.7 | 13.9 | **10.5** | 26.1 | 43.1 |
+| `json_gosource` | a tree of Go's source | 23.1 | 36.5 | 26.7 | **21.9** | 34.5 | 80.5 |
+| `json_unicode` | texts in many scripts | 5.4 | **4.6** | 6.4 | 5.7 | 5.6 | 23.8 |
 
 ## Tasks and channels
 

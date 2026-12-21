@@ -256,6 +256,13 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, packages: &[(&str, &str)]) -
         items.extend(p.impl_decl()?);
         p.skip_semis();
     }
+    for item in &mut items {
+        if let Item::Fn(f) = item
+            && let Some(owner) = &mut f.owner
+        {
+            owner.derived = true;
+        }
+    }
     Ok(Program {
         experimental: Vec::new(),
         imports: Vec::new(),
@@ -1199,6 +1206,7 @@ impl Parser<'_> {
                 required: false,
                 impl_span,
                 public: f.public && trait_ref.is_none(),
+                derived: false,
             });
             f.name = format!("{type_name}.{}", f.name);
             f.generics.splice(0..0, generics.iter().cloned());
@@ -1270,6 +1278,7 @@ impl Parser<'_> {
                 required,
                 impl_span: span,
                 public: false,
+                derived: false,
             });
             f.name = format!("{name}.{}", f.name);
             f.generics.splice(

@@ -1310,6 +1310,9 @@ pub struct TProgram {
     /// The sites of `at` and `set` whose index the verifier proved in
     /// bounds: their reads and writes have no check (`verify::erase_sites`).
     pub proved_bounds: std::collections::HashSet<u32>,
+    /// The program's own functions used in place of ones a `derives` writes,
+    /// with another type than those (`derive::yielded`), for `ayu lint`.
+    pub gave_way: Vec<crate::derive::GaveWay>,
 }
 
 impl TProgram {
@@ -3518,6 +3521,8 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
 /// and trait, then each type's methods and the traits it implements.
 #[doc(hidden)]
 pub fn declarations(program: &Program) -> Result<String, CompileError> {
+    let yielded = crate::derive::yielded(program);
+    let program = yielded.as_ref().map_or(program, |(p, _)| p);
     let mut types = Types::new();
     let g = declare(program, &mut types)?;
     let head = |h: &Head| match h {
@@ -3681,6 +3686,12 @@ pub fn check_versioned(
     files: &[String],
     versions: Versions,
 ) -> Result<TProgram, CompileError> {
+    // A function the program writes in place of one a `derives` would.
+    let yielded = crate::derive::yielded(program);
+    let (program, gave_way) = match &yielded {
+        Some((p, other_types)) => (p, other_types.clone()),
+        None => (program, Vec::new()),
+    };
     let mut types = Types::new();
     let mut sites = Sites::default();
     let mut holes = Vec::new();
@@ -3931,6 +3942,7 @@ pub fn check_versioned(
         adt_methods,
         prelude_functions,
         proved_bounds: Default::default(),
+        gave_way,
     })
 }
 

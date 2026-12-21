@@ -649,6 +649,10 @@ fn narrowing(
             for (p, source) in f.params.iter_mut().zip(sources) {
                 p.ty = source.clone();
             }
+            // The program's own `from` is used in its place (`derive::yielded`).
+            if let Some(owner) = &mut f.owner {
+                owner.derived = true;
+            }
         }
     }
     Ok(items)

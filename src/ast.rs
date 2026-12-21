@@ -116,6 +116,10 @@ pub struct Owner {
     /// to call (SPEC §13.1). Never for a trait's methods, which are as
     /// public as the trait.
     pub public: bool,
+    /// Written by a `derives`, not in the source. A function of a type's own
+    /// `impl` that the program also writes is the program's (SPEC §4,
+    /// "What a `derives` writes"): [`crate::derive::yielded`].
+    pub derived: bool,
 }
 
 #[derive(Debug, Clone)]

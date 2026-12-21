@@ -1152,6 +1152,13 @@ fn declarations_agree_on_edge_cases() {
         "fn f[T: Show[Int]](x: T) = 1",
         "trait A[P] { fn f(self) -> P }\ntrait B[P] { fn f(self) -> P }\nimpl A[Int] for Bool { fn f(self) -> Int = 1 }\nimpl B[Int] for Bool { fn f(self) -> Int = 1 }",
         "trait A[P] { fn f(self) -> P }\nimpl Bool { fn f(self) -> Int = 1 }\nimpl A[Int] for Bool { fn f(self) -> Int = 1 }",
+        // A function the program writes in place of one a `derives` would;
+        // a trait's methods are not given way.
+        "struct S derives With { a: Int, b: Int }\nimpl S { fn with_a(self, n: String) -> S = self }",
+        "import \"std/db\"\n@table(\"orders\")\nstruct O derives Table, Row { id: Int }\nimpl O { fn table() -> Int = 7 }",
+        "import \"std/db\"\nstruct B derives Row { id: Int }\nimpl B { fn as(n: Int) -> Int = n }",
+        "struct S derives Show { a: Int }\nimpl Show for S { fn to_string(self) -> String = \"s\" }",
+        "struct S { a: Int }\nimpl S { fn f(self) -> Int = 1 }\nimpl S { fn f(self) -> Int = 2 }",
     ];
     let diffs = with_case_files("declare", &cases, |files| {
         differences_at("typeck", &["declare"], rust_declared, files)

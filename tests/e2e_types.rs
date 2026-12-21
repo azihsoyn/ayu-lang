@@ -1163,11 +1163,30 @@ pub fn main() with Stdio {
             "1:16: `With` is derived for a struct, whose fields it replaces one at a time"
         )
     );
-    assert!(
-        compile_err(
-            "struct S derives With { a: Int }\nimpl S { fn with_a(self, a: Int) -> S = self }"
+    // A `with_a` of the program's own is used in place of the derived one.
+    assert_eq!(
+        call(
+            "struct S derives With { a: Int, b: Int }\nimpl S { fn with_a(self, a: Int) -> S = S { a: a * 10, b: self.b } }\npub fn f() -> Int { let s = S { a: 1, b: 2 }.with_a(3).with_b(4)\n s.a + s.b }",
+            "f",
+            &[]
+        ),
+        Some(34)
+    );
+    // So with `derives Table`: the program's `table` is used, and the derived
+    // `as`, which does not call it, still works.
+    assert_eq!(
+        printed(
+            "import \"std/db\"\n@table(\"orders\")\nstruct Order derives Table, Row { id: Int }\nimpl Order { fn table() -> Int = 7 }\npub fn main() with Stdio {\n  let o = Order.as(\"o\")\n  let _ = o\n  print(Order.table())\n}"
         )
-        .contains("method 'with_a' is defined twice for type S")
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>(),
+        ["7"]
+    );
+    // A trait's methods are not given way: they are written together.
+    assert!(
+        compile_err("struct S derives Show { a: Int }\nimpl Show for S { fn to_string(self) -> String = \"s\" }")
+            .contains("trait 'Show' is already implemented for type S")
     );
     // The value given has the field's type.
     assert!(

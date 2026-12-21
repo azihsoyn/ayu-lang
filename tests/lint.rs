@@ -694,6 +694,36 @@ fn a_case_that_takes_a_tuple() {
     );
 }
 
+/// A type's own function used in place of one a `derives` writes: one of
+/// another type is reported, one of the same type (written to replace it) is
+/// not, and neither is one that `@allow` says is meant.
+#[test]
+fn a_function_in_place_of_a_derived_one() {
+    let dir = project(
+        "derive-replaced",
+        "struct S derives With { a: Int, b: Int, c: Int }\n\n\
+         impl S {\n  \
+         pub fn with_a(self, label: String) -> String = label\n  \
+         pub fn with_b(self, b: Int) -> S = S { a: self.a, b: b * 2, c: self.c }\n  \
+         @allow(derive_replaced)\n  \
+         pub fn with_c(self) -> Int = self.c\n}\n\n\
+         pub fn main() with Stdio {\n  \
+         let s = S { a: 1, b: 2, c: 3 }.with_b(4)\n  \
+         print(\"${s.with_a(\"x\")} ${s.b} ${s.with_c()}\")\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let got: Vec<_> = findings
+        .iter()
+        .map(|f| (f.span.line, f.span.col, f.rule.name))
+        .collect();
+    assert_eq!(got, [(4, 3, "derive_replaced")]);
+    assert_eq!(
+        findings[0].message,
+        "`S.with_a` is a name a `derives` of `S` writes too, as `fn(self, Int) -> S`: this one is used in its place, and the derived one is not there. Give this one another name, or `@allow(derive_replaced)` if it is meant to replace it"
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

@@ -1369,9 +1369,11 @@ fn derived_structs_report_what_they_cannot_copy() {
             "struct A = User pick(id)\nstruct A { b: Int }\n",
             "type 'A' is defined twice",
         ),
+        // A `from` of the program's own is used in place of the derived one:
+        // this one is called with a `User`, which it does not take.
         (
-            "struct A = User pick(id)\nimpl A { fn from(x: Int) -> A = A { id: x } }\n",
-            "3:10: method 'from' is defined twice for type A",
+            "struct A = User pick(id)\nimpl A { fn from(x: Int) -> A = A { id: x } }\nfn f(u: User) -> A = A.from(u)\n",
+            "4:29: type mismatch: expected Int, found User",
         ),
     ] {
         let e = compile_err(&format!("{user}{src}pub fn main() {{}}"));
@@ -1648,8 +1650,8 @@ fn derived_structs_of_several_parts_report_what_they_cannot_join() {
         ),
         ("struct A = O pick(id)\n  + U pick(name)\n", "4:3: expected"),
         (
-            "struct A = O pick(id) + U pick(name)\nimpl A { fn from(o: O) -> A = A { id: o.id, name: \"\" } }\n",
-            "4:10: method 'from' is defined twice for type A",
+            "struct A = O pick(id) + U pick(name)\nimpl A { fn from(o: O) -> A = A { id: o.id, name: \"\" } }\nfn f(o: O, u: U) -> A = A.from(o, u)\n",
+            "5:26: 'from' takes 1 argument(s), but 2 were given",
         ),
     ] {
         let e = compile_err(&format!("{types}{src}pub fn main() {{}}"));

@@ -541,8 +541,28 @@ fn parse_written(ts: Array[lexer.Token], src: String, packages: Map[String, Stri
     items = push_all(items, methods)
     i = skip_semis(c, j)
   }
-  Ok(Program { experimental: Nil, imports: Nil, items: items.to_list() })
+  Ok(Program { experimental: Nil, imports: Nil, items: as_derived(items.to_list()) })
 }
+
+// `items` as a `derives` wrote them: each method's owner says so.
+pub fn as_derived(items: List[Item]) -> List[Item] = items.map(fn(it: Item) -> Item {
+  match it {
+    FnItem(f) => match f.owner {
+      Some(o) => FnItem(method(f, Owner {
+        self_ty: o.self_ty,
+        trait_name: o.trait_name,
+        method: o.method,
+        has_self: o.has_self,
+        required: o.required,
+        impl_span: o.impl_span,
+        public: o.public,
+        derived: true,
+      }, f.name, Nil, Nil, Nil)),
+      None => FnItem(f),
+    },
+    other => other,
+  }
+})
 
 fn push_all[T](xs: Array[T], ys: List[T]) -> Array[T] =
   ys.fold(xs, fn(acc: Array[T], y: T) -> Array[T] { acc.push(y) })
@@ -1986,6 +2006,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
       required: required,
       impl_span: s,
       public: false,
+      derived: false,
     }
     let unbounded = generics.map(fn(_g: String) -> List[TraitRef] { Nil })
     methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound].to_list(), unbounded), Nil))
@@ -2035,6 +2056,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
       required: false,
       impl_span: s,
       public: f.public && trait_ref.is_none(),
+      derived: false,
     }
     items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds, effects)))
     j = skip_separators(c, k)?

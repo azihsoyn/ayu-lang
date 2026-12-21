@@ -155,9 +155,9 @@ Rust is the fastest in most of them, and Ayu is within about 1.5x of it in most:
 errors up takes twice as long, linked lists and the router 1.7 times. The milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
 says where each stands and why.
 
-Reading JSON takes less time than `serde_json` on nine of eleven files, about the same on
-one and more on one, and less than Go on all of them; simd-json, copying the
-strings out as Ayu does, is faster on seven.
+Reading JSON takes less time than `serde_json` on ten of eleven files and more on one,
+and less than Go on all of them; simd-json, copying the strings out as Ayu does, is
+faster on three and about the same on one.
 Starting a task takes 1.7 times as long as in Go. [bench/README.md](bench/README.md) has all the tables.
 Tasks are green threads that `ayu run` schedules on
 [greent](https://github.com/azihsoyn/greent-wasmtime), a runtime on Wasmtime that runs

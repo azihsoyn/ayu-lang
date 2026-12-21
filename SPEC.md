@@ -8293,7 +8293,8 @@ the file to put in a container image, with nothing else to install.
   ENTRYPOINT ["/server"]
   ```
 
-  There are no released binaries yet; `cargo install` builds them.
+  The archives of a [release](https://github.com/azihsoyn/ayu-lang/releases) hold both
+  binaries as well, for Linux (x86-64 and arm64) and macOS (arm64).
 
 - **Running.** Every argument is the program's (`args()`); the executable takes no flags
   of its own. It runs in release mode, or in debug mode if it was built with `--debug`;

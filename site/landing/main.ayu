@@ -305,8 +305,8 @@ fn page() -> html.Html[()] =
       <section class="band start" id="start">
         <div class="wrap">
           <div>
-            <h2>Try it in the browser, or build it.</h2>
-            <p class="lede">The tour runs each lesson in a playground in your browser. To build the compiler, you need Rust.</p>
+            <h2>Try it in the browser, or install it.</h2>
+            <p class="lede">The tour runs each lesson in a playground in your browser. Homebrew installs the compiler on macOS (Apple silicon) and Linux.</p>
             <div class="btns">
               <a class="btn p" href="${tour()}">Open the tour</a>
               <a class="btn s" href="${site()}playground.html">Open the playground</a>
@@ -316,11 +316,11 @@ fn page() -> html.Html[()] =
           </div>
           <div class="term">
             <div class="bar"><i></i><i></i><i></i><span>terminal</span></div>
-            <pre>$ git clone https://github.com/azihsoyn/ayu-lang
+            <pre>$ brew install azihsoyn/tap/ayu z3
+$ git clone https://github.com/azihsoyn/ayu-lang
 $ cd ayu-lang
-$ cargo run -- run examples/fib.ayu
-$ export AYU_SMT="$(tools/z3/install.sh)/z3"
-$ cargo run -- check --verify examples/contracts.ayu</pre>
+$ ayu run examples/fib.ayu
+$ ayu check --verify examples/contracts.ayu</pre>
           </div>
         </div>
       </section>

@@ -9,7 +9,10 @@
 //! over many arguments, and the two must agree: the same value, or the same
 //! failure. The functions that keep a check are listed.
 
-use ayu::runtime::{RunOptions, Runner};
+mod ranges_util;
+
+use ayu::runtime::Runner;
+use ranges_util::outcome;
 use wasmparser::{Name, NameSectionReader, Operator, Parser, Payload};
 
 const SRC: &str = "
@@ -119,18 +122,7 @@ pub fn length_read(i: Int) -> Int {
 ";
 
 fn build(ranges: bool) -> Vec<u8> {
-    let program = ayu::check(SRC).unwrap_or_else(|e| panic!("compile error: {e}"));
-    let options = ayu::codegen::Options {
-        trace: false,
-        ..Default::default()
-    };
-    let wasm = if ranges {
-        ayu::codegen::generate(&program, options)
-    } else {
-        ayu::codegen::generate_without_ranges(&program, options)
-    };
-    wasmparser::validate(&wasm).expect("generated module must validate");
-    wasm
+    ranges_util::build(SRC, ranges)
 }
 
 /// The program's functions that keep a bounds check: an index compared
@@ -192,13 +184,6 @@ fn kept(w: &[u8]) -> Vec<String> {
         .collect();
     out.sort();
     out
-}
-
-fn outcome(runner: &Runner, name: &str, args: &[i64]) -> Result<Option<i64>, String> {
-    runner
-        .call(name, args, RunOptions::default())
-        .map(|(v, _)| v)
-        .map_err(|e| e.to_string())
 }
 
 #[test]

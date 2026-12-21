@@ -33,7 +33,7 @@ pub mod derived;
 #[cfg(feature = "run")]
 pub mod dev;
 pub mod diff;
-#[cfg(feature = "run")]
+#[cfg(feature = "runner")]
 pub mod diff_inputs;
 pub mod dirs;
 pub mod docs;

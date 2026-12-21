@@ -62,6 +62,59 @@ impl With {
   pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false, withs: self.tables }
   /// The `select distinct` after them, as `pg.select_distinct`.
   pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true, withs: self.tables }
+  /// A query that has itself as a table after them, as `pg.with_recursive`.
+  pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](self, table: C, query: Q) -> Recursive = Recursive {
+    tables: self.tables, table: table.source(), query: query.part(),
+  }
+}
+
+/// `with recursive "tree" as (...)`: a query that has itself as a table, as one of the
+/// tables before a statement. `let tree = Branch.as("tree")` is its name and its columns,
+/// before it is said; `pg.with_recursive(tree, first.union_all(next))`, where `next`
+/// has `tree` as a table, gives its rows; and then `.select(...).from(tree)`. Its rows
+/// are `Branch`es, the first ones and those after. A query of a `with recursive` may have
+/// those after it too: so SQL says the word once, before them all. That it has itself
+/// as a table only in the query after `union` and once, without `limit` or an aggregate
+/// there, is left to the database.
+pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](table: C, query: Q) -> Recursive =
+  With { tables: [] }.with_recursive(table, query)
+
+/// What `with_recursive` gives: the query, before what may follow it, `cycle`.
+pub opaque struct Recursive {
+  tables: Array[db.Sql]
+  table: db.Sql
+  query: db.Sql
+}
+
+impl Recursive {
+  // As it is written, with `after` after it.
+  fn then(self, after: db.Sql) -> With = With { tables: self.tables.push(db.recursive(self.table, self.query, after)) }
+  /// `cycle "id" set "is_cycle" using "path"`: it stops where a row has a `column` that a
+  /// row before it on the way there had, as in a tree whose data has a loop. That row is
+  /// in the rows once more, with `set` true; it is `false` in the others. `set` is
+  /// `pg.cycle_mark(tree.id, "is_cycle")`, which a `where` asks too. `using` is the column
+  /// of the rows on the way, which Postgres adds.
+  pub fn cycle[V](self, column: db.Expr[V], *, set: db.Expr[Bool], using: String) -> With =
+    self.then(t" cycle ${name_of(column)} set ${name_of(set)} using ${db.ident(using)}")
+  /// Another one after it, as `With.with`.
+  pub fn with[D, C: db.Source[D]](self, table: C) -> With = self.then(t"").with(table)
+  /// Another query that has itself as a table, as `With.with_recursive`.
+  pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](self, table: C, query: Q) -> Recursive =
+    self.then(t"").with_recursive(table, query)
+  /// The `select` after them, as `pg.select`.
+  pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = self.then(t"").select(of)
+  /// The `select distinct` after them, as `pg.select_distinct`.
+  pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = self.then(t"").select_distinct(of)
+}
+
+/// The column `name` that `cycle` adds to the query whose column `beside` is: `set`,
+/// which is true in the row where it stopped.
+pub fn cycle_mark[V](beside: db.Expr[V], name: String) -> db.Expr[Bool] = db.next_to(beside, name)
+
+// A column's name without its table's.
+fn name_of[V](column: db.Expr[V]) -> db.Sql = match column.column_name() {
+  Some(name) => t"${name}"
+  None => column.sql()
 }
 
 impl[T] Select[T] {

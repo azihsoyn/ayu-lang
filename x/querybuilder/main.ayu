@@ -38,6 +38,20 @@ struct PerPlan derives Row {
 }
 
 // What a customer's orders come to: a table of other queries below.
+@table("departments")
+struct Department derives Table, Row {
+  id: Int
+  parent_id: Option[Int]
+  name: String
+}
+
+// A department under another, as a `with recursive` finds them.
+struct Branch derives Row {
+  id: Int
+  parent_id: Option[Int]
+  name: String
+}
+
 struct Spent derives Row {
   customer_id: Int
   orders: Int
@@ -420,4 +434,35 @@ test "the newest row of each" {
     written(pg.select((ranked.customer_id, ranked.id)).from(ranked).where(ranked.n.eq(1)).sql())
     "select ranked.customer_id as c0, ranked.id as c1 from (select o.id as id, o.customer_id as customer_id, row_number() over (partition by o.customer_id order by o.id desc) as n from orders as o) as ranked where ((ranked.n = $1)) [1]"
   )
+}
+
+// The departments under `root`, and itself.
+fn under(root: Int) -> (BranchColumns[db.Main], pg.Recursive) {
+  let (d, c) = (Department.as("d"), Department.as("c"))
+  let tree = Branch.as("tree")
+  let first = pg.select(Branch.columns(id: d.id, parent_id: d.parent_id, name: d.name)).from(d).where(d.id.eq(root))
+  let next = pg.select(Branch.columns(id: c.id, parent_id: c.parent_id, name: c.name)).from(c).join(tree, c.parent_id.same(tree.id.optional()))
+  (tree, pg.with_recursive(tree, first.union_all(next)))
+}
+
+test "a query that has itself as a table" {
+  let (tree, recursive) = under(1)
+  let found = recursive.select(Branch.columns(id: tree.id, parent_id: tree.parent_id, name: tree.name)).from(tree).order_by(tree.id.asc())
+  let first = "select d.id as id, d.parent_id as parent_id, d.name as name from departments as d where ((d.id = $1))"
+  let next = "select c.id as id, c.parent_id as parent_id, c.name as name from departments as c join tree on c.parent_id = tree.id"
+  assert_eq(
+    written(found.sql())
+    "with recursive tree as ((${first}) union all (${next})) select tree.id as id, tree.parent_id as parent_id, tree.name as name from tree order by tree.id [1]"
+  )
+  // Beside one that is not recursive, the word is said once, before them all.
+  let s = spent(5)
+  let both = pg.with(s).with_recursive(tree, pg.select(Branch.columns(id: tree.id, parent_id: tree.parent_id, name: tree.name)).from(tree)).select(tree.id).from(tree)
+  assert(written(both.sql()).starts_with("with recursive spent as (select o.customer_id"))
+}
+
+test "a loop in the data stops the query" {
+  let (tree, recursive) = under(1)
+  let looped = pg.cycle_mark(tree.id, "is_cycle")
+  let found = recursive.cycle(tree.id, set: looped, using: "path").select(tree.name).from(tree).where(db.not(looped))
+  assert(written(found.sql()).contains(") cycle id set is_cycle using path select tree.name as c0 from tree where ((not (tree.is_cycle))) [1]"))
 }

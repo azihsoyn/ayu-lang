@@ -55,6 +55,9 @@ struct Customer derives Table, Row { id: Int, email: PII[String], plan: String }
 @table("invoices", in: Billing)
 struct Invoice derives Table, Row { id: Int }
 
+@table("ayu_qb_departments")
+struct Department derives Table, Row { id: Int, parent_id: Option[Int], name: String }
+
 struct Line = Order pick(id, total) + Customer pick(email) derives Row
 struct Ordered = Order pick(total) partial
 struct Activity = Customer pick(id) + Ordered derives Row
@@ -376,6 +379,8 @@ fn statements_run_by_postgres() {
             "first 10 10 10 10, last 5 5 5 5, third none none 40 40, of no row none 10 10 10",
             "notes none none 50% off none, emails [false, true, true]",
             "customers by their sum [(1, 1), (2, 2)], not in a where true",
+            "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
+            "a loop [6, 7], with where it stopped 3 [false, false, true]",
             "deleted [4], left 3",
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
@@ -390,6 +395,7 @@ struct Plan = Customer pick(plan) derives Row
 struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: Option[Int] }
 struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
+struct Branch derives Row { id: Int, parent_id: Option[Int], name: String }
 
 fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
   let o = Order.as("o")
@@ -408,6 +414,37 @@ fn each(rows: Array[Line]) -> String = rows.map(fn(l: Line) -> String { "${l.id}
 fn per_order[T: db.Row](pool: db.Pool[db.Main], e: db.Expr[T], shown: fn(T) -> String) -> Result[String, db.Error] with Db {
   let o = Order.as("o")
   Ok(pg.select(e).from(o).order_by(o.id.asc()).rows(pool)?.map(shown).join(" "))
+}
+
+// The departments under `root`, and itself, as a query that has itself as a table.
+fn under(root: Int) -> (BranchColumns[db.Main], pg.Recursive) {
+  let (d, c) = (Department.as("d"), Department.as("c"))
+  let tree = Branch.as("tree")
+  let first = pg.select(Branch.columns(id: d.id, parent_id: d.parent_id, name: d.name)).from(d).where(d.id.eq(root))
+  let next = pg.select(Branch.columns(id: c.id, parent_id: c.parent_id, name: c.name)).from(c).join(tree, c.parent_id.same(tree.id.optional()))
+  (tree, pg.with_recursive(tree, first.union_all(next)))
+}
+
+fn trees(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let _ = pool.run(t"drop table if exists ayu_qb_departments")?
+  let _ = pool.run(t"create table ayu_qb_departments (id bigint primary key, parent_id bigint, name text not null)")?
+  // Two trees, and two departments each under the other.
+  let _ = pool.run(t"insert into ayu_qb_departments values (1, null, 'a'), (2, 1, 'b'), (3, 2, 'c'), (4, 1, 'd'), (5, null, 'e'), (6, 7, 'f'), (7, 6, 'g')")?
+  let ids = fn(root: Int) -> Result[Array[Int], db.Error] with Db {
+    let (tree, recursive) = under(root)
+    recursive.select(tree.id).from(tree).order_by(tree.id.asc()).rows(pool)
+  }
+  let (tree, recursive) = under(1)
+  let rows = recursive.select(Branch.columns(id: tree.id, parent_id: tree.parent_id, name: tree.name)).from(tree).order_by(tree.id.asc()).rows(pool)?
+  print("under 1 ${ids(1)?}, under 2 ${ids(2)?}, names ${rows.map(fn(b: Branch) -> String { b.name }).join(" ")}")
+  let (tree, recursive) = under(6)
+  let looped = pg.cycle_mark(tree.id, "is_cycle")
+  let stopped = recursive.cycle(tree.id, set: looped, using: "path")
+  let kept = stopped.select(tree.id).from(tree).where(db.not(looped)).order_by(tree.id.asc()).rows(pool)?
+  let marks = stopped.select(looped).from(tree).order_by(looped.asc()).rows(pool)?
+  print("a loop ${kept}, with where it stopped ${marks.len()} ${marks}")
+  let _ = pool.run(t"drop table ayu_qb_departments")?
+  Ok(())
 }
 
 fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
@@ -570,6 +607,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let n = pg.select(pg.count()).from(both).one(pool)?
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   windows(pool)?
+  trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${pg.delete(o).every_row().run(pool)?}")

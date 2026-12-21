@@ -654,6 +654,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
   const into = (op) => (op.attrs?.do === "replace" ? op.target?.parentNode : op.target);
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
+  // What `dom_park` holds (see `park`).
+  let parked = 0;
   const top = () => stack[stack.length - 1];
   const imports = {
     "ayu:stdio": {
@@ -746,6 +748,19 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       },
       on: (event, handler) => {
         top().events[str(event)] = Number(handler);
+      },
+      // What std/browser holds while an event runs (`dom_park`): a value of
+      // its own, as a pointer, with a reference that `unpark` gives back.
+      park: (p) => {
+        parked = p;
+      },
+      // Nothing held: `browser.fetch` was called by neither an event nor
+      // `opened` of an app made with `browser.page_app`.
+      unpark: () => {
+        if (parked === 0) throw new Error("browser.fetch is called by an event, or by `opened`, of an app made with browser.page_app");
+        const p = parked;
+        parked = 0;
+        return p;
       },
       text: (ptr) => {
         const real = top().real;

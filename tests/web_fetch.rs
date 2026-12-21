@@ -1,0 +1,366 @@
+// `browser.fetch` (SPEC §10.4, "Parts with a value of their own"): an event
+// of an app of parts asks its server, and the answer comes back to the part
+// that asked, made from the part's value when it comes. Each test is named
+// after a failure that other frameworks are known for.
+mod common;
+use common::*;
+
+const APP: &str = r#"
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+import "std/url"
+
+struct By derives Json {
+  q: String
+}
+
+struct Customer derives Json {
+  id: Int
+  name: String
+}
+
+pub fn search() -> http.Endpoint[http.Query[By], String] = http.get("/search")
+
+pub fn rename() -> http.Endpoint[http.Body[Customer], Customer] = http.post("/rename")
+
+enum Remote[T] {
+  NotAsked
+  Loading
+  Failed(String)
+  Loaded(T)
+}
+
+fn shown(r: Remote[String]) -> String = match r {
+  NotAsked => "-"
+  Loading => "..."
+  Failed(e) => "failed: ${e}"
+  Loaded(x) => x
+}
+
+struct Search derives With {
+  text: String
+  found: Remote[String]
+}
+
+impl Search {
+  fn new() -> Search = Search { text: "", found: NotAsked }
+
+  fn typed(self, s: String) -> Search with Dom {
+    browser.fetch(search(), http.Query(By { q: s }), fn(now: Search, r: Result[String, http.Error]) -> Search {
+      now.with_found(match r {
+        Ok(x) => Loaded(x)
+        Err(e) => Failed(e.message)
+      })
+    })
+    self.with_text(s).with_found(Loading)
+  }
+
+  fn view(self) -> html.Html[Search] =
+    <section>
+      <input id="q" value=${self.text} oninput=${fn(s: String) -> Search { self.typed(s) }}/>
+      <p>${shown(self.found)}</p>
+    </section>
+}
+
+struct Detail derives With {
+  id: Int
+  name: String
+  saving: Bool
+  said: String
+}
+
+impl Detail {
+  fn new(id: Int) -> Detail = Detail { id: id, name: "", saving: false, said: "" }
+
+  fn save(self) -> Detail with Dom {
+    browser.fetch(rename(), http.Body(Customer { id: self.id, name: self.name }), fn(now: Detail, r: Result[Customer, http.Error]) -> Detail {
+      now.with_saving(false).with_said(match r {
+        Ok(c) => "saved ${c.name}"
+        Err(e) => e.message
+      })
+    })
+    self.with_saving(true)
+  }
+
+  fn view(self) -> html.Html[Detail] =
+    <section>
+      <input id="name" value=${self.name} oninput=${fn(s: String) -> Detail { self.with_name(s) }}/>
+      <button disabled=${self.saving} onclick=${self.save()}>save</button>
+      <p>${self.said}</p>
+    </section>
+}
+
+enum Place {
+  OnSearch
+  OnDetail(Detail)
+}
+
+struct App derives With {
+  place: Place
+  search: Search
+}
+
+fn place(a: App) -> html.Html[App] = match a.place {
+  OnSearch => <p>searching</p>
+  OnDetail(d) => d.view()
+}
+
+fn view(a: App) -> html.Html[App] =
+  <main>
+    ${a.search.view()}
+    ${place(a)}
+  </main>
+
+fn opened(a: App, u: url.Url) -> App with Dom = match u.path().split_once("/customers/") {
+  Some((_, id)) => a.with_place(OnDetail(Detail.new(id.to_int().unwrap_or(0))))
+  None => a.with_place(OnSearch)
+}
+
+pub fn main() -> browser.App[App, App] with Dom =
+  browser.page_app(App { place: OnSearch, search: Search.new() }, view, opened)
+"#;
+
+// A stand-in for the DOM and the window: listeners kept, so events can be
+// fired, and the address changed as the back button does.
+const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+class Node_ {
+  constructor(tag, text) { this.tag = tag; this.data = text; this.childNodes = []; this.parentNode = null; this.listeners = {}; this.attrs = {}; }
+  appendChild(c) { return this.insertBefore(c, null); }
+  insertBefore(c, ref) {
+    if (c.parentNode) c.parentNode.removeChild(c);
+    const i = ref ? this.childNodes.indexOf(ref) : this.childNodes.length;
+    this.childNodes.splice(i, 0, c);
+    c.parentNode = this;
+    return c;
+  }
+  removeChild(c) { this.childNodes.splice(this.childNodes.indexOf(c), 1); c.parentNode = null; return c; }
+  replaceChild(c, old) { this.insertBefore(c, old); return this.removeChild(old); }
+  replaceWith(c) { this.parentNode.replaceChild(c, this); }
+  set textContent(t) { for (const c of [...this.childNodes]) this.removeChild(c); if (t) this.appendChild(new Node_(undefined, t)); }
+  get localName() { return this.tag; }
+  get tagName() { return this.tag?.toUpperCase(); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() { const s = this.parentNode?.childNodes; return s ? s[s.indexOf(this) + 1] ?? null : null; }
+  cloneNode(deep) {
+    const c = new Node_(this.tag, this.data);
+    c.attrs = { ...this.attrs };
+    if (deep) for (const k of this.childNodes) c.appendChild(k.cloneNode(true));
+    return c;
+  }
+  setAttribute(name, value) { this.attrs[name] = value; }
+  removeAttribute(name) { delete this.attrs[name]; }
+  addEventListener(kind, f) { (this.listeners[kind] ??= []).push(f); }
+  fire(kind) {
+    const e = { type: kind, target: this, preventDefault() {} };
+    for (let n = this; n; n = n.parentNode) for (const f of n.listeners[kind] ?? []) f(e);
+  }
+}
+globalThis.document = {
+  createElement: (tag) => new Node_(tag),
+  createElementNS: (_, tag) => new Node_(tag),
+  createTextNode: (text) => new Node_(undefined, text),
+};
+const winListeners = {};
+globalThis.window = {
+  location: { href: "http://localhost/", origin: "http://localhost" },
+  history: { pushState() {}, replaceState() {} },
+  addEventListener: (kind, f) => { (winListeners[kind] ??= []).push(f); },
+  removeEventListener() {},
+};
+// The back button: the address changes, and the page hears it.
+const back = (path) => {
+  window.location.href = "http://localhost" + path;
+  for (const f of winListeners.popstate ?? []) f({});
+};
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// The server: each request waits until the test answers it.
+const asked = [];
+const fetch = (url, init) => {
+  const r = { what: `${init.method} ${url}`, body: init.body };
+  asked.push(r);
+  return new Promise((resolve) => {
+    r.answer = (status, text) => resolve({
+      status,
+      ok: status >= 200 && status < 300,
+      headers: { get: (n) => (n.toLowerCase() === "content-type" ? "application/json" : null) },
+      arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+      text: async () => text,
+    });
+  });
+};
+const text = (n) => n.tag === undefined ? n.data : n.childNodes.map(text).join(" ").replace(/\s+/g, " ").trim();
+const byId = (n, id) => n.attrs?.id === id ? n : n.childNodes.map((c) => byId(c, id)).find((x) => x);
+const find = (n, tag) => n.tag === tag ? n : n.childNodes.map((c) => find(c, tag)).find((x) => x);
+// One event at a time, as a browser runs them: what it asks is sent once
+// it is over.
+const type = async (id, s) => { const i = byId(root, id); i.value = s; i.fire("input"); await wait(1); };
+const click = async (id) => { find(byId(root, id).parentNode, "button").fire("click"); await wait(1); };
+const root = new Node_("main");
+await start(readFileSync(new URL("./app.wasm", import.meta.url)), root, { fetch });
+const out = [];
+const say = (what) => out.push(`${what}: ${text(root)}`);
+await wait(5);
+say("start");
+// A search as one types: the older request's answer comes after the
+// newer one's, and is not shown.
+await type("q", "a");
+await type("q", "ab");
+say("typed");
+asked[1].answer(200, '"AB"');
+await wait(10);
+asked[0].answer(200, '"A"');
+await wait(10);
+say("answered out of order");
+// A save, while what is saved is still typed in: the answer is made from
+// the part as it is when it comes.
+back("/customers/7");
+await wait(5);
+await type("name", "Bo");
+await click("name");
+await type("name", "Bob");
+say("saving");
+asked[2].answer(200, '{"id": 7, "name": "Bo"}');
+await wait(10);
+say("saved");
+// The page left before the answer comes: it goes nowhere.
+await click("name");
+back("/");
+await wait(5);
+asked[3].answer(200, '{"id": 7, "name": "Bob"}');
+await wait(10);
+say("left");
+back("/customers/7");
+await wait(5);
+say("back");
+out.push(asked.map((r) => r.what).join(", "));
+console.log(out.join("\n"));
+"#;
+
+fn built(name: &str, src: &str) -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join(format!("ayu-fetch-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, src).unwrap();
+    let out = dir.join("web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains("updates: the page is updated by its parts' own code"),
+        "{err}"
+    );
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return None;
+    }
+    std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+    Some(out)
+}
+
+fn drive(out: &std::path::Path) -> String {
+    let run = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&run.stdout).to_string();
+    assert!(
+        run.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    stdout
+}
+
+#[test]
+fn answers_come_back_to_the_part_that_asked() {
+    let Some(out) = built("app", APP) else {
+        return;
+    };
+    let said = drive(&out);
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "start: - searching",
+            "typed: ... searching",
+            // React's `useEffect` that fetches as one types: unless the
+            // effect ignores what comes after it is cleaned up, "A" lands
+            // last. Here the newer GET from the same place cancels the older.
+            "answered out of order: AB searching",
+            "saving: AB save",
+            // A closure that saw the state when it was made (React's stale
+            // closure) would put back "Bo": the answer is made from the
+            // part as it is when it comes, so "Bob", typed meanwhile, stays.
+            "saved: AB save saved Bo",
+            // React's "update on an unmounted component": the answer for a
+            // page left goes nowhere.
+            "left: AB searching",
+            "back: AB save",
+            "GET /search?q=a, GET /search?q=ab, POST /rename, POST /rename",
+        ],
+        "{said}"
+    );
+}
+
+/// A page that asks its server while it is drawn (React's `useEffect` with
+/// the wrong dependencies, fetching on every render) does not compile: `view`
+/// is pure, and asking needs `Dom`.
+#[test]
+fn a_page_does_not_ask_its_server_while_it_is_drawn() {
+    let src = APP.replace(
+        "    ${a.search.view()}\n",
+        "    ${a.search.view()}\n    <p>${a.search.typed(\"x\").text}</p>\n",
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-fetch-draw-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, &src).unwrap();
+    let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+    assert!(!ok, "{err}");
+    assert!(err.contains("'typed' needs the capability Dom"), "{err}");
+}
+
+/// What a part asks comes back to the part, through the field it is put in:
+/// a call whose answer has no way back does not compile.
+#[test]
+fn an_answer_with_no_way_back_does_not_compile() {
+    let src = APP.replace(
+        "  None => a.with_place(OnSearch)\n",
+        "  None => {\n    let _s = a.search.typed(\"x\")\n    a.with_place(OnSearch)\n  }\n",
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-fetch-way-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, &src).unwrap();
+    let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+    assert!(!ok, "{err}");
+    assert!(
+        err.contains("'typed' asks the server for a Search, and its answer comes back to the Search it gives: here, where a App is given, it has no way back"),
+        "{err}"
+    );
+    // Put in its field, it comes back there.
+    let src = APP.replace(
+        "  None => a.with_place(OnSearch)\n",
+        "  None => a.with_place(OnSearch).with_search(a.search.typed(\"x\"))\n",
+    );
+    std::fs::write(&app, &src).unwrap();
+    let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+    assert!(ok, "{err}");
+}

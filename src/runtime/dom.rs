@@ -33,5 +33,25 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(m, "give", |_: i32, _: i32| {})
         .map_err(e)?;
+    // What std/browser's own code hands over between two calls (an event's
+    // requests): held as `ayu.js` holds it. Nothing held means `browser.fetch`
+    // was called outside an event of a page, which stops the program.
+    linker
+        .func_wrap(m, "park", |p: i32| PARKED.set(p))
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "unpark", || -> wasmtime::Result<i32> {
+            match PARKED.replace(0) {
+                0 => Err(wasmtime::Error::msg(
+                    "browser.fetch is called by an event, or by `opened`, of an app made with browser.page_app",
+                )),
+                p => Ok(p),
+            }
+        })
+        .map_err(e)?;
     Ok(())
+}
+
+thread_local! {
+    static PARKED: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }

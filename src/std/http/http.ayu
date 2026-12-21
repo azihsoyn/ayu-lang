@@ -2095,6 +2095,11 @@ impl[Req: Asked, Res] Endpoint[Req, Res] {
   /// The request that sends `req` to this endpoint: what `Sent` reads on
   /// the server, written the other way round.
   pub fn call(self, req: Req) -> Call = req.ask(Call { method: self.method, url: self.path, body: None })
+
+  /// The endpoint's method and path as its route writes it, before a request
+  /// fills it in: `GET /todos/:id`. Two calls of one endpoint have the same
+  /// one, whatever they ask (std/browser cancels the older of two such GETs).
+  pub fn route(self) -> String = self.method + " " + self.path
 }
 
 /// What can be sent to an endpoint from a page: the counterpart of `Sent`,

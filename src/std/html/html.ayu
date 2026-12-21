@@ -41,6 +41,11 @@ pub enum Attr[M] {
   // A form's `submit`, whose message is made from what its inputs hold, as
   // the page writes it (see `form_of`).
   OnForm(fn(String) -> M)
+  // An event whose markup uses `Dom` (it calls `browser.fetch`, say), so it
+  // is run when the event happens, not when the page is drawn: the event,
+  // the key it waits for (`""`, any), and what makes the next value from what
+  // the event says (an input's text, `"true"` for a checked box, a form).
+  Do(String, String, fn(String) -> M with Dom)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
@@ -513,8 +518,23 @@ pub fn typed_by[M, T: Typed](make: fn(T) -> M) -> Attr[M] = OnInput(fn(text: Str
 /// the part's new value in it.
 pub fn placed[S, C](whole: S, page: Html[C], set: fn(S, C) -> S) -> Html[S] = page.map(fn(c: C) -> S { set(whole, c) })
 
+/// `placed`, where `get` finds the part again when an answer to what its
+/// events asked comes, at the place named `at` (see `Asked`).
+pub fn placed_at[S, C](whole: S, page: Html[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Html[S] =
+  carried(page, fn(c: C) -> S { set(whole, c) }, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(a: Asked[C]) -> Asked[S] { asked_in(a, get, set, at) }) })
+
 /// `on_typed`, where `whole` puts what `make` gives in the page's value.
 pub fn typed_in[A, S, T: Typed](make: fn(T) -> A, whole: fn(A) -> S) -> Attr[S] = OnInput(fn(text: String) -> S { whole(make(T.of_text(text))) })
+
+/// `oninput=${f}` where `f` needs `Dom`: it runs when the input changes.
+/// (Written by the compiler.)
+pub fn do_typed[M, T: Typed](make: fn(T) -> M with Dom) -> Attr[M] = Do("input", "", fn(text: String) -> M with Dom { make(T.of_text(text)) })
+
+/// `ayu:oncheck=${f}` where `f` needs `Dom`. (Written by the compiler.)
+pub fn do_check[M](make: fn(Bool) -> M with Dom) -> Attr[M] = Do("change", "", fn(said: String) -> M with Dom { make(said == "true") })
+
+/// `ayu:onform=${f}` where `f` needs `Dom`. (Written by the compiler.)
+pub fn do_form[M, T: json.FromJson](make: fn(Result[T, FormError]) -> M with Dom) -> Attr[M] = Do("submit", "", fn(sent: String) -> M with Dom { make(form_of(sent)) })
 
 /// A hole in a `<textarea>` or an `<option>`, whose text a form writes into
 /// the URL: it holds no personal data.
@@ -653,14 +673,77 @@ fn only_text[M](nodes: Array[Html[M]]) -> Option[String] =
 
 impl[M] Html[M] {
   /// The same page, whose events send what `f` makes of their messages: how a
-  /// part of a page, with messages of its own, goes in another.
-  pub fn map[N](self, f: fn(M) -> N) -> Html[N] = match self {
-    Text(s) => Text(s)
-    Element(tag, attrs, children) => Element(tag, attrs.map(fn(a: Attr[M]) -> Attr[N] { mapped(a, f) }), children.map(fn(c: Html[M]) -> Html[N] { c.map(f) }))
+  /// part of a page, with messages of its own, goes in another. What its
+  /// events ask of the server is not sent: `f` gives no way back for the
+  /// answer (a part placed by its field has one, `placed`).
+  pub fn map[N](self, f: fn(M) -> N) -> Html[N] = carried(self, f, fn(_: Array[Asked[M]]) -> Array[Asked[N]] { [] })
+}
+
+/// What an event asked of the page's server, not sent yet: std/browser's
+/// `fetch` makes one, and sends it once the event is over. (Made and read by
+/// std/browser and by what the compiler writes.)
+pub struct Asked[S] {
+  method: String
+  url: String
+  body: Option[String]
+  // What a newer one of the same name stands in for: a GET's place and
+  // endpoint, or `""`.
+  name: String
+  // The next value, from the value there is when the answer comes, its
+  // status, its body and whether that is bytes as they are (not JSON);
+  // `None` when that place has gone.
+  answer: fn(S, Int, Bytes, Bool) -> Option[S]
+}
+
+/// `a`, from a part to the value that holds it: `get` finds the part in it
+/// when the answer comes, and `set` puts the part's next value back; `at`
+/// names the place.
+pub fn asked_in[S, C](a: Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Asked[S] {
+  let answer = a.answer
+  Asked {
+    method: a.method,
+    url: a.url,
+    body: a.body,
+    name: if a.name == "" { "" } else { at + "/" + a.name },
+    answer: fn(s: S, status: Int, body: Bytes, raw: Bool) -> Option[S] {
+      match get(s) {
+        Some(c) => match answer(c, status, body, raw) {
+          Some(next) => Some(set(s, next))
+          None => None
+        }
+        None => None
+      }
+    },
   }
 }
 
-fn mapped[M, N](a: Attr[M], f: fn(M) -> N) -> Attr[N] = match a {
+/// Runs `make` with what it asks of the server kept apart from what was
+/// asked before (a part's `Asked[M]`, not its holder's `Asked[N]`), and puts
+/// back what `lift` makes of it.
+pub fn asking_apart[M, N](make: fn() -> M with Dom, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> M with Dom {
+  let outer: Array[Asked[N]] = dom_unpark()
+  let none: Array[Asked[M]] = []
+  dom_park(none)
+  let m = make()
+  let mine: Array[Asked[M]] = dom_unpark()
+  dom_park(outer.concat(lift(mine)))
+  m
+}
+
+/// `make`, which asks the server, gives the field of `whole` that `get` and
+/// `set` read and write, named `at`: what it asks comes back there. (Written
+/// by the compiler for `x.with_f(x.f.load())`.)
+pub fn asked_on[S, C](whole: S, make: fn() -> C with Dom, get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> C with Dom {
+  let _ = whole
+  asking_apart(make, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(a: Asked[C]) -> Asked[S] { asked_in(a, get, set, at) }) })
+}
+
+fn carried[M, N](h: Html[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> Html[N] = match h {
+  Text(s) => Text(s)
+  Element(tag, attrs, children) => Element(tag, attrs.map(fn(a: Attr[M]) -> Attr[N] { mapped(a, f, lift) }), children.map(fn(c: Html[M]) -> Html[N] { carried(c, f, lift) }))
+}
+
+fn mapped[M, N](a: Attr[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> Attr[N] = match a {
   Prop(name, value) => Prop(name, value)
   Key(k) => Key(k)
   On(event, msg) => On(event, f(msg))
@@ -669,6 +752,7 @@ fn mapped[M, N](a: Attr[M], f: fn(M) -> N) -> Attr[N] = match a {
   OnCheck(make) => OnCheck(fn(on: Bool) -> N { f(make(on)) })
   OnFile(make) => OnFile(fn(x: File) -> N { f(make(x)) })
   OnForm(make) => OnForm(fn(s: String) -> N { f(make(s)) })
+  Do(event, key, make) => Do(event, key, fn(s: String) -> N with Dom { f(asking_apart(fn() -> M with Dom { make(s) }, lift)) })
 }
 
 // ------------------------------------------------------------ HTML text

@@ -1230,14 +1230,25 @@ fn real_main() -> Result<()> {
             };
             let old_tree = GitTree::extract(old_rev)?;
             let new_tree = new_rev.map(GitTree::extract).transpose()?;
+            // A standard package (`src/std/json`) is compared as a program that
+            // imports it, with every standard package of that version.
+            let std = std_package_dir(program);
             let load_at = |root: Option<&GitTree>| -> Result<ayu::typeck::TProgram> {
-                let path = match root {
-                    Some(t) => t.path_of(program),
-                    None => PathBuf::from(program),
+                let at = |p: &str| match root {
+                    Some(t) => t.path_of(p),
+                    None => PathBuf::from(p),
                 };
                 let mut files = Vec::new();
-                ayu::check_path(&path, ayu::Mode::Build, &mut files)
-                    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+                match &std {
+                    Some((name, dir)) => ayu::check_std_from(
+                        &format!("std/{name}"),
+                        &at(dir),
+                        ayu::Mode::Build,
+                        &mut files,
+                    ),
+                    None => ayu::check_path(&at(program), ayu::Mode::Build, &mut files),
+                }
+                .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
             };
             let old = load_at(Some(&old_tree)).with_context(|| format!("at {old_rev}"))?;
             let new = load_at(new_tree.as_ref())
@@ -2710,6 +2721,22 @@ impl GitTree {
     fn path_of(&self, path: &str) -> PathBuf {
         self.dir.join(&self.prefix).join(path)
     }
+}
+
+/// For a standard package's directory or file (`src/std/json`, or
+/// `src/std/json/json.ayu`): its name and the directory of all of them
+/// (`src/std`), for `ayu diff`, which reads them from each version.
+fn std_package_dir(program: &str) -> Option<(String, String)> {
+    let mut path = Path::new(program);
+    if path.extension().is_some_and(|e| e == "ayu") {
+        path = path.parent()?;
+    }
+    let name = path.file_name()?.to_str()?;
+    let std = path.parent()?;
+    let is_std = std.file_name().is_some_and(|n| n == "std")
+        && std.parent()?.file_name().is_some_and(|n| n == "src");
+    (is_std && ayu::package::std_files(&format!("std/{name}")).is_some())
+        .then(|| (name.to_string(), std.to_str().unwrap_or("").to_string()))
 }
 
 impl Drop for GitTree {

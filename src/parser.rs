@@ -90,6 +90,10 @@ pub const NEWTYPE_ATTR: &str = " newtype";
 /// is hidden from every package but the prelude, though the prelude's items
 /// sit in the main package.
 pub const PRELUDE_ATTR: &str = " prelude";
+/// A function of an imported package whose `same as` `ayu test` tests as it
+/// tests the main package's: `ayu diff --inputs` marks the new version of
+/// each function it compares with its old one (`crate::diff_inputs`).
+pub const SAME_AS_TESTED_ATTR: &str = " same as tested";
 
 /// How deeply the source may nest (SPEC §3): brackets, blocks, types,
 /// patterns and prefix operators, each level one. The parser and every stage

@@ -60,7 +60,7 @@ for p in $packages; do
 
   # Behavior: each function the same (proved), different (with an input),
   # or not compared (with why).
-  diff_out=$($ayu diff "$old" ${new:+"$new"} "$dir" --all 2>&1) || {
+  diff_out=$($ayu diff "$old" ${new:+"$new"} "$dir" --all --inputs 2>&1) || {
     echo
     echo "**Behavior** (\`ayu diff\`): could not run"
     echo
@@ -89,6 +89,7 @@ for p in $packages; do
     # after the last `.` or `:` is the name the source writes.
     printf '%s\n' "$diff_out" | awk -v names="$touched" -v q="'" '
       BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+      /^inputs: / { next }
       {
         s = index($0, q); if (s == 0) next
         rest = substr($0, s + 1); e = index(rest, q); if (e == 0) next
@@ -101,6 +102,17 @@ for p in $packages; do
     echo
     echo '```'
     printf '%s\n' "$diff_out" | grep '^different: '
+    echo '```'
+  fi
+  # Those not compared whose text changed, old against new on generated
+  # inputs: evidence, not a proof.
+  inputs=$(printf '%s\n' "$diff_out" | grep '^inputs: ' || true)
+  if [ -n "$inputs" ]; then
+    echo
+    echo "**On generated inputs** (\`ayu diff --inputs\`, the changed functions not compared):"
+    echo
+    echo '```'
+    printf '%s\n' "$inputs"
     echo '```'
   fi
   other=$(printf '%s\n' "$diff_out" \

@@ -4705,6 +4705,73 @@ struct TemplateTraits {
     hole_fn: usize,
 }
 
+/// A step from a page's value to a part in it (`FnChecker::place_of`).
+#[derive(Clone)]
+enum PlaceStep {
+    Field(String),
+    /// A variant's field: which, and of how many.
+    Case(String, usize, usize),
+}
+
+/// A variant's fields by names of their own, as a pattern and as values.
+fn case_names(n: usize, depth: usize) -> Vec<String> {
+    (0..n).map(|i| format!("?f{depth}_{i}")).collect()
+}
+
+/// `from` with `new` at the end of `steps`.
+fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
+    let ex = |kind| Expr { kind, span };
+    let pat = |kind| Pattern { kind, span };
+    let Some((step, rest)) = steps.split_first() else {
+        return new;
+    };
+    match step {
+        PlaceStep::Field(f) => {
+            let inner = ex(ExprKind::Field(Box::new(from.clone()), f.clone()));
+            let inner = put_at(inner, rest, new, span);
+            ex(ExprKind::Method(
+                Box::new(from),
+                format!("with_{f}"),
+                vec![inner],
+            ))
+        }
+        PlaceStep::Case(ctor, i, n) => {
+            let names = case_names(*n, rest.len());
+            let pats = names
+                .iter()
+                .enumerate()
+                .map(|(k, x)| {
+                    pat(if k == *i && rest.is_empty() {
+                        PatternKind::Wild
+                    } else {
+                        PatternKind::Bind(x.clone())
+                    })
+                })
+                .collect();
+            let mut fields: Vec<Expr> =
+                names.iter().map(|x| ex(ExprKind::Var(x.clone()))).collect();
+            fields[*i] = put_at(fields[*i].clone(), rest, new, span);
+            let arm = |pat: Pattern, body: Expr| Arm {
+                pat,
+                guard: None,
+                body,
+                span,
+            };
+            let arms = vec![
+                arm(
+                    pat(PatternKind::Ctor(ctor.clone(), pats)),
+                    ex(ExprKind::Ctor(ctor.clone(), fields)),
+                ),
+                arm(
+                    pat(PatternKind::Bind("?other".into())),
+                    ex(ExprKind::Var("?other".into())),
+                ),
+            ];
+            ex(ExprKind::Match(Box::new(from), arms))
+        }
+    }
+}
+
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
     types: &'g mut Types,
@@ -4739,6 +4806,9 @@ struct FnChecker<'g, 'a> {
     /// The variables that stand for the type of a float literal: `Float`,
     /// unless what the literal meets is a `Float32`.
     float_literals: HashSet<u32>,
+    /// What each name of a `match`'s pattern was taken out of, innermost
+    /// last: the value matched, the variant, which field, and of how many.
+    taken_from: Vec<(String, (Expr, String, usize, usize))>,
     /// The variables that stand for what a struct's capability variable is
     /// (`Routes[_]`), with the least it must be (the capabilities of the
     /// functions put in it) and where those were last added. One that
@@ -4809,6 +4879,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             closures: Vec::new(),
             vars: Vec::new(),
             float_literals: HashSet::new(),
+            taken_from: Vec::new(),
             eff_vars: HashMap::new(),
             call_expected: None,
             var_origins: Vec::new(),
@@ -5838,6 +5909,336 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("type mismatch: expected {e}, found {f}{hint}"),
             )
         }
+    }
+
+    /// What the page being checked is of, from what its function returns: the
+    /// `S` of `Html[S]`.
+    fn page_of(&mut self) -> Option<Ty> {
+        // A `$for`'s body is a closure of no written type: the page is the
+        // function's it is in.
+        let mut rets = vec![self.cur.ret];
+        rets.extend(self.outer.iter().rev().map(|f| f.ret));
+        rets.into_iter().find_map(|r| self.html_message(r, "Html"))
+    }
+
+    /// The types a page or a part gives back: a tuple's, or the one.
+    fn elements_of(&mut self, ty: Ty) -> Vec<Ty> {
+        let ty = self.zonk(ty);
+        match self.types.kind(ty).clone() {
+            TyKind::Adt(a, args)
+                if prelude_name(&self.g.adts[a].name).starts_with("Tuple") && args.len() > 1 =>
+            {
+                args.iter().map(|t| self.zonk(*t)).collect()
+            }
+            _ => vec![ty],
+        }
+    }
+
+    /// The variable that holds each of `elems` in the function being checked:
+    /// its first parameter of the type.
+    fn holders(&mut self, elems: &[Ty], span: Span) -> Vec<Option<String>> {
+        let params: Vec<String> = self.decl.params.iter().map(|p| p.name.clone()).collect();
+        let mut used = vec![false; params.len()];
+        let mut out = Vec::new();
+        for e in elems {
+            let mut found = None;
+            for (i, p) in params.iter().enumerate() {
+                if used[i] || !self.var_visible(p) {
+                    continue;
+                }
+                let var = Expr {
+                    kind: ExprKind::Var(p.clone()),
+                    span,
+                };
+                if let Ok(x) = self.expr(&var)
+                    && self.zonk(x.ty) == *e
+                {
+                    used[i] = true;
+                    found = Some(p.clone());
+                    break;
+                }
+            }
+            out.push(found);
+        }
+        out
+    }
+
+    /// `value`, bound to `?part` while `rest` is checked.
+    fn with_part(&mut self, value: TExpr, rest: &Expr) -> Result<TExpr, CompileError> {
+        let span = value.span;
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?part", value.ty, false, span);
+        let rest = self.expr(rest);
+        self.cur.scopes.pop();
+        let rest = rest?;
+        Ok(TExpr {
+            ty: rest.ty,
+            span: rest.span,
+            kind: TExprKind::Block(
+                vec![TExpr {
+                    kind: TExprKind::SetLocal(tmp, Box::new(value)),
+                    ty: Types::UNIT,
+                    span,
+                }],
+                Some(Box::new(rest)),
+            ),
+        })
+    }
+
+    /// Where `e` is in a page that gives back `elems`: which of them, and the
+    /// way from it, through fields and the variants a `match` took apart.
+    fn place_of(&mut self, e: &Expr, elems: &[Ty]) -> Option<(usize, Vec<PlaceStep>)> {
+        match &e.kind {
+            ExprKind::Field(base, field) => {
+                let (i, mut steps) = self.place_of(base, elems)?;
+                steps.push(PlaceStep::Field(field.clone()));
+                Some((i, steps))
+            }
+            ExprKind::Var(name) => {
+                let from = self.taken_from.iter().rev().find(|(n, _)| n == name);
+                if let Some((_, (of, ctor, i, n))) = from.cloned() {
+                    let (at, mut steps) = self.place_of(&of, elems)?;
+                    steps.push(PlaceStep::Case(ctor, i, n));
+                    return Some((at, steps));
+                }
+                if !self.var_visible(name) {
+                    return None;
+                }
+                let ty = self.expr(e).ok()?.ty;
+                let ty = self.zonk(ty);
+                elems.iter().position(|t| *t == ty).map(|i| (i, Vec::new()))
+            }
+            _ => None,
+        }
+    }
+
+    /// Markup's `${p.confirm.view(...)}` in a page of `p`, where `confirm` is
+    /// a part with operations of its own (its page is of itself): what its
+    /// events give is put back where the part is. So is each argument the
+    /// part gives back with itself. `None` where the hole is anything else.
+    /// And `oninput=${f}`, where `f` gives only the value.
+    fn placed(
+        &mut self,
+        callee: &str,
+        arg: &Expr,
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let call = |f: &str, args: Vec<Expr>| ex(ExprKind::Call(f.to_string(), args));
+        let lambda = |params: &[&str], body: Expr| {
+            ex(ExprKind::Lambda {
+                params: params.iter().map(|p| (p.to_string(), None, span)).collect(),
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(body),
+            })
+        };
+        let tuple = |mut xs: Vec<Expr>| {
+            if xs.len() == 1 {
+                xs.remove(0)
+            } else {
+                ex(ExprKind::Ctor(format!("Tuple{}", xs.len()), xs))
+            }
+        };
+        let Some(page) = self.page_of() else {
+            return Ok(None);
+        };
+        let elems = self.elements_of(page);
+        if callee == "std/html.on_typed" {
+            if elems.len() == 1 {
+                return Ok(None);
+            }
+            let f = self.expr(arg)?;
+            let ty = self.zonk(f.ty);
+            let gives = match self.types.kind(ty).clone() {
+                TyKind::Fn(_, r, _) => Some(self.zonk(r)),
+                _ => None,
+            };
+            let whole = match gives {
+                Some(r) => self.whole_with(r, page, &elems, var("?x"), span)?,
+                None => None,
+            };
+            let typed = match whole {
+                Some(whole) => call(
+                    "std/html.typed_in",
+                    vec![var("?part"), lambda(&["?x"], whole)],
+                ),
+                None => call("std/html.typed_by", vec![var("?part")]),
+            };
+            return Ok(Some(self.with_part(f, &typed)?));
+        }
+        let ExprKind::Method(obj, _, args) = &arg.kind else {
+            return Ok(None);
+        };
+        let Some((root, steps)) = self.place_of(obj, &elems) else {
+            return Ok(None);
+        };
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let part_ty = self.expr(obj)?.ty;
+        let part_ty = self.zonk(part_ty);
+        let value = self.expr(arg)?;
+        // In markup, what fills a hole; elsewhere, the page itself.
+        let hole = |e: Expr| {
+            if callee.is_empty() {
+                e
+            } else {
+                call(callee, vec![e])
+            }
+        };
+        let again = hole(var("?part"));
+        let Some(m) = self.html_message(value.ty, "Html") else {
+            return Ok(Some(self.with_part(value, &again)?));
+        };
+        let parts = self.elements_of(m);
+        if parts[0] != part_ty {
+            return Ok(Some(self.with_part(value, &again)?));
+        }
+        // Where the part is, then each argument it gives back.
+        let mut places = vec![(root, steps)];
+        let mut from = 0;
+        for t in &parts[1..] {
+            let mut found = None;
+            while found.is_none() && from < args.len() {
+                let ty = self.expr(&args[from])?.ty;
+                if self.zonk(ty) == *t {
+                    found = self.place_of(&args[from], &elems);
+                }
+                from += 1;
+            }
+            let Some(place) = found else {
+                let t = self.name(*t);
+                return self.err(
+                    span,
+                    format!("this part gives back a {t} it was given, so what it is given is a place in this page, as in `a.data`"),
+                );
+            };
+            places.push(place);
+        }
+        let one = elems.len() == 1;
+        let elem = |s: &str, i: usize| {
+            if one {
+                var(s)
+            } else {
+                ex(ExprKind::Field(Box::new(var(s)), i.to_string()))
+            }
+        };
+        let given = |s: &str, i: usize| {
+            if places.len() == 1 {
+                var(s)
+            } else {
+                ex(ExprKind::Field(Box::new(var(s)), i.to_string()))
+            }
+        };
+        // `set`: each value in its place, one after another.
+        let set = |first: usize| {
+            let let_ = |i: usize, value: Expr| Stmt::Let {
+                name: format!("?e{i}"),
+                mutable: false,
+                ty: None,
+                value,
+                span,
+            };
+            let mut stmts: Vec<Stmt> = (0..elems.len()).map(|i| let_(i, elem("?s", i))).collect();
+            for (k, (i, steps)) in places.iter().enumerate().skip(first) {
+                stmts.push(let_(
+                    *i,
+                    put_at(var(&format!("?e{i}")), steps, given("?new", k), span),
+                ));
+            }
+            let whole = tuple((0..elems.len()).map(|i| var(&format!("?e{i}"))).collect());
+            lambda(
+                &["?s", "?new"],
+                ex(ExprKind::Block(Block {
+                    stmts,
+                    tail: Some(Box::new(whole)),
+                    span,
+                })),
+            )
+        };
+        let holders = self.holders(&elems, span);
+        let Some(now) = holders.iter().cloned().collect::<Option<Vec<String>>>() else {
+            return self.err(
+                span,
+                "a part is placed in a function that has what the page gives back as parameters"
+                    .to_string(),
+            );
+        };
+        let whole = tuple(now.iter().map(|n| var(n)).collect());
+        let placed = call("std/html.placed", vec![whole, var("?part"), set(0)]);
+        Ok(Some(self.with_part(value, &hole(placed))?))
+    }
+
+    /// What a page gives back when an event gives only `x`, of type `ty`: the
+    /// others as they are. `None` when `x` is all.
+    fn whole_with(
+        &mut self,
+        ty: Ty,
+        page: Ty,
+        elems: &[Ty],
+        x: Expr,
+        span: Span,
+    ) -> Result<Option<Expr>, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        let whole = if ty == page {
+            x
+        } else if elems.len() > 1
+            && let Some(i) = elems.iter().position(|e| *e == ty)
+        {
+            let holders = self.holders(elems, span);
+            let mut all = Vec::new();
+            for (j, h) in holders.into_iter().enumerate() {
+                if j == i {
+                    all.push(x.clone());
+                } else if let Some(h) = h {
+                    all.push(ex(ExprKind::Var(h)));
+                } else {
+                    return Ok(None);
+                }
+            }
+            ex(ExprKind::Ctor(format!("Tuple{}", all.len()), all))
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(whole))
+    }
+
+    /// `onclick=${x}` where `x` is only the new value, or one of those the
+    /// page gives back.
+    fn handled(&mut self, args: &[Expr], span: Span) -> Result<Option<TExpr>, CompileError> {
+        let [event, value] = args else {
+            return Ok(None);
+        };
+        let made = value;
+        let ours = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if v == "?part");
+        if ours(made)
+            || matches!(&made.kind, ExprKind::Ctor(c, xs) if c.starts_with("Tuple") && xs.iter().any(ours))
+        {
+            return Ok(None);
+        }
+        let Some(page) = self.page_of() else {
+            return Ok(None);
+        };
+        let elems = self.elements_of(page);
+        if elems.len() == 1 {
+            return Ok(None);
+        }
+        let x = self.expr(value)?;
+        let ty = self.zonk(x.ty);
+        let part = Expr {
+            kind: ExprKind::Var("?part".into()),
+            span,
+        };
+        let whole = self
+            .whole_with(ty, page, &elems, part.clone(), span)?
+            .unwrap_or(part);
+        let on = Expr {
+            kind: ExprKind::Ctor("std/html.On".into(), vec![event.clone(), whole]),
+            span,
+        };
+        Ok(Some(self.with_part(x, &on)?))
     }
 
     /// Where `expected` is an `Html[M]` and `expr` is markup of another
@@ -9241,6 +9642,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 self.assert(name, args, span)?
             }
+            // Whether two values are one: numbers and text by what they are,
+            // anything else by where it is kept.
+            ExprKind::Call(name, args)
+                if (name == "std/browser.g_same"
+                    || (name == "g_same" && self.decl.package == "std/browser"))
+                    && args.len() == 2 =>
+            {
+                let (l, r) = (self.expr(&args[0])?, self.expr(&args[1])?);
+                self.expect(l.ty, &r, span)?;
+                (
+                    TExprKind::Binary(BinOp::Eq, Box::new(l), Box::new(r)),
+                    Types::BOOL,
+                )
+            }
+            ExprKind::Call(name, args)
+                if (name == "std/html.nodes" || name == "std/html.on_typed")
+                    && args.len() == 1
+                    && let Some(placed) = self.placed(name, &args[0], span)? =>
+            {
+                return Ok(placed);
+            }
             ExprKind::Call(name, args) => {
                 let expected = self.call_expected.take();
                 // Reading a provenance, which only logs do (SPEC §5); a
@@ -9579,6 +10001,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let why = hidden(name, |n| self.g.fn_names.contains_key(n));
                     return self.err(span, format!("unknown function '{name}'{why}"));
                 }
+            }
+            ExprKind::Ctor(name, args)
+                if name == "std/html.On"
+                    && let Some(placed) = self.handled(args, span)? =>
+            {
+                return Ok(placed);
             }
             ExprKind::Ctor(name, args) => {
                 if args.is_empty()
@@ -10865,6 +11293,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         {
             return self.seq_match(scrut, arms, span, param);
         }
+        let of = scrut;
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
         // `fn(_: ()) -> ...`: a parameter that is `_` takes nothing apart,
@@ -10884,7 +11313,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut ty = Types::NEVER;
         for arm in arms {
             self.cur.scopes.push(HashMap::new());
-            let result = self.arm(arm, scrut.ty);
+            let result = self.arm(arm, scrut.ty, Some(of));
             self.cur.scopes.pop();
             let tarm = result?;
             ty = self.join(ty, tarm.body.ty, arm.body.span)?;
@@ -11304,7 +11733,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
-    fn arm(&mut self, arm: &Arm, scrut_ty: Ty) -> Result<TArm, CompileError> {
+    /// An arm of a `match`, of the value `of` where it is known by a name.
+    fn arm(&mut self, arm: &Arm, scrut_ty: Ty, of: Option<&Expr>) -> Result<TArm, CompileError> {
         let pat = self.pattern(&arm.pat, scrut_ty)?;
         let guard = match &arm.guard {
             Some(g) => {
@@ -11314,7 +11744,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             None => None,
         };
-        let body = self.expr(&arm.body)?;
+        let known = self.taken_from.len();
+        if let (Some(scrut), PatternKind::Ctor(ctor, subs)) = (of, &arm.pat.kind) {
+            for (i, sub) in subs.iter().enumerate() {
+                if let PatternKind::Bind(n) = &sub.kind {
+                    let from = (scrut.clone(), ctor.clone(), i, subs.len());
+                    self.taken_from.push((n.clone(), from));
+                }
+            }
+        }
+        // `Open(page) => page.view(...)`: a part placed as in markup's hole.
+        let placed = match &arm.body.kind {
+            ExprKind::Method(..) if self.taken_from.len() > known => {
+                self.placed("", &arm.body, arm.body.span)
+            }
+            _ => Ok(None),
+        };
+        let body = match placed {
+            Ok(Some(e)) => Ok(e),
+            Ok(None) => self.expr(&arm.body),
+            Err(e) => Err(e),
+        };
+        self.taken_from.truncate(known);
+        let body = body?;
         Ok(TArm {
             pat,
             guard,

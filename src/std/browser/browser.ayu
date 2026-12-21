@@ -921,6 +921,262 @@ fn find_child[M](children: Array[html.Html[M]], k: Int) -> Result[html.Attr[M], 
   Err(left)
 }
 
+// ------------------------------------------------------------ parts
+
+/// An app of parts: its value starts at `first`, `view` draws it, and an
+/// event gives the next value (SPEC §10.4, "Parts with a value of their own").
+pub fn page_app[S](first: S, view: fn(S) -> html.Html[S]) -> App[S, S] with Dom =
+  program((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, view)
+
+/// `page_app`, of a page with code of its own to draw it, to change what
+/// differs between two values, and to find what an element listens to
+/// (`src/parts.rs` writes them).
+pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S]) -> App[S, S] with Dom {
+  let whole: Part[S, S] = Part {
+    reads: -1,
+    site: "",
+    create: fn(s: S, at: String, key: String, memo: Memo) -> Memo with Dom {
+      draw(s, at, key)
+      memo
+    },
+    patch: fn(s0: S, s1: S, _: Int, at: String, _: String, memo: Memo) -> Memo with Dom {
+      fix(s0, s1, at, "", "", 0)
+      memo
+    },
+    message: fn(s: S, _: String, segs: Array[String], event: String, said: String, _: Memo) -> Option[S] { sent_by(heard(s, segs), event, said) },
+    template: "",
+    values: fn(_: S) -> String { "" },
+  }
+  program_derived((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) })
+}
+
+// What `event`, which says `said`, sends in a page that holds one element
+// that listens.
+fn sent_by[M](page: html.Html[M], event: String, said: String) -> Option[M] {
+  match page {
+    html.Text(_) => None
+    html.Element(_, attrs, inner) => {
+      for a in attrs {
+        let sent = match a {
+          html.On(e, m) if e == event => Some(m)
+          html.OnInput(f) if event == "input" => Some(f(said))
+          html.OnCheck(f) if event == "change" => Some(f(said == "true"))
+          html.OnForm(f) if event == "submit" => Some(f(said))
+          html.OnKey(k, m) if event == "keydown" && k == said => Some(m)
+          _ => None
+        }
+        if sent.is_some() {
+          return sent
+        }
+      }
+      for h in inner {
+        let sent = sent_by(h, event, said)
+        if sent.is_some() {
+          return sent
+        }
+      }
+      None
+    }
+  }
+}
+
+/// Whether two values are one, without reading them: the compiler's.
+pub fn g_same[T](a: T, b: T) -> Bool = false
+
+/// Opens the op that puts what follows in the place of child `i` of `parent`.
+pub fn g_child(parent: String, i: Int) with Dom {
+  op_open("child", parent)
+  dom_attr("index", "${i}")
+}
+
+/// Writes an attribute of markup.
+pub fn g_prop(v: Option[html.Attr[()]]) with Dom { g_attr(v, "") }
+
+/// Writes what changed of it.
+pub fn g_prop_patch(a: Option[html.Attr[()]], b: Option[html.Attr[()]], addr: String) with Dom { g_attr_patch(a, b, addr) }
+
+/// Sets child `i` of `addr` to the text `b`, if it is not `a`.
+pub fn g_text(a: String, b: String, addr: String, i: Int) with Dom {
+  if a != b {
+    text_op(addr, i, b)
+  }
+}
+
+/// Whether the first of `segs` is a site from `from` to before `to`.
+pub fn g_among(segs: Array[String], from: Int, to: Int) -> Bool = match segs.get(0) {
+  Some(s) => match s.to_int() {
+    Some(n) => n >= from && n < to
+    None => false
+  }
+  None => false
+}
+
+// ---- a page drawn from its value, each element at the address its places
+// in it make
+
+/// Draws `h` at `at`.
+pub fn g_tree[M](h: html.Html[M], at: String, key: String) with Dom {
+  match h {
+    html.Text(t) => dom_text(t)
+    html.Element(tag, attrs, inner) => {
+      dom_open(tag)
+      dom_attr("ayu:at", at)
+      if key != "" {
+        dom_attr("ayu:key", key)
+      }
+      for a in attrs {
+        match a {
+          html.Prop(n, v) => dom_attr(n, v)
+          html.Key(k) => if key == "" { dom_attr("ayu:key", k) }
+          _ => dom_attr("ayu:on:${listens(a)}", "")
+        }
+      }
+      g_trees(inner, at)
+      dom_close()
+    }
+  }
+}
+
+fn listens[M](a: html.Attr[M]) -> String = match a {
+  html.On(e, _) => e
+  html.OnInput(_) => "input"
+  html.OnForm(_) => "submit"
+  html.OnKey(_, _) => "keydown"
+  _ => "change"
+}
+
+/// Draws `hs` at `at`, one after another.
+pub fn g_trees[M](hs: Array[html.Html[M]], at: String) with Dom {
+  var i = 0
+  for h in hs {
+    g_tree(h, join_at(at, "${i}"), "")
+    i = i + 1
+  }
+}
+
+/// Changes what differs between `a`, drawn at `at`, and `b`.
+pub fn g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String, parent: String, i: Int) with Dom {
+  match (a, b) {
+    (html.Text(x), html.Text(y)) => g_text(x, y, parent, i)
+    (html.Element(t0, a0, c0), html.Element(t1, a1, c1)) if t0 == t1 && c0.len() == c1.len() && a0.len() == a1.len() && alike(a0, a1) => {
+      var k = 0
+      for x in a0 {
+        match (x, a1.at(k)) {
+          (html.Prop(n, v0), html.Prop(_, v1)) => if v0 != v1 { attr_op(at, n, v1) }
+          _ => {}
+        }
+        k = k + 1
+      }
+      k = 0
+      for x in c0 {
+        g_tree_patch(x, c1.at(k), join_at(at, "${k}"), "", at, k)
+        k = k + 1
+      }
+    }
+    _ => {
+      g_child(parent, i)
+      g_tree(b, at, key)
+      dom_close()
+    }
+  }
+}
+
+// Whether both have the same attributes and events, whatever their values.
+fn alike[M](a: Array[html.Attr[M]], b: Array[html.Attr[M]]) -> Bool {
+  var k = 0
+  for x in a {
+    let same = match (x, b.at(k)) {
+      (html.Prop(n, _), html.Prop(m, _)) => n == m
+      (html.Prop(_, _), _) => false
+      (_, html.Prop(_, _)) => false
+      (html.Key(n), html.Key(m)) => n == m
+      (y, z) => listens(y) == listens(z)
+    }
+    if !same {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+/// What the element at `segs` in `h` listens to.
+pub fn g_tree_at[M](h: html.Html[M], segs: Array[String]) -> html.Html[M] = match h {
+  html.Element(_, attrs, inner) => match segs.get(0) {
+    Some(s) => match inner.get(s.to_int().unwrap_or(-1)) {
+      Some(x) => g_tree_at(x, rest_of(segs, 1))
+      None => html.Text("")
+    }
+    None => html.Element("a", attrs, [])
+  }
+  _ => h
+}
+
+// ---- a `$for`
+
+fn keys_by[T](xs: Array[T], key: fn(T, Int) -> String) -> Array[String] {
+  var keys: Array[String] = Array.with_capacity(xs.len())
+  for x in xs {
+    keys = keys.push(key(x, keys.len()))
+  }
+  keys
+}
+
+/// Draws a loop's elements.
+pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String) with Dom {
+  var i = 0
+  for x in xs {
+    let k = key(x, i)
+    draw(x, join_at(at, k), k)
+    i = i + 1
+  }
+}
+
+/// Changes a loop's elements: `same` says that what they read beside the
+/// element is as it was.
+pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String) with Dom {
+  if same && g_same(a, b) {
+    return ()
+  }
+  let k0 = keys_by(a, key0)
+  let k1 = keys_by(b, key1)
+  let from = g_from(k0, k1)
+  // Where they are, before they move.
+  var j = 0
+  for o in from {
+    if o >= 0 {
+      let (x, y) = (a.at(o), b.at(j))
+      if !(same && g_same(x, y)) {
+        fix(x, y, join_at(at, k1.at(j)), k1.at(j), parent, o)
+      }
+    }
+    j = j + 1
+  }
+  if g_moved(from, k0.len()) && g_order(parent, from, k0.len(), k1) {
+    j = 0
+    for o in from {
+      if o < 0 {
+        draw(b.at(j), join_at(at, k1.at(j)), k1.at(j))
+      }
+      j = j + 1
+    }
+    dom_close()
+  }
+}
+
+/// The element of a loop that `segs` goes through: its key is the second.
+pub fn g_row_of[T](xs: Array[T], key: fn(T, Int) -> String, segs: Array[String]) -> Option[T] {
+  let k = segs.get(1).unwrap_or("")
+  var i = 0
+  for x in xs {
+    if key(x, i) == k {
+      return Some(x)
+    }
+    i = i + 1
+  }
+  None
+}
+
 // ------------------------------------------------------------ screens
 
 /// A page an app reaches (`screens`): its HTML, and what a person does from
@@ -1354,6 +1610,9 @@ pub fn g_replace(addr: String, at: String, memo: Memo) -> Memo with Dom {
   op_open("replace", addr)
   forget_under(memo, if at == "" { "" } else { "${at}\t" }, [])
 }
+
+/// Opens the op that fills the element at `addr` again.
+pub fn g_fill(addr: String) with Dom { op_open("fill", addr) }
 
 /// `g_replace`, on a page whose loops keep nothing (all written out).
 pub fn g_reopen(addr: String, _at: String, memo: Memo) -> Memo with Dom {

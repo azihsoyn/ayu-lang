@@ -506,6 +506,16 @@ pub fn typed[T: Typed](text: String) -> T = T.of_text(text)
 /// What markup's `oninput=${make}` is read into.
 pub fn on_typed[M, T: Typed](make: fn(T) -> M) -> Attr[M] = OnInput(fn(text: String) -> M { make(T.of_text(text)) })
 
+/// `on_typed`, of a function already checked.
+pub fn typed_by[M, T: Typed](make: fn(T) -> M) -> Attr[M] = OnInput(fn(text: String) -> M { make(T.of_text(text)) })
+
+/// The page of a part in the page of what holds it, which `set` gives with
+/// the part's new value in it.
+pub fn placed[S, C](whole: S, page: Html[C], set: fn(S, C) -> S) -> Html[S] = page.map(fn(c: C) -> S { set(whole, c) })
+
+/// `on_typed`, where `whole` puts what `make` gives in the page's value.
+pub fn typed_in[A, S, T: Typed](make: fn(T) -> A, whole: fn(A) -> S) -> Attr[S] = OnInput(fn(text: String) -> S { whole(make(T.of_text(text))) })
+
 /// A hole in a `<textarea>` or an `<option>`, whose text a form writes into
 /// the URL: it holds no personal data.
 pub fn form_text[T: PIIFree](x: T) -> T = x
@@ -640,6 +650,26 @@ fn only_text[M](nodes: Array[Html[M]]) -> Option[String] =
   } else {
     None
   }
+
+impl[M] Html[M] {
+  /// The same page, whose events send what `f` makes of their messages: how a
+  /// part of a page, with messages of its own, goes in another.
+  pub fn map[N](self, f: fn(M) -> N) -> Html[N] = match self {
+    Text(s) => Text(s)
+    Element(tag, attrs, children) => Element(tag, attrs.map(fn(a: Attr[M]) -> Attr[N] { mapped(a, f) }), children.map(fn(c: Html[M]) -> Html[N] { c.map(f) }))
+  }
+}
+
+fn mapped[M, N](a: Attr[M], f: fn(M) -> N) -> Attr[N] = match a {
+  Prop(name, value) => Prop(name, value)
+  Key(k) => Key(k)
+  On(event, msg) => On(event, f(msg))
+  OnKey(key, msg) => OnKey(key, f(msg))
+  OnInput(make) => OnInput(fn(s: String) -> N { f(make(s)) })
+  OnCheck(make) => OnCheck(fn(on: Bool) -> N { f(make(on)) })
+  OnFile(make) => OnFile(fn(x: File) -> N { f(make(x)) })
+  OnForm(make) => OnForm(fn(s: String) -> N { f(make(s)) })
+}
 
 // ------------------------------------------------------------ HTML text
 

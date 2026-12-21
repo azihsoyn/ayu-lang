@@ -33,6 +33,8 @@ pub mod derived;
 #[cfg(feature = "run")]
 pub mod dev;
 pub mod diff;
+#[cfg(feature = "runner")]
+pub mod diff_inputs;
 pub mod dirs;
 pub mod docs;
 pub mod effects;
@@ -428,7 +430,10 @@ fn add_same_as_tests(program: &mut ast::Program) {
         else {
             continue;
         };
-        let simple = f.package.is_empty()
+        let simple = (f.package.is_empty()
+            || f.attrs
+                .iter()
+                .any(|a| a.name == parser::SAME_AS_TESTED_ATTR))
             && !f.prelude
             && f.owner.is_none()
             && f.generics.is_empty()

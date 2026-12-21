@@ -2648,8 +2648,15 @@ fn row_table(s: &StructDecl) -> Result<Vec<Item>, CompileError> {
     let params = format!("[{of}]");
     let cols = format!("{cols}{params}");
     let mut items = vec![columns_struct(s, vec![of.to_string()], *at)];
+    // `Branch.as("tree")`: the columns of a query that a statement has not said yet,
+    // which `with recursive` names.
+    let named = format!(
+        "impl {0} {{\n  {1}fn as{params}(alias: String) -> {cols} {{\n    let of = db.named(alias)\n    {made}\n  }}\n}}\n",
+        s.name,
+        if s.public { "pub " } else { "" }
+    );
     let src = format!(
-        "impl{params} db.Source[{of}] for {cols} {{\n  fn source(self) -> db.Sql = db.source_of(self.{})\n}}\n{}",
+        "impl{params} db.Source[{of}] for {cols} {{\n  fn source(self) -> db.Sql = db.source_of(self.{})\n}}\n{}{named}",
         first.name,
         as_table(&params, of, &cols, &made)
     );

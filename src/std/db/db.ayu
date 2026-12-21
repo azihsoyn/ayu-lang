@@ -409,6 +409,9 @@ enum Kind {
   Piece(Sql)
   // A query as a table, and what the statement calls it.
   Queried(Sql, String)
+  // A query that has itself as a table: its name as `db.named` gives it, the query, and
+  // what is after it (`cycle ...`).
+  Recursive(Sql, Sql, Sql)
 }
 
 /// A parameter's value, as a driver is given it.
@@ -694,6 +697,12 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
           Queried(inner, alias) => {
             let d = written(inner, Draft { text: text.push("("), params: params, count: count }, placeholder, name)
             text = d.text.push(") as ").push(name(alias))
+            params = d.params
+            count = d.count
+          }
+          Recursive(own, inner, after) => {
+            let d = written(t"${own} as (${inner})${after}", Draft { text: text, params: params, count: count }, placeholder, name)
+            text = d.text
             params = d.params
             count = d.count
           }
@@ -1248,24 +1257,52 @@ pub fn queried(q: Sql, alias: String) -> Alias = Alias {
   source: Sql { pieces: ["", ""], parts: [Part { kind: Queried(q, alias) }] }
 }
 
+/// A table of the name `alias` alone, which a statement has not said yet: the
+/// query of `with recursive "tree" as (...)`, which names itself.
+/// `T.as_table(None, db.named("tree"))` is its columns, for rows that are `T`s; `derives
+/// Row` writes that as `Branch.as("tree")`.
+pub fn named(alias: String) -> Alias = Alias { name: ident(alias), source: t"${ident(alias)}" }
+
+/// The query `q` as the table `table`, which `q` may have as a table itself:
+/// `"tree" as (select ...)` of a `with recursive`, with `after` after it (`cycle ...`,
+/// or nothing). `table` is what `source()` gives for the columns `db.named` made. (For a
+/// library that writes statements: `with_queries` writes it, and `recursive` before
+/// them all.)
+pub fn recursive(table: Sql, q: Sql, after: Sql) -> Sql = Sql { pieces: ["", ""], parts: [Part { kind: Recursive(table, q, after) }] }
+
+/// The column `name` of the table that `beside` is of, which the struct of its columns
+/// does not have: what Postgres's `cycle ... set "is_cycle"` adds to a query. An
+/// expression that is no table's column gives `name` alone.
+pub fn next_to[V, W](beside: Expr[V], name: String) -> Expr[W] = match beside.column {
+  Some(p) => column(p.table, name)
+  None => expr(t"${ident(name)}")
+}
+
 /// `q` after the queries of `tables`, each written once: `with "spent" as (select ...)
 /// select ...`. Where `q` has one of them as a table, also in a query inside it, there is
 /// its name; and so in those after it in `tables`. Each is what `source()` gives for the
 /// columns of a query; one that is a table's is left out, as it has no query to write.
+/// One that `db.recursive` made is written as it is, and makes it `with recursive`.
 /// (For a library that writes statements.)
 pub fn with_queries(tables: Array[Sql], q: Sql) -> Sql {
   var named: Map[String, Bool] = Map.new()
   var heads: Array[Sql] = []
+  var recursive = false
   for table in tables {
     match table.parts {
       [Part { kind: Queried(inner, alias) }] => if named.get(called(inner, alias)).is_none() {
         heads = heads.push(t"${ident(alias)} as (${by_name(inner, named)})")
         named = named.insert(called(inner, alias), true)
       }
+      [Part { kind: Recursive(own, inner, after) }] => {
+        heads = heads.push(t"${own} as (${by_name(inner, named)})${after}")
+        recursive = true
+      }
       _ => {}
     }
   }
-  if heads.is_empty() { q } else { t"with ${join(heads, between: t", ")} ${by_name(q, named)}" }
+  let word: Sql = if recursive { t"with recursive" } else { t"with" }
+  if heads.is_empty() { q } else { t"${word} ${join(heads, between: t", ")} ${by_name(q, named)}" }
 }
 
 // What tells one query used as a table from another: its name, its text, and the values

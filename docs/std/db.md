@@ -1367,6 +1367,39 @@ A query as a table that a statement calls `alias`: `(select ...) as "spent"`. (F
 library that writes statements: `T.as_table(None, db.queried(q, alias))` is its
 columns, for rows that are `T`s.)
 
+### named
+
+```ayu fragment
+fn db.named(alias: String) -> db.Alias
+```
+
+A table of the name `alias` alone, which a statement has not said yet: the
+query of `with recursive "tree" as (...)`, which names itself.
+`T.as_table(None, db.named("tree"))` is its columns, for rows that are `T`s; `derives
+Row` writes that as `Branch.as("tree")`.
+
+### recursive
+
+```ayu fragment
+fn db.recursive(table: db.Sql, q: db.Sql, after: db.Sql) -> db.Sql
+```
+
+The query `q` as the table `table`, which `q` may have as a table itself:
+`"tree" as (select ...)` of a `with recursive`, with `after` after it (`cycle ...`,
+or nothing). `table` is what `source()` gives for the columns `db.named` made. (For a
+library that writes statements: `with_queries` writes it, and `recursive` before
+them all.)
+
+### next_to
+
+```ayu fragment
+fn db.next_to[V, W](beside: db.Expr[V], name: String) -> db.Expr[W]
+```
+
+The column `name` of the table that `beside` is of, which the struct of its columns
+does not have: what Postgres's `cycle ... set "is_cycle"` adds to a query. An
+expression that is no table's column gives `name` alone.
+
 ### with_queries
 
 ```ayu fragment
@@ -1377,6 +1410,7 @@ fn db.with_queries(tables: Array[db.Sql], q: db.Sql) -> db.Sql
 select ...`. Where `q` has one of them as a table, also in a query inside it, there is
 its name; and so in those after it in `tables`. Each is what `source()` gives for the
 columns of a query; one that is a table's is left out, as it has no query to write.
+One that `db.recursive` made is written as it is, and makes it `with recursive`.
 (For a library that writes statements.)
 
 ### Selected.columns

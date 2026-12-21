@@ -62,7 +62,9 @@ pub struct App[S, M] {
 // What an app whose message is its state has (see `App.own`).
 struct Own[S, M] {
   value: fn(S) -> M
-  opened: Option[fn(M, url.Url) -> M with Dom]
+  // From the address's text: parsed here, so that a page that does not
+  // hear its address carries no parser.
+  opened: Option[fn(M, String) -> Option[M] with Dom]
 }
 
 // A timer or an answer waited for: its number, which is never used again;
@@ -676,10 +678,7 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
     let said = dom_value()
     match app.own {
       Some(Own { value, opened: Some(opened) }) => return match said.split_once(" ") {
-        Some(("url", text)) => match url.parse(text) {
-          Ok(u) => stepped(asking(app, fn() -> Option[M] with Dom { Some(opened(value(app.state), u)) }))
-          Err(_) => app
-        }
+        Some(("url", text)) => stepped(asking(app, fn() -> Option[M] with Dom { opened(value(app.state), text) }))
         _ => app
       }
       _ => {}
@@ -958,7 +957,13 @@ pub fn page_app[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url)
 // changes, and once at the start (ayu.js hands over the address when the app
 // listens to it).
 fn owned[S](app: App[S, S], opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom {
-  let own = Own { value: fn(s: S) -> S { s }, opened: Some(opened) }
+  let at = fn(s: S, text: String) -> Option[S] with Dom {
+    match url.parse(text) {
+      Ok(u) => Some(opened(s, u))
+      Err(_) => None
+    }
+  }
+  let own = Own { value: fn(s: S) -> S { s }, opened: Some(at) }
   listen(App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: fn(_: S) -> Array[Sub[S]] { [Address(fn(_: url.Url) -> S { app.state })] }, listening: app.listening, keeper: app.keeper, derived: app.derived, own: Some(own) })
 }
 

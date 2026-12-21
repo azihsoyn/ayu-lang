@@ -506,6 +506,17 @@ impl Place<'_> {
         }
     }
 
+    /// The bodies of the loops in `e`, a statement of a range run in a
+    /// region, walked for regions of their own: a tree made and let go of
+    /// again and again goes back each time. (Elsewhere in a range, one would
+    /// give back no sooner than the range's own.)
+    fn loops(&mut self, e: &mut TExpr) {
+        match &mut e.kind {
+            TExprKind::While(_, body) => self.walk(body),
+            _ => for_each_child(e, &mut |c| self.loops(c)),
+        }
+    }
+
     /// A block's value that makes a tree, and holds no reference itself
     /// (`size(make(text, 2))`): kept in a variable of its own by a
     /// statement, which [`Place::block`] runs in a region, if it can.
@@ -578,7 +589,10 @@ impl Place<'_> {
     }
 
     /// Finds the ranges of `stmts` to run in a region and puts them in one.
-    /// Their statements are not looked into again: a region holds none.
+    /// A range's loops are looked into first, for regions of their own (a
+    /// tree made and let go of in a loop, while an older one is kept):
+    /// before the copy that runs without one is made, whose mentions of the
+    /// variables would have them all seem read outside.
     fn block(&mut self, stmts: &mut Vec<TExpr>) {
         let mut i = 0;
         while i < stmts.len() {
@@ -606,7 +620,10 @@ impl Place<'_> {
                 self.f.params.len() as u32 + self.f.locals.len() as u32 + self.added.len() as u32;
             self.added.push(Types::INT);
             self.total.push(2);
-            let range: Vec<TExpr> = stmts.drain(i..=end).collect();
+            let mut range: Vec<TExpr> = stmts.drain(i..=end).collect();
+            for s in &mut range {
+                self.loops(s);
+            }
             // Run without a region too: the copy the region's site takes
             // while what it made last time was small (see codegen).
             let plain = range.clone();
@@ -617,7 +634,23 @@ impl Place<'_> {
                     }
                 });
             }
-            let mut inside = vec![mk(
+            // What a variable the range sets still holds from before (the
+            // last round of a loop that ran without the region) is let go
+            // of first: freed inside the region, it would be lost with it.
+            let mut inside = Vec::new();
+            for &l in &forget {
+                self.total[l as usize] += 2;
+                let x = || mk(TExprKind::Local(l), self.ty(l));
+                inside.push(mk(
+                    TExprKind::Bench(BenchOp::Release, vec![mk(TExprKind::Move(l), self.ty(l))]),
+                    Types::UNIT,
+                ));
+                inside.push(mk(
+                    TExprKind::Bench(BenchOp::Forget, vec![x()]),
+                    Types::UNIT,
+                ));
+            }
+            inside.push(mk(
                 TExprKind::SetLocal(
                     r,
                     Box::new(mk(
@@ -626,7 +659,7 @@ impl Place<'_> {
                     )),
                 ),
                 Types::UNIT,
-            )];
+            ));
             inside.extend(range);
             for l in forget {
                 self.total[l as usize] += 1;

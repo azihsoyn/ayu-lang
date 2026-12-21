@@ -369,6 +369,7 @@ fn statements_run_by_postgres() {
             "union [1, 2, 3, 4], all 6, intersect [1, 2], except [3, 4], except all [1, 3, 4]",
             "by what was selected 3:40 2:20, of 4, some [1, 2]",
             "locked 1, skipped to 2, at once true, shared [1]",
+            "of the orders: customers free true, the order held true, a left join refused true, of its own table [1]",
             "taken [1], undone true",
             "spent 1=3/40 2=1/5, the same with true, over the mean [1], dear [(3, \"pro\")], both 4",
             "newest 1:3 2:4",
@@ -587,6 +588,19 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
     pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { next.for_share().nowait().rows(tx) })
   })?
   print("${locks}, shared ${shared}")
+  // A lock of the orders alone leaves their customers free.
+  let joined = pg.select((o.id, c.plan)).from(o).join(c, o.customer_id.same(c.id)).where(o.id.eq(1))
+  let alone = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[String, db.Error] with Db {
+    let _ = joined.for_update().of(o).rows(tx)?
+    let theirs = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { pg.select(c.id).from(c).for_update().nowait().rows(tx) })
+    let mine = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { pg.select(o.id).from(o).where(o.id.eq(1)).for_update().nowait().rows(tx) })
+    Ok("of the orders: customers free ${theirs.is_ok()}, the order held ${mine.is_err()}")
+  })?
+  // The rows of a left join that may be null cannot be locked, and those of its own table can.
+  let lefts = pg.select(o.id).from(o).left_join(c, o.customer_id.same(c.id)).where(o.id.eq(1))
+  let refused = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { lefts.for_update().rows(tx) }).is_err()
+  let own = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { lefts.for_update().of(o).rows(tx) })?
+  print("${alone}, a left join refused ${refused}, of its own table ${own}")
   let taken = pg.update(o).set([o.note.to(Some("taken"))]).where(o.id.in(next.for_update().skip_locked())).returning(o.id).rows(pool)?
   let back = pg.update(o).set([o.note.to(None)]).where(o.id.in(taken)).run(pool)?
   print("taken ${taken}, undone ${back == 1}")

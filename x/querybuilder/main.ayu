@@ -340,6 +340,19 @@ test "rows that are locked" {
   )
 }
 
+test "the tables a lock is of" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let both = pg.select((o.id, c.plan)).from(o).join(c, o.customer_id.same(c.id))
+  let of = "select o.id as c0, c.plan as c1 from orders as o join crm.customers as c on o.customer_id = c.id for"
+  assert_eq(written(both.for_update().of(o).sql()), "${of} update of o")
+  assert_eq(written(both.for_update().of(o).of(c).nowait().sql()), "${of} update of o, c nowait")
+  assert_eq(written(both.for_update().of(o).skip_locked().for_share().of(c).sql()), "${of} update of o skip locked for share of c")
+  // A query as a table is named so too.
+  let s = spent(5)
+  let theirs = pg.select((c.id, s.orders)).from(c).join(s, s.customer_id.same(c.id)).for_no_key_update().of(c)
+  assert(written(theirs.sql()).ends_with("as spent on spent.customer_id = c.id for no key update of c [5]"))
+}
+
 fn spent(least: Int) -> SpentColumns[db.Main] {
   let o = Order.as("o")
   pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count())).from(o).where(o.total.ge(least)).group_by(o.customer_id).as("spent")

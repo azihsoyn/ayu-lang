@@ -1234,6 +1234,15 @@ pub trait Source[D] {
   fn source(self) -> Sql
 }
 
+/// What a statement calls the table that `source` gives: `"o"` of `"orders" as "o"`, and
+/// `"spent"` of a query as a table. (For a library that writes statements, as `for update
+/// of "o"` does.)
+pub fn called_in(source: Sql) -> Sql = match source.parts.last() {
+  Some(Part { kind: Name(alias) }) => t"${ident(alias)}"
+  Some(Part { kind: Queried(_, alias) }) => t"${ident(alias)}"
+  _ => source
+}
+
 /// The table that `column` is of, with what the statement calls it. (For `derives
 /// Table`.)
 pub fn source_of[V](column: Expr[V]) -> Sql = match column.column {

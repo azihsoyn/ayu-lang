@@ -338,35 +338,56 @@ impl[D, V] db.In[Combined[D, V]] for db.Expr[V] {
 /// A query that locks the rows it gives until its transaction ends. So it runs on a
 /// `db.Tx` alone: on a pool, the lock would be gone before the rows were read.
 pub opaque struct Locked[D, T] {
+  // The query, and the locks said before the last one.
   sql: db.Sql
+  // The last one: how, of which tables, and what if a row is locked already.
+  how: db.Sql
+  of: Array[db.Sql]
   wait: db.Sql
 }
 
 impl[D, T] Query[D, T] {
   /// `for update`: no one else changes, deletes or locks the rows. Postgres refuses it,
   /// and the other three, in a query that is `distinct` or has groups, and on the rows
-  /// of a `left_join`.
-  pub fn for_update(self) -> Locked[D, T] = locked(self, t"update")
+  /// of a `left_join` (`of` leaves them out).
+  pub fn for_update(self) -> Locked[D, T] = locked(self.sql(), t"update")
   /// `for no key update`: as `for_update`, but a row that refers to one of these can
   /// still be inserted.
-  pub fn for_no_key_update(self) -> Locked[D, T] = locked(self, t"no key update")
+  pub fn for_no_key_update(self) -> Locked[D, T] = locked(self.sql(), t"no key update")
   /// `for share`: others may lock the rows so too, and no one changes or deletes them.
-  pub fn for_share(self) -> Locked[D, T] = locked(self, t"share")
+  pub fn for_share(self) -> Locked[D, T] = locked(self.sql(), t"share")
   /// `for key share`: no one deletes the rows or changes their keys.
-  pub fn for_key_share(self) -> Locked[D, T] = locked(self, t"key share")
+  pub fn for_key_share(self) -> Locked[D, T] = locked(self.sql(), t"key share")
 }
 
-fn locked[D, T](q: Query[D, T], how: db.Sql) -> Locked[D, T] = Locked { sql: t"${q.sql()} for ${how}", wait: t"" }
+fn locked[D, T](q: db.Sql, how: db.Sql) -> Locked[D, T] = Locked { sql: q, how: how, of: [], wait: t"" }
 
 impl[D, T] Locked[D, T] {
+  /// `of "o"`: the lock is of the rows of these tables of the query alone, not of every
+  /// table it joins: `for_update().of(o)`. Each `of` adds one. Whether the query has the
+  /// table is left to the database.
+  pub fn of[C: db.Source[D]](self, table: C) -> Locked[D, T] = Locked {
+    sql: self.sql, how: self.how, of: self.of.push(db.called_in(table.source())), wait: self.wait,
+  }
   /// Without the rows that others have locked, as workers take jobs from one table.
   /// Of this and `nowait`, the last one said holds.
-  pub fn skip_locked(self) -> Locked[D, T] = Locked { sql: self.sql, wait: t" skip locked" }
+  pub fn skip_locked(self) -> Locked[D, T] = Locked { sql: self.sql, how: self.how, of: self.of, wait: t" skip locked" }
   /// A row that another has locked is an error at once, not waited for. Of this and
   /// `skip_locked`, the last one said holds.
-  pub fn nowait(self) -> Locked[D, T] = Locked { sql: self.sql, wait: t" nowait" }
+  pub fn nowait(self) -> Locked[D, T] = Locked { sql: self.sql, how: self.how, of: self.of, wait: t" nowait" }
+  /// Another lock after this one, of other tables: `for_update().of(o).for_share().of(c)`.
+  pub fn for_update(self) -> Locked[D, T] = locked(self.sql(), t"update")
+  /// Another lock after this one, as `Query.for_no_key_update`.
+  pub fn for_no_key_update(self) -> Locked[D, T] = locked(self.sql(), t"no key update")
+  /// Another lock after this one, as `Query.for_share`.
+  pub fn for_share(self) -> Locked[D, T] = locked(self.sql(), t"share")
+  /// Another lock after this one, as `Query.for_key_share`.
+  pub fn for_key_share(self) -> Locked[D, T] = locked(self.sql(), t"key share")
   /// The statement.
-  pub fn sql(self) -> db.Sql = t"${self.sql}${self.wait}"
+  pub fn sql(self) -> db.Sql {
+    let of: db.Sql = if self.of.is_empty() { t"" } else { t" of ${db.join(self.of, between: t", ")}" }
+    t"${self.sql} for ${self.how}${of}${self.wait}"
+  }
 }
 
 impl[D, T: db.Row] Locked[D, T] {

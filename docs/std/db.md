@@ -1348,6 +1348,16 @@ fn db.column[V](of: db.Alias, name: String) -> db.Expr[V]
 
 The column `name` of the table `of`. (For `derives Table`.)
 
+### called_in
+
+```ayu fragment
+fn db.called_in(source: db.Sql) -> db.Sql
+```
+
+What a statement calls the table that `source` gives: `"o"` of `"orders" as "o"`, and
+`"spent"` of a query as a table. (For a library that writes statements, as `for update
+of "o"` does.)
+
 ### source_of
 
 ```ayu fragment

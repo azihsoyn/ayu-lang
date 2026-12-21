@@ -6,29 +6,10 @@
 //! must agree on every call: the same result, or the same failure at the
 //! same site.
 
-use ayu::runtime::{RunOptions, Runner};
+mod ranges_util;
 
-fn build(src: &str, ranges: bool) -> Vec<u8> {
-    let program = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}\n{src}"));
-    let options = ayu::codegen::Options {
-        trace: false,
-        ..Default::default()
-    };
-    let wasm = if ranges {
-        ayu::codegen::generate(&program, options)
-    } else {
-        ayu::codegen::generate_without_ranges(&program, options)
-    };
-    wasmparser::validate(&wasm).expect("generated module must validate");
-    wasm
-}
-
-fn outcome(runner: &Runner, name: &str, args: &[i64]) -> Result<Option<i64>, String> {
-    runner
-        .call(name, args, RunOptions::default())
-        .map(|(v, _)| v)
-        .map_err(|e| e.to_string())
-}
+use ayu::runtime::Runner;
+use ranges_util::{build, outcome};
 
 /// The overflow sites of operations that kept their check.
 fn checked(wasm: &[u8]) -> Vec<String> {

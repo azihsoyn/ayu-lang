@@ -51,7 +51,7 @@ enum Child {
 }
 
 // The names of std/html whose values are events.
-const event_names: Array[String] = ["std/html.On", "std/html.OnInput", "std/html.on_typed", "std/html.OnCheck", "std/html.on_keydown", "std/html.on_form"]
+const event_names: Array[String] = ["std/html.On", "std/html.OnInput", "std/html.on_typed", "std/html.OnCheck", "std/html.on_keydown", "std/html.on_form", "std/html.OnFile", "std/html.on", "std/html.on_click", "std/html.on_input", "std/html.on_check", "std/html.on_file"]
 
 // The elements std/html has a function for, `html.div(attrs, children)`.
 const element_fns: Array[String] = ["div", "span", "p", "h1", "h2", "ul", "li", "button", "label", "input"]
@@ -82,16 +82,58 @@ fn hole(env: Env, m: Made, e: parser.Expr) -> (Made, String) {
 
 fn with_hole(m: Made, e: parser.Expr) -> Made = Made { holes: m.holes.push(e), sites: m.sites, hinted: m.hinted, placed: m.placed }
 
-// Whether `e` may make events the derived page cannot reach: an event
-// written in it, or a call of a function that makes a page.
-fn has_events(a: About, e: parser.Expr) -> Bool = anywhere(e, fn(x: parser.Expr) -> Bool {
+// Whether `e`, in the package `pkg`, makes an event, or names a function that
+// does (`marked`, see `event_fns`). A package names its own functions without
+// its path, which those that are not public have before a `:`.
+fn makes_events(e: parser.Expr, pkg: String, marked: Map[String, Bool]) -> Bool = anywhere(e, fn(x: parser.Expr) -> Bool {
+  let named = fn(n: String) -> Bool { marked.contains(n) || marked.contains("${pkg}.${n}") || marked.contains("${pkg}:${n}") }
   match x.kind {
-    parser.ECtor(c, _) => event_names.contains(c) || a.html_fns.contains(c),
-    parser.ECall(c, _) => event_names.contains(c) || a.html_fns.contains(c),
-    parser.EApply(_, _) => true,
+    parser.ECtor(c, _) => event_names.contains(c) || named(c),
+    parser.ECall(c, _) => event_names.contains(c) || named(c),
+    parser.EVar(v) => named(v),
+    parser.EMethod(_, m, _) => marked.contains(".${m}"),
+    // A function kept in a value, which may be any. One in a variable is a
+    // `let`'s or a parameter's, whose argument is looked at where it is
+    // given.
+    parser.EApply(f, _) => match f.kind {
+      parser.EVar(_) => false,
+      _ => true,
+    },
     _ => false,
   }
 })
+
+// The functions that make an event, themselves or through another, of the
+// program and of the packages it imports: by name, and a method also as
+// `.name`, whatever type it is of. (std's are in `event_names`.)
+fn event_fns(items: List[parser.Item], loaded: Array[parser.Item]) -> Map[String, Bool] = marked_from(items.to_array().concat(loaded).fold([], fn(all: Array[parser.FnDecl], i: parser.Item) -> Array[parser.FnDecl] {
+  match i {
+    parser.FnItem(f) if !f.package.starts_with("std/") => all.push(f),
+    _ => all,
+  }
+}), Map.new())
+
+// `marked`, with those of `rest` that make an event through it, until no more do.
+fn marked_from(rest: Array[parser.FnDecl], marked: Map[String, Bool]) -> Map[String, Bool] {
+  var now = marked
+  var left: Array[parser.FnDecl] = []
+  for f in rest {
+    if makes_events(f.body, f.package, marked) {
+      now = now.insert(f.name, true)
+      match f.owner {
+        Some(o) => now = now.insert(".${o.method}", true),
+        None => {},
+      }
+    } else {
+      left = left.push(f)
+    }
+  }
+  if left.len() == rest.len() { marked } else { marked_from(left, now) }
+}
+
+// Whether `e` may make events the derived page cannot reach: an event
+// written in it, or a function or a `let` that makes one.
+fn has_events(a: About, e: parser.Expr) -> Bool = makes_events(e, "", a.event_fns)
 
 // ---------------------------------------------------------------- reading
 
@@ -236,7 +278,11 @@ fn element(a: About, env: Env, m: Made, e: parser.Expr, loops: Array[Loop], addr
         } else {
           h
         }
-        inside = inside.push(TextOf(bits, shown, always_text(a, x, loops)))
+        let is_text = always_text(a, x, loops)
+        if !is_text && has_events(a, x) {
+          return Err("events in what a function or a value gives")
+        }
+        inside = inside.push(TextOf(bits, shown, is_text))
       },
       // A value, `$if` or `$match`: worked out again, and the element drawn
       // again if it is not one text, when what it reads changes. Its events

@@ -5243,7 +5243,9 @@ pub fn main() with Stdio {
   state or a let that follows) as a whole list is worked out whole, O(n), for every
   message, and the build names it with what it reads. The build says what it followed
   and why not, and writes it as `updates.json`; an app of a shape it does not know
-  runs as it would without it.
+  runs as it would without it. One such shape is a page with an event that is not
+  written in `view`'s own elements: in an `$if` or a `$match`, or in what a function, a
+  method or a `let` gives a `${...}`.
   `updates.json` names the operations the lets are worked out by (`ops`: `rows`,
   `hits`, `sums.count`, ...); a page built with `--debug` says, for each message, what
   each of them did (followed its list's changes, and over how many elements, or worked

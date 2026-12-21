@@ -15,6 +15,7 @@ use crate::ast::{
 };
 use crate::error::Span;
 use crate::{lexer, parser};
+use std::collections::HashSet;
 
 /// Where the bits of a list field's elements start: field `i`'s is
 /// `1 << (ITEMS + i)`.
@@ -85,13 +86,13 @@ fn counting() -> bool {
 /// what the packages it imports hold.
 pub fn add(items: &mut Vec<Item>, loaded: &[Item]) {
     let lean = lean_app(items, loaded);
-    let derived = match derive(items, lean, true) {
+    let derived = match derive(items, loaded, lean, true) {
         Err(why) if why.starts_with("incremental") => {
             eprintln!(
                 "updates: view's lets are worked out whole for every message: {}",
                 why.trim_start_matches("incremental: ")
             );
-            derive(items, lean, false)
+            derive(items, loaded, lean, false)
         }
         other => other,
     };
@@ -291,7 +292,68 @@ const EVENTS: &[&str] = &[
     "std/html.OnCheck",
     "std/html.on_keydown",
     "std/html.on_form",
+    "std/html.OnFile",
+    "std/html.on",
+    "std/html.on_click",
+    "std/html.on_input",
+    "std/html.on_check",
+    "std/html.on_file",
 ];
+
+/// Whether `e`, in the package `pkg`, makes an event, or names a function
+/// that does (`marked`, see [`event_fns`]).
+fn makes_events(e: &Expr, pkg: &str, marked: &HashSet<String>) -> bool {
+    // (A package names its own functions without its path, which those that
+    // are not public have before a `:`, see `package::qualify`.)
+    let named = |n: &String| {
+        marked.contains(n)
+            || marked.contains(&format!("{pkg}.{n}"))
+            || marked.contains(&format!("{pkg}:{n}"))
+    };
+    let here = match &e.kind {
+        ExprKind::Ctor(c, _) | ExprKind::Call(c, _) => EVENTS.contains(&c.as_str()) || named(c),
+        ExprKind::Var(v) => named(v),
+        ExprKind::Method(_, m, _) => marked.contains(&format!(".{m}")),
+        // A function kept in a value, which may be any. One in a variable
+        // is a `let`'s or a parameter's, whose argument is looked at where
+        // it is given.
+        ExprKind::Apply(f, _) => !matches!(f.kind, ExprKind::Var(_)),
+        _ => false,
+    };
+    here || children(e)
+        .into_iter()
+        .any(|c| makes_events(c, pkg, marked))
+}
+
+/// The functions that make an event, themselves or through another, of the
+/// program and of the packages it imports: by name, and a method also as
+/// `.name`, whatever type it is of. (std's are in [`EVENTS`].)
+fn event_fns(items: &[Item], loaded: &[Item]) -> HashSet<String> {
+    let mut rest: Vec<&FnDecl> = items
+        .iter()
+        .chain(loaded)
+        .filter_map(|i| match i {
+            Item::Fn(f) if !f.package.starts_with("std/") && !f.prelude => Some(f),
+            _ => None,
+        })
+        .collect();
+    let mut marked = HashSet::new();
+    loop {
+        let (found, left): (Vec<_>, Vec<_>) = rest
+            .into_iter()
+            .partition(|f| makes_events(&f.body, &f.package, &marked));
+        if found.is_empty() {
+            return marked;
+        }
+        for f in found {
+            marked.insert(f.name.clone());
+            if let Some(o) = &f.owner {
+                marked.insert(format!(".{}", o.method));
+            }
+        }
+        rest = left;
+    }
+}
 
 /// Generated source, or why the shape is not known.
 type Out = Result<String, String>;
@@ -344,9 +406,12 @@ struct Gen {
     /// places (`IncPlan::positional`), and the holes of those loops' lists.
     positional: Vec<String>,
     pos_holes: Vec<(usize, String)>,
-    /// The program's functions that return a page, whose events a hole
-    /// could not reach.
+    /// The functions that return a page's part, of the program and of the
+    /// packages it imports.
     html_fns: Vec<String>,
+    /// What makes events, which a hole could not reach: functions (see
+    /// [`event_fns`]) and `view`'s lets.
+    event_fns: HashSet<String>,
     /// Whether the next element is a loop's body, which a loop's operations
     /// name by its address.
     body_next: bool,
@@ -570,16 +635,9 @@ impl Gen {
     }
 
     /// Whether `e` may make events the derived page cannot reach: an event
-    /// written in it, or a call of a function that makes a page.
+    /// written in it, or a function or a `let` that makes one.
     fn has_events(&self, e: &Expr) -> bool {
-        let here = match &e.kind {
-            ExprKind::Ctor(c, _) | ExprKind::Call(c, _) => {
-                EVENTS.contains(&c.as_str()) || self.html_fns.contains(c)
-            }
-            ExprKind::Apply(..) => true,
-            _ => false,
-        };
-        here || children(e).into_iter().any(|c| self.has_events(c))
+        makes_events(e, "", &self.event_fns)
     }
 
     /// The part for the markup element `e`.
@@ -769,6 +827,9 @@ impl Gen {
                         addressed = true;
                     }
                     let plain_text = self.always_text(&xs[0], loops);
+                    if !plain_text && self.has_events(&xs[0]) {
+                        return Err("events in what a function or a value gives".into());
+                    }
                     let mut x = self.hole(&xs[0]);
                     // A call that gives a page's part may leave its message
                     // type to where it stands (`html.el("b", [], [])`, a
@@ -3935,6 +3996,7 @@ fn hinted_in(
 /// shape this knows.
 fn derive(
     items: &[Item],
+    loaded: &[Item],
     lean_app: bool,
     allow_inc: bool,
 ) -> Result<(Vec<Item>, usize, Vec<String>, String), String> {
@@ -3978,6 +4040,7 @@ fn derive(
     }
     let html_fns = items
         .iter()
+        .chain(loaded)
         .filter_map(|i| match i {
             Item::Fn(f)
                 if f.ret
@@ -4063,6 +4126,7 @@ fn derive(
         positional: Vec::new(),
         pos_holes: Vec::new(),
         html_fns,
+        event_fns: event_fns(items, loaded),
         body_next: false,
         last_el: None,
         nested: false,
@@ -4123,6 +4187,9 @@ fn derive(
                     g.let_items.push((name.clone(), item));
                 }
                 let reads = g.reads(value, &[]);
+                if g.has_events(value) {
+                    g.event_fns.insert(name.clone());
+                }
                 g.holes.push(value.clone());
                 g.lets.push((name.clone(), g.holes.len() - 1, reads));
                 g.let_written.push(ty.as_ref().and_then(type_text));
@@ -4221,6 +4288,7 @@ fn derive(
         positional: Vec::new(),
         pos_holes: Vec::new(),
         html_fns: Vec::new(),
+        event_fns: HashSet::new(),
         body_next: false,
         last_el: None,
         nested: false,

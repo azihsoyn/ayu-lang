@@ -1,12 +1,20 @@
 // Hello, Ayu
 //
 // A program starts at `main`. `pub` exports it from the compiled module, and
-// `with Stdio` says it may print: more on that in the lesson on capabilities.
+// `with Stdio` says it may print.
 //
 // A function with one expression can be written with `=`. Inside a string,
 // `${...}` holds any expression.
 //
 // Change the name, or what `greet` says, and press **Run**.
+//
+// Then delete `with Stdio` and press **Run** again. Nothing runs: the
+// compiler says that `print` needs `Stdio`, which `main` does not declare.
+// What a function may touch (the screen, the network, a database, the clock)
+// is part of its type, and the compiler holds each function to it. This is
+// what Ayu is for: knowing what a program will do before it runs. The lesson
+// on capabilities says more, and the one on contracts shows the compiler
+// proving what a function promises.
 
 fn greet(name: String) -> String = "hello, ${name}!"
 

@@ -994,6 +994,27 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + case_cells.0.len() as u32;
         (active, active + 1)
     });
+    // A global for each site where a region opens (`src/region.rs`): how
+    // many more times to run without one, after the last made little.
+    let region_sites = program
+        .funcs
+        .iter()
+        .flat_map(|f| {
+            let mut ks = Vec::new();
+            region_sites(&f.body, &mut ks);
+            ks
+        })
+        .max()
+        .map_or(0, |k| k + 1);
+    let region_globals = task_global(options.trace)
+        + if threaded { 2 } else { 0 }
+        + if bench.is_some() { 3 } else { 0 }
+        + u32::from(debug.is_some())
+        + u32::from(hash_seed.is_some())
+        + u32::from(log_global.is_some())
+        + u32::from(copies_global.is_some())
+        + case_cells.0.len() as u32
+        + mutant_sites.map_or(0, |n| 1 + n.div_ceil(64));
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -1187,6 +1208,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let base_labels = Labels::default();
     let marks = options.lines.then(crate::lines::Marks::default);
     let base = Ctx {
+        region_globals,
         marks: marks.as_ref(),
         funcs: &program.funcs,
         inline_slots: &no_slots,
@@ -2183,6 +2205,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             );
         }
     }
+    for _ in 0..region_sites {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
@@ -2778,6 +2810,23 @@ pub fn reachable(program: &TProgram) -> Vec<bool> {
 }
 
 /// True if `e` needs the shared memory: it spawns, joins or uses a channel.
+/// The bytes a region must make for the next one at its site to open: a
+/// region costs some 40 ns (copying the allocator's lists twice), the
+/// freeing of a dozen small objects; and its small objects take 4 KB pages.
+const REGION_WORTH: i32 = 64 << 10;
+/// How many times a site goes without a region after one that made less.
+const REGION_WAIT: i32 = 63;
+
+/// The sites of the regions `e` opens (see `src/region.rs`).
+fn region_sites(e: &TExpr, out: &mut Vec<u32>) {
+    if let TExprKind::Bench(BenchOp::RegionWorth, args) = &e.kind
+        && let TExprKind::Int(k) = args[0].kind
+    {
+        out.push(k as u32);
+    }
+    for_each_child_ref(e, &mut |c| region_sites(c, out));
+}
+
 pub fn uses_threads(e: &TExpr) -> bool {
     let mut found = matches!(
         e.kind,
@@ -5486,6 +5535,9 @@ struct Ctx<'a> {
     /// Where `run case(v)` keeps `v` while the case runs, by its Wasm type:
     /// a global each (see [`CaseCells`]).
     case_cells: &'a CaseCells,
+    /// The first of the globals of the program's regions, one a site (see
+    /// `src/region.rs` and [`BenchOp::RegionWorth`]).
+    region_globals: u32,
     /// The task's log level (`log_level()`), in a module that logs.
     log_global: Option<u32>,
     /// In a function that says `Log`: the local that keeps its caller's
@@ -8438,6 +8490,121 @@ impl Ctx<'_> {
 
     /// A part of `measure { ... }` (see [`BenchOp`]).
     fn bench_op(&self, s: &mut InstructionSink<'_>, op: BenchOp, args: &[TExpr]) {
+        // A region (see `src/region.rs`): its state is the allocator's
+        // lists, from `FREE_LISTS` to `STATIC_START`, then where the heap
+        // ended, kept in an object of their own.
+        let state = (STATIC_START - FREE_LISTS) as i32;
+        let site = |k: usize| match args[k].kind {
+            TExprKind::Int(k) => self.region_globals + k as u32,
+            _ => unreachable!("a region's site is a number"),
+        };
+        match op {
+            // Opens a region unless the site waits: then counts one down.
+            BenchOp::RegionWorth => {
+                let g = site(0);
+                s.global_get(g);
+                s.if_(BlockType::Result(ValType::I32));
+                s.global_get(g).i32_const(1).i32_sub().global_set(g);
+                s.i32_const(0);
+                s.else_();
+                s.i32_const(1);
+                s.end();
+                return;
+            }
+            BenchOp::RegionBegin => {
+                let p = self.rc_scratch;
+                s.i32_const(state + 8).call(self.alloc_index).local_set(p);
+                if let Some(b) = self.bench {
+                    // Not the program's: a bench's counts leave it out.
+                    for (g, by) in [(b.globals, 1), (b.globals + 1, state as i64 + 8)] {
+                        s.global_get(g).i64_const(by).i64_sub().global_set(g);
+                    }
+                }
+                s.local_get(p)
+                    .i32_const(FREE_LISTS as i32)
+                    .i32_const(state)
+                    .memory_copy(0, 0);
+                s.local_get(p)
+                    .global_get(HEAP_PTR)
+                    .i32_store(mem(state as u32, 2));
+                s.i32_const(FREE_LISTS as i32)
+                    .i32_const(0)
+                    .i32_const(state)
+                    .memory_fill(0);
+                s.local_get(p).i64_extend_i32_u();
+                return;
+            }
+            BenchOp::RegionEnd => {
+                let p = self.rc_scratch;
+                self.expr(s, &args[0]);
+                s.i32_wrap_i64().local_set(p);
+                if std::env::var_os("AYU_REGION_POISON").is_some() {
+                    // Tests: what was given back reads as garbage, so a
+                    // value used after its region ends shows.
+                    s.local_get(p)
+                        .i32_load(mem(state as u32, 2))
+                        .i32_const(0xEE)
+                        .global_get(HEAP_PTR)
+                        .local_get(p)
+                        .i32_load(mem(state as u32, 2))
+                        .i32_sub()
+                        .memory_fill(0);
+                }
+                // A region that made little cost more than it saved: the
+                // site goes without one for a while.
+                s.global_get(HEAP_PTR)
+                    .local_get(p)
+                    .i32_load(mem(state as u32, 2))
+                    .i32_sub()
+                    .i32_const(REGION_WORTH)
+                    .i32_lt_u();
+                s.if_(BlockType::Empty);
+                s.i32_const(REGION_WAIT).global_set(site(1));
+                s.end();
+                s.local_get(p)
+                    .i32_load(mem(state as u32, 2))
+                    .global_set(HEAP_PTR);
+                s.i32_const(FREE_LISTS as i32)
+                    .local_get(p)
+                    .i32_const(state)
+                    .memory_copy(0, 0);
+                s.local_get(p).call(
+                    self.rc
+                        .expect("a module that counts references")
+                        .free_index(),
+                );
+                return;
+            }
+            BenchOp::Forget => {
+                let x = &args[0];
+                // The variable is left empty, whether or not it owns what
+                // it holds: nothing reads it again, and nothing may let go
+                // of what it held.
+                if let TExprKind::Local(l) | TExprKind::Move(l) = x.kind {
+                    if self.vt(x.ty).is_some() {
+                        self.empty(s, x.ty);
+                        s.local_set(self.local(l));
+                    }
+                    return;
+                }
+                self.expr(s, x);
+                if self.vt(x.ty).is_some() {
+                    s.drop();
+                }
+                return;
+            }
+            BenchOp::Release => {
+                let x = &args[0];
+                self.expr(s, x);
+                if self.managed(x.ty) {
+                    self.drop_value(s, x.ty);
+                } else if self.vt(x.ty).is_some() {
+                    s.drop();
+                }
+                return;
+            }
+            _ => {}
+        }
         let b = self.bench.expect("a module with a bench block");
         let (objects, bytes, word) = (b.globals, b.globals + 1, b.globals + 2);
         match op {
@@ -8489,6 +8656,13 @@ impl Ctx<'_> {
                     }
                 }
                 s.global_get(word).call(b.stop);
+            }
+            BenchOp::RegionWorth
+            | BenchOp::RegionBegin
+            | BenchOp::RegionEnd
+            | BenchOp::Forget
+            | BenchOp::Release => {
+                unreachable!("emitted above")
             }
         }
     }
@@ -15081,8 +15255,13 @@ fn is_secret(types: &Types, adts: &[AdtDef], ty: Ty) -> bool {
     let TyKind::Adt(a, _) = types.kind(ty) else {
         return false;
     };
+    secret_adt(adts, *a)
+}
+
+/// Whether ADT `a` is the prelude's `Secret`.
+pub(crate) fn secret_adt(adts: &[AdtDef], a: usize) -> bool {
     let renamed = |name: &str| name.strip_prefix(crate::PRELUDE_PREFIX) == Some("Secret");
-    let name = &adts[*a].name;
+    let name = &adts[a].name;
     renamed(name) || (name == "Secret" && !adts.iter().any(|d| renamed(&d.name)))
 }
 

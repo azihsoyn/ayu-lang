@@ -71,6 +71,7 @@ pub mod pii_mark;
 pub mod procs;
 pub mod prune;
 pub mod range;
+pub mod region;
 #[cfg(feature = "run")]
 pub mod replay;
 #[cfg(feature = "run")]
@@ -373,6 +374,7 @@ fn check_program_with(
     phase("linear types", || linear::check(&program, &typed))?;
     phase("time zones", || tzdata::check(&typed))?;
     before(&mut typed);
+    typed.regions = true;
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)
 }

@@ -152,6 +152,9 @@ pub fn optimize(prog: &mut TProgram) {
         }
     }
     borrow(prog);
+    if prog.regions {
+        crate::region::place(prog);
+    }
     let types = &prog.types;
     let params: Vec<Vec<bool>> = prog
         .funcs

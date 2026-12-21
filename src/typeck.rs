@@ -1288,6 +1288,10 @@ pub struct TProgram {
     /// `typeck/provenance.rs`). `None` when the program replaces the
     /// prelude's types, and its `Err`s have no such field.
     pub provenance: Option<Ty>,
+    /// Whether [`crate::perceus::optimize`] puts regions in
+    /// (`src/region.rs`): only when compiling, not when its result is
+    /// compared with `selfhost/perceus`'s.
+    pub regions: bool,
     /// The language version of each package (SPEC §13.7), for code
     /// generation gated by version: `versions.of(&func.package)`.
     pub versions: Versions,
@@ -1684,7 +1688,8 @@ pub enum StrOp {
 }
 
 /// What a `bench` block's `measure { ... }` is made of, around a loop
-/// (see `FnChecker::measure`).
+/// (see `FnChecker::measure`), and the regions the compiler puts in
+/// (`src/region.rs`): operations no program writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BenchOp {
     /// `() -> Int`: starts the measurement, and yields how many times to
@@ -1694,6 +1699,21 @@ pub enum BenchOp {
     Keep,
     /// `() -> ()`: ends the measurement.
     Stop,
+    /// `(site) -> Bool`: whether to open a region at `site`: not while
+    /// the last one opened there made little (see `RegionEnd`).
+    RegionWorth,
+    /// `(site) -> Int`: opens a region (`src/region.rs`): the allocator's
+    /// lists are kept aside, so what is made from here on is all above
+    /// where the heap ended. Yields where they are kept.
+    RegionBegin,
+    /// `(r, site) -> ()`: closes the region `r`, giving back all that was
+    /// made in it at once.
+    RegionEnd,
+    /// `(x) -> ()`: takes a value made in a region and lets it go without
+    /// freeing it: the region's end gives its memory back.
+    Forget,
+    /// `(x) -> ()`: lets a value go, after a region it was lent to.
+    Release,
 }
 
 #[derive(Debug, Clone)]
@@ -3935,6 +3955,7 @@ pub fn check_versioned(
         holes,
         signatures,
         provenance,
+        regions: false,
         versions: g.versions,
         fields,
         builtin_methods,

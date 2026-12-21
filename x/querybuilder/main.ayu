@@ -370,3 +370,54 @@ test "queries before a statement are written once" {
     "${head}, top as (select spent.customer_id as customer_id, spent.orders as orders from spent limit $2) select top.orders as c0 from top [5, 1]"
   )
 }
+
+struct Ranked derives Row {
+  id: Int
+  customer_id: Int
+  n: Int
+}
+
+test "functions over a window" {
+  let o = Order.as("o")
+  let newest = pg.partition_by(o.customer_id).order_by(o.id.desc())
+  let one = fn(e: db.Expr[Int]) -> String { written(e.sql()) }
+  assert_eq(one(pg.row_number().over(newest)), "row_number() over (partition by o.customer_id order by o.id desc)")
+  assert_eq(one(pg.rank().over(pg.window())), "rank() over ()")
+  assert_eq(one(pg.dense_rank().over(pg.partition_by(o.customer_id).partition_by(o.note))), "dense_rank() over (partition by o.customer_id, o.note)")
+  assert_eq(one(pg.ntile(4).over(pg.order_by(o.total.asc()).order_by(o.id.asc()))), "ntile(cast($1 as integer)) over (order by o.total, o.id) [4]")
+  assert_eq(one(pg.count().over(pg.window())), "count(*) over ()")
+  // The last frame said is the one it has, and it is after the order whenever it is said.
+  let week = pg.window().rows_between(pg.current_row(), pg.current_row()).rows_between(pg.preceding(6), pg.current_row()).order_by(o.id.asc())
+  assert_eq(written(pg.sum(o.total).over(week).sql()), "sum(o.total) over (order by o.id rows between $1 preceding and current row) [6]")
+  let all = pg.order_by(o.id.asc()).groups_between(pg.unbounded_preceding(), pg.unbounded_following())
+  assert_eq(one(pg.last_value(o.total).over(all)), "last_value(o.total) over (order by o.id groups between unbounded preceding and unbounded following)")
+  let near = pg.order_by(o.total.asc()).range_between(pg.preceding(5), pg.following(o.id))
+  assert_eq(one(pg.first_value(o.id).over(near)), "first_value(o.id) over (order by o.total range between $1 preceding and o.id following) [5]")
+}
+
+test "the row before and after" {
+  let o = Order.as("o")
+  let c = Customer.as("c")
+  let by_id = pg.order_by(o.id.asc())
+  let maybe = fn(e: db.Expr[Option[Int]]) -> String { written(e.sql()) }
+  assert_eq(maybe(pg.lag(o.total).over(by_id)), "lag(o.total) over (order by o.id)")
+  assert_eq(maybe(pg.lead((o.total, 2)).over(by_id)), "lead(o.total, cast($1 as integer)) over (order by o.id) [2]")
+  assert_eq(maybe(pg.nth_value(o.total, 3).over(by_id)), "nth_value(o.total, cast($1 as integer)) over (order by o.id) [3]")
+  // What it is where there is no such row: then it is no `Option`.
+  let known: db.Expr[Int] = pg.lag((o.total, 1, 0)).over(by_id)
+  assert_eq(written(known.sql()), "lag(o.total, cast($1 as integer), $2) over (order by o.id) [1, 0]")
+  // A column that may be null is an `Option` once, and one of another type too.
+  let note: db.Expr[Option[String]] = pg.lag(o.note).over(by_id)
+  let email: db.Expr[Option[PII[String]]] = pg.lag(c.email.optional()).over(by_id)
+  assert_eq("${written(note.sql())} ${written(email.sql())}", "lag(o.note) over (order by o.id) lag(c.email) over (order by o.id)")
+}
+
+test "the newest row of each" {
+  let o = Order.as("o")
+  let n = pg.row_number().over(pg.partition_by(o.customer_id).order_by(o.id.desc()))
+  let ranked = pg.select(Ranked.columns(id: o.id, customer_id: o.customer_id, n: n)).from(o).as("ranked")
+  assert_eq(
+    written(pg.select((ranked.customer_id, ranked.id)).from(ranked).where(ranked.n.eq(1)).sql())
+    "select ranked.customer_id as c0, ranked.id as c1 from (select o.id as id, o.customer_id as customer_id, row_number() over (partition by o.customer_id order by o.id desc) as n from orders as o) as ranked where ((ranked.n = $1)) [1]"
+  )
+}

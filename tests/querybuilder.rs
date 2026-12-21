@@ -12,7 +12,7 @@ impl Program {
         let dir = std::env::temp_dir().join(format!("ayu-qb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pg")).unwrap();
-        for file in ["pg/statements.ayu", "pg/functions.ayu"] {
+        for file in ["pg/statements.ayu", "pg/functions.ayu", "pg/window.ayu"] {
             std::fs::copy(format!("x/querybuilder/{file}"), dir.join(file)).unwrap();
         }
         std::fs::write(dir.join("ayu.toml"), "").unwrap();
@@ -112,6 +112,10 @@ fn mistakes_do_not_compile() {
             "Array[Int]",
             "pool.transaction(fn(tx) { pg.select(o.id).from(o).for_update().rows(tx) })",
         ),
+        of(
+            "Array[(Int, Option[Int], Int)]",
+            "let by = pg.partition_by(o.customer_id).order_by(o.id.asc())\n  pg.select((pg.row_number().over(by), pg.lag(o.total).over(by), pg.lag((o.total, 1, 0)).over(by))).from(o).rows(pool)",
+        ),
     ];
     for (i, src) in fits.iter().enumerate() {
         let (ok, _, err) = Program::new(&format!("fits{i}"), src).ayu("check");
@@ -174,6 +178,38 @@ fn mistakes_do_not_compile() {
                 "pg.select(pg.count()).from(pg.select((o.id, o.total)).from(o).as(\"x\")).rows(pool)",
             ),
             "type (Int, Int) does not implement trait 'std/db.AsTable[std/db.Main, _]'",
+        ),
+        (
+            "a function of a window without one",
+            of(
+                "Array[(Int, Int)]",
+                "pg.select((o.id, pg.row_number())).from(o).rows(pool)",
+            ),
+            "does not implement trait 'std/db.Choice[",
+        ),
+        (
+            "a window ordered by a column without its direction",
+            of(
+                "Array[Int]",
+                "pg.select(pg.rank().over(pg.order_by(o.id))).from(o).rows(pool)",
+            ),
+            "type mismatch: expected std/db.Order, found std/db.Expr[Int]",
+        ),
+        (
+            "the row before read as never null",
+            of(
+                "Array[Int]",
+                "pg.select(pg.lag(o.total).over(pg.order_by(o.id.asc()))).from(o).rows(pool)",
+            ),
+            "Option[Int]",
+        ),
+        (
+            "another type where there is no row before",
+            of(
+                "Array[Int]",
+                "pg.select(pg.lag((o.total, 1, \"none\")).over(pg.order_by(o.id.asc()))).from(o).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Arg[Int]'",
         ),
         (
             "queries of other rows put together",
@@ -332,6 +368,14 @@ fn statements_run_by_postgres() {
             "locked 1, skipped to 2, at once true, shared [1]",
             "taken [1], undone true",
             "spent 1=3/40 2=1/5, the same with true, over the mean [1], dear [(3, \"pro\")], both 4",
+            "newest 1:3 2:4",
+            "numbers all 1 2 3 4, of one 1 2 3 1, halves 1 1 2 2, count 3 3 3 1",
+            "equal rank 1 1 1 4, dense 1 1 1 2, percent 0.0 0.0 0.0 1.0, part 0.75 0.75 0.75 1.0",
+            "sums so far 10 30 70 75, two 10 30 60 45, near 35 20 40 15, groups 75 75 75 5, all 75 75 75 75",
+            "before none 10 20 40, two after 40 5 0 0, two before none none 10 20",
+            "first 10 10 10 10, last 5 5 5 5, third none none 40 40, of no row none 10 10 10",
+            "notes none none 50% off none, emails [false, true, true]",
+            "customers by their sum [(1, 1), (2, 2)], not in a where true",
             "deleted [4], left 3",
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
@@ -344,6 +388,7 @@ fn statements_run_by_postgres() {
 const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Decimal] }
 struct Plan = Customer pick(plan) derives Row
 struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: Option[Int] }
+struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 
 fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
@@ -358,6 +403,51 @@ fn customers(pool: db.Pool[db.Main], condition: db.Expr[Bool]) -> Result[Array[I
 }
 
 fn each(rows: Array[Line]) -> String = rows.map(fn(l: Line) -> String { "${l.id}:${l.total}" }).join(" ")
+
+// One value of each order, in the order of their ids.
+fn per_order[T: db.Row](pool: db.Pool[db.Main], e: db.Expr[T], shown: fn(T) -> String) -> Result[String, db.Error] with Db {
+  let o = Order.as("o")
+  Ok(pg.select(e).from(o).order_by(o.id.asc()).rows(pool)?.map(shown).join(" "))
+}
+
+fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let int = fn(e: db.Expr[Int]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
+  let float = fn(e: db.Expr[Float]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
+  let maybe = fn(e: db.Expr[Option[Int]]) -> Result[String, db.Error] with Db {
+    per_order(pool, e, fn(n) { n.map(fn(n: Int) -> String { "${n}" }).unwrap_or("none") })
+  }
+  let sum = fn(w: pg.Window) -> Result[String, db.Error] with Db {
+    per_order(pool, pg.sum(o.total).over(w), fn(n) { n.map(fn(n: Decimal) -> String { "${n}" }).unwrap_or("none") })
+  }
+  let by_id = pg.order_by(o.id.asc())
+  let of_one = pg.partition_by(o.customer_id).order_by(o.id.asc())
+  let by_one = pg.order_by(o.customer_id.asc())
+
+  let ranked = pg.select(Ranked.columns(id: o.id, customer_id: o.customer_id, n: pg.row_number().over(pg.partition_by(o.customer_id).order_by(o.id.desc())))).from(o).as("ranked")
+  let newest = pg.select((ranked.customer_id, ranked.id)).from(ranked).where(ranked.n.eq(1)).order_by(ranked.customer_id.asc()).rows(pool)?
+  print("newest ${newest.map(fn((who, id)) -> String { "${who}:${id}" }).join(" ")}")
+
+  print("numbers all ${int(pg.row_number().over(by_id))?}, of one ${int(pg.row_number().over(of_one))?}, halves ${int(pg.ntile(2).over(by_id))?}, count ${int(pg.count().over(pg.partition_by(o.customer_id)))?}")
+  print("equal rank ${int(pg.rank().over(by_one))?}, dense ${int(pg.dense_rank().over(by_one))?}, percent ${float(pg.percent_rank().over(by_one))?}, part ${float(pg.cume_dist().over(by_one))?}")
+  let two = by_id.rows_between(pg.preceding(1), pg.current_row())
+  let near = pg.order_by(o.total.asc()).range_between(pg.preceding(5), pg.following(10))
+  let groups = by_one.groups_between(pg.current_row(), pg.following(1))
+  print("sums so far ${sum(by_id)?}, two ${sum(two)?}, near ${sum(near)?}, groups ${sum(groups)?}, all ${sum(pg.window())?}")
+  let none_yet = by_id.rows_between(pg.unbounded_preceding(), pg.preceding(1))
+  let whole = by_id.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
+  print("before ${maybe(pg.lag(o.total).over(by_id))?}, two after ${int(pg.lead((o.total, 2, 0)).over(by_id))?}, two before ${maybe(pg.lag((o.total, 2)).over(by_id))?}")
+  print("first ${int(pg.first_value(o.total).over(by_id))?}, last ${int(pg.last_value(o.total).over(whole))?}, third ${maybe(pg.nth_value(o.total, 3).over(by_id))?}, of no row ${maybe(pg.first_value(o.total.optional()).over(none_yet))?}")
+  let notes = per_order(pool, pg.lag(o.note).over(by_id), fn(n) { n.unwrap_or("none") })?
+  let emails = pg.select(pg.lag(c.email.optional()).over(pg.order_by(c.id.asc()))).from(c).order_by(c.id.asc()).rows(pool)?
+  print("notes ${notes}, emails ${emails.map(fn(e: Option[PII[String]]) -> Bool { e.is_some() })}")
+  // Over an aggregate, and in what a query is ordered by.
+  let place = pg.rank().over(pg.order_by(pg.sum(o.total).desc()))
+  let best = pg.select((o.customer_id, place)).from(o).group_by(o.customer_id).order_by(place.asc()).rows(pool)?
+  let refused = pg.select(o.id).from(o).where(pg.row_number().over(by_id).eq(1)).rows(pool).is_err()
+  print("customers by their sum ${best}, not in a where ${refused}")
+  Ok(())
+}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {
   let pool = db.pool(Secret.new("<url>")).open()?
@@ -479,6 +569,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let both = whole.where(o.total.gt(10)).union(whole.where(o.total.le(10))).as("both")
   let n = pg.select(pg.count()).from(both).one(pool)?
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
+  windows(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
   print("every row ${pg.delete(o).every_row().run(pool)?}")

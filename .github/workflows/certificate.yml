@@ -1,0 +1,98 @@
+name: Change certificate
+
+# What a change to the standard packages or the benchmarks does, as evidence
+# in the run's summary: for each package changed, its API (`ayu compat`) and
+# its functions' behavior (`ayu diff`), and how fast the benchmarks of
+# `bench/` run before and after it. It reports; it fails only if it cannot
+# run. A branch is compared with where it left main.
+on:
+  # As CI: the `pull_request` event alone did not run for every PR.
+  push:
+    branches-ignore: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: certificate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  certificate:
+    name: change certificate (API, behavior, speed)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: What the branch changes
+        id: changed
+        run: |
+          base=$(git merge-base origin/main HEAD)
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          files=$(git diff --name-only "$base" HEAD)
+          # The certificate's own files too, so a change to it shows its work.
+          if printf '%s\n' "$files" | grep -qE '^(src/std/|bench/|tools/certificate/|\.github/workflows/certificate\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Neither the standard packages nor the benchmarks changed: no certificate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.changed.outputs.run == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.changed.outputs.run == 'true'
+        with:
+          shared-key: certificate
+      - name: Cache Z3
+        if: steps.changed.outputs.run == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ayu
+          key: z3-${{ runner.os }}-${{ hashFiles('tools/z3/VERSION', 'tools/z3/install.sh') }}
+      - name: Install Z3 (for `ayu diff`)
+        if: steps.changed.outputs.run == 'true'
+        run: tools/z3/install.sh >> "$GITHUB_PATH"
+      - name: API and behavior of the standard packages changed
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          cargo build --locked --release --bin ayu
+          AYU="$PWD/target/release/ayu" sh tools/certificate/certificate.sh \
+            "${{ steps.changed.outputs.base }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: The benchmarks' modules before the change
+        if: steps.changed.outputs.run == 'true'
+        # Built by main's compiler, at the base, into one target directory: the
+        # build after it compiles only what the change touched.
+        run: |
+          bench/json/data/fetch.sh
+          git worktree add -q "$RUNNER_TEMP/base" "${{ steps.changed.outputs.base }}"
+          cp bench/json/data/*.json "$RUNNER_TEMP/base/bench/json/data/"
+          (cd "$RUNNER_TEMP/base" &&
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
+              cargo run --locked --release -p ayu-bench -- --save "$RUNNER_TEMP/saved")
+      - name: Speed before and after
+        if: steps.changed.outputs.run == 'true'
+        # The two modules of each benchmark run in turn, so the runner's other
+        # work falls on both alike; a change within the runs' spread says nothing.
+        run: |
+          set +e
+          out=$(cargo run --locked --release -p ayu-bench -- --compare "$RUNNER_TEMP/saved" --runs 15 2>&1)
+          status=$?
+          set -e
+          {
+            echo
+            echo "### Speed (\`bench/\`)"
+            echo
+            if [ "$status" -ne 0 ]; then
+              echo "The comparison stopped (a benchmark that gives another result is a change of behavior):"
+            else
+              echo "Medians of 15 runs of each module, before and after, on a shared runner: a guide, not a measurement."
+            fi
+            echo
+            echo '```'
+            printf '%s\n' "$out" | grep -vE '^ *(Compiling|Finished|Running|Downloaded|Downloading) '
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

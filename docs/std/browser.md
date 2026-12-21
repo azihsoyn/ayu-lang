@@ -633,6 +633,152 @@ fn browser.page[S, M](app: browser.App[S, M]) -> html.Html[M]
 
 The current page, for tests.
 
+### page_app
+
+```ayu fragment
+fn browser.page_app[S](first: S, view: fn(S) -> html.Html[S]) -> browser.App[S, S] with Dom
+```
+
+Needs `Dom`.
+
+An app of parts: its value starts at `first`, `view` draws it, and an
+event gives the next value (SPEC §10.4, "Parts with a value of their own").
+
+### page_app_of
+
+```ayu fragment
+fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S]) -> browser.App[S, S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app`, of a page with code of its own to draw it, to change what
+differs between two values, and to find what an element listens to
+(`src/parts.rs` writes them).
+
+### g_same
+
+```ayu fragment
+fn browser.g_same[T](a: T, b: T) -> Bool
+```
+
+Whether two values are one, without reading them: the compiler's.
+
+### g_child
+
+```ayu fragment
+fn browser.g_child(parent: String, i: Int) with Dom
+```
+
+Needs `Dom`.
+
+Opens the op that puts what follows in the place of child `i` of `parent`.
+
+### g_prop
+
+```ayu fragment
+fn browser.g_prop(v: Option[html.Attr[()]]) with Dom
+```
+
+Needs `Dom`.
+
+Writes an attribute of markup.
+
+### g_prop_patch
+
+```ayu fragment
+fn browser.g_prop_patch(a: Option[html.Attr[()]], b: Option[html.Attr[()]], addr: String) with Dom
+```
+
+Needs `Dom`.
+
+Writes what changed of it.
+
+### g_text
+
+```ayu fragment
+fn browser.g_text(a: String, b: String, addr: String, i: Int) with Dom
+```
+
+Needs `Dom`.
+
+Sets child `i` of `addr` to the text `b`, if it is not `a`.
+
+### g_among
+
+```ayu fragment
+fn browser.g_among(segs: Array[String], from: Int, to: Int) -> Bool
+```
+
+Whether the first of `segs` is a site from `from` to before `to`.
+
+### g_tree
+
+```ayu fragment
+fn browser.g_tree[M](h: html.Html[M], at: String, key: String) with Dom
+```
+
+Needs `Dom`.
+
+Draws `h` at `at`.
+
+### g_trees
+
+```ayu fragment
+fn browser.g_trees[M](hs: Array[html.Html[M]], at: String) with Dom
+```
+
+Needs `Dom`.
+
+Draws `hs` at `at`, one after another.
+
+### g_tree_patch
+
+```ayu fragment
+fn browser.g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String, parent: String, i: Int) with Dom
+```
+
+Needs `Dom`.
+
+Changes what differs between `a`, drawn at `at`, and `b`.
+
+### g_tree_at
+
+```ayu fragment
+fn browser.g_tree_at[M](h: html.Html[M], segs: Array[String]) -> html.Html[M]
+```
+
+What the element at `segs` in `h` listens to.
+
+### g_rows
+
+```ayu fragment
+fn browser.g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String) with Dom
+```
+
+Needs `Dom`.
+
+Draws a loop's elements.
+
+### g_rows_patch
+
+```ayu fragment
+fn browser.g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String) with Dom
+```
+
+Needs `Dom`.
+
+Changes a loop's elements: `same` says that what they read beside the
+element is as it was.
+
+### g_row_of
+
+```ayu fragment
+fn browser.g_row_of[T](xs: Array[T], key: fn(T, Int) -> String, segs: Array[String]) -> Option[T]
+```
+
+The element of a loop that `segs` goes through: its key is the second.
+
 ### screens
 
 ```ayu fragment
@@ -755,6 +901,16 @@ Needs `Dom`.
 
 Opens the op that draws the element at `addr` again, and forgets what
 the loops in it kept. The element's create follows, then `dom_close`.
+
+### g_fill
+
+```ayu fragment
+fn browser.g_fill(addr: String) with Dom
+```
+
+Needs `Dom`.
+
+Opens the op that fills the element at `addr` again.
 
 ### g_reopen
 

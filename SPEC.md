@@ -5285,6 +5285,24 @@ pub fn main() with Stdio {
   (the elements a `set` replaced), it gives beside the new state, so a list the page
   reads only through the lets is changed in place. One the page reads itself stays
   held by the page and is copied to change, which the build says (`update_copies`).
+- **Parts with a value of their own.** A part of a page (a dialog, a form) is a `struct`,
+  its operations are its functions, and its page is a function of it that gives an
+  `html.Html` of its own type: `<button onclick=${self.close()}>` sends the dialog
+  closed. Its value can be read from outside, and is changed only by the operations it
+  offers. What a part is made with is fixed when it is made; what its page is given is
+  the latest, each time it is drawn. An app of parts is `browser.page_app(first, view)`,
+  whose `view` gives an `html.Html[S]` of the app's own value: an event gives the next
+  value. A part's page is placed by writing it where its value is,
+  `${p.confirm.view("Throw away?")}`: what its events give is put back in that field.
+  For each function of the program that gives a page, the compiler writes three
+  beside it: one that draws its page, one that changes the page drawn for one value into
+  that of another, and one that finds what an element listens to. The page's code goes
+  through only the values that changed (it compares them as one, without reading
+  them), so a key typed beside a list of a thousand rows changes one element, without
+  running `view`. A page whose shape the compiler does not know (a part's page given
+  through a value it worked out, not written where it is given) is drawn by running
+  `view` for every change, and the build says why. *(later)* Parts that wait for the
+  server, and an app of parts that follows its address.
 
 ### 10.5 Component model *(later)*
 
@@ -6405,8 +6423,9 @@ accessibility, IME, selecting text and find in page.
   set of control flow beside Ayu's (§2), expressions inside attribute strings, directives
   with an implied order. **`<script type="text/ayu">`** in HTML: module boundaries and
   server and page code mixed in one file.
-- **Run-time signals**, and **components with mutable state**: state is one value changed
-  by `update`, and a derived value is a function.
+- **Run-time signals**, and **components with mutable state**: a part's value is a value
+  like any other, changed only by its operations, which give a new one (§10.4, "Parts
+  with a value of their own"), and a derived value is a function.
 - **A separate language of screens and interactions**: its vocabulary is kept (operations
   by role), derived from the markup instead of written a second way.
 - **User interaction as an effect** (`input("Name")`): a form edited in any order is not

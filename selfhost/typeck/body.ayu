@@ -837,6 +837,19 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   if name == "chan" {
     return chan_call(fx, st, args, s)
   }
+  // Whether two values are one: numbers and text by what they are, anything
+  // else by where it is kept (std/browser's, for the code `src/parts.rs` writes).
+  if name == "std/browser.g_same" || name == "g_same" && fx.sig.decl.package == "std/browser" {
+    match args {
+      Cons(a, Cons(b, Nil)) => {
+        let (after_l, lhs) = expr(fx, st, a)?
+        let (after_r, rhs) = expr(fx, after_l, b)?
+        let done = expect(fx, after_r, lhs.ty, rhs, s)?
+        return Ok((done, TExpr { kind: XBinary("==", lhs, rhs), ty: TyBool, span: s }))
+      }
+      _ => {}
+    }
+  }
   if (name == "error_trace" || name == "error_notes") && find_fn(fx, name).is_none() && !visible(st, name) {
     return only_in_logs(name, s)
   }

@@ -287,7 +287,9 @@ impl Loader<'_> {
                 if self.names_pii {
                     crate::pii_mark::mark_page(&mut items, &self.items, &self.versions);
                 }
-                crate::updates::add(&mut items, &self.items);
+                if !crate::parts::add(&mut items, &mut self.items) {
+                    crate::updates::add(&mut items, &self.items);
+                }
             }
             add_app_dispatch(&mut items);
             add_main_status(&mut items);

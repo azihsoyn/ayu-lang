@@ -9413,6 +9413,34 @@ impl Ctx<'_> {
             {
                 self.checked_arith(s, *op, l, r, site);
             }
+            // `g_same`: whether both are the same object.
+            TExprKind::Binary(BinOp::Eq, l, r)
+                if matches!(
+                    self.types.kind(l.ty),
+                    TyKind::Adt(..) | TyKind::Fn(..) | TyKind::Unit
+                ) =>
+            {
+                self.expr(s, l);
+                if val_type(self.types, l.ty) != Some(ValType::I32) {
+                    // A value held in one word, or none: taken as another.
+                    if l.ty != Types::UNIT {
+                        self.drop_value(s, l.ty);
+                    }
+                    self.expr(s, r);
+                    if l.ty != Types::UNIT {
+                        self.drop_value(s, r.ty);
+                    }
+                    s.i32_const(i32::from(l.ty == Types::UNIT));
+                } else {
+                    self.expr(s, r);
+                    let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
+                    s.local_set(b).local_tee(a).local_get(b).i32_eq();
+                    s.local_get(a);
+                    self.drop_value(s, l.ty);
+                    s.local_get(b);
+                    self.drop_value(s, r.ty);
+                }
+            }
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
                 self.expr(s, r);

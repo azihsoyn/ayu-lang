@@ -1248,6 +1248,13 @@ function applyOps(mount, ops, view) {
         node.replaceWith(real);
         break;
       }
+      case "child": {
+        // What is drawn, in the place of the node at `index`.
+        const parent = where === "" ? mount : node;
+        const c = op.children[0];
+        parent.replaceChild(c.real ?? create(c, view, parent), parent.childNodes[Number(op.attrs.index)]);
+        break;
+      }
       case "append": {
         const made = [];
         for (const c of op.children) {

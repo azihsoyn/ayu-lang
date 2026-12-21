@@ -130,7 +130,7 @@ fn find_fn<'a>(items: &'a [Item], name: &str) -> Option<&'a FnDecl> {
 }
 
 /// The tail of a block, through blocks without statements.
-fn plain(e: &Expr) -> &Expr {
+pub(crate) fn plain(e: &Expr) -> &Expr {
     match &e.kind {
         ExprKind::Block(Block {
             stmts,
@@ -4690,7 +4690,7 @@ const ELEMENT_FNS: &[&str] = &[
 
 /// A page written with std/html's functions (`html.div([html.class("a")],
 /// [html.text("b")])`), in the shape markup is read into; the markup as it is.
-fn as_markup(e: &Expr) -> Option<Expr> {
+pub(crate) fn as_markup(e: &Expr) -> Option<Expr> {
     let at = |kind| Expr { kind, span: e.span };
     let ExprKind::Call(n, args) = &e.kind else {
         return None;
@@ -4785,7 +4785,7 @@ fn as_markup(e: &Expr) -> Option<Expr> {
 }
 
 /// Puts the holes in place of `ayu_hole(n)`.
-fn fill(e: &mut Expr, holes: &[Expr]) {
+pub(crate) fn fill(e: &mut Expr, holes: &[Expr]) {
     if let ExprKind::Call(n, args) = &e.kind
         && n == "ayu_hole"
         && let [
@@ -4830,7 +4830,7 @@ fn block_exprs_mut(b: &mut Block) -> Vec<&mut Expr> {
 }
 
 /// The expressions directly inside `e`.
-fn children(e: &Expr) -> Vec<&Expr> {
+pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
     use ExprKind as K;
     match &e.kind {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
@@ -4899,7 +4899,7 @@ fn children(e: &Expr) -> Vec<&Expr> {
     }
 }
 
-fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
+pub(crate) fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
     use ExprKind as K;
     match &mut e.kind {
         K::Int(_) | K::Float(_) | K::Char(_) | K::Bool(_) | K::Unit | K::Var(_) => vec![],
@@ -5080,7 +5080,7 @@ fn rebinds(e: &Expr, name: &str) -> bool {
 // - `let s = xs.sort_by(c)` and a loop that pushes each element of `s`
 //   while fewer than `k` are out: `xs.sort_by(c).take(k)`.
 
-fn ex(kind: ExprKind, span: Span) -> Expr {
+pub(crate) fn ex(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
 }
 

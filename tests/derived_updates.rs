@@ -1588,6 +1588,11 @@ fn commutes(label: &str, app_src: &str) {
 /// The same; with `in_ayu`, the derived page's module is the one that the
 /// compiler written in Ayu makes.
 fn commutes_as(label: &str, app_src: &str, in_ayu: bool) {
+    same_pages(label, app_src, in_ayu, true);
+}
+
+/// The same, of a page that is or is not `derived`.
+fn same_pages(label: &str, app_src: &str, in_ayu: bool, derived: bool) {
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -1631,7 +1636,7 @@ fn commutes_as(label: &str, app_src: &str, in_ayu: bool) {
         .unwrap();
     let out = String::from_utf8_lossy(&node.stdout);
     assert!(
-        out.trim().starts_with("true 400 "),
+        out.trim().starts_with(&format!("{derived} 400 ")),
         "{out}{}",
         String::from_utf8_lossy(&node.stderr)
     );
@@ -2198,4 +2203,124 @@ fn a_list_of_a_type_not_seen_is_drawn_by_view() {
         "{err}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A page of parts (`browser.page_app`, SPEC §10.8): a part with a value of
+/// its own placed in a field, a form, a keyed list, a `$match` and an `$if`.
+/// The compiler writes each function's code to draw and change it; after
+/// every event the page is the one `view` draws.
+const PARTS_PAGE: &str = r#"import "std/browser"
+import "std/html"
+
+struct Dialog derives With { is_open: Bool }
+
+impl Dialog {
+  fn new() -> Dialog = Dialog { is_open: false }
+
+  fn open(self) -> Dialog = self.with_is_open(true)
+
+  fn close(self) -> Dialog = self.with_is_open(false)
+
+  fn view(self, title: String) -> html.Html[Dialog] =
+    <div>
+      $if self.is_open {
+        <section aria-label=${title}>
+          <p>${title}</p>
+          <button onclick=${self.close()}>close</button>
+        </section>
+      }
+      <button onclick=${self.open()}>open ${title}</button>
+    </div>
+}
+
+struct Row derives With { id: Int, label: String, done: Bool }
+
+// A value that may be here yet, drawn by the page that is given it.
+enum Here[T] { Yet, Got(T) }
+
+impl[T] Here[T] {
+  fn view[M](self, show: fn(T) -> html.Html[M]) -> html.Html[M] = match self {
+    Got(x) => show(x)
+    Yet => <p>loading</p>
+  }
+}
+
+fn even(n: Int) -> Here[Int] = if n % 2 == 0 { Got(n) } else { Yet }
+
+enum Tab { Rows, Draft(String), Empty }
+
+struct Page derives With {
+  rows: Array[Row]
+  next: Int
+  tab: Tab
+  confirm: Dialog
+}
+
+fn added(p: Page) -> Page =
+  p.with_rows(p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }])).with_next(p.next + 1)
+
+fn dropped(p: Page, id: Int) -> Page = p.with_rows(p.rows.filter(fn(r: Row) { r.id != id }))
+
+fn flipped(p: Page, id: Int) -> Page =
+  p.with_rows(p.rows.map(fn(r: Row) { if r.id == id { r.with_done(!r.done) } else { r } }))
+
+fn row(p: Page, r: Row) -> html.Html[Page] =
+  <li>
+    <span>${r.label}</span>
+    $if r.done { <b>done</b> }
+    <button onclick=${flipped(p, r.id)}>flip</button>
+    <button onclick=${dropped(p, r.id)}>drop</button>
+  </li>
+
+fn tab(p: Page) -> html.Html[Page] = match p.tab {
+  Rows => <ul>$for r in p.rows key r.id {${row(p, r)}}</ul>
+  Draft(text) =>
+    <p>
+      <input value=${text} oninput=${fn(s: String) -> Page { p.with_tab(Draft(s)) }}/>
+      <span>${text.len()}</span>
+    </p>
+  Empty => <p>nothing</p>
+}
+
+fn view(p: Page) -> html.Html[Page] =
+  <div>
+    <button onclick=${added(p)}>add</button>
+    <button onclick=${p.with_tab(Rows)}>rows</button>
+    <button onclick=${p.with_tab(Draft(""))}>draft</button>
+    <button onclick=${p.with_tab(Empty)}>empty</button>
+    <p>${p.rows.len()} rows, next ${p.next}</p>
+    ${p.confirm.view("Throw away?")}
+    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with_next(n + 1)}>${n} is even</button> })}
+    ${tab(p)}
+  </div>
+
+pub fn main() -> browser.App[Page, Page] with Dom =
+  browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view)
+"#;
+
+#[test]
+fn a_page_of_parts_is_the_page_view_draws_after_every_event() {
+    assert_eq!(
+        report("own-parts", PARTS_PAGE),
+        "updates: the page is updated by its parts' own code"
+    );
+    commutes("own-parts", PARTS_PAGE);
+}
+
+/// A page given to a part that is worked out, not written where it is
+/// given: the compiler cannot write code for it, so the page is drawn by
+/// `view` for every change, and the build says why.
+#[test]
+fn a_page_of_parts_given_a_worked_out_page_is_drawn_by_view() {
+    let src = PARTS_PAGE.replace(
+        "${even(p.next).view(fn(n: Int) {",
+        "${even(p.next).view(if p.next > 3 { fn(n: Int) -> html.Html[Page] { <b>${n}</b> } } else { fn(n: Int) {",
+    );
+    let src = src.replace("${n} is even</button> })}", "${n} is even</button> } })}");
+    assert!(src.contains("is even</button> } })}"));
+    assert_eq!(
+        report("own-parts-out", &src),
+        "updates: the page of parts is drawn by `view` for every change: a function that gives a page, worked out"
+    );
+    same_pages("own-parts-out", &src, false, false);
 }

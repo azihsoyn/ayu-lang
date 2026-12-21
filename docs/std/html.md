@@ -533,6 +533,31 @@ fn html.on_typed[M, T: html.Typed](make: fn(T) -> M) -> html.Attr[M]
 
 What markup's `oninput=${make}` is read into.
 
+### typed_by
+
+```ayu fragment
+fn html.typed_by[M, T: html.Typed](make: fn(T) -> M) -> html.Attr[M]
+```
+
+`on_typed`, of a function already checked.
+
+### placed
+
+```ayu fragment
+fn html.placed[S, C](whole: S, page: html.Html[C], set: fn(S, C) -> S) -> html.Html[S]
+```
+
+The page of a part in the page of what holds it, which `set` gives with
+the part's new value in it.
+
+### typed_in
+
+```ayu fragment
+fn html.typed_in[A, S, T: html.Typed](make: fn(T) -> A, whole: fn(A) -> S) -> html.Attr[S]
+```
+
+`on_typed`, where `whole` puts what `make` gives in the page's value.
+
 ### form_text
 
 ```ayu fragment
@@ -620,6 +645,15 @@ fn html.keyed[M, K: html.KeyValue](k: K, nodes: Array[html.Html[M]]) -> Array[ht
 
 `$for x in xs key k { ... }`: the body for one element, its elements keyed
 by `k` (and, after the first, by their place in the body as well).
+
+### Html.map
+
+```ayu fragment
+fn html.Html.map[M, N](self: html.Html[M], f: fn(M) -> N) -> html.Html[N]
+```
+
+The same page, whose events send what `f` makes of their messages: how a
+part of a page, with messages of its own, goes in another.
 
 ### render
 

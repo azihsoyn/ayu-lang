@@ -82,6 +82,8 @@ jobs:
           out=$(cargo run --locked --release -p ayu-bench -- --compare "$RUNNER_TEMP/saved" --runs 15 2>&1)
           status=$?
           set -e
+          # In the log too: the summary cannot be read back through the API.
+          printf '%s\n' "$out"
           {
             echo
             echo "### Speed (\`bench/\`)"

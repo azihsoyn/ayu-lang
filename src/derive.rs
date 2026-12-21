@@ -11,7 +11,8 @@
 //! of `std/xml` in the same way, and `Xml` derives both.
 
 use crate::ast::{
-    AttrArg, AttrValue, Attribute, EnumDecl, Field, Item, StructDecl, TypeExpr, Variant,
+    AttrArg, AttrValue, Attribute, EnumDecl, Field, FnDecl, Item, Program, StructDecl, TypeExpr,
+    Variant,
 };
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
@@ -1298,7 +1299,15 @@ fn expand(
                 crate::parser::parse(tokens, &src)
             }
             .map_err(|e| internal(*span, &src, e))?;
-            items.extend(program.items);
+            let mut written = program.items;
+            for item in &mut written {
+                if let Item::Fn(f) = item
+                    && let Some(owner) = &mut f.owner
+                {
+                    owner.derived = true;
+                }
+            }
+            items.extend(written);
         }
     }
     Ok(items)
@@ -2236,6 +2245,140 @@ pub fn check_databases(items: &[Item]) -> Result<(), CompileError> {
     Ok(())
 }
 
+/// A function of the program's own that is used in place of one a `derives`
+/// writes, and has another type than that one: `ayu lint` reports it
+/// (`derive_replaced`), as it was likely written not knowing of the other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GaveWay {
+    /// The package that defines it, and its name, `Type.name`.
+    pub package: String,
+    pub name: String,
+    /// The type of the one a `derives` writes: `fn(String) -> OrderColumns`.
+    pub derived: String,
+}
+
+/// `program` without the functions a `derives` wrote in a type's own `impl`
+/// that the program writes too, for that type and of that name (SPEC §4,
+/// "What a `derives` writes"), and those of them whose type the program's
+/// does not have; `None` when there are none. A trait's methods are not
+/// given way: `impl Show for T` beside `derives Show` is an error.
+pub fn yielded(program: &Program) -> Option<(Program, Vec<GaveWay>)> {
+    let written: HashMap<(String, String), String> = program
+        .items
+        .iter()
+        .filter_map(own)
+        .filter(|(_, derived, _)| !derived)
+        .map(|(key, _, f)| (key, shape(f)))
+        .collect();
+    let gives_way = |item: &Item| {
+        own(item).is_some_and(|(key, derived, _)| derived && written.contains_key(&key))
+    };
+    if !program.items.iter().any(gives_way) {
+        return None;
+    }
+    let other_types = program
+        .items
+        .iter()
+        .filter_map(own)
+        .filter(|(key, derived, f)| *derived && written.get(key).is_some_and(|s| *s != shape(f)))
+        .map(|((package, name), _, f)| GaveWay {
+            package,
+            name,
+            derived: shape(f),
+        })
+        .collect();
+    let items = program
+        .items
+        .iter()
+        .filter(|i| !gives_way(i))
+        .cloned()
+        .collect();
+    Some((
+        Program {
+            experimental: program.experimental.clone(),
+            imports: program.imports.clone(),
+            items,
+        },
+        other_types,
+    ))
+}
+
+/// A type's own function: by the package that defines it and `Type.name`,
+/// whether a `derives` wrote it, and itself.
+fn own(item: &Item) -> Option<((String, String), bool, &FnDecl)> {
+    match item {
+        Item::Fn(f) => f
+            .owner
+            .as_ref()
+            .filter(|o| o.trait_name.is_none())
+            .map(|o| ((f.package.clone(), f.name.clone()), o.derived, f)),
+        _ => None,
+    }
+}
+
+/// The type of a type's own function as it is written, without the names of
+/// its parameters, and `Self` as the type's name: `fn(self, Int) -> S`.
+fn shape(f: &FnDecl) -> String {
+    let own = f
+        .owner
+        .as_ref()
+        .map(|o| text_of(&o.self_ty, ""))
+        .unwrap_or_default();
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| match p.name.as_str() {
+            "self" => "self".to_string(),
+            _ if p.labelled => format!("{}: {}", p.name, text_of(&p.ty, &own)),
+            _ => text_of(&p.ty, &own),
+        })
+        .collect();
+    let ret = f
+        .ret
+        .as_ref()
+        .map(|t| format!(" -> {}", text_of(t, &own)))
+        .unwrap_or_default();
+    let effects: Vec<&str> = f.effects.iter().map(|(e, _)| e.as_str()).collect();
+    let with = if effects.is_empty() {
+        String::new()
+    } else {
+        format!(" with {}", effects.join(", "))
+    };
+    format!("fn({}){ret}{with}", params.join(", "))
+}
+
+/// A type as it is written, with `Self` as `own` (when it is not empty).
+fn text_of(t: &TypeExpr, own: &str) -> String {
+    match t {
+        TypeExpr::Named(n, _, _) if n == "Self" && !own.is_empty() => own.to_string(),
+        TypeExpr::Named(n, args, _) if args.is_empty() => n.clone(),
+        TypeExpr::Named(n, args, _) => {
+            let args: Vec<String> = args.iter().map(|a| text_of(a, own)).collect();
+            format!("{n}[{}]", args.join(", "))
+        }
+        TypeExpr::Unit(_) => "()".to_string(),
+        TypeExpr::Fn {
+            params,
+            ret,
+            effects,
+            ..
+        } => {
+            let params: Vec<String> = params.iter().map(|p| text_of(p, own)).collect();
+            let ret = ret
+                .as_ref()
+                .map(|r| format!(" -> {}", text_of(r, own)))
+                .unwrap_or_default();
+            let effects: Vec<&str> = effects.iter().map(|(e, _)| e.as_str()).collect();
+            let with = if effects.is_empty() {
+                String::new()
+            } else {
+                format!(" with {}", effects.join(", "))
+            };
+            format!("fn({}){ret}{with}", params.join(", "))
+        }
+    }
+}
+
 /// The impls of `src`, which names packages as `packages` says, each at `at`.
 fn written(src: &str, at: Span, packages: &[(&str, &str)]) -> Result<Vec<Item>, CompileError> {
     let mut tokens = crate::lexer::lex(src).map_err(|e| internal(at, src, e))?;
@@ -2388,16 +2531,16 @@ fn table_of(s: &StructDecl) -> Result<Option<(String, String)>, CompileError> {
     let columns = columns_of(s)?;
     let cols = columns_name(&s.name);
     let public = if s.public { "pub " } else { "" };
+    let names = name
+        .split('.')
+        .map(|n| format!("\"{}\"", literal(n)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // `as` does not call `table`, which the program may write in its place.
+    let table = format!("db.table_of([{names}], fn(of: db.Alias) -> {cols} {{ {columns} }})");
     Ok(Some((
         format!(
-            "{public}fn table() -> db.Table[{of}, {cols}] = db.table_of([{}], fn(of: db.Alias) -> {cols} {{ {columns} }})",
-            name.split('.')
-                .map(|n| format!("\"{}\"", literal(n)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ) + &format!(
-            "\n  {public}fn as(alias: String) -> {cols} = {}.table().columns(alias)",
-            s.name
+            "{public}fn table() -> db.Table[{of}, {cols}] = {table}\n  {public}fn as(alias: String) -> {cols} {{\n    let table: db.Table[{of}, {cols}] = {table}\n    table.columns(alias)\n  }}"
         ),
         marker,
     )))

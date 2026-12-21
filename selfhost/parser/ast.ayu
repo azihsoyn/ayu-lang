@@ -225,6 +225,10 @@ pub struct Owner {
   // Written `pub fn` in a type's own `impl` block: for other packages to
   // call. Never for a trait's methods, which are as public as the trait.
   public: Bool
+  // Written by a `derives`, not in the source. A function of a type's own
+  // `impl` that the program also writes is the program's (`yielded` in
+  // `selfhost/typeck/declare.ayu`).
+  derived: Bool
 }
 
 pub struct FnDecl {

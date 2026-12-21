@@ -504,6 +504,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
       required: o.required,
       impl_span: o.impl_span,
       public: o.public,
+      derived: o.derived,
     }
   })
   parser.FnDecl {

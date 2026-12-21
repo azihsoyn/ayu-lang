@@ -1066,7 +1066,7 @@ fn derive_expand(
         parse_tokens(moved, src)
       }
       match parsed {
-        Ok(p) => items = push_all(items, p.items),
+        Ok(p) => items = push_all(items, as_derived(p.items)),
         Err(e) => return fail(d.span, internal(e.message, src)),
       }
     }
@@ -1775,7 +1775,9 @@ fn table_of(d: StructDecl) -> Result[(String, String), ParseError] {
   let cols = columns_name(d.name)
   let names = name.split(".").map(fn(n: String) -> String { "\"${literal(n)}\"" })
   let public = if d.public { "pub " } else { "" }
-  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = db.table_of([${names.join(", ")}], fn(of: db.Alias) -> ${cols} { ${columns_of(d)?} })\n  ${public}fn as(alias: String) -> ${cols} = ${d.name}.table().columns(alias)", marker))
+  // `as` does not call `table`, which the program may write in its place.
+  let table = "db.table_of([${names.join(", ")}], fn(of: db.Alias) -> ${cols} { ${columns_of(d)?} })"
+  Ok(("${public}fn table() -> db.Table[${of}, ${cols}] = ${table}\n  ${public}fn as(alias: String) -> ${cols} {\n    let table: db.Table[${of}, ${cols}] = ${table}\n    table.columns(alias)\n  }", marker))
 }
 
 // `OrderColumns { id: db.column(of, "id"), ... }`: the columns of the table `of`.

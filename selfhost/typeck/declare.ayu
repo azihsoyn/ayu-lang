@@ -632,7 +632,42 @@ fn built_in_type(name: String) -> Bool =
     name == "String" || name == "Task" || name == "Chan" || name == "Option" || name == "Result" ||
     name == "Listener" || name == "Conn" || name == "Array" || name == "Bytes"
 
-pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
+// The declarations of `p`, with a function the program writes in place of one a
+// `derives` would.
+pub fn declare(p: parser.Program) -> Result[Globals, TypeError] = declare_items(yielded(p))
+
+// `p` without the functions a `derives` wrote in a type's own `impl` that the
+// program writes too, for that type and of that name. A trait's methods are not
+// given way: `impl Show for T` beside `derives Show` is an error.
+fn yielded(p: parser.Program) -> parser.Program {
+  var written: Map[String, Bool] = Map.new()
+  for it in p.items {
+    match own_fn(it) {
+      Some((key, derived)) => if !derived { written = written.insert(key, true) },
+      None => {},
+    }
+  }
+  let own = written
+  let kept = p.items.filter(fn(it: parser.Item) -> Bool {
+    match own_fn(it) {
+      Some((key, derived)) => !derived || own.get(key).is_none(),
+      None => true,
+    }
+  })
+  parser.Program { experimental: p.experimental, imports: p.imports, items: kept }
+}
+
+// A function of a type's own `impl`: by the package that defines it and
+// `Type.name`, and whether a `derives` wrote it.
+fn own_fn(it: parser.Item) -> Option[(String, Bool)] = match it {
+  parser.FnItem(f) => match f.owner {
+    Some(o) => if o.trait_name.is_none() { Some(("${f.package} ${f.name}", o.derived)) } else { None },
+    None => None,
+  },
+  _ => None,
+}
+
+fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
   var adts = builtin_adts()
   var type_names: Map[String, Int] = Map.new()
   var i = 0

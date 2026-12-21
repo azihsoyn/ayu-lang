@@ -136,7 +136,11 @@ pub const TUPLE_CASE: Rule = Rule {
     code: "L0018",
     name: "tuple_case",
 };
-pub const RULES: [Rule; 18] = [
+pub const DERIVE_REPLACED: Rule = Rule {
+    code: "L0019",
+    name: "derive_replaced",
+};
+pub const RULES: [Rule; 19] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -155,6 +159,7 @@ pub const RULES: [Rule; 18] = [
     BYTES_IN_TEXT,
     UNUSED_VALUE,
     TUPLE_CASE,
+    DERIVE_REPLACED,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -283,6 +288,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.bytes_in_text(f, &mut out);
         cx.unused_values(f, &mut out);
         cx.tuple_case(f, &mut out);
+        cx.derive_replaced(f, &mut out);
         if f.closure {
             continue;
         }
@@ -997,6 +1003,28 @@ impl Cx<'_> {
     /// name: a struct's fields have one, `p.0` and `p.1` do not. Reported at
     /// the parameter, once for each case: what `crate::lower_cases` made of
     /// the case reads it as `CaseValue`.
+    /// `derive_replaced`: a type's own function that is used in place of one a
+    /// `derives` writes, and has another type than that one: it was likely
+    /// written not knowing of the other, which a reader of the type (or of
+    /// SPEC) expects to be there.
+    fn derive_replaced(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        let base = base(&f.name);
+        let Some(gave) = self
+            .prog
+            .gave_way
+            .iter()
+            .find(|g| g.name == base && g.package == f.package)
+        else {
+            return;
+        };
+        let (ty, method) = base.split_once('.').unwrap_or(("", base));
+        let message = format!(
+            "`{ty}.{method}` is a name a `derives` of `{ty}` writes too, as `{}`: this one is used in its place, and the derived one is not there. Give this one another name, or `@allow(derive_replaced)` if it is meant to replace it",
+            gave.derived
+        );
+        out.extend(self.finding(f, DERIVE_REPLACED, f.span, message, None));
+    }
+
     fn tuple_case(&self, f: &TFunc, out: &mut Vec<Finding>) {
         let Some(of) = f.case_of.as_deref() else {
             return;

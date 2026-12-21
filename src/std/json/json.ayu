@@ -974,16 +974,16 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
         next = next + 2
       }
     }
-    var name = ""
-    var name_end = i
-    if known >= 0 && next > 0 {
-      name = like.at(next - 1).0
-      name_end = known
+    // (Given its value once: a first value given to a `var` is let go of where
+    // another is.)
+    var name_end = known
+    let name = if known >= 0 && next > 0 {
+      like.at(next - 1).0
     } else {
       // (Taken apart where it is read, as a value is.)
       let Text { text: read, next: end } = quoted(b, i + 1)?
-      name = read
       name_end = end
+      read
     }
     if known < 0 && same {
       same = false

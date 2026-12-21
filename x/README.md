@@ -242,6 +242,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `pg.count()`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
 | `db.expr(t"...")` | anything else SQL has, in any of these places, such as a computed column: `let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")`. Its type is what you say, and is not checked |
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
+| `insert(a).columns((a.id, a.total)).select(q)` | the rows of a query, whose types are the columns', in their order: `q` gives `(Int, Int)` rows here, or it does not compile. A column, or a tuple of two to six |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 

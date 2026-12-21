@@ -598,7 +598,8 @@ fn narrowing(s: parser.StructDecl, sources: List[parser.TypeExpr], origins: List
     i = i + 1
   }
   let src = "impl${params} ${t} {\n  fn from(${taken.to_list().join(", ")}) -> Self = ${s.name} { ${values.join(", ")} }\n}\n"
-  let items = parser.parse_at(src, s.span)?
+  // The program's own `from` is used in its place (`yielded`, in declare.ayu).
+  let items = parser.as_derived(parser.parse_at(src, s.span)?)
   Ok(items.map(fn(it: parser.Item) -> parser.Item {
     match it {
       parser.FnItem(f) => parser.FnItem(with_sources(f, sources)),

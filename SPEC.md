@@ -1315,8 +1315,18 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     false ran in 12 ms 1
     ```
 
-    A method of the same name written for the struct is an error, as two methods of one
-    name are, and `With` on an enum is refused: its values are made by constructors.
+    `With` on an enum is refused: its values are made by constructors.
+  - **What a `derives` writes gives way to what the program writes.** A function a
+    `derives` adds to the type itself (`with_<field>` above; `Order.table` and `Order.as`
+    of `derives Table`, `Branch.columns` of `derives Row`, `Billing.pool`; `from` of a
+    derived struct, below) is not written when the program writes one of that name for that
+    type: the program's is the type's, and calls reach it. There is no overloading (§6), so
+    the two are never both there. What a `derives` writes does not call such a function
+    of its own, so the program's does not change what the rest does. A trait's impl is not
+    given way: `impl Show for Card` beside `derives Show` is an error, as the methods of
+    a trait are written together (`eq` and `hash` must agree). Nor is a type that a
+    `derives` writes, `OrderColumns`. One of another type than the derived one is likely
+    written not knowing of it: `ayu lint` reports it (`derive_replaced`, §12.3).
 - *(later)* Trait objects; supertraits; associated types.
 
 **Derived structs** *(implemented)*. A struct can be declared as some of the fields of
@@ -6905,6 +6915,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0016 | `bytes_in_text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
   | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
   | L0018 | `tuple_case` | a test's `case` that takes a tuple (`case "x" (p: (String, Int))`): the case reads on its own, away from the `each case` that made the value, and `p.0`, `p.1` do not say what they are. Give it a struct, whose fields do (§12.2) | |
+  | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn with_a(self, label: String) -> String` beside `derives With`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

@@ -51,6 +51,21 @@ pub fn place(prog: &mut TProgram) {
     {
         return;
     }
+    // A `Secret` is wiped when it is freed, one object at a time: a region
+    // gives its memory back without that. A program that has one anywhere
+    // has no regions.
+    let mut named = Vec::new();
+    for f in &prog.funcs {
+        for t in f.params.iter().chain(&f.locals).chain([&f.ret]) {
+            adts_in(&prog.types, *t, &mut named);
+        }
+    }
+    if named
+        .iter()
+        .any(|&a| crate::codegen::secret_adt(&prog.adts, a))
+    {
+        return;
+    }
     let keeps = keeps(prog);
     let trees = trees(prog);
     let mut sites = 0;

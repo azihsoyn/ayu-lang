@@ -15255,8 +15255,13 @@ fn is_secret(types: &Types, adts: &[AdtDef], ty: Ty) -> bool {
     let TyKind::Adt(a, _) = types.kind(ty) else {
         return false;
     };
+    secret_adt(adts, *a)
+}
+
+/// Whether ADT `a` is the prelude's `Secret`.
+pub(crate) fn secret_adt(adts: &[AdtDef], a: usize) -> bool {
     let renamed = |name: &str| name.strip_prefix(crate::PRELUDE_PREFIX) == Some("Secret");
-    let name = &adts[*a].name;
+    let name = &adts[a].name;
     renamed(name) || (name == "Secret" && !adts.iter().any(|d| renamed(&d.name)))
 }
 

@@ -1377,6 +1377,19 @@ A query as a table that a statement calls `alias`: `(select ...) as "spent"`. (F
 library that writes statements: `T.as_table(None, db.queried(q, alias))` is its
 columns, for rows that are `T`s.)
 
+### changing
+
+```ayu fragment
+fn db.changing(q: db.Sql, alias: String) -> db.Alias
+```
+
+An `insert`, an `update` or a `delete` with `returning`, as a table that a statement
+calls `alias`: `"gone"` of `with "gone" as (delete ... returning ...)`. Postgres takes
+it only in the `with` of the statement, not of a query inside, so it is written
+there, wherever the statement has it, and runs once. (For a library that writes
+statements: `T.as_table(None, db.changing(q, alias))` is its columns, for rows that
+are `T`s.)
+
 ### named
 
 ```ayu fragment
@@ -1421,6 +1434,8 @@ select ...`. Where `q` has one of them as a table, also in a query inside it, th
 its name; and so in those after it in `tables`. Each is what `source()` gives for the
 columns of a query; one that is a table's is left out, as it has no query to write.
 One that `db.recursive` made is written as it is, and makes it `with recursive`.
+One that `db.changing` made is not written here: the statement's outermost `with`
+has it, as `statement_as` writes it.
 (For a library that writes statements.)
 
 ### Selected.columns

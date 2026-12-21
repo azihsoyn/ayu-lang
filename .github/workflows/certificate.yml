@@ -2,9 +2,10 @@ name: Change certificate
 
 # What a change to the standard packages or the benchmarks does, as evidence
 # in the run's summary: for each package changed, its API (`ayu compat`) and
-# its functions' behavior (`ayu diff`), and how fast the benchmarks of
-# `bench/` run before and after it. It reports; it fails only if it cannot
-# run. A branch is compared with where it left main.
+# its functions' behavior (`ayu diff`); the repository's programs and tests
+# run by the compiler before the change and the one after it; and how fast
+# the benchmarks of `bench/` run before and after it. It reports; it fails
+# only if it cannot run. A branch is compared with where it left main.
 on:
   # As CI: the `pull_request` event alone did not run for every PR.
   push:
@@ -56,23 +57,32 @@ jobs:
       - name: Install Z3 (for `ayu diff`)
         if: steps.changed.outputs.run == 'true'
         run: tools/z3/install.sh >> "$GITHUB_PATH"
+      - name: The compiler and the benchmarks' modules before the change
+        if: steps.changed.outputs.run == 'true'
+        # Built at the base, into one target directory: the builds after it
+        # compile only what the change touched.
+        run: |
+          bench/json/data/fetch.sh
+          git worktree add -q "$RUNNER_TEMP/base" "${{ steps.changed.outputs.base }}"
+          cp bench/json/data/*.json "$RUNNER_TEMP/base/bench/json/data/"
+          (cd "$RUNNER_TEMP/base" &&
+            export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" &&
+            cargo build --locked --release --bin ayu &&
+            cp "$CARGO_TARGET_DIR/release/ayu" "$RUNNER_TEMP/ayu-old" &&
+            cargo run --locked --release -p ayu-bench -- --save "$RUNNER_TEMP/saved")
       - name: API and behavior of the standard packages changed
         if: steps.changed.outputs.run == 'true'
         run: |
           cargo build --locked --release --bin ayu
           AYU="$PWD/target/release/ayu" sh tools/certificate/certificate.sh \
             "${{ steps.changed.outputs.base }}" >> "$GITHUB_STEP_SUMMARY"
-      - name: The benchmarks' modules before the change
+      - name: Programs run by both compilers
         if: steps.changed.outputs.run == 'true'
-        # Built by main's compiler, at the base, into one target directory: the
-        # build after it compiles only what the change touched.
+        # The examples, the tour, x/ and selfhost/, run and tested by the
+        # compiler before the change and the one after it.
         run: |
-          bench/json/data/fetch.sh
-          git worktree add -q "$RUNNER_TEMP/base" "${{ steps.changed.outputs.base }}"
-          cp bench/json/data/*.json "$RUNNER_TEMP/base/bench/json/data/"
-          (cd "$RUNNER_TEMP/base" &&
-            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" \
-              cargo run --locked --release -p ayu-bench -- --save "$RUNNER_TEMP/saved")
+          python3 tools/certificate/programs.py "$RUNNER_TEMP/ayu-old" "$PWD/target/release/ayu" \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Speed before and after
         if: steps.changed.outputs.run == 'true'
         # The two modules of each benchmark run in turn, so the runner's other

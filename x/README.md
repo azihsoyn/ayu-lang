@@ -300,6 +300,42 @@ pg.with(spent).select((c.plan, spent.orders)).from(c).join(spent, spent.customer
 are a struct's: the columns of a tuple have no names. A function that takes or gives one
 says `SpentColumns[db.Main]`. Its name must not be that of a table the statement has.
 
+**A query that has itself as a table** is a `with recursive`, as for the departments under
+one, in a tree. `Branch.as("tree")` is its name and its columns before it is said, and the
+query after `union_all` has it as a table:
+
+```ayu fragment
+struct Branch derives Row { id: Int, parent_id: Option[Int], name: String }
+
+let tree = Branch.as("tree")
+let first = pg.select(Branch.columns(id: d.id, parent_id: d.parent_id, name: d.name))
+  .from(d)
+  .where(d.id.eq(root))
+let next = pg.select(Branch.columns(id: c.id, parent_id: c.parent_id, name: c.name))
+  .from(c)
+  .join(tree, c.parent_id.same(tree.id.optional()))
+pg.with_recursive(tree, first.union_all(next)).select(tree.name).from(tree)
+// with recursive "tree" as ((select ...) union all (select ... join "tree" on ...)) select ...
+```
+
+Both queries' rows are `Branch`es, or it does not compile. Data with a loop in it, two
+departments each under the other, would never end, and `cycle` stops it where a row comes
+again. That row is there once more, marked:
+
+```ayu fragment
+let looped = pg.cycle_mark(tree.id, "is_cycle")
+pg.with_recursive(tree, first.union_all(next))
+  .cycle(tree.id, set: looped, using: "path")
+  .select(tree.name)
+  .from(tree)
+  .where(db.not(looped))
+// ... cycle "id" set "is_cycle" using "path" select ... where not ("tree"."is_cycle")
+```
+
+`with` and `with_recursive` follow each other, in any order: SQL says `recursive` once, for
+them all. A table's own struct, which derives `Table`, has the table's `as`; a query of its
+rows needs a struct that derives `Row` alone.
+
 **Functions over a window** give each row something of the rows beside it, which `over`
 says. The newest order of each customer is the one numbered 1, and a query is a table to
 choose by that:
@@ -376,12 +412,13 @@ found.order_by(o.id.asc()).rows(pool)
 
 **What its types do not find**, and the database does: a table whose columns are used and
 which is not joined, a required column an `insert` does not set, and a column that is
-neither grouped nor aggregated, a function of a window in a `where`, and `over` after what
-is not an aggregate. A null of a left join that is not read as an `Option` is
+neither grouped nor aggregated, a function of a window in a `where`, `over` after what
+is not an aggregate, and a `with recursive` whose query has itself as a table other than once
+after its `union`. A null of a left join that is not read as an `Option` is
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
+Not there yet: `search` of a `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
 with one in it, the tables a lock is of (`for update of`), `filter` and `exclude` of a window,
 and other databases' packages.
 

@@ -9834,7 +9834,9 @@ struct Line = Order pick(id, total) + Customer pick(email) derives Row
   library gives them for a query whose rows are `Spent`s (`db.queried(q, "spent")`). It is
   of the database of that query, `SpentColumns[db.Main]`; a table's own struct has the
   columns it has already. `db.with_queries` writes such queries once, before a statement
-  (SQL's `with`).
+  (SQL's `with`). A struct that derives `Row` and not `Table` also has `as`:
+  `Branch.as("tree")` is its columns where a statement calls a query `tree` that it has not
+  said yet (`db.named`), as one of a `with recursive` that has itself as a table.
 - A `select` takes a `db.Choice[T]`: a `db.Selected[T]`, one expression, or a tuple of two
   to six, `(o.id, o.total)`, whose rows are `(Int, Int)`.
 - What does not show in a type is whether a statement joins the tables its columns are of,

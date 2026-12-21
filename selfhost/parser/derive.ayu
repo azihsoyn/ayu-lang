@@ -1867,7 +1867,11 @@ fn row_table(d: StructDecl) -> Result[List[Item], ParseError] {
   let of = row_database()
   let cols = "${columns_name(d.name)}[${of}]"
   let source = "impl[${of}] db.Source[${of}] for ${cols} {\n  fn source(self) -> db.Sql = db.source_of(self.${first.name})\n}\n"
-  let impls = written(source + as_table(d, "[${of}]", of, cols, made), at, Map.new().insert("db", "std/db"))?
+  // `Branch.as("tree")`: the columns of a query that a statement has not said yet,
+  // which `with recursive` names.
+  let public = if d.public { "pub " } else { "" }
+  let named = "impl ${d.name} {\n  ${public}fn as[${of}](alias: String) -> ${cols} {\n    let of = db.named(alias)\n    ${made}\n  }\n}\n"
+  let impls = written(source + as_table(d, "[${of}]", of, cols, made) + named, at, Map.new().insert("db", "std/db"))?
   Ok(Cons(columns_struct(d, [of].to_list(), at), impls))
 }
 

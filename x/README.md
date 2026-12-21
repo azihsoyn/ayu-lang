@@ -382,7 +382,20 @@ pg.update(j)
 ```
 
 There are `for_update`, `for_no_key_update`, `for_share` and `for_key_share`, each alone or
-with `skip_locked` or `nowait`.
+with `skip_locked` or `nowait`. A lock is of the rows of every table the query has, unless
+`of` says which:
+
+```ayu fragment
+pg.select((o.id, c.plan)).from(o).join(c, o.customer_id.same(c.id)).for_update().of(o)
+// ... for update of "o": the customers are not locked
+
+// Each table as strongly as it needs, and one after another.
+both.for_update().of(o).skip_locked().for_share().of(c)
+// ... for update of "o" skip locked for share of "c"
+```
+
+So a `left_join`'s table, whose rows may be null and which Postgres does not lock, is left
+out of it.
 
 **A row that may be there.** `Customer.as("excluded")` is what was to be inserted, as SQL
 calls it:
@@ -413,13 +426,13 @@ found.order_by(o.id.asc()).rows(pool)
 **What its types do not find**, and the database does: a table whose columns are used and
 which is not joined, a required column an `insert` does not set, and a column that is
 neither grouped nor aggregated, a function of a window in a `where`, `over` after what
-is not an aggregate, and a `with recursive` whose query has itself as a table other than once
-after its `union`. A null of a left join that is not read as an `Option` is
+is not an aggregate, a `with recursive` whose query has itself as a table other than once
+after its `union`, and a lock `of` a table the query does not have. A null of a left join that is not read as an `Option` is
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
 Not there yet: `search` of a `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
-with one in it, the tables a lock is of (`for update of`), `filter` and `exclude` of a window,
+with one in it, `filter` and `exclude` of a window,
 and other databases' packages.
 
 ## pggen

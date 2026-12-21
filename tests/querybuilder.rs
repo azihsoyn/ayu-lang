@@ -307,6 +307,20 @@ fn mistakes_do_not_compile() {
             "type mismatch: expected Int, found String",
         ),
         (
+            "an insert of a query whose columns are of other types",
+            changes(
+                "pg.insert(o).columns((o.customer_id, o.total)).select(pg.select((o.id, o.note)).from(o))",
+            ),
+            "type pg.Query[std/db.Main, (Int, Option[String])] does not implement trait 'pg.Part[std/db.Main, (Int, Int)]'",
+        ),
+        (
+            "an insert of a query of fewer columns",
+            changes(
+                "pg.insert(o).columns((o.customer_id, o.total)).select(pg.select(o.id).from(o))",
+            ),
+            "type pg.Query[std/db.Main, Int] does not implement trait 'pg.Part[std/db.Main, (Int, Int)]'",
+        ),
+        (
             "a function of Postgres given a type it does not take",
             of(
                 "Array[Decimal]",
@@ -370,6 +384,7 @@ fn statements_run_by_postgres() {
             "by what was selected 3:40 2:20, of 4, some [1, 2]",
             "locked 1, skipped to 2, at once true, shared [1]",
             "of the orders: customers free true, the order held true, a left join refused true, of its own table [1]",
+            "copied [40]",
             "taken [1], undone true",
             "spent 1=3/40 2=1/5, the same with true, over the mean [1], dear [(3, \"pro\")], both 4",
             "newest 1:3 2:4",
@@ -601,6 +616,10 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let refused = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { lefts.for_update().rows(tx) }).is_err()
   let own = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[Array[Int], db.Error] with Db { lefts.for_update().of(o).rows(tx) })?
   print("${alone}, a left join refused ${refused}, of its own table ${own}")
+  // Rows of a query inserted, as many as it gives.
+  let copied = pg.insert(o).columns((o.customer_id, o.total, o.note)).select(pg.select((o.customer_id, o.total, o.note)).from(o).where(o.total.ge(40))).returning(o.total).rows(pool)?
+  let _ = pg.delete(o).where(o.id.in(pg.select(o.id).from(o).order_by(o.id.desc()).limit(copied.len()))).run(pool)?
+  print("copied ${copied}")
   let taken = pg.update(o).set([o.note.to(Some("taken"))]).where(o.id.in(next.for_update().skip_locked())).returning(o.id).rows(pool)?
   let back = pg.update(o).set([o.note.to(None)]).where(o.id.in(taken)).run(pool)?
   print("taken ${taken}, undone ${back == 1}")

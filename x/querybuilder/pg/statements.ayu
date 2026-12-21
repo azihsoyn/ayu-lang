@@ -463,6 +463,58 @@ impl[D] Insert[D] {
   /// A column that a row does not set has its default; one that has none and may
   /// not be null is the database's error. With no rows nothing is sent.
   pub fn values(self, rows: Array[Array[db.Assignment]]) -> Inserting[D] = Inserting { head: inserted(self.table, rows) }
+  /// The columns that the rows of a query set: `insert(a).columns((a.id, a.total))`,
+  /// and then `.select(q)`. A column, or a tuple of two to six, of the table.
+  pub fn columns[T, K: Targets[T]](self, of: K) -> InsertColumns[D, T] = InsertColumns {
+    table: self.table, columns: db.join(of.targets(), between: t", "),
+  }
+}
+
+/// An `insert` that says the columns it sets, and not yet the query whose rows they are.
+pub opaque struct InsertColumns[D, T] {
+  table: db.Sql
+  columns: db.Sql
+}
+
+impl[D, T] InsertColumns[D, T] {
+  /// `insert into "archive" ("id", "total") select ...`: the rows of a query, each a `T`
+  /// as the columns are, in their order: `(Int, Int)` for `(a.id, a.total)`. So a
+  /// query of other types, or of another number of columns, does not compile. A
+  /// column of the table that may be null takes an `Option`, which `optional()` makes.
+  pub fn select[Q: Part[D, T]](self, query: Q) -> Inserting[D] = Inserting {
+    head: Some(t"insert into ${self.table} (${self.columns}) ${query.part()}"),
+  }
+}
+
+/// The columns an `insert` sets from a query: one, or a tuple of two to six, whose
+/// values are `T`.
+pub trait Targets[T] {
+  /// Each column's name, without its table's.
+  fn targets(self) -> Array[db.Sql]
+}
+
+impl[A] Targets[A] for db.Expr[A] {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self)]
+}
+
+impl[A, B] Targets[(A, B)] for (db.Expr[A], db.Expr[B]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
+}
+
+impl[A, B, C] Targets[(A, B, C)] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
+}
+
+impl[A, B, C, E] Targets[(A, B, C, E)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
+}
+
+impl[A, B, C, E, F] Targets[(A, B, C, E, F)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E], db.Expr[F]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4)]
+}
+
+impl[A, B, C, E, F, G] Targets[(A, B, C, E, F, G)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E], db.Expr[F], db.Expr[G]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4), db.bare(self.5)]
 }
 
 impl[D] Inserting[D] {

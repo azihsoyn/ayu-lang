@@ -340,6 +340,20 @@ test "rows that are locked" {
   )
 }
 
+test "an insert of the rows of a query" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let dear = pg.select((o.customer_id, o.total)).from(o).where(o.total.gt(100))
+  assert_eq(
+    maybe_written(pg.insert(o).columns((o.customer_id, o.total)).select(dear).sql())
+    "insert into orders as o (customer_id, total) select o.customer_id as c0, o.total as c1 from orders as o where ((o.total > $1)) [100]"
+  )
+  // One column, from queries put together, and a column that may be null.
+  let plans = pg.select(c.plan).from(c).union(pg.select(c.plan).from(c))
+  assert(maybe_written(pg.insert(c).columns(c.plan).select(plans).sql()).starts_with("insert into crm.customers as c (plan) (select c.plan"))
+  let notes = pg.select((o.id, o.note)).from(o)
+  assert(maybe_written(pg.insert(o).columns((o.customer_id, o.note)).select(notes).returning(o.id).sql()).ends_with("from orders as o returning o.id as c0"))
+}
+
 test "the tables a lock is of" {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   let both = pg.select((o.id, c.plan)).from(o).join(c, o.customer_id.same(c.id))

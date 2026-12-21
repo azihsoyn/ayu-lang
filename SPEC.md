@@ -6778,8 +6778,11 @@ test "reads config" with Fs {          // tests declare their capabilities too
 
   - A type is given to a test by the prelude's `Arbitrary`: `fn arbitrary() -> Self`
     makes a value, and `fn written(self) -> String` writes it as a program would. `Int`,
-    `Float`, `Float32`, `Bool`, `Char`, `String`, `Array`, `List`, `Option`, `Result` and tuples of
-    two or three have it; a program writes it for its own types, from those. Not having
+    `Float`, `Float32`, `Bool`, `Char`, `String`, `Bytes`, `Array`, `List`, `Option`, `Result` and tuples of
+    two or three have it; a program writes it for its own types, from those. `Bytes` are
+    mostly printable ASCII, the text a reader of bytes is given, and now and then any
+    byte; they are written `"GET /".to_bytes()`, or, when they are not UTF-8,
+    `Bytes.new().push(128)`, as there is no literal of bytes. Not having
     it is an error at the input: ``a `for` test's inputs are made from their types, and
     P does not implement 'Arbitrary', which says how``.
   - Values are made of choices the runner gives, numbers from 0 up, and 0 makes the

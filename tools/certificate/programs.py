@@ -7,8 +7,9 @@ Each example and lesson of the tour is run (`ayu run`), and the tests of the
 examples, the tour, `x/` and `selfhost/` (`ayu test --json`), once by each
 compiler: a change to a standard package or to the compiler that changes what
 one of them prints, or a test's result, shows here. A program whose output
-differs is run by the old compiler up to three times more: one that differs
-from itself (the time, random numbers) is not compared. Each test's `work`, the instructions
+differs is not compared if it spawns tasks (their order is the system's), or
+if it differs from itself in up to three runs more by the old compiler (the
+time, random numbers). Each test's `work`, the instructions
 it ran, is counted too: unlike a time, it is the same at each run.
 
 Writes Markdown (for a job summary) to stdout; exits with 0 unless a
@@ -83,11 +84,16 @@ def main():
     old, new = sys.argv[1], sys.argv[2]
     runs, tests = programs()
 
-    same_runs, different_runs, varying = 0, [], []
+    same_runs, different_runs, varying, concurrent = 0, [], [], []
     for f in runs:
         o, n = run([old, "run", f]), run([new, "run", f])
         if o == n:
             same_runs += 1
+        # Tasks run on threads, in the order the system gives them, which a
+        # few runs more on one machine need not show (tour/23 printed in one
+        # order on a laptop each time and in the other on a CI runner).
+        elif "spawn " in Path(f).read_text(errors="replace"):
+            concurrent.append(f)
         # Up to three runs more: a die shows the same face twice one time
         # in six, three times more one in 216.
         elif any(run([old, "run", f]) != o for _ in range(3)):
@@ -121,14 +127,18 @@ def main():
     print("### Programs run by both compilers")
     print()
     print(f"**Runs** (`ayu run`): {same_runs} print the same, {len(different_runs)} differ, "
-          f"{len(varying)} differ from run to run (not compared)")
+          f"{len(varying) + len(concurrent)} not compared")
     if different_runs:
         print()
         for f, what in different_runs:
             print(f"- `{f}`: {what}")
     if varying:
         print()
-        print("Not compared: " + ", ".join(f"`{f}`" for f in varying))
+        print("Not compared, as they differ from run to run: " + ", ".join(f"`{f}`" for f in varying))
+    if concurrent:
+        print()
+        print("Not compared, as they run tasks at once, in an order that may differ: "
+              + ", ".join(f"`{f}`" for f in concurrent))
     print()
     print(f"**Tests** (`ayu test`): {same_tests} with the same result and output, {len(different_tests)} changed")
     if different_tests:

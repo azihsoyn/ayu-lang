@@ -3255,6 +3255,11 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - Only what changed is printed, then a count; `--all` prints every function, and `--json`
     gives a list of `{"function", "change", ...}` with `arguments`, `old` and `new` for
     `different`. The old version is read with `git archive`.
+  - A standard package is compared by its directory in the compiler's source
+    (`ayu diff <rev> src/std/json`): each version is the package as a program that imports it
+    would have it, with the standard packages it imports of that same version, read from
+    `src/std` rather than from the compiler. So a change to the standard library is checked
+    before a compiler with it is built.
 - **API compatibility.** `ayu compat [<old-rev> [<new-rev>]] [<program>]` says whether the
   public API (the main package's `pub` items) still serves the callers written against an
   old version, and which version bump the changes need. Where `ayu diff` asks whether

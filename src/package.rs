@@ -58,6 +58,7 @@ pub fn load_versioned(
         stack: Vec::new(),
         names_pii: false,
         items: Vec::new(),
+        std_root: None,
     };
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", main, &sources)?;
@@ -121,7 +122,19 @@ pub fn load_text(src: &str) -> Result<Program, CompileError> {
 /// [`load_text`], with the source files (`<text>`, then those of the
 /// packages it imports) put in `files`.
 pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, CompileError> {
+    load_text_with(src, files, None)
+}
+
+/// [`load_text_into`], with the standard packages read from `std_root`
+/// (`<std_root>/json/json.ayu` for `std/json`) instead of those built into
+/// the compiler: `ayu diff` reads them so from an older revision.
+pub fn load_text_with(
+    src: &str,
+    files: &mut Vec<PathBuf>,
+    std_root: Option<&Path>,
+) -> Result<Program, CompileError> {
     let mut loader = Loader {
+        std_root: std_root.map(Path::to_path_buf),
         root: PathBuf::new(),
         modules: Vec::new(),
         deps: Vec::new(),
@@ -228,6 +241,9 @@ struct Loader<'a> {
     /// program may show one (see `pii_mark`).
     names_pii: bool,
     items: Vec<Item>,
+    /// Where the standard packages are read from, when not from the
+    /// compiler: see [`load_text_with`].
+    std_root: Option<PathBuf>,
 }
 
 impl Loader<'_> {
@@ -319,10 +335,18 @@ impl Loader<'_> {
                     ),
                 ));
             };
-            let sources: Vec<(PathBuf, String)> = files
-                .iter()
-                .map(|(f, text)| (PathBuf::from(format!("<std>/{name}/{f}")), text.to_string()))
-                .collect();
+            let sources: Vec<(PathBuf, String)> = match &self.std_root {
+                Some(root) => {
+                    let file = root.join(name).join(format!("{name}.ayu"));
+                    let text = std::fs::read_to_string(&file)
+                        .map_err(|e| CompileError::new(at, format!("{}: {e}", file.display())))?;
+                    vec![(PathBuf::from(format!("<std>/{name}/{name}.ayu")), text)]
+                }
+                None => files
+                    .iter()
+                    .map(|(f, text)| (PathBuf::from(format!("<std>/{name}/{f}")), text.to_string()))
+                    .collect(),
+            };
             return self.package(path, "", lang_version::CURRENT, &sources);
         }
         if self.text {

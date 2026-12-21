@@ -664,6 +664,22 @@ pub enum Relation {
 /// compared on its own), so for recursion this is partial equivalence.
 /// `Int` is a mathematical integer here: whether either overflows is for
 /// `--verify`.
+/// The least and greatest element of the array sorts either version keeps a
+/// range of (see `Cx::range`), declared once for both.
+fn range_decls(a: &Cx, b: &Cx) -> String {
+    let sorts: BTreeSet<String> = a
+        .ranged
+        .borrow()
+        .iter()
+        .chain(b.ranged.borrow().iter())
+        .cloned()
+        .collect();
+    sorts
+        .iter()
+        .map(|s| format!("(declare-fun lo_{s} ({s}) Int)\n(declare-fun hi_{s} ({s}) Int)\n"))
+        .collect()
+}
+
 pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<Relation, String> {
     let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
     let (to, tn) = (
@@ -711,6 +727,7 @@ pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<
         script += &format!("(declare-sort {sort} 0)\n");
     }
     script += &datatypes;
+    script += &range_decls(&a, &b);
     let mut seen = BTreeSet::new();
     for d in a.decls.iter().chain(&b.decls) {
         if seen.insert(d.clone()) {
@@ -865,6 +882,7 @@ pub fn contracts(
         preamble += &format!("(declare-sort {sort} 0)\n");
     }
     preamble += &datatypes;
+    preamble += &range_decls(&a, &b);
     let mut seen = BTreeSet::new();
     for d in a.decls.iter().chain(&b.decls) {
         if seen.insert(d.clone()) {
@@ -1571,8 +1589,10 @@ impl<'p> Cx<'p> {
         let term = match op {
             ArrayOp::New => {
                 // A literal's elements follow the capacity: each stored at
-                // its index.
-                let mut elems = self.declare(&format!("(Array Int {elem_sort})"));
+                // its index. Past its length nothing can be read, so every
+                // literal starts from one array of the sort, and two versions
+                // that make the same literal make the same term (`ayu diff`).
+                let mut elems = self.unset_elements(&elem_sort);
                 for k in 1..terms.len() {
                     elems = format!("(store {elems} {} {})", k - 1, value(k));
                 }
@@ -2044,6 +2064,19 @@ impl<'p> Cx<'p> {
             parts.push(t);
             format!("(and {})", parts.join(" "))
         }))
+    }
+
+    /// The elements of an array past its length, which no program reads: one
+    /// constant for each element sort, named alike in both versions that
+    /// `ayu diff` relates, so that it is declared once and shared.
+    fn unset_elements(&mut self, elem_sort: &str) -> String {
+        let sort = format!("(Array Int {elem_sort})");
+        let n = format!("|unset {sort}|");
+        let decl = format!("(declare-const {n} {sort})");
+        if !self.decls.contains(&decl) {
+            self.decls.push(decl);
+        }
+        n
     }
 
     fn declare(&mut self, sort: &str) -> String {

@@ -256,6 +256,22 @@ pub fn check_std(
     })
 }
 
+/// [`check_std`], with the standard packages read from `std_root`, a
+/// directory laid out as `src/std` (`json/json.ayu`): an older version of
+/// them, for `ayu diff`.
+pub fn check_std_from(
+    path: &str,
+    std_root: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let program =
+            package::load_text_with(&format!("import {path:?}\n"), files, Some(std_root))?;
+        check_program(program, mode, files, Default::default())
+    })
+}
+
 /// [`check_path`], letting `before` change the typed program before the
 /// Perceus pass (which plans memory for exactly the code that remains):
 /// `ayu build --verify` drops proved checks there.

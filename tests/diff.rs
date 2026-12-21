@@ -242,6 +242,77 @@ pub fn main() -> Int = trimmed(\" a\") + label(1).len() + sum_to(3)
 }
 
 #[test]
+fn the_same_array_literal_is_the_same_value() {
+    if !has_z3() {
+        return;
+    }
+    // `size` is a call: compared on its own, and the same function of its
+    // argument in both versions. The literals must then be the same term,
+    // elements past their length included, and the range kept of an
+    // `Array[Int]` literal must be declared.
+    let src = "
+fn size(xs: Array[Int]) -> Int = xs.len()
+fn none() -> Int = size([])
+fn two() -> Int = size([1, 2])
+pub fn main() -> Int = none() + two()
+";
+    let cs = changes(src, src);
+    assert_eq!(of(&cs, "none"), Change::Same, "{cs:?}");
+    assert_eq!(of(&cs, "two"), Change::Same, "{cs:?}");
+}
+
+#[test]
+fn a_standard_package_is_compared_with_its_older_version() {
+    if !has_z3() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("ayu-diff-std-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pkg = dir.join("src").join("std").join("base64");
+    std::fs::create_dir_all(&pkg).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.com")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.com")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    // The package as the compiler has it, with a function it does not have:
+    // found different only if the older version is read from the revision.
+    let (_, text) = ayu::package::std_files("std/base64").unwrap()[0];
+    let file = pkg.join("base64.ayu");
+    std::fs::write(&file, format!("{text}\nfn probe(x: Int) -> Int = x\n")).unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    std::fs::write(&file, format!("{text}\nfn probe(x: Int) -> Int = x + 1\n")).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["diff", "HEAD", "src/std/base64"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stdout.contains("different: 'std/base64:probe' when x = "),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("diff HEAD..working tree: 1 different"),
+        "{stdout}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn provenance_is_not_behavior() {
     if !has_z3() {
         return;

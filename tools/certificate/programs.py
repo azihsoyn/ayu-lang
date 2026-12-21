@@ -7,8 +7,8 @@ Each example and lesson of the tour is run (`ayu run`), and the tests of the
 examples, the tour, `x/` and `selfhost/` (`ayu test --json`), once by each
 compiler: a change to a standard package or to the compiler that changes what
 one of them prints, or a test's result, shows here. A program whose output
-differs is run by the old compiler again: one that differs from itself (the
-time, random numbers) is not compared. Each test's `work`, the instructions
+differs is run by the old compiler up to three times more: one that differs
+from itself (the time, random numbers) is not compared. Each test's `work`, the instructions
 it ran, is counted too: unlike a time, it is the same at each run.
 
 Writes Markdown (for a job summary) to stdout; exits with 0 unless a
@@ -88,7 +88,9 @@ def main():
         o, n = run([old, "run", f]), run([new, "run", f])
         if o == n:
             same_runs += 1
-        elif run([old, "run", f]) != o:
+        # Up to three runs more: a die shows the same face twice one time
+        # in six, three times more one in 216.
+        elif any(run([old, "run", f]) != o for _ in range(3)):
             varying.append(f)
         else:
             different_runs.append((f, first_difference(o[1], n[1]) if o[0] == n[0] else

@@ -401,6 +401,7 @@ fn statements_run_by_postgres() {
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
             "missing a required column: true",
+            "moved [40], the statement read none, after it seen",
         ],
         "{err}"
     );
@@ -412,6 +413,7 @@ struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: O
 struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 struct Branch derives Row { id: Int, parent_id: Option[Int], name: String }
+struct Moved = Order pick(id, customer_id, total, note) derives Row
 
 fn ids(pool: db.Pool[db.Main], f: fn(OrderColumns) -> db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db {
   let o = Order.as("o")
@@ -653,6 +655,19 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("there: nothing ${kept}, updated ${updated.map(fn((id, plan)) -> String { "${id}=${plan}" }).join(" ")}, new ${added}")
   let missing = pg.insert(o).values([[o.total.to(1)]]).run(pool)
   print("missing a required column: ${missing.is_err()}")
+  // A change as a table of the statement: an order moved to a new row by one statement.
+  let someone = pg.select(c.id).from(c).order_by(c.id.asc()).limit(1).one(pool)?
+  let _ = pg.insert(o).values([[o.customer_id.to(someone), o.total.to(40)]]).run(pool)?
+  let last = pg.select(o.id).from(o).order_by(o.id.desc()).limit(1)
+  let gone = pg.delete(o).where(o.id.in(last)).returning(Moved.columns(o)).as("gone")
+  let moved = pg.with(gone).insert(o).columns((o.customer_id, o.total, o.note)).select(pg.select((gone.customer_id, gone.total, gone.note)).from(gone)).returning(o.total).rows(pool)?
+  // One in a query inside, not in `with`: it runs, and the statement reads the rows as they were.
+  let noted = pg.update(o).set([o.note.to(Some("seen"))]).where(o.id.in(last)).returning(Moved.columns(o)).as("noted")
+  let before = pg.select(o.note).from(o).where(o.id.in(pg.select(noted.id).from(noted))).rows(pool)?
+  let after = pg.select(o.note).from(o).where(o.id.in(last)).rows(pool)?
+  let _ = pg.update(o).set([o.note.to(before.get(0).unwrap_or(None))]).where(o.id.in(last)).run(pool)?
+  let shown = fn(notes: Array[Option[String]]) -> String { notes.map(fn(n: Option[String]) -> String { n.unwrap_or("none") }).join(" ") }
+  print("moved ${moved}, the statement read ${shown(before)}, after it ${shown(after)}")
   let _ = pool.run(t"drop table ayu_qb_orders")?
   let _ = pool.run(t"drop table ayu_qb_customers")?
   Ok(())

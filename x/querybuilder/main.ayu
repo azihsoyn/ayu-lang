@@ -57,6 +57,12 @@ struct Spent derives Row {
   orders: Int
 }
 
+// An order that a change gave back: a table of the statement it is in.
+struct Moved derives Row {
+  id: Int
+  total: Int
+}
+
 fn orders_of(tenant: Int) -> pg.Query[db.Main, Line] {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   pg.select(Line.columns(o, c))
@@ -352,6 +358,33 @@ test "an insert of the rows of a query" {
   assert(maybe_written(pg.insert(c).columns(c.plan).select(plans).sql()).starts_with("insert into crm.customers as c (plan) (select c.plan"))
   let notes = pg.select((o.id, o.note)).from(o)
   assert(maybe_written(pg.insert(o).columns((o.customer_id, o.note)).select(notes).returning(o.id).sql()).ends_with("from orders as o returning o.id as c0"))
+}
+
+test "a change as a table of the statement" {
+  let o = Order.as("o")
+  let gone = pg.delete(o).where(o.total.lt(10)).returning(Moved.columns(id: o.id, total: o.total)).as("gone")
+  let move = pg.with(gone).insert(o).columns((o.id, o.total)).select(pg.select((gone.id, gone.total)).from(gone))
+  let moved = "with gone as (delete from orders as o where ((o.total < $1)) returning o.id as id, o.total as total) insert into orders as o (id, total) select gone.id as c0, gone.total as c1 from gone [10]"
+  assert_eq(maybe_written(move.sql()), moved)
+  // Not in `with`, it is there all the same: Postgres takes it nowhere else.
+  assert_eq(maybe_written(pg.insert(o).columns((o.id, o.total)).select(pg.select((gone.id, gone.total)).from(gone)).sql()), moved)
+  // Nor in a query inside, which has its own `with`; and it is there once.
+  let s = spent(5)
+  let inside = pg.with(s).select(Moved.columns(id: gone.id, total: s.orders)).from(gone).join(s, s.customer_id.same(gone.id)).as("inside")
+  let q = pg.select(inside.id).from(inside).join(gone, gone.id.same(inside.id))
+  assert(written(q.sql()).starts_with("with gone as (delete from orders as o where ((o.total < $1)) returning o.id as id, o.total as total) select inside.id as c0 from (with spent as (select"))
+  assert_eq(written(q.sql()).split("delete").len(), 2)
+  // Beside a `with recursive`, which stays first.
+  let tree = Branch.as("tree")
+  let d = Department.as("d")
+  let first = pg.select(Branch.columns(id: d.id, parent_id: d.parent_id, name: d.name)).from(d).where(d.parent_id.is_null())
+  let next = pg.select(Branch.columns(id: d.id, parent_id: d.parent_id, name: d.name)).from(d).join(tree, d.parent_id.same(tree.id.optional()))
+  let both = pg.with_recursive(tree, first.union_all(next)).select(tree.id).from(tree).join(gone, gone.id.same(tree.id))
+  assert(written(both.sql()).starts_with("with recursive gone as (delete from orders"))
+  assert(written(both.sql()).contains("returning o.id as id, o.total as total), tree as ((select"))
+  // A change that has nothing to do is a query of no rows.
+  let none = pg.update(o).set([]).every_row().returning(Moved.columns(id: o.id, total: o.total)).as("none")
+  assert_eq(written(pg.select(none.id).from(none).sql()), "select none.id as c0 from (select o.id as id, o.total as total from orders as o where false) as none")
 }
 
 test "the tables a lock is of" {

@@ -412,6 +412,12 @@ enum Kind {
   // A query that has itself as a table: its name as `db.named` gives it, the query, and
   // what is after it (`cycle ...`).
   Recursive(Sql, Sql, Sql)
+  // An `insert`, an `update` or a `delete` as a table, and what the statement calls it:
+  // written by its name alone, and itself in the statement's outermost `with`, the one
+  // place Postgres takes it.
+  Changing(Sql, String)
+  // `with`, or `with recursive`; the queries before the statement, joined; the statement.
+  With(Sql, Sql, Sql)
 }
 
 /// A parameter's value, as a driver is given it.
@@ -651,7 +657,7 @@ fn statement(q: Sql) -> Statement = statement_as(q, numbered, in_quotes)
 /// `name` writes a name (`db.ident`) as the database quotes one. A value is
 /// never in the text: it is in `params`.
 pub fn statement_as(q: Sql, placeholder: fn(Int) -> String, name: fn(String) -> String) -> Statement {
-  let d = written(q, Draft { text: [], params: [], count: 0 }, placeholder, name)
+  let d = written(hoisted(q), Draft { text: [], params: [], count: 0 }, placeholder, name)
   Statement { text: d.text.join(""), params: d.params }
 }
 
@@ -706,12 +712,81 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
             params = d.params
             count = d.count
           }
+          Changing(_, alias) => {
+            text = text.push(name(alias))
+          }
+          With(word, heads, body) => {
+            let d = written(t"${word} ${heads} ${body}", Draft { text: text, params: params, count: count }, placeholder, name)
+            text = d.text
+            params = d.params
+            count = d.count
+          }
         }
       }
       None => {}
     }
   }
   Draft { text: text, params: params, count: count }
+}
+
+// `q` with each change that it has as a table (`Changing`) in its outermost `with`, in
+// the order it is first met, one that another has as a table before that one. Postgres
+// takes a change as a table there and nowhere else, and runs it once wherever the
+// statement has it, so this is what `q` means.
+fn hoisted(q: Sql) -> Sql {
+  let found = changes(q, [])
+  if found.is_empty() {
+    return q
+  }
+  let heads = join(found.map(fn(c: Changed) -> Sql { t"${ident(c.alias)} as (${c.statement})" }), between: t", ")
+  match outer_with(q) {
+    Some(w) => Sql { pieces: ["", ""], parts: [Part { kind: With(w.word, t"${heads}, ${w.heads}", w.body) }] }
+    None => Sql { pieces: ["", ""], parts: [Part { kind: With(t"with", heads, q) }] }
+  }
+}
+
+// A change as a table: what the statement calls it, and the change.
+struct Changed {
+  alias: String
+  statement: Sql
+  // What tells it from another (`called`).
+  key: String
+}
+
+// The `with` that `q` is, if it is one.
+struct Outer {
+  word: Sql
+  heads: Sql
+  body: Sql
+}
+
+fn outer_with(q: Sql) -> Option[Outer] = if q.pieces.all(fn(p: String) -> Bool { p == "" }) {
+  match q.parts {
+    [Part { kind: With(word, heads, body) }] => Some(Outer { word: word, heads: heads, body: body })
+    _ => None
+  }
+} else {
+  None
+}
+
+// `so_far` and the changes `q` has as tables, each once, one inside another first.
+fn changes(q: Sql, so_far: Array[Changed]) -> Array[Changed] {
+  var found = so_far
+  for part in q.parts {
+    found = match part.kind {
+      Piece(inner) => changes(inner, found)
+      Queried(inner, _) => changes(inner, found)
+      Recursive(_, inner, _) => changes(inner, found)
+      With(_, heads, body) => changes(body, changes(heads, found))
+      Changing(inner, alias) => {
+        let key = called(inner, alias)
+        let before = changes(inner, found)
+        if before.any(fn(c: Changed) -> Bool { c.key == key }) { before } else { before.push(Changed { alias: alias, statement: inner, key: key }) }
+      }
+      _ => found
+    }
+  }
+  found
 }
 
 // The parameters as the driver reads them: a JSON array of tagged values.
@@ -1240,6 +1315,7 @@ pub trait Source[D] {
 pub fn called_in(source: Sql) -> Sql = match source.parts.last() {
   Some(Part { kind: Name(alias) }) => t"${ident(alias)}"
   Some(Part { kind: Queried(_, alias) }) => t"${ident(alias)}"
+  Some(Part { kind: Changing(_, alias) }) => t"${ident(alias)}"
   _ => source
 }
 
@@ -1264,6 +1340,17 @@ pub trait AsTable[D, C] {
 pub fn queried(q: Sql, alias: String) -> Alias = Alias {
   name: ident(alias)
   source: Sql { pieces: ["", ""], parts: [Part { kind: Queried(q, alias) }] }
+}
+
+/// An `insert`, an `update` or a `delete` with `returning`, as a table that a statement
+/// calls `alias`: `"gone"` of `with "gone" as (delete ... returning ...)`. Postgres takes
+/// it only in the `with` of the statement, not of a query inside, so it is written
+/// there, wherever the statement has it, and runs once. (For a library that writes
+/// statements: `T.as_table(None, db.changing(q, alias))` is its columns, for rows that
+/// are `T`s.)
+pub fn changing(q: Sql, alias: String) -> Alias = Alias {
+  name: ident(alias)
+  source: Sql { pieces: ["", ""], parts: [Part { kind: Changing(q, alias) }] }
 }
 
 /// A table of the name `alias` alone, which a statement has not said yet: the
@@ -1292,6 +1379,8 @@ pub fn next_to[V, W](beside: Expr[V], name: String) -> Expr[W] = match beside.co
 /// its name; and so in those after it in `tables`. Each is what `source()` gives for the
 /// columns of a query; one that is a table's is left out, as it has no query to write.
 /// One that `db.recursive` made is written as it is, and makes it `with recursive`.
+/// One that `db.changing` made is not written here: the statement's outermost `with`
+/// has it, as `statement_as` writes it.
 /// (For a library that writes statements.)
 pub fn with_queries(tables: Array[Sql], q: Sql) -> Sql {
   var named: Map[String, Bool] = Map.new()
@@ -1311,7 +1400,7 @@ pub fn with_queries(tables: Array[Sql], q: Sql) -> Sql {
     }
   }
   let word: Sql = if recursive { t"with recursive" } else { t"with" }
-  if heads.is_empty() { q } else { t"${word} ${join(heads, between: t", ")} ${by_name(q, named)}" }
+  if heads.is_empty() { q } else { Sql { pieces: ["", ""], parts: [Part { kind: With(word, join(heads, between: t", "), by_name(q, named)) }] } }
 }
 
 // What tells one query used as a table from another: its name, its text, and the values
@@ -1329,6 +1418,7 @@ fn by_name(q: Sql, names: Map[String, Bool]) -> Sql = Sql {
     match p.kind {
       Piece(inner) => Part { kind: Piece(by_name(inner, names)) }
       Queried(inner, alias) => if names.get(called(inner, alias)).is_some() { Part { kind: Name(alias) } } else { Part { kind: Queried(by_name(inner, names), alias) } }
+      With(word, heads, body) => Part { kind: With(word, by_name(heads, names), by_name(body, names)) }
       _ => p
     }
   })

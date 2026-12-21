@@ -337,6 +337,21 @@ pg.with_recursive(tree, first.union_all(next))
 them all. A table's own struct, which derives `Table`, has the table's `as`; a query of its
 rows needs a struct that derives `Row` alone.
 
+**A change as a table**: an `insert`, an `update` or a `delete` with `returning` has `as`
+too, and `with` may come before any of them, as rows are moved from one table to another:
+
+```ayu fragment
+let gone = pg.delete(o).where(o.total.lt(10)).returning(Moved.columns(o)).as("gone")
+pg.with(gone).insert(a).columns((a.id, a.total)).select(pg.select((gone.id, gone.total)).from(gone))
+// with "gone" as (delete from ... returning ...) insert into "archive" as "a" ("id", "total") select ...
+```
+
+Postgres takes a change only in the `with` of the statement itself, so it is written
+there wherever the statement has it: not in `with`, or in a query inside, it is there
+all the same, and it runs once. The statement reads the rows as they were before the
+change, as Postgres does. A change that has nothing to do (an update that sets nothing)
+is a query of no rows.
+
 **Functions over a window** give each row something of the rows beside it, which `over`
 says. The newest order of each customer is the one numbered 1, and a query is a table to
 choose by that:

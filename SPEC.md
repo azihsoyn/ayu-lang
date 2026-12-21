@@ -3319,9 +3319,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   benchmarks, CI writes what the change does into the run's summary, as evidence for the
   review (`.github/workflows/certificate.yml`): for each package changed, `ayu compat` and
   `ayu diff` against where the branch left main, with the functions in the changed lines
-  first; and `bench/`'s programs built before and after the change and run in turn
-  (`ayu-bench --save` and `--compare`). It reports and fails nothing. Running the package's
-  tests, or generated inputs, through both versions is to come.
+  first; the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
+  the change and the one after it, with what one prints or a test's result that changed,
+  and each test's `work` (the instructions it ran, the same at each run, where a time is
+  not) before and after (`tools/certificate/programs.py`); and `bench/`'s programs built
+  before and after the change and run in turn (`ayu-bench --save` and `--compare`). It
+  reports and fails nothing. Generated inputs for the functions `ayu diff` could not
+  compare, run through both versions, are to come.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per

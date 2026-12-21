@@ -19,7 +19,7 @@ fn arbitrary_types(items: List[parser.Item]) -> Map[String, Bool] = items.fold(M
 // `Arbitrary`, or the program does.
 fn generated_type(t: parser.TypeExpr, own: Map[String, Bool]) -> Bool = match t {
   parser.TNamed(name, args, _) => match (name, args.len()) {
-    ("Int", 0) | ("Float", 0) | ("Float32", 0) | ("Bool", 0) | ("Char", 0) | ("String", 0) => true,
+    ("Int", 0) | ("Float", 0) | ("Float32", 0) | ("Bool", 0) | ("Char", 0) | ("String", 0) | ("Bytes", 0) => true,
     ("Array", 1) | ("List", 1) | ("Option", 1) | ("Result", 2) | ("Tuple2", 2) | ("Tuple3", 3) => args.all(fn(a: parser.TypeExpr) -> Bool { generated_type(a, own) }),
     (_, 0) => own.contains(name),
     _ => false,

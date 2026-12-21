@@ -161,6 +161,24 @@ impl Arbitrary for String {
   }
 }
 
+impl Arbitrary for Bytes {
+  /// Mostly printable ASCII, the text a reader of bytes is given, and now
+  /// and then any byte.
+  fn arbitrary() -> Bytes {
+    var b = Bytes.new()
+    while gen_more(b.len()) {
+      b = b.push(if gen_draw(8) < 7 { 32 + gen_draw(95) } else { gen_draw(256) })
+    }
+    b
+  }
+  /// `"GET /".to_bytes()`, or, for bytes that are not UTF-8, each pushed:
+  /// a program has no literal of bytes.
+  fn written(self) -> String = match self.decode_utf8() {
+    Some(s) => "${s.written()}.to_bytes()"
+    None => self.fold("Bytes.new()", fn(out: String, x: Int) -> String { "${out}.push(${x})" })
+  }
+}
+
 impl[T: Arbitrary] Arbitrary for Array[T] {
   fn arbitrary() -> Array[T] = gen_array()
   fn written(self) -> String = gen_items(self)

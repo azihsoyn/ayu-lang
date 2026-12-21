@@ -404,7 +404,7 @@ fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) ->
     };
     let all = || args.iter().all(|a| generated_type(a, own));
     match (n.as_str(), args.len()) {
-        ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String", 0) => true,
+        ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String" | "Bytes", 0) => true,
         ("Array" | "List" | "Option", 1) | ("Result" | "Tuple2", 2) | ("Tuple3", 3) => all(),
         (_, 0) => own.contains(n),
         _ => false,

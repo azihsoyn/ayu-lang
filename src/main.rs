@@ -5,6 +5,8 @@ use std::process::ExitCode;
 
 use ayu::cli::USAGE;
 
+mod certificate;
+
 /// The allocator of the host and the compiler (the program's own memory is
 /// Wasm's): see Cargo.toml.
 #[global_allocator]
@@ -1390,6 +1392,12 @@ fn real_main() -> Result<()> {
         }
         Some("compat") => {
             if !compat(&args[1..])? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        Some("certificate") => {
+            if !certificate::run(&args[1..])? {
                 std::process::exit(1);
             }
             Ok(())

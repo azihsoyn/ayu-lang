@@ -158,6 +158,20 @@ ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
                                                a major bump, given by tags or --as)
 ```
 
+## ayu certificate
+
+```text
+ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]...
+                                              (the evidence of a change, as Markdown for a
+                                               review: its API [compat], its functions'
+                                               behavior [diff --all --inputs, with the
+                                               arguments its tests and each --from program's
+                                               pass], and its tests' results and work before
+                                               and after; never a test's output; the old
+                                               version as compat takes it; --strict: fails
+                                               if any of them differs)
+```
+
 ## ayu caps
 
 ```text

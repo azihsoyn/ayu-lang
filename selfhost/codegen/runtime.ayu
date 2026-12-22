@@ -20,10 +20,15 @@ const hdr_rc: Int = 4
 
 // Free lists, in modules without threads: the head of the list for objects
 // of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
-// the list of larger objects, which is searched first-fit.
+// the list of larger objects, of which the first that fits is taken (see
+// `first_fit`).
 const free_lists: Int = 8
 
 const small_max: Int = 1024
+
+// The bytes from which an array that grows takes any large object with the
+// room (see `room_to_grow`).
+const grows_whole: Int = 16384
 
 // In modules without threads, objects of at most `paged_max` bytes live
 // in pages of `page_bytes` bytes, each of one size, so that objects allocated one after another lie
@@ -167,23 +172,69 @@ fn set_count(before: wasm.Code, object: Int, value: fn(wasm.Code) -> wasm.Code) 
   s
 }
 
-// Takes the first object of at least the size in local `size` from the list
-// of large objects and returns it from the enclosing function. `cell` is
+// Takes the first object that fits the size in local `size`, being of at
+// least that and at most twice that, from the list of large objects and
+// returns it from the enclosing function. It is handed out whole, so
+// without the upper bound a small request takes a large object, and the
+// next large request needs new memory. `cell` is
 // the cell that links to `object`: the list head, or the previous object.
-fn first_fit(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code {
+fn first_fit(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code =
+  take_large(before, object, cell, fn(c: wasm.Code) -> wasm.Code { c.local_get(size).i32_sub().local_get(size).i32_le_u() }, fn(c: wasm.Code) -> wasm.Code { c.local_get(object).return_() })
+
+// Takes the first object from the list of large objects of whose size
+// `fits` says so (it finds that on the stack and leaves whether it does),
+// with a count of 1, and does what `taken` says, which leaves the blocks it
+// is in. Falls through with 0 in `object` where none fits. `cell` is as in
+// `first_fit`.
+fn take_large(before: wasm.Code, object: Int, cell: Int, fits: fn(wasm.Code) -> wasm.Code, taken: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
   var s = before
   s = s.i32_const(free_lists).local_set(cell)
   s = s.block(wasm.NoValue).loop_(wasm.NoValue)
   s = s.local_get(cell).i32_load(0).local_tee(object).i32_eqz().br_if(1)
-  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_get(size).i32_ge_u()
+  s = fits(s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size))
   s = s.if_(wasm.NoValue)
   s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
   s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
-  s = s.local_get(object).return_()
+  s = taken(s)
   s = s.end()
   s = s.local_get(object).local_set(cell)
   s = s.br(0).end().end()
   s
+}
+
+// In `array_own_function`, for an array held alone that must grow to
+// `new_cap` elements: takes a free large object with the room, which is left
+// in `copy` as an empty array, or 0 where there is none. To grow to
+// `grows_whole` bytes or more it takes any, whole, as the array may well
+// grow into it (an array that `push` builds again and again is then copied
+// once, and not each time it doubles). To grow to less it takes one of at
+// most twice the size, as `first_fit` does: there may be many such arrays
+// (the runs a sorted list is kept in), each in a megabyte.
+//
+// Without threads this comes before each growth at the end of the heap (see
+// `grow_at_heap_end`), which makes a large object out of a smaller one: if
+// it did not look for one that is free, a program that builds an array and
+// frees it, again and again, would add one each time. Where the array's own
+// object has the room for `capacity`, it is left to grow there.
+fn room_to_grow(before: wasm.Code, atomic: Bool, array: Int, unique: Int, capacity: Int, new_cap: Int, shift: Int, copy: Int, cell: Int, size: Int, wipes: Bool, counts: Option[Int]) -> wasm.Code {
+  var s = before
+  s = s.i32_const(0).local_set(copy)
+  s = s.block(wasm.NoValue)
+  s = s.local_get(unique).i32_eqz().br_if(0)
+  s = s.local_get(new_cap).i32_const(arr_max).i32_gt_u().br_if(0)
+  if !atomic {
+    s = unmarked(size_of(s, array), wipes)
+    s = s.i32_const(arr_slots).i32_sub().local_get(shift).i32_shr_u().local_get(capacity).i32_ge_u().br_if(0)
+  }
+  s = s.local_get(new_cap).local_get(shift).i32_shl().i32_const(arr_slots + 7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(if atomic { grows_whole } else { small_max + 1 }).i32_lt_u().br_if(0)
+  // At most as much more than `size` as `size`, or than any object has.
+  // (Less than `size` is more than either.)
+  let fits = fn(c: wasm.Code) -> wasm.Code { c.local_get(size).i32_sub().local_get(size).i32_const(grows_whole).i32_ge_u().i32_const(2147483647).i32_mul().local_get(size).i32_or().i32_le_u() }
+  let taken = fn(before: wasm.Code) -> wasm.Code {
+    counted_alloc(before, counts, size).local_get(copy).i32_const(0).i32_store(arr_len).local_get(copy).local_get(new_cap).i32_store(arr_cap).br(3)
+  }
+  s = if atomic { take_large_shared(s, copy, cell, fits, taken) } else { take_large(s, copy, cell, fits, taken) }
+  s.end()
 }
 
 // Pops a free object of the size in local `size` (already rounded) and
@@ -419,7 +470,7 @@ fn array_alloc_function(alloc_index: Int) -> (wasm.Code, Array[Int]) {
 //
 // - When its object has room for `capacity` elements already, that room is
 //   its capacity. A large object is taken from the free list whole, so an
-//   array may be given more than it asked for.
+//   array may be given more than it asked for (see `room_to_grow`).
 // - A large array (more than `small_max` bytes, whose object goes on the
 //   list of large objects when freed) that is the last object of the heap
 //   grows where it is: the heap's end moves past the new capacity, with no
@@ -478,7 +529,7 @@ fn grow_at_heap_end(before: wasm.Code, array: Int, unique: Int, capacity: Int, n
 // owned array is freed after its elements move to the copy; a shared one
 // keeps them, so each gets a reference more (when `managed`, the elements
 // are reference counted: 1, or 2 where each is a word that may hold a number).
-fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool, words: Bool, copied: Option[Int]) -> (wasm.Code, Array[Int]) {
+fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes: Bool, words: Bool, copied: Option[Int], counts: Option[Int]) -> (wasm.Code, Array[Int]) {
   let array = 0
   let capacity = 1
   let managed = 2
@@ -489,6 +540,8 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes
   let index = 7
   let len = 8
   let elem = 9
+  let cell = 10
+  let size = 11
   var s = wasm.no_code()
   let rc_cell = fn(before: wasm.Code, local: Int) -> wasm.Code { before.local_get(local).i32_const(header_bytes).i32_sub() }
   // For each element of the array in `arr`, with the element in `elem`.
@@ -520,10 +573,13 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes
   s = s.local_get(capacity).local_get(new_cap).local_get(capacity).local_get(new_cap).i32_gt_u().select_().local_set(new_cap)
   s = s.local_get(new_cap).i32_const(4).local_get(new_cap).i32_const(4).i32_gt_u().select_().local_set(new_cap)
   s = s.end()
+  s = room_to_grow(s, atomic, array, unique, capacity, new_cap, shift, copy, cell, size, wipes, counts)
+  s = s.local_get(copy).i32_eqz().if_(wasm.NoValue)
   if !atomic {
     s = grow_at_heap_end(s, array, unique, capacity, new_cap, shift, copy, wipes)
   }
   s = s.local_get(new_cap).i64_extend_i32_u().local_get(shift).call(array_alloc).local_set(copy)
+  s = s.end()
   s = carry_mark(s, wipes, array, copy)
   s = s.local_get(array).i32_load(arr_len).local_set(len)
   s = s.local_get(copy).local_get(len).i32_store(arr_len)
@@ -566,7 +622,7 @@ fn array_own_function(array_alloc: Int, free: Int, dup: Int, atomic: Bool, wipes
   }
   s = s.end()
   s = s.local_get(copy).end()
-  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
 }
 
 // Copies the bytes on the stack (to, from, how many), as `memory.copy` does
@@ -1872,7 +1928,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("free", [i], [], free)
     helper("dup", [i], [i], dup_function(atomic))
     helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
-    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.words, at.copied))
+    helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.words, at.copied, at.counts))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())
     helper("bytes_utf8", [i, l, l], [i], bytes_utf8_function())

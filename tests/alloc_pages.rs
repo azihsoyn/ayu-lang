@@ -266,3 +266,66 @@ pub fn sizes(rounds: Int) -> Int {
     assert_eq!((few, many), (model(3), model(200)));
     assert_eq!(pages_few, pages_many);
 }
+
+/// A large object handed whole to a small request (fragmentation, as of
+/// first fit): a program that replaces a large array and a small one in turn
+/// needs about the memory of what it holds, here half a megabyte. (Each of
+/// the 64 small arrays once ended up in an object of 160 KB.)
+#[test]
+fn a_small_array_does_not_take_the_place_of_a_large_one() {
+    let src = r#"
+fn filled(n: Int, x: Int) -> Array[Int] {
+  var xs: Array[Int] = Array.with_capacity(n)
+  for _ in 0..n { xs = xs.push(x) }
+  xs
+}
+
+pub fn turns(n: Int) -> Int {
+  var large = filled(20000, 0)
+  var small: Array[Array[Int]] = []
+  for i in 0..64 { small = small.push(filled(300, i)) }
+  var sum = 0
+  for i in 0..n {
+    let next = filled(20000, i)
+    sum = sum + large.at(7) + small.at(i % 64).at(7)
+    large = next
+    small = small.set(i % 64, filled(300 + i % 50, i))
+  }
+  sum
+}
+"#;
+    let wasm = wasm_no_trace(src);
+    let (_, pages) = run_and_measure(&wasm, "turns", 2_000);
+    assert!(pages <= 32, "{pages} pages");
+}
+
+/// An array that grows at the end of the heap becomes a larger object than
+/// was asked for: the next round's array finds it, and does not add another.
+#[test]
+fn arrays_built_and_freed_again_need_no_more_memory() {
+    let src = r#"
+fn built(first: Int, n: Int) -> Array[Int] {
+  var xs = Array.filled(first, 1)
+  while xs.len() < n { xs = xs.push(xs.len()) }
+  xs
+}
+
+fn rounds(first: Int, n: Int, times: Int) -> Int {
+  var sum = 0
+  for k in 0..times {
+    let xs = built(first, n)
+    let ys = Array.filled(n, k)
+    sum = sum + xs.len() + ys.len()
+  }
+  sum
+}
+"#;
+    for (first, n) in [(0, 300), (130, 300), (1000, 9000), (3000, 100_000)] {
+        let src = format!("{src}pub fn again(times: Int) -> Int = rounds({first}, {n}, times)\n");
+        let wasm = wasm_no_trace(&src);
+        let (_, few) = run_and_measure(&wasm, "again", 10);
+        let (sum, many) = run_and_measure(&wasm, "again", 300);
+        assert_eq!(sum, 600 * n, "from {first} to {n} elements");
+        assert_eq!(few, many, "from {first} to {n} elements");
+    }
+}

@@ -106,6 +106,29 @@ fn view(self) -> html.Html[Clock] =
 Its operation makes the next value of the part whose page has it, from the
 value there is when it is heard.
 
+### Job
+
+```ayu fragment
+pub opaque struct Job derives Eq
+```
+
+A job that `run` started. The part that started it keeps it, to stop it:
+
+```ayu fragment
+fn picked(self, file: html.File) -> Editor with Dom {
+  let job = browser.run(fn() { upload(file) }, Editor.uploaded)
+  self.with_sending(Some(job))
+}
+
+fn cancel(self) -> Editor with Dom {
+  match self.sending {
+    Some(job) => job.cancel()
+    None => {}
+  }
+  self.with_sending(None)
+}
+```
+
 ### Trial
 
 ```ayu fragment
@@ -531,7 +554,7 @@ methods are never cancelled: the server may have done them already.
 ### run
 
 ```ayu fragment
-fn browser.run[S, T](job: fn() -> T with Net, Clock, Spawn, done: fn(S, T) -> S with Dom) with Dom
+fn browser.run[S, T](job: fn() -> T with Net, Clock, Spawn, done: fn(S, T) -> S with Dom) -> browser.Job with Dom
 ```
 
 Needs `Dom`.
@@ -567,6 +590,23 @@ way. A job goes on to its end when its place has gone; only `done` is not
 called then. In a browser that cannot wait inside a page's module (no
 JSPI), each call in it is an `Err`.
 
+What it gives is the job, to stop it before its end (`Job`'s `cancel`).
+
+### Job.cancel
+
+```ayu fragment
+fn browser.Job.cancel(self: browser.Job) with Dom
+```
+
+Needs `Dom`.
+
+Stops the job, as `cancel` of a task does (SPEC §8.2): the call it waits
+for is given up, every later wait in it is an `Err` that says
+`cancelled`, and so in the tasks it started. Its `done` is not called,
+even if the job gives something: what the page shows next is what the
+event that stops it says. What the server was sent already is not taken
+back. A job that has ended stays as it is.
+
 ### call
 
 ```ayu fragment
@@ -589,6 +629,17 @@ Needs `Net`, `Clock` and `Spawn`.
 
 Runs a job for the page, which holds what it gives until the app takes
 it. (Called by what the compiler writes, `ayu_job`.)
+
+### run_job_apart
+
+```ayu fragment
+fn browser.run_job_apart(job: fn() -> fn() with Dom with Net, Clock, Spawn) -> fn() with Dom with Net, Clock, Spawn
+```
+
+Needs `Net`, `Clock` and `Spawn`.
+
+`run_job`, in a task of its own, which the page can cancel: for an app
+that stops jobs (`Job`'s `cancel`).
 
 ### dispatch
 
@@ -618,7 +669,8 @@ to keep; -6 an event, `event\naddress` and what it says. -7 is a call whose
 body came as bytes: its number, `\n`, its status, `\n`, and how many bytes
 the host holds, which `dom_take` takes. -8 is the same for a body of JSON,
 handed over as its bytes so that it is not made a string first. -9 is a job
-(`run`) that ended: its number.
+(`run`) that ended: its number. -10 is one that was stopped (`cancel`) and
+has ended: what it gave goes nowhere.
 
 ### dispatch_lean
 

@@ -225,6 +225,13 @@ export async function start(source, mount, options = {}) {
       // ayu:jobs {
       if (kind === "run") {
         run(text, bytes);
+        // (Started and stopped by the same event.)
+        const number = text.split(" ")[1];
+        if (emitted.some(([k, n]) => k === "stop" && n === number)) stop(number);
+        continue;
+      }
+      if (kind === "stop") {
+        stop(text);
         continue;
       }
       // ayu:jobs }
@@ -258,19 +265,37 @@ export async function start(source, mount, options = {}) {
   // ayu:jobs {
   // Runs a job (`browser.run`), the function value at `job`, which waits at
   // each call it makes, while the page goes on. What it gives is handed back
-  // as handler -9, its number, with `unpark`. Where the browser cannot wait
-  // inside a module, its calls are refused and it runs to its end at once.
-  const run = (id, job) => {
+  // as handler -9, its number, with `unpark` (-10 if it was stopped). Where
+  // the browser cannot wait inside a module, its calls are refused and it runs
+  // to its end at once.
+  const run = (text, job) => {
     const { ayu_job } = instance.exports;
+    // `number` is the job's (`browser.Job`), `id` what the app waits for.
+    const [id, number] = text.split(" ");
+    const it = { task: 0, stopped: false };
+    jobs.set(number, it);
+    view.host.starting = it;
     const go = canWait() ? WebAssembly.promising(ayu_job) : async (p) => ayu_job(p);
-    go(job).then(
+    const ended = go(job);
+    view.host.starting = null;
+    ended.then(
       (gave) => {
+        jobs.delete(number);
         if (handle === null) return;
         view.park(gave);
-        view.dispatch(-9, id);
+        view.dispatch(it.stopped ? -10 : -9, id);
       },
       (e) => (e instanceof Stuck ? console.error(e.message) : view.failed(e)),
     );
+  };
+  // The jobs that have not ended, by their numbers.
+  const jobs = new Map();
+  // Stops the job `number` (`cancel`), if it has not ended.
+  const stop = (number) => {
+    const it = jobs.get(number);
+    if (!it) return;
+    it.stopped = true;
+    view.host.cancel(it);
   };
   // A job or a task of one failed (a broken contract, an assertion): so does
   // the app, as when an event fails.
@@ -718,6 +743,9 @@ export function hostImports(print = console.log, view = null, eprint = console.e
   let stack = [{ children: [] }];
   // What `dom_park` holds (see `park`).
   let parked = 0;
+  // ayu:jobs {
+  let jobsMade = 0;
+  // ayu:jobs }
   const top = () => stack[stack.length - 1];
   const imports = {
     "ayu:stdio": {
@@ -875,6 +903,13 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       emit: (kind, text) => {
         const what = str(kind);
         // ayu:jobs {
+        // A number for the job that `browser.run` makes, read as the value.
+        // (What the event said has been read by then.)
+        if (what === "job") {
+          jobsMade += 1;
+          if (view) view.value = String(jobsMade);
+          return;
+        }
         // A job to run, which `park` holds.
         if (what === "run") {
           view?.emitted?.push([what, str(text), parked]);
@@ -999,7 +1034,10 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     },
   };
   // ayu:jobs {
-  if (view) view.park = imports["ayu:dom"].park;
+  if (view) {
+    view.park = imports["ayu:dom"].park;
+    view.host = host;
+  }
   taskImports(host, imports);
   imports["ayu:net"] = netImports(host);
   // ayu:jobs }
@@ -1056,6 +1094,17 @@ function taskImports(host, imports) {
     }
     return false;
   };
+  // The jobs of an app that stops them, by the task each runs in: the first
+  // task started as the job starts (`run_job_apart`). `host.starting` is the
+  // job being started, if one is.
+  const own = new Map();
+  // Cancels the task of the job `it`, as `task.cancel()` does. (Its record is
+  // the module's to free once it has ended: `it.task` is 0 from then on.)
+  host.cancel = (it) => {
+    if (!it.task) return;
+    new DataView(host.memory.buffer).setInt32(it.task + 40, 1, true);
+    wakeAll();
+  };
   // Waits at `addr` until it is woken, or `ms` have passed.
   const park = (addr, ms) =>
     new Promise((resolve) => {
@@ -1099,6 +1148,11 @@ function taskImports(host, imports) {
     // (At address -1, from `task.cancel()`: every task that waits.)
     notify: (addr, offset) => {
       const at = (addr + offset) >>> 0;
+      // (A task that has ended wakes who waits at its record's start.)
+      if (own.has(at)) {
+        own.get(at).task = 0;
+        own.delete(at);
+      }
       for (const w of [...waiting]) if (w.addr === at || at === 0xffffffff) w.wake();
     },
     // A loop that asks whether it is cancelled lets the page go on.
@@ -1110,6 +1164,11 @@ function taskImports(host, imports) {
   };
   imports.wasi = {
     "thread-spawn": (task) => {
+      if (host.starting) {
+        host.starting.task = task;
+        own.set(task, host.starting);
+        host.starting = null;
+      }
       if (can) {
         // Once the task that started it waits or ends.
         queueMicrotask(() => WebAssembly.promising(host.exports.wasi_thread_start)(1, task).catch((e) => host.failed(e)));

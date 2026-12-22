@@ -471,10 +471,6 @@ fn to_string(self) -> String
 
 `trim()`, built into the compiler.
 
-#### to_int
-
-`to_int()`, built into the compiler.
-
 #### to_bytes
 
 `to_bytes()`, built into the compiler.
@@ -573,6 +569,15 @@ fn chars(self) -> Array[Char]
 ```
 
 The characters of `s`, decoded from UTF-8.
+
+#### to_int
+
+```ayu fragment
+fn to_int(self) -> Option[Int]
+```
+
+The number the text is: an optional `-` or `+`, then one or more decimal
+digits, within `Int`. Nothing else: no spaces, no `_`, no point.
 
 #### to_float
 

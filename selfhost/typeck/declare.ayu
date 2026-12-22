@@ -736,6 +736,15 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
         if type_names.contains(name) {
           return err(s, "type '${name}' is defined twice")
         }
+        match it {
+          parser.StructItem(d) => if has_attr(d.attrs, " opaque") {
+            match d.fields.find(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }) {
+              Some(f) => return err(s, "'${name}' is opaque, so its field '${f.name}' is hidden already; remove `private`"),
+              None => {},
+            }
+          },
+          _ => {},
+        }
         type_names = type_names.insert(name, adts.len())
         adts = adts.push(AdtDef { name: name, params: generics, kind: kind })
       },

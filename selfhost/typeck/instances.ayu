@@ -126,6 +126,17 @@ fn calls_in(g: Globals, vars: Array[Option[Ty]], e: TExpr, found: Array[(Int, Li
 
 fn max_instances() -> Int = 10000
 
+// How deep a type argument of an instance may be: deeper, a generic
+// function is calling itself with ever larger types (`MAX_TYPE_DEPTH`).
+fn max_type_depth() -> Int = 32
+
+// How many types deep `t` is: `List[List[Int]]` is 2 (`Types::depth`).
+fn type_depth(t: Ty) -> Int = match t {
+  TyAdt(_, xs) => 1 + xs.fold(0, fn(m: Int, x: Ty) -> Int { m.max(type_depth(x)) }),
+  TyFn(ps, r, _) => 1 + ps.fold(type_depth(r), fn(m: Int, x: Ty) -> Int { m.max(type_depth(x)) }),
+  _ => 0,
+}
+
 fn stop_text(s: Stop) -> String = match s {
   Wrong(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   Todo(what) => "todo ${what}",
@@ -174,14 +185,19 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
     let c = check_fn(g, prelude_from, own(i), g.sigs.at(i), instance)?
     out = out.push(((i, targs), c))
     for of in c.calls {
+      let grows = "too many generic instantiations (is a generic function calling itself with ever larger types?)"
+      // Before its name is written, which a type without end would not finish.
+      if of.1.any(fn(t: Ty) -> Bool { type_depth(t) > max_type_depth() }) {
+        return wrong(g.sigs.at(i).decl.span, grows)
+      }
       let key = callee(g, [], of)
       if !seen.contains(key) {
         seen = seen.insert(key, true)
         queue = queue.push(of)
       }
-    }
-    if queue.len() - roots > max_instances() {
-      return todo("more instances than there may be")
+      if queue.len() - roots > max_instances() {
+        return wrong(g.sigs.at(i).decl.span, grows)
+      }
     }
   }
   Ok(out)

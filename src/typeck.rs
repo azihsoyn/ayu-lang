@@ -30,6 +30,19 @@ const MAX_INSTANCES: usize = 10_000;
 /// Guards against types that grow with every instantiation, like `f[T]` calling `f[Box[T]]`.
 const MAX_TYPE_DEPTH: usize = 32;
 
+/// The error for a program whose generic instances never end: more than
+/// [`MAX_INSTANCES`] of them (`made`), or type arguments (`args`) more than
+/// [`MAX_TYPE_DEPTH`] deep. `at` is the function that calls the instance.
+fn grows_too_much(types: &Types, made: usize, args: &[Ty], at: Span) -> Result<(), CompileError> {
+    if made > MAX_INSTANCES || args.iter().any(|t| types.depth(*t) > MAX_TYPE_DEPTH) {
+        return Err(CompileError::new(
+            at,
+            "too many generic instantiations (is a generic function calling itself with ever larger types?)",
+        ));
+    }
+    Ok(())
+}
+
 /// A function together with the type arguments it is instantiated with.
 /// A hole found while checking a body: (name, span, type, bindings in
 /// scope: name, type, mutable).
@@ -3802,17 +3815,12 @@ pub fn check_versioned(
                 queue.push(key);
                 next
             });
-            if queue.len() - roots > MAX_INSTANCES
-                || queue[idx]
-                    .1
-                    .iter()
-                    .any(|t| types.depth(*t) > MAX_TYPE_DEPTH)
-            {
-                return Err(CompileError::new(
-                    g.sigs[fi].decl.span,
-                    "too many generic instantiations (is a generic function calling itself with ever larger types?)",
-                ));
-            }
+            grows_too_much(
+                &types,
+                queue.len() - roots,
+                &queue[idx].1,
+                g.sigs[fi].decl.span,
+            )?;
             targets.push(idx);
         }
         // Closure numbers become indices into `all_closures` here, and into

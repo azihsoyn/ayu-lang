@@ -39,6 +39,18 @@ impl[V] Filter[V] for db.Expr[V] {
   fn filter(self, condition: db.Expr[Bool]) -> db.Expr[V] = db.expr(t"${self.sql()} filter (where ${condition.sql()})")
 }
 
+/// An aggregate that takes its rows in an order, as one that puts them together does:
+/// `pg.string_agg(o.note, ", ").order_by(o.id.asc())`. `filter` may follow it, and not be
+/// before it, as in SQL. What is not an aggregate is refused by the database.
+pub trait Ordered[V] {
+  /// `order by`, in the brackets of the aggregate, after what was given before.
+  fn order_by(self, order: db.Order) -> db.Expr[V]
+}
+
+impl[V] Ordered[V] for db.Expr[V] {
+  fn order_by(self, order: db.Order) -> db.Expr[V] = db.ordered(self, order)
+}
+
 // ------------------------------------------------------------------- windows
 
 /// The rows that a function sees for each row: `pg.partition_by(o.customer_id)

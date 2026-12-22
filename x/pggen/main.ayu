@@ -332,8 +332,14 @@ fn written(name: String, forms: Array[Array[Function]], since: Int, oldest: Int)
       let params = given_types(f.count).concat(f.params)
       let generics = if params.is_empty() { "" } else { "[${params.join(", ")}]" }
       let takes = places.map(fn(i: Int) -> String { "${letter(i)}: ${letter(i).to_upper()}" }).join(", ")
-      let sql = call(name, passed(of, places.map(fn(i: Int) -> String { hole("${letter(i)}.arg()") })))
-      f.lines.push("/// `${name}`${from}${about}.").push("pub fn ${name}${generics}(${takes}) -> db.Expr[${f.out}] = db.expr(t\"${sql}\")").join("\n")
+      let args = passed(of, places.map(fn(i: Int) -> String { hole("${letter(i)}.arg()") }))
+      // An aggregate can be told the order of its rows.
+      let made = if of.any(fn(f: Function) -> Bool { f.aggregate }) {
+        "db.aggregate(t\"${name}\", t\"${if name == "count" && args == "" { "*" } else { args }}\")"
+      } else {
+        "db.expr(t\"${call(name, args)}\")"
+      }
+      f.lines.push("/// `${name}`${from}${about}.").push("pub fn ${name}${generics}(${takes}) -> db.Expr[${f.out}] = ${made}").join("\n")
     }
     _ => several(name, forms, "/// `${name}`${from}${about}. It takes ${forms.map(example).join(" or ")}; several arguments are a tuple.")
   }

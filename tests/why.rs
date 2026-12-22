@@ -53,6 +53,15 @@ impl Dir {
         let dir = std::env::temp_dir().join(format!("ayu-why-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // The program reads a key into a `Secret`, which its recording
+        // seals: recorded and explained with a key, it is given back.
+        let key = dir.join("record.key");
+        std::fs::write(&key, format!("{}\n", "5a".repeat(32))).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         Dir(dir)
     }
 
@@ -66,6 +75,7 @@ impl Dir {
         cmd.args(args)
             .current_dir(&self.0)
             .env("AYU_NO_CACHE", "1")
+            .env("AYU_RECORD_KEY_FILE", self.0.join("record.key"))
             .env_remove("PRICE");
         for (k, v) in env {
             cmd.env(k, v);

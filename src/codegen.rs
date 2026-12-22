@@ -8418,18 +8418,15 @@ impl Ctx<'_> {
     /// Emits `e`, with the `ayu why` hooks that follow it: the binding of
     /// an assignment, and a call of the standard library or a builtin.
     fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
-        if let Some((seal, calls)) = self.seal
-            && matches!(e.kind, TExprKind::Call(Callee::Func(_), _))
-            && calls.contains(&e.span)
-        {
-            s.i32_const(1);
-            s.call(seal);
-            self.marked(s, e.span, |s| self.expr_told(s, e));
-            s.i32_const(0);
-            s.call(seal);
-            return;
-        }
         self.marked(s, e.span, |s| self.expr_told(s, e));
+    }
+
+    /// The import `ayu:replay.seal`, if `e` is a call whose answers a
+    /// recording seals (see [`crate::sealed`]).
+    fn seal_hook(&self, e: &TExpr) -> Option<u32> {
+        let (seal, calls) = self.seal?;
+        (matches!(e.kind, TExprKind::Call(Callee::Func(_), _)) && calls.contains(&e.span))
+            .then_some(seal)
     }
 
     /// Runs `write`, whose instructions are from the line of `span`, in a
@@ -11276,6 +11273,31 @@ impl Ctx<'_> {
         args: &[TExpr],
         arms: Option<[u32; ARMS_MAX]>,
     ) {
+        // A call whose answers a recording seals: the recorder is told when
+        // it starts and when it ends. It returns here, as a sealed call is
+        // never one whose body goes to a `match`'s arms (see `threaded`).
+        match self.seal_hook(e) {
+            Some(seal) => {
+                debug_assert!(arms.is_none());
+                s.i32_const(1);
+                s.call(seal);
+                self.call_unsealed(s, e, callee, args, arms);
+                s.i32_const(0);
+                s.call(seal);
+            }
+            None => self.call_unsealed(s, e, callee, args, arms),
+        }
+    }
+
+    /// [`Ctx::call_into`], without telling the recorder.
+    fn call_unsealed(
+        &self,
+        s: &mut InstructionSink<'_>,
+        e: &TExpr,
+        callee: Callee,
+        args: &[TExpr],
+        arms: Option<[u32; ARMS_MAX]>,
+    ) {
         // A small function that returns without a cell (see [`inlinable`]):
         // its body, in a block that takes what it returns.
         if let Callee::Func(g) = callee
@@ -12116,7 +12138,11 @@ impl Ctx<'_> {
         // names to that variant's arm, with no tag made and then tested: a
         // block for each arm, innermost the first, each ending where its
         // arm starts.
-        let threaded = self.expanded(call).is_some() && variants.len() <= ARMS_MAX;
+        // A sealed call's body does not jump to the arms: the recorder is
+        // told when it ends, after it (see [`Ctx::call_into`]).
+        let threaded = self.expanded(call).is_some()
+            && variants.len() <= ARMS_MAX
+            && self.seal_hook(call).is_none();
         s.block(block_type(self.types, e.ty)); // $done
         self.labels.open(1);
         let done = self.labels.depth.get();

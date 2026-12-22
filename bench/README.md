@@ -56,21 +56,21 @@ that runs them all.
 
 | benchmark | what it does | ayu (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | node (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json_read` | 10,000 orders into structs | **6.7** | 9.9 | 8.3 | 8.2 | 11.5 | 23.4 |
-| `json_write` | 10,000 orders written | **4.9** | 6.0 | 5.7 | 5.8 | 7.7 | 10.6 |
-| `json_twitter` | tweets | **13.4** | 21.1 | 15.1 | **12.8** | 22.1 | 50.5 |
-| `json_citm` | a catalogue, indented | 11.1 | 16.4 | 11.5 | **10.3** | 17.5 | 39.9 |
-| `json_canada` | numbers with fractions | 24.3 | 30.9 | **23.1** | **23.7** | 43.2 | 81.5 |
-| `json_github` | API events | 13.8 | 16.6 | 11.6 | **9.0** | 18.4 | 38.5 |
-| `json_gsoc` | long texts | 7.7 | 9.0 | 9.1 | **7.0** | 17.7 | 28.8 |
-| `json_marine` | a 3D model, mostly numbers | **24.2** | 34.6 | 26.5 | 26.4 | 41.0 | 99.9 |
-| `json_instruments` | small whole numbers | **13.8** | 24.4 | 15.5 | **13.2** | 19.5 | 55.8 |
-| `json_random` | small objects | 20.4 | 33.7 | 23.0 | **16.5** | 35.9 | 81.5 |
-| `json_fhir` | a patient's record, made up | 15.8 | 21.9 | 14.3 | **10.8** | 26.8 | 45.1 |
-| `json_gosource` | a tree of Go's source | **23.6** | 37.3 | 27.8 | **22.6** | 35.0 | 83.4 |
-| `json_unicode` | texts in many scripts | 5.4 | **4.6** | 6.4 | 5.7 | 5.7 | 24.8 |
+| `json_read` | 10,000 orders into structs | **6.9** | 9.9 | 8.3 | 8.2 | 11.2 | 23.0 |
+| `json_write` | 10,000 orders written | **4.9** | 5.9 | 5.7 | 5.8 | 7.8 | 10.7 |
+| `json_twitter` | tweets | 13.5 | 20.9 | 15.1 | **12.8** | 22.2 | 50.1 |
+| `json_citm` | a catalogue, indented | 10.9 | 16.1 | 11.5 | **10.2** | 17.5 | 38.7 |
+| `json_canada` | numbers with fractions | **24.2** | 31.1 | **23.2** | **23.2** | 42.9 | 80.7 |
+| `json_github` | API events | 13.8 | 16.6 | 11.6 | **8.9** | 18.5 | 38.3 |
+| `json_gsoc` | long texts | 8.0 | 9.0 | 9.1 | **7.0** | 17.1 | 27.8 |
+| `json_marine` | a 3D model, mostly numbers | **23.9** | 34.8 | 26.3 | 25.6 | 40.7 | 96.8 |
+| `json_instruments` | small whole numbers | **13.8** | 24.4 | 15.4 | **13.2** | 19.3 | 55.3 |
+| `json_random` | small objects | 20.6 | 33.5 | 22.7 | **16.4** | 35.9 | 80.2 |
+| `json_fhir` | a patient's record, made up | 15.6 | 21.1 | 14.3 | **10.8** | 26.6 | 45.0 |
+| `json_gosource` | a tree of Go's source | 23.6 | 37.0 | 27.5 | **22.5** | 35.0 | 82.8 |
+| `json_unicode` | texts in many scripts | 5.4 | **4.6** | 6.4 | 5.7 | 5.7 | 24.6 |
 
-Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-json-5202bffa.json](results/2026-12-22-json-5202bffa.json)).
+Measured on 2026-12-22 at `2f287904`: the median of 3 rounds of 15 runs ([2026-12-22-json-2f287904.json](results/2026-12-22-json-2f287904.json)).
 
 <!-- /bench -->
 

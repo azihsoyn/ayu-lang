@@ -669,3 +669,19 @@ test "the first row of each" {
   assert(text.starts_with("select distinct on (2) o.id as c0, case when "))
   assert(text.contains(" order by 2, o.total desc [10, 'big', 'small']"))
 }
+
+test "joins that keep the rows of the other side, or of both" {
+  let (c, o) = (Customer.as("c"), Order.as("o"))
+  let of = pg.select((c.id.optional(), o.id.optional())).from(c)
+  let ends = fn(q: pg.Query[db.Main, (Option[Int], Option[Int])]) -> String { written(q.sql()).split(" from ").get(1).unwrap_or("") }
+  let same = o.customer_id.same(c.id)
+  assert_eq(ends(of.right_join(o, same)), "crm.customers as c right join orders as o on o.customer_id = c.id")
+  assert_eq(ends(of.full_join(o, same)), "crm.customers as c full join orders as o on o.customer_id = c.id")
+  assert_eq(ends(of.cross_join(o)), "crm.customers as c cross join orders as o")
+  // One after another, in the order they are written.
+  let other = Customer.as("other")
+  assert_eq(
+    ends(of.cross_join(o).left_join(other, other.id.same(o.customer_id)).where(o.total.gt(1)))
+    "crm.customers as c cross join orders as o left join crm.customers as other on other.id = o.customer_id where ((o.total > $1)) [1]"
+  )
+}

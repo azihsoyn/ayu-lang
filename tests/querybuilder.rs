@@ -475,6 +475,7 @@ fn statements_run_by_postgres() {
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
             "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "right [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4))], full [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4)), (Some(3), None)], cross 12, unsaid true",
             "newest of each [(1, 3), (2, 4)], of 2, largest [(\"big\", 40), (\"middle\", 20), (\"small\", 5)], of two [2, 1, 4], another order true",
             "grouped the same true, distinct [\"small\", \"middle\", \"big\"], groups 3",
             "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
@@ -606,7 +607,7 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
 }
 
 fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
-  let o = Order.as("o")
+  let (o, c) = (Order.as("o"), Customer.as("c"))
   let int = fn(e: db.Expr[Int]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
   let off = pg.value("50% off").optional()
   let nothing = pg.nullif(pg.value(""), "")
@@ -641,6 +642,15 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let by_two = pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).order_by(o.customer_id.asc()).order_by(o.note.asc()).order_by(o.id.asc()).rows(pool)?
   // The order begins with another column.
   let refused = newest.order_by(o.id.desc()).rows(pool).is_err()
+  // The customers 1 to 3 beside the orders 3 to 5, of which there is no fifth.
+  let two_on = o.id.same(c.id + pg.value(2))
+  let sides = pg.select((c.id.optional(), o.id.optional())).from(c)
+  let right = sides.right_join(o, two_on).order_by(o.id.asc()).rows(pool)?
+  let full = sides.full_join(o, two_on).order_by(o.id.asc()).rows(pool)?
+  let crossed = pg.select((c.id, o.id)).from(c).cross_join(o).total(pool)?
+  // A column that is null and was not said to be is an error, and no value made up.
+  let unsaid = pg.select(c.id).from(c).right_join(o, two_on).rows(pool).is_err()
+  print("right ${right}, full ${full}, cross ${crossed}, unsaid ${unsaid}")
   print("newest of each ${of_customers.rows(pool)?}, of ${of_customers.total(pool)?}, largest ${largest}, of two ${by_two}, another order ${refused}")
   print("grouped the same ${same}, distinct ${different}, groups ${page}")
   print("case ${sizes}, first ${ranked}, not big ${many}, without else ${only}, of each ${of_each}")

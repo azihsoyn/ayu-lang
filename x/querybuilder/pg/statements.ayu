@@ -173,6 +173,15 @@ impl[D, T] Query[D, T] {
   /// as `o.total.optional()`. A row
   /// without a match is one whose key there `is_null()`.
   pub fn left_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" left join ", table.source(), on)
+  /// Every row of this table, and nulls for the tables before it where none of theirs
+  /// matches: those are the ones read as `Option`s, as in a `left_join` this one is.
+  pub fn right_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" right join ", table.source(), on)
+  /// Every row of both sides, and nulls for the one that has none that matches, so the
+  /// columns of both are read as `Option`s. Postgres takes a condition that two columns
+  /// are equal, and not any other alone.
+  pub fn full_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" full join ", table.source(), on)
+  /// Each row with each of this table, without a condition.
+  pub fn cross_join[C: db.Source[D]](self, table: C) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source} cross join ${table.source()}", parts: self.parts }
   fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
   /// A condition. Every one given must hold.
   pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))

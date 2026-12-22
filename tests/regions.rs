@@ -258,8 +258,10 @@ pub fn f(n: Int) -> Int {
 }
 
 #[test]
-fn a_closure_in_the_statement_has_no_region() {
+fn a_closure_made_and_called_in_the_region_is_given_back_with_it() {
     poisoned();
+    // The closure, and the tree it holds, are made in the region and let
+    // go of in it.
     let src = program(
         r#"
 pub fn f(n: Int) -> Int {
@@ -275,8 +277,90 @@ pub fn f(n: Int) -> Int {
 }
 "#,
     );
-    assert_eq!(regions(&src), 0);
+    assert_eq!(regions(&src), 1);
     assert_eq!(call(&src, "f", &[2]), Some(2 * 40));
+}
+
+#[test]
+fn a_list_mapped_and_filtered_in_a_loop_is_given_back_at_once() {
+    poisoned();
+    // What `lists` (bench/programs) does: what `map` and `filter` make
+    // from the list goes back with it, each round.
+    let src = r#"
+pub fn f(n: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < n {
+    let r = round
+    let xs = (0..1000).to_list()
+    let ys = xs.map(fn(x: Int) -> Int { x * 3 + r }).filter(fn(x: Int) -> Bool { x % 2 == 0 })
+    total = total + ys.reverse().fold(0, fn(acc: Int, x: Int) -> Int { acc + x % 1000 }) + ys.len()
+    round = round + 1
+  }
+  total
+}
+"#;
+    assert_eq!(regions(src), 1);
+    let expected: i64 = (0..3i64)
+        .map(|r| {
+            let ys: Vec<i64> = (0..1000)
+                .map(|x| x * 3 + r)
+                .filter(|x| x % 2 == 0)
+                .collect();
+            ys.iter().map(|x| x % 1000).sum::<i64>() + ys.len() as i64
+        })
+        .sum();
+    assert_eq!(call(src, "f", &[3]), Some(expected));
+    let wasm = wasm(src);
+    let (_, small) = run_and_measure(&wasm, "f", 30);
+    let (_, large) = run_and_measure(&wasm, "f", 300);
+    assert_eq!(small, large, "memory grew with the number of regions");
+}
+
+#[test]
+fn a_closure_that_holds_an_older_tree_has_no_region() {
+    poisoned();
+    // The closure would let go of `kept` when it goes, inside the region.
+    // (`kept` is not made by a call, so no region starts at it.)
+    let src = program(
+        r#"
+pub fn f(n: Int) -> Int {
+  let kept = Leaf("leaf".substring(0, 4))
+  var total = 0
+  var i = 0
+  while i < n {
+    let t = make("leaf", 2)
+    let g = fn(x: Int) -> Int { x + size(t) + size(kept) }
+    total = g(total)
+    i = i + 1
+  }
+  total
+}
+"#,
+    );
+    assert_eq!(regions(&src), 0);
+    assert_eq!(call(&src, "f", &[2]), Some(2 * 44));
+}
+
+#[test]
+fn a_closure_with_capabilities_has_no_region() {
+    poisoned();
+    // What it does is not seen through its type: it could keep what it is
+    // given where the program reads it later.
+    let src = r#"
+pub fn f(n: Int) -> Int with Stdio {
+  var total = 0
+  var round = 0
+  while round < n {
+    let xs = (0..10).to_list()
+    let ys = xs.map(fn(x: Int) -> Int with Stdio { print(""); x })
+    total = total + ys.len()
+    round = round + 1
+  }
+  total
+}
+"#;
+    assert_eq!(regions(src), 0);
 }
 
 #[test]

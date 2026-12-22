@@ -13,8 +13,10 @@
 //! - a value made before it is only lent in it, to a function that keeps
 //!   no reference to it ([`keeps`]), or read for what holds no reference;
 //!   it is let go of after the region ends, never in it;
-//! - it does not leave early (`return`, `break`, `continue`), makes no
-//!   closures and calls none, and calls no function with capabilities.
+//! - it does not leave early (`return`, `break`, `continue`), and uses no
+//!   capabilities: it calls no function that has some, or is given a
+//!   function that has some (`with e`), and makes or calls no closure
+//!   that has some. A closure it makes holds nothing made before it.
 //!
 //! Programs with threads have none: their allocator keeps a cache for
 //! each task.
@@ -351,7 +353,19 @@ impl<'a> Check<'a> {
     fn ok(&self, e: &TExpr) -> bool {
         match &e.kind {
             TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue if self.region => false,
-            TExprKind::MakeClosure { .. } | TExprKind::CallClosure { .. } if self.region => false,
+            // A closure made in the region holds no value made before it,
+            // and one called in it is given none, so neither keeps one.
+            // What it does is in its type: one with capabilities is not run
+            // in a region.
+            TExprKind::MakeClosure { captures, .. } if self.region => {
+                self.no_capabilities(crate::effects::Effects::NONE, std::slice::from_ref(e))
+                    && captures.iter().all(|c| self.whole(c))
+            }
+            TExprKind::CallClosure { callee, args, .. } if self.region => {
+                self.no_capabilities(crate::effects::Effects::NONE, std::slice::from_ref(callee))
+                    && self.whole(callee)
+                    && args.iter().all(|a| self.whole(a))
+            }
             TExprKind::Local(_) | TExprKind::Move(_) => true,
             TExprKind::Load { obj, .. } => {
                 if self.tainted(obj) {
@@ -367,7 +381,7 @@ impl<'a> Check<'a> {
             }
             TExprKind::Call(Callee::Func(g), args) => {
                 let callee = &self.prog.funcs[*g];
-                if self.region && !callee.effects.is_empty() {
+                if self.region && !self.no_capabilities(callee.effects, args) {
                     if debugging() {
                         eprintln!("  {} has capabilities", callee.name);
                     }
@@ -422,6 +436,17 @@ impl<'a> Check<'a> {
                 ok
             }
         }
+    }
+
+    /// Whether a call with capabilities `effects` and arguments `args` uses
+    /// none: its own are only variables (`with e`), and every function it
+    /// is given has none, so the variables stand for none either.
+    fn no_capabilities(&self, effects: crate::effects::Effects, args: &[TExpr]) -> bool {
+        effects.concrete().is_empty()
+            && args.iter().all(|a| match self.prog.types.kind(a.ty) {
+                TyKind::Fn(_, _, e) => e.is_empty(),
+                _ => true,
+            })
     }
 
     /// A branch of `parent`, whose value is the branch's.
@@ -705,12 +730,28 @@ impl Place<'_> {
         }
         let end = match &first.kind {
             TExprKind::SetLocal(x, _) if self.managed(self.ty(*x)) => {
+                // To the last statement that names it, or a variable that
+                // holds a reference and is given a value in the range (what
+                // is made out of it: `let ys = xs.map(f)`).
                 let mut end = i;
-                for (k, s) in stmts.iter().enumerate().skip(i + 1) {
-                    let mut named = false;
-                    mentions(s, &mut |l| named |= l == *x);
-                    if named {
-                        end = k;
+                let mut follow = vec![*x];
+                while let Some(x) = follow.pop() {
+                    for (k, s) in stmts.iter().enumerate().skip(end + 1) {
+                        let mut named = false;
+                        mentions(s, &mut |l| named |= l == x);
+                        if named {
+                            for s in &stmts[end + 1..=k] {
+                                sets(s, &mut |l| {
+                                    if (l as usize) < self.total.len()
+                                        && self.managed(self.ty(l))
+                                        && !follow.contains(&l)
+                                    {
+                                        follow.push(l);
+                                    }
+                                });
+                            }
+                            end = k;
+                        }
                     }
                 }
                 end

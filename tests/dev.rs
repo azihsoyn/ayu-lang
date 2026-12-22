@@ -96,18 +96,21 @@ import "std/html"
 import "std/http"
 import "api"
 
-enum Msg derives Eq, Show {
-  Got(Result[String, http.Error])
+struct Page derives Eq, Show { said: String }
+
+impl Page {
+  fn got(self, r: Result[String, http.Error]) -> Page = match r {
+    Ok(t) => Page { said: t }
+    Err(e) => Page { said: e.message }
+  }
 }
 
-fn update(s: String, msg: Msg) -> (String, Array[browser.Cmd[Msg]]) = match msg {
-  Got(Ok(t)) => (t, [])
-  Got(Err(e)) => (e.message, [])
-}
+fn view(p: Page) -> html.Html[Page] = <p>said: ${p.said}</p>
 
-fn view(s: String) -> html.Html[Msg] = html.p([], [html.text("said: ${s}")])
-
-pub fn main() -> browser.App[String, Msg] with Dom = browser.program(("", [browser.call(api.hello(), (), Got)]), update, view)
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { said: "" }, view, fn(p, _) {
+  browser.fetch(api.hello(), (), Page.got)
+  p
+})
 "#,
     )
     .unwrap();
@@ -285,25 +288,18 @@ fn an_app_that_keeps_its_state_goes_on_from_it_after_a_reload() {
 import "std/html"
 import "std/json"
 
-struct Form derives Eq, Show, Json {{
+struct Form derives Eq, Show, Json, With {{
   {field}: String
   count: Int
 }}
 
-enum Msg derives Eq, Show {{
-  Typed(String)
-  More
-}}
+fn view(f: Form) -> html.Html[Form] =
+  <div>
+    <input oninput=${{fn(s: String) {{ f.with_{field}(s) }}}}/>
+    <button onclick=${{f.with_count(f.count + 1)}}>${{f.{field}}} ${{f.count}}</button>
+  </div>
 
-fn update(f: Form, msg: Msg) -> (Form, Array[browser.Cmd[Msg]]) = match msg {{
-  Typed(s) => (Form {{ {field}: s, count: f.count }}, [])
-  More => (Form {{ {field}: f.{field}, count: f.count + 1 }}, [])
-}}
-
-fn view(f: Form) -> html.Html[Msg] =
-  html.div([], [html.input([html.on_input(Typed)]), html.button([html.on_click(More)], [html.text("${{f.{field}}} ${{f.count}}")])])
-
-pub fn main() -> browser.App[Form, Msg] with Dom = browser.program((Form {{ {field}: "", count: 0 }}, []), update, view){}
+pub fn main() -> browser.App[Form] with Dom = browser.page_app(Form {{ {field}: "", count: 0 }}, view, fn(f, _) {{ f }}){}
 "#,
             if keeps { ".keep_on_reload()" } else { "" }
         );

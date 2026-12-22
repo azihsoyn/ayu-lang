@@ -39,7 +39,7 @@ struct ClosureState {
 fn no_closure() -> ClosureState = ClosureState { captures: [], captured: Map.new(), used: Nil, closures: [], outer: Nil }
 
 fn with_cx(st: St, cx: ClosureState) -> St =
-  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: cx }
 
 // ------------------------------------------------------------ capabilities
 
@@ -198,7 +198,7 @@ fn look_up(st: St, name: String, s: parser.Span) -> Result[(St, Option[Local]), 
       let index = st.locals.len()
       let here = Local { index: index, ty: v.ty, mutable: false }
       let cx = ClosureState { captures: st.cx.captures.push((v.index, index, v.ty)), captured: st.cx.captured.insert(name, here), used: st.cx.used, closures: st.cx.closures, outer: Cons(after, rest) }
-      let taken = St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: cx }
+      let taken = St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals.push(v.ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: cx }
       Ok((taken, Some(here)))
     },
   }
@@ -425,7 +425,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     _ => None,
   }
   let env = TyFn(Nil, TyUnit, Nil)
-  var inner = St { measured: now.measured, named: Map.new(), origins: now.origins, scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, templates: now.templates, least: now.least, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
+  var inner = St { measured: now.measured, named: Map.new(), origins: now.origins, scopes: Cons(Map.new(), Nil), locals: [env], loops: 0, vars: now.vars, companions: Map.new(), bounded: now.bounded, templates: now.templates, least: now.least, web: now.web, cx: ClosureState { captures: [], captured: Map.new(), used: Nil, closures: now.cx.closures, outer: Cons(now, now.cx.outer) } }
   for (p, t) in params.zip(types.to_list()) {
     if find_local(inner.scopes, p.name).is_some() {
       return wrong(p.span, "duplicate parameter '${p.name}'")
@@ -433,9 +433,9 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     let (after, _) = declare_local(inner, p.name, t, false, p.span)
     inner = after
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, rets: Cons(fx.ret, fx.rets), taken: fx.taken, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
   let (checked, b) = expr(inside, inner, body)?
-  let done = expect(inside, checked, rty, b, body.span)?
+  let done = sends_checked(inside, expect(inside, checked, rty, b, body.span)?, rty)?
   let needs = match allowed {
     Some(e) => e,
     None => done.cx.used,
@@ -459,7 +459,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
   let whole = if loads.is_empty() { b } else { e(XBlock(loads.to_list(), Some(b)), b.ty) }
   let index = done.cx.closures.len()
   let closures = done.cx.closures.push(Closure { params: Cons(env, types.to_list()), ret: rty, effects: needs, locals: done.locals, named: done.named, companions: companions_of(done), body: whole })
-  let back = St { measured: done.measured, named: around.named, origins: done.origins, scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, least: done.least, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
+  let back = St { measured: done.measured, named: around.named, origins: done.origins, scopes: around.scopes, locals: around.locals, loops: around.loops, vars: done.vars, companions: around.companions, bounded: done.bounded, templates: done.templates, least: done.least, web: done.web, cx: ClosureState { captures: around.cx.captures, captured: around.cx.captured, used: around.cx.used, closures: closures, outer: around.cx.outer } }
   let (kept, tmp) = new_local(back, ty)
   Ok((kept, e(XClosure(index, tmp, taken.to_list()), ty)))
 }
@@ -482,7 +482,7 @@ fn call_value(fx: Fx, st: St, callee: TExpr, name: String, args: List[parser.Exp
     },
   }
   let (checked, given) = arguments(fx, st, name, params, args, s)?
-  let after = require(fx, checked, effects, name, s)?
+  let after = note_send(fx, require(fx, checked, effects, name, s)?, None, name, effects, params, ret, s)
   let (kept, tmp) = new_local(after, callee.ty)
   Ok((kept, TExpr { kind: XApply(callee, tmp, given), ty: ret, span: s }))
 }

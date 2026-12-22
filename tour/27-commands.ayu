@@ -1,51 +1,60 @@
-// Commands
+// Things that take time
 //
-// `update` is pure, so it cannot wait or call anything itself. It can say
-// what is to happen: with the next state it returns *commands*, values that
-// `std/browser` carries out once the page is drawn. `browser.after(ms, msg)` sends
-// `msg` after so many milliseconds. `[]` is nothing to do, and `[a, b]` is
-// both.
+// `view` is pure, so it cannot wait or call anything. An operation can: it
+// says `with Dom`, and calls what is to happen. `browser.after(ms, op)` runs
+// `op` once so many milliseconds have passed, with the value there is then.
+// `browser.fetch` asks the page's server in the same way, and `browser.go`,
+// `browser.focus` and `browser.download` have the browser do something.
 //
-// `main` uses `browser.program(init, update, view)`: `init` is the first
-// state, with what to do once it is shown.
+// They are carried out once the operation has given its value and the page
+// shows it, so nothing happens in the middle of it.
 //
-// Press **Run**, then **Start**. A command is a value, so the test checks
-// what `update` asked for without waiting a second.
+// Press **Run**, then **Start**. The test lets the time pass without waiting
+// for it.
 
 import "std/browser"
 import "std/html"
 
-enum Msg derives Eq, Show {
-  Start
-  Tick
+struct Countdown derives With {
+  // The seconds left; 0 when it is not running.
+  left: Int
 }
 
-// The seconds left; 0 when the countdown is not running.
-fn update(left: Int, msg: Msg) -> (Int, Array[browser.Cmd[Msg]]) =
-  match msg {
+impl Countdown {
+  fn start(self) -> Countdown with Dom {
     // One countdown at a time.
-    Start if left > 0 => (left, [])
-    Start => (5, [browser.after(1000, Tick)])
-    Tick if left > 1 => (left - 1, [browser.after(1000, Tick)])
-    Tick => (0, [])
+    if self.left > 0 {
+      return self
+    }
+    browser.after(1000, Countdown.tick)
+    self.with_left(5)
   }
 
-fn view(left: Int) -> html.Html[Msg] =
-  html.div([], [
-    html.p([], [html.text(if left > 0 { "${left} seconds left" } else { "Ready" })])
-    html.button([html.on_click(Start)], [html.text("Start")])
-  ])
-
-pub fn main() -> browser.App[Int, Msg] with Dom = browser.program((0, []), update, view)
-
-test "a start counts down, a second at a time" {
-  let (left, cmds) = update(0, Start)
-  assert_eq(left, 5)
-  assert_eq(cmds, [browser.after(1000, Tick)])
-  assert_eq(update(left, Tick), (4, [browser.after(1000, Tick)]))
-  assert_eq(update(1, Tick), (0, []))
+  fn tick(self) -> Countdown with Dom {
+    if self.left > 1 {
+      browser.after(1000, Countdown.tick)
+    }
+    self.with_left(self.left - 1)
+  }
 }
 
-test "a second start does nothing" {
-  assert_eq(update(3, Start), (3, []))
+fn view(c: Countdown) -> html.Html[Countdown] =
+  <div>
+    <p>${if c.left > 0 { "${c.left} seconds left" } else { "Ready" }}</p>
+    <button onclick=${c.start()}>Start</button>
+  </div>
+
+pub fn main() -> browser.App[Countdown] with Dom =
+  browser.page_app(Countdown { left: 0 }, view, fn(c, _) { c })
+
+test "a start counts down, a second at a time" with Dom {
+  let app = browser.trial(Countdown { left: 0 }, view, fn(c, _) { c }, "/").click("Start")
+  assert_eq(app.value().left, 5)
+  assert_eq(app.wait(2000).value().left, 3)
+  assert_eq(app.wait(10000).value().left, 0)
+}
+
+test "a second start does nothing" with Dom {
+  let app = browser.trial(Countdown { left: 0 }, view, fn(c, _) { c }, "/")
+  assert_eq(app.click("Start").wait(1500).click("Start").wait(500).value().left, 3)
 }

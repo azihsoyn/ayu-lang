@@ -13,7 +13,6 @@
 // a project without dependencies gets.
 
 import "parser"
-import "updates"
 
 pub struct LoadError {
   span: parser.Span
@@ -127,21 +126,13 @@ struct Loader {
   // The packages being loaded, outermost first, to report import cycles.
   stack: List[String]
   items: Array[parser.Item]
-  how: Build
-  // A package other than the standard ones says `PII`: a page of this program
-  // may show one (`marks.ayu`).
-  names_pii: Bool
-  derived: Option[updates.Derived]
 }
 
-// What a program is loaded for: a page has its updates derived
-// (`selfhost/updates`), and may count what they cost; the tests have those
-// that `ayu test` writes itself (`own_tests.ayu`).
+// What a program is loaded for: the tests have those that `ayu test` writes
+// itself (`own_tests.ayu`).
 pub enum Build {
   Plain
   Testing
-  Page
-  CountingPage
 }
 
 // The standard packages, in `src/std/<name>/<name>.ayu` (read from the repository root).
@@ -149,30 +140,24 @@ fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/brow
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
-pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs = Ok(load_for(path, Plain)?.0)
-
-// The same, loaded for `how`, and for a page what its updates are.
-pub fn load_for(path: String, how: Build) -> Result[(parser.Program, Option[updates.Derived]), LoadError] with Fs {
+pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
   let (dir, files) = match read_dir(path) {
     Ok(names) => (path, ayu_files(path, names, no_span())?),
     Err(_) => (parent(path).unwrap_or(""), [path].to_list()),
   }
-  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new(), how: how, names_pii: false, derived: None }
+  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
   let loaded = package(l, "", read_all(files, no_span())?)?
-  Ok((parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? }, loaded.derived))
+  Ok(parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? })
 }
 
 // Loads the package `path` (empty for the main package) from `sources`,
 // after the packages it imports.
 fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[Loader, LoadError] with Fs {
   let outer = l.stack
-  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items, how: l.how, names_pii: l.names_pii, derived: l.derived }
+  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items }
   var items: Array[parser.Item] = Array.new()
   for source in sources {
     let (_, text) = source
-    if !path.starts_with("std/") && text.contains("PII") {
-      now = Loader { root: now.root, done: now.done, stack: now.stack, items: now.items, how: now.how, names_pii: true, derived: now.derived }
-    }
     let p = match parser.parse(text) {
       Ok(p) => p,
       Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
@@ -184,20 +169,8 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       items = items.push(it)
     }
   }
-  let written = if path == "" && now.names_pii && !is_plain(l.how) { marked_page(items.to_list(), now.items) } else { items.to_list() }
-  let derived = if path != "" {
-    None
-  } else {
-    match l.how {
-      Plain => None,
-      Testing => None,
-      Page => Some(updates.add(written, now.items, false)),
-      CountingPage => Some(updates.add(written, now.items, true)),
-    }
-  }
   let own = if path == "" {
-    let all = derived.map(fn(d: updates.Derived) -> List[parser.Item] { d.items }).unwrap_or(items.to_list())
-    add_main_status(add_app_dispatch(all))
+    add_main_status(add_app_dispatch(items.to_list(), now.items))
   } else {
     // Tests run only for the package being tested.
     items.to_list().filter(fn(it: parser.Item) -> Bool {
@@ -211,14 +184,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   for it in own {
     all = all.push(it)
   }
-  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all, how: now.how, names_pii: now.names_pii, derived: derived.or(now.derived) })
-}
-
-fn is_plain(how: Build) -> Bool = match how {
-  Plain => true,
-  Testing => true,
-  Page => false,
-  CountingPage => false,
+  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all })
 }
 
 // Loads the package `path`, imported at `at`.
@@ -355,7 +321,7 @@ fn fn_in(f: parser.FnDecl, name: String, path: String) -> parser.FnDecl = parser
 // For a web app: `main` returns the `std/browser.App` it starts, and the page
 // calls `ayu_dispatch(app, handler)` for each event (see `std/browser`). That
 // function is written here, for `main`'s own types.
-fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
+fn add_app_dispatch(items: List[parser.Item], imported: Array[parser.Item]) -> List[parser.Item] {
   var app: Option[parser.TypeExpr] = None
   var found = false
   for it in items {
@@ -387,26 +353,9 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     },
     Err(_) => return items,
   }
-  // A page the compiler derived (`selfhost/updates`) is not drawn from
-  // `view`: no handler is looked for in it.
-  let has = fn(name: String) -> Bool {
-    items.to_array().any(fn(i: parser.Item) -> Bool {
-      match i {
-        parser.FnItem(g) => g.name == name,
-        _ => false,
-      }
-    })
-  }
-  let to = if has("ayu_derived_lean") {
-    "std/browser.dispatch_lean"
-  } else if has("ayu_derived_view") {
-    "std/browser.dispatch_derived"
-  } else {
-    "std/browser.dispatch"
-  }
   let body = match f.body.kind {
     parser.ECall(callee, args) => if callee == "dispatch" {
-      parser.Expr { kind: parser.ECall(to, args), span: f.body.span }
+      parser.Expr { kind: parser.ECall("std/browser.dispatch", args), span: f.body.span }
     } else {
       f.body
     },
@@ -434,7 +383,28 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     body: body,
     span: f.span,
   }
-  items.append(parser.FnItem(dispatch))
+  let with_it = items.append(parser.FnItem(dispatch))
+  if items.to_array().concat(imported).any(runs_jobs) { job_entry().fold(with_it, fn(all: List[parser.Item], it: parser.Item) -> List[parser.Item] { all.append(it) }) } else { with_it }
+}
+
+// Whether `it` starts a job (`browser.run`).
+fn runs_jobs(it: parser.Item) -> Bool = match it {
+  parser.FnItem(f) => anywhere(f.body, fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.ECall("std/browser.run", _) => true,
+      _ => false,
+    }
+  }),
+  _ => false,
+}
+
+// The function a page calls to run a job, which waits where the job does.
+fn job_entry() -> List[parser.Item] {
+  let src = "import \"std/browser\"\npub fn ayu_job(job: fn() -> (fn() with Dom) with Net) -> (fn() with Dom) with Net = browser.run_job(job)\n"
+  match parser.parse(src) {
+    Ok(p) => p.items,
+    Err(_) => Nil,
+  }
 }
 
 // For a `main` that returns `Result[(), String]`, the function a run calls

@@ -340,11 +340,9 @@ fn real_main() -> Result<()> {
                     ..options
                 });
             }
-            // A page's updates are worked out from `update` and `view`
-            // (SPEC §10.4), unless `--vdom`; one built for debugging
-            // also says what each message cost its derived lets.
+            // A page is updated by code written from its functions
+            // (SPEC §10.4), unless `--vdom`.
             ayu::updates::derive_pages(web && updates);
-            ayu::updates::count_costs(web && debug == Some(true));
             let mut built = compile_file_each(input, &builds, verify)?.into_iter();
             let wasm = built.next().expect("the first build");
             let untraced = built.next();

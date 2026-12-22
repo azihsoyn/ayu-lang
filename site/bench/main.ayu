@@ -114,47 +114,38 @@ pub struct Board derives With {
   right: String
 }
 
-pub enum Msg derives Eq, Show {
-  Heard(FromPage)
-  Turn(Look)
-  InTimes(Bool)
-  Toggle(String)
-  Pick(String)
-  Left(String)
-  Right(String)
-  Swap
-}
+impl Board {
+  fn new() -> Board =
+    Board { files: [], file: "", report: None, problem: "", look: Bars, timed: false, hidden: [], left: "", right: "" }
 
-pub fn start() -> Board =
-  Board { files: [], file: "", report: None, problem: "", look: Bars, timed: false, hidden: [], left: "", right: "" }
-
-pub fn update(b: Board, msg: Msg) -> (Board, Array[browser.Cmd[Msg]]) = match msg {
-  Heard(Index(files)) => match files.get(0) {
-    Some(newest) => open(b.with_files(files), newest.file)
-    None => (b.with_problem("Nothing has been measured yet."), [])
+  fn heard(self, from: FromPage) -> Board with Dom = match from {
+    Index(files) => match files.get(0) {
+      Some(newest) => self.with_files(files).open(newest.file)
+      None => self.with_problem("Nothing has been measured yet.")
+    }
+    // One asked for before another was picked comes too late.
+    Measured(file, report) => if file == self.file { shown(self, report) } else { self }
+    Unread(file) => if file == self.file { self.with_problem("The measurement could not be read.") } else { self }
   }
-  // One asked for before another was picked comes too late.
-  Heard(Measured(file, report)) => if file == b.file { (shown(b, report), []) } else { (b, []) }
-  Heard(Unread(file)) =>
-    (if file == b.file { b.with_problem("The measurement could not be read.") } else { b }, [])
-  Turn(look) => (b.with_look(look), [])
-  InTimes(timed) => (b.with_timed(timed), [])
-  Toggle(id) =>
-    (
-      b.with_hidden(
-        if b.hidden.contains(id) { b.hidden.filter(fn(h: String) -> Bool { h != id }) } else { b.hidden.push(id) }
-      )
-      []
+
+  fn open(self, file: String) -> Board with Dom {
+    browser.to_js(Fetch(file))
+    self.with_file(file)
+  }
+
+  fn pick(self, file: String) -> Board with Dom = if file == self.file { self } else { self.open(file) }
+
+  fn toggle(self, id: String) -> Board =
+    self.with_hidden(
+      if self.hidden.contains(id) { self.hidden.filter(fn(h: String) -> Bool { h != id }) } else { self.hidden.push(id) }
     )
-  Pick(file) => if file == b.file { (b, []) } else { open(b, file) }
-  Left(id) => (if id == b.right { swap(b) } else { b.with_left(id) }, [])
-  Right(id) => (if id == b.left { swap(b) } else { b.with_right(id) }, [])
-  Swap => (swap(b), [])
+
+  fn put_left(self, id: String) -> Board = if id == self.right { self.swap() } else { self.with_left(id) }
+
+  fn put_right(self, id: String) -> Board = if id == self.left { self.swap() } else { self.with_right(id) }
+
+  fn swap(self) -> Board = self.with_left(self.right).with_right(self.left)
 }
-
-fn open(b: Board, file: String) -> (Board, Array[browser.Cmd[Msg]]) = (b.with_file(file), [browser.to_js(Fetch(file))])
-
-fn swap(b: Board) -> Board = b.with_left(b.right).with_right(b.left)
 
 // `report` on the board. The two compared stay as they were where it has both,
 // and are the first two measured where it does not.
@@ -236,10 +227,10 @@ fn group_name(group: String) -> String = match group {
 
 // `text` with what is between backticks as code, as in README's tables, which
 // have the same texts. One backtick too many is shown as it is.
-fn coded(text: String) -> html.Html[Msg] {
+fn coded(text: String) -> html.Html[Board] {
   let pieces = text.split("`")
   if pieces.len() % 2 == 0 { return html.text(text) }
-  html.span([], pieces.enumerate().map(fn(p: (Int, String)) -> html.Html[Msg] {
+  html.span([], pieces.enumerate().map(fn(p: (Int, String)) -> html.Html[Board] {
     if p.0 % 2 == 1 { html.el("code", [], [html.text(p.1)]) } else { html.text(p.1) }
   }))
 }
@@ -248,7 +239,7 @@ fn groups(r: Report) -> Array[String] = r.benchmarks.fold([], fn(seen: Array[Str
   if seen.contains(b.group) { seen } else { seen.push(b.group) }
 })
 
-pub fn view(b: Board) -> html.Html[Msg] =
+pub fn view(b: Board) -> html.Html[Board] =
   <div class="ayu-bench">
     $if b.problem != "" { <p role="status">${b.problem}</p> }
     $match b.report {
@@ -265,13 +256,13 @@ pub fn view(b: Board) -> html.Html[Msg] =
     }
   </div>
 
-fn tab(b: Board, look: Look, name: String) -> html.Html[Msg] =
-  <button type="button" aria-pressed=${if b.look == look { "true" } else { "false" }} onclick=${Turn(look)}>${name}</button>
+fn tab(b: Board, look: Look, name: String) -> html.Html[Board] =
+  <button type="button" aria-pressed=${if b.look == look { "true" } else { "false" }} onclick=${b.with_look(look)}>${name}</button>
 
-fn unit_tab(b: Board, timed: Bool, name: String) -> html.Html[Msg] =
-  <button type="button" aria-pressed=${if b.timed == timed { "true" } else { "false" }} onclick=${InTimes(timed)}>${name}</button>
+fn unit_tab(b: Board, timed: Bool, name: String) -> html.Html[Board] =
+  <button type="button" aria-pressed=${if b.timed == timed { "true" } else { "false" }} onclick=${b.with_timed(timed)}>${name}</button>
 
-fn controls(b: Board, r: Report) -> html.Html[Msg] =
+fn controls(b: Board, r: Report) -> html.Html[Board] =
   <div class="ayu-bench-controls">
     <div class="ayu-bench-tabs" role="group" aria-label="How to show it">
       ${tab(b, Bars, "Bars")}
@@ -279,7 +270,7 @@ fn controls(b: Board, r: Report) -> html.Html[Msg] =
       ${tab(b, Numbers, "Table")}
     </div>
     $if b.files.len() > 1 {
-      <label>Measured <select value=${b.file} oninput=${Pick}>
+      <label>Measured <select value=${b.file} oninput=${fn(f: String) { b.pick(f) }}>
           $for f in b.files { <option value=${f.file}>${f.date} (${f.commit.substring(0, 8)})</option> }
         </select></label>
     }
@@ -291,14 +282,14 @@ fn controls(b: Board, r: Report) -> html.Html[Msg] =
     }
     $if b.look == Versus {
       <div class="ayu-bench-pair">
-        ${choice(r, "Compare", b.left, Left)}
-        <button type="button" aria-label="Swap the two" onclick=${Swap}>⇄</button>
-        ${choice(r, "with", b.right, Right)}
+        ${choice(r, "Compare", b.left, fn(id: String) { b.put_left(id) })}
+        <button type="button" aria-label="Swap the two" onclick=${b.swap()}>⇄</button>
+        ${choice(r, "with", b.right, fn(id: String) { b.put_right(id) })}
       </div>
     } else {
       <div class="ayu-bench-entrants" role="group" aria-label="What to show">
         $for e in measured(r) {
-          <button type="button" aria-pressed=${if b.hidden.contains(e.id) { "false" } else { "true" }} onclick=${Toggle(e.id)}>${title(e)}</button>
+          <button type="button" aria-pressed=${if b.hidden.contains(e.id) { "false" } else { "true" }} onclick=${b.toggle(e.id)}>${title(e)}</button>
         }
       </div>
     }
@@ -307,14 +298,14 @@ fn controls(b: Board, r: Report) -> html.Html[Msg] =
 // An entrant's name, with its language where the name does not say it.
 fn title(e: Entrant) -> String = if e.name.to_lower() == e.language.to_lower() { e.language } else { "${e.name} (${e.language})" }
 
-fn choice(r: Report, says: String, now: String, pick: fn(String) -> Msg) -> html.Html[Msg] =
+fn choice(r: Report, says: String, now: String, pick: fn(String) -> Board) -> html.Html[Board] =
   <label>${says} <select value=${now} oninput=${pick}>
       $for e in measured(r) { <option value=${e.id}>${title(e)}</option> }
     </select></label>
 
 fn seen(b: Board, r: Report) -> Array[Entrant] = measured(r).filter(fn(e: Entrant) -> Bool { !b.hidden.contains(e.id) })
 
-fn bars(b: Board, r: Report) -> html.Html[Msg] =
+fn bars(b: Board, r: Report) -> html.Html[Board] =
   <div>
     $for g in groups(r) {
       <section>
@@ -327,7 +318,7 @@ fn bars(b: Board, r: Report) -> html.Html[Msg] =
     <p class="ayu-bench-hint">Each chart has a scale of its own, from 0 to the longest bar shown.</p>
   </div>
 
-fn card(m: Benchmark, entrants: Array[Entrant]) -> html.Html[Msg] =
+fn card(m: Benchmark, entrants: Array[Entrant]) -> html.Html[Board] =
   <figure>
     <figcaption><b>${m.name}</b> ${coded(m.what)}<span class="ayu-bench-unit">${unit(m)}, ${if m.bytes.is_some() { "longer" } else { "shorter" }} is better</span></figcaption>
     $for e in entrants {
@@ -364,7 +355,7 @@ pub fn tally(b: Board, r: Report, w: Won) -> Int = r.benchmarks.filter(fn(m: Ben
   }
 }).len()
 
-fn versus(b: Board, r: Report) -> html.Html[Msg] {
+fn versus(b: Board, r: Report) -> html.Html[Board] {
   let (left, right) = (name_of(r, b.left), name_of(r, b.right))
   let most = reach(b, r)
   <figure class="ayu-bench-versus">
@@ -385,7 +376,7 @@ fn versus(b: Board, r: Report) -> html.Html[Msg] {
   </figure>
 }
 
-fn against(m: Benchmark, x: Float, most: Float, left: String, right: String) -> html.Html[Msg] {
+fn against(m: Benchmark, x: Float, most: Float, left: String, right: String) -> html.Html[Board] {
   let width = (x.log2().abs() / most * 38.0).to_fixed(1)
   let side = if x >= 1.0 { "left" } else { "right" }
   let says = match won(x) {
@@ -421,7 +412,7 @@ fn alike(b: Board, r: Report) -> Bool = in_times(b, r) || r.benchmarks.all(fn(m:
 
 // The times themselves, in bold the fastest of each benchmark and those close
 // to it.
-fn numbers(b: Board, r: Report) -> html.Html[Msg] {
+fn numbers(b: Board, r: Report) -> html.Html[Board] {
   let entrants = seen(b, r)
   let timed = in_times(b, r)
   <table>
@@ -452,7 +443,7 @@ fn is_bold(m: Benchmark, ns: Float, entrants: Array[Entrant]) -> Bool = entrants
   }
 })
 
-fn conditions(r: Report) -> html.Html[Msg] =
+fn conditions(r: Report) -> html.Html[Board] =
   <section class="ayu-bench-conditions">
     <h2>How it was measured</h2>
     <p>${r.machine.cpu.model} (${r.machine.cpu.arch}, ${r.machine.cpu.cores} cores), ${r.machine.os}, on ${r.date}, at commit <a href=${"https://github.com/azihsoyn/ayu-lang/commit/${r.commit}"}>${r.commit.substring(0, 8)}</a>$if r.uncommitted_changes { <span> with uncommitted changes</span> }. Each number is the median of ${r.rounds} rounds of ${r.runs} runs.</p>
@@ -483,7 +474,7 @@ fn remark(e: Entrant) -> String = match (e.missing, e.note) {
 
 fn listed(m: Map[String, String]) -> String = m.entries().map(fn(e: (String, String)) -> String { "${e.0} ${e.1}" }).join(", ")
 
-pub fn main() -> browser.App[Board, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Board] with Dom = browser.page_app(Board.new(), view, fn(b, _) { b }).js(Board.heard)
 
 fn entrant(id: String, missing: Option[String]) -> Entrant =
   Entrant { id: id, name: id, language: "Rust", source: "bench/json/langs/${id}", build: None, note: None, missing: missing }
@@ -516,30 +507,36 @@ fn sample() -> Report = Report {
 
 fn listed_file(file: String) -> Listed = Listed { file: file, kind: "json", date: "2026-01-02", commit: "0123456789abcdef" }
 
-fn opened() -> Board {
-  let b = update(start(), Heard(Index(files: [listed_file("new.json"), listed_file("old.json")]))).0
-  update(b, Heard(Measured(file: "new.json", report: sample()))).0
+// The page after it heard `from`.
+fn hears(page: browser.Trial[Board], from: FromPage) -> browser.Trial[Board] with Dom = page.act(fn(b) { b.heard(from) })
+
+fn listing(files: Array[String]) -> browser.Trial[Board] with Dom =
+  hears(browser.trial(Board.new(), view, fn(b, _) { b }, "/"), Index(files: files.map(listed_file)))
+
+fn showing(r: Report) -> browser.Trial[Board] with Dom =
+  hears(listing(["new.json", "old.json"]), Measured(file: "new.json", report: r))
+
+fn opened() -> browser.Trial[Board] with Dom = showing(sample())
+
+test "the newest measurement is asked for" with Dom {
+  let page = listing(["new.json", "old.json"])
+  assert_eq(page.value().file, "new.json")
+  assert_eq(page.did(), ["to_js ${json.write(Fetch(file: "new.json"))}"])
 }
 
-test "the newest measurement is asked for" {
-  let (b, asked) = update(start(), Heard(Index(files: [listed_file("new.json"), listed_file("old.json")])))
-  assert_eq(b.file, "new.json")
-  assert_eq(asked, [browser.to_js(Fetch(file: "new.json"))])
+test "a list with nothing in it is said" with Dom {
+  assert(listing([]).value().problem != "")
 }
 
-test "a list with nothing in it is said" {
-  assert(update(start(), Heard(Index(files: []))).0.problem != "")
+test "one that comes after another was picked is not shown" with Dom {
+  let page = opened().act(fn(b) { b.pick("old.json") })
+  let late = hears(page, Measured(file: "new.json", report: sample().with_date("late")))
+  assert_eq(late.value().report.map(fn(r: Report) -> String { r.date }), Some("2026-01-02"))
 }
 
-test "one that comes after another was picked is not shown" {
-  let b = update(opened(), Pick("old.json")).0
-  let late = update(b, Heard(Measured(file: "new.json", report: sample().with_date("late")))).0
-  assert_eq(late.report.map(fn(r: Report) -> String { r.date }), Some("2026-01-02"))
-}
-
-test "a newer format is refused, not misread" {
-  let b = update(opened(), Heard(Measured(file: "new.json", report: sample().with_format(2)))).0
-  assert(b.problem != "")
+test "a newer format is refused, not misread" with Dom {
+  let page = hears(opened(), Measured(file: "new.json", report: sample().with_format(2)))
+  assert(page.value().problem != "")
 }
 
 test "megabytes a second, and milliseconds where there is no text" {
@@ -548,11 +545,10 @@ test "megabytes a second, and milliseconds where there is no text" {
   assert_eq(amount(m.with_bytes(None), 2500000.0), 2.5)
 }
 
-test "the table in milliseconds, as README has them" {
+test "the table in milliseconds, as README has them" with Dom {
   let m = measure("one", [])
   assert_eq((cell(m, 15480000.0, true), cell(m, 250000.0, true)), ("15.5", "0.25"))
-  let b = update(update(opened(), Turn(Numbers)).0, InTimes(true)).0
-  assert(html.render(view(b)).contains("ms, less is better"))
+  assert(opened().click("Table").click("ms").html().contains("ms, less is better"))
 }
 
 test "the fastest is in bold, and so is one within 5% of it, as in README" {
@@ -561,18 +557,17 @@ test "the fastest is in bold, and so is one within 5% of it, as in README" {
   assert_eq([100.0, 105.0, 106.0].map(fn(ns: Float) -> Bool { is_bold(m, ns, all) }), [true, true, false])
 }
 
-test "without text there is no choice of unit, and the table is in milliseconds" {
+test "without text there is no choice of unit, and the table is in milliseconds" with Dom {
   let r = sample()
   let r = r.with_benchmarks(r.benchmarks.map(fn(m: Benchmark) -> Benchmark { m.with_bytes(None) }))
-  let b = update(opened(), Heard(Measured(file: "new.json", report: r))).0
-  let page = html.render(view(update(b, Turn(Numbers)).0))
+  let page = showing(r).click("Table").html()
   assert(!page.contains("MB/s"))
   assert(page.contains("ms, less is better"))
-  assert(html.render(view(update(opened(), Turn(Numbers)).0)).contains("MB/s"))
+  assert(opened().click("Table").html().contains("MB/s"))
 }
 
-test "the first two measured are compared, and each lead is counted" {
-  let b = opened()
+test "the first two measured are compared, and each lead is counted" with Dom {
+  let b = opened().value()
   assert_eq((b.left, b.right), ("a", "b"))
   assert_eq(tally(b, sample(), LeftWon), 1)
   assert_eq(tally(b, sample(), RightWon), 1)
@@ -585,25 +580,25 @@ test "a lead is the faster one's, whichever side it is on" {
   assert_eq((won(2.0), won(0.5), won(1.02), won(0.98)), (LeftWon, RightWon, Level, Level))
 }
 
-test "picking the other side's entrant swaps the two" {
-  let b = update(opened(), Left("b")).0
+test "picking the other side's entrant swaps the two" with Dom {
+  let b = opened().click("Compare two").fill("Compare", "b").value()
   assert_eq((b.left, b.right), ("b", "a"))
 }
 
-test "hiding an entrant gives the others the whole length" {
-  assert(html.render(view(opened())).contains("width:40.0%"))
-  let b = update(opened(), Toggle("a")).0
-  let shown = html.render(view(b))
+test "hiding an entrant gives the others the whole length" with Dom {
+  assert(opened().html().contains("width:40.0%"))
+  let page = opened().click("a (Rust)")
+  let shown = page.html()
   assert(!shown.contains("width:40.0%"))
   assert(shown.contains("width:80.0%"))
-  assert_eq(update(b, Toggle("a")).0.hidden, [])
+  assert_eq(page.click("a (Rust)").value().hidden, [])
 }
 
-test "a heading for each group, and none where there is one" {
-  assert(!html.render(view(opened())).contains("Reading"))
+test "a heading for each group, and none where there is one" with Dom {
+  assert(!opened().html().contains("Reading"))
   let r = sample()
   let r = r.with_benchmarks(r.benchmarks.push(measure("five", [timed("a", 1000000.0)]).with_group("write")))
-  let page = html.render(view(update(opened(), Heard(Measured(file: "new.json", report: r))).0))
+  let page = showing(r).html()
   assert(page.contains("<h2>Reading</h2>"))
   assert(page.contains("<h2>Writing</h2>"))
 }
@@ -616,8 +611,8 @@ test "what is between backticks is code, and stays text" {
   assert_eq(html.render(coded("one ` alone")), "one ` alone")
 }
 
-test "what was not measured is said, in the notes" {
-  assert(html.render(view(opened())).contains("not installed"))
+test "what was not measured is said, in the notes" with Dom {
+  assert(opened().html().contains("not installed"))
 }
 
 test "a measurement as the script writes it" {

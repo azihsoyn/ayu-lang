@@ -1,4 +1,4 @@
-// An app's address (SPEC §10.4, "Addresses"): `.url` hears it, `browser.go`
+// An app's address (SPEC §10.4, "Addresses"): `opened` hears it, `browser.go`
 // and `browser.replace` change it, and `html.link` is a link that changes it
 // without loading a page. Run under Node with the page's runtime and a
 // window that keeps the address and its history. Each test is named for
@@ -12,41 +12,51 @@ import "std/browser"
 import "std/html"
 import "std/url"
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   at: String
   heard: Int
 }
 
-enum Msg derives Eq, Show {
-  Opened(String)
-  Home
-  Elsewhere
-  Quietly
+impl Model {
+  fn opened(self, u: url.Url) -> Model = Model { at: u.path(), heard: self.heard + 1 }
+
+  fn home(self) -> Model with Dom {
+    browser.go("/")
+    self
+  }
+
+  fn elsewhere(self) -> Model with Dom {
+    browser.go("//evil.example/x")
+    browser.go("https://evil.example/")
+    browser.go("javascript:alert(1)")
+    self
+  }
+
+  fn quietly(self) -> Model with Dom {
+    browser.replace("/quiet")
+    self
+  }
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Opened(path) => (Model { at: path, heard: m.heard + 1 }, [])
-  Home => (m, [browser.go("/")])
-  Elsewhere => (m, [browser.go("//evil.example/x"), browser.go("https://evil.example/"), browser.go("javascript:alert(1)")])
-  Quietly => (m, [browser.replace("/quiet")])
-}
+fn view(m: Model) -> html.Html[Model] =
+  <div>
+    ${html.link("/orders", [html.text("Orders")])}
+    ${html.link("//evil.example/x", [html.text("Away")])}
+    <a href="/plain">Plain</a>
+    <button onclick=${m.home()}>Home</button>
+    <button onclick=${m.elsewhere()}>Elsewhere</button>
+    <button onclick=${m.quietly()}>Quietly</button>
+    <p>${m.at} ${m.heard}</p>
+  </div>
 
-fn view(m: Model) -> html.Html[Msg] =
-  html.div([], [
-    html.link("/orders", [html.text("Orders")]),
-    html.link("//evil.example/x", [html.text("Away")]),
-    html.element("a", [Some(html.Prop("href", "/plain"))], [[html.text("Plain")]]),
-    html.button([html.on_click(Home)], [html.text("Home")]),
-    html.button([html.on_click(Elsewhere)], [html.text("Elsewhere")]),
-    html.button([html.on_click(Quietly)], [html.text("Quietly")]),
-    html.p([], [html.text("${m.at} ${m.heard}")]),
-  ])
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { at: "", heard: 0 }, view, Model.opened)
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { at: "", heard: 0 }, []), update, view).url(fn(u: url.Url) -> Msg { Opened(u.path()) })
-
-test "home goes to the first page" {
-  assert_eq(update(Model { at: "/x", heard: 1 }, Home), (Model { at: "/x", heard: 1 }, [browser.go("/")]))
+test "home goes to the first page" with Dom {
+  let page = browser.trial(Model { at: "", heard: 0 }, view, Model.opened, "/x")
+  assert_eq(page.value(), Model { at: "/x", heard: 1 })
+  let home = page.click("Home")
+  assert_eq(home.did(), ["go /"])
+  assert_eq(home.value(), Model { at: "/", heard: 2 })
 }
 "#;
 

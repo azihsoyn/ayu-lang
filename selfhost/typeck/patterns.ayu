@@ -25,7 +25,7 @@ enum Witness {
 }
 
 fn with_scopes(st: St, scopes: List[Map[String, Local]]) -> St =
-  St { measured: st.measured, named: st.named, origins: st.origins, scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.Span) -> Result[(St, TExpr), Stop] {
   // A parameter written as a pattern: see `match_params` in `selfhost/parser`.
@@ -55,7 +55,7 @@ fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.
   var ty = TyNever
   var out: Array[TArm] = []
   for a in arms {
-    let (after, t) = arm(fx, with_scopes(now, Cons(Map.new(), began.scopes)), a, v.ty)?
+    let (after, t) = arm(fx, with_scopes(now, Cons(Map.new(), began.scopes)), a, v.ty, x)?
     let (joined, both) = join_types(fx, with_scopes(after, began.scopes), ty, t.body.ty, a.body.span)?
     now = joined
     ty = both
@@ -75,7 +75,8 @@ fn is_seq(p: parser.Pattern) -> Bool = match p.kind {
   _ => false,
 }
 
-fn arm(fx: Fx, st: St, a: parser.Arm, ty: Ty) -> Result[(St, TArm), Stop] {
+// An arm of a `match` of `of`.
+fn arm(fx: Fx, st: St, a: parser.Arm, ty: Ty, of: parser.Expr) -> Result[(St, TArm), Stop] {
   let (bound, pat) = pattern(fx, st, a.pat, ty)?
   let (ready, guard) = match a.guard {
     Some(g) => {
@@ -84,7 +85,25 @@ fn arm(fx: Fx, st: St, a: parser.Arm, ty: Ty) -> Result[(St, TArm), Stop] {
     },
     None => (bound, None),
   }
-  let (done, body) = expr(fx, ready, a.body)?
+  let taken = match a.pat.kind {
+    parser.PCtor(ctor, subs) => subs.enumerate().fold(fx.taken, fn(all: List[Taken], x: (Int, parser.Pattern)) -> List[Taken] {
+      match x.1.kind {
+        parser.PBind(n) => Cons(Taken { name: n, from: of, ctor: ctor, index: x.0, count: subs.len() }, all),
+        _ => all,
+      }
+    }),
+    _ => fx.taken,
+  }
+  let inside = taking(fx, taken)
+  // `Open(page) => page.view(...)`: a part placed as in markup's hole.
+  let (tried, there) = match a.body.kind {
+    parser.EMethod(_, _, _) if taken.len() > fx.taken.len() => placed_part(inside, ready, "", a.body, a.body.span)?,
+    _ => (ready, None),
+  }
+  let (done, body) = match there {
+    Some(e) => (tried, e),
+    None => expr(inside, tried, a.body)?,
+  }
   Ok((done, TArm { pat: pat, guard: guard, body: body }))
 }
 

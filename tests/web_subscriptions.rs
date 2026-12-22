@@ -1,6 +1,7 @@
-// Subscriptions of std/html (SPEC §10.4): what an app listens to while its
-// state says so, a timer that repeats, a key pressed anywhere on the page or
-// the window's size, started and stopped as the state changes.
+// What a page listens to (SPEC §10.4, "Listening"): a timer that repeats, a key
+// pressed anywhere on the page or the window's size, placed in the page, so
+// started and stopped with it. What starts and stops in a browser is in
+// `tests/web_effects.rs`; here, a test and `ayu screens` follow it.
 mod common;
 use common::*;
 
@@ -8,41 +9,48 @@ const APP: &str = r#"
 import "std/browser"
 import "std/html"
 
-struct Watch derives Eq, Show {
+struct Watch derives Eq, Show, With {
   running: Bool
   ticks: Int
 }
 
-enum Msg derives Eq, Show {
-  Start
-  Stop
-  Tick
-}
+impl Watch {
+  fn start(self) -> Watch = self.with_running(true)
 
-fn update(w: Watch, msg: Msg) -> (Watch, Array[browser.Cmd[Msg]]) = match msg {
-  Start => (Watch { running: true, ticks: w.ticks }, [])
-  Stop => (Watch { running: false, ticks: w.ticks }, [])
-  Tick => (Watch { running: w.running, ticks: w.ticks + 1 }, [])
-}
+  fn stop(self) -> Watch = self.with_running(false)
 
-fn view(w: Watch) -> html.Html[Msg] =
-  html.p([], [html.text(if w.running { "running" } else { "stopped" })])
+  fn tick(self) -> Watch = self.with_ticks(self.ticks + 1)
+}
 
 // While it runs, a tick every 10 ms, and Escape stops it; stopped, Enter
-// starts it. A second `every(10, ...)` is the same as the first.
-fn subs(w: Watch) -> Array[browser.Sub[Msg]] =
-  if w.running { [browser.every(10, Tick), browser.page_key("Escape", Stop), browser.every(10, Tick)] } else { [browser.page_key("Enter", Start)] }
+// starts it.
+fn view(w: Watch) -> html.Html[Watch] =
+  <div>
+    <p>${if w.running { "running" } else { "stopped" }}</p>
+    $if w.running {
+      ${browser.every(10, Watch.tick)}
+      ${browser.page_key("Escape", Watch.stop)}
+    } else {
+      ${browser.page_key("Enter", Watch.start)}
+    }
+  </div>
 
-pub fn main() -> browser.App[Watch, Msg] with Dom = browser.program((Watch { running: false, ticks: 0 }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Watch] with Dom = browser.page_app(Watch { running: false, ticks: 0 }, view, fn(w, _) { w })
 
-test "what it listens to follows the state" {
-  assert_eq(subs(Watch { running: false, ticks: 0 }), [browser.page_key("Enter", Start)])
-  assert_eq("${subs(Watch { running: true, ticks: 3 })}", "[Every(10, Tick), PageKey(\"Escape\", Stop), Every(10, Tick)]")
+test "what it listens to follows the page" with Dom {
+  let page = browser.trial(Watch { running: false, ticks: 0 }, view, fn(w, _) { w }, "/").wait(100)
+  assert_eq(page.value().ticks, 0)
+  let on = page.press("Enter").wait(35)
+  assert_eq(on.value().ticks, 3)
+  let off = on.press("Escape").wait(100)
+  assert_eq(off.value(), Watch { running: false, ticks: 3 })
+  // A clock started again starts over: it does not go on from before.
+  assert_eq(off.press("Enter").wait(9).value().ticks, 3)
 }
 "#;
 
 #[test]
-fn subscriptions_are_values_and_screens_follows_them() {
+fn a_test_and_screens_follow_what_a_page_listens_to() {
     let dir = std::env::temp_dir().join(format!("ayu-subs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -64,98 +72,6 @@ fn subscriptions_are_values_and_screens_follows_them() {
         .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
         .collect::<String>();
     assert!(found.contains("press Enter on the page"), "{found}");
-    // Only std/html makes one: `Sub` is opaque.
-    let forged = dir.join("forged.ayu");
-    std::fs::write(
-        &forged,
-        "import \"std/browser\"\nimport \"std/html\"\nenum Msg { A }\npub fn f() -> browser.Sub[Msg] = browser.Every(0, A)\n",
-    )
-    .unwrap();
-    let (ok, _, err) = ayu_cli(&["check", forged.to_str().unwrap()]);
-    assert!(!ok && err.contains("opaque"), "{err}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn subscriptions_start_and_stop_in_the_page() {
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("node is not installed: not running the web app");
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("ayu-subs-page-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let app = dir.join("watch.ayu");
-    std::fs::write(&app, APP).unwrap();
-    let out = dir.join("web");
-    let (ok, _, err) = ayu_cli(&[
-        "build",
-        app.to_str().unwrap(),
-        "--target",
-        "web",
-        "-o",
-        out.to_str().unwrap(),
-    ]);
-    assert!(ok, "{err}");
-    // A document that only takes listeners stands in for the browser's;
-    // `ticks` is read through what the app was asked to listen to.
-    std::fs::write(
-        out.join("drive.mjs"),
-        r#"
-import { start } from "./ayu.js";
-import { readFileSync } from "node:fs";
-globalThis.document = new EventTarget();
-const press = (key) => document.dispatchEvent(Object.assign(new Event("keydown"), { key }));
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let ticks = 0;
-const app = await start(readFileSync(new URL("./watch.wasm", import.meta.url)), null);
-const dispatch = app.dispatch;
-app.dispatch = (h, v) => {
-  if (h === -3 && v === "every 10") ticks++;
-  return dispatch(h, v);
-};
-const lines = [app.html()];
-press("Escape");
-lines.push(`${app.html()} after Escape`);
-press("Enter");
-lines.push(app.html());
-await wait(120);
-lines.push(`ticked: ${ticks >= 3}`);
-press("Escape");
-const stopped = ticks;
-lines.push(app.html());
-await wait(60);
-lines.push(`still: ${ticks === stopped}`);
-press("Enter");
-lines.push(app.html());
-press("Escape");
-console.log(lines.join("\n"));
-"#,
-    )
-    .unwrap();
-    let node = std::process::Command::new("node")
-        .arg(out.join("drive.mjs"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&node.stdout);
-    assert_eq!(
-        stdout.lines().collect::<Vec<_>>(),
-        [
-            "<p>stopped</p>",
-            "<p>stopped</p> after Escape",
-            "<p>running</p>",
-            "ticked: true",
-            "<p>stopped</p>",
-            "still: true",
-            "<p>running</p>",
-        ],
-        "{}",
-        String::from_utf8_lossy(&node.stderr)
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -165,47 +81,33 @@ const WINDOW: &str = r#"
 import "std/browser"
 import "std/html"
 
-struct Win derives Eq, Show {
+struct Win derives Eq, Show, With {
   width: Int
   paused: Bool
 }
 
-enum Msg derives Eq, Show {
-  Resized(Int, Int)
-  Pause
+impl Win {
+  fn sized(self, width: Int, _: Int) -> Win = self.with_width(width)
+
+  fn pause(self) -> Win = self.with_paused(true)
 }
 
-fn update(w: Win, msg: Msg) -> (Win, Array[browser.Cmd[Msg]]) = match msg {
-  Resized(width, _) => (Win { width: width, paused: w.paused }, [])
-  Pause => (Win { width: w.width, paused: true }, [])
-}
+fn view(w: Win) -> html.Html[Win] =
+  <div>
+    <button onclick=${w.pause()}>${if w.width < 600 { "narrow" } else { "wide" }} ${w.width}</button>
+    $if !w.paused { ${browser.window_size(Win.sized)} }
+  </div>
 
-fn view(w: Win) -> html.Html[Msg] =
-  html.p([html.on_click(Pause)], [html.text(if w.width < 600 { "narrow ${w.width}" } else { "wide ${w.width}" })])
-
-fn subs(w: Win) -> Array[browser.Sub[Msg]] = if w.paused { [] } else { [browser.window_size(Resized)] }
-
-pub fn main() -> browser.App[Win, Msg] with Dom = browser.program((Win { width: 0, paused: false }, []), update, view).subs(subs)
-
-test "a window's size is a value too" {
-  assert_eq(subs(Win { width: 0, paused: false }), [browser.window_size(Resized)])
-  assert_eq(subs(Win { width: 0, paused: true }), [])
-  assert_eq("${subs(Win { width: 0, paused: false })}", "[WindowSize(Resized(640, 480) at 640×480)]")
-  // Compared by what each makes of a size.
-  assert(browser.window_size(Resized) != browser.window_size(fn(w: Int, h: Int) -> Msg { Resized(h, w) }))
-}
+pub fn main() -> browser.App[Win] with Dom = browser.page_app(Win { width: 0, paused: false }, view, fn(w, _) { w })
 "#;
 
 #[test]
-fn the_windows_size_is_heard_at_the_start_and_on_each_change() {
+fn screens_tries_a_wide_window_and_a_phones() {
     let dir = std::env::temp_dir().join(format!("ayu-subs-window-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let app = dir.join("win.ayu");
     std::fs::write(&app, WINDOW).unwrap();
-    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
-    assert!(ok && out.contains("1 passed"), "{out}{err}");
-    // `ayu screens` tries a wide window and a phone's.
     let shots = dir.join("shots");
     let (ok, out, err) = ayu_cli(&[
         "screens",
@@ -218,67 +120,6 @@ fn the_windows_size_is_heard_at_the_start_and_on_each_change() {
     assert!(
         found.contains("make the window 1280×800") && found.contains("narrow 390"),
         "{found}"
-    );
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("node is not installed: not running the web app");
-        let _ = std::fs::remove_dir_all(&dir);
-        return;
-    }
-    let out = dir.join("web");
-    let (ok, _, err) = ayu_cli(&[
-        "build",
-        app.to_str().unwrap(),
-        "--target",
-        "web",
-        "-o",
-        out.to_str().unwrap(),
-    ]);
-    assert!(ok, "{err}");
-    // A window that only takes listeners and has a size stands in for the
-    // browser's.
-    std::fs::write(
-        out.join("drive.mjs"),
-        r#"
-import { start } from "./ayu.js";
-import { readFileSync } from "node:fs";
-globalThis.window = Object.assign(new EventTarget(), { innerWidth: 1024, innerHeight: 700 });
-const resize = (w) => {
-  window.innerWidth = w;
-  window.dispatchEvent(new Event("resize"));
-};
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const app = await start(readFileSync(new URL("./win.wasm", import.meta.url)), null);
-const lines = [app.html()];
-await wait(10);
-lines.push(app.html());
-resize(390);
-lines.push(app.html());
-app.dispatch(0); // Pause: it stops listening.
-resize(1600);
-lines.push(app.html());
-console.log(lines.join("\n"));
-"#,
-    )
-    .unwrap();
-    let node = std::process::Command::new("node")
-        .arg(out.join("drive.mjs"))
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&node.stdout);
-    assert_eq!(
-        stdout.lines().collect::<Vec<_>>(),
-        [
-            "<p onclick=\"0\">narrow 0</p>",
-            "<p onclick=\"0\">wide 1024</p>",
-            "<p onclick=\"0\">narrow 390</p>",
-            "<p onclick=\"0\">narrow 390</p>",
-        ],
-        "{}",
-        String::from_utf8_lossy(&node.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

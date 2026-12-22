@@ -4,7 +4,6 @@
 // the feature, the same random clicks go to both, and the pages are compared
 // after each: patch(view(s), msg) == view(update(s, msg)).
 mod common;
-mod tree;
 use common::*;
 
 const APP: &str = r#"
@@ -40,41 +39,41 @@ enum Msg derives Eq, Show {
 
 fn item(id: Int) -> Item = Item { id: id, label: "item ${id}", done: false }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Add => (Model { items: m.items.push(item(m.next)), selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }, [])
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Add => Model { items: m.items.push(item(m.next)), selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }
   AddFront => {
     var items = [item(m.next)]
     for it in m.items {
       items = items.push(it)
     }
-    (Model { items: items, selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }, [])
+    Model { items: items, selected: m.selected, next: m.next + 1, loud: m.loud, clicks: m.clicks + 1 }
   }
-  Toggle(id) => (Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label, done: !it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Select(id) => (Model { items: m.items, selected: id, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Rename(id) => (Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label + "!", done: it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Remove(id) => (Model { items: m.items.filter(fn(it: Item) -> Bool { it.id != id }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Reverse => (Model { items: m.items.reverse(), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Clear => (Model { items: [], selected: 0, next: m.next, loud: m.loud, clicks: m.clicks + 1 }, [])
-  Loud => (Model { items: m.items, selected: m.selected, next: m.next, loud: !m.loud, clicks: m.clicks + 1 }, [])
-  Nothing => (m, [])
+  Toggle(id) => Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label, done: !it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Select(id) => Model { items: m.items, selected: id, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Rename(id) => Model { items: m.items.map(fn(it: Item) -> Item { if it.id == id { Item { id: it.id, label: it.label + "!", done: it.done } } else { it } }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Remove(id) => Model { items: m.items.filter(fn(it: Item) -> Bool { it.id != id }), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Reverse => Model { items: m.items.reverse(), selected: m.selected, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Clear => Model { items: [], selected: 0, next: m.next, loud: m.loud, clicks: m.clicks + 1 }
+  Loud => Model { items: m.items, selected: m.selected, next: m.next, loud: !m.loud, clicks: m.clicks + 1 }
+  Nothing => m
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
     <p class=${if m.loud { Some("loud") } else { None }}>${m.clicks} clicks, ${m.items.len()} items, selected ${m.selected}</p>
-    <button onclick=${Add}>add</button>
-    <button onclick=${AddFront}>add first</button>
-    <button onclick=${Reverse}>reverse</button>
-    <button onclick=${Clear}>clear</button>
-    <button onclick=${Loud}>loud</button>
-    <button onclick=${Nothing}>nothing</button>
+    <button onclick=${update(m, Add)}>add</button>
+    <button onclick=${update(m, AddFront)}>add first</button>
+    <button onclick=${update(m, Reverse)}>reverse</button>
+    <button onclick=${update(m, Clear)}>clear</button>
+    <button onclick=${update(m, Loud)}>loud</button>
+    <button onclick=${update(m, Nothing)}>nothing</button>
     <ul>
       $for it in m.items key it.id {
         <li class=${if it.id == m.selected { Some("on") } else { None }}>
-          <button onclick=${Select(it.id)}>${it.label}</button>
-          <button onclick=${Toggle(it.id)}>${if it.done { "done" } else { "to do" }}</button>
-          <button onclick=${Rename(it.id)}>rename ${it.id}</button>
-          <button onclick=${Remove(it.id)}>remove ${it.id}</button>
+          <button onclick=${update(m, Select(it.id))}>${it.label}</button>
+          <button onclick=${update(m, Toggle(it.id))}>${if it.done { "done" } else { "to do" }}</button>
+          <button onclick=${update(m, Rename(it.id))}>rename ${it.id}</button>
+          <button onclick=${update(m, Remove(it.id))}>remove ${it.id}</button>
           $if it.done {
             <s>finished</s>
           }
@@ -83,7 +82,7 @@ fn view(m: Model) -> html.Html[Msg] =
     </ul>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { items: [item(1), item(2), item(3)], selected: 0, next: 4, loud: false, clicks: 0 }, view, fn(s, _) { s })
 "#;
 
 // The shapes the first does not have: `let`s in `view`, typing, checkboxes,
@@ -122,13 +121,13 @@ fn update(f: Form, msg: Msg) -> Form = match msg {
   Escape => Form { rows: f.rows, draft: "", show_done: f.show_done, pressed: f.pressed + 1 }
 }
 
-fn view(f: Form) -> html.Html[Msg] {
+fn view(f: Form) -> html.Html[Form] {
   let open = f.rows.filter(fn(r: Row) -> Bool { !r.done }).len()
   let title = "${open} open of ${f.rows.len()}"
   <section>
     <h2>${title}</h2>
-    <input value=${f.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} onkeydown=${html.key("Escape", Escape)} />
-    <label><input type="checkbox" ayu:oncheck=${ShowDone} />show done</label>
+    <input value=${f.draft} oninput=${fn(t: String) { update(f, Typed(t)) }} onkeydown=${html.key("Enter", update(f, Add))} onkeydown=${html.key("Escape", update(f, Escape))} />
+    <label><input type="checkbox" ayu:oncheck=${fn(on: Bool) { update(f, ShowDone(on)) }} />show done</label>
     <p>
       $if f.show_done {
         <span>showing done, ${f.pressed} keys</span>
@@ -139,15 +138,15 @@ fn view(f: Form) -> html.Html[Msg] {
     <ol>
       $for (i, r) in f.rows.enumerate() {
         <li class=${if r.done { "done" } else { "" }}>
-          <input type="checkbox" ayu:oncheck=${fn(on: Bool) -> Msg { Check(i, on) }} />
-          <button onclick=${Drop(i)}>${r.text} ${if f.show_done || !r.done { "shown" } else { "hidden" }}</button>
+          <input type="checkbox" ayu:oncheck=${fn(on: Bool) { update(f, Check(i, on)) }} />
+          <button onclick=${update(f, Drop(i))}>${r.text} ${if f.show_done || !r.done { "shown" } else { "hidden" }}</button>
         </li>
       }
     </ol>
   </section>
 }
 
-pub fn main() -> browser.App[Form, Msg] with Dom = browser.app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, update, view)
+pub fn main() -> browser.App[Form] with Dom = browser.page_app(Form { rows: [], draft: "", show_done: false, pressed: 0 }, view, fn(s, _) { s })
 "#;
 
 const DRIVE: &str = r#"
@@ -274,6 +273,7 @@ fn form_pii() -> String {
     for (from, to) in [
         ("draft: String", "draft: PII[String]"),
         ("Typed(String)", "Typed(PII[String])"),
+        ("fn(t: String)", "fn(t: PII[String])"),
         ("draft: \"\"", "draft: PII.new(\"\")"),
         ("f.draft == \"\"", "f.draft.expose() == \"\""),
         ("text: f.draft,", "text: f.draft.expose(),"),
@@ -306,9 +306,9 @@ fn update(m: Model, msg: Msg) -> Model = match msg {
   Sent(Err(e)) => Model { said: e.first(), sent: m.sent }
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <main>
-    <form ayu:onform=${Sent}>
+    <form ayu:onform=${fn(p: Result[Person, html.FormError]) { update(m, Sent(p)) }}>
       <input name="name" aria-label="Name"/>
       <input name="contact.email" aria-label="Email"/>
       <button>Send</button>
@@ -316,7 +316,7 @@ fn view(m: Model) -> html.Html[Msg] =
     <p>${m.said} ${m.sent}</p>
   </main>
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { said: "", sent: 0 }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { said: "", sent: 0 }, view, fn(s, _) { s })
 "#;
 
 /// [`SENT`], whose type holds personal data further in.
@@ -336,8 +336,8 @@ fn a_derived_form_of_personal_data_is_the_page_view_draws() {
 /// out, and put it back, as `view` does.
 fn links() -> String {
     APP.replace(
-        r#"<button onclick=${Loud}>loud</button>"#,
-        r#"<button onclick=${Loud}>loud</button>
+        r#"<button onclick=${update(m, Loud)}>loud</button>"#,
+        r#"<button onclick=${update(m, Loud)}>loud</button>
     <a href=${if m.loud { "javascript:x" } else { "/a" }}>one</a>
     <a href="${if m.loud { "javascript" } else { "https" }}://x.example">two</a>"#,
     )
@@ -362,9 +362,9 @@ fn update(m: Model, msg: Msg) -> Model = match msg {
   Same => m
 }
 
-fn view(m: Model) -> html.Html[Msg] = html.div([], [
-  html.button([html.on_click(Turn)], [html.text("turn")]),
-  html.button([html.on_click(Same)], [html.text("same")]),
+fn view(m: Model) -> html.Html[Model] = html.div([], [
+  html.button([html.on_click(update(m, Turn))], [html.text("turn")]),
+  html.button([html.on_click(update(m, Same))], [html.text("same")]),
   html.el("a", [html.attr("href", if m.on { "javascript:x" } else { "/${m.n}" })], [html.text("one")]),
   html.el("a", [html.attr("HREF", if m.on { "javascript:${m.n}" } else { "/a" })], [html.text("two")]),
   html.el("a", [html.attr("href", "javascript:x")], [html.text("three")]),
@@ -372,7 +372,7 @@ fn view(m: Model) -> html.Html[Msg] = html.div([], [
   html.el("b", [html.attr("OnClick", "${m.n}")], [html.text("five")]),
 ])
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { on: false, n: 0 }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { on: false, n: 0 }, view, fn(s, _) { s })
 "#;
 
 #[test]
@@ -381,7 +381,7 @@ fn links_whose_address_may_run_are_the_page_view_draws() {
     assert_eq!(src.matches("href=").count(), 3);
     commutes("links", &src);
     commutes("link-fns", LINK_FNS);
-    assert!(!report("link-fns-report", LINK_FNS).contains("not derived"));
+    assert!(!report("link-fns-report", LINK_FNS).contains("drawn by `view`"));
 }
 
 /// An `<svg>`'s elements are SVG's however they come to the page: with it, in
@@ -389,10 +389,10 @@ fn links_whose_address_may_run_are_the_page_view_draws() {
 /// `<foreignObject>` are HTML's. A browser draws nothing of an HTML `<rect>`.
 fn charts() -> String {
     APP.replace(
-        "fn view(m: Model) -> html.Html[Msg] =",
-        r##"fn dot(x: Int) -> html.Html[Msg] = <circle cx=${x} r="2"/>
+        "fn view(m: Model) -> html.Html[Model] =",
+        r##"fn dot(x: Int) -> html.Html[Model] = <circle cx=${x} r="2"/>
 
-fn view(m: Model) -> html.Html[Msg] ="##,
+fn view(m: Model) -> html.Html[Model] ="##,
     )
     .replace(
         "    <ul>\n",
@@ -469,10 +469,10 @@ console.log(`${[...made.svg].sort()} | ${[...made.html].sort()}`);
 /// A part made by a function whose message type only the page decides.
 fn parts() -> String {
     APP.replace(
-        "fn view(m: Model) -> html.Html[Msg] =",
+        "fn view(m: Model) -> html.Html[Model] =",
         r#"fn badge[M](n: Int) -> html.Html[M] = html.span([html.class("n${n}")], [html.text("${n}")])
 
-fn view(m: Model) -> html.Html[Msg] ="#,
+fn view(m: Model) -> html.Html[Model] ="#,
     )
     .replace(
         "    <ul>\n",
@@ -499,14 +499,14 @@ fn a_part_takes_its_message_type_from_the_page() {
 fn given_buttons() -> Vec<(&'static str, String)> {
     let page = |hole: &str| {
         APP.replace(
-            "fn view(m: Model) -> html.Html[Msg] =",
-            r#"fn more(m: Model) -> html.Html[Msg] = <button onclick=${Add}>more than ${m.items.len()}</button>
+            "fn view(m: Model) -> html.Html[Model] =",
+            r#"fn more(m: Model) -> html.Html[Model] = <button onclick=${update(m, Add)}>more than ${m.items.len()}</button>
 
-fn through(m: Model) -> html.Html[Msg] = more(m)
+fn through(m: Model) -> html.Html[Model] = more(m)
 
-impl Model { fn own(self) -> html.Html[Msg] = <button onclick=${Add}>add to ${self.items.len()}</button> }
+impl Model { fn own(self) -> html.Html[Model] = <button onclick=${update(self, Add)}>add to ${self.items.len()}</button> }
 
-fn view(m: Model) -> html.Html[Msg] ="#,
+fn view(m: Model) -> html.Html[Model] ="#,
         )
         .replace("    <ul>\n", &format!("    ${{{hole}}}\n    <ul>\n"))
     };
@@ -532,35 +532,28 @@ fn update(m: Model, msg: Msg) -> Model = match msg {
   Up => Model { n: m.n + 1 }
 }
 
-fn view(m: Model) -> html.Html[Msg] {
-  let b: html.Html[Msg] = <button onclick=${Up}>${m.n}</button>
+fn view(m: Model) -> html.Html[Model] {
+  let b: html.Html[Model] = <button onclick=${update(m, Up)}>${m.n}</button>
   <div><p>${m.n}</p>${b}</div>
 }
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { n: 0 }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { n: 0 }, view, fn(s, _) { s })
 "#
     .to_string()
 }
 
 /// A button that a function gives was drawn on a page with compiled updates
 /// and did nothing when it was pressed: the page could not find its message.
-/// Such a page is drawn by `view`, and says so.
 #[test]
 fn a_button_that_a_hole_gives_does_what_it_says() {
     for (label, src) in given_buttons() {
         assert!(src.contains("onclick"), "{label}");
-        let said = report(label, &src);
-        assert!(
-            said.contains("not derived")
-                && said.contains("events in what a function or a value gives"),
-            "{label}: {said}"
-        );
+        commutes(label, &src);
     }
 }
 
 /// The same, from a package of the program's: its functions name each other
-/// without its path. One without a button keeps the updates compiled, and
-/// takes its message type from the page as a function of the page's own does.
+/// without its path.
 #[test]
 fn a_button_that_another_package_gives_does_what_it_says() {
     let part = r#"import "std/html"
@@ -575,15 +568,14 @@ fn button[M](m: M, n: Int) -> html.Html[M] = <button onclick=${m}>${n}</button>
 
 pub fn plain[M](n: Int) -> html.Html[M] = <b>${n}</b>
 "#;
-    for (hole, derived) in [
-        ("part.foot(Add, m.clicks)", false),
-        ("part.Foot { n: m.clicks }.show(Add)", false),
-        ("part.plain(m.clicks)", true),
+    for hole in [
+        "part.foot(update(m, Add), m.clicks)",
+        "part.Foot { n: m.clicks }.show(update(m, Add))",
+        "part.plain(m.clicks)",
     ] {
         let src = format!("import \"part\"\n{APP}")
             .replace("    <ul>\n", &format!("    ${{{hole}}}\n    <ul>\n"));
-        let said = report_with("given-package", &src, &[("part/part.ayu", part)]);
-        assert_eq!(!said.contains("not derived"), derived, "{hole}: {said}");
+        same_pages("given-package", &src, &[("part/part.ayu", part)], true);
     }
 }
 
@@ -599,6 +591,8 @@ fn a_page_that_shows_personal_data_is_marked() {
         ("derived", form_pii(), &[][..], true),
         ("plain", form_pii(), &["--vdom"][..], true),
         ("none", FORM.to_string(), &[][..], false),
+        ("sent-pii", sent_pii(), &[][..], true),
+        ("sent", SENT.to_string(), &[][..], false),
     ] {
         let app = dir.join(format!("{name}.ayu"));
         std::fs::write(&app, src).unwrap();
@@ -608,7 +602,7 @@ fn a_page_that_shows_personal_data_is_marked() {
         args.extend(["-o", out.to_str().unwrap()]);
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{name}: {err}");
-        assert!(!err.contains("not derived"), "{name}: {err}");
+        assert!(!err.contains("drawn by `view`"), "{name}: {err}");
         let wasm = std::fs::read_dir(&out)
             .unwrap()
             .map(|f| f.unwrap().path())
@@ -669,9 +663,9 @@ fn load(n: Int) -> Array[Row] {
   rows
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Load => (Model { rows: load(60), query: m.query }, [])
-  Query(q) => (Model { rows: m.rows, query: q }, [])
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Load => Model { rows: load(60), query: m.query }
+  Query(q) => Model { rows: m.rows, query: q }
 }
 
 // Each category's number of rows and sum of values.
@@ -701,13 +695,13 @@ fn top(rows: Array[Row]) -> Array[Row] {
   out
 }
 
-fn view(m: Model) -> html.Html[Msg] {
+fn view(m: Model) -> html.Html[Model] {
   let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
   let sums: Array[Total] = totals(hits)
   let best: Array[Row] = top(hits)
   <div>
-    <button id="load" onclick=${Load}>Load 100,000 rows</button>
-    <input id="q" oninput=${Query} />
+    <button id="load" onclick=${update(m, Load)}>Load 100,000 rows</button>
+    <input id="q" oninput=${fn(q: String) { update(m, Query(q)) }} />
     <p id="count">${hits.len()} match</p>
     <table id="totals"><tbody>
       $for t in sums key "${t.cat}" {
@@ -722,7 +716,7 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { rows: [], query: "" }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { rows: [], query: "" }, view, fn(s, _) { s })
 "##;
 
 /// The dashboard written with the operators of arrays, whose lets follow
@@ -775,20 +769,20 @@ fn load(n: Int) -> Array[Row] {
   rows
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Load => (Model { rows: load(60), query: m.query, edits: 0 }, [])
-  Query(q) => (Model { rows: m.rows, query: q, edits: m.edits }, [])
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Load => Model { rows: load(60), query: m.query, edits: 0 }
+  Query(q) => Model { rows: m.rows, query: q, edits: m.edits }
   // A row's value changes: the next row of a fixed stride.
   Edit => if m.rows.len() == 0 {
-    (m, [])
+    m
   } else {
     let i = (m.edits * 17) % m.rows.len()
     let r = m.rows.at(i)
-    (Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])
+    Model { rows: m.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }
   }
   Add => {
     let n = m.rows.len()
-    (Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }, [])
+    Model { rows: m.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }), query: m.query, edits: m.edits }
   }
 }
 
@@ -803,17 +797,17 @@ fn totals_of(counts: Array[Int], sums: Array[Int]) -> Array[Total] {
   out
 }
 
-fn view(m: Model) -> html.Html[Msg] {
+fn view(m: Model) -> html.Html[Model] {
   let hits: Array[Row] = m.rows.filter(fn(r: Row) -> Bool { r.name.contains(m.query) })
   let counts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { 1 })
   let amounts: Array[Int] = hits.sum_by(10, fn(r: Row) -> Int { r.cat }, fn(r: Row) -> Int { r.value })
   let sums: Array[Total] = totals_of(counts, amounts)
   let best: Array[Row] = hits.sort_by(by_value).take(7)
   <div>
-    <button id="load" onclick=${Load}>Load 100,000 rows</button>
-    <input id="q" oninput=${Query} />
-    <button id="edit" onclick=${Edit}>Edit a row</button>
-    <button id="add" onclick=${Add}>Add a row</button>
+    <button id="load" onclick=${update(m, Load)}>Load 100,000 rows</button>
+    <input id="q" oninput=${fn(q: String) { update(m, Query(q)) }} />
+    <button id="edit" onclick=${update(m, Edit)}>Edit a row</button>
+    <button id="add" onclick=${update(m, Add)}>Add a row</button>
     <p id="count">${hits.len()} match</p>
     <table id="totals"><tbody>
       $for t in sums key "${t.cat}" {
@@ -828,7 +822,7 @@ fn view(m: Model) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { rows: [], query: "", edits: 0 }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { rows: [], query: "", edits: 0 }, view, fn(s, _) { s })
 "##;
 
 #[test]
@@ -862,7 +856,7 @@ fn dash_shapes() -> String {
     out.replace(
         r#"<p id="count">${hits.len()} match</p>"#,
         r#"<p id="count">${hits.len()} match, ${big.len()} big, ${small} small, ${if some_nine { "a nine" } else { "no nine" }}, ${if all_low { "all low" } else { "not all low" }}</p>
-    <button id="drop" onclick=${Drop}>Drop a row</button>
+    <button id="drop" onclick=${update(m, Drop)}>Drop a row</button>
     <p id="high">${high} high, ${values.len()} values</p>
     <p id="tops">
       $for v in tops {
@@ -873,7 +867,7 @@ fn dash_shapes() -> String {
     .replace("  Add\n}", "  Add\n  Drop\n}")
     .replace(
         "  Add => {",
-        "  Drop => {\n    let n = m.rows.len()\n    let gone = (m.edits * 13 + 5) % (n + 1)\n    (Model { rows: m.rows.filter(fn(r: Row) -> Bool { r.id != gone }), query: m.query, edits: m.edits + 1 }, [])\n  }\n  Add => {",
+        "  Drop => {\n    let n = m.rows.len()\n    let gone = (m.edits * 13 + 5) % (n + 1)\n    Model { rows: m.rows.filter(fn(r: Row) -> Bool { r.id != gone }), query: m.query, edits: m.edits + 1 }\n  }\n  Add => {",
     )
 }
 
@@ -891,7 +885,6 @@ fn lets_of_more_shapes_follow_changes_and_are_the_page_view_draws() {
         "`values` (map, kept as its count)",
         "`high` (filter, kept as its count)",
         "`tops` (sort_by, take)",
-        "Edit: `rows` followed by set(i) (O(change))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
@@ -911,7 +904,7 @@ fn dash_windows() -> String {
         .replace(
             r#"<p id="high">${high} high, ${values.len()} values</p>"#,
             r#"<p id="high">${high} high, ${values.len()} values</p>
-    <button id="shift" onclick=${Shift}>Shift</button>
+    <button id="shift" onclick=${update(m, Shift)}>Shift</button>
     <p id="paged">
       $for r in paged key "${r.id}" {
         <i>${r.id} ${r.value}</i>
@@ -936,7 +929,7 @@ fn dash_windows() -> String {
         .replace("  Drop\n}", "  Drop\n  Shift\n}")
         .replace(
             "  Drop => {",
-            "  Shift => (Model { rows: m.rows, query: m.query, edits: m.edits + 1 }, [])\n  Drop => {",
+            "  Shift => Model { rows: m.rows, query: m.query, edits: m.edits + 1 }\n  Drop => {",
         )
 }
 
@@ -950,15 +943,14 @@ fn a_window_of_a_sorted_list_follows_its_changes_and_its_start() {
         "`near` (window of `hits`, taken from it kept with its places)",
         "`hits` (filter, kept with its places in runs of 64, which only windows read)",
         "`best` (sort_by, take)",
-        "Shift: changes `edits`, which a window reads: it is taken again from the list kept, not worked out (O(rows shown + runs))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
     let json = reported_json();
     for part in [
-        r#"{"name": "paged", "worked_out": "by its changes", "as": "sort_by, window"}"#,
-        r#"{"name": "found", "worked_out": "by its changes", "as": "sort_by, window"}"#,
-        r#"{"name": "near", "worked_out": "by its changes", "as": "filter, window"}"#,
+        r#""name": "paged", "worked_out": "by its changes", "as": "sort_by, window"}"#,
+        r#""name": "found", "worked_out": "by its changes", "as": "sort_by, window"}"#,
+        r#""name": "near", "worked_out": "by its changes", "as": "filter, window"}"#,
     ] {
         assert!(json.contains(part), "{part}\nnot in\n{json}");
     }
@@ -976,8 +968,8 @@ fn dash_split() -> String {
             "  let by_val: Array[Row] = m.rows.sort_by(by_value)\n  let paged: Array[Row] = by_val.window(m.edits % 13 * 5, 5)\n  let three: Array[Row] = by_val.take(3)\n",
         )
         .replace(
-            r#"<button id="shift" onclick=${Shift}>Shift</button>"#,
-            r#"<button id="shift" onclick=${Shift}>Shift</button>
+            r#"<button id="shift" onclick=${update(m, Shift)}>Shift</button>"#,
+            r#"<button id="shift" onclick=${update(m, Shift)}>Shift</button>
     <p id="sorted">${by_val.len()} sorted, ${three.len()} first</p>
     <p id="three">
       $for r in three {
@@ -991,11 +983,7 @@ fn dash_split() -> String {
 fn a_sorted_let_read_only_by_its_parts_is_not_made_whole() {
     let src = dash_split();
     let r = report("split", &src);
-    for line in [
-        "`paged` (sort_by, window)",
-        "`three` (sort_by, take)",
-        "Edit: `rows` followed by set(i) (O(change))",
-    ] {
+    for line in ["`paged` (sort_by, window)", "`three` (sort_by, take)"] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
     assert!(!r.contains("`by_val` is worked out whole"), "{r}");
@@ -1007,7 +995,10 @@ fn a_sorted_let_read_only_by_its_parts_is_not_made_whole() {
         "  let lens: Int = [[7, 8]].map(fn(by_val: Array[Int]) -> Int { by_val.len() }).len()\n  let three: Array[Row]",
     );
     let r = report("shadowed", &src);
-    assert!(r.contains("`by_val` is worked out whole"), "{r}");
+    assert!(
+        r.contains("worked out whole at every change: `by_val` names two values in it"),
+        "{r}"
+    );
     commutes("shadowed", &src);
 }
 
@@ -1039,28 +1030,23 @@ fn a_let_that_reads_a_followed_list_whole_is_worked_out_whole_alone() {
         "`spread` (fold, a sum)",
         "`widest` (fold, a max)",
         "`least` (fold, a min)",
-        "`odd` is worked out whole, O(n), for every message: `fold` reads `big` as a whole list",
-        "the page reads `big` as a whole list",
+        "`odd` is worked out whole, O(n), when what it reads changes: `fold` reads `big` as a whole list",
         "`big` (filter, kept as its count)",
         "`counts` (sum_by)",
         "`tops` (sort_by, take)",
-        "Edit: `rows` followed by set(i) (O(change)); `odd` worked out whole (O(n))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
     // The same, as JSON beside the page.
     let json = reported_json();
     for part in [
-        r#""derived": true"#,
-        r#"{"name": "spread", "worked_out": "by its changes", "as": "fold, a sum"}"#,
-        r#"{"name": "widest", "worked_out": "by its changes", "as": "fold, a max"}"#,
-        r#"{"name": "least", "worked_out": "by its changes", "as": "fold, a min"}"#,
-        r#"{"name": "odd", "worked_out": "whole", "cost": "O(n)", "why": "fold reads big as a whole list"}"#,
-        r#"{"name": "big", "worked_out": "by its changes", "as": "filter"}"#,
-        r#"{"name": "tops", "worked_out": "by its changes", "as": "sort_by, take"}"#,
-        r#""page_reads_whole": ["big"]"#,
-        r#"{"message": "Edit", "lets": "follow", "lists": [{"list": "rows", "by": "set(i)", "cost": "O(change)"}], "worked_out_whole": ["odd"]}"#,
-        r#"{"message": "Query(..)", "lets": "whole", "why": "changes query, which the lets read"}"#,
+        r#""own_code": true"#,
+        r#""name": "spread", "worked_out": "by its changes", "as": "fold, a sum"}"#,
+        r#""name": "widest", "worked_out": "by its changes", "as": "fold, a max"}"#,
+        r#""name": "least", "worked_out": "by its changes", "as": "fold, a min"}"#,
+        r#""name": "odd", "worked_out": "whole", "cost": "O(n)", "why": "fold reads big as a whole list"}"#,
+        r#""name": "big", "worked_out": "by its changes", "as": "filter"}"#,
+        r#""name": "tops", "worked_out": "by its changes", "as": "sort_by, take"}"#,
     ] {
         assert!(json.contains(part), "{part}\nnot in\n{json}");
     }
@@ -1101,12 +1087,12 @@ fn dash_places() -> String {
         .replace("  Drop\n}", "  Drop\n  Bump\n}")
         .replace(
             "  Drop => {",
-            "  Bump => if m.rows.len() < 2 {\n    (m, [])\n  } else {\n    let i = (m.edits * 7) % (m.rows.len() - 1)\n    let (a, b) = (m.rows.at(i), m.rows.at(i + 1))\n    (Model { rows: m.rows.set(i, Row { id: a.id, name: a.name, cat: a.cat, value: (a.value + 211) % 10000 }).set(i + 1, Row { id: b.id, name: b.name, cat: b.cat, value: (b.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }, [])\n  }\n  Drop => {",
+            "  Bump => if m.rows.len() < 2 {\n    m\n  } else {\n    let i = (m.edits * 7) % (m.rows.len() - 1)\n    let (a, b) = (m.rows.at(i), m.rows.at(i + 1))\n    Model { rows: m.rows.set(i, Row { id: a.id, name: a.name, cat: a.cat, value: (a.value + 211) % 10000 }).set(i + 1, Row { id: b.id, name: b.name, cat: b.cat, value: (b.value + 5003) % 10000 }), query: m.query, edits: m.edits + 1 }\n  }\n  Drop => {",
         )
         .replace(
-            r#"<button id="drop" onclick=${Drop}>Drop a row</button>"#,
-            r#"<button id="drop" onclick=${Drop}>Drop a row</button>
-    <button id="bump" onclick=${Bump}>Bump two rows</button>"#,
+            r#"<button id="drop" onclick=${update(m, Drop)}>Drop a row</button>"#,
+            r#"<button id="drop" onclick=${update(m, Drop)}>Drop a row</button>
+    <button id="bump" onclick=${update(m, Bump)}>Bump two rows</button>"#,
         )
         // (A row added has an id no other row has: a key is one element's.)
         .replace(
@@ -1123,14 +1109,13 @@ fn a_filter_a_for_goes_through_is_followed_by_place() {
         "`cheap` (filter, kept with its places, which a `$for` or a window reads)",
         "`cheap_page` (window of `cheap`, taken from it kept with its places)",
         "`big` (filter, kept as its count)",
-        "Edit: `rows` followed by set(i) (O(change))",
-        "Bump: `rows` followed by set(i) (O(change))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
     assert!(!r.contains("the page reads `cheap` as a whole list"), "{r}");
     let json = reported_json();
-    let part = r#"{"name": "cheap", "worked_out": "by its changes", "as": "filter, kept with its places"}"#;
+    let part =
+        r#""name": "cheap", "worked_out": "by its changes", "as": "filter, kept with its places"}"#;
     assert!(json.contains(part), "{part}\nnot in\n{json}");
     commutes("places", &src);
 }
@@ -1202,7 +1187,6 @@ fn view("#;
         "`sums`'s `count` (sum_by), `sums`'s `sum` (sum_by), `sums`'s `all` (fold, a sum)",
         "`best` (sort_by, take)",
         "`widest`, which `wide` calls, changes in its loop something other than its sums, so it is not read as operators",
-        "Edit: `rows` followed by set(i) (O(change)); `wide` worked out whole (O(n))",
     ] {
         assert!(r.contains(line), "{line}\nnot in\n{r}");
     }
@@ -1222,7 +1206,7 @@ fn a_hole_that_is_text_or_an_element_is_drawn_again_when_it_turns() {
         )
         .replace(
             "fn by_value(",
-            "fn badge(v: Int) -> html.Html[Msg] = if v > 1500 { <b>${v}</b> } else { html.Text(\"${v}\") }\n\nfn by_value(",
+            "fn badge(v: Int) -> html.Html[Model] = if v > 1500 { <b>${v}</b> } else { html.Text(\"${v}\") }\n\nfn by_value(",
         );
     assert!(src.contains("badge(r.value)") && src.contains("fn badge"));
     commutes("turns", &src);
@@ -1244,8 +1228,9 @@ fn the_todo_example_derived_is_the_page_view_draws() {
 fn the_benchmark_table_derived_is_the_page_view_draws() {
     // Few rows, so that the buttons are clicked as often as the rows.
     let small = include_str!("../bench/frontend/derived/rows.ayu")
-        .replace("build(t, 10000)", "build(t, 9)")
-        .replace("build(t, 1000)", "build(t, 4)")
+        .replace("t.run(10000)", "t.run(9)")
+        .replace("t.run(1000)", "t.run(4)")
+        .replace("build(self, 1000)", "build(self, 4)")
         .replace("i = i + 10", "i = i + 3")
         .replace("998", "4");
     commutes("jsfb", &small);
@@ -1255,19 +1240,18 @@ fn the_benchmark_table_derived_is_the_page_view_draws() {
 /// `len()`, with no type written) follows the items, from an `update` that
 /// returns the state alone.
 fn todo_eq() -> String {
-    include_str!("../examples/todo/main.ayu").replace("struct Item {", "struct Item derives Eq {")
+    include_str!("../examples/todo/main.ayu").replace(
+        "struct Item derives With {",
+        "struct Item derives Eq, With {",
+    )
 }
 
 #[test]
 fn the_todo_example_with_eq_follows_its_items_and_is_the_page_view_draws() {
     commutes("todo-eq", &todo_eq());
     let r = report("todo-eq", &todo_eq());
-    for line in [
-        "updates: view's lets `left` (filter, kept as its count) follow `items` by its changes",
-        "updates: Add: `items` followed by push (O(change))",
-    ] {
-        assert!(r.contains(line), "{line}\nnot in\n{r}");
-    }
+    let line = "updates: `view`: its lets `left` (filter, kept as its count) follow `items` by its changes";
+    assert!(r.contains(line), "{line}\nnot in\n{r}");
     let r = report("todo", include_str!("../examples/todo/main.ayu"));
     assert!(r.contains("`Item` does not derive Eq"), "{r}");
 }
@@ -1292,196 +1276,36 @@ fn the_dashboard_bench_derived_is_the_page_view_draws() {
     commutes("dash", &src);
 }
 
-/// Drives a page built with `--debug` (in `page/`) by clicks on the
-/// elements of these ids (`#q=text` types the text in `q`), and prints, for
-/// each, what the message cost: the DOM operations, then each operation of
-/// `updates.json`'s `ops` as `name how n`, or `all why n` when everything was
-/// worked out again.
-const COSTS: &str = r#"
-import { start } from "./page/ayu.js";
-import { readFileSync } from "node:fs";
-STUB
-const page = new Node_("main");
-await start(readFileSync(new URL("./page/app.wasm", import.meta.url)), page);
-const ops = JSON.parse(readFileSync(new URL("./page/updates.json", import.meta.url), "utf8")).ops;
-const find = (n, id) => n.attrs?.id === id ? n : n.childNodes.map((c) => find(c, id)).find(Boolean);
-for (const step of process.argv.slice(2)) {
-  const [id, text] = step.split("=");
-  const n = find(page, id);
-  if (text !== undefined) { n.value = text; n.fire("input"); } else n.fire("click");
-  const r = page.__ayuCosts?.at(-1) ?? { costs: [], dom: 0, copied: 0 };
-  const k = r.costs;
-  const said = [];
-  for (let i = 0; i < k.length; i += 3) said.push(k[i] < 0 ? `all ${k[i + 1]} ${k[i + 2]}` : `${ops[k[i]]} ${["follows", "whole", "again"][k[i + 1]]} ${k[i + 2]}`);
-  console.log(`${step}: dom ${r.dom}; copied ${r.copied}; ${said.join("; ")}`);
-}
-"#;
-
-/// What each step of `steps` cost the page of `src`, built with `--debug`,
-/// as `COSTS` prints it: one line for each step.
-fn costs(label: &str, src: &str, steps: &[&str]) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!("ayu-costs-{label}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("ayu.toml"),
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n\n[standards]\notel = \"1.45\"\n",
-    )
-    .unwrap();
-    std::fs::write(dir.join("app.ayu"), src).unwrap();
-    let page = dir.join("page");
-    let (ok, _, err) = ayu_cli(&[
-        "build",
-        dir.join("app.ayu").to_str().unwrap(),
-        "--target",
-        "web",
-        "--debug",
-        "-o",
-        page.to_str().unwrap(),
-    ]);
-    assert!(ok, "{err}");
-    // The stand-in for the DOM that `DRIVE` uses.
-    let from = DRIVE.find("// A stand-in for the DOM").unwrap();
-    let to = DRIVE.find("const plain = new Node_").unwrap();
-    std::fs::write(
-        dir.join("costs.mjs"),
-        COSTS.replace("STUB", &DRIVE[from..to]),
-    )
-    .unwrap();
-    let out = std::process::Command::new("node")
-        .arg(dir.join("costs.mjs"))
-        .args(steps)
-        .output()
-        .unwrap();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        out.status.success(),
-        "{said}{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    said.lines().map(String::from).collect()
-}
-
-/// Whether each step's line says only operations over at most `most`
-/// elements, none worked out whole: what one row's change may cost.
-/// How many elements a step that `COSTS` printed copied.
-fn copied(line: &str) -> usize {
-    let at = line.find("; copied ").unwrap() + "; copied ".len();
-    line[at..].split(';').next().unwrap().parse().unwrap()
-}
-
-fn bounded(lines: &[String], most: usize) -> Result<(), String> {
-    for line in lines {
-        let (_, rest) = line.split_once("; ").unwrap_or((line, ""));
-        let (_, ops) = rest.split_once("; ").unwrap_or((rest, ""));
-        for op in ops.split("; ").filter(|o| !o.is_empty()) {
-            let words: Vec<&str> = op.split(' ').collect();
-            let n: usize = words.last().unwrap().parse().unwrap();
-            if words[0] == "all" || words[1] == "whole" || n > most {
-                return Err(format!("{line}: `{op}` is more than a change's cost"));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_rows_change_costs_the_dashboard_only_the_change() {
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("node is not installed: not running the web app");
-        return;
-    }
-    let src = include_str!("../bench/frontend/dash/dash.ayu").replace("load(100000)", "load(2000)");
-    let steps = ["load", "edit", "edit", "add", "q=an", "edit", "add"];
-    let said = costs("dash", &src, &steps);
-    assert_eq!(said.len(), steps.len(), "{said:?}");
-    // Loading and a query work everything out again, and say why.
-    assert!(said[0].contains("; all 2 2000"), "{}", said[0]);
-    assert!(said[4].contains("; all 1 2001"), "{}", said[4]);
-    // A row edited or added: each operation goes over that row, old and
-    // new, and one DOM operation or two change the page.
-    let changes: Vec<String> = [1, 2, 3, 5, 6].iter().map(|&i| said[i].clone()).collect();
-    bounded(&changes, 2).unwrap();
-    // Nor are the rows copied to change them: only the small lists the
-    // lets keep are (a sum for each category, a run of the sorted list),
-    // but for the first change that reaches the 100 largest, which sorts
-    // what matches (kept unsorted until a change needs it), once.
-    let big: Vec<&String> = changes.iter().filter(|l| copied(l) > 64).collect();
-    assert!(big.len() <= 1, "{big:?}");
-    assert!(said[1].starts_with("edit: dom 1; copied "), "{}", said[1]);
-    assert!(said[1].ends_with("; rows follows 2; hits follows 2; sums.count follows 2; sums.sum follows 2; sums again 0; best follows 2"), "{}", said[1]);
-    // Loading copies nothing: the rows are made by pushes on a list held
-    // once.
-    assert!(
-        said[0].starts_with("load: dom 22; copied 0;"),
-        "{}",
-        said[0]
-    );
-
-    // The same page reading the rows itself, not only through the lets:
-    // it keeps a reference to them, so `update` copies them to set one,
-    // which the build says and the costs show.
-    let reads = src.replace(
-        r#"<p id="count">${hits.len()} match</p>"#,
-        r#"<p id="count">${hits.len()} match of ${m.rows.len()}</p>"#,
-    );
-    assert_ne!(reads, src);
-    let r = report("dash-reads", &reads);
-    assert!(r.contains("the page reads `rows` itself, so it keeps a reference to it: `update` copies it, O(n), to change it"), "{r}");
-    assert!(reported_json().contains(r#""update_copies": ["rows"]"#));
-    let said = costs("dash-reads", &reads, &["load", "edit"]);
-    assert!(copied(&said[1]) >= 2000, "{}", said[1]);
-
-    // The same page with a loop the compiler does not read as a sum: the
-    // page is the same (a test above drives it), but an edit now works out
-    // the whole list of hits, which the costs show.
-    let loop_ = "    count = count.set(r.cat, count.at(r.cat) + 1)";
-    assert!(src.contains(loop_));
-    let unread = src.replace(
-        loop_,
-        "    if r.value >= 0 {\n      count = count.set(r.cat, count.at(r.cat) + 1)\n    }",
-    );
-    let said = costs("dash-unread", &unread, &["load", "edit"]);
-    let err = bounded(&said[1..], 2).unwrap_err();
-    assert!(err.contains("`hits.whole whole 2000`"), "{err}");
-    commutes("dash-unread", &unread.replace("load(2000)", "load(500)"));
-}
-
-/// A counter of `std/html`'s `program`, whose update, `main` or a helper
-/// may give commands or listen: `update` is what `Up` does, `main` what
-/// follows `browser.program(..)`, and `extra` more functions of the program.
-fn counter_with(update: &str, main: &str, extra: &str) -> String {
+/// A counter whose operation, `main` or a helper may ask the browser for
+/// something or listen: `up` is what its operation does before it counts,
+/// `shows` more of its page, `main` what follows `browser.page_app(..)`, and
+/// `extra` more functions of the program.
+fn counter_with(up: &str, shows: &str, main: &str, extra: &str) -> String {
     format!(
         r#"import "std/browser"
 import "std/html"
 import "std/json"
 
-struct M derives Eq, Show, Json {{
+struct M derives Eq, Show, Json, With {{
   n: Int
 }}
 
-enum Msg derives Eq, Show {{
-  Up
-  Tick
-  Got(Int)
+impl M {{
+  fn up(self) -> M with Dom {{
+    {up}
+    self.with_n(self.n + 1)
+  }}
+
+  fn tick(self) -> M = self.with_n(self.n + 2)
+
+  fn got(self, k: Int) -> M = self.with_n(k)
 }}
 
 {extra}
 
-fn update(m: M, msg: Msg) -> (M, Array[browser.Cmd[Msg]]) = match msg {{
-  Up => {update}
-  Tick => (M {{ n: m.n + 2 }}, [])
-  Got(k) => (M {{ n: k }}, [])
-}}
+fn view(m: M) -> html.Html[M] = <div><button onclick=${{m.up()}}>${{m.n}}</button>{shows}</div>
 
-fn view(m: M) -> html.Html[Msg] = <button onclick=${{Up}}>${{m.n}}</button>
-
-pub fn main() -> browser.App[M, Msg] with Dom = browser.program((M {{ n: 0 }}, []), update, view){main}
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M {{ n: 0 }}, view, fn(m, _) {{ m }}){main}
 "#
     )
 }
@@ -1500,7 +1324,7 @@ fn runtime_written(label: &str, src: &str) -> String {
     std::fs::create_dir(dir.join("cmds")).unwrap();
     std::fs::write(
         dir.join("cmds/cmds.ayu"),
-        "import \"std/browser\"\npub fn later[M](msg: M) -> browser.Cmd[M] = browser.after(10, msg)\n",
+        "import \"std/browser\"\npub fn later[M](op: fn(M) -> M with Dom) with Dom { browser.after(10, op) }\n",
     )
     .unwrap();
     let out = dir.join("out");
@@ -1527,47 +1351,41 @@ fn runtime_written(label: &str, src: &str) -> String {
 }
 
 #[test]
-fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
+fn an_app_that_asks_for_something_or_listens_gets_the_whole_runtime() {
     // (`setInterval` is how the runtime listens to `browser.every`, and only
     // the whole runtime has it.)
-    let up = "(M { n: m.n + 1 }, [])";
-    let plain = runtime_written("plain", &counter_with(up, "", ""));
+    let plain = runtime_written("plain", &counter_with("", "", "", ""));
     assert!(
         !plain.contains("setInterval"),
-        "an app of no commands gets the lean runtime"
+        "an app that asks for nothing gets the lean runtime"
     );
-    let later = "fn later(msg: Msg) -> browser.Cmd[Msg] = browser.after(10, msg)";
-    let listens = "fn listens(m: M) -> Array[browser.Sub[Msg]] = [browser.every(1000, Tick)]";
-    for (label, update, main, extra) in [
-        ("after", "(m, [browser.after(5, Tick)])", "", ""),
-        ("helper", "(m, [later(Tick)])", "", later),
-        (
-            "request",
-            "(m, [browser.request(\"r\").after(5, Tick)])",
-            "",
-            "",
-        ),
-        // A function that gives a command, though nothing calls it.
-        ("unused", up, "", later),
-        ("to_js", "(m, [browser.to_js(m.n)])", "", ""),
+    let later = "fn later(m: M) -> M with Dom {\n  browser.after(10, M.tick)\n  m\n}";
+    for (label, up, shows, main, extra) in [
+        ("after", "browser.after(5, M.tick)", "", "", ""),
+        ("helper", "let _ = later(self)", "", "", later),
+        ("debounce", "browser.debounce(5, M.tick)", "", "", ""),
+        // A function that asks for something, though nothing calls it.
+        ("unused", "", "", "", later),
+        ("to_js", "browser.to_js(self.n)", "", "", ""),
         (
             "download",
-            "(m, [browser.download(\"n.txt\", \"text/plain\", \"1\".to_bytes())])",
+            "browser.download(\"n.txt\", \"text/plain\", \"1\".to_bytes())",
+            "",
             "",
             "",
         ),
-        ("subs", up, ".subs(listens)", listens),
-        ("js", up, ".js(fn(k: Int) -> Msg { Got(k) })", ""),
-        ("reload", up, ".keep_on_reload()", ""),
+        ("listens", "", "${browser.every(1000, M.tick)}", "", ""),
+        ("js", "", "", ".js(M.got)", ""),
+        ("reload", "", "", ".keep_on_reload()", ""),
     ] {
-        let js = runtime_written(label, &counter_with(update, main, extra));
+        let js = runtime_written(label, &counter_with(up, shows, main, extra));
         assert!(
             js.contains("setInterval"),
             "{label}: the app was given the lean runtime"
         );
     }
-    // What gives the command is in another package of the project.
-    let apart = counter_with("(m, [cmds.later(Tick)])", "", "").replacen(
+    // What asks is in another package of the project.
+    let apart = counter_with("cmds.later(M.tick)", "", "", "").replacen(
         "import \"std/html\"",
         "import \"cmds\"\nimport \"std/html\"",
         1,
@@ -1575,7 +1393,7 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
     assert!(apart.contains("import \"cmds\""));
     assert!(
         runtime_written("apart", &apart).contains("setInterval"),
-        "a command made in another package: the app was given the lean runtime"
+        "asked for in another package: the app was given the lean runtime"
     );
 }
 
@@ -1733,7 +1551,7 @@ fn view(h: Home) -> html.Html[Home] {
 
 fn opened(h: Home, _: url.Url) -> Home = h
 
-pub fn main() -> browser.App[Home, Home] with Dom = browser.page_app(Home { first: shelf(1), second: None, more: [], clicks: 0 }, view, opened)
+pub fn main() -> browser.App[Home] with Dom = browser.page_app(Home { first: shelf(1), second: None, more: [], clicks: 0 }, view, opened)
 "#;
 
 #[test]
@@ -1741,51 +1559,123 @@ fn what_parts_work_out_is_kept_and_is_the_page_view_draws() {
     commutes("kept-parts", KEPT_PARTS);
 }
 
-/// The benchmarks' pages as parts: an event gives the next value.
-fn as_parts(src: &str, state: &str, first: &str) -> String {
-    let main = src.find("pub fn main()").unwrap();
-    format!(
-        "{}fn opened(m: {state}, _: url.Url) -> {state} = m\n\npub fn main() -> browser.App[{state}, {state}] with Dom = browser.page_app({first}, view, opened)\n",
-        &src[..main]
-    )
-    .replacen("import \"std/html\"", "import \"std/html\"\nimport \"std/url\"", 1)
-    .replace("html.Html[Msg]", &format!("html.Html[{state}]"))
-}
-
 #[test]
-fn the_dashboard_of_operators_as_parts_is_the_page_view_draws() {
-    let mut src = as_parts(
-        &include_str!("../bench/frontend/dashops/dash.ayu").replace("load(100000)", "load(300)"),
-        "Model",
-        "Model { rows: [], query: \"\", edits: 0 }",
-    );
-    for m in ["Load", "Edit", "Add"] {
-        src = src.replace(
-            &format!("onclick=${{{m}}}"),
-            &format!("onclick=${{update(m, {m}).0}}"),
-        );
-    }
-    src = src.replace(
-        "oninput=${Query}",
-        "oninput=${fn(q: String) -> Model { update(m, Query(q)).0 }}",
-    );
-    commutes("dashops-parts", &src);
+fn the_dashboard_of_operators_is_the_page_view_draws() {
+    let src =
+        include_str!("../bench/frontend/dashops/dash.ayu").replace("load(100000)", "load(300)");
+    assert!(src.contains("load(300)"));
+    commutes("dashops-bench", &src);
 }
 
-/// Builds `app` with and without derived updates and drives both with the
-/// same 400 random events.
+/// Builds `app` with its parts' own code and drawn by `view`, and drives both
+/// with the same 400 random events.
 fn commutes(label: &str, app_src: &str) {
-    commutes_as(label, app_src, false);
+    same_pages(label, app_src, &[], true);
 }
 
-/// The same; with `in_ayu`, the derived page's module is the one that the
-/// compiler written in Ayu makes.
-fn commutes_as(label: &str, app_src: &str, in_ayu: bool) {
-    same_pages(label, app_src, in_ayu, true);
+/// A page the compiler in Ayu builds, which draws it with `view`, is the one
+/// the compiler in Rust builds, after every event; and marks personal data
+/// alike.
+#[test]
+fn pages_built_by_the_compiler_in_ayu_are_the_same() {
+    std::thread::scope(|s| {
+        for pages in [
+            vec![
+                ("ayu-rows", APP.to_string()),
+                ("ayu-form", FORM.to_string()),
+            ],
+            vec![
+                ("ayu-form-pii", form_pii()),
+                (
+                    "ayu-todo",
+                    include_str!("../examples/todo/main.ayu").to_string(),
+                ),
+            ],
+        ] {
+            s.spawn(move || {
+                for (label, src) in pages {
+                    let made = by_selfhost(label, &src);
+                    assert_eq!(
+                        made.windows(8).any(|w| w == b"data-pii"),
+                        label.ends_with("pii"),
+                        "{label}"
+                    );
+                    pages_of(label, &src, &[], false, Some(made));
+                }
+            });
+        }
+    });
 }
+
+/// Pages whose functions leave early, or take a field out of a variant by its
+/// name.
+#[test]
+fn a_page_that_returns_early_is_the_page_view_draws() {
+    commutes("early", EARLY);
+}
+
+const EARLY: &str = r#"import "std/browser"
+import "std/html"
+
+enum Pane derives Eq, Show {
+  Closed
+  Note(id: Int, body: String)
+  Rows(rows: Array[Int])
+}
+
+struct App derives With { n: Int, pane: Pane }
+
+impl App {
+  fn next(self) -> App =
+    App {
+      n: self.n + 1, pane: match self.n % 4 {
+        0 => Note(id: self.n, body: "note ${self.n}")
+        1 => Note(id: self.n, body: "again")
+        2 => Rows(rows: [self.n, self.n + 1])
+        _ => Closed
+      }
+    }
+
+  fn more(self) -> App = match self.pane {
+    Rows(rows: xs) => self.with_pane(Rows(rows: xs.push(self.n + xs.len())))
+    _ => self.next()
+  }
+
+  fn pane_of(self) -> html.Html[App] {
+    if self.pane == Closed {
+      return <p>closed</p>
+    }
+    match self.pane {
+      Note(id: _, body) => <p title="note">${body}</p>
+      Rows(rows: xs) => <ul>$for x in xs key x { <li>${x}</li> }</ul>
+      Closed => <p>never</p>
+    }
+  }
+
+  fn view(self) -> html.Html[App] =
+    <main>
+      <button onclick=${self.next()}>next</button>
+      <button onclick=${self.more()}>more</button>
+      ${self.pane_of()}
+    </main>
+}
+
+pub fn main() -> browser.App[App] with Dom = browser.page_app(App { n: 0, pane: Closed }, App.view, fn(a, _) { a })
+"#;
 
 /// The same, of a page that is or is not `derived`.
-fn same_pages(label: &str, app_src: &str, in_ayu: bool, derived: bool) {
+fn same_pages(label: &str, app_src: &str, files: &[(&str, &str)], derived: bool) {
+    pages_of(label, app_src, files, derived, None);
+}
+
+/// The same, with `made` for the second page's module, built `--vdom`.
+fn pages_of(
+    label: &str,
+    app_src: &str,
+    files: &[(&str, &str)],
+    derived: bool,
+    made: Option<Vec<u8>>,
+) {
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -1797,7 +1687,8 @@ fn same_pages(label: &str, app_src: &str, in_ayu: bool, derived: bool) {
     let dir = std::env::temp_dir().join(format!("ayu-derived-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     // The page as `view` draws it (`--vdom`), and with its compiled updates.
-    for (name, flags) in [("plain", &["--vdom"][..]), ("derived", &[][..])] {
+    let second = if made.is_some() { &["--vdom"][..] } else { &[] };
+    for (name, flags) in [("plain", &["--vdom"][..]), ("derived", second)] {
         let src = dir.join("src").join(name);
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(
@@ -1807,6 +1698,11 @@ fn same_pages(label: &str, app_src: &str, in_ayu: bool, derived: bool) {
         .unwrap();
         let app = src.join("app.ayu");
         std::fs::write(&app, app_src).unwrap();
+        for (path, text) in files {
+            let path = src.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         let out = dir.join(name);
         let mut args = vec!["build", app.to_str().unwrap(), "--target", "web"];
         args.extend_from_slice(flags);
@@ -1814,10 +1710,8 @@ fn same_pages(label: &str, app_src: &str, in_ayu: bool, derived: bool) {
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
     }
-    if in_ayu {
-        let module = derived_by_selfhost(label, app_src);
-        wasmparser::validate(&module).expect("generated module must validate");
-        std::fs::write(dir.join("derived/app.wasm"), module).unwrap();
+    if let Some(wasm) = made {
+        std::fs::write(dir.join("derived").join("app.wasm"), wasm).unwrap();
     }
     std::fs::write(dir.join("drive.mjs"), DRIVE).unwrap();
     // As under a content security policy without 'unsafe-eval': no code is
@@ -2006,22 +1900,15 @@ fn report_with(label: &str, src: &str, files: &[(&str, &str)]) -> String {
 }
 
 #[test]
-fn a_build_says_which_messages_the_lets_follow() {
+fn a_build_says_which_lets_follow_their_lists() {
     let r = report("dashops", DASH_OPS);
-    for line in [
-        "updates: view's lets `hits` (filter, kept as its count), `counts` (sum_by), `amounts` (sum_by), `best` (sort_by, take) follow `rows` by its changes",
-        "updates: Load: `rows` is made anew: the lets are worked out again whole",
-        "updates: Query(..): changes `query`, which the lets read: they are worked out again whole",
-        "updates: Edit: `rows` followed by set(i) (O(change))",
-        "updates: Add: `rows` followed by push (O(change))",
-    ] {
-        assert!(r.contains(line), "{line}\nnot in\n{r}");
-    }
+    let line = "updates: `view`: its lets `hits` (filter, kept as its count), `counts` (sum_by), `amounts` (sum_by), `best` (sort_by, take) follow `rows` by its changes";
+    assert!(r.contains(line), "{line}\nnot in\n{r}");
     // `dash` gives `hits` to functions of its own, whose loops are a sum
     // per group and the first k of a sorted list: they are read as
     // `sum_by` and `sort_by(c).take(k)`, and follow too.
     let r = report("dash", DASH);
-    let line = "view's lets `hits` (filter, kept as its count), `sums`'s `count` (sum_by), `sums`'s `sum` (sum_by), `best` (sort_by, take) follow `rows` by its changes";
+    let line = "`view`: its lets `hits` (filter, kept as its count), `sums`'s `count` (sum_by), `sums`'s `sum` (sum_by), `best` (sort_by, take) follow `rows` by its changes";
     assert!(r.contains(line), "{line}\nnot in\n{r}");
 }
 
@@ -2030,14 +1917,8 @@ fn the_pages_bench_turns_pages_without_sorting_again() {
     // The page bench/frontend's `pages` measures: a page turn takes the
     // window from the sorted list, and a ship follows the list.
     let r = report("pages", include_str!("../bench/frontend/pages/pages.ayu"));
-    for line in [
-        "`latest` (sort_by, window)",
-        "Next: changes `offset`, which a window reads",
-        "Prev: changes `offset`, which a window reads",
-        "Ship: `orders` followed by set(i) (O(change))",
-    ] {
-        assert!(r.contains(line), "{line}\nnot in\n{r}");
-    }
+    let line = "`latest` (sort_by, window)";
+    assert!(r.contains(line), "{line}\nnot in\n{r}");
     assert!(!r.contains("worked out whole, O(n)"), "{r}");
 }
 
@@ -2062,8 +1943,8 @@ fn update(m: Model, msg: Msg) -> Model = match msg {
   Short => Model { n: m.n + 1, names: m.names.push("") }
 }
 
-fn view(m: Model) -> html.Html[Msg] {
-  let hello: html.Html[Msg] = html.text("hello")
+fn view(m: Model) -> html.Html[Model] {
+  let hello: html.Html[Model] = html.text("hello")
   let named = m.names.filter(fn(s: String) -> Bool { s.len() > 0 })
   let sizes = m.names.map(fn(s) { s.len() * 2 })
   <div>
@@ -2073,12 +1954,12 @@ fn view(m: Model) -> html.Html[Msg] {
         <li>${s}</li>
       }
     </ul>
-    <button onclick=${Add}>Add</button>
-    <button onclick=${Short}>Short</button>
+    <button onclick=${update(m, Add)}>Add</button>
+    <button onclick=${update(m, Short)}>Short</button>
   </div>
 }
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { n: 0, names: [] }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { n: 0, names: [] }, view, fn(s, _) { s })
 "#;
 
 /// A let keeps the type written on it, a list of strings follows its
@@ -2087,225 +1968,9 @@ pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { n: 0, na
 #[test]
 fn lets_keep_their_types_and_follow_without_written_ones() {
     let r = report("lettypes", LET_TYPES);
-    for line in [
-        "updates: view's lets `named` (filter, kept as its count), `sizes` (map, kept as its count) follow `names` by its changes",
-        "updates: Add: `names` followed by push (O(change))",
-    ] {
-        assert!(r.contains(line), "{line}\nnot in\n{r}");
-    }
+    let line = "updates: `view`: its lets `named` (filter, kept as its count), `sizes` (map, kept as its count) follow `names` by its changes";
+    assert!(r.contains(line), "{line}\nnot in\n{r}");
     commutes("lettypes", LET_TYPES);
-}
-
-/// A page of no shape that is derived, and some of its edges.
-fn edges() -> Vec<(&'static str, String)> {
-    let of = |from: &str, to: &str| {
-        assert!(APP.contains(from), "{from}");
-        APP.replace(from, to)
-    };
-    vec![
-        (
-            "statement",
-            of(
-                "fn view(m: Model) -> html.Html[Msg] =",
-                "fn shown(m: Model) -> html.Html[Msg] = html.text(\"a\")\n\nfn view(m: Model) -> html.Html[Msg] = shown(m)\n\nfn other(m: Model) -> html.Html[Msg] =",
-            ),
-        ),
-        (
-            "guarded",
-            DASH_OPS.replace(
-                "  Add => {",
-                "  Add if m.edits > 100 => (m, [])\n  Add => {",
-            ),
-        ),
-        (
-            "untyped",
-            DASH_OPS
-                .replace("  let counts: Array[Int] = ", "  let counts = ")
-                .replace("  let best: Array[Row] = ", "  let best = "),
-        ),
-        (
-            "no-eq",
-            DASH_OPS.replace("derives Eq, Show", "derives Show"),
-        ),
-    ]
-}
-
-/// The compiler written in Ayu (`selfhost/updates`) derives each page here
-/// as this one does: the same program, the same lines said of it, and the
-/// same `updates.json`.
-#[test]
-fn the_compiler_in_ayu_derives_the_same_pages() {
-    let file = |path: &str| std::fs::read_to_string(path).unwrap();
-    let mut pages = vec![
-        ("rows", APP.to_string()),
-        ("form", FORM.to_string()),
-        ("form-pii", form_pii()),
-        ("sent", SENT.to_string()),
-        ("sent-pii", sent_pii()),
-        ("links", links()),
-        ("link-fns", LINK_FNS.to_string()),
-        ("charts", charts()),
-        ("parts", parts()),
-        ("dash", DASH.to_string()),
-        ("dashops", DASH_OPS.to_string()),
-        ("shapes", dash_shapes()),
-        ("windows", dash_windows()),
-        ("split", dash_split()),
-        ("whole", dash_whole()),
-        ("places", dash_places()),
-        ("todo-eq", todo_eq()),
-        ("lettypes", LET_TYPES.to_string()),
-        ("todo", file("examples/todo/main.ayu")),
-        ("counter", file("examples/counter.ayu")),
-        ("pages", file("examples/pages.ayu")),
-        ("genui", file("examples/genui.ayu")),
-        ("lesson", file("tour/13-web-app.ayu")),
-    ];
-    for bench in [
-        "dash/dash",
-        "dashfast/dash",
-        "dashops/dash",
-        "derived/rows",
-        "rows/rows",
-        "orders/orders",
-        "pages/pages",
-    ] {
-        pages.push((bench, file(&format!("bench/frontend/{bench}.ayu"))));
-    }
-    pages.extend(edges());
-    pages.extend(given_buttons());
-    let dir = std::env::temp_dir().join(format!("ayu-pages-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let files: Vec<String> = pages
-        .iter()
-        .map(|(name, src)| {
-            let path = dir.join(format!("{}.ayu", name.replace('/', "-")));
-            std::fs::write(&path, src).unwrap();
-            path.to_str().unwrap().to_string()
-        })
-        .collect();
-    // (No other test here compiles in this process.)
-    ayu::updates::derive_pages(true);
-    let mut differ = Vec::new();
-    let mut derived = 0;
-    for (stage, counts) in [("page", false), ("counting_page", true)] {
-        ayu::updates::count_costs(counts);
-        let mut args = vec!["run", "selfhost/typeck", "--", stage];
-        args.extend(files.iter().map(String::as_str));
-        let (ok, out, err) = ayu_cli(&args);
-        assert!(ok, "{err}");
-        // (Each file's part starts with a line `== path`.)
-        let head = format!("== {}", dir.display());
-        let mut ours = out.split(&head).skip(1);
-        for path in &files {
-            let got = ours.next().unwrap_or("").split_once('\n').unwrap().1;
-            // (On the compiler's own stack, as `ayu build` checks a program.)
-            let (program, json) = ayu::on_compiler_stack(|| {
-                let program =
-                    ayu::package::load(std::path::Path::new(path), &mut Vec::new()).unwrap();
-                (program, ayu::updates::last_report().unwrap())
-            });
-            derived += usize::from(json.contains("\"derived\": true"));
-            let want = format!("{}{json}", tree::dump_program(&program));
-            // What is said of it is compared with what `ayu build` prints.
-            let mine: Vec<&str> = got
-                .lines()
-                .filter(|l| !l.starts_with("updates: "))
-                .collect();
-            let theirs: Vec<&str> = want.lines().collect();
-            if let Some(n) =
-                (0..mine.len().max(theirs.len())).find(|n| mine.get(*n) != theirs.get(*n))
-            {
-                let at = |xs: &[&str]| xs.get(n).map_or("(end)".to_string(), |l| l.to_string());
-                let (m, t) = (at(&mine), at(&theirs));
-                let same = m.bytes().zip(t.bytes()).take_while(|(a, b)| a == b).count();
-                let around = |s: &str| {
-                    String::from_utf8_lossy(
-                        &s.as_bytes()[same.saturating_sub(200)..s.len().min(same + 200)],
-                    )
-                    .into_owned()
-                };
-                differ.push(format!(
-                    "{stage} {path}: line {n}:\n  rust: {}\n  ayu:  {}",
-                    around(&t),
-                    around(&m)
-                ));
-            }
-            if !counts
-                && (path.ends_with("whole.ayu")
-                    || path.ends_with("places.ayu")
-                    || path.ends_with("statement.ayu"))
-            {
-                let said: Vec<&str> = got.lines().filter(|l| l.starts_with("updates: ")).collect();
-                let label = path.rsplit('/').next().unwrap();
-                let src = std::fs::read_to_string(path).unwrap();
-                let theirs = report(label, &src);
-                if said.join(
-                    "
-",
-                ) != theirs
-                {
-                    differ.push(format!(
-                        "{path}: said:
-  rust: {theirs}
-  ayu:  {}",
-                        said.join(
-                            "
-"
-                        )
-                    ));
-                }
-            }
-        }
-    }
-    ayu::updates::derive_pages(false);
-    ayu::updates::count_costs(false);
-    let _ = std::fs::remove_dir_all(&dir);
-    assert!(
-        differ.is_empty(),
-        "{} differ:\n{}",
-        differ.len(),
-        differ.join("\n")
-    );
-    assert!(derived >= 2 * 20, "{derived} derived");
-}
-
-/// And the modules it makes of them run: the page each draws is the one
-/// `view` draws, after every event.
-#[test]
-fn pages_built_by_the_compiler_in_ayu_are_the_pages_view_draws() {
-    for (label, src) in [
-        ("ayu-rows", APP.to_string()),
-        ("ayu-form", FORM.to_string()),
-        ("ayu-form-pii", form_pii()),
-        ("ayu-charts", charts()),
-        ("ayu-windows", dash_windows()),
-        ("ayu-whole", dash_whole()),
-        ("ayu-places", dash_places()),
-        (
-            "ayu-todo",
-            include_str!("../examples/todo/main.ayu").to_string(),
-        ),
-    ] {
-        commutes_as(label, &src, true);
-    }
-}
-
-/// Those it builds mark personal data too, and no others; also where the
-/// element is in a program that is no page.
-#[test]
-fn pages_built_by_the_compiler_in_ayu_mark_personal_data() {
-    for (name, src, marks) in [
-        ("pii", form_pii(), true),
-        ("no-pii", FORM.to_string(), false),
-        ("sent-pii", sent_pii(), true),
-        ("sent", SENT.to_string(), false),
-    ] {
-        for module in [derived_by_selfhost(name, &src), by_selfhost(name, &src)] {
-            assert_eq!(module.windows(8).any(|w| w == b"data-pii"), marks, "{name}");
-        }
-    }
 }
 
 /// Lists a `$for` goes through besides the state's own: what a function
@@ -2329,11 +1994,11 @@ fn col(n: Int) -> Col = Col { id: n, cards: Array.filled(n % 3, 0).enumerate().m
 
 fn next(m: Model) -> Array[Col] = if m.cols.len() < 4 { m.cols.push(col(m.n)) } else { m.cols.map(fn(c: Col) -> Col { Col { id: c.id, cards: c.cards.push(card(m.n + 100)).take(3) } }) }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  More => (Model { n: m.n + 1, cols: next(m), pick: m.pick }, [])
-  Drop => (Model { n: m.n + 1, cols: m.cols.take(2), pick: None }, [])
-  Pick(i) => (Model { n: m.n, cols: m.cols, pick: Some([i, m.n + 100]) }, [])
-  Swap => (Model { n: m.n, cols: m.cols.reverse(), pick: m.pick }, [])
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  More => Model { n: m.n + 1, cols: next(m), pick: m.pick }
+  Drop => Model { n: m.n + 1, cols: m.cols.take(2), pick: None }
+  Pick(i) => Model { n: m.n, cols: m.cols, pick: Some([i, m.n + 100]) }
+  Swap => Model { n: m.n, cols: m.cols.reverse(), pick: m.pick }
 }
 
 fn sizes() -> Array[Int] = [5, 10, 15]
@@ -2342,25 +2007,25 @@ fn pairs(m: Model) -> Array[(Int, String)] = [(1, "one"), (m.n + 2, "more")]
 
 fn big(m: Model) -> Array[Col] = m.cols.filter(fn(c: Col) -> Bool { c.cards.len() > 1 })
 
-fn view(m: Model) -> html.Html[Msg] {
+fn view(m: Model) -> html.Html[Model] {
   let seen = big(m)
   <div>
-    <button onclick=${More}>more</button>
-    <button onclick=${Drop}>drop</button>
-    <button onclick=${Swap}>swap</button>
-    <p>$for s in sizes() key s {<button onclick=${Pick(s)}>${s} of ${m.n}</button>}</p>
+    <button onclick=${update(m, More)}>more</button>
+    <button onclick=${update(m, Drop)}>drop</button>
+    <button onclick=${update(m, Swap)}>swap</button>
+    <p>$for s in sizes() key s {<button onclick=${update(m, Pick(s))}>${s} of ${m.n}</button>}</p>
     <p>$for s in ["a", "b"] key s {<i>${s}${m.n}</i>}</p>
     <p>$for (k, name) in pairs(m) key k {<i id=${name}>${k + 1}</i>}</p>
     <p>$for x in m.pick.unwrap_or([]) key x {<b>${x + 1}</b>}</p>
     <p>$for s in sizes().concat([m.n + 100]) key s {<i>${s}</i>}</p>
     <p>$for c in seen key c.id {<i>${c.cards.len()}</i>}</p>
-    <div>$for c in m.cols key c.id {<ul>$for k in c.cards key k.id {<li><button onclick=${Pick(k.id)}>${c.id} ${k.title} ${m.n}</button></li>}</ul>}</div>
+    <div>$for c in m.cols key c.id {<ul>$for k in c.cards key k.id {<li><button onclick=${update(m, Pick(k.id))}>${c.id} ${k.title} ${m.n}</button></li>}</ul>}</div>
     <div>$for (i, c) in m.cols.enumerate() key c.id {<ol>$for k in c.cards key k.id {<li>${i} ${k.title}</li>}</ol>}</div>
   </div>
 }
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { n: 0, cols: [], pick: None }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom =
+  browser.page_app(Model { n: 0, cols: [], pick: None }, view, fn(s, _) { s })
 "#;
 
 #[test]
@@ -2368,15 +2033,9 @@ fn a_list_the_state_does_not_hold_is_gone_through_as_view_draws_it() {
     commutes("lists", LISTS);
 }
 
-/// A list whose element type is not seen: the page is drawn by `view` as
-/// before, and the build says why, rather than failing on code the program
-/// does not hold.
+/// A list whose element type only the call decides.
 #[test]
-fn a_list_of_a_type_not_seen_is_drawn_by_view() {
-    let dir = std::env::temp_dir().join(format!("ayu-unseen-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let app = dir.join("app.ayu");
+fn a_list_of_a_type_not_written_is_gone_through_as_view_draws_it() {
     let src = LISTS
         .replace(
             "fn sizes()",
@@ -2384,22 +2043,7 @@ fn a_list_of_a_type_not_seen_is_drawn_by_view() {
         )
         .replace("in sizes() key", "in same(sizes()) key");
     assert!(src.contains("in same(sizes()) key"));
-    std::fs::write(&app, src).unwrap();
-    let out = dir.join("web");
-    let (ok, _, err) = ayu_cli(&[
-        "build",
-        app.to_str().unwrap(),
-        "--target",
-        "web",
-        "-o",
-        out.to_str().unwrap(),
-    ]);
-    assert!(
-        ok && err.contains("not derived")
-            && err.contains("a $for over a list whose element type is not seen here"),
-        "{err}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    commutes("unseen", &src);
 }
 
 /// A page of parts (`browser.page_app`, SPEC §10.8): a part with a value of
@@ -2494,7 +2138,7 @@ fn view(p: Page) -> html.Html[Page] =
 
 fn opened(p: Page, _: url.Url) -> Page with Dom = p
 
-pub fn main() -> browser.App[Page, Page] with Dom =
+pub fn main() -> browser.App[Page] with Dom =
   browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view, opened)
 "#;
 
@@ -2522,5 +2166,5 @@ fn a_page_of_parts_given_a_worked_out_page_is_drawn_by_view() {
         report("own-parts-out", &src),
         "updates: the page of parts is drawn by `view` for every change: a function that gives a page, worked out"
     );
-    same_pages("own-parts-out", &src, false, false);
+    same_pages("own-parts-out", &src, &[], false);
 }

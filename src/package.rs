@@ -297,11 +297,9 @@ impl Loader<'_> {
                 if self.names_pii {
                     crate::pii_mark::mark_page(&mut items, &self.items, &self.versions);
                 }
-                if !crate::parts::add(&mut items, &mut self.items) {
-                    crate::updates::add(&mut items, &self.items);
-                }
+                crate::parts::add(&mut items, &mut self.items);
             }
-            add_app_dispatch(&mut items);
+            add_app_dispatch(&mut items, &mut self.items);
             add_main_status(&mut items);
         } else {
             // Tests run only for the package being tested.
@@ -534,7 +532,7 @@ pub fn std_files(path: &str) -> Option<&'static [(&'static str, &'static str)]> 
 /// For a web app: `main` returns the `std/browser.App` it starts, and the page
 /// calls `ayu_dispatch(app, handler)` for each event (see `std/browser`). That
 /// function is generated here, for `main`'s own types.
-fn add_app_dispatch(items: &mut Vec<Item>) {
+fn add_app_dispatch(items: &mut Vec<Item>, imported: &mut [Item]) {
     let Some(ret) = items.iter().find_map(|i| match i {
         Item::Fn(f) if f.name == "main" => match &f.ret {
             Some(t @ crate::ast::TypeExpr::Named(n, _, _)) if n == "std/browser.App" => {
@@ -553,11 +551,11 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
     let Some(Item::Fn(mut f)) = program.items.pop() else {
         unreachable!("one function")
     };
-    // A page the compiler derived (`updates`) is not drawn from `view`:
+    // A page updated by its parts' code (`parts`) is not drawn from `view`:
     // no handler is looked for in it.
     let derived = items
         .iter()
-        .any(|i| matches!(i, Item::Fn(g) if ["ayu_derived_view", "ayu_derived_parts"].contains(&g.name.as_str())));
+        .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_parts"));
     let lean = items
         .iter()
         .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_lean"));
@@ -571,6 +569,34 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
     f.body = rename_call(f.body, "dispatch", to);
     f.params[0].ty = ret.clone();
     f.ret = Some(ret);
+    items.push(Item::Fn(f));
+    add_job(items, imported);
+}
+
+/// The function a page calls to run a job (see `add_job`).
+pub const JOB_ENTRY: &str = "ayu_job";
+
+/// For a web app that starts jobs (`browser.run`): `ayu_job(job)`, which the
+/// page calls to run one, and which waits where the job does (`ayu.js`).
+fn add_job(items: &mut Vec<Item>, imported: &mut [Item]) {
+    let mut runs = false;
+    for item in items.iter_mut().chain(imported) {
+        if let Item::Fn(f) = item {
+            f.body.walk_mut(&mut |e| {
+                runs |= matches!(&e.kind, crate::ast::ExprKind::Call(n, _) if n == "std/browser.run");
+            });
+        }
+    }
+    if !runs {
+        return;
+    }
+    let src = "pub fn ayu_job(job: fn() -> (fn() with Dom) with Net) -> (fn() with Dom) with Net = run_job(job)\n";
+    let tokens = lexer::lex(src).expect("the job function lexes");
+    let mut program = parser::parse(tokens, src).expect("the job function parses");
+    let Some(Item::Fn(mut f)) = program.items.pop() else {
+        unreachable!("one function")
+    };
+    f.body = rename_call(f.body, "run_job", "std/browser.run_job");
     items.push(Item::Fn(f));
 }
 
@@ -719,8 +745,7 @@ mod tests {
     fn a_program_given_as_text_imports_standard_packages_only() {
         let app = "import \"std/browser\"\nimport \"std/html\"\n\
                    fn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\n\
-                   fn update(n: Int, by: Int) -> Int = n + by\n\
-                   pub fn main() -> browser.App[Int, Int] with Dom = browser.app(0, update, view)\n";
+                   pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, view, fn(n: Int, _u) { n })\n";
         let typed = crate::check(app).expect("std/browser is built in");
         // A web app gets the entry the page calls for each event.
         let wasm = crate::codegen::generate(&typed, crate::codegen::Options::default());

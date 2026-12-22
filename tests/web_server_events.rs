@@ -1,6 +1,6 @@
 // Server-sent events (SPEC §10.6, "Events from the server"): an endpoint the
 // server and the page share (`http.events`), which the server answers with
-// events (`Events.serve`) and the page listens to while its state says so
+// events (`Events.serve`) and the page listens to while it has a listener
 // (`browser.events`).
 mod common;
 use common::*;
@@ -56,36 +56,34 @@ test "what does not open is answered as an endpoint's is" with Net {
 }
 
 // The page.
-struct Page derives Eq, Show {
+struct Page derives Eq, Show, With {
   last: String
   paused: Bool
 }
 
-enum Msg derives Eq, Show {
-  Changed(Change)
-  Pause
+impl Page {
+  fn changed(self, c: Change) -> Page = self.with_last(c.text)
 }
 
-fn update(p: Page, msg: Msg) -> (Page, Array[browser.Cmd[Msg]]) = match msg {
-  Changed(c) => (Page { last: c.text, paused: p.paused }, [])
-  Pause => (Page { last: p.last, paused: true }, [])
-}
+fn view(p: Page) -> html.Html[Page] =
+  <div>
+    <p>last: ${p.last}</p>
+    <button onclick=${p.with_paused(true)}>pause</button>
+    $if !p.paused { ${browser.events(changes(), http.Path(Room { room: "a b" }), Page.changed)} }
+  </div>
 
-fn view(p: Page) -> html.Html[Msg] = html.p([html.on_click(Pause)], [html.text("last: ${p.last}")])
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { last: "", paused: false }, view, fn(p, _) { p })
 
-fn subs(p: Page) -> Array[browser.Sub[Msg]] = if p.paused { [] } else { [browser.events(changes(), http.Path(Room { room: "a b" }), Changed)] }
-
-pub fn main() -> browser.App[Page, Msg] with Dom = browser.program((Page { last: "", paused: false }, []), update, view).subs(subs)
-
-test "what a page listens to from the server is a value" {
-  assert_eq("${subs(Page { last: "", paused: false })}", "[FromServer(\"/rooms/a%20b/changes\")]")
-  assert_eq(subs(Page { last: "", paused: true }), [])
+test "a page says where it listens" with Dom {
+  let page = browser.trial(Page { last: "", paused: false }, view, fn(p, _) { p }, "/")
+  assert(page.html().contains("ayu:listen=\"events /rooms/a%20b/changes\""))
+  assert(!page.click("pause").html().contains("ayu:listen"))
   assert_eq(changes().url(http.Path(Room { room: "a b" })), "/rooms/a%20b/changes")
 }
 "#;
 
 #[test]
-fn a_page_hears_the_servers_events_while_its_state_listens() {
+fn a_page_hears_the_servers_events_while_it_listens() {
     let dir = std::env::temp_dir().join(format!("ayu-server-events-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -108,6 +106,7 @@ fn a_page_hears_the_servers_events_while_its_state_listens() {
         app.to_str().unwrap(),
         "--target",
         "web",
+        "--vdom",
         "-o",
         out.to_str().unwrap(),
     ]);
@@ -118,7 +117,12 @@ fn a_page_hears_the_servers_events_while_its_state_listens() {
         out.join("drive.mjs"),
         r#"
 import { start } from "./ayu.js";
+import { document, mount as element } from "./dom.js";
 import { readFileSync } from "node:fs";
+globalThis.document = document;
+const mount = element();
+const text = (n) => n.tag ? n.childNodes.map(text).join("") : n.data;
+const says = () => text(mount.childNodes[0].childNodes[0]);
 const sources = [];
 class FakeSource {
   constructor(url) {
@@ -131,13 +135,13 @@ class FakeSource {
   }
 }
 const send = (data) => sources.at(-1).onmessage({ data });
-const app = await start(readFileSync(new URL("./room.wasm", import.meta.url)), null, { EventSource: FakeSource });
+const app = await start(readFileSync(new URL("./room.wasm", import.meta.url)), mount, { EventSource: FakeSource });
 const lines = [sources.map((s) => s.url).join(" ")];
 send('{"text":"one"}');
-lines.push(app.html());
+lines.push(says());
 send("not JSON"); // dropped
 send('{"text":"two"}');
-lines.push(app.html());
+lines.push(says());
 app.dispatch(0); // Pause: it stops listening.
 lines.push(String(sources[0].closed));
 console.log(lines.join("\n"));
@@ -151,12 +155,7 @@ console.log(lines.join("\n"));
     let stdout = String::from_utf8_lossy(&node.stdout);
     assert_eq!(
         stdout.lines().collect::<Vec<_>>(),
-        [
-            "/rooms/a%20b/changes",
-            "<p onclick=\"0\">last: one</p>",
-            "<p onclick=\"0\">last: two</p>",
-            "true",
-        ],
+        ["/rooms/a%20b/changes", "last: one", "last: two", "true",],
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );

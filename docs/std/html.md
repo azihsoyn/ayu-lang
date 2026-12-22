@@ -9,14 +9,14 @@ std/html: what a page shows, as values (SPEC §10.4).
 ```ayu fragment
 import "std/html"
 
-fn view(name: String) -> html.Html[Msg] =
-  html.div([html.class("hello")], [html.text("Hello, ${name}")])
+fn view(n: Int) -> html.Html[Int] =
+  <button onclick=${n + 1}>${n}</button>
 ```
 
-An element says which message each of its events sends: `on_click(Inc)`
-sends `Inc`, and `on_input(Typed)` sends `Typed(text)`. std/browser draws
-the page of an app and hands its messages to the app's `update`. `render`
-writes a page as HTML text, which needs no browser.
+An element says what each of its events gives: `onclick=${n + 1}` gives
+`n + 1`. In an app that is its next value: std/browser draws the page of
+an app, and draws it again of what an event gave. `render` writes a page as
+HTML text, which needs no browser.
 
 ## Types
 
@@ -30,7 +30,7 @@ pub enum Html[M] {
 ```
 
 What a page shows: an element, with its tag, attributes and children, or
-text. `M` is the message its events send. Text is escaped wherever it is
+text. `M` is what its events give. Text is escaped wherever it is
 written, so a value never becomes markup.
 
 ### Attr
@@ -39,22 +39,26 @@ written, so a value never becomes markup.
 pub enum Attr[M] {
   // An attribute or property, such as `class` or `value`.
   Prop(String, String)
-  // An event that sends a message.
+  // An event, and what it gives.
   On(String, M)
-  // An `input` event, whose message is made from the input's value.
+  // An `input` event: what it gives is made from the input's value.
   OnInput(fn(String) -> M)
-  // A checkbox's (or a radio button's) `change`, whose message is made
+  // A checkbox's (or a radio button's) `change`: what it gives is made
   // from whether it is now checked.
   OnCheck(fn(Bool) -> M)
   // A key pressed in the element: the key as the browser names it
-  // (`"Enter"`, `"Escape"`, `"a"`), and the message it sends.
+  // (`"Enter"`, `"Escape"`, `"a"`), and what it gives.
   OnKey(String, M)
-  // A file input's `change`: each file picked sends the message made of it,
-  // in order (`<input type="file" ayu:onfile=${Picked}>`).
+  // A file input's `change`: each file picked gives what is made of it,
+  // in order (`<input type="file" ayu:onfile=${f}>`).
   OnFile(fn(File) -> M)
-  // A form's `submit`, whose message is made from what its inputs hold, as
+  // A form's `submit`: what it gives is made from what its inputs hold, as
   // the page writes it (see `form_of`).
   OnForm(fn(String) -> M)
+  // An event whose value a function works out, as in markup's
+  // `onclick=${t.without(id)}`: worked out when the event happens, not for
+  // each element as the page is drawn.
+  Late(String, fn() -> M)
   // An event whose markup uses `Dom` (it calls `browser.fetch`, say), so it
   // is run when the event happens, not when the page is drawn: the event,
   // the key it waits for (`""`, any), and what makes the next value from what
@@ -66,8 +70,8 @@ pub enum Attr[M] {
 }
 ```
 
-An element's attribute (`Prop`), or what one of its events sends
-(`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
+An element's attribute (`Prop`), or what one of its events gives
+(`On`, `Late`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
 
 ### File
 
@@ -91,8 +95,8 @@ pub struct Pressed[M] {
 }
 ```
 
-A key and the message it sends, for markup's `onkeydown`:
-`<input onkeydown=${html.key("Enter", Add)} />`. An element may have an
+A key and what it gives, for markup's `onkeydown`:
+`<input onkeydown=${html.key("Enter", self.add())} />`. An element may have an
 `onkeydown` for each key.
 
 ### Problem
@@ -208,22 +212,51 @@ What a `$for`'s `key` may be: text or an `Int`.
 
 ```ayu fragment
 pub struct Asked[S] {
-  method: String
-  url: String
-  body: Option[String]
+  what: Want
   // What a newer one of the same name stands in for: a GET's place and
-  // endpoint, or `""`.
+  // endpoint, a debounced operation's place and name, or `""`.
   name: String
-  // The next value, from the value there is when the answer comes, its
-  // status, its body and whether that is bytes as they are (not JSON);
-  // `None` when that place has gone.
-  answer: fn(S, Int, Bytes, Bool) -> Option[S]
+  // The next value, from the value there is when the answer comes; `None`
+  // when that place has gone.
+  answer: fn(S, Reply) -> Option[S] with Dom
 }
 ```
 
 What an event asked of the page's server, not sent yet: std/browser's
 `fetch` makes one, and sends it once the event is over. (Made and read by
 std/browser and by what the compiler writes.)
+
+### Want
+
+```ayu fragment
+pub enum Want {
+  // A request to the page's server: its method, its address and its body.
+  Send(String, String, Option[String])
+  // A job (`run`). It gives what hands over its result (`dom_park`), whose
+  // type only `answer` knows.
+  Job(fn() -> (fn() with Dom) with Net)
+  // So many milliseconds.
+  Wait(Int)
+}
+```
+
+What an `Asked` waits for. (Made by std/browser.)
+
+### Reply
+
+```ayu fragment
+pub enum Reply {
+  // A request's answer: its status, its body, and whether that is bytes as
+  // they are (not JSON).
+  Came(Int, Bytes, Bool)
+  // A job that ended: hands over its result.
+  Ran(fn() with Dom)
+  // The time is over.
+  Rang
+}
+```
+
+What comes back for an `Asked`. (Made by std/browser.)
 
 ## Traits implemented
 
@@ -375,8 +408,8 @@ The attribute `name` with `value` (`attr("type", "email")`). The value
 is escaped when written. An address that says to run something
 (`javascript:`) is refused, as `address_of` says: the attribute is then
 `data-ayu-refused`, with the name of the one left out (`"href:"`). So are
-an `on...` (`onclick`), whose text a browser runs (`on` gives an event a
-message), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
+an `on...` (`onclick`), whose text a browser runs (`on` says what an
+event gives), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
 
 ### class
 
@@ -416,7 +449,7 @@ The `placeholder` attribute: what an empty input shows.
 fn html.on[M](event: String, msg: M) -> html.Attr[M]
 ```
 
-The message the element sends on the event `event` (`"click"`,
+What the element gives on the event `event` (`"click"`,
 `"submit"`).
 
 ### on_click
@@ -425,7 +458,7 @@ The message the element sends on the event `event` (`"click"`,
 fn html.on_click[M](msg: M) -> html.Attr[M]
 ```
 
-The message the element sends when it is clicked.
+What the element gives when it is clicked.
 
 ### on_input
 
@@ -433,7 +466,7 @@ The message the element sends when it is clicked.
 fn html.on_input[M](make: fn(String) -> M) -> html.Attr[M]
 ```
 
-The message the input sends each time its text changes, made from the
+What the input gives each time its text changes, made from the
 new text.
 
 ### on_check
@@ -442,9 +475,8 @@ new text.
 fn html.on_check[M](make: fn(Bool) -> M) -> html.Attr[M]
 ```
 
-A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when
-it is checked and `Toggled(false)` when it is not: markup's
-`ayu:oncheck=${Toggled}`.
+A checkbox's change: `html.on_check(f)` gives `f(true)` when it is
+checked and `f(false)` when it is not: markup's `ayu:oncheck=${f}`.
 
 ### on_file
 
@@ -452,8 +484,8 @@ it is checked and `Toggled(false)` when it is not: markup's
 fn html.on_file[M](make: fn(html.File) -> M) -> html.Attr[M]
 ```
 
-The message made of each file picked in a file input, in order: markup's
-`ayu:onfile=${Picked}`.
+What is made of each file picked in a file input, in order: markup's
+`ayu:onfile=${f}`.
 
 ### on_key
 
@@ -461,7 +493,7 @@ The message made of each file picked in a file input, in order: markup's
 fn html.on_key[M](key: String, msg: M) -> html.Attr[M]
 ```
 
-A key pressed in the element: `html.on_key("Enter", Add)`. `key` is the
+A key pressed in the element: `html.on_key("Enter", m)` gives `m`. `key` is the
 key's name as the browser gives it (`KeyboardEvent.key`). An element may
 have one for each key.
 
@@ -471,7 +503,7 @@ have one for each key.
 fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 ```
 
-`key` (as the browser names it) pressed in the element sends `msg`.
+`key` (as the browser names it) pressed in the element gives `msg`.
 
 ### pressed
 
@@ -479,7 +511,7 @@ fn html.key[M](key: String, msg: M) -> html.Pressed[M]
 fn html.pressed[M](p: html.Pressed[M], key: String) -> Option[M]
 ```
 
-`p`'s message, if `key` is its key.
+What `p` gives, if `key` is its key.
 
 ### on_keydown
 
@@ -620,6 +652,26 @@ fn html.do_form[M, T: json.FromJson](make: fn(Result[T, html.FormError]) -> M wi
 
 `ayu:onform=${f}` where `f` needs `Dom`. (Written by the compiler.)
 
+### do_file
+
+```ayu fragment
+fn html.do_file[M](make: fn(html.File) -> M with Dom) -> html.Attr[M]
+```
+
+`ayu:onfile=${f}` where `f` needs `Dom`. (Written by the compiler.)
+
+### of_file
+
+```ayu fragment
+fn html.of_file[M](said: String, make: fn(html.File) -> M with Dom) -> M with Dom
+```
+
+Needs `Dom`.
+
+What `make` gives for the file picked, whose bytes the page's host holds:
+`said` is how many, its type and its name, a line each (the name last, as
+it may hold anything). (Called by std/browser.)
+
 ### form_text
 
 ```ayu fragment
@@ -714,8 +766,7 @@ by `k` (and, after the first, by their place in the body as well).
 fn html.Html.map[M, N](self: html.Html[M], f: fn(M) -> N) -> html.Html[N]
 ```
 
-The same page, whose events send what `f` makes of their messages: how a
-part of a page, with messages of its own, goes in another. What its
+The same page, whose events give what `f` makes of what they gave. What its
 events ask of the server is not sent: `f` gives no way back for the
 answer (a part placed by its field has one, `placed`).
 
@@ -732,7 +783,7 @@ names the place.
 ### asking_apart
 
 ```ayu fragment
-fn html.asking_apart[M, N](make: fn() -> M with Dom, lift: fn(Array[html.Asked[M]]) -> Array[html.Asked[N]]) -> M with Dom
+fn html.asking_apart[R, M, N](make: fn() -> R with Dom, lift: fn(Array[html.Asked[M]]) -> Array[html.Asked[N]]) -> R with Dom
 ```
 
 Needs `Dom`.

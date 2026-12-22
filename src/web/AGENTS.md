@@ -24,11 +24,10 @@ complexity is fine, since agents maintain it. Speed is measured against hand-wri
 vanilla JS and against React, Solid and Svelte.
 
 - **Nothing is written by the user for speed.** No memo, no signals. People write plain
-  `init`, `update` and `view`; the compiler reads what each message changes and writes
-  each app's own code to follow it (DOM nodes named by integer ids, no generic diffing
-  runtime).
-- **Costs are visible.** The build reports, per message, what is followed by its changes
-  and what is worked out again, and why (`updates.json`, and the `updates:` lines). A
+  values, operations and `view`; the compiler writes each part's own code to change the
+  page from one value to the next (no generic diffing runtime).
+- **Costs are visible.** The build reports, for each `let` of a page, whether it is followed by its changes
+  or worked out again, and why (`updates.json`, and the `updates:` lines). A
   fallback that a refactor makes silently O(n) is the failure to prevent.
 - **Three tiers.** Loops and Array methods are recognised as they are written; standard
   operators (`filter`, `sum_by`, `sort_by(c).take(k)`, `window(from, n)`) have their own
@@ -41,8 +40,11 @@ vanilla JS and against React, Solid and Svelte.
 
 - `xs.window(from, n)` for pages of a list (not `drop.take`, not `page`); a page's cost
   follows the rows it shows. Scroll events for virtual scrolling come later.
-- An app is built as `browser.program(init, update, view)`, and each further feature is a
-  method on it (`.subs(f)`, `.js(from_js)`), never another parameter.
+- An app is a part, the outermost: `browser.page_app(first, view, opened)`. What an
+  operation asks for is a call `with Dom`; what a page listens to is placed in it. (The Elm
+  style, with messages, `Cmd` and `Sub`, was taken out: SPEC §16.)
+- A further feature of the whole app is a method on it (`.js(op)`, `.keep_on_reload()`),
+  never another parameter.
 - Server push is SSE (`http.events`), not WebSocket. `ayu dev` also works with a server
   only.
 - The compiler does not decide which code runs on the server and which in the page: that
@@ -65,8 +67,8 @@ vanilla JS and against React, Solid and Svelte.
 - **Chrome** runs only where a sandbox allows it: otherwise give the maintainer the
   commands (`bench/frontend/README.md`) and read the tables they paste back. Scripts pass
   `--disable-extensions`.
-- **Counters.** A `--debug` build keeps the functions' names and counts what each message
-  did (`mount.__ayuCosts`, and `ayu_copied`, the arrays copied). A copy where none was
+- **Counters.** A `--debug` build keeps the functions' names and counts what each event
+  did (`mount.__ayuCosts`: operations on the page, and elements copied). A copy where none was
   expected usually means an old value was still alive when it was set.
 - **10,000 rows is the real case; 100,000 is a scale check.** A real app with that many
   rows asks the server for one page.

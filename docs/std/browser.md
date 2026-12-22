@@ -191,6 +191,10 @@ when the list changes.
 pub struct Memo {
   kept: Map[String, Kept]
   hints: Array[Array[Int]]
+  // In a page of parts, what each part's `view` worked out before its
+  // markup, by the part's address: a function that parks it (`g_had`), as
+  // each is of a type of its own.
+  lets: Map[String, fn() with Dom]
 }
 ```
 
@@ -683,7 +687,7 @@ methods are never cancelled: the server may have done them already.
 ### page_app_of
 
 ```ayu fragment
-fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
+fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
 ```
 
 Needs `Dom`.
@@ -691,6 +695,28 @@ Needs `Dom`.
 `page_app`, of a page with code of its own to draw it, to change what
 differs between two values, and to find what an element listens to
 (`src/parts.rs` writes them).
+
+### page_app_here
+
+```ayu fragment
+fn browser.page_app_here[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S, S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app_of`, where `opened` gives back what it is given: nothing reads
+the address.
+
+### page_app_still
+
+```ayu fragment
+fn browser.page_app_still[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S, S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app_here`, where no event asks for anything either (see
+`dispatch_lean`).
 
 ### g_same
 
@@ -789,7 +815,7 @@ What the element at `segs` in `h` listens to.
 ### g_rows
 
 ```ayu fragment
-fn browser.g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String) with Dom
+fn browser.g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape: String, values: fn(T) -> String) with Dom
 ```
 
 Needs `Dom`.
@@ -799,13 +825,26 @@ Draws a loop's elements.
 ### g_rows_patch
 
 ```ayu fragment
-fn browser.g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String) with Dom
+fn browser.g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape: String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom
 ```
 
 Needs `Dom`.
 
 Changes a loop's elements: `same` says that what they read beside the
-element is as it was.
+element is as it was; `alone`, that a key reads its element alone;
+`touched`, whether an element is drawn otherwise where they are not;
+`gone` drops what the parts in the elements lost kept.
+
+### g_lost
+
+```ayu fragment
+fn browser.g_lost(at: String, from: Array[Int], k0: Array[String]) with Dom
+```
+
+Needs `Dom`.
+
+Drops what the parts in a loop's elements kept, for those whose places in
+`k0`, the keys there were, are not in `from`.
 
 ### g_row_of
 
@@ -837,6 +876,26 @@ fn browser.screens_cmds[S, M](init: (S, Array[browser.Cmd[M]]), update: fn(S, M)
 with, through its pages' handlers and what each state listens to (`subs`,
 if the app has them; a timer once). Its commands are left aside, and what the
 JavaScript might send is not tried.
+
+### g_keep
+
+```ayu fragment
+fn browser.g_keep[E](at: String, e: E) with Dom
+```
+
+Needs `Dom`.
+
+Keeps `e`, what the part at `at` worked out before its markup.
+
+### g_had
+
+```ayu fragment
+fn browser.g_had[E](at: String) -> Option[E] with Dom
+```
+
+Needs `Dom`.
+
+What `g_keep` keeps at `at`.
 
 ### key_of
 
@@ -985,6 +1044,14 @@ fn browser.g_value[M](v: Option[html.Attr[M]]) -> String
 ```
 
 An attribute's value in a shape's values.
+
+### g_prop_value
+
+```ayu fragment
+fn browser.g_prop_value(v: Option[html.Attr[()]]) -> String
+```
+
+The value of an attribute of markup, in a shape's.
 
 ### g_text_value
 
@@ -1230,6 +1297,16 @@ fn browser.d_diff[T: Eq](old: Array[T], new: Array[T]) -> browser.Delta[T]
 ```
 
 The elements between the longest common start and end of `old` and `new`.
+
+### d_seen
+
+```ayu fragment
+fn browser.d_seen[T: Eq](old: Array[T], new: Array[T]) -> (Array[Int], Array[T])
+```
+
+What became of the list `old`, now `new`, as a hint and what it gives of
+the old list (see `d_hinted`): found by comparing their elements, most of
+which are the same ones.
 
 ### d_hinted
 

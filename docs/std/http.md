@@ -2326,6 +2326,16 @@ fn http.Endpoint.call[Req: http.Asked, Res](self: http.Endpoint[Req, Res], req: 
 The request that sends `req` to this endpoint: what `Sent` reads on
 the server, written the other way round.
 
+### Endpoint.route
+
+```ayu fragment
+fn http.Endpoint.route[Req: http.Asked, Res](self: http.Endpoint[Req, Res]) -> String
+```
+
+The endpoint's method and path as its route writes it, before a request
+fills it in: `GET /todos/:id`. Two calls of one endpoint have the same
+one, whatever they ask (std/browser cancels the older of two such GETs).
+
 ### error
 
 ```ayu fragment

@@ -47,7 +47,7 @@ pub struct App[S, M] {
   from_js: fn(String) -> Result[M, String]
   // What the app waits for, a timer or an answer. An entry goes once it is
   // answered or cancelled.
-  waiting: Array[Awaited[M]]
+  waiting: Array[Awaited[S, M]]
   // The number of the next thing waited for.
   next_id: Int
   // What the app listens to in a state, and what it listens to now.
@@ -58,6 +58,10 @@ pub struct App[S, M] {
   keeper: Option[Keeper[S]]
   // The page as parts the compiler derived, when it did.
   derived: Option[Derived[S, M]]
+  // For an app whose events give its next value (`page_app`), where the
+  // message is the state: the state as a message, and what is called when
+  // the address changes.
+  own: Option[Own[S, M]]
 }
 ```
 
@@ -151,7 +155,7 @@ pub struct Part[E, M] {
   patch: fn(E, E, Int, String, String, Memo) -> Memo with Dom
   // The message of `event` at the address `segs` (the rest of it, from
   // `at`), with what the event says (an input's value, a key's name).
-  message: fn(E, String, Array[String], String, String, Memo) -> Option[M]
+  message: fn(E, String, Array[String], String, String, Memo) -> Option[M] with Dom
   // When the part is an element whose shape does not change (fixed tags,
   // text and attributes that are values, no loops): its shape as HTML with
   // markers for what is worked out, and those values, each after a \u{0},
@@ -218,7 +222,7 @@ pub struct Live[S, M] {
   // The new state, what changed, what `update` did to the lists and gave
   // of the old ones (see `d_hinted`).
   patch: fn(S, Int, Array[Array[Int]], S, Memo) -> (Live[S, M], Memo) with Dom
-  message: fn(String, Array[String], String, String, Memo) -> Option[M]
+  message: fn(String, Array[String], String, String, Memo) -> Option[M] with Dom
 }
 ```
 
@@ -636,7 +640,7 @@ The current page, for tests.
 ### page_app
 
 ```ayu fragment
-fn browser.page_app[S](first: S, view: fn(S) -> html.Html[S]) -> browser.App[S, S] with Dom
+fn browser.page_app[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
 ```
 
 Needs `Dom`.
@@ -644,10 +648,42 @@ Needs `Dom`.
 An app of parts: its value starts at `first`, `view` draws it, and an
 event gives the next value (SPEC §10.4, "Parts with a value of their own").
 
+### fetch
+
+```ayu fragment
+fn browser.fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, done: fn(S, Result[Res, http.Error]) -> S) with Dom
+```
+
+Needs `Dom`.
+
+Asks `endpoint` of the page's own server for `req`, once the event that
+calls it is over, and when the answer comes, `done` makes the next value
+from the value there is then (not the one there was when it was asked:
+what was typed in the meantime stays) and what came back. It is called
+by an event of an app made with `page_app`, or by its `opened`: the event
+runs when it happens, and the answer goes back to the part that asked,
+where it was placed; if that place has gone, the answer is dropped.
+
+```ayu fragment
+fn load(c: Counter) -> Counter with Dom {
+  browser.fetch(api.count(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter {
+    match r {
+      Ok(n) => now.with_n(Loaded(n))
+      Err(e) => now.with_n(Failed(e.message))
+    }
+  })
+  c.with_n(Loading)
+}
+```
+
+A GET of an endpoint from the same place as one still waited for stands
+in for it: the older is cancelled, so its answer never comes last. Other
+methods are never cancelled: the server may have done them already.
+
 ### page_app_of
 
 ```ayu fragment
-fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S]) -> browser.App[S, S] with Dom
+fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
 ```
 
 Needs `Dom`.

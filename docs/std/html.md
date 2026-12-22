@@ -2,6 +2,8 @@
 
 # std/html
 
+**Runs only in a browser:** what starts an app needs `Dom`, which only a page has.
+
 std/html: what a page shows, as values (SPEC §10.4).
 
 ```ayu fragment
@@ -53,6 +55,11 @@ pub enum Attr[M] {
   // A form's `submit`, whose message is made from what its inputs hold, as
   // the page writes it (see `form_of`).
   OnForm(fn(String) -> M)
+  // An event whose markup uses `Dom` (it calls `browser.fetch`, say), so it
+  // is run when the event happens, not when the page is drawn: the event,
+  // the key it waits for (`""`, any), and what makes the next value from what
+  // the event says (an input's text, `"true"` for a checked box, a form).
+  Do(String, String, fn(String) -> M with Dom)
   // What tells this element apart from the others in its list, so that the
   // page keeps it when the list changes order: `$for t in xs key t.id`.
   Key(String)
@@ -196,6 +203,27 @@ pub trait KeyValue {
 ```
 
 What a `$for`'s `key` may be: text or an `Int`.
+
+### Asked
+
+```ayu fragment
+pub struct Asked[S] {
+  method: String
+  url: String
+  body: Option[String]
+  // What a newer one of the same name stands in for: a GET's place and
+  // endpoint, or `""`.
+  name: String
+  // The next value, from the value there is when the answer comes, its
+  // status, its body and whether that is bytes as they are (not JSON);
+  // `None` when that place has gone.
+  answer: fn(S, Int, Bytes, Bool) -> Option[S]
+}
+```
+
+What an event asked of the page's server, not sent yet: std/browser's
+`fetch` makes one, and sends it once the event is over. (Made and read by
+std/browser and by what the compiler writes.)
 
 ## Traits implemented
 
@@ -550,6 +578,15 @@ fn html.placed[S, C](whole: S, page: html.Html[C], set: fn(S, C) -> S) -> html.H
 The page of a part in the page of what holds it, which `set` gives with
 the part's new value in it.
 
+### placed_at
+
+```ayu fragment
+fn html.placed_at[S, C](whole: S, page: html.Html[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> html.Html[S]
+```
+
+`placed`, where `get` finds the part again when an answer to what its
+events asked comes, at the place named `at` (see `Asked`).
+
 ### typed_in
 
 ```ayu fragment
@@ -557,6 +594,31 @@ fn html.typed_in[A, S, T: html.Typed](make: fn(T) -> A, whole: fn(A) -> S) -> ht
 ```
 
 `on_typed`, where `whole` puts what `make` gives in the page's value.
+
+### do_typed
+
+```ayu fragment
+fn html.do_typed[M, T: html.Typed](make: fn(T) -> M with Dom) -> html.Attr[M]
+```
+
+`oninput=${f}` where `f` needs `Dom`: it runs when the input changes.
+(Written by the compiler.)
+
+### do_check
+
+```ayu fragment
+fn html.do_check[M](make: fn(Bool) -> M with Dom) -> html.Attr[M]
+```
+
+`ayu:oncheck=${f}` where `f` needs `Dom`. (Written by the compiler.)
+
+### do_form
+
+```ayu fragment
+fn html.do_form[M, T: json.FromJson](make: fn(Result[T, html.FormError]) -> M with Dom) -> html.Attr[M]
+```
+
+`ayu:onform=${f}` where `f` needs `Dom`. (Written by the compiler.)
 
 ### form_text
 
@@ -653,7 +715,43 @@ fn html.Html.map[M, N](self: html.Html[M], f: fn(M) -> N) -> html.Html[N]
 ```
 
 The same page, whose events send what `f` makes of their messages: how a
-part of a page, with messages of its own, goes in another.
+part of a page, with messages of its own, goes in another. What its
+events ask of the server is not sent: `f` gives no way back for the
+answer (a part placed by its field has one, `placed`).
+
+### asked_in
+
+```ayu fragment
+fn html.asked_in[S, C](a: html.Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> html.Asked[S]
+```
+
+`a`, from a part to the value that holds it: `get` finds the part in it
+when the answer comes, and `set` puts the part's next value back; `at`
+names the place.
+
+### asking_apart
+
+```ayu fragment
+fn html.asking_apart[M, N](make: fn() -> M with Dom, lift: fn(Array[html.Asked[M]]) -> Array[html.Asked[N]]) -> M with Dom
+```
+
+Needs `Dom`.
+
+Runs `make` with what it asks of the server kept apart from what was
+asked before (a part's `Asked[M]`, not its holder's `Asked[N]`), and puts
+back what `lift` makes of it.
+
+### asked_on
+
+```ayu fragment
+fn html.asked_on[S, C](whole: S, make: fn() -> C with Dom, get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> C with Dom
+```
+
+Needs `Dom`.
+
+`make`, which asks the server, gives the field of `whole` that `get` and
+`set` read and write, named `at`: what it asks comes back there. (Written
+by the compiler for `x.with_f(x.f.load())`.)
 
 ### render
 

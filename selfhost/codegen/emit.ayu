@@ -897,6 +897,23 @@ fn within(cx: Cx, c: wasm.Code, test_of: (ir.Expr, Int, Int)) -> wasm.Code {
   from.i64_const(hi.wrapping_sub(lo)).i64_le_u()
 }
 
+// Whether `l` and `r` are one object. Those held in a word, a number among
+// them, are taken as two.
+fn same_object(cx: Cx, c: wasm.Code, l: ir.Expr, r: ir.Expr) -> wasm.Code {
+  if value_type(cx.w.drops.words, l.ty) != Some(wasm.type_i32()) {
+    return drop_value(cx, expr(cx, drop_value(cx, expr(cx, c, l), l.ty), r), r.ty).i32_const(0)
+  }
+  let (left, own_l) = look(cx, c, l, Cons(r, Nil))
+  let (both, own_r) = look(cx, left, r, Nil)
+  if !own_l && !own_r {
+    return both.i32_eq()
+  }
+  let (a, b) = (cx.scratch, cx.scratch + 1)
+  let same = both.local_set(b).local_tee(a).local_get(b).i32_eq()
+  let after = if own_l { drop_value(cx, same.local_get(a), l.ty) } else { same }
+  if own_r { drop_value(cx, after.local_get(b), r.ty) } else { after }
+}
+
 fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) -> wasm.Code = match (op, l.ty) {
   ("&&", _) if range_test(l, r).is_some() => match range_test(l, r) {
     Some(found) => within(cx, c, found),
@@ -960,6 +977,8 @@ fn binary(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
       _ => now.f32_ne(),
     }
   },
+  // `g_same`: whether both are the same object, which only looks at them.
+  ("==", _) if ir.managed(l.ty) => same_object(cx, c, l, r),
   // A `Bool` and a `Char`.
   _ => {
     let now = expr(cx, expr(cx, c, l), r)

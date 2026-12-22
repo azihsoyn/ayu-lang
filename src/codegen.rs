@@ -8591,12 +8591,12 @@ impl Ctx<'_> {
         self.lent(e) && self.kept_over(e, then)
     }
 
-    /// Emits the string `e` for something that only reads it, after which
-    /// `then` runs before the read. True if a reference was taken, which the
+    /// Emits `e`, a string or another object, for something that only reads
+    /// it, after which `then` runs before the read. True if a reference was taken, which the
     /// caller drops after the read; false if `e` is read where it is: a
     /// literal, or a variable, a field of one or an element of such an array
     /// (see [`Ctx::lent_element`]) that `then` leaves alone.
-    fn read_string(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
+    fn read_only(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
         let kept = |x: &TExpr| self.lent(x) && then.is_none_or(|t| self.kept_over(x, t));
         match &e.kind {
             TExprKind::Str(_) => self.expr(s, e),
@@ -9561,7 +9561,7 @@ impl Ctx<'_> {
                     _ => None,
                 };
                 if let Some((other, text)) = literal {
-                    let own = self.read_string(s, other, None);
+                    let own = self.read_only(s, other, None);
                     s.local_set(a);
                     self.str_is(s, text, &|s| {
                         s.local_get(a);
@@ -9571,8 +9571,8 @@ impl Ctx<'_> {
                         self.drop_value(s, other.ty);
                     }
                 } else {
-                    let own_l = self.read_string(s, l, Some(r));
-                    let own_r = self.read_string(s, r, None);
+                    let own_l = self.read_only(s, l, Some(r));
+                    let own_r = self.read_only(s, r, None);
                     if own_l || own_r {
                         s.local_set(b).local_tee(a).local_get(b);
                     }
@@ -9817,8 +9817,8 @@ impl Ctx<'_> {
             // it is, and any other is a string this owns, dropped after.
             TExprKind::StrOp(StrOp::Find, args) => {
                 let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
-                let own_l = self.read_string(s, &args[0], Some(&args[1]));
-                let own_r = self.read_string(s, &args[1], None);
+                let own_l = self.read_only(s, &args[0], Some(&args[1]));
+                let own_r = self.read_only(s, &args[1], None);
                 if own_l || own_r {
                     s.local_set(b).local_tee(a).local_get(b);
                 }
@@ -9922,8 +9922,8 @@ impl Ctx<'_> {
                     TyKind::Adt(..) | TyKind::Fn(..) | TyKind::Unit
                 ) =>
             {
-                self.expr(s, l);
                 if val_type(self.types, l.ty) != Some(ValType::I32) {
+                    self.expr(s, l);
                     // A value held in one word, or none: taken as another.
                     if l.ty != Types::UNIT {
                         self.drop_value(s, l.ty);
@@ -9934,13 +9934,20 @@ impl Ctx<'_> {
                     }
                     s.i32_const(i32::from(l.ty == Types::UNIT));
                 } else {
-                    self.expr(s, r);
+                    // Only looked at: a variable's, a field's or an element's
+                    // takes no reference.
+                    let owned = [self.read_only(s, l, Some(r)), self.read_only(s, r, None)];
                     let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
-                    s.local_set(b).local_tee(a).local_get(b).i32_eq();
-                    s.local_get(a);
-                    self.drop_value(s, l.ty);
-                    s.local_get(b);
-                    self.drop_value(s, r.ty);
+                    if owned != [false, false] {
+                        s.local_set(b).local_tee(a).local_get(b);
+                    }
+                    s.i32_eq();
+                    for (of, x) in [a, b].into_iter().zip(owned) {
+                        if x {
+                            s.local_get(of);
+                            self.drop_value(s, l.ty);
+                        }
+                    }
                 }
             }
             TExprKind::Binary(op, l, r) => {

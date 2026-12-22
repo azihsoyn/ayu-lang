@@ -91,3 +91,40 @@ fn pages_are_smaller() {
         assert_eq!(of(&small), of(&usual), "{name}");
     }
 }
+
+/// `g_same` only looks at what it compares: turns of it need no more memory,
+/// and what it compared is still there.
+#[test]
+fn what_is_compared_by_where_it_is_kept_stays() {
+    let src = r#"
+import "std/browser"
+
+struct Row { name: String, words: Array[Int] }
+
+fn made(i: Int) -> Row = Row { name: "row ${i}", words: Array.filled(5000, i) }
+
+pub fn turns(n: Int) -> Int {
+  let rows = [made(1), made(2)]
+  var sum = 0
+  for i in 0..n {
+    let other = if i % 2 == 0 { rows.at(0) } else { made(i) }
+    if browser.g_same(rows.at(0), other) { sum = sum + 1 }
+    if browser.g_same(made(i), rows.at(i % 2)) { sum = sum + 1000 }
+    if browser.g_same(rows.at(1), rows.at(1)) { sum = sum + 1 }
+    sum = sum + other.words.len() + other.name.len()
+  }
+  sum + rows.at(0).words.at(7) + rows.at(1).words.at(8)
+}
+"#;
+    let made = page_by_selfhost("same", src, false);
+    let ours = wasm_no_trace(src);
+    for wasm in [&made, &ours] {
+        let (short, few) = run_and_measure(wasm, "turns", 10);
+        let (long, many) = run_and_measure(wasm, "turns", 500);
+        assert_eq!((short, few), (15 + 50000 + 50 + 3, many));
+        assert_eq!(
+            long,
+            750 + 500 * 5000 + 250 * 5 + 5 * 5 + 45 * 6 + 200 * 7 + 3
+        );
+    }
+}

@@ -2215,8 +2215,8 @@ pub fn d_seen[T: Eq](old: Array[T], new: Array[T]) -> (Array[Int], Array[T]) {
   var gone: Array[T] = []
   var i = 0
   while i < both {
-    let (a, b) = (old.at(i), new.at(i))
-    if !g_same(a, b) && a != b {
+    // (Most are the same object, which costs no more than to see that.)
+    if !g_same(old.at(i), new.at(i)) && old.at(i) != new.at(i) {
       if n != m {
         // Something was put in or taken out here.
         return ([3], old)
@@ -2225,7 +2225,7 @@ pub fn d_seen[T: Eq](old: Array[T], new: Array[T]) -> (Array[Int], Array[T]) {
         return ([4], [])
       }
       set = set.push(i)
-      gone = gone.push(a)
+      gone = gone.push(old.at(i))
     }
     i = i + 1
   }

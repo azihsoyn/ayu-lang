@@ -15,9 +15,9 @@
 // is tried before `/todos/:id`, as a fixed segment comes before a
 // parameter. Two routes that could be one address are an error.
 //
-// An app hears its address with
-// `.url(fn(u: url.Url) -> Msg { Opened(Page.parse(u)) })`, and goes to a
-// page with `html.link(p.href(), ...)` or the command `browser.go(p.href())`.
+// An app hears its address in `opened`, the last argument of
+// `browser.page_app(first, view, opened)`: `fn(a, u) { a.with_page(Page.parse(u)) }`.
+// It goes to a page with `html.link(p.href(), ...)` or `browser.go(p.href())`.
 //
 // Add a page `@route("/todos/:id/edit")` for editing a to-do, and print
 // its address.

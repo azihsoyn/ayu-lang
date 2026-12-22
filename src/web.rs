@@ -61,11 +61,21 @@ const SUPPORTED: &[&str] = &[
 
 /// Imports a page supplies from modules it does not supply whole: the clock
 /// can be read, but a page cannot sleep.
-const SUPPORTED_FUNCS: &[(&str, &str)] = &[("ayu:clock", "now"), ("ayu:clock", "monotonic")];
+const SUPPORTED_FUNCS: &[(&str, &str)] = &[
+    ("ayu:clock", "now"),
+    ("ayu:clock", "monotonic"),
+    // A call of `http.client()`, which waits where `browser.run` runs it.
+    ("ayu:net", "http_send"),
+    ("ayu:net", "take"),
+];
 
 /// Whether a page supplies `effect`, or part of it (the clock's readings).
+/// Not `Net`: only `http.client()` works there, and only in a job.
 pub fn page_has(effect: crate::effects::Effect) -> bool {
     let module = effect.import_module();
+    if effect == crate::effects::Effect::Net {
+        return false;
+    }
     SUPPORTED.contains(&module) || SUPPORTED_FUNCS.iter().any(|(m, _)| *m == module)
 }
 
@@ -95,12 +105,18 @@ pub fn check_scheduled(wasm: &[u8]) -> Result<(), String> {
 }
 
 fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
+    let runs_jobs = has_export(wasm, crate::package::JOB_ENTRY);
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         let Ok(wasmparser::Payload::ImportSection(reader)) = payload else {
             continue;
         };
         for import in reader.into_imports() {
             let import = import.map_err(|e| e.to_string())?;
+            if import.module == "ayu:net" && import.name == "http_send" && !runs_jobs {
+                return Err(
+                    "this program cannot run in a browser: it calls a server and waits, which a page does only in a job that an event starts with `browser.run`".to_string(),
+                );
+            }
             if SUPPORTED.contains(&import.module)
                 || SUPPORTED_FUNCS.contains(&(import.module, import.name))
                 || (scheduled && SCHEDULED.contains(&(import.module, import.name)))
@@ -160,6 +176,16 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
         page_script(name, is_app(&wasm), sites.is_some()),
     )?;
     Ok(())
+}
+
+/// Whether `wasm` exports `name`.
+fn has_export(wasm: &[u8], name: &str) -> bool {
+    wasmparser::Parser::new(0).parse_all(wasm).any(|payload| {
+        let Ok(wasmparser::Payload::ExportSection(reader)) = payload else {
+            return false;
+        };
+        reader.into_iter().flatten().any(|e| e.name == name)
+    })
 }
 
 /// `wasm` without its `name` section, the functions' names, which only a

@@ -1,6 +1,6 @@
 //! `ayu screens`: the pages a web app reaches, written out (SPEC §10.4, §12).
 //!
-//! The app's `main` is `browser.app(state, update, view)`. The program gets one
+//! The app's `main` is `browser.page_app(first, view, opened)`. The program gets one
 //! more function, `ayu_screens`, which calls `browser.screens` with those three,
 //! the sample texts and the depth, and prints each page found; the command
 //! runs it and writes what it printed as a catalog (`index.html`) and as text
@@ -23,14 +23,14 @@ pub struct Screen {
     pub html: String,
 }
 
-/// Adds `ayu_screens` to `program`, whose `main` must be `browser.app(state,
-/// update, view)` or `browser.program(init, update, view)`, followed by any of
-/// the app's methods (`.subs(f)`, `.js(from_js)`).
+/// Adds `ayu_screens` to `program`, whose `main` must be
+/// `browser.page_app(first, view, opened)`, followed by any of the app's
+/// methods (`.js(op)`, `.keep_on_reload()`).
 pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<(), CompileError> {
     let not_an_app = |at: Span| {
         CompileError::new(
             at,
-            "ayu screens needs a web app: `pub fn main() -> browser.App[S, M] with Dom = browser.app(state, update, view)`, or `browser.program(init, update, view)` (SPEC §10.4)".to_string(),
+            "ayu screens needs a web app: `pub fn main() -> browser.App[S] with Dom = browser.page_app(first, view, opened)` (SPEC §10.4)".to_string(),
         )
     };
     let main = program
@@ -48,40 +48,26 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
             _ => return Err(not_an_app(main.span)),
         }
     }
-    // The app's methods: `.subs(f)` is what it listens to; `.js(from_js)`,
-    // what the JavaScript might send, is not tried.
-    let mut subs = None;
+    // The app's methods: what the page's JavaScript might send is not tried,
+    // and keeping the value across a reload changes no screen.
     while let ExprKind::Method(app, method, args) = &body.kind {
         match (method.as_str(), &args[..]) {
-            ("subs", [f]) => subs = subs.or(Some(f)),
-            // What the JavaScript sends, and keeping the state across a
-            // reload, change no screen.
             ("js", [_]) | ("keep_on_reload", []) => {}
             _ => return Err(not_an_app(main.span)),
         }
         body = app;
     }
-    let ExprKind::Call(name, args) = &body.kind else {
-        return Err(not_an_app(main.span));
-    };
-    // `browser.app(state, update, view)` or `browser.program(init, update, view)`,
-    // whose `init` holds the state.
-    let (explore, state, update, view) = match (name.as_str(), &args[..]) {
-        ("std/browser.app", [state, update, view]) if subs.is_none() => {
-            ("screens", state, update, view)
-        }
-        ("std/browser.program", [init, update, view]) => ("screens_cmds", init, update, view),
+    let (first, view, opened) = match &body.kind {
+        ExprKind::Call(name, args) if name == "std/browser.page_app" => match &args[..] {
+            [first, view, opened] => (first.clone(), view.clone(), opened.clone()),
+            _ => return Err(not_an_app(main.span)),
+        },
         _ => return Err(not_an_app(main.span)),
-    };
-    let subs_arg = match (explore, subs) {
-        ("screens", _) => "",
-        (_, Some(_)) => "Some(ayu_subs()), ",
-        (_, None) => "None, ",
     };
     let src = format!(
         "import \"std/browser\"\n\
-         pub fn {ENTRY}() with Stdio {{\n\
-         \x20 for s in browser.{explore}(ayu_state(), ayu_update(), ayu_view(), {subs_arg}ayu_texts(), {depth}) {{\n\
+         pub fn {ENTRY}() with Stdio, Dom {{\n\
+         \x20 for s in browser.screens(ayu_first(), ayu_view(), ayu_opened(), ayu_texts(), {depth}) {{\n\
          \x20   print({SCREEN:?})\n\
          \x20   for step in s.steps {{\n\
          \x20     print(step)\n\
@@ -105,8 +91,6 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
         ),
         span: main.span,
     };
-    let (state, update, view) = (state.clone(), update.clone(), view.clone());
-    let subs = subs.cloned();
     for item in &mut entry.items {
         if let Item::Fn(f) = item {
             f.body.walk_mut(&mut |e| {
@@ -117,14 +101,10 @@ pub fn add_entry(program: &mut Program, texts: &[String], depth: i64) -> Result<
                     return;
                 }
                 let with = match name.as_str() {
-                    "ayu_state" => &state,
-                    "ayu_update" => &update,
+                    "ayu_first" => &first,
                     "ayu_view" => &view,
+                    "ayu_opened" => &opened,
                     "ayu_texts" => &texts,
-                    "ayu_subs" => match &subs {
-                        Some(subs) => subs,
-                        None => return,
-                    },
                     _ => return,
                 };
                 *e = with.clone();

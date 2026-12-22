@@ -4,7 +4,7 @@
 // The editor, the worker that compiles and runs a program, and what it
 // prints stay in the page's JavaScript (site/theme/playground.js). This app
 // decides what the bar offers and says. What it asks the JavaScript to do is
-// a `ToPage`, handed on by the command `browser.to_js`, and what the JavaScript
+// a `ToPage`, handed on by `browser.to_js`, and what the JavaScript
 // tells it is a `FromPage`, each as JSON (SPEC §10.4, "An app and the page's
 // JavaScript").
 
@@ -51,33 +51,39 @@ pub struct Bar derives With {
   examples: Array[String]
 }
 
-pub enum Msg derives Eq, Show {
-  Start(Mode)
-  Pick(String)
-  Clicked(ToPage)
-  Heard(FromPage)
-}
+impl Bar {
+  fn new() -> Bar = Bar { has_tests: false, running: None, status: "", examples: [] }
 
-pub fn start() -> Bar = Bar { has_tests: false, running: None, status: "", examples: [] }
+  // One run at a time.
+  fn start(self, mode: Mode) -> Bar with Dom {
+    if self.running.is_some() {
+      return self
+    }
+    browser.to_js(Run(mode))
+    self.with_running(Some(mode)).with_status("running…")
+  }
 
-// The command that asks the JavaScript to do `t`.
-fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
-
-pub fn update(b: Bar, msg: Msg) -> (Bar, Array[browser.Cmd[Msg]]) = match msg {
-  Start(_) if b.running.is_some() => (b, [])
-  Start(mode) => (b.with_running(Some(mode)).with_status("running…"), [ask(Run(mode))])
   // The first option, "Examples…", is no example.
-  Pick(i) => (b, match i.to_int() {
-    Some(n) if n >= 0 && n < b.examples.len() => [ask(Example(index: n))]
-    _ => []
-  })
-  Clicked(Reset) => (b.with_running(None).with_status(""), [ask(Reset)])
-  Clicked(other) => (b, [ask(other)])
-  Heard(Edited(source)) => (b.with_has_tests(has_tests(source)), [])
-  Heard(RunKey) => update(b, Start(Running))
-  Heard(Examples(names)) => (b.with_examples(names), [])
-  Heard(Done(status: how, ms, app)) => (b.with_status(status(b.running, how, ms, app)).with_running(None), [])
-  Heard(Stopped) => (b.with_status("stopped"), [])
+  fn pick(self, i: String) -> Bar with Dom {
+    match i.to_int() {
+      Some(n) if n >= 0 && n < self.examples.len() => browser.to_js(Example(index: n))
+      _ => {}
+    }
+    self
+  }
+
+  fn reset(self) -> Bar with Dom {
+    browser.to_js(Reset)
+    self.with_running(None).with_status("")
+  }
+
+  fn heard(self, from: FromPage) -> Bar with Dom = match from {
+    Edited(source) => self.with_has_tests(has_tests(source))
+    RunKey => self.start(Running)
+    Examples(names) => self.with_examples(names)
+    Done(status: how, ms, app) => self.with_status(status(self.running, how, ms, app)).with_running(None)
+    Stopped => self.with_status("stopped")
+  }
 }
 
 // What a run's end says.
@@ -108,16 +114,16 @@ fn is_test(line: String) -> Bool {
   line.starts_with("test") && (after.starts_with(" ") || after.starts_with("\t")) && after.trim().starts_with("\"")
 }
 
-pub fn view(b: Bar) -> html.Html[Msg] {
+pub fn view(b: Bar) -> html.Html[Bar] {
   let busy = b.running.is_some()
   <div class="ayu-bar">
-    <button type="button" class="ayu-run" title="Run (Ctrl+Enter)" disabled=${busy} onclick=${Start(Running)}>Run</button>
+    <button type="button" class="ayu-run" title="Run (Ctrl+Enter)" disabled=${busy} onclick=${b.start(Running)}>Run</button>
     $if b.has_tests {
-      <button type="button" class="ayu-test" title="Run the test blocks" disabled=${busy} onclick=${Start(Testing)}>Test</button>
+      <button type="button" class="ayu-test" title="Run the test blocks" disabled=${busy} onclick=${b.start(Testing)}>Test</button>
     }
-    <button type="button" class="ayu-reset" onclick=${Clicked(Reset)}>Reset</button>
+    <button type="button" class="ayu-reset" onclick=${b.reset()}>Reset</button>
     $if !b.examples.is_empty() {
-      <select aria-label="Load an example" value="" oninput=${Pick}>
+      <select aria-label="Load an example" value="" oninput=${fn(i: String) { b.pick(i) }}>
         <option value="">Examples…</option>
         $for (i, name) in b.examples.enumerate() {
           <option value=${"${i}"}>${name}</option>
@@ -128,7 +134,7 @@ pub fn view(b: Bar) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> browser.App[Bar, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Bar] with Dom = browser.page_app(Bar.new(), view, fn(b, _) { b }).js(Bar.heard)
 
 test "Test is offered when there is a test block" {
   assert(has_tests("fn f() {}\n\ntest \"adds\" {\n}\n"))
@@ -149,22 +155,26 @@ test "a run says how it ended" {
   assert_eq(status(Some(Running), "stopped", 0, false), "")
 }
 
-test "one run at a time, and the JavaScript is asked to do it" {
-  let (b, asked) = update(start(), Start(Testing))
-  assert_eq(b.status, "running…")
-  assert_eq(asked, [ask(Run(mode: Testing))])
-  let (_, again) = update(b, Heard(RunKey))
-  assert(again.is_empty())
-  let (done, _) = update(b, Heard(Done(status: "ok", ms: 4, app: false)))
+fn opened(from: FromPage) -> browser.Trial[Bar] with Dom =
+  browser.trial(Bar.new(), view, fn(b, _) { b }, "/").act(fn(b) { b.heard(from) })
+
+test "one run at a time, and the JavaScript is asked to do it" with Dom {
+  let page = opened(Edited(source: "test \"adds\" {\n}\n")).click("Test")
+  assert_eq(page.value().status, "running…")
+  assert_eq(page.did(), ["to_js {\"type\":\"Run\",\"value\":{\"mode\":\"Testing\"}}"])
+  // Its buttons are off, and Ctrl+Enter does nothing, until it ends.
+  assert(page.html().contains("disabled"))
+  assert_eq(page.act(fn(b) { b.heard(RunKey) }).did().len(), 1)
+  let done = page.act(fn(b) { b.heard(Done(status: "ok", ms: 4, app: false)) }).value()
   assert_eq(done.status, "tested in 4 ms")
   assert(done.running.is_none())
 }
 
-test "only an example is picked" {
-  let (b, _) = update(start(), Heard(Examples(names: ["counter", "fib"])))
-  assert_eq(update(b, Pick("1")).1, [ask(Example(index: 1))])
-  assert(update(b, Pick("Examples…")).1.is_empty())
-  assert(update(b, Pick("2")).1.is_empty())
+test "only an example is picked" with Dom {
+  let page = opened(Examples(names: ["counter", "fib"]))
+  assert_eq(page.fill("Load an example", "1").did(), ["to_js {\"type\":\"Example\",\"value\":{\"index\":1}}"])
+  assert(page.fill("Load an example", "").did().is_empty())
+  assert(page.fill("Load an example", "2").did().is_empty())
 }
 
 test "what is said, as JSON" {

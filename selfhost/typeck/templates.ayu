@@ -307,7 +307,7 @@ struct Literal {
 }
 
 fn with_templates(st: St, templates: Array[Literal]) -> St =
-  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: templates, least: st.least, web: st.web, cx: st.cx }
 
 // Whether a t"..." literal may make a `t`.
 fn makes_templates(fx: Fx, t: Ty) -> Bool = match (template_traits(fx), head_of(fx.g.adts, t)) {
@@ -494,7 +494,7 @@ fn deferred(fx: Fx, st: St, callee: Int, targs: List[Ty], s: parser.Span) -> St 
 fn has_bounds(sig: FnSig) -> Bool = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
 
 fn with_origins(fx: Fx, origins: Option[List[parser.Expr]]) -> Fx =
-  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: fx.taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
 
 // Which type each literal makes, and that its holes fit it.
 fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {

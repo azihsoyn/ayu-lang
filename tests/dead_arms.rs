@@ -25,33 +25,21 @@ fn has_function(wasm: &[u8], name: &str) -> bool {
     false
 }
 
-/// A page that listens to a timer, and with `.url`, to its address.
+/// A page that listens to a timer, and with `url`, reads its address.
 fn page(url: bool) -> String {
-    let listens = if url {
-        ".url(fn(u: url.Url) -> Msg { Opened(u.path()) })"
+    let opened = if url {
+        "fn(_, u) { u.path().len() }"
     } else {
-        ""
+        "fn(n, _) { n }"
     };
     format!(
         r#"
 import "std/browser"
 import "std/html"
-import "std/url"
 
-enum Msg {{
-  Tick
-  Opened(String)
-}}
+fn view(n: Int) -> html.Html[Int] = <p>${{n}} ${{browser.every(1000, fn(n) {{ n + 1 }})}}</p>
 
-fn update(n: Int, msg: Msg) -> (Int, Array[browser.Cmd[Msg]]) = match msg {{
-  Tick => (n + 1, [])
-  Opened(_) => (0, [])
-}}
-
-fn view(n: Int) -> html.Html[Msg] = html.p([], [html.text("${{n}}")])
-
-pub fn main() -> browser.App[Int, Msg] with Dom =
-  browser.program((0, []), update, view).subs(fn(n: Int) -> Array[browser.Sub[Msg]] {{ [browser.every(1000, Tick)] }}){listens}
+pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, view, {opened})
 "#
     )
 }
@@ -61,8 +49,22 @@ pub fn main() -> browser.App[Int, Msg] with Dom =
 /// address.
 #[test]
 fn a_page_that_does_not_hear_its_address_has_no_url_parser() {
-    assert!(!has_function(&wasm_no_trace(&page(false)), "std/url.parse"));
-    assert!(has_function(&wasm_no_trace(&page(true)), "std/url.parse"));
+    let dir = std::env::temp_dir().join(format!("ayu-dead-arms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // As a page is built, with its functions' names.
+    let built = |name: &str, url: bool| {
+        let app = dir.join(format!("{name}.ayu"));
+        std::fs::write(&app, page(url)).unwrap();
+        let out = dir.join(name);
+        let (app, to) = (app.to_str().unwrap(), out.to_str().unwrap());
+        let (ok, _, err) = ayu_cli(&["build", app, "--target", "web", "--debug", "-o", to]);
+        assert!(ok, "{err}");
+        std::fs::read(out.join(format!("{name}.wasm"))).unwrap()
+    };
+    assert!(!has_function(&built("still", false), "std/url.parse"));
+    assert!(has_function(&built("reads", true), "std/url.parse"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Every variant std/json's `parse` builds reaches its arm, in the

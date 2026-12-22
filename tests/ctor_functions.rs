@@ -71,14 +71,27 @@ pub fn f() -> Int with Stdio = match run(T) {
 
 #[test]
 fn an_opaque_constructor_is_not_a_value_outside_its_package() {
-    let err = compile_err(
-        "import \"std/browser\"\nenum Msg { A }\npub fn f() -> fn(Int, Msg) -> browser.Cmd[Msg] = browser.After\n",
-    );
-    assert!(err.contains("opaque"), "{err}");
+    let dir = std::env::temp_dir().join(format!("ayu-ctor-opaque-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("wait")).unwrap();
+    std::fs::write(
+        dir.join("wait/wait.ayu"),
+        "pub opaque enum Wait { After(Int) }\n",
+    )
+    .unwrap();
+    let main = dir.join("main.ayu");
+    std::fs::write(
+        &main,
+        "import \"wait\"\npub fn f() -> fn(Int) -> wait.Wait = wait.After\n",
+    )
+    .unwrap();
+    let (ok, _, err) = ayu_cli(&["check", main.to_str().unwrap()]);
+    assert!(!ok && err.contains("opaque"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_page_names_its_message_by_its_constructor() {
+fn an_event_takes_a_constructor_as_its_function() {
     // `html.on_input(Typed)`: what was typed becomes the message.
     let src = r#"
 import "std/html"

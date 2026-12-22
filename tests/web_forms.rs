@@ -23,16 +23,21 @@ struct NewUser derives Eq, Show, Json {
   address: Address
 }
 
-enum Msg derives Eq, Show { Sent(Result[NewUser, html.FormError]) }
+struct Page derives Eq, Show { said: String }
 
-fn update(said: String, msg: Msg) -> (String, Array[browser.Cmd[Msg]]) = match msg {
-  Sent(Ok(u)) => ("${u}", [])
-  Sent(Err(e)) => (e.fields.map(fn(f: (String, html.Problem)) -> String { "${f.0}: ${f.1}" }).join("; "), [browser.focus(e.first())])
+impl Page {
+  fn sent(self, r: Result[NewUser, html.FormError]) -> Page with Dom = match r {
+    Ok(u) => Page { said: "${u}" }
+    Err(e) => {
+      browser.focus(e.first())
+      Page { said: e.fields.map(fn(f: (String, html.Problem)) -> String { "${f.0}: ${f.1}" }).join("; ") }
+    }
+  }
 }
 
-fn view(said: String) -> html.Html[Msg] =
+fn view(p: Page) -> html.Html[Page] =
   <div>
-    <form ayu:onform=${Sent}>
+    <form ayu:onform=${fn(r: Result[NewUser, html.FormError]) { p.sent(r) }}>
       <input name="name" aria-label="Name"/>
       <input name="age" aria-label="Age"/>
       <input name="height" aria-label="Height"/>
@@ -44,10 +49,10 @@ fn view(said: String) -> html.Html[Msg] =
       <input name="address.zip" aria-label="Zip"/>
       <button>Add</button>
     </form>
-    <p>${said}</p>
+    <p>${p.said}</p>
   </div>
 
-pub fn main() -> browser.App[String, Msg] with Dom = browser.program(("", []), update, view)
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { said: "" }, view, fn(p, _) { p })
 "#;
 
 const TESTS: &str = r#"
@@ -115,8 +120,8 @@ test "personal data is read as such, and not said" {
   }
 }
 
-test "a form is filled in by `screens`" {
-  let found = browser.screens_cmds(("", []), update, view, None, ["", "7"], 1)
+test "a form is filled in by `screens`" with Dom {
+  let found = browser.screens(Page { said: "" }, view, fn(p, _) { p }, ["", "7"], 1)
   assert_eq(found.len(), 3)
   assert_eq(found.at(2).steps, ["submit form \"NameAgeHeightNewsPlanABCityZipAdd\" with \"7\" in its inputs"])
 }
@@ -171,7 +176,7 @@ fn the_page_says_what_the_form_holds() {
             args.push("--vdom");
         }
         let (ok, _, err) = ayu_cli(&args);
-        assert!(ok && !err.contains("not derived"), "{err}");
+        assert!(ok && !err.contains("drawn by `view`"), "{err}");
         // The stand-in for the DOM, with the controls of a form and the
         // browser's `FormData` of them.
         std::fs::write(
@@ -326,20 +331,18 @@ import "std/html"
 
 struct Model { on: Bool, text: Option[String] }
 
-enum Msg { Flip }
-
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Flip => Model { on: !m.on, text: if m.on { None } else { Some("drawn") } }
+impl Model {
+  fn flip(self) -> Model = Model { on: !self.on, text: if self.on { None } else { Some("drawn") } }
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <button onclick=${Flip}>flip</button>
+    <button onclick=${m.flip()}>flip</button>
     <input type="checkbox" aria-label="On" checked=${m.on}/>
     <input aria-label="Text" value=${m.text}/>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { on: true, text: Some("drawn") }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { on: true, text: Some("drawn") }, view, fn(m, _) { m })
 "#;
 
 /// A box checked or a text typed is a property, which taking the attribute away
@@ -374,7 +377,7 @@ fn a_box_the_app_unchecks_is_unchecked() {
         }
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
-        assert!(!err.contains("not derived"), "{err}");
+        assert!(!err.contains("drawn by `view`"), "{err}");
         std::fs::write(
             out.join("drive.mjs"),
             r##"
@@ -422,30 +425,30 @@ for (let i = 0; i < 2; i++) {
 const SHOWN: &str = r#"import "std/browser"
 import "std/html"
 
-struct Model { digits: String, country: String, on: Bool, locked: Bool, ticks: Int }
+struct Model derives With { digits: String, country: String, on: Bool, locked: Bool, ticks: Int }
 
-enum Msg { Typed(String), Check(Bool), Tick, Move }
+impl Model {
+  fn typed(self, s: String) -> Model = if s == "" || s.to_int().is_some() { self.with_digits(s) } else { self }
 
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Typed(s) => if s == "" || s.to_int().is_some() { Model { digits: s, country: m.country, on: m.on, locked: m.locked, ticks: m.ticks } } else { m }
-  Check(on) => if m.locked { m } else { Model { digits: m.digits, country: m.country, on: on, locked: true, ticks: m.ticks } }
-  Tick => Model { digits: m.digits, country: m.country, on: m.on, locked: m.locked, ticks: m.ticks + 1 }
-  Move => Model { digits: m.digits, country: "Peru", on: m.on, locked: m.locked, ticks: m.ticks }
+  fn check(self, on: Bool) -> Model = if self.locked { self } else { self.with_on(on).with_locked(true) }
+
+  fn tick(self) -> Model = self.with_ticks(self.ticks + 1)
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <button onclick=${Tick}>tick</button>
-    <button onclick=${Move}>move</button>
-    <input aria-label="Digits" value=${m.digits} oninput=${Typed}/>
+    <button onclick=${m.tick()}>tick</button>
+    <button onclick=${m.with_country("Peru")}>move</button>
+    <input aria-label="Digits" value=${m.digits} oninput=${fn(s: String) { m.typed(s) }}/>
     <input aria-label="Country" value=${m.country}/>
-    <input aria-label="Once" type="checkbox" checked=${m.on} ayu:oncheck=${Check}/>
-    <input aria-label="Heard" type="checkbox" ayu:oncheck=${Check}/>
+    <input aria-label="Once" type="checkbox" checked=${m.on} ayu:oncheck=${fn(on: Bool) { m.check(on) }}/>
+    <input aria-label="Heard" type="checkbox" ayu:oncheck=${fn(on: Bool) { m.check(on) }}/>
     <input aria-label="Alone" type="checkbox" checked=${m.on}/>
     <p>${m.ticks}</p>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { digits: "", country: "Japan", on: false, locked: false, ticks: 0 }, update, view)
+pub fn main() -> browser.App[Model] with Dom =
+  browser.page_app(Model { digits: "", country: "Japan", on: false, locked: false, ticks: 0 }, view, fn(m, _) { m })
 "#;
 
 /// Elsewhere, text an app refuses stays in the input, or what is typed in an
@@ -491,7 +494,7 @@ fn an_input_the_app_hears_shows_its_state_and_another_what_was_typed() {
         }
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
-        assert!(!err.contains("not derived"), "{err}");
+        assert!(!err.contains("drawn by `view`"), "{err}");
         std::fs::write(
             out.join("drive.mjs"),
             r##"

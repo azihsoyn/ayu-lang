@@ -44,6 +44,11 @@
 // `.js(from_js)` also hears from the page's JavaScript: `app.send(message)`
 // hands it a value that must read as its type, or `send` throws.
 
+// ayu:full {
+/** The elements that came to listen to something since a page last looked. */
+const listeners = new Set();
+// ayu:full }
+
 /** Whether `url` is a path of the page's own server, not another host. */
 const ownPath = (url) => url.startsWith("/") && !url.startsWith("//") && !url.includes("\\");
 
@@ -146,7 +151,7 @@ export async function start(source, mount, options = {}) {
     kept,
     sites,
   } = options;
-  const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [] };
+  const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [], fetch: fetchFn };
   // Started without an element (a test under Node): a page whose updates
   // are compiled changes its elements, so it is drawn into a stand-in for
   // them (dom.js, beside this file), made when it draws its first. A page
@@ -179,6 +184,7 @@ export async function start(source, mount, options = {}) {
   // that `onEmit` may send the app a message; then what it refused.
   const flush = () => {
     // ayu:full {
+    if (listeners.size > 0 || heardBy.size > 0) relisten();
     // Before the commands, so that a `browser.scroll_to` given with the new
     // page is what counts.
     if (arrived !== null) {
@@ -216,6 +222,10 @@ export async function start(source, mount, options = {}) {
         waits.set(id, () => clearTimeout(timer));
         continue;
       }
+      if (kind === "run") {
+        run(text, bytes);
+        continue;
+      }
       if (kind === "cancel") {
         waits.get(text)?.();
         waits.delete(text);
@@ -243,22 +253,37 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // ayu:full {
+  // Runs a job (`browser.run`), the function value at `job`, which waits at
+  // each call it makes, while the page goes on. What it gives is handed back
+  // as handler -9, its number, with `unpark`. Where the browser cannot wait
+  // inside a module, its calls are refused and it runs to its end at once.
+  const run = (id, job) => {
+    const { ayu_job } = instance.exports;
+    const go = canWait() ? WebAssembly.promising(ayu_job) : async (p) => ayu_job(p);
+    go(job).then(
+      (gave) => {
+        if (handle === null) return;
+        view.park(gave);
+        view.dispatch(-9, id);
+      },
+      (e) => {
+        // It failed (a broken contract, an assertion): so does the app, as
+        // when an event fails.
+        handle = null;
+        const failure = explain(module, instance);
+        told(failure ? new AyuFailure(failure) : e).then(onFailure);
+      },
+    );
+  };
   // How to stop each timer and call the app waits for (`browser.Request`), by
   // its number.
   const waits = new Map();
-  // What the app listens to (`browser.every`, `browser.page_key`,
-  // `browser.window_size`, `browser.events`, and the page's address for
-  // `.url`), by what it is: "every <ms>", "key <key>", "size", "events
-  // <url>" or "url". Each starts when the app first says it
-  // and stops when it no longer does; it hands back what it is as handler -3
-  // ("size <width> <height>" for the window's size, said once at the start
-  // and after each change; "events <url>", a line break and the data, for
-  // each event from the server; "url <address>" for the page's address,
-  // said once at the start and after each change).
+  // What the app itself listens to: "url", the page's address.
   const listening = new Map();
   const win = () => mount?.ownerDocument?.defaultView ?? globalThis.window;
   const address = () => {
-    if (listening.has("url")) view.dispatch(-3, `url ${win().location.href}`);
+    // (Outside a page, in a test say, an app starts at `/`.)
+    if (listening.has("url")) view.dispatch(-3, `url ${win()?.location?.href ?? "http://localhost/"}`);
   };
   // A path of the page's own server, put in the page's address (`browser.go`,
   // `browser.replace`, a click on an `html.link`) without loading a page.
@@ -322,71 +347,93 @@ export async function start(source, mount, options = {}) {
       }
     }
   };
-  const keys = new Set();
-  let onKey = null;
-  const listen = (what) => {
-    if (listening.has(what)) return;
+  // Starts listening to `what`, handing `said` what comes; gives how to stop.
+  const hear = (what, said) => {
     const space = what.indexOf(" ");
     const kind = what.slice(0, space);
     const arg = what.slice(space + 1);
+    const w = win();
     if (kind === "every") {
-      const timer = setInterval(() => view.dispatch(-3, what), Number(arg));
-      listening.set(what, () => clearInterval(timer));
-    } else if (kind === "key") {
-      // One listener on the document for every key the app listens to.
-      const doc = mount?.ownerDocument ?? globalThis.document;
-      if (onKey === null && doc) {
-        onKey = (e) => {
-          if (keys.has(e.key) && !composing("keydown", e)) view.dispatch(-3, `key ${e.key}`);
-        };
-        doc.addEventListener("keydown", onKey);
-      }
-      keys.add(arg);
-      listening.set(what, () => keys.delete(arg));
-    } else if (what === "size") {
-      const win = mount?.ownerDocument?.defaultView ?? globalThis.window;
-      if (!win?.addEventListener) return;
-      const said = () => view.dispatch(-3, `size ${Math.round(win.innerWidth)} ${Math.round(win.innerHeight)}`);
-      win.addEventListener("resize", said);
-      // The size it starts in, once the event that asked is handled.
-      const first = setTimeout(said, 0);
-      listening.set(what, () => {
-        clearTimeout(first);
-        win.removeEventListener("resize", said);
-      });
-    } else if (what === "url") {
-      const w = win();
-      if (!w?.addEventListener) return;
-      // A click on a link `html.link` made, without a key held or another
-      // button (which open it elsewhere), stays on the page.
-      const click = (e) => {
-        const a = e.target?.closest?.("a[data-ayu-go]");
-        if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        const path = a.getAttribute("href") ?? "";
-        if (!ownPath(path)) return;
-        e.preventDefault();
-        go(path, false);
-      };
-      w.addEventListener("popstate", address);
-      w.document?.addEventListener("click", click);
-      // Where the page is as it starts, once what asked is handled and
-      // before the page is painted.
-      let first = true;
-      queueMicrotask(() => first && address());
-      listening.set(what, () => {
-        first = false;
-        w.removeEventListener("popstate", address);
-        w.document?.removeEventListener("click", click);
-      });
-      return;
-    } else if (kind === "events") {
-      // Only the page's own server, as for a call. The browser connects
-      // again by itself when the connection drops.
-      if (!ownPath(arg) || typeof Source !== "function") return;
-      const source = new Source(arg);
-      source.onmessage = (e) => view.dispatch(-3, `${what}\n${e.data}`);
-      listening.set(what, () => source.close());
+      const timer = setInterval(() => said(""), Number(arg));
+      return () => clearInterval(timer);
     }
+    if (kind === "key") {
+      const doc = mount?.ownerDocument ?? globalThis.document;
+      const onKey = (e) => {
+        if (e.key === arg && !composing("keydown", e)) said("");
+      };
+      doc?.addEventListener?.("keydown", onKey);
+      return () => doc?.removeEventListener?.("keydown", onKey);
+    }
+    if (what === "size" && w?.addEventListener) {
+      const size = () => said(`${Math.round(w.innerWidth)} ${Math.round(w.innerHeight)}`);
+      w.addEventListener("resize", size);
+      // The size it starts in, once the event that asked is handled.
+      const first = setTimeout(size, 0);
+      return () => {
+        clearTimeout(first);
+        w.removeEventListener("resize", size);
+      };
+    }
+    // Only the page's own server, as for a call. The browser connects
+    // again by itself when the connection drops.
+    if (kind === "events" && ownPath(arg) && typeof Source === "function") {
+      const source = new Source(arg);
+      source.onmessage = (e) => said(e.data);
+      return () => source.close();
+    }
+    return () => {};
+  };
+  // The page's `Listener`s (`browser.every` and the like), the elements that
+  // stand for them: each with what it listens to and how to stop. One starts
+  // when its element comes to the page and stops when the element has gone,
+  // or says something else.
+  const heardBy = new Map();
+  const relisten = () => {
+    for (const [node, had] of heardBy) {
+      if (!within(node, mount ?? view.mount) || node.__ayuListen !== had.what) {
+        had.stop();
+        heardBy.delete(node);
+      }
+    }
+    for (const node of listeners) {
+      if (heardBy.has(node) || node.__ayuListen === undefined || !within(node, mount ?? view.mount)) continue;
+      const what = node.__ayuListen;
+      const said = (text) => {
+        const n = node.__ayu?.events["ayu:heard"];
+        if (n !== undefined) view.dispatch(n, text);
+        else view.dispatch(-6, `ayu:heard\n${node.__ayuAt ?? shapeEvents(node).at}\n${text}`);
+      };
+      heardBy.set(node, { what, stop: hear(what, said) });
+    }
+    listeners.clear();
+  };
+  // The page's address, for an app whose `opened` hears it: handler -3, "url
+  // <address>", once at the start and after each change.
+  const listen = (what) => {
+    if (listening.has(what)) return;
+    const w = win();
+    // A click on a link `html.link` made, without a key held or another
+    // button (which open it elsewhere), stays on the page.
+    const click = (e) => {
+      const a = e.target?.closest?.("a[data-ayu-go]");
+      if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const path = a.getAttribute("href") ?? "";
+      if (!ownPath(path)) return;
+      e.preventDefault();
+      go(path, false);
+    };
+    w?.addEventListener?.("popstate", address);
+    w?.document?.addEventListener("click", click);
+    // Where the page is as it starts, once what asked is handled and
+    // before the page is painted.
+    let first = true;
+    queueMicrotask(() => first && address());
+    listening.set(what, () => {
+      first = false;
+      w?.removeEventListener?.("popstate", address);
+      w?.document?.removeEventListener("click", click);
+    });
   };
   const unlisten = (what) => {
     listening.get(what)?.();
@@ -516,18 +563,23 @@ export async function start(source, mount, options = {}) {
   // The files picked in a file input (`ayu:onfile`), each read whole and handed
   // to its handler in order: how many bytes, its type and its name, a line
   // each, the name last; the module takes the bytes (`dom_take`).
-  view.pick = async (handler, files) => {
+  view.pick = async (handler, files, before = "") => {
     for (const file of files) {
       const bytes = new Uint8Array(await file.arrayBuffer());
       view.bytes = bytes;
       try {
-        view.dispatch(handler, `${bytes.length}\n${file.type ?? ""}\n${file.name ?? ""}`);
+        view.dispatch(handler, `${before}${bytes.length}\n${file.type ?? ""}\n${file.name ?? ""}`);
       } finally {
         view.bytes = new Uint8Array(0);
       }
     }
   };
-  app.pick = view.pick;
+  app.pick = (handler, files) => {
+    // As `app.dispatch`: an event of a page drawn into the stand-in is its
+    // element's.
+    const [n, kind] = view.standIn && view.mount ? (view.standIn.describe(view.mount, shapeEvents).events[handler] ?? []) : [];
+    return n ? view.pick(-6, files, `${kind}\n${n.__ayuAt ?? shapeEvents(n).at}\n`) : view.pick(handler, files);
+  };
   // A state kept across a reload (`ayu dev`): handler -4 goes on from it, if
   // the app keeps its state and the text still reads as its type.
   if (typeof kept === "string") {
@@ -628,7 +680,7 @@ const CRC_TABLE = (() => {
 })();
 
 export function hostImports(print = console.log, view = null, eprint = console.error) {
-  const host = { memory: null, imports: null };
+  const host = { memory: null, imports: null, fetch: (...a) => (view?.fetch ?? globalThis.fetch)(...a) };
   // A string literal (its reference count, before it, is negative) never
   // changes and is never freed: it is read once.
   const literals = new Map();
@@ -811,7 +863,16 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // "focus" and "scroll", an element's `id`; "listen" and "unlisten", what the
       // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
-        if (view) view.emitted?.push([str(kind), str(text)]);
+        const what = str(kind);
+        // ayu:full {
+        // A job to run, which `park` holds.
+        if (what === "run") {
+          view?.emitted?.push([what, str(text), parked]);
+          parked = 0;
+          return;
+        }
+        // ayu:full }
+        if (view) view.emitted?.push([what, str(text)]);
       },
       // Bytes as they are, copied out (a `Bytes`: its length at offset 0,
       // the bytes from 8), with what to do with them: "download\n<type>\n
@@ -927,9 +988,143 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       scale_stop: () => {},
     },
   };
+  // ayu:full {
+  if (view) view.park = imports["ayu:dom"].park;
+  imports["ayu:net"] = netImports(host);
+  // ayu:full }
   host.imports = imports;
   return host;
 }
+
+// ayu:full {
+/** Whether this browser can wait for a promise inside a module (JSPI). */
+const canWait = () => typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+
+/**
+ * `http.client()`'s calls in a page: `http_send` takes the request as
+ * std/http writes it (netstrings: the settings, the headers; then the body)
+ * and gives how many bytes the answer is, or `-1` less how many the error
+ * is; `take` then copies them. A call waits where a job runs it
+ * (`browser.run`). Only what a page can do is taken: a setting it cannot
+ * keep to (whom to trust, public addresses only) is an error.
+ */
+function netImports(host) {
+  // The answer whose module is about to take it, and who waits to be next:
+  // two jobs' answers may come at once, and each is taken before the next.
+  let held = null;
+  const next = [];
+  const free = () => {
+    held = null;
+    next.shift()?.();
+  };
+  const read = (ptr) => {
+    const memory = host.memory.buffer;
+    const len = new DataView(memory).getUint32(ptr, true);
+    // Copied: the module goes on, and its memory changes, while it is sent.
+    const b = new Uint8Array(memory, ptr + 8, len).slice();
+    let at = 0;
+    const field = () => {
+      const colon = b.indexOf(58, at);
+      const start = colon + 1;
+      at = start + Number(new TextDecoder().decode(b.subarray(at, colon)));
+      return new TextDecoder().decode(b.subarray(start, at));
+    };
+    const [method, url, timeout, most, redirects, publicOnly, trust, cert] = [field(), field(), field(), field(), field(), field(), field(), field()];
+    field(); // the certificate, its key, and whether to keep the connection
+    field();
+    field();
+    const headers = [];
+    for (let n = Number(field()); n > 0; n--) {
+      field();
+      headers.push([field(), field()]);
+    }
+    return { method, url, timeout: Number(timeout), most: Number(most), redirects: Number(redirects), own: publicOnly === "1" || trust !== "" || cert === "1", headers, body: b.subarray(at) };
+  };
+  const refused = (kind, why) => ({ error: new TextEncoder().encode(`${kind}\n${why}`) });
+  const netstring = (s) => `${new TextEncoder().encode(s).length}:${s}`;
+  // What a page cannot say, and a browser leaves out without a word.
+  const unsaid = /^(cookie|host|origin|referer|connection|content-length|transfer-encoding|date|expect|te|trailer|upgrade|via|keep-alive|proxy-.*|sec-.*)$/i;
+  const send = async (r) => {
+    if (r.own) return refused("unsupported", "a page cannot choose which certificates or addresses to trust: the browser does");
+    if (!ownPath(r.url) && !/^https?:\/\/[^/\\]/i.test(r.url)) return refused("invalid", "the URL is neither a path of the page's server nor a whole http:// or https:// one");
+    const headers = new Headers();
+    for (const [name, value] of r.headers) {
+      // The browser asks for gzip itself, and reads it.
+      if (/^accept-encoding$/i.test(name)) continue;
+      if (unsaid.test(name)) return refused("unsupported", `a page cannot send the header ${name}`);
+      try {
+        headers.append(name, value);
+      } catch {
+        return refused("invalid", `the header ${name} is not as RFC 9110 writes one`);
+      }
+    }
+    if (r.body.length && /^(get|head)$/i.test(r.method)) return refused("unsupported", "a page cannot send a body with a GET or a HEAD");
+    const stop = new AbortController();
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      stop.abort();
+    }, r.timeout);
+    try {
+      const res = await host.fetch(r.url, {
+        method: r.method,
+        headers,
+        body: r.body.length ? r.body : undefined,
+        redirect: r.redirects > 0 ? "follow" : "manual",
+        signal: stop.signal,
+      });
+      if (res.type === "opaqueredirect") return refused("redirect", "the server sent a redirect, which the client was not told to follow");
+      const pieces = [];
+      let size = 0;
+      const reader = res.body?.getReader();
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > r.most) {
+          stop.abort();
+          return refused("too_large", `the response's body is larger than ${r.most} bytes`);
+        }
+        pieces.push(value);
+      }
+      // The body is as read, so what its bytes were in is left out.
+      const kept = [...res.headers].filter(([name]) => !/^content-(encoding|length)$/i.test(name));
+      const head = new TextEncoder().encode(netstring(String(res.status)) + netstring(String(kept.length)) + kept.map(([n, v]) => netstring(n) + netstring(v)).join(""));
+      const answer = new Uint8Array(head.length + size);
+      answer.set(head);
+      let at = head.length;
+      for (const p of pieces) {
+        answer.set(p, at);
+        at += p.length;
+      }
+      return { answer };
+    } catch {
+      if (late) return refused("timeout", "");
+      return refused("io", "no response: the network failed, or the server does not let this page call it (CORS)");
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const hand = ({ answer, error }) => {
+    held = answer ?? error;
+    return BigInt(answer ? answer.length : -1 - error.length);
+  };
+  const waiting = async (ptr) => {
+    const got = await send(read(ptr));
+    while (held !== null) await new Promise((r) => next.push(r));
+    return hand(got);
+  };
+  return {
+    http_send: canWait()
+      ? new WebAssembly.Suspending(waiting)
+      : () => hand(refused("unsupported", "this browser cannot wait for a call inside a page's module (it has no JSPI)")),
+    take: (buf, n) => {
+      new Uint8Array(host.memory.buffer, buf, n).set(held.subarray(0, n));
+      free();
+    },
+  };
+}
+// ayu:full }
 
 // ------------------------------------------------------------ the document
 
@@ -1224,18 +1419,14 @@ function applyOps(mount, ops, view) {
   mount.__ayuAddresses = at;
   for (const op of ops) {
     const { do: what, at: where } = op.attrs;
-    // A page built with `--debug` says what each message cost its lets
-    // (`browser.g_costs`): kept on the page, with how many of the message's
-    // operations change it and how many elements it copied.
-    if (what === "costs") {
-      const copied = view.copied?.value ?? 0;
-      view.counted = { costs: op.attrs.v === "" ? [] : op.attrs.v.split(" ").map(Number), dom: 0, copied: copied - (view.copiedSeen ?? 0) };
+    // A page built with `--debug` keeps what each event cost on the page: how
+    // many operations changed it, and how many elements were copied.
+    if (what === "begin" && view.copied) {
+      const copied = view.copied.value;
+      view.counted = { dom: 0, copied: copied - (view.copiedSeen ?? 0) };
       view.copiedSeen = copied;
       (mount.__ayuCosts ??= []).push(view.counted);
-      continue;
-    }
-    if (what === "begin") view.counted = null;
-    else if (view.counted) view.counted.dom++;
+    } else if (view.counted) view.counted.dom++;
     const node = op.target ?? addressed(view, where);
     switch (what) {
       case "begin":
@@ -1475,6 +1666,11 @@ function setAttr(node, name, value) {
   } else if (name === "checked") {
     node.checked = value !== "false";
     node.__ayuChecked = value !== "false";
+  // ayu:full {
+  } else if (name === "ayu:listen") {
+    node.__ayuListen = value;
+    listeners.add(node);
+  // ayu:full }
   } else {
     putAttr(node, name, value);
   }
@@ -1486,6 +1682,9 @@ function unsetAttr(node, name) {
   if (name === "checked") node.checked = false;
   if (name === "value") node.__ayuValue = undefined;
   if (name === "checked") node.__ayuChecked = undefined;
+  // ayu:full {
+  if (name === "ayu:listen") node.__ayuListen = undefined;
+  // ayu:full }
   node.removeAttribute(name);
 }
 
@@ -1529,8 +1728,17 @@ function listenFor(events, view) {
   const mount = view.mount;
   const kinds = (mount.__ayuDelegated ??= new Set());
   for (const kind of Object.keys(events)) {
-    if (kinds.has(kind)) continue;
+    if (kinds.has(kind) || kind === "ayu:heard") continue;
     kinds.add(kind);
+    // A file input's files are read before its handler gets them.
+    if (kind === "change:files") {
+      mount.addEventListener("change", (e) => {
+        const n = e.target;
+        const shaped = n.__ayuOn ? { events: n.__ayuOn, at: n.__ayuAt } : shapeEvents(n);
+        if (shaped?.events?.[kind] !== undefined) view.pick(-6, [...(n.files ?? [])], `${kind}\n${shaped.at}\n`);
+      });
+      continue;
+    }
     mount.addEventListener(kind, (e) => {
       if (composing(kind, e)) return;
       for (let n = e.target; n && n !== mount; n = n.parentNode) {

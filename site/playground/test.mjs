@@ -71,12 +71,13 @@ const files = await play('pub fn main() with Fs {\n  let _ = read_file("a.txt")\
 assert.equal(files.status, "error");
 assert.match(files.message, /capability Fs/);
 
-// A page has no network: the HTTP client is refused before it runs.
+// A page waits for a server only in a job (`browser.run`): a program that calls one is
+// refused before it runs.
 const client = await play(
   'import "std/http"\n\npub fn main() with Net, Stdio {\n  match http.fetch("http://localhost:8080/") {\n    Ok(res) => print(res.status)\n    Err(e) => print("${e}")\n  }\n}\n',
 );
 assert.equal(client.status, "error");
-assert.match(client.message, /capability Net, which pages do not have/);
+assert.match(client.message, /it calls a server and waits, which a page does only in a job/);
 
 const zero = await play("pub fn main() with Stdio {\n  var d = 0\n  print(1 / d)\n}\n");
 assert.equal(zero.status, "failure");
@@ -262,12 +263,12 @@ console.log("ok  threads run under the scheduler, and a seed fixes the run");
 // order they appear in the page.
 const counter = await play(examples.find((e) => e.name === "counter").source);
 assert.equal(counter.status, "ok", counter.message);
-assert.match(counter.app.html(), /<span> 0 <\/span>/);
+assert.match(counter.app.html(), /<span>0<\/span>/);
 counter.app.dispatch(1);
 counter.app.dispatch(1);
-assert.match(counter.app.html(), /<span> 2 <\/span>/);
+assert.match(counter.app.html(), /<span>2<\/span>/);
 const typed = await play(
-  'import "std/browser"\nimport "std/html"\n\nfn view(s: String) -> html.Html[String] =\n  html.div([], [html.input([html.on_input(fn(t: String) -> String { t })]), html.text(s)])\n\nfn update(s: String, typed: String) -> String = typed\n\npub fn main() -> browser.App[String, String] with Dom = browser.app("", update, view)\n',
+  'import "std/browser"\nimport "std/html"\n\nfn view(s: String) -> html.Html[String] =\n  html.div([], [html.input([html.on_input(fn(t: String) -> String { t })]), html.text(s)])\n\npub fn main() -> browser.App[String] with Dom = browser.page_app("", view, fn(s: String, _u) { s })\n',
 );
 assert.equal(typed.status, "ok", typed.message);
 typed.app.dispatch(0, "ayu");

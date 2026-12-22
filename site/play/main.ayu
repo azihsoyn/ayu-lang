@@ -59,11 +59,6 @@ pub struct Page derives With {
   said: String
 }
 
-pub enum Msg derives Eq, Show {
-  Copy
-  Heard(FromPage)
-}
-
 // The program the editor starts with, without a link.
 pub fn hello() -> String =
   "// Edit this program, then press Run (or Ctrl+Enter).\nfn greet(name: String) -> String = \"hello, \${name}!\"\n\npub fn main() with Stdio {\n  print(greet(\"ayu\"))\n}\n"
@@ -82,39 +77,64 @@ pub fn linked(hash: String) -> Option[String] {
   }
 }
 
-pub fn start() -> Page = Page { examples: [], said: "" }
+impl Page {
+  fn new() -> Page = Page { examples: [], said: "" }
 
-fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
+  fn copy(self) -> Page with Dom {
+    browser.to_js(CopyLink)
+    self.with_said("")
+  }
 
-pub fn update(p: Page, msg: Msg) -> (Page, Array[browser.Cmd[Msg]]) = match msg {
-  Copy => (p.with_said(""), [ask(CopyLink)])
-  Heard(Opened(hash)) => match linked(hash) {
-    Some(source) => (p, [ask(Load(source))])
-    // A link that does not read is dropped from the address.
-    None => (p, [ask(Load(source: hello())), ask(Address(hash: ""))])
+  fn heard(self, from: FromPage) -> Page with Dom {
+    match from {
+      Opened(hash) => match linked(hash) {
+        Some(source) => browser.to_js(Load(source))
+        // A link that does not read is dropped from the address.
+        None => {
+          browser.to_js(Load(source: hello()))
+          browser.to_js(Address(hash: ""))
+        }
+      }
+      // Only a link that reads changes the program: what is in the editor is
+      // not thrown away for an address that holds none.
+      Followed(hash) => match linked(hash) {
+        Some(source) => browser.to_js(Load(source))
+        None => {}
+      }
+      Edited(source) => {
+        browser.to_js(Address(hash: link(source)))
+        return self.with_said("")
+      }
+      Examples(examples) => {
+        browser.to_js(Offer(names: examples.map(fn(e: Example) -> String { e.name })))
+        return self.with_examples(examples)
+      }
+      Picked(index: i) => match self.examples.get(i) {
+        Some(e) => {
+          browser.to_js(Load(source: e.source))
+          browser.to_js(Address(hash: link(e.source)))
+        }
+        None => {}
+      }
+      Copied(ok) => return self.with_said(if ok { "link copied" } else { "the link is in the address bar" })
+    }
+    self
   }
-  // Only a link that reads changes the program: what is in the editor is not
-  // thrown away for an address that holds none.
-  Heard(Followed(hash)) => match linked(hash) {
-    Some(source) => (p, [ask(Load(source))])
-    None => (p, [])
-  }
-  Heard(Edited(source)) => (p.with_said(""), [ask(Address(hash: link(source)))])
-  Heard(Examples(examples)) => (p.with_examples(examples), [ask(Offer(names: examples.map(fn(e: Example) -> String { e.name })))])
-  Heard(Picked(index: i)) => match p.examples.get(i) {
-    Some(e) => (p, [ask(Load(source: e.source)), ask(Address(hash: link(e.source)))])
-    None => (p, [])
-  }
-  Heard(Copied(ok)) => (p.with_said(if ok { "link copied" } else { "the link is in the address bar" }), [])
 }
 
-pub fn view(p: Page) -> html.Html[Msg] =
+pub fn view(p: Page) -> html.Html[Page] =
   <div class="ayu-play-page">
-    <button type="button" onclick=${Copy}>Copy a link to this program</button>
+    <button type="button" onclick=${p.copy()}>Copy a link to this program</button>
     <span role="status">${p.said}</span>
   </div>
 
-pub fn main() -> browser.App[Page, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page.new(), view, fn(p, _) { p }).js(Page.heard)
+
+fn hearing(from: FromPage) -> browser.Trial[Page] with Dom =
+  browser.trial(Page.new(), view, fn(p, _) { p }, "/").act(fn(p) { p.heard(from) })
+
+// What the JavaScript is asked, as the page notes it.
+fn asks(t: ToPage) -> String = "to_js ${json.write(t)}"
 
 test "a link holds the program, and reads back" {
   let source = "pub fn main() with Stdio {\n  print(\"héllo, 鮎\")\n}\n"
@@ -131,33 +151,34 @@ test "links made by the page before keep working" {
   assert_eq(linked("#code=Zm4gbWFpbigpIHt9"), Some("fn main() {}"))
 }
 
-test "a link that does not read opens the first program" {
-  let (_, asked) = update(start(), Heard(Opened(hash: "#code=%%%")))
-  assert_eq(asked, [ask(Load(source: hello())), ask(Address(hash: ""))])
+test "a link that does not read opens the first program" with Dom {
+  let page = hearing(Opened(hash: "#code=%%%"))
+  assert_eq(page.did(), [asks(Load(source: hello())), asks(Address(hash: ""))])
   assert_eq(linked("#elsewhere"), None)
   // Not UTF-8.
   assert_eq(linked("#code=_w"), None)
 }
 
-test "a link followed later loads its program, and nothing else does" {
+test "a link followed later loads its program, and nothing else does" with Dom {
   let source = "fn main() {}"
-  let (_, asked) = update(start(), Heard(Followed(hash: link(source))))
-  assert_eq(asked, [ask(Load(source))])
-  let (_, ignored) = update(start(), Heard(Followed(hash: "#elsewhere")))
-  assert_eq(ignored, [])
+  assert_eq(hearing(Followed(hash: link(source))).did(), [asks(Load(source))])
+  assert(hearing(Followed(hash: "#elsewhere")).did().is_empty())
 }
 
-test "an example is loaded, and the address follows it" {
-  let (p, offered) = update(start(), Heard(Examples(examples: [Example { name: "fib", source: "fn fib() {}" }])))
-  assert_eq(offered, [ask(Offer(names: ["fib"]))])
-  assert_eq(update(p, Heard(Picked(index: 0))).1, [ask(Load(source: "fn fib() {}")), ask(Address(hash: link("fn fib() {}")))])
-  assert(update(p, Heard(Picked(index: 1))).1.is_empty())
+test "an example is loaded, and the address follows it" with Dom {
+  let page = hearing(Examples(examples: [Example { name: "fib", source: "fn fib() {}" }]))
+  let offered = asks(Offer(names: ["fib"]))
+  assert_eq(page.did(), [offered])
+  let picked = page.act(fn(p) { p.heard(Picked(index: 0)) })
+  assert_eq(picked.did(), [offered, asks(Load(source: "fn fib() {}")), asks(Address(hash: link("fn fib() {}")))])
+  assert_eq(page.act(fn(p) { p.heard(Picked(index: 1)) }).did(), [offered])
 }
 
-test "the copy button says how it went" {
-  let (p, asked) = update(start(), Copy)
-  assert_eq(asked, [ask(CopyLink)])
-  assert_eq(update(p, Heard(Copied(ok: true))).0.said, "link copied")
+test "the copy button says how it went" with Dom {
+  let page = hearing(Copied(ok: false)).click("Copy a link to this program")
+  assert_eq(page.did(), [asks(CopyLink)])
+  assert_eq(page.value().said, "")
+  assert_eq(page.act(fn(p) { p.heard(Copied(ok: true)) }).value().said, "link copied")
 }
 
 test "what is said, as JSON" {

@@ -108,6 +108,10 @@ struct Fx {
   sig: FnSig
   // What `return` gives: the function's result, or the closure's.
   ret: Ty
+  // The same of the functions around, the nearest first.
+  rets: List[Ty]
+  // The names that a `match` around took out of a value, the last first.
+  taken: List[Taken]
   // Set in a closure.
   within: Option[Within]
   // In a contract, which may only call pure functions.
@@ -154,6 +158,8 @@ struct St {
   templates: Array[Literal]
   // The open capability variables of structs (`effects.ayu`).
   least: Map[Int, Least]
+  // What events ask of the server (`parts.ayu`).
+  web: Web
   cx: ClosureState
 }
 
@@ -174,7 +180,7 @@ fn declare_local(st: St, name: String, ty: Ty, mutable: Bool, s: parser.Span) ->
     Cons(s, rest) => Cons(s.insert(name, v), rest),
     Nil => Cons(Map.new().insert(name, v), Nil),
   }
-  (St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, index)
+  (St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }, index)
 }
 
 fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] = match scopes {
@@ -187,7 +193,7 @@ fn find_local(scopes: List[Map[String, Local]], name: String) -> Option[Local] =
 
 // A local without a name.
 fn new_local(st: St, ty: Ty) -> (St, Int) =
-  (St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }, st.locals.len())
+  (St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals.push(ty), loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }, st.locals.len())
 
 // The function `name` means here. The prelude's functions without `pub` are
 // its own (SPEC §4). `prelude:name`, which the calls the compiler writes say,
@@ -212,7 +218,7 @@ fn is_named(t: Ty) -> Bool = match t {
 
 // `t` with what is decided of its variables put in.
 fn with_name(st: St, index: Int, name: String, s: parser.Span) -> St =
-  St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 fn settled(vars: Array[Option[Ty]], t: Ty) -> Ty = match t {
   TyVar(v) => match vars.at(v) {
@@ -259,10 +265,10 @@ fn occurs(v: Int, t: Ty) -> Bool = match t {
 }
 
 fn with_origin(st: St, origins: Array[TypeArg]) -> St =
-  St { measured: st.measured, named: st.named, origins: origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 fn with_vars(st: St, vars: Array[Option[Ty]]) -> St =
-  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 // New variables for `n` type arguments.
 fn fresh(st: St, n: Int) -> (St, List[Ty]) {
@@ -398,6 +404,16 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
   if fx.in_contract && needed != Nil {
     return wrong(s, "contracts may only call pure functions, but '${callee}' needs ${effects_named(fx, needed)}")
   }
+  // An event's markup that needs `Dom` runs when the event happens: its check
+  // goes on, and it is checked again as a function.
+  match st.web.probe {
+    Some((d, _)) if needed != Nil && d == depth(st) && needs_dom(needed) => {
+      let seen = with_web(st, Web { probe: Some((d, true)), sends: st.web.sends })
+      let rest = minus(needed, needing("Dom"))
+      return if rest == Nil { Ok(seen) } else { require(fx, with_web(st, Web { probe: None, sends: st.web.sends }), rest, callee, s).map(fn(after: St) -> St { with_web(after, seen.web) }) }
+    },
+    _ => {},
+  }
   match fx.within {
     Some(w) => return closure_requires(fx, st, w, needed, callee, s),
     None => {},
@@ -406,7 +422,11 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
   let d = fx.sig.decl
   // Only a page has `Dom`, and a page runs the app that `main` returns.
   if d.name == "main" && !returns_app(d.ret) && needed.any(fn(e: Int) -> Bool { effects_named(fx, Cons(e, Nil)) == "Dom" }) {
-    return wrong(s, "'${callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State, Msg] with Dom`, built with `ayu build --target web`")
+    return wrong(s, "'${callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State] with Dom`, built with `ayu build --target web`")
+  }
+  // A page is not there yet while its `main` runs, and cannot wait.
+  if d.name == "main" && returns_app(d.ret) && minus(needing("Net"), needed) == Nil {
+    return wrong(s, "'${callee}' waits for a server (it needs the capability Net), which the `main` of a page cannot do; start it in `opened` or an event, with `browser.run`")
   }
   if missing == Nil {
     return Ok(st)
@@ -432,7 +452,7 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
 
 fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   let outer = st.scopes
-  var now = St { measured: st.measured, named: st.named, origins: st.origins, scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, cx: st.cx }
+  var now = St { measured: st.measured, named: st.named, origins: st.origins, scopes: Cons(Map.new(), outer), locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
@@ -453,7 +473,7 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
     None => {},
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
-  Ok((St { measured: now.measured, named: now.named, origins: now.origins, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, cx: now.cx }, t))
+  Ok((St { measured: now.measured, named: now.named, origins: now.origins, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, web: now.web, cx: now.cx }, t))
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {
@@ -581,7 +601,10 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
     },
     parser.ECall(name, args) => call(fx, st, name, args, None, s),
-    parser.EMethod(obj, name, args) => method(fx, st, obj, name, args, s),
+    parser.EMethod(obj, name, args) => match put_in_field(name, args) {
+      Some(arg) if may_probe(st) => with_asking(fx, st, e, obj, name, arg),
+      _ => method(fx, st, obj, name, args, s),
+    },
     parser.EFor(pat, over, body) => for_expr(fx, st, pat, over, body, s),
     parser.ETry(x) => try_expr(fx, st, x, None, s),
     parser.EList(items) => array_literal(fx, st, items, s),
@@ -592,7 +615,14 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       (parser.ETry(tried), Cons(arm, Nil)) if arm.guard.is_none() && takes_fields(arm.pat) => try_expr(fx, st, tried, Some(arm), x.span),
       _ => match_expr(fx, st, x, arms, s),
     },
-    parser.ECtor(name, args) => construct(fx, st, name, args, s),
+    parser.ECtor("std/html.On", Cons(ev, Cons(x, Nil))) if event_of(st, "std/html.On", Cons(ev, Cons(x, Nil))).is_none() => match handled(fx, st, ev, x, s)? {
+      (after, Some(done)) => Ok((after, done)),
+      (after, None) => construct(fx, after, "std/html.On", Cons(ev, Cons(x, Nil)), s),
+    },
+    parser.ECtor(name, args) => match event_of(st, name, args) {
+      Some(below) => event(fx, st, e, name, args, below),
+      None => construct(fx, st, name, args, s),
+    },
     parser.EStruct(name, inits) => struct_lit(fx, st, name, inits, s),
     parser.EField(obj, name) => match type_named(fx, obj) {
       Some(t) => method_value(fx, st, t, name, None, s),
@@ -837,6 +867,16 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   if name == "chan" {
     return chan_call(fx, st, args, s)
   }
+  // Which operation is waited for: called again, it starts again.
+  match args {
+    Cons(_, Cons(op, Nil)) if name == "std/browser.debounce" => return expr(fx, st, at(parser.ECall("std/browser.debounce_as", cat(args, Cons(at(parser.EStr(waited_for(op, fx.sig.decl.package)), s), Nil))), s)),
+    // (See `place_tails`.)
+    Cons(arg, Nil) if name == "?placed" => return match placed_part(fx, st, "", arg, s)? {
+      (after, Some(done)) => Ok((after, done)),
+      (after, None) => expr(fx, after, arg),
+    },
+    _ => {},
+  }
   // Whether two values are one: numbers and text by what they are, anything
   // else by where it is kept (std/browser's, for the code `src/parts.rs` writes).
   if name == "std/browser.g_same" || name == "g_same" && fx.sig.decl.package == "std/browser" {
@@ -865,7 +905,17 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
       return log_call(fx, st, name, args, s)
     }
   }
-  named_call(fx, st, name, args, expected, s)
+  match event_of(st, name, args) {
+    Some(below) => return event(fx, st, at(parser.ECall(name, args), s), name, args, below),
+    None => {},
+  }
+  match args {
+    Cons(arg, Nil) if name == "std/html.nodes" || name == "std/html.on_typed" || name == "std/browser.listener" => match placed_part(fx, st, name, arg, s)? {
+      (after, Some(done)) => Ok((after, done)),
+      (after, None) => named_call(fx, after, name, args, expected, s),
+    },
+    _ => named_call(fx, st, name, args, expected, s),
+  }
 }
 
 // A call of a variable, or of a function of the program, the prelude or the
@@ -929,7 +979,7 @@ fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Res
     }
   }
   let (bound, needed, gives) = bind_effects(fx, now, fi, sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) }), given, subst(sig.ret, targs), Map.new())?
-  now = require(fx, bound, needed, sig.decl.name, s)?
+  now = note_send(fx, require(fx, bound, needed, sig.decl.name, s)?, Some(fi), sig.decl.name, needed, sig.params.map(fn(t: Ty) -> Ty { subst(t, targs) }), gives, s)
   let done = if sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() }) { bounded_call(fx, now, Bounded { callee: fi, targs: targs, span: s }) } else { now }
   Ok((done, TExpr { kind: call_of(fx, fi, targs, given), ty: gives, span: s }))
 }
@@ -971,7 +1021,7 @@ fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Op
     _ => arguments(fx, began, name, open, by_position(d, 0, name, args, s)?, s)?,
   }
   let (bound, needed, gives) = bind_effects(fx, checked, fi, params, given, ret, pre)?
-  let after = require(fx, bound, needed, name, s)?
+  let after = note_send(fx, require(fx, bound, needed, name, s)?, Some(fi), name, needed, params, gives, s)
   let done = if bounded { bounded_call(fx, after, Bounded { callee: fi, targs: targs, span: s }) } else { after }
   Ok((done, TExpr { kind: call_of(fx, fi, targs, given), ty: gives, span: s }))
 }
@@ -1253,8 +1303,8 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
     Some(i) => sig_in(declared, i.targs),
     None => declared,
   }
-  let fx = Fx { g: g, sig: sig, ret: sig.ret, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from, in_prelude: in_prelude, instance: instance }
-  var st = St { measured: false, named: Map.new(), origins: [], scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), cx: no_closure() }
+  let fx = Fx { g: g, sig: sig, ret: sig.ret, rets: Nil, taken: Nil, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from, in_prelude: in_prelude, instance: instance }
+  var st = St { measured: false, named: Map.new(), origins: [], scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), web: no_web(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
     match find_local(st.scopes, p.name) {
@@ -1279,7 +1329,11 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
     check_extern(fx)?
     (st, TExpr { kind: XUnit, ty: sig.ret, span: d.body.span })
   } else {
-    expr(fx, st, d.body)?
+    // What a page's function gives may be a part's page, placed.
+    expr(fx, st, match d.ret {
+      Some(parser.TNamed("std/html.Html", _, _)) => place_tails(d.body),
+      _ => d.body,
+    })?
   }
   let is_bench = d.name.starts_with("bench ")
   if is_bench && !checked.measured {
@@ -1289,7 +1343,7 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
   if d.test_name != None && ty != TyUnit && ty != TyNever {
     return wrong(body.span, "a ${if is_bench { "bench" } else { "test" }} block must not produce a value, but this one ends with a value of type ${ty_named(fx, ty)}; use `let _ = ...` or `assert(...)`")
   }
-  let fitted = check_templates(fx, expect(fx, checked, sig.ret, body, d.body.span)?)?
+  let fitted = check_templates(fx, sends_checked(fx, expect(fx, checked, sig.ret, body, d.body.span)?, sig.ret)?)?
   var vars = fitted.vars
   // Again while that decides more: a call may need what one after it decides.
   var left = -1

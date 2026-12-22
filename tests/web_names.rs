@@ -116,11 +116,9 @@ fn half(n: Int) -> Int
   requires n % 2 == 0
 = n / 2
 
-fn update(m: Int, msg: Int) -> Int = m + msg
-
 fn view(m: Int) -> html.Html[Int] = html.text("${m}")
 
-pub fn main() -> browser.App[Int, Int] with Dom = browser.app(half("abc".len()), update, view)
+pub fn main() -> browser.App[Int] with Dom = browser.page_app(half("abc".len()), view, fn(m, _) { m })
 "#,
     )
     .unwrap();

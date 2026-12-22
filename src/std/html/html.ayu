@@ -2,45 +2,49 @@
 ///
 ///   import "std/html"
 ///
-///   fn view(name: String) -> html.Html[Msg] =
-///     html.div([html.class("hello")], [html.text("Hello, ${name}")])
+///   fn view(n: Int) -> html.Html[Int] =
+///     <button onclick=${n + 1}>${n}</button>
 ///
-/// An element says which message each of its events sends: `on_click(Inc)`
-/// sends `Inc`, and `on_input(Typed)` sends `Typed(text)`. std/browser draws
-/// the page of an app and hands its messages to the app's `update`. `render`
-/// writes a page as HTML text, which needs no browser.
+/// An element says what each of its events gives: `onclick=${n + 1}` gives
+/// `n + 1`. In an app that is its next value: std/browser draws the page of
+/// an app, and draws it again of what an event gave. `render` writes a page as
+/// HTML text, which needs no browser.
 
 import "std/json"
 
 /// What a page shows: an element, with its tag, attributes and children, or
-/// text. `M` is the message its events send. Text is escaped wherever it is
+/// text. `M` is what its events give. Text is escaped wherever it is
 /// written, so a value never becomes markup.
 pub enum Html[M] {
   Element(String, Array[Attr[M]], Array[Html[M]])
   Text(String)
 }
 
-/// An element's attribute (`Prop`), or what one of its events sends
-/// (`On`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
+/// An element's attribute (`Prop`), or what one of its events gives
+/// (`On`, `Late`, `OnInput`, `OnCheck`, `OnKey`, `OnFile`, `OnForm`), or its `Key` in a list.
 pub enum Attr[M] {
   // An attribute or property, such as `class` or `value`.
   Prop(String, String)
-  // An event that sends a message.
+  // An event, and what it gives.
   On(String, M)
-  // An `input` event, whose message is made from the input's value.
+  // An `input` event: what it gives is made from the input's value.
   OnInput(fn(String) -> M)
-  // A checkbox's (or a radio button's) `change`, whose message is made
+  // A checkbox's (or a radio button's) `change`: what it gives is made
   // from whether it is now checked.
   OnCheck(fn(Bool) -> M)
   // A key pressed in the element: the key as the browser names it
-  // (`"Enter"`, `"Escape"`, `"a"`), and the message it sends.
+  // (`"Enter"`, `"Escape"`, `"a"`), and what it gives.
   OnKey(String, M)
-  // A file input's `change`: each file picked sends the message made of it,
-  // in order (`<input type="file" ayu:onfile=${Picked}>`).
+  // A file input's `change`: each file picked gives what is made of it,
+  // in order (`<input type="file" ayu:onfile=${f}>`).
   OnFile(fn(File) -> M)
-  // A form's `submit`, whose message is made from what its inputs hold, as
+  // A form's `submit`: what it gives is made from what its inputs hold, as
   // the page writes it (see `form_of`).
   OnForm(fn(String) -> M)
+  // An event whose value a function works out, as in markup's
+  // `onclick=${t.without(id)}`: worked out when the event happens, not for
+  // each element as the page is drawn.
+  Late(String, fn() -> M)
   // An event whose markup uses `Dom` (it calls `browser.fetch`, say), so it
   // is run when the event happens, not when the page is drawn: the event,
   // the key it waits for (`""`, any), and what makes the next value from what
@@ -106,8 +110,8 @@ pub fn input[M](attrs: Array[Attr[M]]) -> Html[M] = Element("input", attrs, [])
 /// is escaped when written. An address that says to run something
 /// (`javascript:`) is refused, as `address_of` says: the attribute is then
 /// `data-ayu-refused`, with the name of the one left out (`"href:"`). So are
-/// an `on...` (`onclick`), whose text a browser runs (`on` gives an event a
-/// message), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
+/// an `on...` (`onclick`), whose text a browser runs (`on` says what an
+/// event gives), and `srcdoc`, whose text is a page (markup takes it, sandboxed).
 pub fn attr[M](name: String, value: String) -> Attr[M] = match name.to_lower() {
   "href" | "xlink:href" | "src" | "data" | "action" | "formaction" =>
     if goes_somewhere(name.to_lower(), value) { Prop(name, value) } else { refused(name) }
@@ -125,41 +129,40 @@ pub fn id[M](name: String) -> Attr[M] = Prop("id", name)
 pub fn value[M](v: String) -> Attr[M] = Prop("value", v)
 /// The `placeholder` attribute: what an empty input shows.
 pub fn placeholder[M](v: String) -> Attr[M] = Prop("placeholder", v)
-/// The message the element sends on the event `event` (`"click"`,
+/// What the element gives on the event `event` (`"click"`,
 /// `"submit"`).
 pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
-/// The message the element sends when it is clicked.
+/// What the element gives when it is clicked.
 pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
-/// The message the input sends each time its text changes, made from the
+/// What the input gives each time its text changes, made from the
 /// new text.
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
 
-/// A checkbox's change: `html.on_check(Toggled)` sends `Toggled(true)` when
-/// it is checked and `Toggled(false)` when it is not: markup's
-/// `ayu:oncheck=${Toggled}`.
+/// A checkbox's change: `html.on_check(f)` gives `f(true)` when it is
+/// checked and `f(false)` when it is not: markup's `ayu:oncheck=${f}`.
 pub fn on_check[M](make: fn(Bool) -> M) -> Attr[M] = OnCheck(make)
 
-/// The message made of each file picked in a file input, in order: markup's
-/// `ayu:onfile=${Picked}`.
+/// What is made of each file picked in a file input, in order: markup's
+/// `ayu:onfile=${f}`.
 pub fn on_file[M](make: fn(File) -> M) -> Attr[M] = OnFile(make)
 
-/// A key pressed in the element: `html.on_key("Enter", Add)`. `key` is the
+/// A key pressed in the element: `html.on_key("Enter", m)` gives `m`. `key` is the
 /// key's name as the browser gives it (`KeyboardEvent.key`). An element may
 /// have one for each key.
 pub fn on_key[M](key: String, msg: M) -> Attr[M] = OnKey(key, msg)
 
-/// A key and the message it sends, for markup's `onkeydown`:
-/// `<input onkeydown=${html.key("Enter", Add)} />`. An element may have an
+/// A key and what it gives, for markup's `onkeydown`:
+/// `<input onkeydown=${html.key("Enter", self.add())} />`. An element may have an
 /// `onkeydown` for each key.
 pub struct Pressed[M] {
   key: String
   msg: M
 }
 
-/// `key` (as the browser names it) pressed in the element sends `msg`.
+/// `key` (as the browser names it) pressed in the element gives `msg`.
 pub fn key[M](key: String, msg: M) -> Pressed[M] = Pressed { key: key, msg: msg }
 
-/// `p`'s message, if `key` is its key.
+/// What `p` gives, if `key` is its key.
 pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { Some(p.msg) } else { None }
 
 /// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
@@ -536,6 +539,18 @@ pub fn do_check[M](make: fn(Bool) -> M with Dom) -> Attr[M] = Do("change", "", f
 /// `ayu:onform=${f}` where `f` needs `Dom`. (Written by the compiler.)
 pub fn do_form[M, T: json.FromJson](make: fn(Result[T, FormError]) -> M with Dom) -> Attr[M] = Do("submit", "", fn(sent: String) -> M with Dom { make(form_of(sent)) })
 
+/// `ayu:onfile=${f}` where `f` needs `Dom`. (Written by the compiler.)
+pub fn do_file[M](make: fn(File) -> M with Dom) -> Attr[M] = Do("change:files", "", fn(said: String) -> M with Dom { of_file(said, make) })
+
+/// What `make` gives for the file picked, whose bytes the page's host holds:
+/// `said` is how many, its type and its name, a line each (the name last, as
+/// it may hold anything). (Called by std/browser.)
+pub fn of_file[M](said: String, make: fn(File) -> M with Dom) -> M with Dom {
+  let (count, rest) = said.split_once("\n").unwrap_or((said, ""))
+  let (mime, name) = rest.split_once("\n").unwrap_or((rest, ""))
+  make(File { name: name, mime: mime, bytes: dom_take(count.to_int().unwrap_or(0)) })
+}
+
 /// A hole in a `<textarea>` or an `<option>`, whose text a form writes into
 /// the URL: it holds no personal data.
 pub fn form_text[T: PIIFree](x: T) -> T = x
@@ -672,8 +687,7 @@ fn only_text[M](nodes: Array[Html[M]]) -> Option[String] =
   }
 
 impl[M] Html[M] {
-  /// The same page, whose events send what `f` makes of their messages: how a
-  /// part of a page, with messages of its own, goes in another. What its
+  /// The same page, whose events give what `f` makes of what they gave. What its
   /// events ask of the server is not sent: `f` gives no way back for the
   /// answer (a part placed by its field has one, `placed`).
   pub fn map[N](self, f: fn(M) -> N) -> Html[N] = carried(self, f, fn(_: Array[Asked[M]]) -> Array[Asked[N]] { [] })
@@ -683,16 +697,35 @@ impl[M] Html[M] {
 /// `fetch` makes one, and sends it once the event is over. (Made and read by
 /// std/browser and by what the compiler writes.)
 pub struct Asked[S] {
-  method: String
-  url: String
-  body: Option[String]
+  what: Want
   // What a newer one of the same name stands in for: a GET's place and
-  // endpoint, or `""`.
+  // endpoint, a debounced operation's place and name, or `""`.
   name: String
-  // The next value, from the value there is when the answer comes, its
-  // status, its body and whether that is bytes as they are (not JSON);
-  // `None` when that place has gone.
-  answer: fn(S, Int, Bytes, Bool) -> Option[S]
+  // The next value, from the value there is when the answer comes; `None`
+  // when that place has gone.
+  answer: fn(S, Reply) -> Option[S] with Dom
+}
+
+/// What an `Asked` waits for. (Made by std/browser.)
+pub enum Want {
+  // A request to the page's server: its method, its address and its body.
+  Send(String, String, Option[String])
+  // A job (`run`). It gives what hands over its result (`dom_park`), whose
+  // type only `answer` knows.
+  Job(fn() -> (fn() with Dom) with Net)
+  // So many milliseconds.
+  Wait(Int)
+}
+
+/// What comes back for an `Asked`. (Made by std/browser.)
+pub enum Reply {
+  // A request's answer: its status, its body, and whether that is bytes as
+  // they are (not JSON).
+  Came(Int, Bytes, Bool)
+  // A job that ended: hands over its result.
+  Ran(fn() with Dom)
+  // The time is over.
+  Rang
 }
 
 /// `a`, from a part to the value that holds it: `get` finds the part in it
@@ -701,13 +734,12 @@ pub struct Asked[S] {
 pub fn asked_in[S, C](a: Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Asked[S] {
   let answer = a.answer
   Asked {
-    method: a.method,
-    url: a.url,
-    body: a.body,
+    what: a.what,
     name: if a.name == "" { "" } else { at + "/" + a.name },
-    answer: fn(s: S, status: Int, body: Bytes, raw: Bool) -> Option[S] {
+    answer: fn(s: S, reply: Reply) -> Option[S] with Dom {
       match get(s) {
-        Some(c) => match answer(c, status, body, raw) {
+        // What the answer asks for comes back to the part, too.
+        Some(c) => match asking_apart(fn() -> Option[C] with Dom { answer(c, reply) }, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(x: Asked[C]) -> Asked[S] { asked_in(x, get, set, at) }) }) {
           Some(next) => Some(set(s, next))
           None => None
         }
@@ -720,7 +752,7 @@ pub fn asked_in[S, C](a: Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, 
 /// Runs `make` with what it asks of the server kept apart from what was
 /// asked before (a part's `Asked[M]`, not its holder's `Asked[N]`), and puts
 /// back what `lift` makes of it.
-pub fn asking_apart[M, N](make: fn() -> M with Dom, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> M with Dom {
+pub fn asking_apart[R, M, N](make: fn() -> R with Dom, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> R with Dom {
   let outer: Array[Asked[N]] = dom_unpark()
   let none: Array[Asked[M]] = []
   dom_park(none)
@@ -747,6 +779,7 @@ fn mapped[M, N](a: Attr[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[As
   Prop(name, value) => Prop(name, value)
   Key(k) => Key(k)
   On(event, msg) => On(event, f(msg))
+  Late(event, make) => Late(event, fn() -> N { f(make()) })
   OnKey(key, msg) => OnKey(key, f(msg))
   OnInput(make) => OnInput(fn(s: String) -> N { f(make(s)) })
   OnCheck(make) => OnCheck(fn(on: Bool) -> N { f(make(on)) })

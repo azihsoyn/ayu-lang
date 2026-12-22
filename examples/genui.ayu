@@ -7,9 +7,9 @@
 // - What an answer says so far is read with `json.read_partial`: a part shows
 //   once its fields are all there, and its last text grows.
 // - Each part has an id the model keeps when it sends the page again. The
-//   page is keyed by it (`html.keyed`), so a part sent again is the same
+//   page is keyed by it (`$for ... key`), so a part sent again is the same
 //   element, focus and all, wherever it moved; what the user typed is kept
-//   by it too, in the model.
+//   by it too, in the answer.
 // - The id must be whole before the part shows, or each step of it ("n",
 //   "na", ...) would be a new part. A number is: `json.read_partial` shows a
 //   number only once it has ended. A string id is whole only when a
@@ -32,7 +32,7 @@ fn id_of(p: Part) -> Int = match p {
   Ask(id, label: _) => id
 }
 
-struct Model {
+struct Answer derives With {
   // The answer being streamed, and what it says so far.
   text: String
   parts: Array[Part]
@@ -40,20 +40,9 @@ struct Model {
   typed: Map[Int, String]
 }
 
-enum Msg {
-  Began
-  Streamed(String)
-  Typed(Int, String)
-}
-
 // From the page's JavaScript: a new answer begins, or more of it comes.
 struct Sent derives Json {
   chunk: Option[String]
-}
-
-fn from_js(s: Sent) -> Msg = match s.chunk {
-  Some(c) => Streamed(c)
-  None => Began
 }
 
 // What a new answer says so far, then the parts of the last one it has not
@@ -64,34 +53,41 @@ fn merged(now: Array[Part], before: Array[Part]) -> Array[Part] {
   before.fold(now, fn(acc, p) { if ids.contains(id_of(p)) { acc } else { acc.push(p) } })
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Began => (Model { text: "", parts: m.parts, typed: m.typed }, [])
-  Streamed(chunk) => {
-    let text = m.text + chunk
-    let now: Array[Part] = match json.read_partial(text) {
-      Some(ps) => ps
-      None => []
-    }
-    (Model { text: text, parts: merged(now, m.parts), typed: m.typed }, [])
+impl Answer {
+  fn new() -> Answer = Answer { text: "", parts: [], typed: Map.new() }
+
+  fn sent(self, s: Sent) -> Answer = match s.chunk {
+    Some(chunk) => self.streamed(chunk)
+    None => self.with_text("")
   }
-  Typed(id, t) => (Model { text: m.text, parts: m.parts, typed: m.typed.insert(id, t) }, [])
+
+  fn streamed(self, chunk: String) -> Answer {
+    let text = self.text + chunk
+    let now: Array[Part] = json.read_partial(text).unwrap_or([])
+    self.with_text(text).with_parts(merged(now, self.parts))
+  }
+
+  fn type_in(self, id: Int, t: String) -> Answer = self.with_typed(self.typed.insert(id, t))
 }
 
-fn part(m: Model, p: Part) -> html.Html[Msg] = match p {
-  Note(id: _, body) => html.p([], [html.text(body)])
-  Ask(id, label) => html.label([], [
-    html.text(label)
-    html.input([html.value(m.typed.get(id).unwrap_or("")), html.on_input(fn(t: String) -> Msg { Typed(id, t) })])
-  ])
+fn part(a: Answer, p: Part) -> html.Html[Answer] = match p {
+  Note(id: _, body) => <p>${body}</p>
+  Ask(id, label) =>
+    <label>
+      ${label}
+      <input value=${a.typed.get(id).unwrap_or("")} oninput=${fn(t: String) -> Answer { a.type_in(id, t) }} />
+    </label>
 }
 
-fn view(m: Model) -> html.Html[Msg] =
-  html.div([], m.parts.fold([], fn(acc: Array[html.Html[Msg]], p: Part) {
-    html.keyed(id_of(p), [part(m, p)]).fold(acc, fn(a: Array[html.Html[Msg]], n: html.Html[Msg]) { a.push(n) })
-  }))
+fn view(a: Answer) -> html.Html[Answer] =
+  <div>
+    $for p in a.parts key id_of(p) {
+      <section>${part(a, p)}</section>
+    }
+  </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { text: "", parts: [], typed: Map.new() }, []), update, view).js(from_js)
+pub fn main() -> browser.App[Answer] with Dom =
+  browser.page_app(Answer.new(), view, fn(a, _) { a }).js(Answer.sent)
 
 test "a new answer keeps the parts it has not sent again yet, after its own" {
   let before = [Note(id: 1, body: "Hi"), Ask(id: 7, label: "Name")]
@@ -99,12 +95,10 @@ test "a new answer keeps the parts it has not sent again yet, after its own" {
   assert_eq(merged([], before), before)
 }
 
-test "what was typed stays with its part as the page is sent again" {
-  let start = Model { text: "", parts: [], typed: Map.new() }
-  let (m1, _) = update(start, Streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Name\"}}]"))
-  let (m2, _) = update(m1, Typed(7, "Kim"))
-  let (m3, _) = update(m2, Began)
-  let (m4, _) = update(m3, Streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Your"))
-  assert_eq(m4.parts, [Ask(id: 7, label: "Your")])
-  assert_eq(m4.typed.get(7), Some("Kim"))
+test "what was typed stays with its part as the page is sent again" with Dom {
+  let answer = Answer.new().streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Name\"}}]")
+  let page = browser.trial(answer, view, fn(a, _) { a }, "/").fill("Name", "Kim")
+  let again = page.value().sent(Sent { chunk: None }).streamed("[{\"type\": \"Ask\", \"value\": {\"id\": 7, \"label\": \"Your")
+  assert_eq(again.parts, [Ask(id: 7, label: "Your")])
+  assert_eq(again.typed.get(7), Some("Kim"))
 }

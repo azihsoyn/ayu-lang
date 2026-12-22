@@ -1227,7 +1227,7 @@ fn declarations_agree_with_packages() {
         "import \"github.com/x\"",
         "import \"github.com/someone/ayu-thing/sub\"",
         "import \"std/json\"\nstruct Todo derives Json { title: String, done: Bool }",
-        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\nfn update(n: Int, by: Int) -> Int = n + by\npub fn main() -> browser.App[Int, Int] with Dom = browser.app(0, update, view)",
+        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\npub fn main() -> browser.App[Int] with Dom = browser.page_app(0, view, fn(n, _) { n })",
         "import \"util\"\nimport \"util\"\nfn twice() = 1",
         "import \"acct\"\nenum Plan { Mine }\nstruct Token { u: Int }\nstruct Card = acct.Account pick(id, plan, token, f) derives Show\nstruct Small = acct.View pick(plan) partial\nstruct Two = acct.Mine[Int] pick(id)",
         "import \"acct\"\nstruct C = acct.Account pick(id, hash)",
@@ -1770,7 +1770,7 @@ fn bodies_agree_on_edge_cases() {
         "fn f() -> String = \"u ${()}\"",
         "fn f(n: Int) -> String = \"${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} \"",
         // an app is started only by a page's `main`
-        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"a\")\nfn update(n: Int, by: Int) -> Int = n + by\nfn main() with Stdio, Dom { let _ = browser.app(0, update, view) }",
+        "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"a\")\nfn main() with Stdio, Dom { let _ = browser.page_app(0, view, fn(n, _) { n }) }",
         // errors and `?`
         "fn f(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }\nfn g(n: Int) -> Result[Int, String] { let x = f(n)?\n Ok(x + f(x)?) }",
         "fn f(o: Option[Int]) -> Option[Int] = Some(o? + 1)",

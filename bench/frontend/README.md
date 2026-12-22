@@ -3,10 +3,10 @@
 The operations of [js-framework-benchmark](https://github.com/krausest/js-framework-benchmark)
 (keyed), as one Ayu app built two ways, and by hand in plain JavaScript:
 
-- `rows/`: the app built with `--vdom`: each message draws the page with `view` and
-  compares it with the last, as React and Elm do.
+- `rows/`: the app built with `--vdom`: each event draws the page with `view` and
+  compares it with the last, as React does.
 - `derived/`: the same source as `rows/`, built as a page is by default: the compiler
-  works out from `update` and `view` what each message changes (SPEC §10.4).
+  writes code that changes the page from one value to the next (SPEC §10.4).
 - `vanilla/`: plain DOM operations, the floor.
 
 ```sh

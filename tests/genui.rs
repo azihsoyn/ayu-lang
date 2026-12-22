@@ -79,7 +79,9 @@ stream(JSON.stringify([note(3, "Tell me more"), ask(7, "Your name")]), () => {
   const now = find(mount, "input");
   if (now !== field || now.value !== "Kim") kept = false;
 });
-console.log(`${inputsMade} input, kept: ${kept}, value: ${field.value} | ${app.html()}`);
+// (What is in the page: one updated by its own code keeps no copy of it.)
+const shown = (n) => n.tag ? `<${n.tag}>${n.childNodes.map(shown).join("")}</${n.tag}>` : n.data;
+console.log(`${inputsMade} input, kept: ${kept}, value: ${field.value} | ${mount.childNodes.map(shown).join("")}`);
 "#,
     )
     .unwrap();
@@ -89,7 +91,7 @@ console.log(`${inputsMade} input, kept: ${kept}, value: ${field.value} | ${app.h
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&node.stdout).trim(),
-        r#"1 input, kept: true, value: Kim | <div><p>Tell me more</p><label>Your name<input value="Kim" oninput="0"></input></label></div>"#,
+        r#"1 input, kept: true, value: Kim | <div><section><p>Tell me more</p></section><section><label>Your name<input></input></label></section></div>"#,
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );

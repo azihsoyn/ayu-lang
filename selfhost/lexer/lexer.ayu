@@ -1124,13 +1124,15 @@ fn reference(src: String, b: Bytes, m: Mk) -> Result[(Int, Mk), LexError] {
 fn preformatted(tags: Array[String]) -> Bool = tags.contains("pre") || tags.contains("textarea")
 
 // Text as markup shows it: whitespace that holds a line break at either end
-// is dropped, so indenting markup changes nothing.
-fn trim_text(t: Bytes, exact: Bool) -> Bytes {
+// is dropped, so indenting markup changes nothing, and so is any right inside
+// the braces of a body (`first` after its `{`, `last` before its `}`), so
+// writing a body on one line changes nothing either.
+fn trim_text(t: Bytes, exact: Bool, first: Bool, last: Bool) -> Bytes {
   if exact {
     return t
   }
   var from = 0
-  var newline = false
+  var newline = first
   while from < t.len() && is_space(t.at(from)) {
     newline = newline || t.at(from) == 10
     from = from + 1
@@ -1139,7 +1141,7 @@ fn trim_text(t: Bytes, exact: Bool) -> Bytes {
     from = 0
   }
   var to = t.len()
-  newline = false
+  newline = last
   while to > from && is_space(t.at(to - 1)) {
     newline = newline || t.at(to - 1) == 10
     to = to - 1
@@ -1193,7 +1195,12 @@ fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
       m = advance(b, m, n)
     }
   }
-  let shown = trim_text(text, preformatted(m.tags))
+  let first = match last_tok(m.out) {
+    Mark(kind) => kind == "body_open",
+    _ => false,
+  }
+  let last = here != content_mark() && at(b, m.i) == code('}')
+  let shown = trim_text(text, preformatted(m.tags), first, last)
   if shown.len() > 0 {
     return Ok(emit(m, Content(text_of(shown)), line, col, start))
   }

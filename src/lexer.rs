@@ -555,8 +555,10 @@ fn preformatted(tags: &[String]) -> bool {
 }
 
 /// Text as markup shows it: whitespace that holds a line break at either
-/// end is dropped, so indenting markup changes nothing.
-fn trim_text(text: &str, exact: bool) -> &str {
+/// end is dropped, so indenting markup changes nothing, and so is any right
+/// inside the braces of a body (`first` after its `{`, `last` before its
+/// `}`), so writing a body on one line changes nothing either.
+fn trim_text(text: &str, exact: bool, first: bool, last: bool) -> &str {
     if exact {
         return text;
     }
@@ -564,11 +566,11 @@ fn trim_text(text: &str, exact: bool) -> &str {
     let space = |c: char| c.is_ascii_whitespace();
     let mut t = text;
     let lead = t.len() - t.trim_start_matches(space).len();
-    if t[..lead].contains('\n') {
+    if first || t[..lead].contains('\n') {
         t = &t[lead..];
     }
     let trail = t.len() - t.trim_end_matches(space).len();
-    if t[t.len() - trail..].contains('\n') {
+    if last || t[t.len() - trail..].contains('\n') {
         t = &t[..t.len() - trail];
     }
     t
@@ -613,7 +615,9 @@ fn markup_content(
         text.push(ch);
         at.advance(ch.len_utf8());
     }
-    let shown = trim_text(&text, preformatted(tags));
+    let first = matches!(out.last(), Some(t) if t.tok == Tok::BodyOpen);
+    let last = here != mark::CONTENT && at.rest().first() == Some(&b'}');
+    let shown = trim_text(&text, preformatted(tags), first, last);
     if !shown.is_empty() {
         let shown = shown.to_string();
         at.push(out, Tok::Text(shown), span, start);

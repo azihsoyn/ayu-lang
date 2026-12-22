@@ -5250,8 +5250,10 @@ pub fn main() with Stdio {
 - **Text** is text: `{`, `}` and a `$` before anything but `{`, `if`, `for` or `match`
   are written as they are. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;` and `&#digits;`
   are the references; `<` in text is written `&lt;`. Whitespace with a line break at
-  either end of a run of text is dropped, so indenting markup changes nothing; in `<pre>`
-  and `<textarea>` text is kept as written.
+  either end of a run of text is dropped, so indenting markup changes nothing, and so is
+  whitespace right inside the braces of a body: `$if new { <b>new</b> }` holds the element
+  alone, as it does over three lines. A space that belongs to the page is written outside
+  the braces, or as `${" "}`. In `<pre>` and `<textarea>` text is kept as written.
 - **Values.** In content, `${...}` takes a `String` (escaped), an `Int`, an `Html[M]` or
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when

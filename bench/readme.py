@@ -15,6 +15,9 @@ the newest file of that kind fills it. The opening line may keep some of the
 rows and columns, in its own order:
 
     <!-- bench programs rows=fib,trees entrants=ayu,rust,go -->
+
+and `form=ratio` makes a table of Ayu next to the second entrant, how many
+times faster or slower, from the fastest row to the slowest.
 """
 
 import argparse
@@ -29,7 +32,7 @@ sys.path.insert(0, str(HERE))
 from results import newest  # noqa: E402 (bench/results.py)
 from tables import header, row  # noqa: E402 (bench/tables.py)
 
-PAGES = [ROOT / "README.md", HERE / "README.md"]
+PAGES = [ROOT / "README.md", HERE / "README.md", HERE / "ROADMAP.md"]
 
 SECTION = re.compile(r"(<!-- bench (?P<spec>[^>]*?) -->\n)(?P<body>.*?)(<!-- /bench -->)", re.S)
 
@@ -50,10 +53,13 @@ def table(spec):
     if "rows" in picked:
         by_id = {b["id"]: b for b in benchmarks}
         benchmarks = [by_id[i] for i in picked["rows"].split(",") if i in by_id]
-    lines = [header([e["name"] for e in entrants])]
-    for b in benchmarks:
-        ns = {t["in"]: t["median_ns"] for t in b["times"] if "median_ns" in t}
-        lines.append(row(b["id"], [ns[e["id"]] / 1e6 if e["id"] in ns else None for e in entrants]))
+    if picked.get("form") == "ratio":
+        lines = ratio(benchmarks, entrants)
+    else:
+        lines = [header([e["name"] for e in entrants])]
+        for b in benchmarks:
+            ns = {t["in"]: t["median_ns"] for t in b["times"] if "median_ns" in t}
+            lines.append(row(b["id"], [ns[e["id"]] / 1e6 if e["id"] in ns else None for e in entrants]))
     rounds = found["rounds"]
     lines.append("")
     lines.append(
@@ -62,6 +68,24 @@ def table(spec):
         f"([{found['date']}-{kind}-{found['commit'][:8]}.json](bench/results/{found['date']}-{kind}-{found['commit'][:8]}.json))."
     )
     return "\n".join(lines) + "\n"
+
+
+def ratio(benchmarks, entrants):
+    """The lines of a table of the first entrant next to the second."""
+    first, second = entrants[0], entrants[1]
+    rows = []
+    for b in benchmarks:
+        ns = {t["in"]: t["median_ns"] for t in b["times"] if "median_ns" in t}
+        if first["id"] in ns and second["id"] in ns:
+            rows.append((ns[first["id"]] / ns[second["id"]], b["id"], ns[first["id"]], ns[second["id"]]))
+    lines = [
+        f"| benchmark | {first['name']} | {second['name']} | next to {second['name']} |",
+        "| --- | ---: | ---: | --- |",
+    ]
+    for times, name, a, b in sorted(rows):
+        how = f"{1 / times:.1f}x faster" if times < 1 else f"{times:.1f}x slower"
+        lines.append(f"| `{name}` | {a / 1e6:.1f} ms | {b / 1e6:.1f} ms | {how} |")
+    return lines
 
 
 def written(text, page):

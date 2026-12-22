@@ -14,26 +14,31 @@ Three parts:
   written alongside Ayu, so they cannot carry a claim of being fast on their own.
 - **A check in CI that a change makes nothing slower** *(planned)*: see below.
 
-Where the rows stood on 2026-12-20 (main at c9e3b736, an arm64 laptop, the median of three
-rounds of 15 runs; Rust with mimalloc, link-time optimization and one codegen unit, as
+Where the rows stand (Rust with mimalloc, link-time optimization and one codegen unit, as
 [NOTES.md](NOTES.md) says, which is faster than what earlier tables here compared with):
+
+<!-- bench programs entrants=ayu,rust form=ratio -->
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `arrays` | 3.9 ms | 4.5 ms | 1.2x faster |
-| `strings` | 2.7 ms | 2.4 ms | 1.1x slower |
-| `csvcheck` | 11.6 ms | 10.3 ms | 1.1x slower |
-| `trees` | 75.2 ms | 61.5 ms | 1.2x slower |
-| `topk` | 15.9 ms | 12.3 ms | 1.3x slower |
-| `words` | 3.0 ms | 2.1 ms | 1.4x slower |
-| `maps` | 4.1 ms | 2.8 ms | 1.5x slower |
-| `sha256` | 14.6 ms | 9.6 ms | 1.5x slower |
-| `sieve` | 4.1 ms | 2.6 ms | 1.6x slower |
-| `fib` | 83.2 ms | 52.6 ms | 1.6x slower |
-| `collatz` | 142.8 ms | 89.9 ms | 1.6x slower |
-| `lists` | 25.6 ms | 15.1 ms | 1.7x slower |
-| `routes` | 5.1 ms | 3.0 ms | 1.7x slower |
-| `results` | 2.4 ms | 1.2 ms | 2.0x slower |
+| `arrays` | 3.7 ms | 4.9 ms | 1.3x faster |
+| `trees` | 69.3 ms | 66.7 ms | 1.0x slower |
+| `strings` | 2.6 ms | 2.5 ms | 1.1x slower |
+| `csvcheck` | 11.7 ms | 11.0 ms | 1.1x slower |
+| `collatz` | 120.3 ms | 94.7 ms | 1.3x slower |
+| `results` | 1.6 ms | 1.2 ms | 1.3x slower |
+| `topk` | 17.4 ms | 13.4 ms | 1.3x slower |
+| `words` | 3.0 ms | 2.3 ms | 1.3x slower |
+| `maps` | 4.3 ms | 3.0 ms | 1.4x slower |
+| `sha256` | 15.4 ms | 10.3 ms | 1.5x slower |
+| `fib` | 84.1 ms | 56.1 ms | 1.5x slower |
+| `sieve` | 4.6 ms | 2.9 ms | 1.6x slower |
+| `lists` | 25.5 ms | 16.2 ms | 1.6x slower |
+| `routes` | 5.2 ms | 3.3 ms | 1.6x slower |
+
+Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-programs-5202bffa.json](results/2026-12-22-programs-5202bffa.json)).
+
+<!-- /bench -->
 
 Above 1.5x, and what is known of why:
 
@@ -42,19 +47,20 @@ Above 1.5x, and what is known of why:
   are being tried. Rust took 35.5 ms with the system's allocator, which hid all this.
 - **`sieve`**: not looked into yet. Rust took 4.4 ms before it was built with link-time
   optimization and one codegen unit.
-- **`collatz` and `results`**: the machine code Cranelift (wasmtime's compiler) makes,
-  next to LLVM's. Cranelift keeps a multiply where LLVM finds one shift and add. It
-  loads a 64-bit constant again for each use inside a loop, where LLVM loads it once.
-  It cannot see that `digit`'s `0 <= d <= 9` always holds there. Ayu's Wasm can do
-  little more about these. How the milestone counts such rows is still to be decided.
+- **`collatz` and `results`** are below 1.5x since 2026-12-22. `collatz` went from 1.6x
+  to 1.3x when greent's Cranelift tested a bit with one `tst` again and checked an
+  add's overflow with the add (#1391). `results` went from 2.0x to 1.3x when a 64-bit
+  constant came to be made once before a loop, not at each use inside it (#1397).
+  What is left in both is the machine code Cranelift makes next to LLVM's: it keeps a
+  multiply where LLVM finds one shift and add, and cannot see that `digit`'s
+  `0 <= d <= 9` always holds there.
 - **`sha256`**: not the bounds checks. Tried on 2026-12-12: with the round constants and
   the state as array literals, and one call of `absorb`, the range analysis follows
   their lengths and 25 of `absorb`'s 29 checks go. The time is the same (15.6 ms against
   15.5 ms, alternated), since a check that never fails is predicted and is not on the
   path the rounds wait on. So following lengths through results was not built. The
   round loop's Wasm is what Rust's is, with words in `Int` cut by a mask where Rust
-  has `u32`. What is left is in the machine code Cranelift makes of it, as for
-  `collatz`.
+  has `u32`. What is left is in the machine code Cranelift makes of it.
 - **`routes`**: splitting the path, the request remade for each route tried, and the
   allocation and freeing of parameters. These come from how `std/http` uses one
   request. A radix tree like httprouter's was tried and gained nothing: the byte

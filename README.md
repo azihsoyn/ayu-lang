@@ -141,22 +141,24 @@ laptop (less is faster, the fastest in bold; Rust with LTO and mimalloc):
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: |
-| `trees` | allocating and freeing | 75.2 | **61.5** | 89.0 |
-| `csvcheck` | 100,000 CSV rows checked | 11.6 | 10.3 | **8.3** |
-| `strings` | building and splitting text | 2.7 | **2.4** | 3.3 |
-| `lists` | a linked list mapped, filtered, reversed | 25.6 | **15.1** | 29.9 |
-| `arrays` | arrays built, mapped, filtered | **3.9** | 4.5 | 12.5 |
-| `words` | words counted in a map | 3.0 | **2.1** | 2.7 |
-| `maps` | a map of numbers | 4.1 | **2.8** | **2.7** |
-| `fib` | function calls | 83.2 | **52.6** | 78.1 |
-| `sha256` | bit operations | 14.6 | **9.6** |  |
-| `routes` | an HTTP router, 203 routes | 5.1 | **3.0** |  |
-| `results` | errors passed up with `?` | 2.4 | **1.2** | 3.5 |
+| `trees` | allocating and freeing | **69.3** | **66.7** | 95.7 |
+| `csvcheck` | 100,000 CSV rows checked | 11.7 | 11.0 | **8.7** |
+| `strings` | building and splitting text | 2.6 | **2.5** | 3.6 |
+| `lists` | a linked list mapped, filtered, reversed | 25.5 | **16.2** | 32.3 |
+| `arrays` | arrays built, mapped, filtered | **3.7** | 4.9 | 12.2 |
+| `words` | words counted in a map | 3.0 | **2.3** | 2.9 |
+| `maps` | a map of numbers | 4.3 | 3.0 | **2.8** |
+| `fib` | function calls | 84.1 | **56.1** | 84.7 |
+| `sha256` | bit operations | 15.4 | **10.3** |  |
+| `routes` | an HTTP router, 203 routes | 5.2 | **3.3** |  |
+| `results` | errors passed up with `?` | 1.6 | **1.2** | 3.6 |
+
+Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-programs-5202bffa.json](bench/results/2026-12-22-programs-5202bffa.json)).
 
 <!-- /bench -->
 
-Rust is the fastest in most of them, and Ayu is within about 1.5x of it in most: passing
-errors up takes twice as long, linked lists and the router 1.7 times. The milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
+Rust is the fastest in most of them, and Ayu is within about 1.5x of it in most: linked
+lists and the router take 1.6 times as long. The milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)
 says where each stands and why.
 
 Reading JSON takes less time than `serde_json` on ten of eleven files and more on one,

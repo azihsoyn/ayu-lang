@@ -32,6 +32,7 @@ fn the_minified_runtimes_are_made_from_this_runtime() {
     let head = ayu::web::made_from(ayu::web::RUNTIME);
     for (name, min) in [
         ("ayu.min.js", ayu::web::RUNTIME_MIN),
+        ("ayu.nojobs.min.js", ayu::web::RUNTIME_NO_JOBS_MIN),
         ("ayu.lean.min.js", ayu::web::RUNTIME_LEAN_MIN),
     ] {
         assert!(

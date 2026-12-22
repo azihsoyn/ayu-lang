@@ -1397,6 +1397,28 @@ fn an_app_that_asks_for_something_or_listens_gets_the_whole_runtime() {
     );
 }
 
+// What runs a job, its tasks and its calls is a fifth of the runtime: only a
+// page that starts one loads it. (`wasi_thread_start` is how a task begins.)
+#[test]
+fn only_an_app_that_runs_a_job_gets_what_runs_them() {
+    let asks = runtime_written(
+        "no-job",
+        &counter_with("browser.after(5, M.tick)", "", "", ""),
+    );
+    assert!(asks.contains("setInterval") && !asks.contains("wasi_thread_start"));
+    let job = "fn one() -> Int = 1\nfn got(m: M, _n: Int) -> M = m";
+    for (label, up) in [
+        ("job", "browser.run(one, got)"),
+        ("job-value", "let f = browser.run\n    f(one, got)"),
+    ] {
+        let js = runtime_written(label, &counter_with(up, "", "", job));
+        assert!(
+            js.contains("wasi_thread_start") && js.contains("setInterval"),
+            "{label}: the app was given a runtime without jobs"
+        );
+    }
+}
+
 /// Parts whose `view` works out lists before its markup: at the root, in a
 /// part placed once, in one a `match` shows or not, and in each element of
 /// a list; a list read by a `$for`, whole, sorted, by a window and by folds;

@@ -222,10 +222,12 @@ export async function start(source, mount, options = {}) {
         waits.set(id, () => clearTimeout(timer));
         continue;
       }
+      // ayu:jobs {
       if (kind === "run") {
         run(text, bytes);
         continue;
       }
+      // ayu:jobs }
       if (kind === "cancel") {
         waits.get(text)?.();
         waits.delete(text);
@@ -253,6 +255,7 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // ayu:full {
+  // ayu:jobs {
   // Runs a job (`browser.run`), the function value at `job`, which waits at
   // each call it makes, while the page goes on. What it gives is handed back
   // as handler -9, its number, with `unpark`. Where the browser cannot wait
@@ -276,6 +279,7 @@ export async function start(source, mount, options = {}) {
     const failure = explain(module, instance);
     told(failure ? new AyuFailure(failure) : e).then(onFailure);
   };
+  // ayu:jobs }
   // How to stop each timer and call the app waits for (`browser.Request`), by
   // its number.
   const waits = new Map();
@@ -609,11 +613,11 @@ export async function load(
   const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
-  // ayu:full {
+  // ayu:jobs {
   host.exports = instance.exports;
   host.failed = (e) => view?.failed?.(e);
   host.ready();
-  // ayu:full }
+  // ayu:jobs }
   // A page built with `--debug` counts the elements it copies.
   if (view && instance.exports.ayu_copied) view.copied = instance.exports.ayu_copied;
   setDebug(instance, debug);
@@ -870,14 +874,14 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         const what = str(kind);
-        // ayu:full {
+        // ayu:jobs {
         // A job to run, which `park` holds.
         if (what === "run") {
           view?.emitted?.push([what, str(text), parked]);
           parked = 0;
           return;
         }
-        // ayu:full }
+        // ayu:jobs }
         if (view) view.emitted?.push([what, str(text)]);
       },
       // Bytes as they are, copied out (a `Bytes`: its length at offset 0,
@@ -994,16 +998,16 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       scale_stop: () => {},
     },
   };
-  // ayu:full {
+  // ayu:jobs {
   if (view) view.park = imports["ayu:dom"].park;
   taskImports(host, imports);
   imports["ayu:net"] = netImports(host);
-  // ayu:full }
+  // ayu:jobs }
   host.imports = imports;
   return host;
 }
 
-// ayu:full {
+// ayu:jobs {
 /** Whether this browser can wait for a promise inside a module (JSPI). */
 const canWait = () => typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
 
@@ -1274,7 +1278,7 @@ function netImports(host) {
     },
   };
 }
-// ayu:full }
+// ayu:jobs }
 
 // ------------------------------------------------------------ the document
 

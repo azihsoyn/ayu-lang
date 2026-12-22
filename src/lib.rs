@@ -73,6 +73,8 @@ pub mod pii_mark;
 pub mod procs;
 pub mod prune;
 pub mod range;
+#[cfg(feature = "run")]
+pub mod record_key;
 pub mod region;
 #[cfg(feature = "run")]
 pub mod replay;

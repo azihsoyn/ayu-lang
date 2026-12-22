@@ -118,7 +118,9 @@ fn given_for(recorded: &Outcome, given: &Outcome) -> String {
         crate::replay::sha256(&given.bytes),
         given.bytes.len()
     );
-    if given.error.is_none() && fingerprint.as_bytes() == recorded.bytes.as_slice() {
+    if given.error.is_none()
+        && fingerprint.as_bytes() == crate::replay::fingerprint(&recorded.bytes)
+    {
         "(given, the recorded value)".to_string()
     } else {
         "(given, not the recorded value)".to_string()

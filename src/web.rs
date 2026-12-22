@@ -69,6 +69,18 @@ const SUPPORTED_FUNCS: &[(&str, &str)] = &[
     ("ayu:net", "take"),
 ];
 
+/// What a page supplies to its jobs (`browser.run`), in which tasks take
+/// turns where they wait (a build with `codegen::Options::page`).
+const IN_JOBS: &[(&str, &str)] = &[
+    ("ayu:clock", "sleep"),
+    ("ayu:clock", "deadline"),
+    ("ayu:clock", "passed"),
+    ("wasi", "thread-spawn"),
+    (crate::codegen::SCHED_MODULE, "wait"),
+    (crate::codegen::SCHED_MODULE, "notify"),
+    (crate::codegen::SCHED_MODULE, "idle"),
+];
+
 /// Whether a page supplies `effect`, or part of it (the clock's readings).
 /// Not `Net`: only `http.client()` works there, and only in a job.
 pub fn page_has(effect: crate::effects::Effect) -> bool {
@@ -123,9 +135,12 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
             {
                 continue;
             }
+            if runs_jobs && IN_JOBS.contains(&(import.module, import.name)) {
+                continue;
+            }
             if (import.module, import.name) == ("ayu:clock", "sleep") {
                 return Err(
-                    "this program cannot run in a browser: it calls sleep, which would stop the page".to_string(),
+                    "this program cannot run in a browser: it calls sleep, which a page does only in a job that an event starts with `browser.run`".to_string(),
                 );
             }
             let why = match crate::effects::Effect::ALL

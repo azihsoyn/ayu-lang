@@ -1,4 +1,6 @@
 /target
 *.wasm
 *.ayurec
+# Recordings of made-up data only, which tools/recordings/check.py checks.
+!/recordings/*/run.ayurec
 *-web/

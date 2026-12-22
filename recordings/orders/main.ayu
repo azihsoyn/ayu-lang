@@ -1,0 +1,45 @@
+// Orders, read from the files beside this one (made-up data), summed up.
+// Its recorded run (run.ayurec) is replayed on each change to the standard
+// packages it uses (tools/certificate/certificate.sh).
+
+import "std/csv"
+import "std/json"
+
+struct Order derives Show, Json {
+  id: Int
+  item: String
+  qty: Int
+  price: Int
+}
+
+fn orders(text: String) -> Result[Array[Order], json.Error] = json.read(text)
+
+fn total(os: Array[Order]) -> Int = os.fold(0, fn(sum: Int, o: Order) -> Int { sum + o.qty * o.price })
+
+pub fn main() with Stdio, Fs {
+  match read_file("orders.json") {
+    Err(e) => print("orders.json unreadable: ${e}")
+    Ok(text) => match orders(text) {
+      Err(e) => print("orders.json not read: ${e}")
+      Ok(os) => {
+        print("${os.len()} orders, total ${total(os)}")
+        for o in os {
+          print("  #${o.id} ${o.qty} x ${o.item} at ${o.price}")
+        }
+        print(json.write(os))
+      }
+    }
+  }
+  match read_file("stock.csv") {
+    Err(e) => print("stock.csv unreadable: ${e}")
+    Ok(text) => match csv.parse(text) {
+      Err(e) => print("stock.csv not read: ${e}")
+      Ok(rows) => {
+        print("${rows.len()} rows of stock")
+        for row in rows {
+          print("  ${row.join(" | ")}")
+        }
+      }
+    }
+  }
+}

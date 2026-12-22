@@ -36,7 +36,7 @@ jobs:
           echo "base=$base" >> "$GITHUB_OUTPUT"
           files=$(git diff --name-only "$base" HEAD)
           # The certificate's own files too, so a change to it shows its work.
-          if printf '%s\n' "$files" | grep -qE '^(src/std/|bench/|tools/certificate/|\.github/workflows/certificate\.yml$)'; then
+          if printf '%s\n' "$files" | grep -qE '^(src/std/|bench/|recordings/|tools/certificate/|tools/recordings/|\.github/workflows/certificate\.yml$)'; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -83,6 +83,10 @@ jobs:
         run: |
           python3 tools/certificate/programs.py "$RUNNER_TEMP/ayu-old" "$PWD/target/release/ayu" \
             | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Recorded runs replayed on the new version
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          AYU="$PWD/target/release/ayu" sh tools/recordings/replay.sh | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Speed before and after
         if: steps.changed.outputs.run == 'true'
         # The two modules of each benchmark run in turn, so the runner's other

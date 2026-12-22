@@ -418,6 +418,14 @@ pg.select((o.customer_id, pg.count(), pg.count().filter(o.total.gt(100)))).from(
 // count(*) filter (where "o"."total" > $1)
 ```
 
+**An aggregate of rows in an order**, as one that puts them together has them, says it by
+`order_by`, before its `filter`:
+
+```ayu fragment
+pg.string_agg(o.note, ", ").order_by(o.id.asc())
+// string_agg("o"."note", $1 order by "o"."id")
+```
+
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:
 
@@ -486,9 +494,8 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `search` of a `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
-with one in it, `filter` and `exclude` of a window,
-and other databases' packages.
+Not there yet: `lateral`, `where` of an `on conflict`, `extract`, `within group`, `grouping
+sets`, `merge`, the operators of JSON and of arrays, and other databases' packages.
 
 ## pggen
 

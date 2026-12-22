@@ -47,6 +47,7 @@ impl Drop for Program {
 
 const TABLES: &str = r#"import "pg"
 import "std/db"
+import "std/json"
 
 @database("billing")
 struct Billing derives Database {}
@@ -490,6 +491,7 @@ fn statements_run_by_postgres() {
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
             "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "in an order 1=none, 50% off, none/[40,20] 2=none/none, not an aggregate true, after a filter true",
             "right [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4))], full [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4)), (Some(3), None)], cross 12, unsaid true",
             "newest of each [(1, 3), (2, 4)], of 2, largest [(\"big\", 40), (\"middle\", 20), (\"small\", 5)], of two [2, 1, 4], another order true",
             "grouped the same true, distinct [\"small\", \"middle\", \"big\"], groups 3",
@@ -659,6 +661,13 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let by_two = pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).order_by(o.customer_id.asc()).order_by(o.note.asc()).order_by(o.id.asc()).rows(pool)?
   // The order begins with another column.
   let refused = newest.order_by(o.id.desc()).rows(pool).is_err()
+  // The notes and the totals of each customer's orders, in an order said by each.
+  let named = pg.coalesce(o.note, pg.lower("NONE"))
+  let joined = pg.select((o.customer_id, pg.string_agg(named, ", ").order_by(o.id.desc()), pg.jsonb_agg(o.total).order_by(o.total.desc()).filter(o.total.gt(10)))).from(o).group_by(o.customer_id).order_by(o.customer_id.asc()).rows(pool)?
+  let shown = joined.map(fn((id, notes, totals)) -> String { "${id}=${notes.unwrap_or("none")}/${totals.map(fn(j) { json.write(j) }).unwrap_or("none")}" }).join(" ")
+  let none = pg.select(pg.lower(c.plan).order_by(c.id.asc())).from(c).rows(pool).is_err()
+  let late = pg.select(pg.sum(o.total).filter(o.total.gt(1)).order_by(o.id.asc())).from(o).rows(pool).is_err()
+  print("in an order ${shown}, not an aggregate ${none}, after a filter ${late}")
   // The customers 1 to 3 beside the orders 3 to 5, of which there is no fifth.
   let two_on = o.id.same(c.id + pg.value(2))
   let sides = pg.select((c.id.optional(), o.id.optional())).from(c)

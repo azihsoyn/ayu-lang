@@ -1244,6 +1244,14 @@ pub opaque struct Expr[V] {
   sql: Sql
   // Which column it is, if it is only a column.
   column: Option[Place]
+  // What it calls, if it is only a call of an aggregate.
+  call: Option[Call]
+}
+
+// A call of an aggregate, without its last `)`, and whether it says an order already.
+struct Call {
+  open: Sql
+  ordered: Bool
 }
 
 // A column: its table, and its name there.
@@ -1262,7 +1270,23 @@ pub opaque struct Alias {
 
 /// `sql` as an expression whose value is a `V`, which nothing checks: for a
 /// library that writes statements.
-pub fn expr[V](sql: Sql) -> Expr[V] = Expr { sql: sql, column: None }
+pub fn expr[V](sql: Sql) -> Expr[V] = Expr { sql: sql, column: None, call: None }
+
+/// A call of the aggregate `name`, `string_agg(...)`, whose value is a `V`: as
+/// `expr(t"${name}(${args})")`, and `ordered` can say the order of its rows. (For a library
+/// that writes statements.)
+pub fn aggregate[V](name: Sql, args: Sql) -> Expr[V] = called_as(Call { open: t"${name}(${args}", ordered: false })
+
+fn called_as[V](call: Call) -> Expr[V] = Expr { sql: t"${call.open})", column: None, call: Some(call) }
+
+/// The aggregate `of` with its rows in an order, `string_agg("o"."note", $1 order by
+/// "o"."id")`, after what was said before. What is not made by `aggregate`, or has
+/// something after it, has the order after it too, which the database refuses. (For a
+/// library that writes statements.)
+pub fn ordered[V](of: Expr[V], by: Order) -> Expr[V] = match of.call {
+  Some(c) => called_as(Call { open: if c.ordered { t"${c.open}, ${by.sql}" } else { t"${c.open} order by ${by.sql}" }, ordered: true })
+  None => expr(t"${of.sql} order by ${by.sql}")
+}
 
 impl[V] Expr[V] {
   /// The expression's SQL.
@@ -1314,7 +1338,7 @@ pub fn table_of[D: Database, C](path: Array[String], columns: fn(Alias) -> C) ->
 }
 
 /// The column `name` of the table `of`. (For `derives Table`.)
-pub fn column[V](of: Alias, name: String) -> Expr[V] = Expr { sql: t"${of.name}.${ident(name)}", column: Some(Place { table: of, name: name }) }
+pub fn column[V](of: Alias, name: String) -> Expr[V] = Expr { sql: t"${of.name}.${ident(name)}", column: Some(Place { table: of, name: name }), call: None }
 
 /// The columns of a table of the database `D` in a statement, as `Order.as("o")`
 /// gives them: they say which table they are of. `derives Table` writes it for

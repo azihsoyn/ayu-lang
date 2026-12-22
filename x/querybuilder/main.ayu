@@ -702,3 +702,21 @@ test "a change by the rows of other tables" {
   // One that sets nothing is not sent.
   assert_eq(maybe_written(pg.update(o).set([]).from(c).where(theirs).sql()), "nothing")
 }
+
+test "an aggregate of rows in an order" {
+  let o = Order.as("o")
+  let is = fn(e: db.Expr[Option[String]]) -> String { written(e.sql()) }
+  let notes = pg.string_agg(o.note, ", ")
+  assert_eq(is(notes.order_by(o.id.asc())), "string_agg(o.note, $1 order by o.id) [', ']")
+  assert_eq(
+    is(notes.order_by(o.total.desc().nulls_last()).order_by(o.id.asc()).filter(o.total.gt(1)))
+    "string_agg(o.note, $1 order by o.total desc nulls last, o.id) filter (where o.total > $2) [', ', 1]"
+  )
+  // Never in the brackets of something else, where it would mean another thing: after
+  // them, the database refuses it.
+  let window = pg.partition_by(o.customer_id)
+  assert_eq(is(notes.over(window).order_by(o.id.asc())), "string_agg(o.note, $1) over (partition by o.customer_id) order by o.id [', ']")
+  assert_eq(is(notes.filter(o.total.gt(1)).order_by(o.id.asc())), "string_agg(o.note, $1) filter (where o.total > $2) order by o.id [', ', 1]")
+  assert_eq(written(pg.lower(pg.value("A")).order_by(o.id.asc()).sql()), "lower(cast($1 as text)) order by o.id ['A']")
+  assert_eq(written(pg.count().sql()), "count(*)")
+}

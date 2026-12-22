@@ -215,6 +215,22 @@ fn mistakes_do_not_compile() {
             "type String does not implement trait 'pg.Arg[Int]'",
         ),
         (
+            "the rows of an aggregate by a number",
+            of(
+                "Array[Int]",
+                "pg.select(pg.count().filter(o.total)).from(o).rows(pool)",
+            ),
+            "type mismatch: expected std/db.Expr[Bool], found std/db.Expr[Int]",
+        ),
+        (
+            "the place of a row in a search read as a number",
+            of(
+                "Array[Int]",
+                "pg.select(pg.search_mark(o.id, \"place\")).from(o).rows(pool)",
+            ),
+            "SearchOrder",
+        ),
+        (
             "queries of other rows put together",
             of(
                 "Array[Int]",
@@ -395,8 +411,11 @@ fn statements_run_by_postgres() {
             "first 10 10 10 10, last 5 5 5 5, third none none 40 40, of no row none 10 10 10",
             "notes none none 50% off none, emails [false, true, true]",
             "customers by their sum [(1, 1), (2, 2)], not in a where true",
+            "of all and over 10 [(1, 3, 2), (2, 1, 0)], over 10 so far none 20 60 60",
+            "but this row 65 55 35 70, but its equals too 5 5 5 70, but its equals 15 25 45 75, no frame said 10 20 40 75, but none 75 75 75 75",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
             "a loop [6, 7], with where it stopped 3 [false, false, true]",
+            "depth first [1, 2, 3, 4], breadth first [1, 2, 4, 3], in a loop [6, 7, 6]",
             "deleted [4], left 3",
             "every row 3",
             "there: nothing 0, updated 3=max, new 1",
@@ -461,6 +480,14 @@ fn trees(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let kept = stopped.select(tree.id).from(tree).where(db.not(looped)).order_by(tree.id.asc()).rows(pool)?
   let marks = stopped.select(looped).from(tree).order_by(looped.asc()).rows(pool)?
   print("a loop ${kept}, with where it stopped ${marks.len()} ${marks}")
+  // Each row before those under it, or each level before the next.
+  let (tree, recursive) = under(1)
+  let place = pg.search_mark(tree.id, "place")
+  let deep = recursive.search_depth_first_by(tree.id, set: place).select(tree.id).from(tree).order_by(place.asc()).rows(pool)?
+  let broad = recursive.search_breadth_first_by(tree.id, set: place).select(tree.id).from(tree).order_by(place.asc()).rows(pool)?
+  let (tree, recursive) = under(6)
+  let round = recursive.search_depth_first_by(tree.id, set: place).cycle(tree.id, set: looped, using: "path").select(tree.id).from(tree).order_by(place.asc()).rows(pool)?
+  print("depth first ${deep}, breadth first ${broad}, in a loop ${round}")
   let _ = pool.run(t"drop table ayu_qb_departments")?
   Ok(())
 }
@@ -501,6 +528,12 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let best = pg.select((o.customer_id, place)).from(o).group_by(o.customer_id).order_by(place.asc()).rows(pool)?
   let refused = pg.select(o.id).from(o).where(pg.row_number().over(by_id).eq(1)).rows(pool).is_err()
   print("customers by their sum ${best}, not in a where ${refused}")
+  let over_ten = o.total.gt(10)
+  let counts = pg.select((o.customer_id, pg.count(), pg.count().filter(over_ten))).from(o).group_by(o.customer_id).order_by(o.customer_id.asc()).rows(pool)?
+  let so_far = per_order(pool, pg.sum(o.total).filter(over_ten).over(by_id), fn(n) { n.map(fn(n: Decimal) -> String { "${n}" }).unwrap_or("none") })?
+  print("of all and over 10 ${counts}, over 10 so far ${so_far}")
+  let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
+  print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
   Ok(())
 }
 

@@ -469,6 +469,33 @@ test "functions over a window" {
   assert_eq(one(pg.first_value(o.id).over(near)), "first_value(o.id) over (order by o.total range between $1 preceding and o.id following) [5]")
 }
 
+test "an aggregate of some rows" {
+  let o = Order.as("o")
+  let large = pg.count().filter(o.total.gt(100))
+  assert_eq(written(large.sql()), "count(*) filter (where o.total > $1) [100]")
+  let by_id = pg.order_by(o.id.asc())
+  assert_eq(
+    written(pg.sum(o.total).filter(o.note.is_not_null().and(o.total.lt(9))).over(by_id).sql())
+    "sum(o.total) filter (where (o.note is not null and o.total < $1)) over (order by o.id) [9]"
+  )
+  assert_eq(
+    written(pg.select((o.customer_id, pg.count(), large)).from(o).group_by(o.customer_id).having(large.gt(1)).sql())
+    "select o.customer_id as c0, count(*) as c1, count(*) filter (where o.total > $1) as c2 from orders as o group by o.customer_id having ((count(*) filter (where o.total > $2) > $3)) [100, 100, 1]"
+  )
+}
+
+test "a frame without some of its rows" {
+  let o = Order.as("o")
+  let sum = fn(w: pg.Window) -> String { written(pg.sum(o.total).over(w).sql()) }
+  let all = pg.window().rows_between(pg.unbounded_preceding(), pg.unbounded_following())
+  assert_eq(sum(all.exclude_current_row()), "sum(o.total) over (rows between unbounded preceding and unbounded following exclude current row)")
+  assert_eq(sum(all.exclude_ties().exclude_group()), "sum(o.total) over (rows between unbounded preceding and unbounded following exclude group)")
+  assert_eq(sum(all.exclude_no_others()), "sum(o.total) over (rows between unbounded preceding and unbounded following exclude no others)")
+  // It is after the frame whenever it is said, and after the one there is when none is said.
+  assert_eq(sum(pg.window().exclude_ties().rows_between(pg.preceding(1), pg.current_row()).order_by(o.id.asc())), "sum(o.total) over (order by o.id rows between $1 preceding and current row exclude ties) [1]")
+  assert_eq(sum(pg.order_by(o.id.asc()).exclude_ties()), "sum(o.total) over (order by o.id range between unbounded preceding and current row exclude ties)")
+}
+
 test "the row before and after" {
   let o = Order.as("o")
   let c = Customer.as("c")
@@ -525,4 +552,15 @@ test "a loop in the data stops the query" {
   let looped = pg.cycle_mark(tree.id, "is_cycle")
   let found = recursive.cycle(tree.id, set: looped, using: "path").select(tree.name).from(tree).where(db.not(looped))
   assert(written(found.sql()).contains(") cycle id set is_cycle using path select tree.name as c0 from tree where ((not (tree.is_cycle))) [1]"))
+}
+
+test "the order of a walk down a tree" {
+  let (tree, recursive) = under(1)
+  let place = pg.search_mark(tree.id, "place")
+  let looped = pg.cycle_mark(tree.id, "is_cycle")
+  let deep = recursive.search_depth_first_by(tree.name, set: place)
+  assert(written(deep.select(tree.name).from(tree).order_by(place.asc()).sql()).contains(") search depth first by name set place select tree.name as c0 from tree order by tree.place [1]"))
+  // The last one said is the one it has, and `cycle` is after it.
+  let both = deep.search_breadth_first_by(tree.id, set: place).cycle(tree.id, set: looped, using: "path")
+  assert(written(both.select(tree.name).from(tree).sql()).contains(") search breadth first by id set place cycle id set is_cycle using path select tree.name"))
 }

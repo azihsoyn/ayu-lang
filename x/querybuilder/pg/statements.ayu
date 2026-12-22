@@ -64,7 +64,7 @@ impl With {
   pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true, withs: self.tables }
   /// A query that has itself as a table after them, as `pg.with_recursive`.
   pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](self, table: C, query: Q) -> Recursive = Recursive {
-    tables: self.tables, table: table.source(), query: query.part(),
+    tables: self.tables, table: table.source(), query: query.part(), search: t"",
   }
 }
 
@@ -79,16 +79,28 @@ impl With {
 pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](table: C, query: Q) -> Recursive =
   With { tables: [] }.with_recursive(table, query)
 
-/// What `with_recursive` gives: the query, before what may follow it, `cycle`.
+/// What `with_recursive` gives: the query, before what may follow it, `search` and `cycle`.
 pub opaque struct Recursive {
   tables: Array[db.Sql]
   table: db.Sql
   query: db.Sql
+  search: db.Sql
 }
 
 impl Recursive {
   // As it is written, with `after` after it.
-  fn then(self, after: db.Sql) -> With = With { tables: self.tables.push(db.recursive(self.table, self.query, after)) }
+  fn then(self, after: db.Sql) -> With = With { tables: self.tables.push(db.recursive(self.table, self.query, t"${self.search}${after}")) }
+  /// `search depth first by "id" set "place"`: a column by which the rows are in the order
+  /// of a walk down the tree, each row before those under it, and those beside each other by
+  /// `column`. `set` is `pg.search_mark(tree.id, "place")`, and the order is only there when
+  /// the query asks for it: `order_by(place.asc())`.
+  pub fn search_depth_first_by[V](self, column: db.Expr[V], *, set: db.Expr[SearchOrder]) -> Recursive =
+    self.searching(t" search depth first by ${name_of(column)} set ${name_of(set)}")
+  /// `search breadth first by "id" set "place"`: as `search_depth_first_by`, with the rows
+  /// of each level of the tree before those of the next.
+  pub fn search_breadth_first_by[V](self, column: db.Expr[V], *, set: db.Expr[SearchOrder]) -> Recursive =
+    self.searching(t" search breadth first by ${name_of(column)} set ${name_of(set)}")
+  fn searching(self, search: db.Sql) -> Recursive = Recursive { tables: self.tables, table: self.table, query: self.query, search: search }
   /// `cycle "id" set "is_cycle" using "path"`: it stops where a row has a `column` that a
   /// row before it on the way there had, as in a tree whose data has a loop. That row is
   /// in the rows once more, with `set` true; it is `false` in the others. `set` is
@@ -116,6 +128,13 @@ impl Recursive {
 /// The column `name` that `cycle` adds to the query whose column `beside` is: `set`,
 /// which is true in the row where it stopped.
 pub fn cycle_mark[V](beside: db.Expr[V], name: String) -> db.Expr[Bool] = db.next_to(beside, name)
+
+/// The place of a row in the order of a `search`. It stays in the database: a query is
+/// ordered by it.
+pub struct SearchOrder {}
+
+/// The column `name` that a `search` adds to the query whose column `beside` is: `set`.
+pub fn search_mark[V](beside: db.Expr[V], name: String) -> db.Expr[SearchOrder] = db.next_to(beside, name)
 
 // A column's name without its table's.
 fn name_of[V](column: db.Expr[V]) -> db.Sql = match column.column_name() {

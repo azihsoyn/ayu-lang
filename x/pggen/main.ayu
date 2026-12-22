@@ -436,14 +436,18 @@ fn base() -> String {
     "  fn arg(self) -> db.Sql"
     "  /// Its SQL, if it is given."
     "  fn part(self) -> Option[db.Sql]"
+    "  /// Its SQL, where nothing beside it says of which type a value is."
+    "  fn typed(self) -> db.Sql"
     "}"
     "impl[T] Arg[T] for db.Expr[T] {"
     "  fn arg(self) -> db.Sql = self.sql()"
     "  fn part(self) -> Option[db.Sql] = Some(self.sql())"
+    "  fn typed(self) -> db.Sql = self.sql()"
     "}"
     "impl Arg[Absent] for Absent {"
     "  fn arg(self) -> db.Sql = t\"\""
     "  fn part(self) -> Option[db.Sql] = None"
+    "  fn typed(self) -> db.Sql = t\"\""
     "}"
   ]
   let called = [
@@ -471,14 +475,22 @@ fn base() -> String {
   ]
   let args = [2, 3, 4, 5, 6].map(fn(n: Int) -> String { args_of(n, sent) })
   let values = sent.map(fn(t: String) -> String {
-    // Many functions take each of the three, so the database is told which it is.
-    let as_sql = match t {
-      "Date" => "cast(${hole("self")} as date)"
-      "DateTime" => "cast(${hole("self")} as timestamp)"
-      "Time" => "cast(${hole("self")} as timestamptz)"
-      _ => hole("self")
+    let name = match t {
+      "Bool" => "boolean"
+      "Int" => "bigint"
+      "Float" => "double precision"
+      "Decimal" => "numeric"
+      "String" => "text"
+      "Bytes" => "bytea"
+      "uuid.Uuid" => "uuid"
+      "Date" => "date"
+      "DateTime" => "timestamp"
+      _ => "timestamptz"
     }
-    "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n}"
+    let typed = "cast(${hole("self")} as ${name})"
+    // Many functions take each of the three, so the database is told which it is.
+    let as_sql = if ["Date", "DateTime", "Time"].contains(t) { typed } else { hole("self") }
+    "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}"
   })
   let never = all.map(fn(t: String) -> String { "impl[N] Nul[${t}, N, N] for ${t} {}" })
   head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).join("\n")

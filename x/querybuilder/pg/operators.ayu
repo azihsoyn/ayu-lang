@@ -2,7 +2,6 @@
 // as functions and are in no catalog (`coalesce`, `greatest`). What every database has and
 // needs no more than a column and a value (`eq`, `in`, `and`) is in `std/db`.
 import "std/db"
-import "std/uuid"
 
 // -------------------------------------------------------------- comparisons
 
@@ -72,24 +71,8 @@ impl[V: Number] Neg for db.Expr[V] {
   fn neg(self) -> db.Expr[V] = db.expr(t"(- ${self.sql()})")
 }
 
-/// A value of the program that is an expression by itself.
-pub trait Value {
-  /// Its SQL: a parameter, and the type it is.
-  fn typed(self) -> db.Sql
-}
-impl Value for Bool { fn typed(self) -> db.Sql = t"cast(${self} as boolean)" }
-impl Value for Int { fn typed(self) -> db.Sql = t"cast(${self} as bigint)" }
-impl Value for Float { fn typed(self) -> db.Sql = t"cast(${self} as double precision)" }
-impl Value for Decimal { fn typed(self) -> db.Sql = t"cast(${self} as numeric)" }
-impl Value for String { fn typed(self) -> db.Sql = t"cast(${self} as text)" }
-impl Value for Bytes { fn typed(self) -> db.Sql = t"cast(${self} as bytea)" }
-impl Value for uuid.Uuid { fn typed(self) -> db.Sql = t"cast(${self} as uuid)" }
-impl Value for Date { fn typed(self) -> db.Sql = t"cast(${self} as date)" }
-impl Value for DateTime { fn typed(self) -> db.Sql = t"cast(${self} as timestamp)" }
-impl Value for Time { fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)" }
-
 /// A value as an expression, always a parameter: `o.price * pg.value(2)`.
-pub fn value[V: Value](of: V) -> db.Expr[V] = db.expr(of.typed())
+pub fn value[V: Arg[V]](of: V) -> db.Expr[V] = db.expr(of.typed())
 
 // --------------------------------------------------------------------- null
 
@@ -125,6 +108,37 @@ pub fn greatest[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"greates
 
 /// `least`: the smallest of those that are not null.
 pub fn least[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"least(${of.several()})")
+
+// --------------------------------------------------------------------- case
+
+/// A `case` of which nothing is said yet.
+pub struct Case {}
+
+/// `case`: the value of the first condition that holds, in the order they are written:
+/// `pg.case().when(o.total.ge(100), then: "big").else("small")`. Each is a value or another
+/// expression, all of one type. To group by one, name it in a query and group that one
+/// (`.as("sized")`): Postgres does not see that two with values in them are the same.
+pub fn case() -> Case = Case {}
+
+impl Case {
+  /// `when condition then value`.
+  pub fn when[A: Arg[V], V: Nul[U, Never, N], U, N](self, condition: db.Expr[Bool], *, then: A) -> When[U, N] =
+    When { sql: t"case when ${condition.sql()} then ${then.typed()}" }
+}
+
+/// A `case` with a condition or more, whose values are `U`s. `N` says whether one may be null.
+pub struct When[U, N] { sql: db.Sql }
+
+impl[U, N] When[U, N] {
+  /// One more condition, for the rows of which none before it holds.
+  pub fn when[A: Arg[V], V: Nul[U, N, M], M](self, condition: db.Expr[Bool], *, then: A) -> When[U, M] =
+    When { sql: t"${self.sql} when ${condition.sql()} then ${then.typed()}" }
+  /// `else value end`: where no condition holds.
+  pub fn else[A: Arg[V], V: Nul[U, N, M], M: Done[U, Out], Out](self, value: A) -> db.Expr[Out] =
+    db.expr(t"${self.sql} else ${value.typed()} end")
+  /// `end` without an `else`: null where no condition holds.
+  pub fn end(self) -> db.Expr[Option[U]] = db.expr(t"${self.sql} end")
+}
 
 /// Where the nulls are in an order.
 pub trait Nulls {

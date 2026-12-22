@@ -121,54 +121,68 @@ pub trait Arg[T] {
   fn arg(self) -> db.Sql
   /// Its SQL, if it is given.
   fn part(self) -> Option[db.Sql]
+  /// Its SQL, where nothing beside it says of which type a value is.
+  fn typed(self) -> db.Sql
 }
 impl[T] Arg[T] for db.Expr[T] {
   fn arg(self) -> db.Sql = self.sql()
   fn part(self) -> Option[db.Sql] = Some(self.sql())
+  fn typed(self) -> db.Sql = self.sql()
 }
 impl Arg[Absent] for Absent {
   fn arg(self) -> db.Sql = t""
   fn part(self) -> Option[db.Sql] = None
+  fn typed(self) -> db.Sql = t""
 }
 impl Arg[Bool] for Bool {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as boolean)"
 }
 impl Arg[Int] for Int {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bigint)"
 }
 impl Arg[Float] for Float {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as double precision)"
 }
 impl Arg[Decimal] for Decimal {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as numeric)"
 }
 impl Arg[String] for String {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as text)"
 }
 impl Arg[Bytes] for Bytes {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bytea)"
 }
 impl Arg[uuid.Uuid] for uuid.Uuid {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as uuid)"
 }
 impl Arg[Date] for Date {
   fn arg(self) -> db.Sql = t"cast(${self} as date)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as date)")
+  fn typed(self) -> db.Sql = t"cast(${self} as date)"
 }
 impl Arg[DateTime] for DateTime {
   fn arg(self) -> db.Sql = t"cast(${self} as timestamp)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamp)")
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamp)"
 }
 impl Arg[Time] for Time {
   fn arg(self) -> db.Sql = t"cast(${self} as timestamptz)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamptz)")
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)"
 }
 
 /// One argument, or a tuple of two.

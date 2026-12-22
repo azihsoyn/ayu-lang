@@ -162,14 +162,18 @@ ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
 
 ```text
 ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]...
+                [--replay=<file.ayurec>]...
                                               (the evidence of a change, as Markdown for a
                                                review: its API [compat], its functions'
                                                behavior [diff --all --inputs, with the
                                                arguments its tests and each --from program's
-                                               pass], and its tests' results and work before
-                                               and after; never a test's output; the old
-                                               version as compat takes it; --strict: fails
-                                               if any of them differs)
+                                               pass], its tests' results and work before
+                                               and after, and the recordings beside it, in
+                                               its recordings/ and each --replay replayed on
+                                               the new version [replay --against]; never a
+                                               test's output or what a recording holds; the
+                                               old version as compat takes it; --strict:
+                                               fails if any of them differs)
 ```
 
 ## ayu caps

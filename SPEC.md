@@ -3373,13 +3373,18 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   evidence as Markdown for a review (`--json` for a tool): `ayu compat`; `ayu diff --all
   --inputs`, with the arguments the program's own tests pass and those of each
   `--from=<program>`, counting only the program's own functions (its standard packages
-  come with the compiler, not with the change); and `ayu test` on each version, each test's
-  result and output compared and its `work` before and after. The old version is the one
-  `ayu compat` takes by default. It never holds a test's output, only that it changed, as a
-  certificate is made to be shown in a pull request. It reports; `--strict` exits with 1
-  if a breaking change comes without its bump, a function behaves differently, or a test
-  that is in both versions changed its result or output. Replaying recordings, and this
-  repository's own certificate made with it, are to come.
+  come with the compiler, not with the change); `ayu test` on each version, each test's
+  result and output compared and its `work` before and after; and the recordings (`.ayurec`)
+  in the program's directory, in its `recordings/` and given with `--replay=<file>`, each
+  replayed on the new version (`ayu replay --against`, §12.8). The old version is the one
+  `ayu compat` takes by default. It never holds a test's output, only that it changed, and
+  of a recording only whether the outcome is the same or where it differs (from which line
+  of output, how many writes), never what the run printed or was given, as a certificate is
+  made to be shown in a pull request: a recording of a real run, kept out of the
+  repository, can be checked with `--replay` and the certificate still shown. It reports;
+  `--strict` exits with 1 if a breaking change comes without its bump, a function behaves
+  differently, a test that is in both versions changed its result or output, or a
+  recording's outcome differs. This repository's own certificate made with it is to come.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per
@@ -6562,7 +6567,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all] [--inputs [--from=<program>]...]` | How each function's behavior changed, proved with Z3; `--inputs` runs those not compared on generated inputs, and on the arguments recorded from the tests of each `--from` program (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
-| `ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]...` | The evidence of a change, for review: API, behavior and tests before and after (§7.1, the change certificate) |
+| `ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]... [--replay=<file.ayurec>]...` | The evidence of a change, for review: API, behavior, tests and recorded runs before and after (§7.1, the change certificate) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]] [--trace[=<file>]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
 | `ayu test --trace[=<file>]` | Write what the tests' runs did, for Perfetto (§12.7) |

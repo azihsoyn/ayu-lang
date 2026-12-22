@@ -46,7 +46,10 @@ fn a_change_is_certified_from_its_api_behavior_and_tests() {
     let v1 = r#"
 pub fn fee(x: Int) -> Int = x / 10
 fn twice(x: Int) -> Int = x + x
-pub fn main() with Stdio { print(fee(100) + twice(1)) }
+pub fn main() with Stdio {
+  print("token-out-1")
+  print(fee(100) + twice(1))
+}
 test "fees" {
   assert_eq(fee(20), 2)
 }
@@ -60,6 +63,14 @@ test "a secret in the output" with Stdio {
     git(&dir, &["add", "."]);
     git(&dir, &["commit", "-q", "-m", "first"]);
     git(&dir, &["tag", "v1.0.0"]);
+    // A run of it, recorded: replayed on the new version.
+    std::fs::create_dir_all(dir.join("recordings")).unwrap();
+    let recorded = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", "main.ayu", "--record=recordings/run.ayurec"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(recorded.status.success(), "{recorded:?}");
 
     // Nothing changed: the same, and --strict passes.
     let (code, out, err) = certificate(&dir, &["--strict"]);
@@ -73,13 +84,20 @@ test "a secret in the output" with Stdio {
         out.contains("\n### Tests (`ayu test`)\n\n2 with the same result and output, 0 changed.\n"),
         "{out}"
     );
+    assert!(
+        out.ends_with("- `recordings/run.ayurec`: the same outcome as recorded\n"),
+        "{out}"
+    );
 
     // A refactoring of `twice`, a change of `fee` past 1000, and a test whose
     // output changes.
     let v2 = r#"
 pub fn fee(x: Int) -> Int = if x >= 1000 { x / 10 - 1 } else { x / 10 }
 fn twice(x: Int) -> Int = 2 * x
-pub fn main() with Stdio { print(fee(100) + twice(1)) }
+pub fn main() with Stdio {
+  print("token-out-2")
+  print(fee(100) + twice(1))
+}
 test "fees" {
   assert_eq(fee(20), 2)
 }
@@ -94,6 +112,11 @@ test "a secret in the output" with Stdio {
     assert!(out.contains("It found differences, listed below."), "{out}");
     assert!(
         out.contains("- \"a secret in the output\": its output changed\n"),
+        "{out}"
+    );
+    // Where a recorded run differs, never what it printed.
+    assert!(
+        out.ends_with("- `recordings/run.ayurec`: the output differs from line 1\n"),
         "{out}"
     );
     // Never a test's output: a certificate goes in a pull request.
@@ -128,7 +151,12 @@ test "a secret in the output" with Stdio {
         ),
         "{out}"
     );
-    assert!(out.trim_end().ends_with(r#","differs":true}"#), "{out}");
+    assert!(
+        out.trim_end().ends_with(
+            r#","recordings":[{"recording":"recordings/run.ayurec","same":false,"summary":"the output differs from line 1"}],"differs":true}"#
+        ),
+        "{out}"
+    );
     assert!(!out.contains("token-"), "{out}");
 
     let (code, _, err) = certificate(&dir, &["no-such-rev"]);

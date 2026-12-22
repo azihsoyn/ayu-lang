@@ -564,3 +564,47 @@ test "the order of a walk down a tree" {
   let both = deep.search_breadth_first_by(tree.id, set: place).cycle(tree.id, set: looped, using: "path")
   assert(written(both.select(tree.name).from(tree).sql()).contains(") search breadth first by id set place cycle id set is_cycle using path select tree.name"))
 }
+
+test "operators" {
+  let o = Order.as("o")
+  let c = Customer.as("c")
+  let is = fn(e: db.Expr[Bool]) -> String { written(e.sql()) }
+  assert_eq(is(o.total.between(10, 20)), "o.total between $1 and $2 [10, 20]")
+  assert_eq(is(o.total.between(o.id, 20).and(o.note.between("a", "b"))), "(o.total between o.id and $1 and o.note between $2 and $3) [20, 'a', 'b']")
+  assert_eq(is(c.email.ilike(db.like_exact("50%") + "%")), "c.email ilike $1 ['50\\%%']")
+  assert_eq(is(o.note.is_distinct_from(c.plan.optional())), "o.note is distinct from c.plan")
+  assert_eq(is(o.note.is_not_distinct_from(pg.value("x").optional())), "o.note is not distinct from cast($1 as text) ['x']")
+}
+
+test "arithmetic keeps the order it is written in" {
+  let o = Order.as("o")
+  let n = fn(e: db.Expr[Int]) -> String { written(e.sql()) }
+  assert_eq(n(o.total * pg.value(2) + o.id), "((o.total * cast($1 as bigint)) + o.id) [2]")
+  assert_eq(n(o.total * (pg.value(2) - o.id)), "(o.total * (cast($1 as bigint) - o.id)) [2]")
+  // Never `--`, which begins a comment.
+  assert_eq(n(-(-o.total)), "(- (- o.total))")
+  let known = pg.sum(o.total) + pg.value(Decimal.from(1)).optional()
+  assert_eq(written(known.sql()), "(sum(o.total) + cast($1 as numeric)) ['1']")
+}
+
+test "what a null becomes" {
+  let o = Order.as("o")
+  let note: db.Expr[String] = pg.coalesce(o.note, "none")
+  assert_eq(written(note.sql()), "coalesce(o.note, $1) ['none']")
+  let either: db.Expr[Option[String]] = pg.coalesce(o.note, pg.nullif(o.note, ""))
+  assert_eq(written(either.sql()), "coalesce(o.note, nullif(o.note, $1)) ['']")
+  let some: db.Expr[Option[Int]] = pg.nullif(o.total, 0)
+  assert_eq(written(some.sql()), "nullif(o.total, $1) [0]")
+  // One that is there is enough for there to be a largest.
+  let most: db.Expr[Int] = pg.greatest((o.total, o.id.optional(), 3))
+  let least: db.Expr[Option[Int]] = pg.least((o.total.optional(), o.id.optional()))
+  assert_eq("${written(most.sql())} ${written(least.sql())}", "greatest(o.total, o.id, $1) [3] least(o.total, o.id)")
+}
+
+test "where the nulls are, and different values" {
+  let o = Order.as("o")
+  let all = pg.select((o.id, o.note)).from(o)
+  assert(written(all.order_by(o.note.desc().nulls_last()).order_by(o.id.asc().nulls_first()).sql()).ends_with("order by o.note desc nulls last, o.id nulls first"))
+  assert(written(all.union(all).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).sql()).ends_with(" order by 2 desc nulls last, 1"))
+  assert_eq(written(pg.count_distinct(o.customer_id).filter(o.total.gt(1)).sql()), "count(distinct o.customer_id) filter (where o.total > $1) [1]")
+}

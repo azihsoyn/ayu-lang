@@ -1,0 +1,150 @@
+// What Postgres has beside its functions: operators, and the expressions that are written
+// as functions and are in no catalog (`coalesce`, `greatest`). What every database has and
+// needs no more than a column and a value (`eq`, `in`, `and`) is in `std/db`.
+import "std/db"
+import "std/uuid"
+
+// -------------------------------------------------------------- comparisons
+
+/// What lies between two others: a number, a text, a date or a time.
+pub trait Between[A, B] {
+  /// `between low and high`, with both of them: `o.total.between(10, 20)`. Each is a value
+  /// or another expression. Of the moments of a day it takes the next midnight too, so for
+  /// those say `ge(start).and(at.lt(end))`.
+  fn between(self, low: A, high: B) -> db.Expr[Bool]
+}
+
+impl[V: Nul[U, Never, N], A: Arg[U], B: Arg[U], U, N] Between[A, B] for db.Expr[V] {
+  fn between(self, low: A, high: B) -> db.Expr[Bool] = db.expr(t"${self.sql()} between ${low.arg()} and ${high.arg()}")
+}
+
+/// Two expressions of one type, of which either may be null.
+pub trait Distinct[V] {
+  /// `is distinct from`: as `<>`, and a null is another value than any that is not, and the
+  /// same as a null. A column that is never null is compared as `o.id.optional()`, and a
+  /// value as `pg.value(1).optional()`.
+  fn is_distinct_from(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `is not distinct from`: as `=`, and two nulls are the same.
+  fn is_not_distinct_from(self, other: db.Expr[V]) -> db.Expr[Bool]
+}
+
+impl[V] Distinct[V] for db.Expr[V] {
+  fn is_distinct_from(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} is distinct from ${other.sql()}")
+  fn is_not_distinct_from(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} is not distinct from ${other.sql()}")
+}
+
+/// Text, which is searched in without regard to case.
+pub trait AnyCase {
+  /// `ilike`: as `like`, where a small letter and its capital are the same. What a person
+  /// typed goes through `db.like_exact`, as there.
+  fn ilike(self, pattern: String) -> db.Expr[Bool]
+}
+
+impl[V: db.Textual] AnyCase for db.Expr[V] {
+  fn ilike(self, pattern: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} ilike ${pattern}")
+}
+
+// --------------------------------------------------------------- arithmetic
+
+/// A type whose expressions are added, subtracted and multiplied: `o.price * o.quantity`.
+/// Both sides are of one type, so a value is `pg.value(2)`. Where one may be null the other
+/// is said to be, by `optional()`, and so is what they give. There is no `/`: SQL's own
+/// drops the fraction of whole numbers; `pg.div` and `pg.mod` say which part is meant.
+pub trait Number {}
+impl Number for Int {}
+impl Number for Float {}
+impl Number for Decimal {}
+impl[T: Number] Number for Option[T] {}
+
+impl[V: Number] Add for db.Expr[V] {
+  fn add(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} + ${other.sql()})")
+}
+
+impl[V: Number] Sub for db.Expr[V] {
+  fn sub(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} - ${other.sql()})")
+}
+
+impl[V: Number] Mul for db.Expr[V] {
+  fn mul(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} * ${other.sql()})")
+}
+
+impl[V: Number] Neg for db.Expr[V] {
+  fn neg(self) -> db.Expr[V] = db.expr(t"(- ${self.sql()})")
+}
+
+/// A value of the program that is an expression by itself.
+pub trait Value {
+  /// Its SQL: a parameter, and the type it is.
+  fn typed(self) -> db.Sql
+}
+impl Value for Bool { fn typed(self) -> db.Sql = t"cast(${self} as boolean)" }
+impl Value for Int { fn typed(self) -> db.Sql = t"cast(${self} as bigint)" }
+impl Value for Float { fn typed(self) -> db.Sql = t"cast(${self} as double precision)" }
+impl Value for Decimal { fn typed(self) -> db.Sql = t"cast(${self} as numeric)" }
+impl Value for String { fn typed(self) -> db.Sql = t"cast(${self} as text)" }
+impl Value for Bytes { fn typed(self) -> db.Sql = t"cast(${self} as bytea)" }
+impl Value for uuid.Uuid { fn typed(self) -> db.Sql = t"cast(${self} as uuid)" }
+impl Value for Date { fn typed(self) -> db.Sql = t"cast(${self} as date)" }
+impl Value for DateTime { fn typed(self) -> db.Sql = t"cast(${self} as timestamp)" }
+impl Value for Time { fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)" }
+
+/// A value as an expression, always a parameter: `o.price * pg.value(2)`.
+pub fn value[V: Value](of: V) -> db.Expr[V] = db.expr(of.typed())
+
+// --------------------------------------------------------------------- null
+
+/// Whether what gives one of two that is not null may be null: only where both may be.
+pub trait Either[Other, Out] {}
+impl[N] Either[N, Never] for Never {}
+impl[N] Either[N, N] for Maybe {}
+
+/// `coalesce`: the first, or the second where that is null: `pg.coalesce(o.note, "")`. It is
+/// an `Option` only if the second is one. For more, one is put in another.
+pub fn coalesce[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1: Either[N2, N], N: Done[U, Out], N2, U, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"coalesce(${a.arg()}, ${b.arg()})")
+
+/// `nullif`: the first, and null where it is the second: `pg.nullif(o.total, 0)`.
+pub fn nullif[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1, N2, U](a: A, b: B) -> db.Expr[Option[U]] = db.expr(t"nullif(${a.arg()}, ${b.arg()})")
+
+/// What `greatest` and `least` take, two or three of one type, and the type of what they
+/// give for it.
+pub trait Several[Out] {
+  /// The arguments, as SQL.
+  fn several(self) -> db.Sql
+}
+
+impl[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1: Either[N2, N], N: Done[U, Out], N2, U, Out] Several[Out] for (A, B) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}"
+}
+
+impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], N1: Either[N2, N4], N4: Either[N3, N], N: Done[U, Out], N2, N3, U, Out] Several[Out] for (A, B, C) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}"
+}
+
+/// `greatest`: the largest of those that are not null: `pg.greatest((o.total, 0))`.
+pub fn greatest[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"greatest(${of.several()})")
+
+/// `least`: the smallest of those that are not null.
+pub fn least[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"least(${of.several()})")
+
+/// Where the nulls are in an order.
+pub trait Nulls {
+  /// `nulls first`: before every value. So they are with `desc()` when nothing is said.
+  fn nulls_first(self) -> db.Order
+  /// `nulls last`: after every value. So they are with `asc()` when nothing is said.
+  fn nulls_last(self) -> db.Order
+}
+
+impl Nulls for db.Order {
+  fn nulls_first(self) -> db.Order = ordered(t"${self.sql()} nulls first")
+  fn nulls_last(self) -> db.Order = ordered(t"${self.sql()} nulls last")
+}
+
+fn ordered(by: db.Sql) -> db.Order {
+  let as_it_is: db.Expr[Int] = db.expr(by)
+  as_it_is.asc()
+}
+
+// --------------------------------------------------------------- aggregates
+
+/// `count(distinct ...)`: how many different values there are, without null.
+pub fn count_distinct[V](of: db.Expr[V]) -> db.Expr[Int] = db.expr(t"count(distinct ${of.sql()})")

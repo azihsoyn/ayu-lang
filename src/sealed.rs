@@ -12,11 +12,17 @@
 //! in `Secret.new(env_var("KEY").unwrap())`), not the one inside `env_var`
 //! that every lookup goes through, so the other lookups are recorded as ever.
 //!
+//! A decoder wraps a value in a `Secret` apart from the read: a database
+//! column typed `Secret` (`std/db`), or a field of the settings `std/config`
+//! loads. So a call with capabilities whose result holds a `Secret` or a
+//! `PII` anywhere in its type (`Result[List[User], _]` with `password:
+//! Secret[String]`) is sealed as a whole.
+//!
 //! It errs toward sealing: a function that reads a secret seals all it reads.
 //! What it does not see is a value that reaches a `Secret` through a
-//! parameter, or stored in a structure and wrapped later elsewhere; and a
-//! database column typed `Secret`, which the row's decoder wraps after the
-//! query answered. `AYU_RECORD_REDACT` still leaves named variables out.
+//! parameter, or stored in a structure and wrapped later elsewhere, by a call
+//! whose own result holds none. `AYU_RECORD_REDACT` still leaves named
+//! variables out.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,13 +42,81 @@ fn wraps(name: &str) -> bool {
 /// `PII`. Empty for a program that makes neither.
 pub fn calls(program: &TProgram) -> HashSet<Span> {
     let mut sealed = HashSet::new();
+    let mut holds = Holds {
+        types: program.types.clone(),
+        adts: &program.adts,
+        known: HashMap::new(),
+    };
     for f in &program.funcs {
         if f.prelude {
             continue;
         }
         Finder::new(program, &f.body).seal(&f.body, &mut sealed);
+        typed(program, &mut holds, &f.body, &mut sealed);
     }
     sealed
+}
+
+/// Adds to `sealed` the calls in `e` that have capabilities and whose
+/// result holds a `Secret` or a `PII`.
+fn typed(program: &TProgram, holds: &mut Holds, e: &TExpr, sealed: &mut HashSet<Span>) {
+    if let TExprKind::Call(Callee::Func(g), _) = &e.kind
+        && !program.funcs[*g].effects.is_empty()
+        && holds.secret(e.ty)
+    {
+        sealed.insert(e.span);
+    }
+    for_each_child_ref(e, &mut |c| typed(program, holds, c, sealed));
+}
+
+/// Which types hold a `Secret` or a `PII`, in a field, a variant, or a type
+/// argument (a `List` of them).
+struct Holds<'a> {
+    types: crate::types::Types,
+    adts: &'a [crate::typeck::AdtDef],
+    /// Ty -> whether it holds one; `false` while it is being looked at, so
+    /// that a recursive type ends.
+    known: HashMap<crate::types::Ty, bool>,
+}
+
+impl Holds<'_> {
+    fn secret(&mut self, ty: crate::types::Ty) -> bool {
+        use crate::typeck::AdtKind;
+        use crate::types::TyKind;
+        if let Some(k) = self.known.get(&ty) {
+            return *k;
+        }
+        self.known.insert(ty, false);
+        let found = match self.types.kind(ty).clone() {
+            TyKind::Adt(a, args) => {
+                let def = &self.adts[a];
+                let name = def
+                    .name
+                    .strip_prefix(crate::PRELUDE_PREFIX)
+                    .unwrap_or(&def.name);
+                if name == "Secret" || name == "PII" {
+                    true
+                } else {
+                    let fields: Vec<_> = match &def.kind {
+                        AdtKind::Struct { fields } => fields.iter().map(|(_, t)| *t).collect(),
+                        AdtKind::Enum { variants } => variants
+                            .iter()
+                            .flat_map(|v| v.fields.iter().copied())
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    args.iter().any(|t| self.secret(*t))
+                        || fields.into_iter().any(|f| {
+                            let f = self.types.subst(f, &args);
+                            self.secret(f)
+                        })
+                }
+            }
+            _ => false,
+        };
+        self.known.insert(ty, found);
+        found
+    }
 }
 
 /// The places in one function's body that give a local its value.

@@ -1182,3 +1182,60 @@ fn a_new_version_is_replayed_on_a_recorded_run() {
         "{json}"
     );
 }
+
+/// `ayu diff --inputs --from=<recording>`: the arguments a recorded run
+/// calls a changed function with, replayed on the new version, are compared
+/// too, and where the versions differ only which call of which recording is
+/// said: never the values, which may be personal data.
+#[test]
+fn a_recorded_runs_arguments_are_compared_and_never_shown() {
+    let dir = Dir::new("inputs");
+    let old = r#"
+fn greeting(name: String) -> String = "Hello, " + name
+
+pub fn main() with Stdio, Env {
+  print(greeting(env_var("CUSTOMER").unwrap_or("nobody")))
+}
+"#;
+    // Different on one name only, which generated inputs never are.
+    let new = r#"
+fn greeting(name: String) -> String = if name == "Ada Quill" { "Hi" } else { "Hello, " + name }
+
+pub fn main() with Stdio, Env {
+  print(greeting(env_var("CUSTOMER").unwrap_or("nobody")))
+}
+"#;
+    let program = dir.write("old.ayu", old);
+    let (ok, _, err) = dir.ayu(
+        &["run", &program, "--record=prod.ayurec"],
+        &[("CUSTOMER", "Ada Quill")],
+    );
+    assert!(ok, "{err}");
+    let load = |src: &str| ayu::package::load_text_with(src, &mut Vec::new(), None).unwrap();
+    let names = vec!["greeting".to_string()];
+    let mut recorded = ayu::diff_inputs::Recorded::new();
+    let recording = dir.0.join("prod.ayurec");
+    ayu::diff_inputs::record_replayed(&recording, &load(new), &[], "", &names, &mut recorded)
+        .expect("it records");
+    let calls = &recorded["greeting"];
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0].from, Some((recording.display().to_string(), 1)));
+    let found = ayu::diff_inputs::compare(&load(old), &load(new), &[], "", &names, &recorded);
+    let on_recorded = found.iter().find(|f| f.recorded).expect("compared");
+    let line = on_recorded.describe();
+    assert!(
+        line.starts_with(&format!(
+            "inputs: 'greeting': different for recorded call 1 of {} (not shown): ",
+            recording.display()
+        )),
+        "{line}"
+    );
+    let all: Vec<String> = found.iter().map(|f| f.describe()).collect();
+    assert!(!format!("{all:?}").contains("Quill"), "{all:?}");
+    // On a version that gives the same, the recorded call is the same.
+    let mut again = ayu::diff_inputs::Recorded::new();
+    ayu::diff_inputs::record_replayed(&recording, &load(old), &[], "", &names, &mut again)
+        .expect("it records");
+    let found = ayu::diff_inputs::compare(&load(old), &load(old), &[], "", &names, &again);
+    assert!(found.is_empty(), "the same text is not compared: {found:?}");
+}

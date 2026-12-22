@@ -1,7 +1,7 @@
 //! `ayu diff --inputs`: functions run on generated inputs, the old version
 //! against the new one.
 
-use ayu::diff_inputs::{Outcome, Recorded, compare, record};
+use ayu::diff_inputs::{Call, Outcome, Recorded, compare, record};
 
 fn load(src: &str) -> ayu::ast::Program {
     ayu::package::load_text_with(src, &mut Vec::new(), None).expect("it loads")
@@ -39,7 +39,16 @@ test "fees" {
     record(&load(new), &[], "", &names, &mut recorded).expect("it records");
     assert_eq!(
         recorded.get("fee"),
-        Some(&vec![vec!["1000".to_string()], vec!["20".to_string()]]),
+        Some(&vec![
+            Call {
+                args: vec!["1000".to_string()],
+                from: None
+            },
+            Call {
+                args: vec!["20".to_string()],
+                from: None
+            }
+        ]),
         "{recorded:?}"
     );
     let found = compare(&load(old), &load(new), &[], "", &names, &recorded);

@@ -157,7 +157,20 @@ fn behavior(a: &Args) -> std::result::Result<Behavior, String> {
     if std_package_dir(&a.program).is_none() {
         args.push(&own);
     }
-    let from: Vec<String> = a.from.iter().map(|p| format!("--from={p}")).collect();
+    // And the arguments the recorded runs call the changed functions with,
+    // replayed on the new version: shown only as which call of which
+    // recording.
+    let from: Vec<String> = a
+        .from
+        .iter()
+        .cloned()
+        .chain(if std_package_dir(&a.program).is_none() {
+            recordings(a)
+        } else {
+            Vec::new()
+        })
+        .map(|p| format!("--from={p}"))
+        .collect();
     args.extend(from.iter().map(String::as_str));
     let (ok, out) = ayu(&args).map_err(|e| e.to_string())?;
     if !ok {
@@ -683,7 +696,9 @@ fn markdown(
             if !b.inputs.is_empty() {
                 out.push_str(
                     "\n**On inputs**: those not compared whose text changed, old against new, \
-                     on generated inputs and on the arguments the tests pass. Evidence, not a proof.\n",
+                     on generated inputs and on the arguments the tests pass and the recorded runs \
+                     make (only which call of which recording, never its values). \
+                     Evidence, not a proof.\n",
                 );
                 fence(&mut out, &b.inputs);
             }

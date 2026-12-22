@@ -3300,6 +3300,18 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     anything to record with, and a program that does not use the function is not run. A
     program that does not compile is printed so (`inputs: not recorded from ...`).
 
+    A `--from` that is a run's recording (`<file.ayurec>`, `ayu run --record`, §12.8) is
+    replayed on the program's new version as `ayu replay --against` replays it: with the
+    recorded answers only, nothing real touched, up to the first call the recording has no
+    answer for. Its calls of the functions are recorded as a test's are, with the same
+    limits. A recording of a real run may hold personal data, so such a call is shown only
+    as which call of which recording it is, and where the versions differ on it, not the
+    failure either (which may say a value); its values stay in the compiler's memory.
+
+    ```text
+    inputs: 'greeting': different for recorded call 1 of prod.ayurec (not shown): ...
+    ```
+
     ```text
     inputs: 'fee': the same on 100 inputs
     inputs: 'fee': different for recorded x = 1000: ...
@@ -3372,13 +3384,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   (`ayu-bench --save` and `--compare`). It reports and fails nothing. The recordings
   there are of made-up data, as the repository is public: CI refuses one that answers
   anything but reading the files committed beside it, the clock and `random.bits`
-  (`tools/recordings/check.py`). Inputs recorded from production runs, beside those from tests,
-  are to come.
+  (`tools/recordings/check.py`).
 
   For any project, `ayu certificate [<old-rev> [<new-rev>]] [<program>]` writes the same
   evidence as Markdown for a review (`--json` for a tool): `ayu compat`; `ayu diff --all
-  --inputs`, with the arguments the program's own tests pass and those of each
-  `--from=<program>`, counting only the program's own functions (its standard packages
+  --inputs`, with the arguments the program's own tests pass, those of each
+  `--from=<program>` and those its recordings' runs (below) make, replayed on the new
+  version (`--from=<file.ayurec>`), counting only the program's own functions (its standard packages
   come with the compiler, not with the change); `ayu test` on each version, each test's
   result and output compared and its `work` before and after; and the recordings (`.ayurec`)
   in the program's directory, in its `recordings/` and given with `--replay=<file>`, each
@@ -6608,7 +6620,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows, the directories `[fs]` allows (§12.5), and the endpoints the program makes (§10.6) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
-| `ayu diff <old-rev> [<new-rev>] [--json] [--all] [--inputs [--from=<program>]...]` | How each function's behavior changed, proved with Z3; `--inputs` runs those not compared on generated inputs, and on the arguments recorded from the tests of each `--from` program (§7.1) |
+| `ayu diff <old-rev> [<new-rev>] [--json] [--all] [--inputs [--from=<program>]...]` | How each function's behavior changed, proved with Z3; `--inputs` runs those not compared on generated inputs, and on the arguments recorded from the tests of each `--from` program and from each `--from` recording (`.ayurec`) replayed on the new version (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]... [--replay=<file.ayurec>]...` | The evidence of a change, for review: API, behavior, tests and recorded runs before and after (§7.1, the change certificate) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |

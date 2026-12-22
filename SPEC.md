@@ -3354,10 +3354,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     from its `src/std`.
 - **The change certificate.** For a branch that changes a standard package or the
   benchmarks, CI writes what the change does into the run's summary, as evidence for the
-  review (`.github/workflows/certificate.yml`): for each package changed, `ayu compat` and
-  `ayu diff --inputs` against where the branch left main, with the functions in the changed
-  lines first and the inputs recorded from the tests of the programs below
-  (`--from`); the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
+  review (`.github/workflows/certificate.yml`): for each package changed, `ayu certificate`
+  (below) against where the branch left main, with the inputs recorded from the tests of the
+  programs below (`--from`); the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
   the change and the one after it, with what one prints or a test's result that changed,
   and each test's `work` (the instructions it ran, the same at each run, where a time is
   not) before and after (`tools/certificate/programs.py`); the runs recorded in
@@ -3384,7 +3383,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   repository, can be checked with `--replay` and the certificate still shown. It reports;
   `--strict` exits with 1 if a breaking change comes without its bump, a function behaves
   differently, a test that is in both versions changed its result or output, or a
-  recording's outcome differs. This repository's own certificate made with it is to come.
+  recording's outcome differs. What `ayu diff` says of the functions in the lines the change
+  changed (those `git diff` names a hunk in, and those whose `fn` line changed) comes first,
+  as a reviewer reads those.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per

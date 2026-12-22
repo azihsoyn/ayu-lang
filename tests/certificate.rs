@@ -125,6 +125,12 @@ test "a secret in the output" with Stdio {
         out.contains("**Work** (the instructions the tests ran"),
         "{out}"
     );
+    // The functions in the changed lines first, `main` among them.
+    assert!(
+        out.contains("\nThe functions in the changed lines:\n\n```\n"),
+        "{out}"
+    );
+    assert!(out.contains("\nnot compared: 'main': "), "{out}");
     if has_z3() {
         assert!(
             out.contains("1 the same (proved), 1 different, "),

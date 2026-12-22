@@ -130,6 +130,9 @@ struct Behavior {
     not_compared: Vec<String>,
     inputs: Vec<String>,
     other: Vec<String>,
+    /// What `ayu diff` said of the functions in the changed lines, first,
+    /// as a reviewer reads those.
+    touched: Vec<String>,
 }
 
 impl Behavior {
@@ -170,8 +173,14 @@ fn behavior(a: &Args) -> std::result::Result<Behavior, String> {
                 .is_some_and(|(_, rest)| rest.starts_with("std/"))
     };
     let mut b = Behavior::default();
+    let changed = changed_functions(a);
     for line in out.lines().filter(|l| own(l)) {
         let line = without_trees(line);
+        if !line.starts_with("inputs: ")
+            && entry_name(&line).is_some_and(|n| changed.iter().any(|c| c == n))
+        {
+            b.touched.push(line.clone());
+        }
         match line.split(": ").next().unwrap_or("") {
             "same" => b.same += 1,
             "different" => b.different.push(line),
@@ -185,8 +194,57 @@ fn behavior(a: &Args) -> std::result::Result<Behavior, String> {
     Ok(b)
 }
 
+/// The name the source writes of an entry of `ayu diff`: of
+/// `same: 'std/json:Value.eq': ...` it is `eq`, after the last `.` or `:`.
+fn entry_name(line: &str) -> Option<&str> {
+    let (_, rest) = line.split_once('\'')?;
+    let (name, _) = rest.split_once('\'')?;
+    name.rsplit(['.', ':']).next()
+}
+
+/// The functions in the lines the change changed: those a hunk of
+/// `git diff` starts in (git names the `fn` line above it) and those whose
+/// `fn` line changed.
+fn changed_functions(a: &Args) -> Vec<String> {
+    let mut args = vec!["diff", "--no-ext-diff", "-U0", a.old.as_str()];
+    if let Some(n) = &a.new {
+        args.push(n);
+    }
+    args.extend(["--", a.program.as_str()]);
+    let Ok(out) = Command::new("git").args(&args).output() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let text = if line.starts_with("@@") {
+            // `@@ -1,2 +1,3 @@ fn name(...)`
+            line.splitn(3, "@@").nth(2).unwrap_or("")
+        } else if (line.starts_with('+') || line.starts_with('-'))
+            && !line.starts_with("+++")
+            && !line.starts_with("---")
+        {
+            &line[1..]
+        } else {
+            continue;
+        };
+        let text = text.trim_start();
+        let text = text.strip_prefix("pub ").unwrap_or(text);
+        let Some(rest) = text.strip_prefix("fn ") else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
 /// `line` with the directory `ayu diff` extracted a version into
-/// (`/tmp/ayu-diff-12-0/x/map/main.ayu`) written as `<old>/x/map/main.ayu`:
+/// (`/tmp/ayu-diff-12-0/x/map/main.ayu`) written as `<version>/x/map/main.ayu`:
 /// the reader's paths, not this machine's.
 fn without_trees(line: &str) -> String {
     let mut out = String::new();
@@ -195,7 +253,7 @@ fn without_trees(line: &str) -> String {
         let start = rest[..i].rfind([' ', '(', '`', '\'']).map_or(0, |s| s + 1);
         let end = rest[i..].find('/').map_or(rest.len(), |e| i + e);
         out.push_str(&rest[..start]);
-        out.push_str("<old>");
+        out.push_str("<version>");
         rest = &rest[end..];
     }
     out.push_str(rest);
@@ -599,6 +657,10 @@ fn markdown(
                 b.different.len(),
                 b.not_compared.len()
             ));
+            if !b.touched.is_empty() {
+                out.push_str("\nThe functions in the changed lines:\n");
+                fence(&mut out, &b.touched);
+            }
             if !b.different.is_empty() {
                 fence(&mut out, &b.different);
             }
@@ -711,7 +773,8 @@ fn to_json(
     };
     let behavior = match behavior {
         Ok(b) => format!(
-            r#"{{"same":{},"different":{},"inputs":{},"other":{},"not_compared":{}}}"#,
+            r#"{{"touched":{},"same":{},"different":{},"inputs":{},"other":{},"not_compared":{}}}"#,
+            strs(&b.touched),
             b.same,
             strs(&b.different),
             strs(&b.inputs),

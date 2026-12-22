@@ -5330,7 +5330,9 @@ pub fn main() with Stdio {
 - **Keys.** `$for t in xs key t.id { ... }` keys each element of the body by `t.id`, a
   `String` or an `Int` (`html.keyed`): the first as `7`, the next ones as `7#1`, `7#2`.
   `ayu.js` matches a list's children by key when the page changes (above). A key of
-  another type is an error at the key.
+  another type is an error at the key. An element that changes its place in a list is
+  moved without being taken out of the page, where the browser has `moveBefore`:
+  what is typed in keeps the focus, and a frame or a video in it goes on.
 - **Compiled updates.** A page (`ayu build --target web`, and `ayu dev`) does not run
   `view` for each event. For each function of the program that gives a page, the compiler
   writes three beside it: one that draws its page, one that changes the page drawn for one

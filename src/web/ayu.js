@@ -1394,7 +1394,7 @@ function patchChildren(parent, olds, news, view) {
   let after = null;
   for (let i = placed.length - 1; i >= 0; i--) {
     const node = placed[i];
-    if (!stays.has(i) || node.parentNode !== parent) parent.insertBefore(node, after);
+    if (!stays.has(i) || node.parentNode !== parent) put(parent, node, after);
     after = node;
   }
 }
@@ -1706,7 +1706,7 @@ function applyOps(mount, ops, view) {
         if (op.attrs.moves !== "") {
           const m = op.attrs.moves.split("\n");
           for (let i = 0; i < m.length; i += 2) {
-            node.insertBefore(addressed(view, m[i]), m[i + 1] === "" ? null : addressed(view, m[i + 1]));
+            put(node, addressed(view, m[i]), m[i + 1] === "" ? null : addressed(view, m[i + 1]));
           }
         }
         // (New elements are among the moves; any left go at the end.)
@@ -1725,7 +1725,7 @@ function applyOps(mount, ops, view) {
         const there = [];
         for (let i = 0; i < p.length; i += 2) there.push(kids[p[i]]);
         const marks = there.map((t) => node.insertBefore(docOf(view).createTextNode(""), t));
-        for (let i = 0; i < p.length; i += 2) node.insertBefore(was.get(p[i + 1]), marks[i >> 1]);
+        for (let i = 0; i < p.length; i += 2) put(node, was.get(p[i + 1]), marks[i >> 1]);
         for (const m of marks) node.removeChild(m);
         break;
       }
@@ -1776,7 +1776,7 @@ function applyOps(mount, ops, view) {
         const stays = inOrder(from);
         let next = null;
         for (let j = seq.length - 1; j >= 0; j--) {
-          if (!stays.has(j)) node.insertBefore(seq[j], next);
+          if (!stays.has(j)) put(node, seq[j], next);
           next = seq[j];
         }
         break;
@@ -1793,6 +1793,16 @@ function applyOps(mount, ops, view) {
     if (view.rows) for (const [a, n] of view.rows) if (!within(n, mount)) view.rows.delete(a);
     view.atAfterSweep = Math.max(16, at.size + (view.rows?.size ?? 0));
   }
+}
+
+/**
+ * Puts `node` in `parent`, before `next` (or last, for `null`). One that is
+ * there already is moved without being taken out, where the browser can: what
+ * is typed in goes on, and a frame or a video in it does not start again.
+ */
+function put(parent, node, next) {
+  if (parent.moveBefore && node.parentNode === parent) parent.moveBefore(node, next);
+  else parent.insertBefore(node, next);
 }
 
 /** Whether `node` is in `root`. */

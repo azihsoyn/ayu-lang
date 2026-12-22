@@ -20,6 +20,10 @@ of the language, and a playground that runs Ayu in the browser.
 Built for enterprise SaaS: API contracts, settings, secrets and personal data are types, so
 the mistakes that reach production logs and customers are compile errors.
 
+**Changes come with evidence.** For each change, Ayu says what stayed the same (proved),
+what differs and on which input, and how recorded runs behave on the new version, so a
+change written by an AI agent can be reviewed by what it does, not only by reading its diff.
+
 **About the name.** *Ayu* (鮎) is the sweetfish, a favorite of Japanese river anglers. Its
 kanji combines 魚 ("fish") and 占 ("divination"). Legend says Empress Jingū cast a line and
 read the outcome of a coming campaign from whether an ayu took the hook. Ayu aims to do the

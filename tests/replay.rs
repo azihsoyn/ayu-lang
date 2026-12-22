@@ -441,11 +441,20 @@ fn recordings_leave_out_a_database_password() {
         "{list}"
     );
     assert!(!list.contains("hunter2"), "{list}");
-    // The URL's password reaches the recording only as the environment's
-    // answer (which `--list` does not show), not as what `db.open` asked.
+    // The program makes the URL a `Secret`, so the environment's answer is
+    // sealed, and `db.open` asks without the password: it is nowhere in the
+    // recording. A replay is given the URL back.
+    assert!(!text.contains(&hex(b"hunter2")), "{text}");
     let asked = text.lines().find(|l| l.starts_with("N 0 db.open")).unwrap();
     assert!(!asked.contains(&hex(b"hunter2")), "{asked}");
-    let report = dir.ok(&["replay", "run.ayurec", "--override", "db.open=1"]);
+    let report = dir.ok(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "env.lookup#1=postgres://ayu:hunter2@127.0.0.1:1/shop",
+        "--override",
+        "db.open=1",
+    ]);
     assert!(!report.contains("hunter2"), "{report}");
     assert!(report.contains("unmodeled call: the run left the recording in task 0, which waits for the result of db.exec(1, \"insert into users (email) values ($1)\""), "{report}");
 }
@@ -724,6 +733,116 @@ pub fn main() with Stdio, Fs {
   }
 }
 "#;
+
+/// Reads `API_KEY` into a `Secret` and `REGION` into a plain `String`.
+const SECRET: &str = r#"
+fn key() -> Secret[String] with Env = Secret.new(env_var("API_KEY").unwrap_or(""))
+
+pub fn main() with Stdio, Env {
+  let k = key()
+  let region = env_var("REGION").unwrap_or("none")
+  print("region ${region}, key of ${k.expose().len()} chars")
+}
+"#;
+
+/// What a program makes a `Secret` is kept out of its recording, as a
+/// fingerprint; a replay stops there and asks for it. Other reads are kept.
+#[test]
+fn a_value_the_program_makes_a_secret_is_sealed_in_its_recording() {
+    let dir = Dir::new("sealed");
+    let program = dir.write("main.ayu", SECRET);
+    let (ok, out, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("API_KEY", "made-up-key-1234"), ("REGION", "tokyo")],
+    );
+    assert!(ok, "{err}");
+    assert!(out.starts_with("region tokyo, key of 16 chars\n"), "{out}");
+    let recording = std::fs::read_to_string(dir.0.join("run.ayurec")).unwrap();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!recording.contains(&hex("made-up-key")), "{recording}");
+    assert!(!recording.contains("made-up-key"), "{recording}");
+    // The other variable is recorded as ever, and the fingerprint is there.
+    assert!(recording.contains(&hex("tokyo")), "{recording}");
+    let sha: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(b"made-up-key-1234")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    assert!(
+        recording.contains(&hex(&format!("{sha}:16"))),
+        "{recording}"
+    );
+    assert!(recording.contains(&hex("ayu:sealed")), "{recording}");
+
+    // A replay stops at it, and says how to give it.
+    let (ok, _, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "env.lookup(\"API_KEY\") in task 0 read a value that was sealed in the recording"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("--override env.lookup#1=<value>"), "{err}");
+    // Given, the run goes on.
+    let (_, out, err) = dir.ayu(
+        &["replay", "run.ayurec", "--override", "env.lookup#1=other"],
+        &[],
+    );
+    assert!(out.contains("region tokyo, key of 5 chars"), "{out}{err}");
+    // The report does not show what was given, only whether it is the
+    // recorded value.
+    assert!(
+        out.contains("env.lookup#1 (task 0): sealed -> (given, not the recorded value)"),
+        "{out}"
+    );
+    assert!(!out.contains("other"), "{out}");
+    let out = dir.ok(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "env.lookup#1=made-up-key-1234",
+    ]);
+    assert!(
+        out.contains("sealed -> (given, the recorded value)"),
+        "{out}"
+    );
+    assert!(!out.contains("made-up-key"), "{out}");
+    // `--list` says it was sealed.
+    let list = dir.ok(&["replay", "run.ayurec", "--list"]);
+    assert!(list.contains("sealed"), "{list}");
+
+    // A recording build of a program that makes no `Secret` or `PII`
+    // imports nothing for it: it pays nothing.
+    let plain = |src: &str| {
+        let typed = ayu::check(src).unwrap();
+        let wasm = ayu::generate_with(
+            &typed,
+            ayu::codegen::Options {
+                record: true,
+                ..Default::default()
+            },
+        );
+        wasmparser::validate(&wasm).expect("a valid module");
+        wasmparser::Parser::new(0)
+            .parse_all(&wasm)
+            .filter_map(Result::ok)
+            .any(|p| match p {
+                wasmparser::Payload::ImportSection(s) => s
+                    .into_imports()
+                    .filter_map(Result::ok)
+                    .any(|i| i.name == "seal"),
+                _ => false,
+            })
+    };
+    assert!(plain(SECRET));
+    assert!(!plain(&SECRET.replace(
+        "Secret.new(env_var(\"API_KEY\").unwrap_or(\"\"))",
+        "Secret.new(\"fixed\")"
+    )));
+}
 
 /// Another build is replayed with its calls matched by content: reads in
 /// another order, or fewer of them, are answered; a read moved past a

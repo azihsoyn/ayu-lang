@@ -156,6 +156,16 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             }
         })
         .map_err(e)?;
+    // The start (1) and the end (0) of a call whose value the program makes
+    // a `Secret` or a `PII`: what is answered in between is sealed (see
+    // `crate::sealed` and `Replay::seal`).
+    linker
+        .func_wrap(m, "seal", |caller: Caller<'_, Host>, start: i32| {
+            if let Some(r) = &caller.data().replay {
+                r.seal(caller.data().thread(), start == 1);
+            }
+        })
+        .map_err(e)?;
     // A check of whether the task is cancelled: recorded where it found it
     // so, and answered from the recording in a replay (see
     // `Replay::cancelled`).

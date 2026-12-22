@@ -21,6 +21,13 @@ toolchain command is `ayu`.
   read line by line, which matters more as AI agents write more of it. So a program
   cannot tell a debug run from a release run (§12.12): the mode changes only what the
   runtime writes for a person, and what was proved, tested or recorded holds in both.
+
+  **Know what a change does before it ships.** Software that AI agents keep changing is
+  accepted one change at a time, each with its evidence: what the change does to the API
+  (`ayu compat`), which functions behave the same (proved, `ayu diff`), the rest run old
+  against new on generated inputs and on the arguments real tests pass (`--inputs`),
+  recorded runs replayed on the new version (`ayu replay --against`, §12.8), and what it
+  costs (`bench/`). A change certificate gathers them for review (§7.1).
 - **Speed in the class of Go and Rust, always pursued.** Ayu may not match them everywhere,
   but the gap is measured against their versions of the same programs (`bench/`) and kept
   closing. What Ayu knows ahead of time is also how it gets faster: a check that is proved

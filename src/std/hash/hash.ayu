@@ -240,22 +240,68 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
     var f = s.at(5)
     var g = s.at(6)
     var h = s.at(7)
-    t = 0
-    while t < 64 {
-      let s1 = e.rotate_right32(6).bit_xor(e.rotate_right32(11)).bit_xor(e.rotate_right32(25))
-      let ch = g.bit_xor(e.bit_and(f.bit_xor(g)))
-      let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k.at(t)).wrapping_add(w.at(t))
-      let s0 = a.rotate_right32(2).bit_xor(a.rotate_right32(13)).bit_xor(a.rotate_right32(22))
-      let maj = a.bit_and(b).bit_or(c.bit_and(a.bit_or(b)))
-      h = g
-      g = f
-      f = e
-      e = d.wrapping_add(t1).bit_and(mask)
-      d = c
-      c = b
-      b = a
-      a = t1.wrapping_add(s0).wrapping_add(maj).bit_and(mask)
-      t = t + 1
+    // Eight rounds at a time. A round writes two of the eight names and
+    // the next one reads them in turn, so no value is moved from one name
+    // to another, as it was when every round ran the same code.
+    var r = 0
+    while r <= 56 {
+      let s1_0 = e.rotate_right32(6).bit_xor(e.rotate_right32(11)).bit_xor(e.rotate_right32(25))
+      let ch_0 = g.bit_xor(e.bit_and(f.bit_xor(g)))
+      let t1_0 = h.wrapping_add(s1_0).wrapping_add(ch_0).wrapping_add(k.at(r)).wrapping_add(w.at(r))
+      let s0_0 = a.rotate_right32(2).bit_xor(a.rotate_right32(13)).bit_xor(a.rotate_right32(22))
+      let maj_0 = a.bit_and(b).bit_or(c.bit_and(a.bit_or(b)))
+      d = d.wrapping_add(t1_0).bit_and(mask)
+      h = t1_0.wrapping_add(s0_0).wrapping_add(maj_0).bit_and(mask)
+      let s1_1 = d.rotate_right32(6).bit_xor(d.rotate_right32(11)).bit_xor(d.rotate_right32(25))
+      let ch_1 = f.bit_xor(d.bit_and(e.bit_xor(f)))
+      let t1_1 = g.wrapping_add(s1_1).wrapping_add(ch_1).wrapping_add(k.at(r + 1)).wrapping_add(w.at(r + 1))
+      let s0_1 = h.rotate_right32(2).bit_xor(h.rotate_right32(13)).bit_xor(h.rotate_right32(22))
+      let maj_1 = h.bit_and(a).bit_or(b.bit_and(h.bit_or(a)))
+      c = c.wrapping_add(t1_1).bit_and(mask)
+      g = t1_1.wrapping_add(s0_1).wrapping_add(maj_1).bit_and(mask)
+      let s1_2 = c.rotate_right32(6).bit_xor(c.rotate_right32(11)).bit_xor(c.rotate_right32(25))
+      let ch_2 = e.bit_xor(c.bit_and(d.bit_xor(e)))
+      let t1_2 = f.wrapping_add(s1_2).wrapping_add(ch_2).wrapping_add(k.at(r + 2)).wrapping_add(w.at(r + 2))
+      let s0_2 = g.rotate_right32(2).bit_xor(g.rotate_right32(13)).bit_xor(g.rotate_right32(22))
+      let maj_2 = g.bit_and(h).bit_or(a.bit_and(g.bit_or(h)))
+      b = b.wrapping_add(t1_2).bit_and(mask)
+      f = t1_2.wrapping_add(s0_2).wrapping_add(maj_2).bit_and(mask)
+      let s1_3 = b.rotate_right32(6).bit_xor(b.rotate_right32(11)).bit_xor(b.rotate_right32(25))
+      let ch_3 = d.bit_xor(b.bit_and(c.bit_xor(d)))
+      let t1_3 = e.wrapping_add(s1_3).wrapping_add(ch_3).wrapping_add(k.at(r + 3)).wrapping_add(w.at(r + 3))
+      let s0_3 = f.rotate_right32(2).bit_xor(f.rotate_right32(13)).bit_xor(f.rotate_right32(22))
+      let maj_3 = f.bit_and(g).bit_or(h.bit_and(f.bit_or(g)))
+      a = a.wrapping_add(t1_3).bit_and(mask)
+      e = t1_3.wrapping_add(s0_3).wrapping_add(maj_3).bit_and(mask)
+      let s1_4 = a.rotate_right32(6).bit_xor(a.rotate_right32(11)).bit_xor(a.rotate_right32(25))
+      let ch_4 = c.bit_xor(a.bit_and(b.bit_xor(c)))
+      let t1_4 = d.wrapping_add(s1_4).wrapping_add(ch_4).wrapping_add(k.at(r + 4)).wrapping_add(w.at(r + 4))
+      let s0_4 = e.rotate_right32(2).bit_xor(e.rotate_right32(13)).bit_xor(e.rotate_right32(22))
+      let maj_4 = e.bit_and(f).bit_or(g.bit_and(e.bit_or(f)))
+      h = h.wrapping_add(t1_4).bit_and(mask)
+      d = t1_4.wrapping_add(s0_4).wrapping_add(maj_4).bit_and(mask)
+      let s1_5 = h.rotate_right32(6).bit_xor(h.rotate_right32(11)).bit_xor(h.rotate_right32(25))
+      let ch_5 = b.bit_xor(h.bit_and(a.bit_xor(b)))
+      let t1_5 = c.wrapping_add(s1_5).wrapping_add(ch_5).wrapping_add(k.at(r + 5)).wrapping_add(w.at(r + 5))
+      let s0_5 = d.rotate_right32(2).bit_xor(d.rotate_right32(13)).bit_xor(d.rotate_right32(22))
+      let maj_5 = d.bit_and(e).bit_or(f.bit_and(d.bit_or(e)))
+      g = g.wrapping_add(t1_5).bit_and(mask)
+      c = t1_5.wrapping_add(s0_5).wrapping_add(maj_5).bit_and(mask)
+      let s1_6 = g.rotate_right32(6).bit_xor(g.rotate_right32(11)).bit_xor(g.rotate_right32(25))
+      let ch_6 = a.bit_xor(g.bit_and(h.bit_xor(a)))
+      let t1_6 = b.wrapping_add(s1_6).wrapping_add(ch_6).wrapping_add(k.at(r + 6)).wrapping_add(w.at(r + 6))
+      let s0_6 = c.rotate_right32(2).bit_xor(c.rotate_right32(13)).bit_xor(c.rotate_right32(22))
+      let maj_6 = c.bit_and(d).bit_or(e.bit_and(c.bit_or(d)))
+      f = f.wrapping_add(t1_6).bit_and(mask)
+      b = t1_6.wrapping_add(s0_6).wrapping_add(maj_6).bit_and(mask)
+      let s1_7 = f.rotate_right32(6).bit_xor(f.rotate_right32(11)).bit_xor(f.rotate_right32(25))
+      let ch_7 = h.bit_xor(f.bit_and(g.bit_xor(h)))
+      let t1_7 = a.wrapping_add(s1_7).wrapping_add(ch_7).wrapping_add(k.at(r + 7)).wrapping_add(w.at(r + 7))
+      let s0_7 = b.rotate_right32(2).bit_xor(b.rotate_right32(13)).bit_xor(b.rotate_right32(22))
+      let maj_7 = b.bit_and(c).bit_or(d.bit_and(b.bit_or(c)))
+      e = e.wrapping_add(t1_7).bit_and(mask)
+      a = t1_7.wrapping_add(s0_7).wrapping_add(maj_7).bit_and(mask)
+      r = r + 8
     }
     // One `set` at a time: in a chain, the later ones read the `s` from
     // before it, which keeps that alive, so the first `set` copied it.

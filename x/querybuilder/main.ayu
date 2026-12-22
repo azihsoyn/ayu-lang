@@ -685,3 +685,20 @@ test "joins that keep the rows of the other side, or of both" {
     "crm.customers as c cross join orders as o left join crm.customers as other on other.id = o.customer_id where ((o.total > $1)) [1]"
   )
 }
+
+test "a change by the rows of other tables" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let theirs = o.customer_id.same(c.id)
+  let noted = pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c)
+  assert_eq(maybe_written(noted.where(theirs).sql()), "update orders as o set note = c.plan from crm.customers as c where ((o.customer_id = c.id))")
+  assert_eq(maybe_written(pg.delete(o).using(c).where(theirs.and(c.plan.eq("free"))).sql()), "delete from orders as o using crm.customers as c where (((o.customer_id = c.id and c.plan = $1))) ['free']")
+  // Several tables, of which one is a query with a value in it.
+  let s = spent(5)
+  let both = pg.update(o).set([o.total.to(1), o.note.to_expr(c.plan.optional())]).from(c).from(s).where(theirs.and(s.customer_id.same(c.id)))
+  let text = maybe_written(both.returning((o.id, c.plan)).sql())
+  assert(text.starts_with("update orders as o set total = $1, note = c.plan from crm.customers as c, (select "))
+  assert(text.contains(" returning o.id as c0, c.plan as c1 [1, 5"))
+  assert(maybe_written(pg.with(s).delete(o).using(s).every_row().sql()).ends_with(" delete from orders as o using spent [5]"))
+  // One that sets nothing is not sent.
+  assert_eq(maybe_written(pg.update(o).set([]).from(c).where(theirs).sql()), "nothing")
+}

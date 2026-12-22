@@ -251,6 +251,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `insert(a).columns((a.id, a.total)).select(q)` | the rows of a query, whose types are the columns', in their order: `q` gives `(Int, Int)` rows here, or it does not compile. A column, or a tuple of two to six |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
+| `update(o).set([o.note.to_expr(c.plan.optional())]).from(c)`, `delete(o).using(c)` | another table, or a query by its name, for the `where`, the `set` and the `returning`. Where several of its rows match one that is updated, Postgres takes any of them |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 
 **A query in a query.** Its conditions may name the tables of the one it is in:

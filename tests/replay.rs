@@ -701,3 +701,95 @@ fn standard_error_is_recorded_and_replayed() {
     assert!(out.contains("out\n") && !out.contains("usage"), "{out}");
     assert!(err.contains("usage: p <file>\n2\n"), "{err}");
 }
+
+/// A new version of the program, replayed on a recorded run of the old one
+/// (`--against`): it gets the recorded answers and touches nothing real.
+#[test]
+fn a_new_version_is_replayed_on_a_recorded_run() {
+    let dir = Dir::new("against");
+    let program = dir.write("config.ayu", CONFIG);
+    dir.write("a.txt", "hello");
+    let (ok, _, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("CONFIG", "a.txt")],
+    );
+    assert!(ok, "{err}");
+    std::fs::remove_file(dir.0.join("a.txt.out")).unwrap();
+    let against = |name: &str, src: &str| -> (bool, String) {
+        let p = dir.write(name, src);
+        let (ok, out, err) = dir.ayu(&["replay", "run.ayurec", "--against", &p], &[]);
+        (ok, format!("{out}{err}"))
+    };
+
+    // Rewritten, with the same calls and output.
+    let refactored = CONFIG.replace("print(\"config ${text}\")", "print(\"config \" + text)");
+    let (ok, report) = against("refactored.ayu", &refactored);
+    assert!(ok, "{report}");
+    assert!(report.contains("replay of run.ayurec against"), "{report}");
+    assert!(
+        report.ends_with("the same outcome as recorded\n"),
+        "{report}"
+    );
+
+    // Another output: exit 1, and where.
+    let (ok, report) = against(
+        "worded.ayu",
+        &CONFIG.replace("print(\"config ${text}\")", "print(\"configured ${text}\")"),
+    );
+    assert!(!ok, "{report}");
+    assert!(
+        report.contains("the output differs from line 1"),
+        "{report}"
+    );
+
+    // The last call left out: the same outcome, one recorded call not made.
+    let (ok, report) = against(
+        "no_copy.ayu",
+        &CONFIG.replace(
+            "match write_file(path + \".out\", \"copy of ${text}\") {\n    Ok(_) => print(\"wrote\")\n    Err(e) => print(\"write failed: ${e}\")\n  }",
+            "print(\"wrote\")",
+        ),
+    );
+    assert!(ok, "{report}");
+    assert!(
+        report.ends_with("the same outcome as recorded, with 1 of the recorded calls not made\n"),
+        "{report}"
+    );
+
+    // A call the recording has no answer for stops it, and is not made: no
+    // file is written, and what the environment answered is not shown.
+    let (ok, report) = against(
+        "elsewhere.ayu",
+        &CONFIG.replace("path + \".out\"", "\"elsewhere.out\""),
+    );
+    assert!(!ok, "{report}");
+    assert!(
+        report.contains("the run left the recording (an unmodeled call)"),
+        "{report}"
+    );
+    assert!(!dir.0.join("elsewhere.out").exists());
+    assert!(!dir.0.join("a.txt.out").exists());
+    assert!(!report.contains("env.lookup"), "{report}");
+
+    // Several recordings: a line each, then the count.
+    let refactored = dir.path("refactored.ayu");
+    let (ok, out, err) = dir.ayu(
+        &[
+            "replay",
+            "--against",
+            &refactored,
+            "run.ayurec",
+            "run.ayurec",
+        ],
+        &[],
+    );
+    assert!(ok, "{err}");
+    assert!(
+        out.ends_with(&format!(
+            "run.ayurec: the same outcome as recorded\nrun.ayurec: the same outcome as recorded\n2 recordings against {refactored}: 2 the same, 0 different\n"
+        )),
+        "{out}"
+    );
+    let json = dir.ok(&["replay", "run.ayurec", "--against", &refactored, "--json"]);
+    assert!(json.contains(r#""not_made":0,"same":true"#), "{json}");
+}

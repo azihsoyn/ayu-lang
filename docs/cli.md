@@ -47,6 +47,11 @@ ayu replay <file.ayurec> [--override <selector>=<value>]... [--inject <selector>
                                                a fault is timeout, cancelled, error:<msg>,
                                                unique[:<constraint>], ...; it stops at the
                                                first call the recording has no answer for)
+ayu replay <file.ayurec>... --against <program> [--override ...] [--inject ...] [--json]
+                                              (replay each recorded run on another version
+                                               of the program, with the recorded answers
+                                               only, next to a faithful replay; exit 1 if
+                                               one ends otherwise than recorded)
 ```
 
 ## ayu dev

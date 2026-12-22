@@ -1503,7 +1503,7 @@ fn real_main() -> Result<()> {
         Some("replay")
             if args[1..].iter().any(|a| {
                 a == "--list"
-                    || ["--override", "--inject"]
+                    || ["--override", "--inject", "--against"]
                         .iter()
                         .any(|f| a == f || a.starts_with(&format!("{f}=")))
             }) =>
@@ -1812,7 +1812,8 @@ fn real_main() -> Result<()> {
 fn counterfactual(args: &[String]) -> Result<()> {
     use ayu::counterfactual::Change;
     let mut changes = Vec::new();
-    let (mut list, mut json, mut record, mut input) = (false, false, None, None);
+    let (mut list, mut json, mut record, mut against) = (false, false, None, None);
+    let mut inputs: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         // `--override sel=value` or `--override=sel=value`.
@@ -1832,17 +1833,35 @@ fn counterfactual(args: &[String]) -> Result<()> {
             changes.push(Change::Inject(v));
         } else if let Some(v) = value("--record")? {
             record = Some(PathBuf::from(v));
+        } else if let Some(v) = value("--against")? {
+            against = Some(v);
         } else if a == "--list" {
             list = true;
         } else if a == "--json" {
             json = true;
-        } else if a.starts_with("--") || input.is_some() {
+        } else if a.starts_with("--") {
             bail!("unknown flag or argument {a}\n{USAGE}");
         } else {
-            input = Some(a.clone());
+            inputs.push(a.clone());
         }
     }
-    let input = input.context(USAGE)?;
+    // Several recordings only against a program: each is replayed on it.
+    if inputs.len() > 1 && against.is_none() {
+        bail!("unknown flag or argument {}\n{USAGE}", inputs[1]);
+    }
+    if let Some(program) = &against {
+        if list {
+            bail!("--list lists the calls that can be changed; it runs nothing\n{USAGE}");
+        }
+        if record.is_some() && inputs.len() > 1 {
+            bail!("--record writes one run: give one recording\n{USAGE}");
+        }
+        if inputs.is_empty() {
+            bail!("{USAGE}");
+        }
+        return against_program(program, &inputs, &changes, record.as_deref(), json);
+    }
+    let input = inputs.pop().context(USAGE)?;
     if list {
         if !changes.is_empty() || record.is_some() {
             bail!("--list lists the calls that can be changed; it runs nothing\n{USAGE}");
@@ -1878,6 +1897,63 @@ fn counterfactual(args: &[String]) -> Result<()> {
             file.display(),
             file.display()
         );
+    }
+    Ok(())
+}
+
+/// `ayu replay <recording>... --against <program>`: each recording replayed
+/// faithfully, and on `program` built as `ayu run --record` builds it, with
+/// the recorded answers and the changes given (SPEC §12.8, "Regression
+/// replay"). Nothing real is touched: the program gets only recorded
+/// answers. Exits with 1 if one ends otherwise than recorded.
+fn against_program(
+    program: &str,
+    recordings: &[String],
+    changes: &[ayu::counterfactual::Change],
+    record: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    // With the hooks and trace points a recording's module has; a debug
+    // recording is replayed in debug mode on the same module.
+    let options = codegen::Options {
+        record: true,
+        trace: true,
+        ..codegen::Options::default()
+    };
+    let module = compile_file(program, options, false)?;
+    let mut differ = 0;
+    for recording in recordings {
+        let report = ayu::counterfactual::run_against(
+            Path::new(recording),
+            changes,
+            record,
+            Some((program, &module)),
+        )
+        .map_err(|e| anyhow::anyhow!(e))?;
+        if let Some(w) = &report.warning {
+            eprintln!("{w}");
+        }
+        let same = report.same();
+        if !same {
+            differ += 1;
+        }
+        if json {
+            print!("{}", report.json());
+        } else if recordings.len() == 1 || !same {
+            print!("{}", report.text());
+        } else {
+            println!("{recording}: {}", report.summary());
+        }
+    }
+    if !json && recordings.len() > 1 {
+        println!(
+            "{} recordings against {program}: {} the same, {differ} different",
+            recordings.len(),
+            recordings.len() - differ
+        );
+    }
+    if differ > 0 {
+        std::process::exit(1);
     }
     Ok(())
 }

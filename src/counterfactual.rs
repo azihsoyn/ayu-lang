@@ -616,11 +616,33 @@ pub struct Report {
     pub seen: Seen,
     /// What to warn about the recording (see [`Replay::warning`]).
     pub warning: Option<String>,
+    /// The program the counterfactual run is of, when it is not the
+    /// recorded one (`--against`).
+    pub against: Option<String>,
+    /// How many recorded calls the counterfactual run did not make, of
+    /// those the faithful replay made: a new version that reads a file
+    /// once where the old one read it twice makes one fewer.
+    pub not_made: usize,
 }
 
 /// Replays `recording` faithfully and with `changes`, and compares them.
 /// With `record`, the counterfactual run is recorded there.
 pub fn run(recording: &Path, changes: &[Change], record: Option<&Path>) -> Result<Report, String> {
+    run_against(recording, changes, record, None)
+}
+
+/// [`run`], with the counterfactual run made by `against`, another build:
+/// its name, and its module, built as `ayu run --record` builds one. It is
+/// given the recorded answers, as the recorded module is, and makes no call
+/// of its own: at the first call the recording has no answer for (another
+/// call, or the same with other arguments), it stops (SPEC §12.8,
+/// "Regression replay").
+pub fn run_against(
+    recording: &Path,
+    changes: &[Change],
+    record: Option<&Path>,
+    against: Option<(&str, &[u8])>,
+) -> Result<Report, String> {
     let (faithful, header) = Replay::load(recording)?;
     let warning = faithful.warning(&header);
     let (mut changed, _) = Replay::load(recording)?;
@@ -628,9 +650,11 @@ pub fn run(recording: &Path, changes: &[Change], record: Option<&Path>) -> Resul
     changed
         .counterfactual(answers, record.map(|p| (p, &header)))
         .map_err(|e| format!("{}: {e}", record.map_or(recording, |p| p).display()))?;
-    let recorded = replay(faithful, &header).0;
-    let (counterfactual, changed) = replay(changed, &header);
+    let (recorded, faithful) = replay(faithful, &header, &header.wasm);
+    let module = against.map_or(header.wasm.as_slice(), |(_, m)| m);
+    let (counterfactual, changed) = replay(changed, &header, module);
     changed.finish();
+    let not_made = changed.calls().len().saturating_sub(faithful.calls().len());
     let mut seen = changed.seen();
     // Once a thread left the recording, the others stop with `LEFT`; the
     // run's failure is the call where it left, if that is not what it says.
@@ -648,11 +672,13 @@ pub fn run(recording: &Path, changes: &[Change], record: Option<&Path>) -> Resul
         counterfactual,
         seen,
         warning,
+        against: against.map(|(name, _)| name.to_string()),
+        not_made,
     })
 }
 
-/// Runs a replay without printing, and says how it ended.
-fn replay(r: Replay, header: &Header) -> (Ending, std::sync::Arc<Replay>) {
+/// Runs a replay of `module` without printing, and says how it ended.
+fn replay(r: Replay, header: &Header, module: &[u8]) -> (Ending, std::sync::Arc<Replay>) {
     let r = std::sync::Arc::new(r);
     let options = crate::runtime::RunOptions {
         replay: Some(r.clone()),
@@ -661,25 +687,24 @@ fn replay(r: Replay, header: &Header) -> (Ending, std::sync::Arc<Replay>) {
         ..crate::runtime::RunOptions::default()
     };
     let printed = |host: &crate::runtime::Host| host.output.iter().map(|v| v.to_string()).collect();
-    let mut ending =
-        match crate::runtime::run_with(&header.wasm, &header.entry, &header.args, options) {
-            Ok((result, host)) => Ending {
-                output: printed(&host),
-                result: result.map(|v| v.to_string()),
+    let mut ending = match crate::runtime::run_with(module, &header.entry, &header.args, options) {
+        Ok((result, host)) => Ending {
+            output: printed(&host),
+            result: result.map(|v| v.to_string()),
+            ..Ending::default()
+        },
+        Err(e) => match e.downcast::<crate::runtime::Failure>() {
+            Ok(f) => Ending {
+                output: printed(&f.host),
+                failure: Some(f.message),
                 ..Ending::default()
             },
-            Err(e) => match e.downcast::<crate::runtime::Failure>() {
-                Ok(f) => Ending {
-                    output: printed(&f.host),
-                    failure: Some(f.message),
-                    ..Ending::default()
-                },
-                Err(e) => Ending {
-                    failure: Some(e.to_string()),
-                    ..Ending::default()
-                },
+            Err(e) => Ending {
+                failure: Some(e.to_string()),
+                ..Ending::default()
             },
-        };
+        },
+    };
     if ending
         .failure
         .as_deref()
@@ -698,8 +723,26 @@ impl Report {
         self.recorded == self.counterfactual && self.seen.writes.is_empty()
     }
 
+    /// How many recorded calls the counterfactual run did not make, when
+    /// that means something: it did not leave the recording.
+    pub fn fewer_calls(&self) -> usize {
+        if self.seen.unmodeled.is_some() {
+            0
+        } else {
+            self.not_made
+        }
+    }
+
     pub fn text(&self) -> String {
-        let mut out = format!("counterfactual replay of {}, with:\n", self.recording);
+        let mut out = match &self.against {
+            Some(p) => format!("replay of {} against {p}", self.recording),
+            None => format!("counterfactual replay of {}", self.recording),
+        };
+        out.push_str(if self.changes.is_empty() && self.against.is_some() {
+            "\n"
+        } else {
+            ", with:\n"
+        });
         for c in &self.changes {
             let how = if c.injected { "injected" } else { "overridden" };
             out.push_str(&format!(
@@ -720,7 +763,10 @@ impl Report {
             }
         };
         ending(&mut out, "recorded (a faithful replay)", &self.recorded);
-        ending(&mut out, "counterfactual", &self.counterfactual);
+        match &self.against {
+            Some(p) => ending(&mut out, p, &self.counterfactual),
+            None => ending(&mut out, "counterfactual", &self.counterfactual),
+        }
         if !self.seen.writes.is_empty() {
             out.push_str("\nwrites that wrote something else (the recorded answer was kept):\n");
             for w in &self.seen.writes {
@@ -736,9 +782,15 @@ impl Report {
         out
     }
 
-    fn summary(&self) -> String {
+    /// One line: the same outcome, or how it differs.
+    pub fn summary(&self) -> String {
         if self.same() {
-            return "the same outcome as recorded".to_string();
+            return match self.fewer_calls() {
+                0 => "the same outcome as recorded".to_string(),
+                n => {
+                    format!("the same outcome as recorded, with {n} of the recorded calls not made")
+                }
+            };
         }
         let (a, b) = (&self.recorded, &self.counterfactual);
         let mut parts = Vec::new();
@@ -795,8 +847,11 @@ impl Report {
             })
             .collect();
         format!(
-            "{{\"recording\":{},\"changes\":[{}],\"recorded\":{},\"counterfactual\":{},\"unmodeled\":{},\"writes\":[{}],\"same\":{}}}\n",
+            "{{\"recording\":{},\"against\":{},\"changes\":[{}],\"recorded\":{},\"counterfactual\":{},\"unmodeled\":{},\"writes\":[{}],\"not_made\":{},\"same\":{}}}\n",
             quote(&self.recording),
+            self.against
+                .as_ref()
+                .map_or("null".to_string(), |p| quote(p)),
             changes.join(","),
             self.recorded.json(),
             self.counterfactual.json(),
@@ -805,6 +860,7 @@ impl Report {
                 .as_ref()
                 .map_or("null".to_string(), |u| quote(u)),
             writes.join(","),
+            self.fewer_calls(),
             self.same()
         )
     }

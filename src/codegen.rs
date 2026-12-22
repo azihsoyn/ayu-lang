@@ -8891,6 +8891,16 @@ impl Ctx<'_> {
                 }
                 s.local_get(text);
             }
+            // The host holds the value, with a reference of its own, until
+            // `dom_unpark` gives it back with that reference.
+            TExprKind::Call(Callee::Builtin(Builtin::DomPark), args) => {
+                self.expr(s, &args[0]);
+                self.dup(s, args[0].ty);
+                s.call(self.func_index(Callee::Builtin(Builtin::DomPark)));
+            }
+            TExprKind::Call(Callee::Builtin(Builtin::DomUnpark), _) => {
+                s.call(self.func_index(Callee::Builtin(Builtin::DomUnpark)));
+            }
             TExprKind::Call(Callee::Builtin(b @ (Builtin::DomValue | Builtin::NetError)), _) => {
                 // The host fills a string the guest allocated, and says how
                 // long the text is: if it did not fit, it wrote nothing,

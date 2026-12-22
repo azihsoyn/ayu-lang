@@ -3557,6 +3557,24 @@ What a `for` test that measures `cost` calls first, in the code the
 compiler writes for it: it runs once, with the inputs it makes, and is
 not shrunk.
 
+### gen_wants_record
+
+```ayu fragment
+fn gen_wants_record(f: Int) -> Bool
+```
+
+What `ayu diff --inputs --from` puts at the start of a function whose
+calls it records: whether the host wants this call of function `f`.
+
+### gen_record
+
+```ayu fragment
+fn gen_record(f: Int, args: Array[String])
+```
+
+What follows when `gen_wants_record(f)` is true: gives the host the
+function's number, then each argument as a program writes it.
+
 ### gen_input
 
 ```ayu fragment

@@ -150,6 +150,23 @@ fn strings_and_chars_are_written_as_a_program_would() {
 }
 
 #[test]
+fn bytes_are_written_as_a_program_would() {
+    // Mostly printable ASCII, written as text; the smallest is spaces.
+    let src = "test \"t\" for b: Bytes {\n  assert(b.len() < 3)\n}\n";
+    assert_eq!(
+        outcomes(src)[0].2,
+        Some(vec![r#"b = "   ".to_bytes()"#.to_string()])
+    );
+    // Bytes that are not UTF-8 are pushed one by one: the smallest is the
+    // first byte that cannot start a character.
+    let src = "test \"t\" for b: Bytes {\n  assert(b.decode_utf8().is_some())\n}\n";
+    assert_eq!(
+        outcomes(src)[0].2,
+        Some(vec!["b = Bytes.new().push(128)".to_string()])
+    );
+}
+
+#[test]
 fn errors() {
     assert!(
         check_err("struct P { a: Int }\ntest \"t\" for p: P {\n  assert(p.a > 0)\n}\n").contains(

@@ -1213,12 +1213,22 @@ fn real_main() -> Result<()> {
         Some("diff") => {
             let json = args[1..].iter().any(|a| a == "--json");
             let all = args[1..].iter().any(|a| a == "--all");
-            let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
-            if let Some(f) = args[1..]
+            let inputs = args[1..].iter().any(|a| a == "--inputs");
+            // Programs whose tests' calls are recorded, for `--inputs`.
+            let from: Vec<&str> = args[1..]
                 .iter()
-                .find(|a| a.starts_with("--") && *a != "--json" && *a != "--all")
-            {
+                .filter_map(|a| a.strip_prefix("--from="))
+                .collect();
+            let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+            if let Some(f) = args[1..].iter().find(|a| {
+                a.starts_with("--")
+                    && !a.starts_with("--from=")
+                    && !["--json", "--all", "--inputs"].contains(&a.as_str())
+            }) {
                 bail!("unknown flag {f}\n{USAGE}");
+            }
+            if !from.is_empty() && !inputs {
+                bail!("--from is for --inputs\n{USAGE}");
             }
             // <old-rev> [<new-rev>] [<program>]: a program is a path that exists.
             let (old_rev, new_rev, program) = match rest.as_slice() {
@@ -1277,6 +1287,105 @@ fn real_main() -> Result<()> {
                     summary.join(", ")
                 }
             );
+            if inputs {
+                // Those not compared, by the name their package writes:
+                // `std/json:number` is `number`; a method is left out.
+                let prefix = std.as_ref().map(|(name, _)| format!("std/{name}"));
+                let names: Vec<String> = entries
+                    .iter()
+                    .filter(|e| matches!(e.change, ayu::diff::Change::Unchecked(_)))
+                    .filter_map(|e| match &prefix {
+                        Some(p) => e
+                            .func
+                            .strip_prefix(p.as_str())?
+                            .get(1..)
+                            .map(str::to_string),
+                        None => Some(e.func.clone()),
+                    })
+                    .filter(|n| !n.contains(['.', ':']))
+                    .collect();
+                // Each version as `ayu diff` loaded it, before it is checked.
+                let ast_at = |root: Option<&GitTree>| -> Result<(ayu::ast::Program, Vec<PathBuf>)> {
+                    let at = |p: &str| match root {
+                        Some(t) => t.path_of(p),
+                        None => PathBuf::from(p),
+                    };
+                    let mut files = Vec::new();
+                    let ast = ayu::on_compiler_stack(|| match &std {
+                        Some((name, dir)) => ayu::package::load_text_with(
+                            &format!("import \"std/{name}\"\n"),
+                            &mut files,
+                            Some(&at(dir)),
+                        ),
+                        None => {
+                            ayu::package::load_versioned(&at(program), &mut files).map(|(p, _)| p)
+                        }
+                    })
+                    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+                    Ok((ast, files))
+                };
+                let (old_ast, _) = ast_at(Some(&old_tree))?;
+                let (new_ast, files) = ast_at(new_tree.as_ref())?;
+                let package = prefix.clone().unwrap_or_default();
+                // The calls the tests of each `--from` program make, with
+                // the new version.
+                let mut recorded = ayu::diff_inputs::Recorded::new();
+                if !names.is_empty() {
+                    let at = |p: &str| match &new_tree {
+                        Some(t) => t.path_of(p),
+                        None => PathBuf::from(p),
+                    };
+                    let std_root = std.as_ref().map(|(_, dir)| at(dir));
+                    for p in &from {
+                        let mut files = Vec::new();
+                        let loaded = ayu::on_compiler_stack(|| {
+                            ayu::package::load_versioned_with(
+                                &at(p),
+                                &mut files,
+                                std_root.as_deref(),
+                            )
+                        });
+                        let done = match loaded {
+                            Ok((ast, _)) => ayu::diff_inputs::record(
+                                &ast,
+                                &files,
+                                &package,
+                                &names,
+                                &mut recorded,
+                            ),
+                            Err(e) => Err(ayu::package::describe(&files, &e)),
+                        };
+                        if let Err(e) = done {
+                            let first = e.lines().next().unwrap_or("");
+                            println!("inputs: not recorded from {p}: {first}");
+                        }
+                    }
+                }
+                let found = ayu::diff_inputs::compare(
+                    &old_ast, &new_ast, &files, &package, &names, &recorded,
+                );
+                for f in &found {
+                    println!("{}", f.describe());
+                }
+                let count = |same: bool| {
+                    found
+                        .iter()
+                        .filter(|f| {
+                            matches!(f.outcome, ayu::diff_inputs::Outcome::Same { .. }) == same
+                                && !matches!(f.outcome, ayu::diff_inputs::Outcome::NotRun(_))
+                        })
+                        .count()
+                };
+                let not_run = found
+                    .iter()
+                    .filter(|f| matches!(f.outcome, ayu::diff_inputs::Outcome::NotRun(_)))
+                    .count();
+                println!(
+                    "inputs: {} the same, {} different, {not_run} not run",
+                    count(true),
+                    count(false)
+                );
+            }
             Ok(())
         }
         Some("compat") => {

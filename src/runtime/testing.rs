@@ -42,6 +42,9 @@ pub struct TestResult {
     /// In a module with mutation sites (`ayu test --mutate`), those its runs
     /// reached: site `k` is bit `k % 64` of element `k / 64`.
     pub reached: Vec<u64>,
+    /// The calls its runs recorded (`gen_record`, see
+    /// [`super::inputs::Generated::recorded`]), each once.
+    pub recorded: Vec<Vec<String>>,
 }
 
 /// What a `for` test was given (see [`TestResult::generated`]).
@@ -350,6 +353,7 @@ pub(crate) fn run_tests_on(
                 kept: true,
                 traces: Vec::new(),
                 reached: Vec::new(),
+                recorded: Vec::new(),
             };
         }
         let result = run_one(
@@ -445,6 +449,7 @@ fn run_one(
         let mut traces = Vec::new();
         // Every run's, each input of a `for` test's too.
         let reached = std::cell::RefCell::new(Vec::<u64>::new());
+        let recorded = std::cell::RefCell::new(Vec::<Vec<String>>::new());
         for seed in options.seed..options.seed.saturating_add(seeds) {
             let run = RunOptions {
                 seed: Some(seed),
@@ -485,6 +490,12 @@ fn run_one(
                             all.resize(i + 1, 0);
                         }
                         all[i] |= bits;
+                    }
+                    let mut kept = recorded.borrow_mut();
+                    for call in &host.inputs.recorded {
+                        if kept.len() < 256 && !kept.contains(call) {
+                            kept.push(call.clone());
+                        }
                     }
                 }
                 match result {
@@ -538,6 +549,7 @@ fn run_one(
             kept: false,
             traces,
             reached: reached.into_inner(),
+            recorded: recorded.into_inner(),
         }
     }
 }
@@ -766,6 +778,7 @@ fn run_systematic(
         kept: false,
         traces: Vec::new(),
         reached: Vec::new(),
+        recorded: Vec::new(),
     };
     if let Some(prefix) = &options.schedule {
         let (path, failure, output) = run_one(prefix.clone(), true);

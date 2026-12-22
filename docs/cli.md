@@ -131,10 +131,14 @@ ayu check <program> --costs                   (which lines copy a whole array or
 ## ayu diff
 
 ```text
-ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
+ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all] [--inputs [--from=<program>]...]
                                               (how each function's behavior changed since a
                                                git revision, proved with Z3; the new version
-                                               is the working tree unless given)
+                                               is the working tree unless given; --inputs:
+                                               those not compared whose text changed are run
+                                               on generated inputs, old against new, and on
+                                               the arguments the tests of each --from program
+                                               call them with)
 ```
 
 ## ayu compat

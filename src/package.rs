@@ -31,6 +31,16 @@ pub fn load_versioned(
     path: &Path,
     files: &mut Vec<PathBuf>,
 ) -> Result<(Program, Versions), CompileError> {
+    load_versioned_with(path, files, None)
+}
+
+/// [`load_versioned`], with the standard packages read from `std_root`, as
+/// [`load_text_with`] reads them.
+pub fn load_versioned_with(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    std_root: Option<&Path>,
+) -> Result<(Program, Versions), CompileError> {
     let (dir, sources) = if path.is_dir() {
         (path.to_path_buf(), ayu_files(path, Span::default())?)
     } else {
@@ -58,7 +68,7 @@ pub fn load_versioned(
         stack: Vec::new(),
         names_pii: false,
         items: Vec::new(),
-        std_root: None,
+        std_root: std_root.map(Path::to_path_buf),
     };
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", main, &sources)?;

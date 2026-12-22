@@ -59,8 +59,15 @@ for p in $packages; do
   echo '```'
 
   # Behavior: each function the same (proved), different (with an input),
-  # or not compared (with why).
-  diff_out=$($ayu diff "$old" ${new:+"$new"} "$dir" --all 2>&1) || {
+  # or not compared (with why). Those not compared are run on generated
+  # inputs, and on the arguments the tests of the repository's programs
+  # (as programs.py runs them) call them with.
+  from=""
+  for prog in examples/*.ayu examples/*/main.ayu tour/*.ayu x/*/main.ayu selfhost/*/; do
+    [ -e "$prog" ] && from="$from --from=$prog"
+  done
+  # shellcheck disable=SC2086 # each a path without spaces
+  diff_out=$($ayu diff "$old" ${new:+"$new"} "$dir" --all --inputs $from 2>&1) || {
     echo
     echo "**Behavior** (\`ayu diff\`): could not run"
     echo
@@ -89,6 +96,7 @@ for p in $packages; do
     # after the last `.` or `:` is the name the source writes.
     printf '%s\n' "$diff_out" | awk -v names="$touched" -v q="'" '
       BEGIN { n = split(names, a, " "); for (i = 1; i <= n; i++) want[a[i]] = 1 }
+      /^inputs: / { next }
       {
         s = index($0, q); if (s == 0) next
         rest = substr($0, s + 1); e = index(rest, q); if (e == 0) next
@@ -101,6 +109,17 @@ for p in $packages; do
     echo
     echo '```'
     printf '%s\n' "$diff_out" | grep '^different: '
+    echo '```'
+  fi
+  # Those not compared whose text changed, old against new on generated
+  # inputs and on recorded ones: evidence, not a proof.
+  inputs=$(printf '%s\n' "$diff_out" | grep '^inputs: ' || true)
+  if [ -n "$inputs" ]; then
+    echo
+    echo "**On inputs** (\`ayu diff --inputs\`, the changed functions not compared; generated, and recorded from the tests of the repository's programs):"
+    echo
+    echo '```'
+    printf '%s\n' "$inputs"
     echo '```'
   fi
   other=$(printf '%s\n' "$diff_out" \

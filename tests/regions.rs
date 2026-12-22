@@ -92,6 +92,42 @@ pub fn f(n: Int) -> Int {
 }
 
 #[test]
+fn a_loop_inside_a_region_gives_back_each_round() {
+    poisoned();
+    // `kept` is made first and read at the end, so the region from it runs
+    // to the end; the trees the loop makes and lets go of go back each
+    // round, in a region of their own inside it.
+    let src = program(
+        r#"
+pub fn f(n: Int) -> Int {
+  let text = "leaf"
+  let kept = make(text, 4)
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + size(make(text, 6))
+    i = i + 1
+  }
+  total + size(kept)
+}
+"#,
+    );
+    assert_eq!(
+        regions(&src),
+        3,
+        "one around all, one in its loop and one in the copy without"
+    );
+    assert_eq!(
+        call(&src, "f", &[3]),
+        Some(3 * (729 * 4 + 364) + 81 * 4 + 40)
+    );
+    let wasm = wasm(&src);
+    let (_, small) = run_and_measure(&wasm, "f", 300);
+    let (_, large) = run_and_measure(&wasm, "f", 3000);
+    assert_eq!(small, large, "memory grew with the number of regions");
+}
+
+#[test]
 fn a_value_that_outlives_its_region_has_none() {
     poisoned();
     // `kept` is read after the statement that makes the tree: a region

@@ -26,6 +26,34 @@ extern "ayu:gen" fn gen_showing() -> Bool
 // One character of that text; -1 ends an input's.
 extern "ayu:gen" fn gen_text(c: Int)
 
+// Recording the arguments a program's tests call a function with, which
+// `ayu diff --inputs --from` compares the function's two versions on
+// (SPEC §7.1): whether the host wants one more call of function `f`.
+extern "ayu:gen" fn gen_recording(f: Int) -> Bool
+
+// One character of a call's text; -1 ends an argument, -2 the call.
+extern "ayu:gen" fn gen_recorded(c: Int)
+
+/// What `ayu diff --inputs --from` puts at the start of a function whose
+/// calls it records: whether the host wants this call of function `f`.
+pub fn gen_wants_record(f: Int) -> Bool = gen_recording(f)
+
+/// What follows when `gen_wants_record(f)` is true: gives the host the
+/// function's number, then each argument as a program writes it.
+pub fn gen_record(f: Int, args: Array[String]) {
+  for c in string_chars("${f}") {
+    gen_recorded(c.to_int())
+  }
+  gen_recorded(-1)
+  for arg in args {
+    for c in string_chars(arg) {
+      gen_recorded(c.to_int())
+    }
+    gen_recorded(-1)
+  }
+  gen_recorded(-2)
+}
+
 /// A type whose values a `for` test can be given.
 pub trait Arbitrary {
   /// A value made of choices.
@@ -158,6 +186,24 @@ impl Arbitrary for String {
       out = out + if c == '"' { "\\\"" } else if c == '$' { "\\$" } else { gen_escaped(c) }
     }
     out + "\""
+  }
+}
+
+impl Arbitrary for Bytes {
+  /// Mostly printable ASCII, the text a reader of bytes is given, and now
+  /// and then any byte.
+  fn arbitrary() -> Bytes {
+    var b = Bytes.new()
+    while gen_more(b.len()) {
+      b = b.push(if gen_draw(8) < 7 { 32 + gen_draw(95) } else { gen_draw(256) })
+    }
+    b
+  }
+  /// `"GET /".to_bytes()`, or, for bytes that are not UTF-8, each pushed:
+  /// a program has no literal of bytes.
+  fn written(self) -> String = match self.decode_utf8() {
+    Some(s) => "${s.written()}.to_bytes()"
+    None => self.fold("Bytes.new()", fn(out: String, x: Int) -> String { "${out}.push(${x})" })
   }
 }
 

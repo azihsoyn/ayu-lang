@@ -33,6 +33,8 @@ pub mod derived;
 #[cfg(feature = "run")]
 pub mod dev;
 pub mod diff;
+#[cfg(feature = "runner")]
+pub mod diff_inputs;
 pub mod dirs;
 pub mod docs;
 pub mod effects;
@@ -380,7 +382,7 @@ fn check_program_with(
 }
 
 /// The types a program gives `Arbitrary`, by name.
-fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> {
+pub(crate) fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> {
     program
         .items
         .iter()
@@ -398,13 +400,13 @@ fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> 
 
 /// Whether a test can make a value of a type: the prelude gives it
 /// `Arbitrary`, or the program does (`own`).
-fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
+pub(crate) fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
     let ast::TypeExpr::Named(n, args, _) = t else {
         return false;
     };
     let all = || args.iter().all(|a| generated_type(a, own));
     match (n.as_str(), args.len()) {
-        ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String", 0) => true,
+        ("Int" | "Float" | "Float32" | "Bool" | "Char" | "String" | "Bytes", 0) => true,
         ("Array" | "List" | "Option", 1) | ("Result" | "Tuple2", 2) | ("Tuple3", 3) => all(),
         (_, 0) => own.contains(n),
         _ => false,
@@ -428,7 +430,10 @@ fn add_same_as_tests(program: &mut ast::Program) {
         else {
             continue;
         };
-        let simple = f.package.is_empty()
+        let simple = (f.package.is_empty()
+            || f.attrs
+                .iter()
+                .any(|a| a.name == parser::SAME_AS_TESTED_ATTR))
             && !f.prelude
             && f.owner.is_none()
             && f.generics.is_empty()

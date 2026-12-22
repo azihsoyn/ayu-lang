@@ -42,6 +42,10 @@ fn host_fn(name: String) -> Option[HostFn] {
     "dom_take" => f("DomTake", [TyInt], b, "Dom"),
     "dom_emit" => f("DomEmit", [TyStr, TyStr], TyUnit, "Dom"),
     "dom_give" => f("DomGive", [TyStr, b], TyUnit, "Dom"),
+    // Typed by what they hold only in std/browser's and std/html's own code
+    // (`park_call`).
+    "dom_park" => f("DomPark", [TyBool], TyUnit, "Dom"),
+    "dom_unpark" => f("DomUnpark", [], TyBool, "Dom"),
     "random_bits" => f("RandomBits", [], TyInt, "Random"),
     "arg_count" => f("EnvArgCount", [], TyInt, "Env"),
     "env_arg" => f("EnvArg", [TyInt], TyInt, "Env"),
@@ -113,6 +117,10 @@ fn host_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
   match provenance(fx) {
     Some(p) if fx.in_prelude && (name == "error_provenance" || name == "error_with") => return provenance_call(fx, st, p, args, s),
     _ => {},
+  }
+  let own_web = fx.sig.decl.package == "std/browser" || fx.sig.decl.package == "std/html"
+  if own_web && (name == "dom_park" || name == "dom_unpark") {
+    return park_call(fx, st, name, args, s)
   }
   match (match host_fn(name) {
     Some(f) => Some(f),
@@ -282,4 +290,20 @@ fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Re
     None => "methods are defined in `impl ${n} { ... }`",
   }
   wrong(s, "type ${n} has no method '${name}'; ${hint}")
+}
+
+// `dom_park(x)` and `dom_unpark()`: a value the page's host holds between
+// two calls, of any type; only std/browser's and std/html's own code calls
+// them, each `dom_unpark` taking back what a `dom_park` gave (see SPEC §10.4).
+fn park_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (made, ts) = fresh(st, 1)
+  let t = match ts {
+    Cons(t, _) => t,
+    Nil => TyUnit,
+  }
+  let parks = name == "dom_park"
+  let (after, given) = arguments(fx, made, name, if parks { Cons(t, Nil) } else { Nil }, args, s)?
+  let ready = require(fx, after, needing("Dom"), name, s)?
+  let e = TExpr { kind: XBuiltin(if parks { "DomPark" } else { "DomUnpark" }, given), ty: if parks { TyUnit } else { t }, span: s }
+  Ok((ready, e))
 }

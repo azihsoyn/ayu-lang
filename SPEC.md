@@ -2813,8 +2813,8 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 ```text
 accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_unmark
 crc32_update crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
-dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_take dom_text
-dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
+dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_park dom_take dom_text
+dom_unpark dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
 failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range
 fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk http_close
 http_finish http_open http_range http_send http_take http_write is_open listen listen_on
@@ -5321,9 +5321,10 @@ pub fn main() with Stdio {
   `html.Html` of its own type: `<button onclick=${self.close()}>` sends the dialog
   closed. Its value can be read from outside, and is changed only by the operations it
   offers. What a part is made with is fixed when it is made; what its page is given is
-  the latest, each time it is drawn. An app of parts is `browser.page_app(first, view)`,
-  whose `view` gives an `html.Html[S]` of the app's own value: an event gives the next
-  value. A part's page is placed by writing it where its value is,
+  the latest, each time it is drawn. An app of parts is `browser.page_app(first, view,
+  opened)`, whose `view` gives an `html.Html[S]` of the app's own value: an event gives
+  the next value. `opened(app, url)` gives the app's value at the start and each time
+  the address changes. A part's page is placed by writing it where its value is,
   `${p.confirm.view("Throw away?")}`: what its events give is put back in that field.
   For each function of the program that gives a page, the compiler writes three
   beside it: one that draws its page, one that changes the page drawn for one value into
@@ -5332,8 +5333,28 @@ pub fn main() with Stdio {
   them), so a key typed beside a list of a thousand rows changes one element, without
   running `view`. A page whose shape the compiler does not know (a part's page given
   through a value it worked out, not written where it is given) is drawn by running
-  `view` for every change, and the build says why. *(later)* Parts that wait for the
-  server, and an app of parts that follows its address.
+  `view` for every change, and the build says why.
+
+  An event's expression is worked out when the event happens, not when the page is
+  drawn, so `view` stays pure: a page that asks its server while it is drawn does not
+  compile, since asking needs `Dom`. A part asks with `browser.fetch(endpoint, req,
+  done)` in one of its operations; the request is sent once the event is over, in the
+  order of the calls, and `done(now, result)` gives the part's next value from the one
+  it has when the answer comes, not the one it had when it asked, so what was typed
+  meanwhile stays. The answer comes back to the part's place: the fields and
+  variants the page reached it through (`${p.search.view()}`), or the field the
+  operation's value is put in (`a.with_customers(a.customers.load())`). A call whose
+  answer has no such way back (an operation's value thrown away, or put where another
+  type is) does not compile. Where the place is gone when the answer comes (the page
+  left, the variant another), the answer goes nowhere, and a `GET` is cancelled. A newer
+  `GET` from the same place to the same endpoint cancels the older one, so a search's
+  older answer never lands after a newer one; a request of another method is never
+  cancelled, and the app keeps it from being sent twice (`disabled=${self.saving}`).
+  Nothing is kept as a cache, and nothing is fetched again on its own. *(later)* A way
+  back for a part that also gives back what it was given (what it asks is dropped
+  now), a part in a list's row, and a request that is not a `GET` cancelled when its
+  place is replaced by another part of the same type (a detail page of another
+  customer).
 
 ### 10.5 Component model *(later)*
 

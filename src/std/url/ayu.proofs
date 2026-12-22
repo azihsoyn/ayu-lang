@@ -1,7 +1,7 @@
 # The checks of std/url that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "13a39e2195381b9e"
+hash = "b95287edaa74d13f"
 prelude = [
   "Int.eq",
   "Option.eq",
@@ -35,6 +35,7 @@ proved = [
   { fn = "std/url.parse", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/url.route_int", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/url.route_int", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/url.route_int", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/url.route_int", kind = "overflow", nth = 1, check = "-" },

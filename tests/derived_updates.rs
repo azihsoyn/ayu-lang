@@ -2007,8 +2007,12 @@ fn the_compiler_in_ayu_derives_the_same_pages() {
         let mut ours = out.split(&head).skip(1);
         for path in &files {
             let got = ours.next().unwrap_or("").split_once('\n').unwrap().1;
-            let program = ayu::package::load(std::path::Path::new(path), &mut Vec::new()).unwrap();
-            let json = ayu::updates::last_report().unwrap();
+            // (On the compiler's own stack, as `ayu build` checks a program.)
+            let (program, json) = ayu::on_compiler_stack(|| {
+                let program =
+                    ayu::package::load(std::path::Path::new(path), &mut Vec::new()).unwrap();
+                (program, ayu::updates::last_report().unwrap())
+            });
             derived += usize::from(json.contains("\"derived\": true"));
             let want = format!("{}{json}", tree::dump_program(&program));
             // What is said of it is compared with what `ayu build` prints.
@@ -2211,6 +2215,7 @@ fn a_list_of_a_type_not_seen_is_drawn_by_view() {
 /// every event the page is the one `view` draws.
 const PARTS_PAGE: &str = r#"import "std/browser"
 import "std/html"
+import "std/url"
 
 struct Dialog derives With { is_open: Bool }
 
@@ -2294,8 +2299,10 @@ fn view(p: Page) -> html.Html[Page] =
     ${tab(p)}
   </div>
 
+fn opened(p: Page, _: url.Url) -> Page with Dom = p
+
 pub fn main() -> browser.App[Page, Page] with Dom =
-  browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view)
+  browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view, opened)
 "#;
 
 #[test]

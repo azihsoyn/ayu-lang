@@ -178,6 +178,13 @@ pub enum Builtin {
     /// with what to do with them (`"download\n<type>\n<name>"`: a file to
     /// save).
     DomGive,
+    /// `dom_park(x)`: hands the page's host a value to hold (its reference
+    /// with it) until `dom_unpark()` takes it back: what an event has asked
+    /// of the server, while the event runs (std/browser's `fetch`). The
+    /// value's type is the caller's to keep: std/html and std/browser only.
+    DomPark,
+    /// `dom_unpark()`: the value `dom_park` handed over, and its reference.
+    DomUnpark,
     // `Clock`, `Random`, `Env` and `Fs` (SPEC §6.1). A builtin that makes a
     // string of any length leaves it with the host and returns its length;
     // `<cap>_take(n)` then makes the string. The prelude wraps them (as
@@ -417,7 +424,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 105] = [
+    pub const ALL: [Builtin; 107] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -463,6 +470,8 @@ impl Builtin {
         Builtin::DomTake,
         Builtin::DomEmit,
         Builtin::DomGive,
+        Builtin::DomPark,
+        Builtin::DomUnpark,
         Builtin::ClockNow,
         Builtin::ClockMonotonic,
         Builtin::ClockSleep,
@@ -573,6 +582,8 @@ impl Builtin {
             Builtin::DomTake => "take",
             Builtin::DomEmit => "emit",
             Builtin::DomGive => "give",
+            Builtin::DomPark => "park",
+            Builtin::DomUnpark => "unpark",
             Builtin::ClockNow => "now",
             Builtin::ClockMonotonic => "monotonic",
             Builtin::ClockSleep => "sleep",
@@ -812,6 +823,8 @@ impl Builtin {
             Builtin::DomTake => "dom_take",
             Builtin::DomEmit => "dom_emit",
             Builtin::DomGive => "dom_give",
+            Builtin::DomPark => "dom_park",
+            Builtin::DomUnpark => "dom_unpark",
             Builtin::ClockNow => "now_ns",
             Builtin::ClockMonotonic => "monotonic_ns",
             Builtin::ClockSleep => "sleep",
@@ -908,7 +921,11 @@ impl Builtin {
             Builtin::DomAttr | Builtin::DomEmit => vec![Types::STRING, Types::STRING],
             Builtin::DomGive => vec![Types::STRING, Types::BYTES],
             Builtin::DomOn => vec![Types::STRING, Types::INT],
-            Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
+            Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue | Builtin::DomUnpark => {
+                Vec::new()
+            }
+            // A pointer, as an i32: its type is the caller's.
+            Builtin::DomPark => vec![Types::BOOL],
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::ClockUnique
@@ -991,7 +1008,10 @@ impl Builtin {
             | Builtin::DomCommit
             | Builtin::DomEmit
             | Builtin::DomGive
+            | Builtin::DomPark
             | Builtin::ClockSleep => Types::UNIT,
+            // A pointer, as an i32: its type is the caller's.
+            Builtin::DomUnpark => Types::BOOL,
             Builtin::ClockPassed => Types::BOOL,
             Builtin::ClockNow
             | Builtin::ClockMonotonic
@@ -1108,7 +1128,9 @@ impl Builtin {
             | Builtin::DomValue
             | Builtin::DomTake
             | Builtin::DomEmit
-            | Builtin::DomGive => Effect::Dom,
+            | Builtin::DomGive
+            | Builtin::DomPark
+            | Builtin::DomUnpark => Effect::Dom,
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::ClockSleep
@@ -4632,6 +4654,12 @@ struct Frame {
     /// The companion of each variable an `Err(e)` pattern binds: the local
     /// that holds the error's provenance (see [`provenance`]).
     companions: HashMap<u32, u32>,
+    /// What the body asks of the server while an event runs
+    /// (std/browser's `fetch`, and the functions that call it): the type
+    /// each answer comes back to, the call, and its name. Each must be the
+    /// body's own type, where the answer finds its way back (see
+    /// `FnChecker::sends_checked`).
+    sends: Vec<(Ty, Span, String)>,
 }
 
 #[derive(Default)]
@@ -4675,6 +4703,21 @@ struct PendingClosure {
     frame: Frame,
     body: TExpr,
     span: Span,
+}
+
+/// Whether `name(args)` is an event's markup, and how many frames below
+/// the one it is in what it runs is: 0 for a message (`html.On(event,
+/// msg)`), 1 for a function written there (`html.OnInput(fn(s) { ... })`).
+fn event_markup(name: &str, args: &[Expr]) -> Option<usize> {
+    let written = |e: &Expr| matches!(e.kind, ExprKind::Lambda { .. });
+    match (name, args) {
+        ("std/html.On", [ev, _]) if matches!(ev.kind, ExprKind::Str(_)) => Some(0),
+        (
+            "std/html.OnInput" | "std/html.OnCheck" | "std/html.on_typed" | "std/html.on_form",
+            [f],
+        ) if written(f) => Some(1),
+        _ => None,
+    }
 }
 
 /// Closure layout: `[0] table index | [8..] captured values`, one slot each.
@@ -4793,6 +4836,63 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
     }
 }
 
+/// What is at the end of `steps` in `from`, as an `Option`: `None` where a
+/// variant on the way is another.
+fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
+    let ex = |kind| Expr { kind, span };
+    let pat = |kind| Pattern { kind, span };
+    let Some((step, rest)) = steps.split_first() else {
+        return ex(ExprKind::Ctor("Some".into(), vec![from]));
+    };
+    match step {
+        PlaceStep::Field(f) => get_at(ex(ExprKind::Field(Box::new(from), f.clone())), rest, span),
+        PlaceStep::Case(ctor, i, n) => {
+            let names = case_names(*n, rest.len());
+            let pats = names
+                .iter()
+                .enumerate()
+                .map(|(k, x)| {
+                    pat(if k == *i {
+                        PatternKind::Bind(x.clone())
+                    } else {
+                        PatternKind::Wild
+                    })
+                })
+                .collect();
+            let arm = |pat: Pattern, body: Expr| Arm {
+                pat,
+                guard: None,
+                body,
+                span,
+            };
+            let arms = vec![
+                arm(
+                    pat(PatternKind::Ctor(ctor.clone(), pats)),
+                    get_at(ex(ExprKind::Var(names[*i].clone())), rest, span),
+                ),
+                arm(
+                    pat(PatternKind::Wild),
+                    ex(ExprKind::Ctor("None".into(), Vec::new())),
+                ),
+            ];
+            ex(ExprKind::Match(Box::new(from), arms))
+        }
+    }
+}
+
+/// The name of the place at the end of `steps`, as an answer's way back
+/// is told apart by: its fields and variants, `rows/Draft`.
+fn place_name(steps: &[PlaceStep]) -> String {
+    steps
+        .iter()
+        .map(|s| match s {
+            PlaceStep::Field(f) => f.clone(),
+            PlaceStep::Case(c, i, _) => format!("{c}.{i}"),
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
     types: &'g mut Types,
@@ -4830,6 +4930,10 @@ struct FnChecker<'g, 'a> {
     /// What each name of a `match`'s pattern was taken out of, innermost
     /// last: the value matched, the variant, which field, and of how many.
     taken_from: Vec<(String, (Expr, String, usize, usize))>,
+    /// While an event's markup is checked (`onclick=${e}`): the frame it is
+    /// in (how many enclose it), and whether it calls something that needs
+    /// `Dom`, which makes it run when the event happens (`html.Do`).
+    event_probe: Option<(usize, bool)>,
     /// The variables that stand for what a struct's capability variable is
     /// (`Routes[_]`), with the least it must be (the capabilities of the
     /// functions put in it) and where those were last added. One that
@@ -4901,6 +5005,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             vars: Vec::new(),
             float_literals: HashSet::new(),
             taken_from: Vec::new(),
+            event_probe: None,
             eff_vars: HashMap::new(),
             call_expected: None,
             var_origins: Vec::new(),
@@ -5189,6 +5294,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             );
         }
         self.expect(self.cur.ret, &body, self.decl.body.span)?;
+        self.sends_checked(self.cur.ret)?;
         self.check_templates()?;
         // What the bounds of each call decide about generic traits'
         // arguments, now that the body's types are known (a later call may
@@ -6188,7 +6294,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             );
         };
         let whole = tuple(now.iter().map(|n| var(n)).collect());
-        let placed = call("std/html.placed", vec![whole, var("?part"), set(0)]);
+        // A part is found again in what the page gives back when an answer
+        // to what it asked comes (`html.placed_at`); one that also gives back
+        // what it was given has no way back yet (SPEC §10.4).
+        let placed = if places.len() == 1 {
+            let (at, steps) = &places[0];
+            let get = lambda(&["?s"], get_at(elem("?s", *at), steps, span));
+            let at = ex(ExprKind::Str(place_name(steps)));
+            call(
+                "std/html.placed_at",
+                vec![whole, var("?part"), get, set(0), at],
+            )
+        } else {
+            call("std/html.placed", vec![whole, var("?part"), set(0)])
+        };
         Ok(Some(self.with_part(value, &hole(placed))?))
     }
 
@@ -8024,6 +8143,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
         let name = self.g.sigs[fi].decl.name.clone();
         self.require(needed, &name, span)?;
+        self.note_send(Some(fi), &name, needed, &params, ret, span);
         let slot = self.push_call(fi, targs, span);
         Ok(TExpr {
             kind: TExprKind::Call(Callee::Pending(slot), all),
@@ -8771,6 +8891,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all.extend(self.args(method, &open[1..], &args, span)?);
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
         self.require(needed, method, span)?;
+        self.note_send(Some(fi), method, needed, &params, ret, span);
         let slot = self.push_call(fi, targs, span);
         Ok(TExpr {
             kind: TExprKind::Call(Callee::Pending(slot), all),
@@ -9574,6 +9695,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ty,
                 )
             }
+            // A part's next value that asks the server, put in its field:
+            // the answer comes back there.
+            ExprKind::Method(obj, method, args)
+                if method.starts_with("with_")
+                    && args.len() == 1
+                    && !matches!(&args[0].kind, ExprKind::Call(n, _) if n == "std/html.asked_on")
+                    && self.event_probe.is_none_or(|(d, _)| d < self.outer.len()) =>
+            {
+                return self.with_asking(e, obj, method, &args[0]);
+            }
             ExprKind::Method(obj, method, args)
                 if let ExprKind::Ctor(t, none) = &obj.kind
                     && none.is_empty()
@@ -9629,6 +9760,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let all = self.args(method, &open, &args, span)?;
                 let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
                 self.require(needed, method, span)?;
+                self.note_send(Some(fi), method, needed, &params, ret, span);
                 let slot = self.push_call(fi, targs, span);
                 (TExprKind::Call(Callee::Pending(slot), all), ret)
             }
@@ -9676,6 +9808,36 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TExprKind::Binary(BinOp::Eq, Box::new(l), Box::new(r)),
                     Types::BOOL,
                 )
+            }
+            // What std/browser holds while an event runs, of a type its
+            // own code keeps to (see `Builtin::DomPark`).
+            ExprKind::Call(name, args)
+                if matches!(self.decl.package.as_str(), "std/browser" | "std/html")
+                    && ((name == "dom_park" && args.len() == 1)
+                        || (name == "dom_unpark" && args.is_empty())) =>
+            {
+                self.require(Effects::one(Effect::Dom), name, span)?;
+                if name == "dom_park" {
+                    let x = self.expr(&args[0])?;
+                    (
+                        TExprKind::Call(Callee::Builtin(Builtin::DomPark), vec![x]),
+                        Types::UNIT,
+                    )
+                } else {
+                    let ty = self.fresh();
+                    (
+                        TExprKind::Call(Callee::Builtin(Builtin::DomUnpark), Vec::new()),
+                        ty,
+                    )
+                }
+            }
+            // An event's markup that calls something that needs `Dom` runs
+            // when the event happens (`html.Do`).
+            ExprKind::Ctor(name, args) | ExprKind::Call(name, args)
+                if self.event_probe.is_none_or(|(d, _)| d < self.outer.len())
+                    && let Some(depth) = event_markup(name, args) =>
+            {
+                return self.event(e, name, args, depth);
             }
             ExprKind::Call(name, args)
                 if (name == "std/html.nodes" || name == "std/html.on_typed")
@@ -9746,6 +9908,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let args = self.args(name, &open, &args, span)?;
                     let (needed, ret) = self.bind_effects_with(fi, &params, &args, ret, pre)?;
                     self.require(needed, name, span)?;
+                    self.note_send(Some(fi), name, needed, &params, ret, span);
                     let slot = self.push_call(fi, targs, span);
                     (TExprKind::Call(Callee::Pending(slot), args), ret)
                 } else if let Some(b) = Builtin::ALL
@@ -10445,6 +10608,202 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Ok(TExpr { kind, ty, span })
     }
 
+    /// An event's markup, `e`, which is `name(args)`: checked as it is, and,
+    /// if it calls something that needs `Dom` (at `depth` frames below this
+    /// one: 0 for `onclick=${load(c)}`, 1 for the body of
+    /// `oninput=${fn(s: String) { search(s) }}`), checked again as what
+    /// runs when the event happens.
+    fn event(
+        &mut self,
+        e: &Expr,
+        name: &str,
+        args: &[Expr],
+        depth: usize,
+    ) -> Result<TExpr, CompileError> {
+        let span = e.span;
+        let closures = self.closures.len();
+        let outer = self.event_probe.replace((self.outer.len() + depth, false));
+        let first = self.expr(e);
+        let used = std::mem::replace(&mut self.event_probe, outer).is_some_and(|(_, u)| u);
+        if !used {
+            return first;
+        }
+        first?;
+        self.closures.truncate(closures);
+        let ex = |kind| Expr { kind, span };
+        let text = |s: &str| ex(ExprKind::Str(s.to_string()));
+        let then = match name {
+            "std/html.On" => ex(ExprKind::Ctor(
+                "std/html.Do".to_string(),
+                vec![
+                    args[0].clone(),
+                    text(""),
+                    ex(ExprKind::Lambda {
+                        params: vec![("?said".to_string(), None, span)],
+                        ret: None,
+                        effects: Vec::new(),
+                        body: Box::new(args[1].clone()),
+                    }),
+                ],
+            )),
+            "std/html.OnInput" => ex(ExprKind::Ctor(
+                "std/html.Do".to_string(),
+                vec![text("input"), text(""), args[0].clone()],
+            )),
+            _ => {
+                let to = match name {
+                    "std/html.OnCheck" => "std/html.do_check",
+                    "std/html.on_form" => "std/html.do_form",
+                    _ => "std/html.do_typed",
+                };
+                ex(ExprKind::Call(to.to_string(), vec![args[0].clone()]))
+            }
+        };
+        self.expr(&then)
+    }
+
+    /// `x.with_f(e)`, `e` asking the server (it calls something that needs
+    /// `Dom`): checked again as `{ let ?x = x; ?x.with_f(html.asked_on(?x,
+    /// fn() { e }, fn(s) { Some(s.f) }, fn(s, c) { s.with_f(c) }, "f")) }`,
+    /// so the answer comes back to the field.
+    fn with_asking(
+        &mut self,
+        e: &Expr,
+        obj: &Expr,
+        method: &str,
+        arg: &Expr,
+    ) -> Result<TExpr, CompileError> {
+        let span = e.span;
+        let closures = self.closures.len();
+        let outer = self.event_probe.replace((self.outer.len(), false));
+        let first = self.expr(e);
+        let used = std::mem::replace(&mut self.event_probe, outer).is_some_and(|(_, u)| u);
+        if !used {
+            return first;
+        }
+        first?;
+        self.closures.truncate(closures);
+        let field = method.strip_prefix("with_").unwrap_or(method).to_string();
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let lambda = |params: &[&str], body: Expr| {
+            ex(ExprKind::Lambda {
+                params: params.iter().map(|p| (p.to_string(), None, span)).collect(),
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(body),
+            })
+        };
+        let get = lambda(
+            &["?s"],
+            ex(ExprKind::Ctor(
+                "Some".into(),
+                vec![ex(ExprKind::Field(Box::new(var("?s")), field.clone()))],
+            )),
+        );
+        let set = lambda(
+            &["?s", "?c"],
+            ex(ExprKind::Method(
+                Box::new(var("?s")),
+                method.to_string(),
+                vec![var("?c")],
+            )),
+        );
+        let asked = ex(ExprKind::Call(
+            "std/html.asked_on".into(),
+            vec![
+                var("?x"),
+                lambda(&[], arg.clone()),
+                get,
+                set,
+                ex(ExprKind::Str(field)),
+            ],
+        ));
+        let then = ex(ExprKind::Block(Block {
+            stmts: vec![Stmt::Let {
+                name: "?x".into(),
+                mutable: false,
+                ty: None,
+                value: obj.clone(),
+                span,
+            }],
+            tail: Some(Box::new(ex(ExprKind::Method(
+                Box::new(var("?x")),
+                method.to_string(),
+                vec![asked],
+            )))),
+            span,
+        }));
+        self.expr(&then)
+    }
+
+    /// Notes a call that may ask the server while an event runs: one that
+    /// needs `Dom` and gives a value, of the program's own (std/browser's and
+    /// std/html's give theirs back where they belong), and `browser.fetch`
+    /// and `html.asked_on`, whose answers come back to the type of their
+    /// first or last argument's value.
+    fn note_send(
+        &mut self,
+        fi: Option<usize>,
+        name: &str,
+        needed: Effects,
+        params: &[Ty],
+        ret: Ty,
+        span: Span,
+    ) {
+        // (std/browser and std/html carry what an event asks themselves.)
+        if !needed.contains(Effect::Dom)
+            || self.event_probe.is_some_and(|(d, _)| d == self.outer.len())
+            || self.decl.package.starts_with("std/")
+        {
+            return;
+        }
+        let decl = fi.map(|f| self.g.sigs[f].decl);
+        let to = match decl {
+            Some(d) if d.package == "std/browser" && d.name == "fetch" => {
+                match self.types.kind(self.shallow(params[2])).clone() {
+                    TyKind::Fn(_, r, _) => r,
+                    _ => return,
+                }
+            }
+            Some(d) if d.package == "std/html" && d.name == "asked_on" => params[0],
+            Some(d) if d.package.starts_with("std/") || d.prelude => return,
+            _ => ret,
+        };
+        self.cur.sends.push((to, span, name.to_string()));
+    }
+
+    /// Checks that what this body asks of the server comes back to `ret`,
+    /// the type of its own value: the answer to a part's request finds its
+    /// way back through where the part's value is put (`x.with_f(x.f.load())`,
+    /// or `${p.f.view()}`), and nowhere else.
+    fn sends_checked(&mut self, ret: Ty) -> Result<(), CompileError> {
+        let ret = self.zonk(ret);
+        for (to, span, name) in std::mem::take(&mut self.cur.sends) {
+            let to = self.zonk(to);
+            // A part is a struct of the program: a type parameter, or a type
+            // of a standard package (an `App` that `main` gives), is none.
+            let part = match self.types.kind(to) {
+                TyKind::Adt(i, _) => {
+                    let adt = &self.g.adts[*i];
+                    matches!(adt.kind, AdtKind::Struct { .. }) && !adt.name.starts_with("std/")
+                }
+                _ => false,
+            };
+            if !part {
+                continue;
+            }
+            if to != ret || to == Types::UNIT {
+                let (t, r) = (self.name(to), self.name(ret));
+                return self.err(
+                    span,
+                    format!("'{name}' asks the server for a {t}, and its answer comes back to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with_field(x.field.load())`, or call it where a {t} is given"),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Checks that this function declares every capability in `needed`.
     fn require(&mut self, needed: Effects, callee: &str, span: Span) -> Result<(), CompileError> {
         if self.in_contract && !needed.is_empty() {
@@ -10452,6 +10811,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
                 format!("contracts may only call pure functions, but '{callee}' needs {needed}"),
             );
+        }
+        // An event's markup that needs `Dom` runs when the event happens:
+        // its check goes on, and it is checked again as a function.
+        let mut needed = needed;
+        if let Some((depth, used)) = &mut self.event_probe
+            && *depth == self.outer.len()
+            && needed.contains(Effect::Dom)
+        {
+            *used = true;
+            needed = needed.minus(Effects::one(Effect::Dom));
+            if needed.is_empty() {
+                return Ok(());
+            }
         }
         if let Some(cx) = &mut self.cur.closure {
             match cx.allowed {
@@ -11148,6 +11520,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             let b = self.expr(body)?;
             self.expect(rty, &b, body.span)?;
+            self.sends_checked(rty)?;
             Ok(b)
         })();
         self.in_contract = in_contract;
@@ -11287,6 +11660,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let args = self.args(name, &params, args, span)?;
         self.require(effects, name, span)?;
+        self.note_send(None, name, effects, &params, ret, span);
         let tmp = self.new_local(callee.ty, None, span);
         Ok(TExpr {
             kind: TExprKind::CallClosure {

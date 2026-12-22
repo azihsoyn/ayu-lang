@@ -136,7 +136,7 @@ impl Recursive {
   /// The `update` after them, as `pg.update`.
   pub fn update[D, C: db.Source[D]](self, table: C) -> Update[D] = self.then(t"").update(table)
   /// The `delete` after them, as `pg.delete`.
-  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D] = self.then(t"").delete(table)
+  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = self.then(t"").delete(table)
 }
 
 /// The column `name` that `cycle` adds to the query whose column `beside` is: `set`,
@@ -512,11 +512,20 @@ pub opaque struct Update[D] {
   withs: Array[db.Sql]
 }
 
+/// What an `update` does.
+pub struct Updating {}
+
+/// What a `delete` does.
+pub struct Deleting {}
+
 /// An `update` or a `delete` that does not say which rows yet, and so cannot
-/// run: `.where(...)`, or `.every_row()`.
-pub opaque struct Unbounded[D] {
+/// run: `.where(...)`, or `.every_row()`. `Doing` is which of the two it is.
+pub opaque struct Unbounded[D, Doing] {
   // `None` for an update that sets nothing.
   head: Option[db.Sql]
+  // The tables it reads beside its own, and the word before them.
+  others: Array[db.Sql]
+  word: db.Sql
   table: db.Sql
   withs: Array[db.Sql]
 }
@@ -526,7 +535,7 @@ pub opaque struct Change[D] {
   // `None` for one that has nothing to do.
   head: Option[db.Sql]
   wheres: Array[db.Sql]
-  // The table it changes, and the queries of its `with`.
+  // The table it changes and those it reads, and the queries of its `with`.
   table: db.Sql
   withs: Array[db.Sql]
 }
@@ -545,7 +554,7 @@ pub fn insert[D, C: db.Source[D]](table: C) -> Insert[D] = With { tables: [] }.i
 pub fn update[D, C: db.Source[D]](table: C) -> Update[D] = With { tables: [] }.update(table)
 
 /// `delete from`
-pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D] = With { tables: [] }.delete(table)
+pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D, Deleting] = With { tables: [] }.delete(table)
 
 impl With {
   /// `with ... insert into`: an `insert` that may have the queries before it as tables.
@@ -553,8 +562,8 @@ impl With {
   /// `with ... update`
   pub fn update[D, C: db.Source[D]](self, table: C) -> Update[D] = Update { table: table.source(), withs: self.tables }
   /// `with ... delete from`
-  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D] = Unbounded {
-    head: Some(t"delete from ${table.source()}"), table: table.source(), withs: self.tables,
+  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = Unbounded {
+    head: Some(t"delete from ${table.source()}"), others: [], word: t" using ", table: table.source(), withs: self.tables,
   }
 }
 
@@ -686,20 +695,42 @@ fn assigned(to: Array[db.Assignment]) -> db.Sql = db.join(to.map(fn(a: db.Assign
 impl[D] Update[D] {
   /// What is set. With nothing set (a change where no field was given), nothing
   /// is sent and no row changed.
-  pub fn set(self, to: Array[db.Assignment]) -> Unbounded[D] = Unbounded {
+  pub fn set(self, to: Array[db.Assignment]) -> Unbounded[D, Updating] = Unbounded {
     head: if to.is_empty() { None } else { Some(t"update ${self.table} set ${assigned(to)}") },
+    others: [],
+    word: t" from ",
     table: self.table,
     withs: self.withs,
   }
 }
 
-impl[D] Unbounded[D] {
+impl[D] Unbounded[D, Updating] {
+  /// `from`: another table, or a query as one, whose columns the `set`, the `where` and the
+  /// `returning` may have: `pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c)
+  /// .where(o.customer_id.same(c.id))`. More are said one after another. Where several of
+  /// its rows match one that is updated, Postgres takes any of them, and says nothing.
+  pub fn from[C: db.Source[D]](self, table: C) -> Unbounded[D, Updating] = self.beside(table.source())
+}
+
+impl[D] Unbounded[D, Deleting] {
+  /// `using`: another table, or a query as one, whose columns the `where` and the
+  /// `returning` may have: `pg.delete(o).using(c).where(o.customer_id.same(c.id))`. More
+  /// are said one after another. A row is deleted once, however many match it.
+  pub fn using[C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = self.beside(table.source())
+}
+
+impl[D, Doing] Unbounded[D, Doing] {
+  fn beside(self, table: db.Sql) -> Unbounded[D, Doing] = Unbounded { head: self.head, others: self.others.push(table), word: self.word, table: self.table, withs: self.withs }
   /// The rows it is of.
-  pub fn where(self, condition: db.Expr[Bool]) -> Change[D] = Change {
-    head: self.head, wheres: [condition.sql()], table: self.table, withs: self.withs,
-  }
+  pub fn where(self, condition: db.Expr[Bool]) -> Change[D] = self.of([condition.sql()])
   /// It is of every row of the table.
-  pub fn every_row(self) -> Change[D] = Change { head: self.head, wheres: [], table: self.table, withs: self.withs }
+  pub fn every_row(self) -> Change[D] = self.of([])
+  fn of(self, wheres: Array[db.Sql]) -> Change[D] = Change {
+    head: self.head.map(fn(h: db.Sql) -> db.Sql { t"${h}${listed(self.word, self.others, t", ")}" }),
+    wheres: wheres,
+    table: db.join([self.table].concat(self.others), between: t", "),
+    withs: self.withs,
+  }
 }
 
 impl[D] Change[D] {

@@ -289,6 +289,21 @@ fn mistakes_do_not_compile() {
             "has no method 'else'",
         ),
         (
+            "a delete from another table's rows by the word of an update",
+            changes("pg.delete(o).from(c).where(o.customer_id.same(c.id))"),
+            "expected pg.Unbounded[std/db.Main, pg.Updating], found pg.Unbounded[std/db.Main, pg.Deleting]",
+        ),
+        (
+            "an update by a table of another database",
+            changes("pg.update(o).set([o.total.to(1)]).from(i).where(o.id.same(i.id))"),
+            "type InvoiceColumns does not implement trait 'std/db.Source[std/db.Main]'",
+        ),
+        (
+            "an update by another table of no rows said",
+            changes("pg.update(o).set([o.total.to(1)]).from(c)"),
+            "has no method 'run'",
+        ),
+        (
             "queries of other rows put together",
             of(
                 "Array[Int]",
@@ -481,6 +496,8 @@ fn statements_run_by_postgres() {
             "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
             "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
             "days 4, hour 2026-12-31T23:00:00Z",
+            "by others: noted [(3, Some(\"pro\"), 1)], counted 4 [(1, 3), (2, 3), (3, 3), (4, 1)], nothing [], deleted 1 and 3",
+            "undone true, orders 4",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
             "a loop [6, 7], with where it stopped 3 [false, false, true]",
             "depth first [1, 2, 3, 4], breadth first [1, 2, 4, 3], in a loop [6, 7, 6]",
@@ -669,6 +686,25 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   Ok(())
 }
 
+fn by_others(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let theirs = o.customer_id.same(c.id)
+  let spent = pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count(), most: pg.max(o.total))).from(o).group_by(o.customer_id).as("spent")
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let noted = pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c).where(theirs.and(o.total.ge(40))).returning((o.id, o.note, c.id)).rows(tx)?
+    let counted = pg.update(o).set([o.total.to_expr(spent.orders)]).from(spent).where(o.customer_id.same(spent.customer_id)).run(tx)?
+    let totals = pg.select((o.id, o.total)).from(o).order_by(o.id.asc()).rows(tx)?
+    // Nothing is set, and the rows it would give are read of both tables.
+    let nothing = pg.update(o).set([]).from(c).where(theirs).returning((o.id, c.plan)).rows(tx)?
+    let one = pg.delete(o).using(c).where(theirs.and(c.id.eq(2))).run(tx)?
+    let rest = pg.delete(o).using(c).using(spent).where(theirs.and(spent.customer_id.same(c.id)).and(spent.orders.eq(3))).run(tx)?
+    print("by others: noted ${noted}, counted ${counted} ${totals}, nothing ${nothing}, deleted ${one} and ${rest}")
+    tx.one(t"select id from ayu_qb_orders").map(fn(_: Int) -> () { () })
+  })
+  print("undone ${undone.is_err()}, orders ${pg.select(pg.count()).from(o).one(pool)?}")
+  Ok(())
+}
+
 fn go() -> Result[(), db.Error] with Db, Stdio {
   let pool = db.pool(Secret.new("<url>")).open()?
   let (o, c) = (Order.as("o"), Customer.as("c"))
@@ -808,6 +844,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   windows(pool)?
   operators(pool)?
+  by_others(pool)?
   trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")

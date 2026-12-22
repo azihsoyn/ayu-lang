@@ -9067,11 +9067,10 @@ impl Ctx<'_> {
                 }
                 s.local_get(text);
             }
-            // The host holds the value, with a reference of its own, until
-            // `dom_unpark` gives it back with that reference.
+            // The host holds the value, with the reference that `expr` gives,
+            // until `dom_unpark` gives it back with that reference.
             TExprKind::Call(Callee::Builtin(Builtin::DomPark), args) => {
                 self.expr(s, &args[0]);
-                self.dup(s, args[0].ty);
                 s.call(self.func_index(Callee::Builtin(Builtin::DomPark)));
             }
             TExprKind::Call(Callee::Builtin(Builtin::DomUnpark), _) => {

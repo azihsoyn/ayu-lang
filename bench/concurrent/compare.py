@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 
-from results import document, keep, output, times  # noqa: E402 (bench/results.py)
+from results import changed, document, keep, output, times  # noqa: E402 (bench/results.py)
 from tables import TASKS, header, row  # noqa: E402 (bench/tables.py)
 
 # What is compared. An id never changes, and a name may.
@@ -61,7 +61,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=1, help="times each program has its turn (1)")
     parser.add_argument("--keep", action="store_true", help="keep the measurement in bench/results")
     given = parser.parse_args()
-    if given.keep and output(["git", "status", "--porcelain"]):
+    if given.keep and changed():
         parser.error("--keep is for a measurement of a commit: commit the changes first")
     rounds = max(given.rounds, 1)
     ayu = ["cargo", "run", "--release", "--quiet", "--", "run", str(HERE / "tasks.ayu")]

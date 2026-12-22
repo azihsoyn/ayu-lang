@@ -18,7 +18,7 @@ ROOT = HERE.parent.parent
 LANGS = HERE / "langs"
 sys.path.insert(0, str(HERE.parent))
 
-from results import keep  # noqa: E402 (bench/results.py)
+from results import changed, keep  # noqa: E402 (bench/results.py)
 from tables import JSON, header, row  # noqa: E402 (bench/tables.py)
 
 # What the table in bench/README.md was measured with, where no file here
@@ -196,7 +196,7 @@ def main():
     names = [n for n in JSON if not args.names or n in args.names]
     if args.keep and (args.quick or args.names):
         parser.error("--keep is for a whole measurement: leave out --quick and the names")
-    if args.keep and output(["git", "status", "--porcelain"]):
+    if args.keep and changed():
         parser.error("--keep is for a measurement of a commit: commit the changes first")
 
     columns, versions, missing = prepare()
@@ -240,7 +240,7 @@ def main():
             "kind": "json",
             "date": datetime.date.today().isoformat(),
             "commit": output(["git", "rev-parse", "HEAD"]),
-            "uncommitted_changes": bool(output(["git", "status", "--porcelain"])),
+            "uncommitted_changes": changed(),
             "machine": machine,
             "versions": versions,
             "builds": BUILDS,

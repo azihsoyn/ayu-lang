@@ -1,0 +1,653 @@
+// Parts in a page (SPEC §10.4): where a part is in what its page gives back,
+// so that the next value of an event in it is put there, and what an event
+// asks of the server, whose answer comes back to where it was asked from. As
+// `placed`, `listening`, `handled`, `event` and `with_asking` of `FnChecker`
+// in `src/typeck.rs`.
+
+import "parser"
+
+// A step from a page's value to a part in it.
+enum PlaceStep {
+  StepField(String)
+  // A variant's field: which, and of how many.
+  StepCase(String, Int, Int)
+}
+
+// A name that a `match` took out of a value: the value, the constructor, and
+// which of its fields, of how many.
+struct Taken {
+  name: String
+  from: parser.Expr
+  ctor: String
+  index: Int
+  count: Int
+}
+
+// A call that may ask the server while an event runs, in the function or
+// closure with that many around it.
+struct Send {
+  depth: Int
+  to: Ty
+  span: parser.Span
+  name: String
+}
+
+struct Web {
+  // While an event's markup is checked as it is written: how many functions
+  // are around what it runs, and whether that has called something that needs
+  // `Dom`.
+  probe: Option[(Int, Bool)]
+  sends: List[Send]
+}
+
+fn no_web() -> Web = Web { probe: None, sends: Nil }
+
+fn with_web(st: St, web: Web) -> St =
+  St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: web, cx: st.cx }
+
+// `fx` where `match` has taken `taken` out of a value.
+fn taking(fx: Fx, taken: List[Taken]) -> Fx =
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+
+fn depth(st: St) -> Int = st.cx.outer.len()
+
+// Whether an event's markup at this depth is still to be probed.
+fn may_probe(st: St) -> Bool = match st.web.probe {
+  Some((d, _)) => d < depth(st),
+  None => true,
+}
+
+// ----------------------------------------------------------------- writing
+
+// The calls that the checker writes, all at one place in the source.
+fn call_at(s: parser.Span, f: String, args: Array[parser.Expr]) -> parser.Expr = at(parser.ECall(f, args.to_list()), s)
+
+fn ctor_at(s: parser.Span, c: String, args: Array[parser.Expr]) -> parser.Expr = at(parser.ECtor(c, args.to_list()), s)
+
+fn var_at(s: parser.Span, name: String) -> parser.Expr = at(parser.EVar(name), s)
+
+fn lambda_at(s: parser.Span, params: Array[String], body: parser.Expr) -> parser.Expr =
+  at(parser.ELambda(params.to_list().map(fn(p: String) -> parser.LambdaParam { parser.LambdaParam { name: p, ty: None, span: s } }), None, Nil, body), s)
+
+fn tuple_at(s: parser.Span, xs: List[parser.Expr]) -> parser.Expr = match xs {
+  Cons(x, Nil) => x,
+  _ => at(parser.ECtor("Tuple${xs.len()}", xs), s),
+}
+
+fn let_at(s: parser.Span, name: String, value: parser.Expr) -> parser.Stmt =
+  parser.SLet(parser.LetStmt { name: name, mutable: false, ty: None, value: value, span: s })
+
+// ------------------------------------------------------------------- pages
+
+fn html_message(st: St, fx: Fx, t: Ty) -> Option[Ty] = match settled(st.vars, t) {
+  TyAdt(a, Cons(m, _)) if fx.g.adts.at(a).name == "std/html.Html" => Some(m),
+  _ => None,
+}
+
+// What the page being checked is of, from what its function returns: the `S`
+// of `Html[S]`. (A `$for`'s body is a closure of no written type: the page is
+// the function's it is in.)
+fn page_of(fx: Fx, st: St) -> Option[Ty] {
+  for t in Cons(fx.ret, fx.rets) {
+    match html_message(st, fx, t) {
+      Some(m) => return Some(m),
+      None => {},
+    }
+  }
+  None
+}
+
+// The types a page or a part gives back: a tuple's, or the one.
+fn elements_of(fx: Fx, st: St, t: Ty) -> List[Ty] = match settled(st.vars, t) {
+  TyAdt(a, args) if is_tuple(fx.g.adts.at(a).name) => args,
+  one => Cons(one, Nil),
+}
+
+// The variable that holds each of `elems` in the function being checked: its
+// first parameter of the type.
+fn holders(fx: Fx, st: St, elems: List[Ty], s: parser.Span) -> (St, List[Option[String]]) {
+  var now = st
+  var used: Map[String, Bool] = Map.new()
+  var out: Array[Option[String]] = []
+  for e in elems {
+    var found: Option[String] = None
+    for p in fx.sig.decl.params {
+      if found.is_none() && !used.contains(p.name) && visible(now, p.name) {
+        match expr(fx, now, var_at(s, p.name)) {
+          Ok((after, x)) => {
+            now = after
+            if settled(now.vars, x.ty) == e {
+              used = used.insert(p.name, true)
+              found = Some(p.name)
+            }
+          },
+          Err(_) => {},
+        }
+      }
+    }
+    out = out.push(found)
+  }
+  (now, out.to_list())
+}
+
+// `value`, bound to `?part` while `rest` is checked.
+fn with_part(fx: Fx, st: St, value: TExpr, rest: parser.Expr) -> Result[(St, TExpr), Stop] {
+  let (bound, tmp) = declare_local(with_scopes(st, Cons(Map.new(), st.scopes)), "?part", value.ty, false, value.span)
+  let (after, r) = expr(fx, bound, rest)?
+  let kept = TExpr { kind: XSet(tmp, value), ty: TyUnit, span: value.span }
+  Ok((with_scopes(after, st.scopes), TExpr { kind: XBlock(Cons(kept, Nil), Some(r)), ty: r.ty, span: r.span }))
+}
+
+fn place_in(ts: List[Ty], t: Ty, from: Int) -> Option[Int] = match ts {
+  Nil => None,
+  Cons(x, rest) => if x == t { Some(from) } else { place_in(rest, t, from + 1) },
+}
+
+// Where `e` is in a page that gives back `elems`: which of them, and the way
+// from it, through fields and the variants a `match` took apart.
+fn way_to(fx: Fx, st: St, e: parser.Expr, elems: List[Ty]) -> (St, Option[(Int, Array[PlaceStep])]) = match e.kind {
+  parser.EField(base, field) => {
+    let (after, found) = way_to(fx, st, base, elems)
+    (after, found.map(fn(p: (Int, Array[PlaceStep])) -> (Int, Array[PlaceStep]) { (p.0, p.1.push(StepField(field))) }))
+  },
+  parser.EVar(name) => match fx.taken.find(fn(t: Taken) -> Bool { t.name == name }) {
+    Some(t) => {
+      let (after, found) = way_to(fx, st, t.from, elems)
+      (after, found.map(fn(p: (Int, Array[PlaceStep])) -> (Int, Array[PlaceStep]) { (p.0, p.1.push(StepCase(t.ctor, t.index, t.count))) }))
+    },
+    None if !visible(st, name) => (st, None),
+    None => match expr(fx, st, e) {
+      Ok((after, x)) => (after, place_in(elems, settled(after.vars, x.ty), 0).map(fn(i: Int) -> (Int, Array[PlaceStep]) { (i, []) })),
+      Err(_) => (st, None),
+    },
+  },
+  _ => (st, None),
+}
+
+fn made_each[T](n: Int, f: fn(Int) -> T) -> List[T] {
+  var out: Array[T] = []
+  for i in 0..n {
+    out = out.push(f(i))
+  }
+  out.to_list()
+}
+
+// A variant's fields by names of their own, as a pattern and as values.
+fn case_names(count: Int, below: Int) -> List[String] = made_each(count, fn(i: Int) -> String { "?f${below}_${i}" })
+
+fn case_arm(s: parser.Span, pat: parser.PatternKind, body: parser.Expr) -> parser.Arm =
+  parser.Arm { pat: parser.Pattern { kind: pat, span: s }, guard: None, body: body, span: s }
+
+// `from` with `new` at the end of `steps`.
+fn put_at(from: parser.Expr, steps: List[PlaceStep], new: parser.Expr, s: parser.Span) -> parser.Expr = match steps {
+  Nil => new,
+  Cons(StepField(f), rest) => at(parser.EMethod(from, "with_${f}", Cons(put_at(at(parser.EField(from, f), s), rest, new, s), Nil)), s),
+  Cons(StepCase(ctor, i, n), rest) => {
+    let names = case_names(n, rest.len()).enumerate()
+    let pats = names.map(fn(x: (Int, String)) -> parser.Pattern {
+      parser.Pattern { kind: if x.0 == i && rest.is_empty() { parser.PWild } else { parser.PBind(x.1) }, span: s }
+    })
+    let fields = names.map(fn(x: (Int, String)) -> parser.Expr {
+      if x.0 == i { put_at(var_at(s, x.1), rest, new, s) } else { var_at(s, x.1) }
+    })
+    let arms = [case_arm(s, parser.PCtor(ctor, pats), at(parser.ECtor(ctor, fields), s)), case_arm(s, parser.PBind("?other"), var_at(s, "?other"))]
+    at(parser.EMatch(from, arms.to_list()), s)
+  },
+}
+
+// What is at the end of `steps` in `from`, as an `Option`: `None` where a
+// variant on the way is another.
+fn get_at(from: parser.Expr, steps: List[PlaceStep], s: parser.Span) -> parser.Expr = match steps {
+  Nil => ctor_at(s, "Some", [from]),
+  Cons(StepField(f), rest) => get_at(at(parser.EField(from, f), s), rest, s),
+  Cons(StepCase(ctor, i, n), rest) => {
+    let names = case_names(n, rest.len()).enumerate()
+    let pats = names.map(fn(x: (Int, String)) -> parser.Pattern { parser.Pattern { kind: if x.0 == i { parser.PBind(x.1) } else { parser.PWild }, span: s } })
+    let arms = [case_arm(s, parser.PCtor(ctor, pats), get_at(var_at(s, "?f${rest.len()}_${i}"), rest, s)), case_arm(s, parser.PWild, ctor_at(s, "None", []))]
+    at(parser.EMatch(from, arms.to_list()), s)
+  },
+}
+
+// A place's name, which tells it from the others of its page.
+fn place_name(steps: Array[PlaceStep]) -> String =
+  steps.map(fn(p: PlaceStep) -> String {
+    match p {
+      StepField(f) => f,
+      StepCase(c, i, _) => "${c}.${i}",
+    }
+  }).join("/")
+
+// Whether `e` says what the page hears besides its elements' events. (An
+// event's operation, or a list's row, has holes of its own.)
+fn listens(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall("std/browser.every", _) => true,
+  parser.ECall("std/browser.page_key", _) => true,
+  parser.ECall("std/browser.window_size", _) => true,
+  parser.ECall("std/browser.events", _) => true,
+  parser.ELambda(_, _, _, _) => false,
+  _ => children(e).any(listens),
+}
+
+// Markup's `${p.confirm.view(...)}` in a page of `p`, where `confirm` is a
+// part with operations of its own (its page is of itself): what its events
+// give is put back where the part is. So is each argument the part gives back
+// with itself. `None` where the hole is anything else. And `oninput=${f}`,
+// where `f` gives only the value. `callee` is empty outside markup.
+fn placed_part(fx: Fx, st: St, callee: String, arg: parser.Expr, s: parser.Span) -> Result[(St, Option[TExpr]), Stop] {
+  let hears = callee == "std/browser.listener" || callee == "std/html.nodes" && listens(arg)
+  let some = fn(done: (St, TExpr)) -> (St, Option[TExpr]) { (done.0, Some(done.1)) }
+  let page = match page_of(fx, st) {
+    Some(p) => p,
+    // (Where a part's page is drawn by its own code, `src/parts.rs`.)
+    None => return if hears { Ok(some(listening(fx, st, callee, arg, None, s)?)) } else { Ok((st, None)) },
+  }
+  let elems = elements_of(fx, st, page)
+  if callee == "std/html.on_typed" {
+    if elems.len() == 1 {
+      return Ok((st, None))
+    }
+    let (checked, f) = expr(fx, st, arg)?
+    let (after, whole) = match settled(checked.vars, f.ty) {
+      TyFn(_, r, _) => whole_with(fx, checked, settled(checked.vars, r), page, elems, var_at(s, "?x"), s),
+      _ => (checked, None),
+    }
+    let typed = match whole {
+      Some(w) => call_at(s, "std/html.typed_in", [var_at(s, "?part"), lambda_at(s, ["?x"], w)]),
+      None => call_at(s, "std/html.typed_by", [var_at(s, "?part")]),
+    }
+    return Ok(some(with_part(fx, after, f, typed)?))
+  }
+  if hears {
+    return Ok(some(listening(fx, st, callee, arg, Some(page), s)?))
+  }
+  let (obj, args) = match arg.kind {
+    parser.EMethod(obj, _, args) => (obj, args),
+    _ => return Ok((st, None)),
+  }
+  let (looked, place) = way_to(fx, st, obj, elems)
+  let (root, steps) = match place {
+    Some((root, steps)) if !steps.is_empty() => (root, steps),
+    _ => return Ok((looked, None)),
+  }
+  let (with_obj, part) = expr(fx, looked, obj)?
+  let part_ty = settled(with_obj.vars, part.ty)
+  let (valued, value) = expr(fx, with_obj, arg)?
+  // In markup, what fills a hole; elsewhere, the page itself.
+  let hole = fn(e: parser.Expr) -> parser.Expr { if callee == "" { e } else { call_at(s, callee, [e]) } }
+  let again = hole(var_at(s, "?part"))
+  let given_back = match html_message(valued, fx, value.ty) {
+    Some(m) => elements_of(fx, valued, m),
+    None => Nil,
+  }
+  let others = match given_back {
+    Cons(first, others) if first == part_ty => others,
+    _ => return Ok(some(with_part(fx, valued, value, again)?)),
+  }
+  // Where the part is, then each argument it gives back.
+  var now = valued
+  var places: Array[(Int, Array[PlaceStep])] = [(root, steps)]
+  var left = args
+  for t in others {
+    var found: Option[(Int, Array[PlaceStep])] = None
+    while found.is_none() && !left.is_empty() {
+      match left {
+        Cons(a, rest) => {
+          let (after, x) = expr(fx, now, a)?
+          now = after
+          if settled(now.vars, x.ty) == t {
+            let (seen, at_place) = way_to(fx, now, a, elems)
+            now = seen
+            found = at_place
+          }
+          left = rest
+        },
+        Nil => {},
+      }
+    }
+    match found {
+      Some(p) => places = places.push(p),
+      None => return wrong(s, "this part gives back a ${ty_named(fx, t)} it was given, so what it is given is a place in this page, as in `a.data`"),
+    }
+  }
+  let (held, by) = holders(fx, now, elems, s)
+  if by.any(fn(h: Option[String]) -> Bool { h.is_none() }) {
+    return wrong(s, "a part is placed in a function that has what the page gives back as parameters")
+  }
+  let whole = tuple_at(s, by.map(fn(h: Option[String]) -> parser.Expr { var_at(s, h.unwrap_or("")) }))
+  let set = put_places(elems.len(), places, s)
+  // A part is found again in what the page gives back when an answer to what
+  // it asked comes (`html.placed_at`); one that also gives back what it was
+  // given has no way back yet (SPEC §10.4).
+  let put = if places.len() == 1 {
+    let get = lambda_at(s, ["?s"], get_at(nth_of("?s", root, elems.len(), s), steps.to_list(), s))
+    call_at(s, "std/html.placed_at", [whole, var_at(s, "?part"), get, set, at(parser.EStr(place_name(steps)), s)])
+  } else {
+    call_at(s, "std/html.placed", [whole, var_at(s, "?part"), set])
+  }
+  Ok(some(with_part(fx, held, value, hole(put))?))
+}
+
+// The `i`th of the `n` values that the variable `name` holds.
+fn nth_of(name: String, i: Int, n: Int, s: parser.Span) -> parser.Expr = if n == 1 { var_at(s, name) } else { at(parser.EField(var_at(s, name), "${i}"), s) }
+
+// `fn(?s, ?new) { ... }`: the `n` values of `?s` with each of `?new` in its
+// place, one after another.
+fn put_places(n: Int, places: Array[(Int, Array[PlaceStep])], s: parser.Span) -> parser.Expr {
+  var stmts: Array[parser.Stmt] = []
+  for i in 0..n {
+    stmts = stmts.push(let_at(s, "?e${i}", nth_of("?s", i, n, s)))
+  }
+  for (k, place) in places.to_list().enumerate() {
+    let (i, steps) = place
+    stmts = stmts.push(let_at(s, "?e${i}", put_at(var_at(s, "?e${i}"), steps.to_list(), nth_of("?new", k, places.len(), s), s)))
+  }
+  let whole = tuple_at(s, made_each(n, fn(i: Int) -> parser.Expr { var_at(s, "?e${i}") }))
+  lambda_at(s, ["?s", "?new"], at(parser.EBlock(parser.Block { stmts: stmts.to_list(), tail: Some(whole), span: s }), s))
+}
+
+// `${browser.every(1000, Clock.tick)}` in a page: what it hears makes the next
+// value from the one the page shows, as an event of its own does.
+fn listening(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (checked, value) = expr(fx, st, arg)?
+  let nodes = fn(e: parser.Expr) -> parser.Expr { if callee == "std/html.nodes" { call_at(s, callee, [e]) } else { e } }
+  let (ty, by) = match settled(checked.vars, value.ty) {
+    TyAdt(a, Cons(t, _)) if a == option_index() => (t, "std/browser.listening_if"),
+    t => (t, "std/browser.listening"),
+  }
+  let of = match ty {
+    TyAdt(a, Cons(t, _)) if fx.g.adts.at(a).name == "std/browser.Listener" => t,
+    _ => return with_part(fx, checked, value, nodes(var_at(s, "?part"))),
+  }
+  let shown = page.unwrap_or(of)
+  let (after, whole) = whole_with(fx, checked, of, shown, elements_of(fx, checked, shown), var_at(s, "?x"), s)
+  let (held, by_name) = holders(fx, after, Cons(of, Nil), s)
+  match (whole, by_name) {
+    (Some(w), Cons(Some(now), _)) => with_part(fx, held, value, nodes(call_at(s, by, [var_at(s, "?part"), var_at(s, now), lambda_at(s, ["?x"], w)]))),
+    _ => wrong(s, "this gives the next ${ty_named(fx, of)}, and it is placed in a page that gives a ${ty_named(fx, shown)}: place it in the page of a ${ty_named(fx, of)}, in a function that has it as a parameter"),
+  }
+}
+
+// What a page gives back when an event gives only `x`, of type `ty`: the
+// others as they are. `None` when it is none of them.
+fn whole_with(fx: Fx, st: St, ty: Ty, page: Ty, elems: List[Ty], x: parser.Expr, s: parser.Span) -> (St, Option[parser.Expr]) {
+  if ty == page {
+    return (st, Some(x))
+  }
+  let i = match place_in(elems, ty, 0) {
+    Some(i) if elems.len() > 1 => i,
+    _ => return (st, None),
+  }
+  let (held, by) = holders(fx, st, elems, s)
+  var all: Array[parser.Expr] = []
+  for (j, h) in by.enumerate() {
+    match h {
+      _ if j == i => all = all.push(x),
+      Some(name) => all = all.push(var_at(s, name)),
+      None => return (held, None),
+    }
+  }
+  (held, Some(tuple_at(s, all.to_list())))
+}
+
+// `onclick=${x}` where `x` is only the new value, or one of those the page
+// gives back.
+fn handled(fx: Fx, st: St, ev: parser.Expr, value: parser.Expr, s: parser.Span) -> Result[(St, Option[TExpr]), Stop] {
+  let ours = fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.EVar("?part") => true,
+      _ => false,
+    }
+  }
+  let made = ours(value) || (match value.kind {
+    parser.ECtor(c, xs) => c.starts_with("Tuple") && xs.any(ours),
+    _ => false,
+  })
+  if made {
+    return Ok((st, None))
+  }
+  let page = match page_of(fx, st) {
+    Some(p) => p,
+    None => return Ok((st, None)),
+  }
+  let elems = elements_of(fx, st, page)
+  if elems.len() == 1 {
+    return Ok((st, None))
+  }
+  let (checked, x) = expr(fx, st, value)?
+  let part = var_at(s, "?part")
+  let (after, whole) = whole_with(fx, checked, settled(checked.vars, x.ty), page, elems, part, s)
+  let (done, e) = with_part(fx, after, x, ctor_at(s, "std/html.On", [ev, whole.unwrap_or(part)]))?
+  Ok((done, Some(e)))
+}
+
+// ------------------------------------------------------------------ events
+
+// Whether `name(args)` is an event's markup, and how many functions below the
+// one it is in what it runs is: 0 for a value (`html.On(event, x)`), 1 for a
+// function written there (`html.OnInput(fn(s) { ... })`).
+fn event_markup(name: String, args: List[parser.Expr]) -> Option[Int] {
+  let written = match args {
+    Cons(f, Nil) => match f.kind {
+      parser.ELambda(_, _, _, _) => true,
+      _ => false,
+    },
+    _ => false,
+  }
+  match name {
+    "std/html.On" => match args {
+      Cons(ev, Cons(_, Nil)) => match ev.kind {
+        parser.EStr(_) => Some(0),
+        _ => None,
+      },
+      _ => None,
+    },
+    "std/html.OnInput" if written => Some(1),
+    "std/html.OnCheck" if written => Some(1),
+    "std/html.OnFile" if written => Some(1),
+    "std/html.on_typed" if written => Some(1),
+    "std/html.on_form" if written => Some(1),
+    _ => None,
+  }
+}
+
+// The same, unless it is being probed already.
+fn event_of(st: St, name: String, args: List[parser.Expr]) -> Option[Int] = if name.starts_with("std/html.") && may_probe(st) { event_markup(name, args) } else { None }
+
+// What `check` gives where a call that needs `Dom` is noted and not refused,
+// at that depth; and whether there was one.
+fn probing(st: St, depth: Int, check: fn(St) -> Result[(St, TExpr), Stop]) -> Result[(St, TExpr, Bool), Stop] {
+  let (after, e) = check(with_web(st, Web { probe: Some((depth, false)), sends: st.web.sends }))?
+  let used = match after.web.probe {
+    Some((_, u)) => u,
+    None => false,
+  }
+  Ok((with_web(after, Web { probe: st.web.probe, sends: after.web.sends }), e, used))
+}
+
+// `after` without the closures that it has and `before` has not.
+fn dropping_closures(after: St, before: St) -> St =
+  with_cx(after, ClosureState { captures: after.cx.captures, captured: after.cx.captured, used: after.cx.used, closures: before.cx.closures, outer: after.cx.outer })
+
+// Whether a function works `e` out.
+fn works(e: TExpr) -> Bool = match e.kind {
+  XCall(_, _, _) => true,
+  XVia(_, _, _, _) => true,
+  XBuiltin(_, _) => true,
+  XApply(_, _, _) => true,
+  _ => inside_of(e).any(works),
+}
+
+// An event's markup, `e`, which is `name(args)`: checked as it is, and, if it
+// calls something that needs `Dom`, or a value that a function works out,
+// checked again as what runs when the event happens.
+fn event(fx: Fx, st: St, e: parser.Expr, name: String, args: List[parser.Expr], below: Int) -> Result[(St, TExpr), Stop] {
+  let s = e.span
+  let (after, first, used) = probing(st, depth(st) + below, fn(began: St) -> Result[(St, TExpr), Stop] { expr(fx, began, e) })?
+  // Nor is a value worked out before anyone asks: a page of 10,000 rows, each
+  // with a button that gives the list without the row, would make 10,000
+  // lists to be drawn.
+  if !used && !(name == "std/html.On" && works(first)) {
+    return Ok((after, first))
+  }
+  let text = fn(t: String) -> parser.Expr { at(parser.EStr(t), s) }
+  let then = match (name, args) {
+    ("std/html.On", Cons(ev, Cons(x, _))) => if used {
+      ctor_at(s, "std/html.Do", [ev, text(""), lambda_at(s, ["?said"], x)])
+    } else {
+      ctor_at(s, "std/html.Late", [ev, lambda_at(s, [], x)])
+    },
+    ("std/html.OnInput", Cons(f, _)) => ctor_at(s, "std/html.Do", [text("input"), text(""), f]),
+    (_, _) => at(parser.ECall(match name {
+      "std/html.OnCheck" => "std/html.do_check",
+      "std/html.OnFile" => "std/html.do_file",
+      "std/html.on_form" => "std/html.do_form",
+      _ => "std/html.do_typed",
+    }, args), s),
+  }
+  expr(fx, dropping_closures(after, st), then)
+}
+
+// `x.with_f(e)`, `e` asking the server (it calls something that needs `Dom`):
+// checked again as `{ let ?x = x; ?x.with_f(html.asked_on(?x, fn() { e },
+// fn(s) { Some(s.f) }, fn(s, c) { s.with_f(c) }, "f")) }`, so the answer comes
+// back to the field.
+fn with_asking(fx: Fx, st: St, e: parser.Expr, obj: parser.Expr, name: String, arg: parser.Expr) -> Result[(St, TExpr), Stop] {
+  let s = e.span
+  let (after, first, used) = probing(st, depth(st), fn(began: St) -> Result[(St, TExpr), Stop] { expr(fx, began, e) })?
+  if !used {
+    return Ok((after, first))
+  }
+  let field = name.substring("with_".len(), name.len())
+  let put = fn(on: String, x: parser.Expr) -> parser.Expr { at(parser.EMethod(var_at(s, on), name, Cons(x, Nil)), s) }
+  let get = lambda_at(s, ["?s"], ctor_at(s, "Some", [at(parser.EField(var_at(s, "?s"), field), s)]))
+  let set = lambda_at(s, ["?s", "?c"], put("?s", var_at(s, "?c")))
+  let asked = call_at(s, "std/html.asked_on", [var_at(s, "?x"), lambda_at(s, [], arg), get, set, at(parser.EStr(field), s)])
+  let block = parser.Block { stmts: Cons(let_at(s, "?x", obj), Nil), tail: Some(put("?x", asked)), span: s }
+  expr(fx, dropping_closures(after, st), at(parser.EBlock(block), s))
+}
+
+// The one argument of a method that puts a part's next value in its field.
+fn put_in_field(name: String, args: List[parser.Expr]) -> Option[parser.Expr] = match args {
+  Cons(x, Nil) if name.starts_with("with_") => match x.kind {
+    parser.ECall("std/html.asked_on", _) => None,
+    _ => Some(x),
+  },
+  _ => None,
+}
+
+// ------------------------------------------------------------------- sends
+
+// Notes a call that may ask the server while an event runs: one that needs
+// `Dom` and gives a value, of the program's own, and those of `std/browser`
+// and `html.asked_on` whose answers come back to a type of theirs.
+fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], params: List[Ty], ret: Ty, s: parser.Span) -> St {
+  if needed == Nil || fx.sig.decl.package.starts_with("std/") || !needs_dom(needed) {
+    return st
+  }
+  match st.web.probe {
+    Some((d, _)) if d == depth(st) => return st,
+    _ => {},
+  }
+  // (The value `done` or `op` gives, by its place in the parameters.)
+  let gives = fn(i: Int) -> Option[Ty] {
+    match params.get(i).map(fn(t: Ty) -> Ty { settled(st.vars, t) }) {
+      Some(TyFn(_, r, _)) => Some(r),
+      _ => None,
+    }
+  }
+  let to = match fi {
+    None => Some(ret),
+    Some(f) => match fx.g.sigs.at(f).decl.name {
+      "std/browser.fetch" => gives(2),
+      "std/browser.run" => gives(1),
+      "std/browser.after" => gives(1),
+      "std/browser.debounce" => gives(1),
+      "std/browser.debounce_as" => gives(1),
+      "std/html.asked_on" => params.get(0),
+      _ if f >= fx.prelude_from || fx.g.sigs.at(f).decl.package.starts_with("std/") => None,
+      _ => Some(ret),
+    },
+  }
+  // What it asks for with an operation it is given (`later(Part.load)`) comes
+  // back to the operation's part.
+  let through = if fi.is_some() && to == Some(ret) {
+    params.fold(Nil, fn(all: List[Ty], p: Ty) -> List[Ty] {
+      match settled(st.vars, p) {
+        TyFn(Cons(first, _), r, _) if settled(st.vars, first) == settled(st.vars, r) => Cons(r, all),
+        _ => all,
+      }
+    })
+  } else {
+    Nil
+  }
+  let sent = cat(opt_list(to), through).map(fn(t: Ty) -> Send { Send { depth: depth(st), to: t, span: s, name: name } })
+  with_web(st, Web { probe: st.web.probe, sends: cat(sent, st.web.sends) })
+}
+
+fn needs_dom(needed: List[Int]) -> Bool = minus(needing("Dom"), needed) == Nil
+
+// Checks that what this body asks of the server comes back to `ret`, the type
+// of its own value: the answer to a part's request finds its way back through
+// where the part's value is put (`x.with_f(x.f.load())`, or
+// `${p.f.view()}`), and nowhere else.
+fn sends_checked(fx: Fx, st: St, ret: Ty) -> Result[St, Stop] {
+  if st.web.sends.is_empty() {
+    return Ok(st)
+  }
+  // (A generic function's instances are those of its own check.)
+  if fx.instance.is_some() {
+    return Ok(st)
+  }
+  let own = settled(st.vars, ret)
+  let here = depth(st)
+  for x in st.web.sends.filter(fn(x: Send) -> Bool { x.depth == here }).reverse() {
+    let to = settled(st.vars, x.to)
+    // A part is a struct of the program: a type of a standard package (an
+    // `App` that `main` gives) is none.
+    let part = match to {
+      // `fn later[S](op: fn(S) -> S with Dom)`: a call of it is one that asks
+      // for what `op` is of.
+      TyParam(_) => !fx.sig.params.any(fn(p: Ty) -> Bool {
+        match p {
+          TyFn(Cons(first, _), r, _) => r == to && first == to,
+          _ => false,
+        }
+      }),
+      TyAdt(a, _) => match fx.g.adts.at(a).kind {
+        KStruct(_) => !fx.g.adts.at(a).name.starts_with("std/"),
+        _ => false,
+      },
+      _ => false,
+    }
+    if part && to != own {
+      return wrong(x.span, "'${if x.name.starts_with("std/") { x.name.substring(4, x.name.len()) } else { x.name }}' comes back later to the ${ty_named(fx, to)} it gives: here, where a ${ty_named(fx, own)} is given, it has no way back. Put that ${ty_named(fx, to)} in its place, as in `x.with_field(x.field.load())`, or call it where a ${ty_named(fx, to)} is given")
+    }
+  }
+  Ok(with_web(st, Web { probe: st.web.probe, sends: st.web.sends.filter(fn(x: Send) -> Bool { x.depth != here }) }))
+}
+
+// ------------------------------------------------------------------- tails
+
+// Marks each method call that `e`, a page's function, may give as its page: a
+// part's page there (`if open { a.b.view() } else { ... }`) is placed as in a
+// hole.
+fn place_tails(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EBlock(b) => at(parser.EBlock(tail_placed(b)), e.span),
+  parser.EIf(c, then, els) => at(parser.EIf(c, tail_placed(then), els.map(place_tails)), e.span),
+  parser.EMatch(x, arms) => at(parser.EMatch(x, arms.map(fn(a: parser.Arm) -> parser.Arm { parser.Arm { pat: a.pat, guard: a.guard, body: place_tails(a.body), span: a.span } })), e.span),
+  parser.EMethod(_, _, _) => call_at(e.span, "?placed", [e]),
+  _ => e,
+}
+
+fn tail_placed(b: parser.Block) -> parser.Block = parser.Block { stmts: b.stmts, tail: b.tail.map(place_tails), span: b.span }
+
+// What tells one operation given to `browser.debounce` from another: its
+// name, or where it is written.
+fn waited_for(op: parser.Expr, package: String) -> String = match op.kind {
+  parser.EVar(f) => "${package} ${f}",
+  parser.EField(of, f) => match of.kind {
+    parser.ECtor(t, Nil) => "${package} ${t}.${f}",
+    _ => "${package} ${op.span.line}:${op.span.col}",
+  },
+  _ => "${package} ${op.span.line}:${op.span.col}",
+}

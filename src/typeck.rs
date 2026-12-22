@@ -4705,6 +4705,54 @@ struct PendingClosure {
     span: Span,
 }
 
+/// Marks each method call that `e`, a page's function, may give as its page:
+/// a part's page there (`if open { a.b.view() } else { ... }`) is placed as in
+/// a hole.
+fn place_tails(e: &mut Expr) {
+    match &mut e.kind {
+        ExprKind::Block(b) => b.tail.iter_mut().for_each(|t| place_tails(t)),
+        ExprKind::If(_, then, els) => {
+            then.tail.iter_mut().for_each(|t| place_tails(t));
+            els.iter_mut().for_each(|e| place_tails(e));
+        }
+        ExprKind::Match(_, arms) => arms.iter_mut().for_each(|a| place_tails(&mut a.body)),
+        ExprKind::Method(..) => {
+            let span = e.span;
+            let call = std::mem::replace(&mut e.kind, ExprKind::Unit);
+            e.kind = ExprKind::Call("?placed".into(), vec![Expr { kind: call, span }]);
+        }
+        _ => {}
+    }
+}
+
+/// Whether `e` makes a `browser.Listener`.
+pub(crate) fn listens(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Call(f, _)
+            if f.strip_prefix("std/browser.")
+                .is_some_and(|f| ["every", "page_key", "window_size", "events"].contains(&f)) =>
+        {
+            true
+        }
+        // (An event's operation, or a list's row, has holes of its own.)
+        ExprKind::Lambda { .. } => false,
+        _ => crate::updates::children(e).into_iter().any(listens),
+    }
+}
+
+/// What tells one operation given to `browser.debounce` from another: its
+/// name, or where it is written.
+fn operation_name(op: &Expr, package: &str) -> String {
+    match &op.kind {
+        ExprKind::Var(f) => format!("{package} {f}"),
+        ExprKind::Field(of, f) => match &of.kind {
+            ExprKind::Ctor(t, none) if none.is_empty() => format!("{package} {t}.{f}"),
+            _ => format!("{package} {}:{}", op.span.line, op.span.col),
+        },
+        _ => format!("{package} {}:{}", op.span.line, op.span.col),
+    }
+}
+
 /// Whether `name(args)` is an event's markup, and how many frames below
 /// the one it is in what it runs is: 0 for a message (`html.On(event,
 /// msg)`), 1 for a function written there (`html.OnInput(fn(s) { ... })`).
@@ -4713,7 +4761,8 @@ fn event_markup(name: &str, args: &[Expr]) -> Option<usize> {
     match (name, args) {
         ("std/html.On", [ev, _]) if matches!(ev.kind, ExprKind::Str(_)) => Some(0),
         (
-            "std/html.OnInput" | "std/html.OnCheck" | "std/html.on_typed" | "std/html.on_form",
+            "std/html.OnInput" | "std/html.OnCheck" | "std/html.OnFile" | "std/html.on_typed"
+            | "std/html.on_form",
             [f],
         ) if written(f) => Some(1),
         _ => None,
@@ -5274,7 +5323,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span: self.decl.body.span,
             }
         } else {
-            self.expr(&self.decl.body)?
+            match &self.decl.ret {
+                // What a page's function gives may be a part's page, placed.
+                Some(TypeExpr::Named(n, _, _)) if n == "std/html.Html" => {
+                    let mut body = self.decl.body.clone();
+                    place_tails(&mut body);
+                    self.expr(&body)?
+                }
+                _ => self.expr(&self.decl.body)?,
+            }
         };
         if self.decl.is_bench() && !self.measured {
             return self.err(
@@ -6168,8 +6225,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ex(ExprKind::Ctor(format!("Tuple{}", xs.len()), xs))
             }
         };
+        let listens =
+            callee == "std/browser.listener" || callee == "std/html.nodes" && listens(arg);
         let Some(page) = self.page_of() else {
-            return Ok(None);
+            // (Where a part's page is drawn by its own code, `src/parts.rs`.)
+            return if listens {
+                self.listening(callee, arg, None, span)
+            } else {
+                Ok(None)
+            };
         };
         let elems = self.elements_of(page);
         if callee == "std/html.on_typed" {
@@ -6194,6 +6258,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 None => call("std/html.typed_by", vec![var("?part")]),
             };
             return Ok(Some(self.with_part(f, &typed)?));
+        }
+        if listens {
+            return self.listening(callee, arg, Some(page), span);
         }
         let ExprKind::Method(obj, _, args) = &arg.kind else {
             return Ok(None);
@@ -6309,6 +6376,60 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             call("std/html.placed", vec![whole, var("?part"), set(0)])
         };
         Ok(Some(self.with_part(value, &hole(placed))?))
+    }
+
+    /// `${browser.every(1000, Clock.tick)}` in a page: what it hears makes the
+    /// next value from the one the page shows, as an event of its own does.
+    /// `None` when `arg` is no `Listener`.
+    fn listening(
+        &mut self,
+        callee: &str,
+        arg: &Expr,
+        page: Option<Ty>,
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let call = |f: &str, args: Vec<Expr>| ex(ExprKind::Call(f.to_string(), args));
+        let value = self.expr(arg)?;
+        let nodes = |e: Expr| {
+            if callee == "std/html.nodes" {
+                call(callee, vec![e])
+            } else {
+                e
+            }
+        };
+        let mut ty = self.zonk(value.ty);
+        let mut by = "std/browser.listening";
+        if let TyKind::Adt(OPTION, args) = self.types.kind(ty).clone() {
+            ty = self.zonk(args[0]);
+            by = "std/browser.listening_if";
+        }
+        let of = match self.types.kind(ty).clone() {
+            TyKind::Adt(a, args) if self.g.adts[a].name == "std/browser.Listener" => {
+                self.zonk(args[0])
+            }
+            _ => return Ok(Some(self.with_part(value, &nodes(var("?part")))?)),
+        };
+        let page = page.unwrap_or(of);
+        let elems = self.elements_of(page);
+        let whole = self.whole_with(of, page, &elems, var("?x"), span)?;
+        let holder = self.holders(&[of], span).remove(0);
+        let (Some(whole), Some(now)) = (whole, holder) else {
+            let (of, page) = (self.name(of), self.name(page));
+            return self.err(
+                span,
+                format!("this gives the next {of}, and it is placed in a page that gives a {page}: place it in the page of a {of}, in a function that has it as a parameter"),
+            );
+        };
+        let whole = ex(ExprKind::Lambda {
+            params: vec![("?x".to_string(), None, span)],
+            ret: None,
+            effects: Vec::new(),
+            body: Box::new(whole),
+        });
+        let heard = nodes(call(by, vec![var("?part"), var(&now), whole]));
+        Ok(Some(self.with_part(value, &heard)?))
     }
 
     /// What a page gives back when an event gives only `x`, of type `ty`: the
@@ -9809,6 +9930,26 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     Types::BOOL,
                 )
             }
+            // Which operation is waited for: called again, it starts again.
+            ExprKind::Call(name, args) if name == "std/browser.debounce" && args.len() == 2 => {
+                let op = operation_name(&args[1], &self.decl.package);
+                let mut args = args.clone();
+                args.push(Expr {
+                    kind: ExprKind::Str(op),
+                    span,
+                });
+                return self.expr(&Expr {
+                    kind: ExprKind::Call("std/browser.debounce_as".into(), args),
+                    span,
+                });
+            }
+            // (See `place_tails`.)
+            ExprKind::Call(name, args) if name == "?placed" => {
+                return match self.placed("", &args[0], span)? {
+                    Some(e) => Ok(e),
+                    None => self.expr(&args[0]),
+                };
+            }
             // What std/browser holds while an event runs, of a type its
             // own code keeps to (see `Builtin::DomPark`).
             ExprKind::Call(name, args)
@@ -9840,7 +9981,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 return self.event(e, name, args, depth);
             }
             ExprKind::Call(name, args)
-                if (name == "std/html.nodes" || name == "std/html.on_typed")
+                if [
+                    "std/html.nodes",
+                    "std/html.on_typed",
+                    "std/browser.listener",
+                ]
+                .contains(&name.as_str())
                     && args.len() == 1
                     && let Some(placed) = self.placed(name, &args[0], span)? =>
             {
@@ -10611,8 +10757,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// An event's markup, `e`, which is `name(args)`: checked as it is, and,
     /// if it calls something that needs `Dom` (at `depth` frames below this
     /// one: 0 for `onclick=${load(c)}`, 1 for the body of
-    /// `oninput=${fn(s: String) { search(s) }}`), checked again as what
-    /// runs when the event happens.
+    /// `oninput=${fn(s: String) { search(s) }}`), or a value that a function
+    /// works out, checked again as what runs when the event happens.
     fn event(
         &mut self,
         e: &Expr,
@@ -10625,7 +10771,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let outer = self.event_probe.replace((self.outer.len() + depth, false));
         let first = self.expr(e);
         let used = std::mem::replace(&mut self.event_probe, outer).is_some_and(|(_, u)| u);
-        if !used {
+        // Nor is a value worked out before anyone asks: a page of 10,000 rows,
+        // each with a button that gives the list without the row, would make
+        // 10,000 lists to be drawn.
+        let mut works = false;
+        if !used
+            && name == "std/html.On"
+            && let Ok(t) = &first
+        {
+            crate::verify::each_expr(t, &mut |e| {
+                works |= matches!(e.kind, TExprKind::Call(..) | TExprKind::CallClosure { .. });
+            });
+        }
+        if !used && !works {
             return first;
         }
         first?;
@@ -10633,6 +10791,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ex = |kind| Expr { kind, span };
         let text = |s: &str| ex(ExprKind::Str(s.to_string()));
         let then = match name {
+            "std/html.On" if !used => ex(ExprKind::Ctor(
+                "std/html.Late".to_string(),
+                vec![
+                    args[0].clone(),
+                    ex(ExprKind::Lambda {
+                        params: Vec::new(),
+                        ret: None,
+                        effects: Vec::new(),
+                        body: Box::new(args[1].clone()),
+                    }),
+                ],
+            )),
             "std/html.On" => ex(ExprKind::Ctor(
                 "std/html.Do".to_string(),
                 vec![
@@ -10653,6 +10823,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             _ => {
                 let to = match name {
                     "std/html.OnCheck" => "std/html.do_check",
+                    "std/html.OnFile" => "std/html.do_file",
                     "std/html.on_form" => "std/html.do_form",
                     _ => "std/html.do_typed",
                 };
@@ -10760,15 +10931,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let decl = fi.map(|f| self.g.sigs[f].decl);
         let to = match decl {
-            Some(d) if d.package == "std/browser" && d.name == "fetch" => {
-                match self.types.kind(self.shallow(params[2])).clone() {
+            // (The value `done` or `op` gives, by its place in the parameters.)
+            Some(d)
+                if d.package == "std/browser"
+                    && let Some(at) = match d.name.trim_start_matches("std/browser.") {
+                        "fetch" => Some(2),
+                        "run" | "after" | "debounce" | "debounce_as" => Some(1),
+                        _ => None,
+                    } =>
+            {
+                match self.types.kind(self.shallow(params[at])).clone() {
                     TyKind::Fn(_, r, _) => r,
                     _ => return,
                 }
             }
-            Some(d) if d.package == "std/html" && d.name == "asked_on" => params[0],
+            Some(d) if d.name == "std/html.asked_on" => params[0],
             Some(d) if d.package.starts_with("std/") || d.prelude => return,
-            _ => ret,
+            // What it asks for with an operation it is given (`later(Part.load)`)
+            // comes back to the operation's part.
+            _ => {
+                for p in params {
+                    let TyKind::Fn(ps, r, _) = self.types.kind(self.shallow(*p)).clone() else {
+                        continue;
+                    };
+                    if ps.first().is_some_and(|p| self.zonk(*p) == self.zonk(r)) {
+                        self.cur.sends.push((r, span, name.to_string()));
+                    }
+                }
+                ret
+            }
         };
         self.cur.sends.push((to, span, name.to_string()));
     }
@@ -10779,11 +10970,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// or `${p.f.view()}`), and nowhere else.
     fn sends_checked(&mut self, ret: Ty) -> Result<(), CompileError> {
         let ret = self.zonk(ret);
-        for (to, span, name) in std::mem::take(&mut self.cur.sends) {
+        let sends = std::mem::take(&mut self.cur.sends);
+        // (A generic function's instances are those of its own check.)
+        if self.concrete && !self.decl.generics.is_empty() {
+            return Ok(());
+        }
+        for (to, span, name) in sends {
             let to = self.zonk(to);
-            // A part is a struct of the program: a type parameter, or a type
-            // of a standard package (an `App` that `main` gives), is none.
+            // A part is a struct of the program: a type of a standard package
+            // (an `App` that `main` gives) is none.
             let part = match self.types.kind(to) {
+                // `fn later[S](op: fn(S) -> S with Dom)`: a call of it is one
+                // that asks for what `op` is of.
+                TyKind::Param(..) => !self.params.iter().any(|p| {
+                    matches!(self.types.kind(*p), TyKind::Fn(ps, r, _) if *r == to && ps.first() == Some(&to))
+                }),
                 TyKind::Adt(i, _) => {
                     let adt = &self.g.adts[*i];
                     matches!(adt.kind, AdtKind::Struct { .. }) && !adt.name.starts_with("std/")
@@ -10794,10 +10995,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 continue;
             }
             if to != ret || to == Types::UNIT {
+                let name = name.trim_start_matches("std/");
                 let (t, r) = (self.name(to), self.name(ret));
                 return self.err(
                     span,
-                    format!("'{name}' asks the server for a {t}, and its answer comes back to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with_field(x.field.load())`, or call it where a {t} is given"),
+                    format!("'{name}' comes back later to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with_field(x.field.load())`, or call it where a {t} is given"),
                 );
             }
         }
@@ -10857,7 +11059,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         {
             return self.err(
                 span,
-                format!("'{callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State, Msg] with Dom`, built with `ayu build --target web`"),
+                format!("'{callee}' runs only in a browser (it needs the capability Dom), where `main` returns the app: `pub fn main() -> browser.App[State] with Dom`, built with `ayu build --target web`"),
+            );
+        }
+        // A page is not there yet while its `main` runs, and cannot wait.
+        if fname == "main"
+            && needed.contains(Effect::Net)
+            && matches!(&self.decl.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App")
+        {
+            return self.err(
+                span,
+                format!("'{callee}' waits for a server (it needs the capability Net), which the `main` of a page cannot do; start it in `opened` or an event, with `browser.run`"),
             );
         }
         if missing.is_empty() {
@@ -12329,13 +12541,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     );
                 }
                 // A name bound as the field's own name names it, as in a
-                // struct pattern: `Circle(center: _, r)`.
+                // struct pattern: `Circle(center: _, r)`. (`r~new` is `r` of
+                // the page to come, in the code written for a part.)
                 let labels: Vec<Option<&str>> = subs
                     .iter()
                     .enumerate()
                     .map(|(i, p)| match (&p.kind, names.get(i)) {
                         (PatternKind::Labelled(l, _), _) => Some(l.as_str()),
-                        (PatternKind::Bind(v), Some(Some(n))) if v == n => Some(v.as_str()),
+                        (PatternKind::Bind(v), Some(Some(n))) if v.split('~').next() == Some(n) => {
+                            Some(n.as_str())
+                        }
                         _ => None,
                     })
                     .collect();

@@ -1,0 +1,186 @@
+// Walking a program's syntax tree, and changing it.
+
+import "parser"
+
+fn at(kind: parser.ExprKind, span: parser.Span) -> parser.Expr = parser.Expr { kind: kind, span: span }
+
+// Whether `holds` is true of `e` or of anything in it.
+fn anywhere(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Bool = holds(e) || children(e).to_array().any(fn(c: parser.Expr) -> Bool { anywhere(c, holds) })
+
+// ---------------------------------------------------------------- changing
+
+fn over_list[S](xs: List[parser.Expr], s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, List[parser.Expr]) {
+  var now = s
+  var out: Array[parser.Expr] = []
+  for x in xs {
+    let (next, y) = f(now, x)
+    now = next
+    out = out.push(y)
+  }
+  (now, out.to_list())
+}
+
+fn over_option[S](x: Option[parser.Expr], s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, Option[parser.Expr]) = match x {
+  Some(v) => {
+    let (now, y) = f(s, v)
+    (now, Some(y))
+  },
+  None => (s, None),
+}
+
+fn over_stmt[S](st: parser.Stmt, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Stmt) = match st {
+  parser.SLet(l) => {
+    let (now, v) = f(s, l.value)
+    (now, parser.SLet(parser.LetStmt { name: l.name, mutable: l.mutable, ty: l.ty, value: v, span: l.span }))
+  },
+  parser.SExpr(x) => {
+    let (now, y) = f(s, x)
+    (now, parser.SExpr(y))
+  },
+}
+
+fn over_block[S](b: parser.Block, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Block) {
+  var now = s
+  var stmts: Array[parser.Stmt] = []
+  for st in b.stmts {
+    let (next, made) = over_stmt(st, now, f)
+    now = next
+    stmts = stmts.push(made)
+  }
+  let (last, tail) = over_option(b.tail, now, f)
+  (last, parser.Block { stmts: stmts.to_list(), tail: tail, span: b.span })
+}
+
+// `e` with each expression directly inside it through `f`, in order, which
+// hands `s` on from one to the next.
+fn over_children[S](e: parser.Expr, s: S, f: fn(S, parser.Expr) -> (S, parser.Expr)) -> (S, parser.Expr) {
+  let list = fn(xs: List[parser.Expr], make: fn(List[parser.Expr]) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, ys) = over_list(xs, s, f)
+    (now, at(make(ys), e.span))
+  }
+  let single = fn(x: parser.Expr, make: fn(parser.Expr) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, y) = f(s, x)
+    (now, at(make(y), e.span))
+  }
+  let maybe = fn(x: Option[parser.Expr], make: fn(Option[parser.Expr]) -> parser.ExprKind) -> (S, parser.Expr) {
+    let (now, y) = over_option(x, s, f)
+    (now, at(make(y), e.span))
+  }
+  match e.kind {
+    parser.ECtor(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ECtor(n, ys) }),
+    parser.EList(xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.EList(ys) }),
+    parser.ECall(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ECall(n, ys) }),
+    parser.ESpawn(n, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ESpawn(n, ys) }),
+    parser.ETemplate(xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ETemplate(ys) }),
+    parser.ETemplateLit(t, xs) => list(xs, fn(ys: List[parser.Expr]) -> parser.ExprKind { parser.ETemplateLit(t, ys) }),
+    parser.EStruct(n, fs) => {
+      var now = s
+      var out: Array[parser.FieldInit] = []
+      for field in fs {
+        let (next, v) = f(now, field.value)
+        now = next
+        out = out.push(parser.FieldInit { name: field.name, value: v, span: field.span })
+      }
+      (now, at(parser.EStruct(n, out.to_list()), e.span))
+    },
+    parser.EField(x, n) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EField(y, n) }),
+    parser.EUnary(op, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EUnary(op, y) }),
+    parser.EAssign(n, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EAssign(n, y) }),
+    parser.ETry(x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ETry(y) }),
+    parser.EMeasure(x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.EMeasure(y) }),
+    parser.ELabelled(n, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ELabelled(n, y) }),
+    parser.ELambda(ps, ret, es, x) => single(x, fn(y: parser.Expr) -> parser.ExprKind { parser.ELambda(ps, ret, es, y) }),
+    parser.EApply(x, xs) => {
+      let (first, y) = f(s, x)
+      let (now, ys) = over_list(xs, first, f)
+      (now, at(parser.EApply(y, ys), e.span))
+    },
+    parser.EMethod(x, m, xs) => {
+      let (first, y) = f(s, x)
+      let (now, ys) = over_list(xs, first, f)
+      (now, at(parser.EMethod(y, m, ys), e.span))
+    },
+    parser.EBinary(op, a, b) => {
+      let (first, x) = f(s, a)
+      let (now, y) = f(first, b)
+      (now, at(parser.EBinary(op, x, y), e.span))
+    },
+    parser.EBlock(b) => {
+      let (now, made) = over_block(b, s, f)
+      (now, at(parser.EBlock(made), e.span))
+    },
+    parser.EIf(c, then, other) => {
+      let (first, x) = f(s, c)
+      let (second, made) = over_block(then, first, f)
+      let (now, y) = over_option(other, second, f)
+      (now, at(parser.EIf(x, made, y), e.span))
+    },
+    parser.EMatch(x, arms) => {
+      let (first, on) = f(s, x)
+      var now = first
+      var out: Array[parser.Arm] = []
+      for a in arms {
+        let (guarded, guard) = over_option(a.guard, now, f)
+        let (next, body) = f(guarded, a.body)
+        now = next
+        out = out.push(parser.Arm { pat: a.pat, guard: guard, body: body, span: a.span })
+      }
+      (now, at(parser.EMatch(on, out.to_list()), e.span))
+    },
+    parser.EWhile(c, contracts, b) => {
+      let (first, x) = f(s, c)
+      let (now, made) = over_block(b, first, f)
+      (now, at(parser.EWhile(x, contracts, made), e.span))
+    },
+    parser.EFor(p, x, b) => {
+      let (first, y) = f(s, x)
+      let (now, made) = over_block(b, first, f)
+      (now, at(parser.EFor(p, y, made), e.span))
+    },
+    parser.EReturn(x) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.EReturn(y) }),
+    parser.ERunCase(x) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.ERunCase(y) }),
+    parser.ECaseRun(t, c, x, ty) => maybe(x, fn(y: Option[parser.Expr]) -> parser.ExprKind { parser.ECaseRun(t, c, y, ty) }),
+    parser.ESelect(arms, default, cancelled) => {
+      var now = s
+      var out: Array[parser.SelectArm] = []
+      for a in arms {
+        let (asked, chan) = f(now, a.chan)
+        let (next, body) = f(asked, a.body)
+        now = next
+        out = out.push(parser.SelectArm { bind: a.bind, closed: a.closed, chan: chan, body: body, span: a.span })
+      }
+      let (second, d) = over_option(default, now, f)
+      let (last, c) = over_option(cancelled, second, f)
+      (last, at(parser.ESelect(out.to_list(), d, c), e.span))
+    },
+    parser.ESchool(x, d) => {
+      let (first, y) = f(s, x)
+      let (now, z) = over_option(d, first, f)
+      (now, at(parser.ESchool(y, z), e.span))
+    },
+    _ => (s, e),
+  }
+}
+
+// `e` with each expression directly inside it through `f`.
+fn map_children(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr = over_children(e, 0, fn(s: Int, x: parser.Expr) -> (Int, parser.Expr) { (s, f(x)) }).1
+
+// `f` with the body `body`.
+fn with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: f.params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: f.attrs,
+  body: body,
+  span: f.span,
+}

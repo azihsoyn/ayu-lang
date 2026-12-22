@@ -48,37 +48,37 @@ pub struct Tour derives With {
   ending: String
 }
 
-pub enum Msg derives Eq, Show {
-  Go(String)
-  Heard(FromPage)
-}
+impl Tour {
+  fn new() -> Tour = Tour { lessons: [], at: -1, done: [], ending: "" }
 
-pub fn start() -> Tour = Tour { lessons: [], at: -1, done: [], ending: "" }
-
-fn ask(t: ToPage) -> browser.Cmd[Msg] = browser.to_js(t)
-
-pub fn update(t: Tour, msg: Msg) -> (Tour, Array[browser.Cmd[Msg]]) = match msg {
-  Heard(Opened(lessons, page, ending, runs, done)) => {
-    // A page no longer in the tour is forgotten.
-    let known = done.filter(fn(p: String) -> Bool { place(lessons, p) >= 0 })
-    let t = Tour { lessons: lessons, at: place(lessons, page), done: known, ending: ending }
-    // Read is done, for a lesson whose program cannot run here.
-    if runs { (t, []) } else { finish(t) }
+  fn heard(self, from: FromPage) -> Tour with Dom = match from {
+    Opened(lessons, page, ending, runs, done) => {
+      // A page no longer in the tour is forgotten.
+      let known = done.filter(fn(p: String) -> Bool { place(lessons, p) >= 0 })
+      let t = Tour { lessons: lessons, at: place(lessons, page), done: known, ending: ending }
+      // Read is done, for a lesson whose program cannot run here.
+      if runs { t } else { t.finish() }
+    }
+    Ran => self.finish()
   }
-  Heard(Ran) => finish(t)
-  Go(page) => {
-    let i = place(t.lessons, page)
-    (t, if i >= 0 && i != t.at { [ask(Open(page))] } else { [] })
-  }
-}
 
-// The lesson shown is done.
-fn finish(t: Tour) -> (Tour, Array[browser.Cmd[Msg]]) = match t.lessons.get(t.at) {
-  Some(l) if !t.done.contains(l.page) => {
-    let done = t.done.push(l.page)
-    (t.with_done(done), [ask(Remember(pages: done))])
+  // The lesson shown is done.
+  fn finish(self) -> Tour with Dom = match self.lessons.get(self.at) {
+    Some(l) if !self.done.contains(l.page) => {
+      let done = self.done.push(l.page)
+      browser.to_js(Remember(pages: done))
+      self.with_done(done)
+    }
+    _ => self
   }
-  _ => (t, [])
+
+  fn open(self, page: String) -> Tour with Dom {
+    let i = place(self.lessons, page)
+    if i >= 0 && i != self.at {
+      browser.to_js(Open(page))
+    }
+    self
+  }
 }
 
 // Where the lesson with page `page` is in `lessons`, or -1.
@@ -93,7 +93,7 @@ pub fn entry(t: Tour, i: Int, l: Lesson) -> String {
   "${i + 1}. ${l.title}${mark}"
 }
 
-pub fn view(t: Tour) -> html.Html[Msg] {
+pub fn view(t: Tour) -> html.Html[Tour] {
   let before = t.lessons.get(t.at - 1)
   let after = t.lessons.get(t.at + 1)
   let page = match t.lessons.get(t.at) {
@@ -106,7 +106,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
         Some(l) => <a class="ayu-tour-prev" rel="prev" href=${"${l.page}${t.ending}"}>← ${l.title}</a>
         None => <span class="ayu-tour-prev"></span>
       }
-      <select aria-label="Go to a lesson" value=${page} oninput=${Go}>
+      <select aria-label="Go to a lesson" value=${page} oninput=${fn(p: String) { t.open(p) }}>
         $for (i, l) in t.lessons.enumerate() {
           <option value=${l.page}>${entry(t, i, l)}</option>
         }
@@ -120,7 +120,7 @@ pub fn view(t: Tour) -> html.Html[Msg] {
   </nav>
 }
 
-pub fn main() -> browser.App[Tour, Msg] with Dom = browser.program((start(), []), update, view).js(Heard)
+pub fn main() -> browser.App[Tour] with Dom = browser.page_app(Tour.new(), view, fn(t, _) { t }).js(Tour.heard)
 
 fn three() -> Array[Lesson] = [
   Lesson { title: "Hello, Ayu", page: "01-hello" }
@@ -128,45 +128,50 @@ fn three() -> Array[Lesson] = [
   Lesson { title: "Types", page: "03-types" }
 ]
 
-fn opened(page: String, done: Array[String]) -> Tour = update(start(), Heard(Opened(lessons: three(), page, ending: "", runs: true, done))).0
+fn hearing(from: FromPage) -> browser.Trial[Tour] with Dom =
+  browser.trial(Tour.new(), view, fn(t, _) { t }, "/").act(fn(t) { t.heard(from) })
 
-test "the page shown is found among the lessons" {
-  assert_eq(opened("02-values", []).at, 1)
-  assert_eq(opened("09-gone", []).at, -1)
+fn opened(page: String, done: Array[String]) -> browser.Trial[Tour] with Dom =
+  hearing(Opened(lessons: three(), page, ending: "", runs: true, done))
+
+test "the page shown is found among the lessons" with Dom {
+  assert_eq(opened("02-values", []).value().at, 1)
+  assert_eq(opened("09-gone", []).value().at, -1)
 }
 
-test "a lesson no longer in the tour is forgotten" {
-  assert_eq(opened("01-hello", ["03-types", "07-old"]).done, ["03-types"])
+test "a lesson no longer in the tour is forgotten" with Dom {
+  assert_eq(opened("01-hello", ["03-types", "07-old"]).value().done, ["03-types"])
 }
 
-test "a lesson run is remembered once" {
-  let (t, asked) = update(opened("02-values", ["01-hello"]), Heard(Ran))
-  assert_eq(t.done, ["01-hello", "02-values"])
-  assert_eq(asked, [ask(Remember(pages: ["01-hello", "02-values"]))])
-  let (again, more) = update(t, Heard(Ran))
-  assert_eq(again.done, t.done)
-  assert(more.is_empty())
+test "a lesson run is remembered once" with Dom {
+  let ran = opened("02-values", ["01-hello"]).act(fn(t) { t.heard(Ran) })
+  assert_eq(ran.value().done, ["01-hello", "02-values"])
+  assert_eq(ran.did(), ["to_js {\"type\":\"Remember\",\"value\":{\"pages\":[\"01-hello\",\"02-values\"]}}"])
+  let again = ran.act(fn(t) { t.heard(Ran) })
+  assert_eq(again.value().done, ran.value().done)
+  assert_eq(again.did(), ran.did())
 }
 
-test "a lesson whose program cannot run here is done once read" {
-  let (t, asked) = update(start(), Heard(Opened(lessons: three(), page: "03-types", ending: "", runs: false, done: [])))
-  assert_eq(t.done, ["03-types"])
-  assert_eq(asked, [ask(Remember(pages: ["03-types"]))])
+test "a lesson whose program cannot run here is done once read" with Dom {
+  let read = hearing(Opened(lessons: three(), page: "03-types", ending: "", runs: false, done: []))
+  assert_eq(read.value().done, ["03-types"])
+  assert_eq(read.did(), ["to_js {\"type\":\"Remember\",\"value\":{\"pages\":[\"03-types\"]}}"])
 }
 
-test "nothing is remembered before the page says which lesson it is" {
-  assert(update(start(), Heard(Ran)).1.is_empty())
+test "nothing is remembered before the page says which lesson it is" with Dom {
+  assert(hearing(Ran).did().is_empty())
 }
 
-test "only another lesson is opened" {
-  let t = opened("01-hello", [])
-  assert_eq(update(t, Go("03-types")).1, [ask(Open(page: "03-types"))])
-  assert(update(t, Go("01-hello")).1.is_empty())
-  assert(update(t, Go("javascript:alert(1)")).1.is_empty())
+test "only another lesson is opened" with Dom {
+  let page = opened("01-hello", [])
+  let list = "Go to a lesson"
+  assert_eq(page.fill(list, "03-types").did(), ["to_js {\"type\":\"Open\",\"value\":{\"page\":\"03-types\"}}"])
+  assert(page.fill(list, "01-hello").did().is_empty())
+  assert(page.fill(list, "javascript:alert(1)").did().is_empty())
 }
 
-test "a lesson done is marked in the list" {
-  let t = opened("02-values", ["01-hello"])
+test "a lesson done is marked in the list" with Dom {
+  let t = opened("02-values", ["01-hello"]).value()
   assert_eq(entry(t, 0, Lesson { title: "Hello, Ayu", page: "01-hello" }), "1. Hello, Ayu ✓")
   assert_eq(entry(t, 1, Lesson { title: "Values", page: "02-values" }), "2. Values")
 }

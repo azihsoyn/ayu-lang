@@ -36,6 +36,38 @@ fn printed(name: &str, src: &str) -> String {
     out
 }
 
+/// What `ayu screens` finds of the app `src`, `steps | page` a line.
+fn screens(name: &str, src: &str, flags: &[&str]) -> String {
+    let dir = std::env::temp_dir()
+        .join(format!("ayu-markup-{}", std::process::id()))
+        .join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{name}.ayu"));
+    std::fs::write(&file, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("screens")
+        .arg(&file)
+        .args(flags)
+        .arg("-o")
+        .arg(dir.join("shots"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{name}: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = std::fs::read_to_string(dir.join("shots/screens.txt")).unwrap();
+    text.trim_end()
+        .split("\n\n")
+        .map(|screen| {
+            let (head, page) = screen.split_once('\n').unwrap();
+            format!("{} | {page}\n", head.split_once(": ").unwrap().1)
+        })
+        .collect()
+}
+
 /// The error `src` fails to compile with.
 fn error(name: &str, src: &str) -> String {
     let (ok, out, err) = run(name, src);
@@ -610,38 +642,30 @@ fn screens_lists_the_pages_an_app_reaches() {
     let src = r#"import "std/browser"
 import "std/html"
 
-enum Msg { Inc, Reset, Named(String) }
+struct Model derives With { n: Int, name: String }
 
-struct Model { n: Int, name: String }
-
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Inc => Model { n: if m.n < 2 { m.n + 1 } else { m.n }, name: m.name }
-  Reset => Model { n: 0, name: m.name }
-  Named(s) => Model { n: m.n, name: s }
+impl Model {
+  fn more(self) -> Model = if self.n < 2 { self.with_n(self.n + 1) } else { self }
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input aria-label="Name" oninput=${fn(s: String) -> Msg { Named(s) }} />
+    <input aria-label="Name" oninput=${fn(s: String) { m.with_name(s) }} />
     <p>${m.name} ${m.n}</p>
-    <button onclick=${Inc}>more</button>
+    <button onclick=${m.more()}>more</button>
     $if m.n > 0 {
-      <button onclick=${Reset}>reset</button>
+      <button onclick=${m.with_n(0)}>reset</button>
     }
   </div>
 
-pub fn main() with Stdio {
-  for s in browser.screens(Model { n: 0, name: "" }, update, view, ["Ann"], 5) {
-    print("${s.steps.join(", ")} | ${s.html}")
-  }
-}
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { n: 0, name: "" }, view, fn(m, _) { m })
 "#;
-    let out = printed("screens", src);
+    let out = screens("screens", src, &["--text", "Ann", "--depth", "5"]);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(
         lines,
         [
-            r#" | <div><input aria-label="Name"><p> 0</p><button>more</button></div>"#,
+            r#"the start | <div><input aria-label="Name"><p> 0</p><button>more</button></div>"#,
             r#"type "Ann" into input "Name" | <div><input aria-label="Name"><p>Ann 0</p><button>more</button></div>"#,
             r#"click button "more" | <div><input aria-label="Name"><p> 1</p><button>more</button><button>reset</button></div>"#,
             r#"type "Ann" into input "Name", click button "more" | <div><input aria-label="Name"><p>Ann 1</p><button>more</button><button>reset</button></div>"#,
@@ -659,30 +683,23 @@ fn a_checkbox_and_a_key_have_markups_own_words() {
     let src = r#"import "std/browser"
 import "std/html"
 
-enum Msg { Toggled(Bool), Add, Typed(String) }
+struct Model derives With { done: Bool, draft: String, added: Int }
 
-struct Model { done: Bool, draft: String, added: Int }
-
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Toggled(on) => Model { done: on, draft: m.draft, added: m.added }
-  Add => Model { done: m.done, draft: "", added: m.added + 1 }
-  Typed(s) => Model { done: m.done, draft: s, added: m.added }
+impl Model {
+  fn add(self) -> Model = Model { done: self.done, draft: "", added: self.added + 1 }
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input type="checkbox" aria-label="Done" checked=${m.done} ayu:oncheck=${Toggled} />
-    <input aria-label="Draft" value=${m.draft} oninput=${Typed} onkeydown=${html.key("Enter", Add)} />
+    <input type="checkbox" aria-label="Done" checked=${m.done} ayu:oncheck=${fn(on: Bool) { m.with_done(on) }} />
+    <input aria-label="Draft" value=${m.draft} oninput=${fn(s: String) { m.with_draft(s) }} onkeydown=${html.key("Enter", m.add())} />
     <p>${if m.done { "done" } else { "open" }} ${m.added}</p>
   </div>
 
-pub fn main() with Stdio {
-  for s in browser.screens(Model { done: false, draft: "", added: 0 }, update, view, [], 1) {
-    print("${s.steps.join(", ")} | ${s.html}")
-  }
-}
+pub fn main() -> browser.App[Model] with Dom =
+  browser.page_app(Model { done: false, draft: "", added: 0 }, view, fn(m, _) { m })
 "#;
-    let out = printed("check_key", src);
+    let out = screens("check_key", src, &["--depth", "1"]);
     assert!(out.contains("check input \"Done\" | "), "{out}");
     assert!(out.contains("<p>done 0</p>"), "{out}");
     assert!(out.contains("press Enter in input \"Draft\" | "), "{out}");

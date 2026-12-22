@@ -13,35 +13,32 @@ struct Model derives Eq, Show {
   last: Bytes
 }
 
-enum Msg derives Eq, Show {
-  Picked(html.File)
-  Save
+impl Model {
+  fn picked(self, f: html.File) -> Model =
+    Model { said: "${self.said}[${f.name}|${f.mime}|${f.bytes.len()}|${f.bytes.get(f.bytes.len() - 1).unwrap_or(-1)}]", last: f.bytes }
+
+  fn save(self) -> Model with Dom {
+    browser.download("echo.bin", "application/octet-stream", self.last)
+    self
+  }
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Picked(f) => (Model { said: "${m.said}[${f.name}|${f.mime}|${f.bytes.len()}|${f.bytes.get(f.bytes.len() - 1).unwrap_or(-1)}]", last: f.bytes }, [])
-  Save => (m, [browser.download("echo.bin", "application/octet-stream", m.last)])
-}
-
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input type="file" multiple=${true} ayu:onfile=${Picked} />
-    <button onclick=${Save}>Save</button>
+    <input type="file" multiple=${true} ayu:onfile=${fn(f: html.File) { m.picked(f) }} />
+    <button onclick=${m.save()}>Save</button>
     <span>${m.said}</span>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { said: "", last: Bytes.new() }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { said: "", last: Bytes.new() }, view, fn(m, _) { m })
 
-test "a download is a value: compared by what it saves, shown by its size" {
-  let (_, cmds) = update(Model { said: "", last: Bytes.filled(3, 7) }, Save)
-  assert_eq(cmds, [browser.download("echo.bin", "application/octet-stream", Bytes.filled(3, 7))])
-  assert(cmds != [browser.download("echo.bin", "application/octet-stream", Bytes.filled(3, 8))])
-  assert(cmds != [browser.download("other.bin", "application/octet-stream", Bytes.filled(3, 7))])
-  assert_eq("${cmds}", "[Download(\"echo.bin\", \"application/octet-stream\", 3 bytes)]")
+test "a download is seen in a trial by its name" with Dom {
+  let page = browser.trial(Model { said: "", last: Bytes.filled(3, 7) }, view, fn(m, _) { m }, "/")
+  assert_eq(page.click("Save").did(), ["download echo.bin"])
 }
 
-test "a file picked is a message like any other" {
-  let (m, _) = update(Model { said: "", last: Bytes.new() }, Picked(html.File { name: "a.txt", mime: "text/plain", bytes: Bytes.filled(2, 65) }))
+test "a file picked is given to an operation like any other" {
+  let m = Model { said: "", last: Bytes.new() }.picked(html.File { name: "a.txt", mime: "text/plain", bytes: Bytes.filled(2, 65) })
   assert_eq(m.said, "[a.txt|text/plain|2|65]")
 }
 "#;

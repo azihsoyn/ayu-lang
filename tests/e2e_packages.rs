@@ -650,11 +650,11 @@ fn web_apps_draw_pages_and_handle_events() {
         let (ok, out, err) = ayu_cli(&["test", example]);
         assert!(ok, "{example}: {out}{err}");
     }
-    // What todo's `update` does to its rows is proved (SPEC §10.8).
+    // What todo's operations do to its rows is proved (SPEC §10.8).
     let (ok, out, err) = ayu_cli(&["check", "--verify", "examples/todo"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("proved: ensures match msg {") && out.contains("(update)"),
+        out.contains("proved: ensures result.items.len() == self.items.len()"),
         "{out}"
     );
     // The pages it reaches, written out (SPEC §10.4, `ayu screens`).
@@ -683,9 +683,9 @@ fn web_apps_draw_pages_and_handle_events() {
     let (ok, _, err) = ayu_cli(&["screens", "examples/fib.ayu", "-o", shots.to_str().unwrap()]);
     assert!(!ok && err.contains("ayu screens needs a web app"), "{err}");
     let _ = std::fs::remove_dir_all(&shots);
-    // `update` and `view` are pure; only std/html draws.
+    // `view` is pure; only std/browser draws.
     let (_, caps, _) = ayu_cli(&["caps", "examples/counter.ayu"]);
-    for line in ["update", "view"] {
+    for line in ["Counter.add", "view"] {
         let l = caps
             .lines()
             .find(|l| l.split_whitespace().next() == Some(line));
@@ -702,15 +702,15 @@ fn web_apps_draw_pages_and_handle_events() {
         }),
         "{caps}"
     );
-    // An `update` with another capability does not fit the app.
+    // An operation with another capability does not fit the page.
     let dir = std::env::temp_dir().join(format!("ayu-app-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bad = dir.join("bad.ayu");
     let src = std::fs::read_to_string("examples/counter.ayu")
         .unwrap()
         .replace(
-            "fn update(n: Int, msg: Msg) -> Int = match msg {",
-            "fn update(n: Int, msg: Msg) -> Int with Stdio = match msg {",
+            "fn add(self, by: Int) -> Counter =",
+            "fn add(self, by: Int) -> Counter with Stdio =",
         );
     std::fs::write(&bad, src).unwrap();
     let (ok, _, err) = ayu_cli(&["check", bad.to_str().unwrap()]);
@@ -911,8 +911,8 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         "{}",
         String::from_utf8_lossy(&node.stderr)
     );
-    // An app given `.js(from_js)` asks the page's JavaScript to do
-    // things (the command `browser.to_js`), and hears back, each in a type of
+    // An app given `.js(op)` asks the page's JavaScript to do
+    // things (`browser.to_js`), and hears back, each in a type of
     // its own, as JSON.
     let js_app = dir.join("withjs.ayu");
     std::fs::write(
@@ -921,8 +921,7 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
 import "std/browser"
 import "std/html"
 import "std/json"
-
-enum Msg derives Eq, Show { Run, Finished(String, Int) }
+import "std/url"
 
 // What the JavaScript is to do, and what it says.
 enum ToPage derives Json { Hello, Work(how: String) }
@@ -930,32 +929,38 @@ enum FromPage derives Json { Done(text: String, ms: Int) }
 
 struct Bar { running: Bool, status: String }
 
-fn update(b: Bar, msg: Msg) -> (Bar, Array[browser.Cmd[Msg]]) = match msg {
-  Run => (Bar { running: true, status: "running" }, [browser.to_js(Work(how: "fast"))])
-  Finished(s, ms) => (Bar { running: false, status: "${s} in ${ms} ms" }, [])
+impl Bar {
+  fn run(self) -> Bar with Dom {
+    browser.to_js(Work(how: "fast"))
+    Bar { running: true, status: "running" }
+  }
+
+  fn heard(self, sent: FromPage) -> Bar = match sent {
+    Done(text, ms) => Bar { running: false, status: "${text} in ${ms} ms" }
+  }
 }
 
-fn view(b: Bar) -> html.Html[Msg] =
-  html.div([], [html.button([html.on_click(Run)], [html.text("Run")]), html.span([], [html.text(b.status)])])
+fn view(b: Bar) -> html.Html[Bar] = <div><button onclick=${b.run()}>Run</button><span>${b.status}</span></div>
 
-fn from_js(sent: FromPage) -> Msg = match sent {
-  Done(text, ms) => Finished(text, ms)
+fn opened(b: Bar, _: url.Url) -> Bar with Dom {
+  browser.to_js(Hello)
+  b
 }
 
-pub fn main() -> browser.App[Bar, Msg] with Dom =
-  browser.program((Bar { running: false, status: "" }, [browser.to_js(Hello)]), update, view).js(from_js)
+pub fn main() -> browser.App[Bar] with Dom = browser.page_app(Bar { running: false, status: "" }, view, opened).js(Bar.heard)
 
 test "it runs, then hears back" with Dom {
-  let app = browser.dispatch(main(), 0)
-  assert(browser.state(app).running)
-  assert_eq(from_js(Done(text: "ok", ms: 3)), Finished("ok", 3))
+  let page = browser.trial(Bar { running: false, status: "" }, view, opened, "/").click("Run")
+  assert(page.value().running)
+  assert_eq(page.did().len(), 2)
+  assert_eq(page.act(fn(b) { b.heard(Done(text: "ok", ms: 3)) }).value().status, "ok in 3 ms")
 }
 "#,
     )
     .unwrap();
     let (ok, out_, err) = ayu_cli(&["test", js_app.to_str().unwrap()]);
     assert!(ok, "{out_}{err}");
-    // Its pages, from what `init` starts with.
+    // Its pages.
     let shots = dir.join("withjs-screens");
     let (ok, out_, err) = ayu_cli(&[
         "screens",

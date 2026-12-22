@@ -21,6 +21,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Res<T> = Result<T, String>;
 
+/// `${browser.every(...)}`, as the element that stands for it.
+const LISTENER: &str = "std/browser.listener";
+
 /// Which parameters of a page's function are functions that give pages.
 type Slots = Vec<bool>;
 
@@ -43,6 +46,86 @@ fn q(text: &str, holes: &[&Expr]) -> Expr {
     let holes: Vec<Expr> = holes.iter().map(|h| (*h).clone()).collect();
     fill(&mut body, &holes);
     body
+}
+
+/// A page's body without an early `return`: `if c { return a }` and what
+/// follows it are `if c { a } else { ... }`, which is drawn and changed as any
+/// other. One that returns from elsewhere (an arm of a `match` among its
+/// statements) is a function called there, drawn from its value.
+fn without_returns(body: &Expr, ret: &TypeExpr) -> Expr {
+    let e = branched(body.clone());
+    let mut returns = false;
+    e.clone().walk_mut(&mut |x| match &x.kind {
+        ExprKind::Return(_) => returns = true,
+        // (Its own.)
+        ExprKind::Lambda { .. } => x.kind = ExprKind::Unit,
+        _ => {}
+    });
+    if !returns {
+        return e;
+    }
+    let span = e.span;
+    let whole = ExprKind::Lambda {
+        params: Vec::new(),
+        ret: Some(ret.clone()),
+        effects: Vec::new(),
+        body: Box::new(e),
+    };
+    ex(ExprKind::Apply(Box::new(ex(whole, span)), Vec::new()), span)
+}
+
+fn branched(e: Expr) -> Expr {
+    let span = e.span;
+    match e.kind {
+        ExprKind::Return(Some(x)) => branched(*x),
+        ExprKind::Block(mut b) => {
+            let at = b
+                .stmts
+                .iter()
+                .position(|s| matches!(s, Stmt::Expr(x) if returned(x).is_some()));
+            let Some(at) = at else {
+                b.tail = b.tail.map(|t| Box::new(branched(*t)));
+                return ex(ExprKind::Block(b), span);
+            };
+            let rest = b.stmts.split_off(at + 1);
+            let Some(Stmt::Expr(first)) = b.stmts.pop() else {
+                unreachable!("an `if`")
+            };
+            let (c, then) = returned(&first).expect("an `if` that returns");
+            let rest = Block {
+                stmts: rest,
+                tail: b.tail.take(),
+                span: b.span,
+            };
+            let rest = branched(ex(ExprKind::Block(rest), span));
+            b.tail = Some(Box::new(ex(
+                ExprKind::If(Box::new(c), then, Some(Box::new(rest))),
+                first.span,
+            )));
+            ex(ExprKind::Block(b), span)
+        }
+        kind => ex(kind, span),
+    }
+}
+
+/// For `if c { ...; return x }`: `c`, and `{ ...; x }`.
+fn returned(e: &Expr) -> Option<(Expr, Block)> {
+    let ExprKind::If(c, then, None) = &e.kind else {
+        return None;
+    };
+    let mut then = then.clone();
+    let last = match then.tail.take() {
+        Some(t) => *t,
+        None => match then.stmts.pop() {
+            Some(Stmt::Expr(e)) => e,
+            _ => return None,
+        },
+    };
+    let ExprKind::Return(Some(x)) = last.kind else {
+        return None;
+    };
+    then.tail = Some(x);
+    Some(((**c).clone(), then))
 }
 
 fn block(stmts: Vec<Expr>, span: Span) -> Expr {
@@ -273,10 +356,11 @@ enum Given {
     Slot(String, Span),
 }
 
-const EVENTS: [(&str, &str); 5] = [
+const EVENTS: [(&str, &str); 6] = [
     ("std/html.OnInput", "input"),
     ("std/html.on_typed", "input"),
     ("std/html.OnCheck", "change"),
+    ("std/html.OnFile", "change:files"),
     ("std/html.on_keydown", "keydown"),
     ("std/html.on_form", "submit"),
 ];
@@ -382,7 +466,8 @@ impl Gen<'_> {
                     (ExprKind::Lambda { params, body, .. }, true) => {
                         self.depth += 1;
                         let d = self.depth;
-                        Given::Page(params.clone(), self.read(body, false)?, d, a.span)
+                        let body = without_returns(body, &self.ret);
+                        Given::Page(params.clone(), self.read(&body, false)?, d, a.span)
                     }
                     (ExprKind::Var(n), true) if self.slots.contains(n) => {
                         Given::Slot(n.clone(), a.span)
@@ -458,9 +543,6 @@ impl Gen<'_> {
                             events.push((ev.to_string(), a.clone()));
                             continue;
                         }
-                        if c == "std/html.OnFile" {
-                            return Ok(None);
-                        }
                     }
                     _ => {}
                 }
@@ -513,6 +595,11 @@ impl Gen<'_> {
                 ExprKind::List(ps) if ps.len() == 1 => return self.part(&ps[0]),
                 _ => return Ok(None),
             },
+            // (What a page listens to is always one element.)
+            ExprKind::Call(c, xs) if c == "std/html.nodes" && crate::typeck::listens(&xs[0]) => {
+                let e = ex(ExprKind::Call(LISTENER.into(), vec![xs[0].clone()]), p.span);
+                Node::Tree(self.site(), e)
+            }
             ExprKind::Call(c, xs) if c == "std/html.nodes" => {
                 if self.page_call(&xs[0]).is_some()
                     || matches!(&xs[0].kind, ExprKind::Call(n, _) if self.slots.contains(n))
@@ -778,6 +865,10 @@ impl Gen<'_> {
 
     /// The value of `e`, a page, where its type is said.
     fn typed(&self, e: &Expr) -> Expr {
+        // (A listener's is the type checker's to say: see `typeck::listening`.)
+        if matches!(&e.kind, ExprKind::Call(n, _) if n == LISTENER) {
+            return e.clone();
+        }
         of_type(e.clone(), self.ret.clone())
     }
 
@@ -2134,35 +2225,53 @@ fn find_app(e: &mut Expr) -> Option<&mut Expr> {
 
 /// Makes the page that `main` returns one updated by code of its own, when it
 /// is of parts. `loaded` is what the packages it imports hold.
-pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) -> bool {
+pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) {
     let Some(at) = items
         .iter()
         .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
     else {
-        return false;
+        return;
     };
     let Item::Fn(main) = &mut items[at] else {
         unreachable!("main")
     };
+    let gives = matches!(&main.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App");
     let Some(app) = find_app(&mut main.body) else {
-        return false;
+        if gives {
+            by_view("`main` does not call `browser.page_app` itself");
+        }
+        return;
     };
     let ExprKind::Call(_, args) = &app.kind else {
         unreachable!("a call")
     };
-    let ExprKind::Var(view) = &args[1].kind else {
-        return false;
+    let (given, opened) = (args[1].clone(), args[2].clone());
+    let view = match &given.kind {
+        ExprKind::Var(view) => view.clone(),
+        // `App.view`: a function of the program that calls it.
+        ExprKind::Field(of, name)
+            if let ExprKind::Ctor(ty, none) = &of.kind
+                && none.is_empty()
+                && !generic(items, loaded, ty) =>
+        {
+            let (ty, name, span) = (ty.clone(), name.clone(), given.span);
+            items.push(page_of(&ty, &name, span));
+            PAGE.to_string()
+        }
+        _ => {
+            by_view("its `view` is not given as a function's name, as in `view` or `App.view`");
+            return;
+        }
     };
-    let (view, opened) = (view.clone(), args[2].clone());
     let does = if !ignores_address(items, &opened) {
         Does::Hears
-    } else if crate::updates::asks(items, loaded) || !crate::updates::lean_app(items, loaded) {
+    } else if crate::updates::asks(items, loaded) {
         Does::Asks
     } else {
         Does::Nothing
     };
     match written(items, loaded, &view) {
-        Ok((state, mine, theirs)) => {
+        Ok((state, mine, theirs, (lines, lets))) => {
             items.extend(mine);
             loaded.extend(theirs);
             let Item::Fn(main) = &mut items[at] else {
@@ -2194,21 +2303,59 @@ pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) -> bool {
             let tokens = lexer::lex(mark).expect("it lexes");
             items.extend(parser::parse(tokens, mark).expect("it parses").items);
             crate::updates::set_lean(does == Does::Nothing);
+            crate::updates::report(&lets, None);
             eprintln!("updates: the page is updated by its parts' own code");
-            true
+            for line in lines {
+                eprintln!("updates: {line}");
+            }
         }
-        Err(why) => {
-            eprintln!("updates: the page of parts is drawn by `view` for every change: {why}");
-            true
-        }
+        Err(why) => by_view(&why),
     }
+}
+
+/// Says that the page has no code of its own, and why.
+fn by_view(why: &str) {
+    crate::updates::report(&[], Some(why));
+    eprintln!("updates: the page of parts is drawn by `view` for every change: {why}");
+}
+
+/// The function made for an app whose `view` is a type's operation.
+const PAGE: &str = "ayu_page";
+
+/// `fn ayu_page(s: T) -> html.Html[T] = s.name()`.
+fn page_of(ty: &str, name: &str, span: Span) -> Item {
+    let src = format!("fn {PAGE}(s: T) -> Html[T] = s.{name}()\n");
+    let tokens = lexer::lex(&src).expect("it lexes");
+    let mut made = parser::parse(tokens, &src).expect("it parses").items;
+    let Some(Item::Fn(mut f)) = made.pop() else {
+        unreachable!("a function")
+    };
+    let of = named(ty, span);
+    f.params[0].ty = of.clone();
+    f.ret = Some(TypeExpr::Named("std/html.Html".into(), vec![of], span));
+    f.span = span;
+    f.body.walk_mut(&mut |x| x.span = span);
+    Item::Fn(f)
+}
+
+/// Whether the type `ty` takes arguments (or is not found).
+fn generic(items: &[Item], loaded: &[Item], ty: &str) -> bool {
+    items
+        .iter()
+        .chain(loaded)
+        .find_map(|i| match i {
+            Item::Struct(s) if s.name == ty => Some(!s.generics.is_empty()),
+            Item::Enum(e) if e.name == ty => Some(!e.generics.is_empty()),
+            _ => None,
+        })
+        .unwrap_or(true)
 }
 
 /// What a page does beside changing by its own events.
 #[derive(PartialEq, Clone, Copy)]
 enum Does {
     Nothing,
-    /// It asks a server.
+    /// It asks a server, waits, or has the browser do something.
     Asks,
     /// Its `opened` hears its address, too.
     Hears,
@@ -2236,7 +2383,9 @@ fn ignores_address(items: &[Item], opened: &Expr) -> bool {
     }
 }
 
-type Written = (TypeExpr, Vec<Item>, Vec<Item>);
+/// The type of the app's value, the functions written for the program and for
+/// its packages, and what the build says of what they keep.
+type Written = (TypeExpr, Vec<Item>, Vec<Item>, (Vec<String>, Vec<String>));
 
 fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
     let page_fn = |i: &Item| match i {
@@ -2246,7 +2395,9 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
                 && !f.prelude
                 && !f.package.starts_with("std/") =>
         {
-            Some(f.clone())
+            let mut f = f.clone();
+            f.body = without_returns(&f.body, f.ret.as_ref().expect("a page"));
+            Some(f)
         }
         _ => None,
     };
@@ -2278,18 +2429,26 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
         }
         Ok(Pages { fns })
     };
+    let mut said = (Vec::new(), Vec::new());
     let kept: Vec<Option<Kept>> = mine
         .iter()
         .enumerate()
         .map(|(i, f)| {
             let prefix = format!("ayu_kept{i}_");
-            crate::updates::keep_lets(items, loaded, f, &prefix).map(|lets| Kept { prefix, lets })
+            let mut why = None;
+            let lets = crate::updates::keep_lets(items, loaded, f, &prefix, &mut why);
+            said.0.extend(why);
+            lets.map(|lets| Kept { prefix, lets })
         })
         .collect();
     let drops = mine
         .iter()
         .zip(&kept)
         .any(|(f, k)| k.is_some() && f.name != view);
+    for k in kept.iter().flatten() {
+        said.0.extend(k.lets.said.0.iter().cloned());
+        said.1.extend(k.lets.said.1.iter().cloned());
+    }
     let mut ours = Vec::new();
     for (f, k) in mine.iter().zip(kept) {
         let fns = beside(f, &table(&f.package)?, k.as_ref(), drops)?;
@@ -2301,5 +2460,5 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
         let fns = beside(f, &table(&f.package)?, None, drops)?;
         out.extend(fns.into_iter().map(Item::Fn));
     }
-    Ok((state, ours, out))
+    Ok((state, ours, out, said))
 }

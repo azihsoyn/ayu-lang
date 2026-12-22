@@ -1,36 +1,38 @@
-// A web app in the style of Elm: `ayu build examples/counter.ayu --target web`,
-// then serve examples/counter-web/ and open it.
+// A web app: `ayu build examples/counter.ayu --target web`, then serve
+// examples/counter-web/ and open it.
 //
-// `update` and `view` are pure (their types say so); only std/browser draws.
+// The app is a value, what changes it, and its page. `view` is pure (its type
+// says so); only std/browser draws.
 
 import "std/browser"
 import "std/html"
 
-enum Msg {
-  Inc
-  Dec
-  Reset
+struct Counter derives With {
+  n: Int
 }
 
-fn update(n: Int, msg: Msg) -> Int = match msg {
-  Inc => n + 1
-  Dec => n - 1
-  Reset => 0
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+
+  fn reset(self) -> Counter = self.with_n(0)
+
+  fn view(self) -> html.Html[Counter] =
+    <div class="counter">
+      <button onclick=${self.add(-1)}>-</button>
+      <span>${self.n}</span>
+      <button onclick=${self.add(1)}>+</button>
+      <button onclick=${self.reset()}>reset</button>
+    </div>
 }
 
-fn view(n: Int) -> html.Html[Msg] =
-  html.div([html.class("counter")], [
-    html.button([html.on_click(Dec)], [html.text("-")])
-    html.span([], [html.text(" ${n} ")])
-    html.button([html.on_click(Inc)], [html.text("+")])
-    html.button([html.on_click(Reset)], [html.text("reset")])
-  ])
+fn view(c: Counter) -> html.Html[Counter] = c.view()
 
-pub fn main() -> browser.App[Int, Msg] with Dom = browser.app(0, update, view)
+pub fn main() -> browser.App[Counter] with Dom =
+  browser.page_app(Counter { n: 0 }, view, fn(c, _) { c })
 
-// The logic runs anywhere: handlers are numbered in the order they appear.
+// The page is used as a person would, without a browser.
 test "buttons change the count" with Dom {
-  let app = browser.dispatch(browser.dispatch(main(), 1), 1)
-  assert_eq(browser.state(app), 2)
-  assert_eq(browser.state(browser.dispatch(app, 2)), 0)
+  let app = browser.trial(Counter { n: 0 }, view, fn(c, _) { c }, "/").click("+").click("+")
+  assert_eq(app.value().n, 2)
+  assert_eq(app.click("reset").value().n, 0)
 }

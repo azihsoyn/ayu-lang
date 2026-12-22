@@ -139,6 +139,8 @@ fn host_borrows(name: String) -> Bool {
     "RsaVerify" | "EcdsaVerify" | "RsaSign" | "Crc32Update" | "TermWrite" | "WriteBytes" | "ListenOn" | "HttpSend" | "HttpRange" | "HttpOpen" | "HttpBegin" | "HttpWrite" => true,
     // (Not the host's: what the module itself knows.)
     "LogLevel" => false,
+    // The page's host keeps what it is given, and gives it back.
+    "DomPark" => false,
     _ => whole.any(fn(w: String) -> Bool { name.starts_with(w) }),
   }
 }

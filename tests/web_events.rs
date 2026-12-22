@@ -1,5 +1,5 @@
 // Events with data (SPEC §10.4): a checkbox's change sends whether it is
-// checked, and a key sends the message of its name.
+// checked, and a key does what the page says of its name.
 mod common;
 use common::*;
 
@@ -7,39 +7,30 @@ const APP: &str = r#"
 import "std/browser"
 import "std/html"
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   done: Bool
   said: String
 }
 
-enum Msg derives Eq, Show {
-  Toggled(Bool)
-  Submit
-  Cancel
-}
-
-fn update(m: Model, msg: Msg) -> Model = match msg {
-  Toggled(on) => Model { done: on, said: m.said }
-  Submit => Model { done: m.done, said: "submitted" }
-  Cancel => Model { done: m.done, said: "cancelled" }
-}
-
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   html.div([], [
-    html.input([html.attr("type", "checkbox"), html.attr("aria-label", "done"), html.on_check(Toggled)]),
-    html.input([html.attr("aria-label", "answer"), html.on_key("Enter", Submit), html.on_key("Escape", Cancel)]),
+    html.input([html.attr("type", "checkbox"), html.attr("aria-label", "done"), html.on_check(fn(on: Bool) -> Model { m.with_done(on) })]),
+    html.input([html.attr("aria-label", "answer"), html.on_key("Enter", m.with_said("submitted")), html.on_key("Escape", m.with_said("cancelled"))]),
     html.span([], [html.text("${m.done} ${m.said}")]),
   ])
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(Model { done: false, said: "" }, update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { done: false, said: "" }, view, fn(m, _) { m })
 
-test "a checkbox and keys send their messages" {
-  assert_eq(update(Model { done: false, said: "" }, Toggled(true)).done, true)
+test "a checkbox and keys do what they say" with Dom {
+  let page = browser.trial(Model { done: false, said: "" }, view, fn(m, _) { m }, "/")
+  let page = page.check("done", true).press("Escape")
+  assert_eq(page.value(), Model { done: true, said: "cancelled" })
+  assert_eq(page.check("done", false).value().done, false)
 }
 "#;
 
 #[test]
-fn a_checkbox_and_keys_send_their_messages() {
+fn a_checkbox_and_keys_do_what_the_page_says() {
     let dir = std::env::temp_dir().join(format!("ayu-events-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -178,26 +169,23 @@ fn a_key_of_an_input_method_is_not_the_pages() {
         r#"import "std/browser"
 import "std/html"
 
-enum Msg derives Eq, Show { Send, Saved, Typed(String) }
+struct Model derives Eq, Show, With { sent: Int, saved: Int, draft: String }
 
-struct Model derives Eq, Show { sent: Int, saved: Int, draft: String }
+impl Model {
+  fn send(self) -> Model = self.with_sent(self.sent + 1)
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Send => (Model { sent: m.sent + 1, saved: m.saved, draft: m.draft }, [])
-  Saved => (Model { sent: m.sent, saved: m.saved + 1, draft: m.draft }, [])
-  Typed(s) => (Model { sent: m.sent, saved: m.saved, draft: s }, [])
+  fn save(self) -> Model = self.with_saved(self.saved + 1)
 }
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input oninput=${Typed} onkeydown=${html.key("Enter", Send)} />
+    <input oninput=${fn(s: String) { m.with_draft(s) }} onkeydown=${html.key("Enter", m.send())} />
     <p>${m.sent} ${m.saved} ${m.draft}</p>
+    ${browser.page_key("Enter", Model.save)}
   </div>
 
-fn subs(_m: Model) -> Array[browser.Sub[Msg]] = [browser.page_key("Enter", Saved)]
-
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { sent: 0, saved: 0, draft: "" }, []), update, view).subs(subs)
+pub fn main() -> browser.App[Model] with Dom =
+  browser.page_app(Model { sent: 0, saved: 0, draft: "" }, view, fn(m, _) { m })
 "#,
     )
     .unwrap();
@@ -207,7 +195,7 @@ pub fn main() -> browser.App[Model, Msg] with Dom =
         args.extend_from_slice(flags);
         args.extend(["-o", out.to_str().unwrap()]);
         let (ok, _, err) = ayu_cli(&args);
-        assert!(ok && !err.contains("not derived"), "{name}: {err}");
+        assert!(ok && !err.contains("drawn by `view`"), "{name}: {err}");
         std::fs::write(
             out.join("drive.mjs"),
             r#"

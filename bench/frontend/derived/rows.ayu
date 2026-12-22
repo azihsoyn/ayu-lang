@@ -7,22 +7,11 @@ struct Row derives Eq, Show {
   label: String
 }
 
-struct Table derives Eq, Show {
+struct Table derives Eq, Show, With {
   rows: Array[Row]
   selected: Int
   next: Int
   seed: Int
-}
-
-enum Msg derives Eq, Show {
-  Run
-  RunLots
-  Add
-  Update
-  Clear
-  Swap
-  Select(Int)
-  Remove(Int)
 }
 
 fn adjectives() -> Array[String] = ["pretty", "large", "big", "small", "tall", "short", "long", "handsome", "plain", "quaint", "clean", "elegant", "easy", "angry", "crazy", "helpful", "mushy", "odd", "unsightly", "adorable", "important", "inexpensive", "cheap", "expensive", "fancy"]
@@ -53,25 +42,23 @@ fn build(t: Table, count: Int) -> (Array[Row], Int, Int) {
   (rows, id, seed)
 }
 
-fn update(t: Table, msg: Msg) -> (Table, Array[browser.Cmd[Msg]]) = match msg {
-  Run => {
-    let (rows, next, seed) = build(t, 1000)
-    (Table { rows: rows, selected: 0, next: next, seed: seed }, [])
+impl Table {
+  fn run(self, count: Int) -> Table {
+    let (rows, next, seed) = build(self, count)
+    Table { rows: rows, selected: 0, next: next, seed: seed }
   }
-  RunLots => {
-    let (rows, next, seed) = build(t, 10000)
-    (Table { rows: rows, selected: 0, next: next, seed: seed }, [])
-  }
-  Add => {
-    let (more, next, seed) = build(t, 1000)
-    var rows = t.rows
+
+  fn add(self) -> Table {
+    let (more, next, seed) = build(self, 1000)
+    var rows = self.rows
     for r in more {
       rows = rows.push(r)
     }
-    (Table { rows: rows, selected: t.selected, next: next, seed: seed }, [])
+    Table { rows: rows, selected: self.selected, next: next, seed: seed }
   }
-  Update => {
-    var rows = t.rows
+
+  fn update(self) -> Table {
+    var rows = self.rows
     var i = 0
     while i < rows.len() {
       match rows.get(i) {
@@ -80,34 +67,36 @@ fn update(t: Table, msg: Msg) -> (Table, Array[browser.Cmd[Msg]]) = match msg {
       }
       i = i + 10
     }
-    (Table { rows: rows, selected: t.selected, next: t.next, seed: t.seed }, [])
+    self.with_rows(rows)
   }
-  Clear => (Table { rows: [], selected: 0, next: t.next, seed: t.seed }, [])
-  Swap => if t.rows.len() > 998 {
-    match (t.rows.get(1), t.rows.get(998)) {
-      (Some(a), Some(b)) => (Table { rows: t.rows.set(1, b).set(998, a), selected: t.selected, next: t.next, seed: t.seed }, [])
-      _ => (t, [])
+
+  fn clear(self) -> Table = self.with_rows([]).with_selected(0)
+
+  fn swap(self) -> Table = if self.rows.len() > 998 {
+    match (self.rows.get(1), self.rows.get(998)) {
+      (Some(a), Some(b)) => self.with_rows(self.rows.set(1, b).set(998, a))
+      _ => self
     }
   } else {
-    (t, [])
+    self
   }
-  Select(id) => (Table { rows: t.rows, selected: id, next: t.next, seed: t.seed }, [])
-  Remove(id) => (Table { rows: t.rows.filter(fn(r: Row) -> Bool { r.id != id }), selected: t.selected, next: t.next, seed: t.seed }, [])
+
+  fn remove(self, id: Int) -> Table = self.with_rows(self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
 }
 
-fn view(t: Table) -> html.Html[Msg] =
+fn view(t: Table) -> html.Html[Table] =
   <div class="container">
     <div class="jumbotron">
       <div class="row">
         <div class="col-md-6"><h1>Ayu</h1></div>
         <div class="col-md-6">
           <div class="row">
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="run" onclick=${Run}>Create 1,000 rows</button></div>
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="runlots" onclick=${RunLots}>Create 10,000 rows</button></div>
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="add" onclick=${Add}>Append 1,000 rows</button></div>
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="update" onclick=${Update}>Update every 10th row</button></div>
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="clear" onclick=${Clear}>Clear</button></div>
-            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="swaprows" onclick=${Swap}>Swap Rows</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="run" onclick=${t.run(1000)}>Create 1,000 rows</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="runlots" onclick=${t.run(10000)}>Create 10,000 rows</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="add" onclick=${t.add()}>Append 1,000 rows</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="update" onclick=${t.update()}>Update every 10th row</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="clear" onclick=${t.clear()}>Clear</button></div>
+            <div class="col-sm-6 smallpad"><button type="button" class="btn btn-primary btn-block" id="swaprows" onclick=${t.swap()}>Swap Rows</button></div>
           </div>
         </div>
       </div>
@@ -117,8 +106,8 @@ fn view(t: Table) -> html.Html[Msg] =
         $for r in t.rows key "${r.id}" {
           <tr class=${if r.id == t.selected { Some("danger") } else { None }}>
             <td class="col-md-1">${r.id}</td>
-            <td class="col-md-4"><a onclick=${Select(r.id)}>${r.label}</a></td>
-            <td class="col-md-1"><a onclick=${Remove(r.id)}><span class="glyphicon glyphicon-remove" aria-hidden="true"></span></a></td>
+            <td class="col-md-4"><a onclick=${t.with_selected(r.id)}>${r.label}</a></td>
+            <td class="col-md-1"><a onclick=${t.remove(r.id)}><span class="glyphicon glyphicon-remove" aria-hidden="true"></span></a></td>
             <td class="col-md-6"></td>
           </tr>
         }
@@ -127,4 +116,5 @@ fn view(t: Table) -> html.Html[Msg] =
     <span class="preloadicon glyphicon glyphicon-remove" aria-hidden="true"></span>
   </div>
 
-pub fn main() -> browser.App[Table, Msg] with Dom = browser.program((Table { rows: [], selected: 0, next: 1, seed: 42 }, []), update, view)
+pub fn main() -> browser.App[Table] with Dom =
+  browser.page_app(Table { rows: [], selected: 0, next: 1, seed: 42 }, view, fn(t, _) { t })

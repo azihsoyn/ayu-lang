@@ -118,7 +118,7 @@ fn opened(a: App, u: url.Url) -> App with Dom = match u.path().split_once("/cust
   None => a.with_place(OnSearch)
 }
 
-pub fn main() -> browser.App[App, App] with Dom =
+pub fn main() -> browser.App[App] with Dom =
   browser.page_app(App { place: OnSearch, search: Search.new() }, view, opened)
 "#;
 
@@ -336,6 +336,77 @@ fn a_page_does_not_ask_its_server_while_it_is_drawn() {
     assert!(err.contains("'typed' needs the capability Dom"), "{err}");
 }
 
+/// The same where the operation of another part asks: `after`, `debounce`,
+/// `run` and `fetch` give what they were given to the part the event is in.
+#[test]
+fn what_is_asked_for_another_part_does_not_compile() {
+    let src = |ask: &str| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+
+struct Part derives With {{ n: Int }}
+
+impl Part {{
+  fn got(self) -> Part = self.with_n(1)
+  fn view(self) -> html.Html[Part] = <p>${{self.n}}</p>
+}}
+
+fn later[S](op: fn(S) -> S with Dom) with Dom {{ browser.after(3, op) }}
+
+HIDDEN
+struct Page derives With {{ part: Part, on: Bool }}
+
+impl Page {{
+  fn on_now(self) -> Page = self.with_on(true)
+  fn go(self) -> Page with Dom {{
+    {ask}
+    self.with_on(true)
+  }}
+  fn view(self) -> html.Html[Page] = <main><button onclick=${{self.go()}}>go</button>${{self.part.view()}}</main>
+}}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ part: Part {{ n: 0 }}, on: false }}, Page.view, fn(a: Page, _u) {{ a }})
+"#
+        )
+    };
+    const HIDDEN: &str = "struct Held[S] { op: fn(S) -> S with Dom }
+
+fn hidden[S](h: Held[S]) with Dom { browser.after(3, h.op) }
+
+";
+    let dir = std::env::temp_dir().join(format!("ayu-asked-other-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    for (name, op, ok) in [
+        ("after", "Part.got", false),
+        ("debounce", "Part.got", false),
+        ("after", "Page.on_now", true),
+        ("debounce", "Page.on_now", true),
+        ("later", "Part.got", false),
+        ("later", "Page.on_now", true),
+        // The operation is not seen where this is called.
+        ("hidden", "Part.got", false),
+    ] {
+        let ask = match name {
+            "later" => format!("later({op})"),
+            "hidden" => "hidden(Held { op: Part.got })".to_string(),
+            _ => format!("browser.{name}(3, {op})"),
+        };
+        let hidden = if name == "hidden" { HIDDEN } else { "" };
+        std::fs::write(&app, src(&ask).replace("HIDDEN\n", hidden)).unwrap();
+        let (passes, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        assert_eq!(passes, ok, "{name}: {err}");
+        assert!(
+            ok || err.contains("comes back later to the Part it gives: here, where a Page is given, it has no way back")
+                || name == "hidden" && err.contains("comes back later to the S it gives"),
+            "{name}: {err}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a part asks comes back to the part, through the field it is put in:
 /// a call whose answer has no way back does not compile.
 #[test]
@@ -352,7 +423,7 @@ fn an_answer_with_no_way_back_does_not_compile() {
     let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
     assert!(!ok, "{err}");
     assert!(
-        err.contains("'typed' asks the server for a Search, and its answer comes back to the Search it gives: here, where a App is given, it has no way back"),
+        err.contains("'typed' comes back later to the Search it gives: here, where a App is given, it has no way back"),
         "{err}"
     );
     // Put in its field, it comes back there.

@@ -9,7 +9,6 @@
 // again.
 
 import "parser"
-import "updates"
 
 // An element is known by the function it is in and where it is. (Two files
 // may hold an element at the same line and column.)
@@ -119,7 +118,7 @@ fn mark(at: parser.Span) -> parser.Expr {
 }
 
 fn marked_expr(f: parser.FnDecl, e: parser.Expr, at: Map[String, Bool]) -> parser.Expr {
-  let own = updates.map_children(e, fn(x: parser.Expr) -> parser.Expr { marked_expr(f, x, at) })
+  let own = map_children(e, fn(x: parser.Expr) -> parser.Expr { marked_expr(f, x, at) })
   match own.kind {
     parser.ECall("std/html.element", Cons(tag, Cons(attrs, rest))) if at.contains(element_key(f, e.span)) => match attrs.kind {
       parser.EList(xs) if !xs.to_array().any(marks_already) => {
@@ -135,7 +134,7 @@ fn marked_expr(f: parser.FnDecl, e: parser.Expr, at: Map[String, Bool]) -> parse
 // The items with the attribute on each element at `at` that does not have
 // it.
 fn marked(items: List[parser.Item], at: Map[String, Bool]) -> List[parser.Item] {
-  let of_fn = fn(f: parser.FnDecl) -> parser.FnDecl { updates.with_body(f, marked_expr(f, f.body, at)) }
+  let of_fn = fn(f: parser.FnDecl) -> parser.FnDecl { with_body(f, marked_expr(f, f.body, at)) }
   items.map(fn(i: parser.Item) -> parser.Item {
     match i {
       parser.FnItem(f) => parser.FnItem(of_fn(f)),
@@ -149,7 +148,7 @@ fn marked(items: List[parser.Item], at: Map[String, Bool]) -> List[parser.Item] 
 // Whether an element at `at` is without the attribute.
 fn lacks_marks(items: List[parser.Item], at: Map[String, Bool]) -> Bool {
   let in_fn = fn(f: parser.FnDecl) -> Bool {
-    updates.anywhere(f.body, fn(e: parser.Expr) -> Bool {
+    anywhere(f.body, fn(e: parser.Expr) -> Bool {
       match e.kind {
         parser.ECall("std/html.element", Cons(_, Cons(attrs, _))) if at.contains(element_key(f, e.span)) => match attrs.kind {
           parser.EList(xs) => !xs.to_array().any(marks_already),
@@ -174,40 +173,4 @@ fn lacks_marks(items: List[parser.Item], at: Map[String, Bool]) -> Bool {
 fn shows_personal(g: Globals, f: Linked) -> Bool = match f.name.split_once("[") {
   Some((n, targs)) => n.to_int().map(fn(i: Int) -> Bool { is_form(g, i) || targs.ends_with(", PII[String]]") && is_hole(g, i) }).unwrap_or(false),
   None => false,
-}
-
-// The items of a page's main package with its elements marked, before its
-// updates are derived from them: those of `imported` are marked when the
-// program is checked. A program with an error is left for that check to
-// report.
-fn marked_page(main: List[parser.Item], imported: Array[parser.Item]) -> List[parser.Item] with Fs {
-  let all = imported.concat(main.to_array()).to_list().filter(fn(i: parser.Item) -> Bool {
-    match i {
-      parser.FnItem(f) => f.test_name.is_none(),
-      _ => true,
-    }
-  })
-  match personal_in(all) {
-    Some(at) => marked(main, at),
-    None => main,
-  }
-}
-
-fn personal_in(items: List[parser.Item]) -> Option[Map[String, Bool]] with Fs {
-  let own = match resolve_derived(items) {
-    Ok(own) => own,
-    Err(_) => return None,
-  }
-  let prelude = match read_prelude() {
-    Ok(p) => p,
-    Err(_) => return None,
-  }
-  let g = match declare_all(parser.Program { experimental: Nil, imports: Nil, items: own }, prelude) {
-    Ok(g) => g,
-    Err(_) => return None,
-  }
-  match personal_elements(g, prelude_starts(own)) {
-    Ok(at) => Some(at),
-    Err(_) => None,
-  }
 }

@@ -4,70 +4,73 @@
 
 **Runs only in a browser:** what starts an app needs `Dom`, which only a page has.
 
-std/browser: apps that run in a browser, in the style of Elm (SPEC §10.4).
-What they show is std/html's.
+std/browser: apps that run in a browser (SPEC §10.4). What they show is
+std/html's.
 
 ```ayu fragment
 import "std/browser"
 import "std/html"
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.app(init(), update, view)
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self) -> Counter = self.with_n(self.n + 1)
+
+  fn view(self) -> html.Html[Counter] =
+    <button onclick=${self.add()}>${self.n}</button>
+}
+
+pub fn main() -> browser.App[Counter] with Dom =
+  browser.page_app(Counter { n: 0 }, Counter.view, fn(c, _) { c })
 ```
 
-An app is a state, a function `update` that makes the next state from the
-state and a message, and a function `view` that describes the page for a
-state as `html.Html`. Both are pure (their types say so): only this package
-draws, and it calls them.
+An app is a value, a page made from it (`view`), and what makes the next
+value when something happens: a function of the value (an operation), which
+the page names where it happens. A part of a page is a value of its own
+with its own page and operations, kept in a field.
 
-`update` may also return commands, what is to happen besides drawing:
-`browser.after(ms, msg)`, a timer; `browser.call(endpoint, request, reply)`,
-a call to the page's server. `browser.program(init, update, view)` makes
-such an app.
+`view` is pure: it asks nothing and changes nothing. An operation that needs
+more than the value says `with Dom`, and calls it: `browser.fetch`, a call to
+the page's server; `browser.after`, a timer; `browser.go`, another page. What
+comes back comes to the part that asked. What a page hears for as long as it
+is shown (`browser.every`, a clock) is placed in it.
 
 An app starts only in a browser: what starts one needs `Dom`, which a
-program run elsewhere does not have. `update` and `view` are tested by
-`ayu test` without one.
-
-The page keeps the `App` that `main` returns and gives it back with each
-event, through `ayu_dispatch`, which the compiler adds for `main`'s types.
-Each time the state changes, the new `Html` is drawn and the browser's
-document is updated to match it, changing only what differs.
+program run elsewhere does not have. `browser.trial` uses its page in a
+test, without a browser.
 
 ## Types
 
 ### App
 
 ```ayu fragment
-pub struct App[S, M] {
+pub struct App[S] {
   state: S
-  page: html.Html[M]
-  update: fn(S, M) -> (S, Array[Cmd[M]])
-  view: fn(S) -> html.Html[M]
-  // A message from what the JavaScript sent, as JSON text, or why not.
-  from_js: fn(String) -> Result[M, String]
+  // The page as `view` drew it; nothing in an app whose page has code of its
+  // own (`live`).
+  page: html.Html[S]
+  view: fn(S) -> html.Html[S]
+  live: Option[Live[S]]
+  // What is called when the address changes, with the address's text: parsed
+  // here, so that a page that does not hear its address carries no parser.
+  opened: Option[fn(S, String) -> Option[S] with Dom]
+  // The next value from what the JavaScript sent, as JSON text, or why not.
+  from_js: Option[fn(S, String) -> Result[(fn() -> S with Dom), String]]
   // What the app waits for, a timer or an answer. An entry goes once it is
   // answered or cancelled.
-  waiting: Array[Awaited[S, M]]
+  waiting: Array[Awaited[S]]
   // The number of the next thing waited for.
   next_id: Int
-  // What the app listens to in a state, and what it listens to now.
-  listens_to: fn(S) -> Array[Sub[M]]
-  listening: Array[Sub[M]]
-  // How the state is written out and read back across a reload, for an app
+  // How the value is written out and read back across a reload, for an app
   // that keeps it (`keep_on_reload`).
   keeper: Option[Keeper[S]]
-  // The page as parts the compiler derived, when it did.
-  derived: Option[Derived[S, M]]
-  // For an app whose events give its next value (`page_app`), where the
-  // message is the state: the state as a message, and what is called when
-  // the address changes.
-  own: Option[Own[S, M]]
 }
 ```
 
-An app that runs in the browser: its state `S`, what it shows of it, and
-how a message `M` changes it. `program` makes one; it is what `main`
-returns with `Dom`.
+An app that runs in the browser: its value `S`, and what it shows of it.
+`page_app` makes one; it is what `main` returns with `Dom`. The page keeps
+it and gives it back with each event, through `ayu_dispatch`, which the
+compiler adds.
 
 ### Keeper
 
@@ -78,52 +81,55 @@ pub struct Keeper[S] {
 }
 ```
 
-A state written as JSON, and read back if it still reads.
+A value written as JSON, and read back if it still reads.
 
-### Cmd
-
-```ayu fragment
-pub opaque enum Cmd[M]
-```
-
-What `update` asks for besides the next state: a command (SPEC §10.4,
-"Commands"). `update` stays pure: it returns commands as values, and this
-package carries them out once the page is drawn. Only this package makes
-one, through `after`, `call`, `request` and the others, so what an app can ask for is
-what they offer. Commands compare and show, so a test of `update` checks
-them as values: `assert_eq(cmds, [browser.after(3000, Hide)])`.
-
-### Request
+### Listener
 
 ```ayu fragment
-pub opaque struct Request
+pub opaque struct Listener[S]
 ```
 
-Something an app asks for and waits for one at a time, such as a search
-as one types: asked again, the one before is cancelled, so its answer
-does not come last and stand for what was typed last.
+Something a page listens to while it shows it: a clock's tick, a key
+pressed anywhere, the window's size, the server's events. It is placed in
+a page by a `${...}`, shows nothing, and stops when the page no longer
+has it, so nothing goes on that the page does not say (SPEC §10.4,
+"Listening"):
 
 ```ayu fragment
-fn searching() -> browser.Request = browser.request("search")
-
-Typed(text) => (Model { text: text }, [searching().after(300, Search)])
-Search => (m, [searching().call(api.search(), http.Query(By { text: m.text }), Found)])
-Close => (m, [searching().cancel()])
+fn view(self) -> html.Html[Clock] =
+  <div>
+    <p>${self.seconds} s</p>
+    $if self.running { ${browser.every(1000, Clock.tick)} }
+  </div>
 ```
 
-### Sub
+Its operation makes the next value of the part whose page has it, from the
+value there is when it is heard.
+
+### Trial
 
 ```ayu fragment
-pub opaque enum Sub[M]
+pub opaque struct Trial[S]
 ```
 
-What an app listens to while it is in a state: a subscription (SPEC
-§10.4, "Subscriptions"). The app's `subs` method gives the function that
-says, for each state, what it
-listens to; once the state changes, what is no longer said stops and what
-is new starts, so nothing goes on that the state does not ask for. Two
-that hear the same thing (`every(1000, A)` and `every(1000, B)`) are one:
-the first said.
+An app used in a test, without a browser: it finds what a person would on
+its page, by the name they would read, does what they do, and waits
+without waiting (SPEC §10.4, "Testing an app").
+
+```ayu fragment
+test "a search asks once the typing stops" with Dom {
+  let t = browser.trial(App.new(), App.view, App.opened, "/")
+    .fill("Search", "milk")
+    .wait(300)
+  assert_eq(t.asked(), ["GET /search?q=milk"])
+  let t = t.answer(api.search(), Ok(["Milk"]))
+  assert(t.text().contains("Milk"))
+}
+```
+
+Each step gives the app after it, so two ways on from one page are two
+uses of one value. A step for which the page has nothing (no button of that
+name) fails the test, and says what the page has.
 
 ### Screen
 
@@ -137,102 +143,6 @@ pub struct Screen {
 A page an app reaches (`screens`): its HTML, and what a person does from
 the start to reach it, as `click button "add"` or `type "milk" into input
 "What needs doing?"`.
-
-### Part
-
-```ayu fragment
-pub struct Part[E, M] {
-  reads: Int
-  // Its number in the template, the last segment of its address ("" for a
-  // loop, which has no element of its own).
-  site: String
-  // Draws the part, as `show` does. `at`: its address so far; `key`, the
-  // key of the loop's element it is the body of, or "". It returns what the
-  // page keeps (`Kept`), with its loops'.
-  create: fn(E, String, String, Memo) -> Memo with Dom
-  // Writes what changed between two environments, as operations. `changed`:
-  // the bits that may differ; `parent`: the address of the element it is in.
-  patch: fn(E, E, Int, String, String, Memo) -> Memo with Dom
-  // The message of `event` at the address `segs` (the rest of it, from
-  // `at`), with what the event says (an input's value, a key's name).
-  message: fn(E, String, Array[String], String, String, Memo) -> Option[M] with Dom
-  // When the part is an element whose shape does not change (fixed tags,
-  // text and attributes that are values, no loops): its shape as HTML with
-  // markers for what is worked out, and those values, each after a \u{0},
-  // in the markers' order. A loop of such elements sends each as the shape
-  // and its values, and ayu.js copies the shape: "" for any other part.
-  template: String
-  values: fn(E) -> String
-}
-```
-
-A part of the page, in an environment `E`: the state, and the element of
-each loop the part is in, `((state, a), b)`.
-
-### Kept
-
-```ayu fragment
-pub struct Kept {
-  keys: Array[String]
-  at: Map[String, Int]
-  looked: Int
-}
-```
-
-What a keyed loop keeps between messages, by its address: its elements'
-keys in order, and, from the second time elements are looked up by key
-without the list changing, where each key is (empty until then: looking
-through the keys once costs less than making it). Both are made again
-when the list changes.
-
-### Memo
-
-```ayu fragment
-pub struct Memo {
-  kept: Map[String, Kept]
-  hints: Array[Array[Int]]
-  // In a page of parts, what each part's `view` worked out before its
-  // markup, by the part's address: a function that parks it (`g_had`), as
-  // each is of a type of its own.
-  lets: Map[String, fn() with Dom]
-}
-```
-
-What a derived page keeps between messages: what its loops kept, and,
-for the time of one message, what `update` said it did to the lists.
-
-### Derived
-
-```ayu fragment
-pub struct Derived[S, M] {
-  live: Live[S, M]
-  // `update`, also saying what each message did to the lists the page
-  // follows (see `d_hinted`), when the compiler made one.
-  hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))]
-  changes: fn(M) -> Int
-  // What the page keeps between messages.
-  kept: Memo
-}
-```
-
-What the compiler made of `view` and `update`: the page as parts, and the
-bits each message may change.
-
-### Live
-
-```ayu fragment
-pub struct Live[S, M] {
-  draw: fn(S, Memo) -> (Live[S, M], Memo) with Dom
-  // The new state, what changed, what `update` did to the lists and gave
-  // of the old ones (see `d_hinted`).
-  patch: fn(S, Int, Array[Array[Int]], S, Memo) -> (Live[S, M], Memo) with Dom
-  message: fn(String, Array[String], String, String, Memo) -> Option[M] with Dom
-}
-```
-
-The page as it is shown, holding the environment it was drawn from (the
-state and what `view`'s lets worked out from it), so that a message works
-out only the new one, and an event's message is found without any.
 
 ### Delta
 
@@ -281,64 +191,56 @@ each place (a Fenwick tree: `tree[i]` counts those in `(i - low(i), i]`,
 counting from 1), so that a change at a place of the list is found in
 the filtered list in O(log n).
 
-## Traits implemented
-
-- `impl[M: Eq] Eq for Cmd[M]`
-- `impl[M: Show] Show for Cmd[M]`
-- `impl[M: Eq] Eq for Sub[M]`
-- `impl[M: Show] Show for Sub[M]`
-
 ## Functions
-
-### after
-
-```ayu fragment
-fn browser.after[M](ms: Int, msg: M) -> browser.Cmd[M] requires ms >= 0
-```
-
-Requires `ms >= 0`.
-
-A command that sends `msg` to `update` once `ms` milliseconds have passed.
 
 ### to_js
 
 ```ayu fragment
-fn browser.to_js[M, Out: json.ToJson + PIIFree](value: Out) -> browser.Cmd[M]
+fn browser.to_js[Out: json.ToJson + PIIFree](value: Out) with Dom
 ```
 
-A command that hands `value` to the page's JavaScript, as JSON: its
-`onEmit` gets it (SPEC §10.4, "An app and the page's JavaScript"). A type
-that holds a `PII` or a `Secret`, at any depth, is a type error: hand over
-the fields the JavaScript needs, or `expose()` what is meant to leave.
+Needs `Dom`.
+
+Hands `value` to the page's JavaScript, as JSON, once the event that calls
+this is over: its `onEmit` gets it (SPEC §10.4, "An app and the page's
+JavaScript"). A type that holds a `PII` or a `Secret`, at any depth, is a
+type error: hand over the fields the JavaScript needs, or `expose()` what
+is meant to leave.
 
 ### download
 
 ```ayu fragment
-fn browser.download[M](name: String, mime: String, bytes: Bytes) -> browser.Cmd[M]
+fn browser.download(name: String, mime: String, bytes: Bytes) with Dom
 ```
 
-A command that hands the browser `bytes` to save as a file named `name`,
-of type `mime` (`"text/csv"`): a file the page made, such as a report.
-The bytes go to the browser as they are, without text or base64.
+Needs `Dom`.
+
+Hands the browser `bytes` to save as a file named `name`, of type `mime`
+(`"text/csv"`): a file the page made, such as a report. The bytes go to
+the browser as they are, without text or base64.
 
 ### go
 
 ```ayu fragment
-fn browser.go[M](path: String) -> browser.Cmd[M]
+fn browser.go(path: String) with Dom
 ```
 
-A command that takes the page to `path`, a path of its own server
-(`"/orders/7"`), as a `link` does: the address changes and the browser's
-back goes to where it was, without loading a page. An app that hears its
-address (`url`) hears the new one, and the page it draws is shown from its
-top, or from the element a `#` in the path names. A path that is not the page's own
-server's (another host, `//host`) is refused.
+Needs `Dom`.
+
+Takes the page to `path`, a path of its own server (`"/orders/7"`), as a
+`link` does, once the event that calls this is over: the address changes
+and the browser's back goes to where it was, without loading a page. The
+app's `opened` hears the new one, and the page it draws is shown from its
+top, or from the element a `#` in the path names. A path that is not the
+page's own server's (another host, `//host`) is refused.
 
 ### replace
 
 ```ayu fragment
-fn browser.replace[M](path: String) -> browser.Cmd[M]
+fn browser.replace(path: String) with Dom
 ```
+
+Needs `Dom`.
 
 `go`, but in place of where the page is: back does not come here again.
 For an address that only says the same place another way (a search
@@ -347,15 +249,20 @@ typed into the address).
 ### focus
 
 ```ayu fragment
-fn browser.focus[M](id: String) -> browser.Cmd[M]
+fn browser.focus(id: String) with Dom
 ```
 
-A command that puts the focus on the element of the app whose `id` is
-`id`, scrolling to it where it is out of sight. The page is drawn first,
-so it may be an element that the same message brings:
+Needs `Dom`.
+
+Puts the focus on the element of the app whose `id` is `id`, scrolling to
+it where it is out of sight. The page is drawn first, so it may be an
+element that the same event brings:
 
 ```ayu fragment
-Edit => (Model { editing: true }, [browser.focus("title")])
+fn edit(self) -> Title with Dom {
+  browser.focus("title")
+  self.with_editing(true)
+}
 ```
 
 An `input`, a `button` or a link takes the focus; another element, such as
@@ -366,16 +273,14 @@ says so.
 ### scroll_to
 
 ```ayu fragment
-fn browser.scroll_to[M](id: String) -> browser.Cmd[M]
+fn browser.scroll_to(id: String) with Dom
 ```
 
-A command that scrolls the page, and whatever scrolls inside it, until the
-element of the app whose `id` is `id` is in view, its top at the top where
-there is room. The page is drawn first, as for `focus`:
+Needs `Dom`.
 
-```ayu fragment
-Came(line) => (Model { lines: m.lines.push(line) }, [browser.scroll_to("last")])
-```
+Scrolls the page, and whatever scrolls inside it, until the element of the
+app whose `id` is `id` is in view, its top at the top where there is room.
+The page is drawn first, as for `focus`.
 
 It moves at once, unless the page's CSS says `scroll-behavior: smooth`.
 Where there is no such element nothing happens, and the browser's console
@@ -384,278 +289,217 @@ says so.
 ### reset
 
 ```ayu fragment
-fn browser.reset[M](id: String) -> browser.Cmd[M]
+fn browser.reset(id: String) with Dom
 ```
 
-A command that puts the form of the app whose `id` is `id` back as `view`
-draws it: what was typed, checked and picked in it is gone. An input with a
-`value` has that again, and any other is empty. For a form read when it is
-sent (`ayu:onform`), once what it held is saved:
+Needs `Dom`.
 
-```ayu fragment
-Saved(Ok(_)) => (m, [browser.reset("new-user")])
-```
+Puts the form of the app whose `id` is `id` back as its page draws it:
+what was typed, checked and picked in it is gone. An input with a `value`
+has that again, and any other is empty. For a form read when it is sent
+(`ayu:onform`), once what it held is saved.
 
 Sending a form does not do it, so what was typed is still there when the
 save fails. The page is drawn first, as for `focus`. Where there is no such
 form nothing happens, and the browser's console says so.
 
-### call
+### after
 
 ```ayu fragment
-fn browser.call[M, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> browser.Cmd[M]
+fn browser.after[S](ms: Int, op: fn(S) -> S with Dom) with Dom requires ms >= 0
 ```
 
-A command that calls `endpoint` of the page's own server with `req`
-(SPEC §10.6), and sends what `reply` makes of the answer: `Ok` with what
-came back, or `Err` with why not. The network failing is status 0.
-
-```ayu fragment
-Add => (m, [browser.call(api.add_todo(), http.Body(NewTodo { text: m.draft }), Added)])
-```
-
-An endpoint that answers `Bytes` (a file, a picture) sends them as they
-are, and they come as they are: no JSON, no base64.
-
-### request
-
-```ayu fragment
-fn browser.request(name: String) -> browser.Request requires name != ""
-```
-
-Requires `name != ""`.
-
-The request called `name`. Two of one name are the same request, wherever
-they are made, so a name is written once, in a function of its own.
-
-### Request.call
-
-```ayu fragment
-fn browser.Request.call[M, Req: http.Asked, Res: json.FromJson](self: browser.Request, endpoint: http.Endpoint[Req, Res], req: Req, reply: fn(Result[Res, http.Error]) -> M) -> browser.Cmd[M]
-```
-
-`browser.call`, in place of what this request waits for.
-
-### Request.after
-
-```ayu fragment
-fn browser.Request.after[M](self: browser.Request, ms: Int, msg: M) -> browser.Cmd[M] requires ms >= 0
-```
+Needs `Dom`.
 
 Requires `ms >= 0`.
 
-`browser.after`, in place of what this request waits for: a call made once
-nothing more was typed for `ms` milliseconds.
-
-### Request.cancel
+Once `ms` milliseconds have passed, `op` makes the next value from the
+value there is then. It is called where `fetch` is, and comes back the
+same way: to the part that called it, unless that has gone.
 
 ```ayu fragment
-fn browser.Request.cancel[M](self: browser.Request) -> browser.Cmd[M]
+fn saved(self) -> Editor with Dom {
+  browser.after(3000, Editor.quiet)
+  self.with_said("saved")
+}
 ```
 
-A command that stops what this request waits for, whose message is then
-never sent. Nothing, if it waits for nothing.
+### debounce
 
-The browser gives up a call, and the server may have done what it asks
-all the same: what saves or removes something is not undone by it.
+```ayu fragment
+fn browser.debounce[S](ms: Int, op: fn(S) -> S with Dom) with Dom requires ms >= 0
+```
+
+Needs `Dom`.
+
+Requires `ms >= 0`.
+
+`after`, but called again before the time is over, it starts again: `op`
+runs once, when nothing called this for `ms` milliseconds. For a search
+as one types:
+
+```ayu fragment
+fn typed(self, text: String) -> Search with Dom {
+  browser.debounce(300, Search.load)
+  self.with_text(text)
+}
+```
+
+What starts again is the same operation of the same part: two parts, or
+two operations of one, do not stop each other's.
+
+### debounce_as
+
+```ayu fragment
+fn browser.debounce_as[S](ms: Int, op: fn(S) -> S with Dom, name: String) with Dom requires ms >= 0
+```
+
+Needs `Dom`.
+
+Requires `ms >= 0`.
+
+`debounce`, of the operation called `name`. (Written by the compiler,
+which knows the name.)
 
 ### every
 
 ```ayu fragment
-fn browser.every[M](ms: Int, msg: M) -> browser.Sub[M] requires ms > 0
+fn browser.every[S](ms: Int, op: fn(S) -> S with Dom) -> browser.Listener[S] requires ms > 0
 ```
 
 Requires `ms > 0`.
 
-`msg` every `ms` milliseconds, for as long as the state says so.
+Runs `op` every `ms` milliseconds.
 
 ### page_key
 
 ```ayu fragment
-fn browser.page_key[M](key: String, msg: M) -> browser.Sub[M]
+fn browser.page_key[S](key: String, op: fn(S) -> S with Dom) -> browser.Listener[S]
 ```
 
-`msg` when `key` (as the browser names it: "Escape", "ArrowUp", "k") is
-pressed anywhere on the page.
+Runs `op` when `key` (as the browser names it: "Escape", "ArrowUp", "k")
+is pressed, wherever the focus is on the page.
 
 ### window_size
 
 ```ayu fragment
-fn browser.window_size[M](resized: fn(Int, Int) -> M) -> browser.Sub[M]
+fn browser.window_size[S](op: fn(S, Int, Int) -> S with Dom) -> browser.Listener[S]
 ```
 
-The message `resized` makes of the window's width and height, in CSS
-pixels: once when it starts, so a state can lay out for the window it is
-in, and after each change. `browser.window_size(Resized)` with a
-`Resized(Int, Int)` message.
+Runs `op` with the window's width and height, in CSS pixels: once when it
+starts, so a page can lay out for the window it is in, and after each
+change.
 
 ### events
 
 ```ayu fragment
-fn browser.events[M, Req: http.Asked, Ev: json.FromJson](endpoint: http.Events[Req, Ev], req: Req, got: fn(Ev) -> M) -> browser.Sub[M]
+fn browser.events[S, Req: http.Asked, Ev: json.FromJson](endpoint: http.Events[Req, Ev], req: Req, op: fn(S, Ev) -> S with Dom) -> browser.Listener[S]
 ```
 
-The message `got` makes of each event that `endpoint` of the page's own
-server sends for `req` (server-sent events, SPEC §10.6): the browser
-connects when the state starts listening, connects again if the
-connection drops, and closes it when the state stops. An event that does
-not read as an `Ev` is dropped.
+Runs `op` with each event that `endpoint` of the page's own server sends
+for `req` (server-sent events, SPEC §10.6): the browser connects when it
+starts, connects again if the connection drops, and closes it when it
+stops. An event that does not read as an `Ev` is dropped.
 
 ```ayu fragment
-fn subs(m: Model) -> Array[browser.Sub[Msg]] = [browser.events(api.changes(), (), Changed)]
+<main>${browser.events(api.changes(), (), Board.changed)}</main>
 ```
 
-### app
+### listening
 
 ```ayu fragment
-fn browser.app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> html.Html[M]) -> browser.App[S, M] with Dom
+fn browser.listening[S, M](l: browser.Listener[S], now: S, whole: fn(S) -> M) -> html.Html[M]
 ```
 
-Needs `Dom`.
+`l` where a page has it, whose value is `now` and which gives `whole` of
+the next one. (Written by the compiler.) It is a `<template>`, which may be
+anywhere in a page and shows nothing.
 
-Starts a page with `state`, and shows it.
-
-### program
+### listening_if
 
 ```ayu fragment
-fn browser.program[S, M](init: (S, Array[browser.Cmd[M]]), update: fn(S, M) -> (S, Array[browser.Cmd[M]]), view: fn(S) -> html.Html[M]) -> browser.App[S, M] with Dom
+fn browser.listening_if[S, M](l: Option[browser.Listener[S]], now: S, whole: fn(S) -> M) -> html.Html[M]
 ```
 
-Needs `Dom`.
-
-Starts a page whose `update` also returns commands, as does `init`, the
-first state with what to do once it is shown. What else it does is added
-by the app's methods, each returning the app with it: `subs` (what it
-listens to) and `js` (what it hears from the page's JavaScript), as in
-`browser.program(init, update, view).subs(listens)`.
-
-### App.subs
-
-```ayu fragment
-fn browser.App.subs[S, M](self: browser.App[S, M], listens: fn(S) -> Array[browser.Sub[M]]) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-The app, listening in each state to what `listens` says (SPEC §10.4,
-"Subscriptions"): `browser.every(1000, Tick)`, `browser.page_key("Escape", Stop)`.
-
-### App.url
-
-```ayu fragment
-fn browser.App.url[S, M](self: browser.App[S, M], at: fn(url.Url) -> M) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-The app, hearing the page's address as the message `at` makes of it
-(SPEC §10.4, "Addresses"): once when it starts, and after each change,
-whether back or forward, a `link` or a `go` or `replace` command. The
-state keeps where the page is, and `view` draws it.
-
-```ayu fragment
-browser.program(init, update, view).url(fn(u: url.Url) -> Msg { Opened(u.path()) })
-```
-
-### App.js
-
-```ayu fragment
-fn browser.App.js[S, M, In: json.FromJson](self: browser.App[S, M], from_js: fn(In) -> M) -> browser.App[S, M]
-```
-
-The app, also hearing from the page's JavaScript (SPEC §10.4, "An app
-and the page's JavaScript") in a type of its own: `In`, what the
-JavaScript sends (`app.send(...)`), which `from_js` makes a message. What
-does not read as an `In` is refused: `send` throws. What the app has to
-say to the JavaScript is a command, `to_js`.
-
-### App.keep_on_reload
-
-```ayu fragment
-fn browser.App.keep_on_reload[S: json.ToJson + json.FromJson, M](self: browser.App[S, M]) -> browser.App[S, M]
-```
-
-The app, keeping its state when the page reloads under `ayu dev`
-(SPEC §10.6): before the reload the state is written as JSON, and after
-it the app starts in that state if it still reads as an `S` (the type
-may have changed with the code; then it starts as `init` says). A form
-stays filled in while the code under it changes. Outside `ayu dev` it
-does nothing.
-
-### dispatch_derived
-
-```ayu fragment
-fn browser.dispatch_derived[S, M](app: browser.App[S, M], handler: Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-`dispatch` for a derived page (see `program_derived`),
-whose events come as -6: no handler is looked for in `app.page`, which is
-not drawn.
-
-### dispatch_lean
-
-```ayu fragment
-fn browser.dispatch_lean[S, M](app: browser.App[S, M], handler: Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-`dispatch_derived` for an app that gives no commands,
-listens to nothing, hears nothing from JavaScript and keeps no state over
-a reload (the compiler sees that it does not): only its page's events
-come, and a message only changes the page.
-
-### dispatch
-
-```ayu fragment
-fn browser.dispatch[S, M](app: browser.App[S, M], handler: Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-Handles the event of handler `handler` (counted in the order `show` drew
-them): updates the state with its message and shows the new page. Handler
--1 is what the JavaScript sent, -2 what the app waited for: the
-number of a timer that ran out, or of a call with `\n`, its status, `\n`
-and the body; -3 what it listens to, as `listen` told the host; -4 a state
-kept across a reload, and -5 asks for the state to keep. -7 is a call
-whose body came as bytes: its number, `\n`, its status, `\n`, and how many
-bytes the host holds, which `dom_take` takes. -8 is the same for a body of
-JSON, handed over as its bytes so that it is not made a string first.
-
-### state
-
-```ayu fragment
-fn browser.state[S, M](app: browser.App[S, M]) -> S
-```
-
-The current state, for tests.
-
-### page
-
-```ayu fragment
-fn browser.page[S, M](app: browser.App[S, M]) -> html.Html[M]
-```
-
-The current page, for tests.
+`listening`, or a `<template>` that listens to nothing: one element either
+way, so that what is beside it stays. (Written by the compiler.)
 
 ### page_app
 
 ```ayu fragment
-fn browser.page_app[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
+fn browser.page_app[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> browser.App[S] with Dom
 ```
 
 Needs `Dom`.
 
-An app of parts: its value starts at `first`, `view` draws it, and an
-event gives the next value (SPEC §10.4, "Parts with a value of their own").
+An app: its value starts at `first`, `view` draws it, and an event gives
+the next value (SPEC §10.4). `opened` gives the value for the page's
+address: once when it starts, and each time it changes, whether by back or
+forward, a `link`, or `go`. One that has a single page gives back what it is
+given: `fn(a, _) { a }`.
+
+### page_app_of
+
+```ayu fragment
+fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, opened: fn(S, url.Url) -> S with Dom) -> browser.App[S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app`, of a page with code of its own to draw it, to change what
+differs between two values, and to find what an element listens to
+(`src/parts.rs` writes them).
+
+### page_app_here
+
+```ayu fragment
+fn browser.page_app_here[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app_of`, where `opened` gives back what it is given: nothing reads
+the address.
+
+### page_app_still
+
+```ayu fragment
+fn browser.page_app_still[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S] with Dom
+```
+
+Needs `Dom`.
+
+`page_app_here`, where no event asks for anything either (see
+`dispatch_lean`).
+
+### App.js
+
+```ayu fragment
+fn browser.App.js[S, In: json.FromJson](self: browser.App[S], op: fn(S, In) -> S with Dom) -> browser.App[S]
+```
+
+The app, also hearing from the page's JavaScript (SPEC §10.4, "An app
+and the page's JavaScript") in a type of its own: `In`, what the
+JavaScript sends (`app.send(...)`), from which `op` makes the next value.
+What does not read as an `In` is refused: `send` throws. What the app has
+to say to the JavaScript is `to_js`.
+
+### App.keep_on_reload
+
+```ayu fragment
+fn browser.App.keep_on_reload[S: json.ToJson + json.FromJson](self: browser.App[S]) -> browser.App[S]
+```
+
+The app, keeping its value when the page reloads under `ayu dev`
+(SPEC §10.6): before the reload the value is written as JSON, and after
+it the app starts from it if it still reads as an `S` (the type may have
+changed with the code; then it starts from `first`). A form stays filled
+in while the code under it changes. Outside `ayu dev` it does nothing.
 
 ### fetch
 
 ```ayu fragment
-fn browser.fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, done: fn(S, Result[Res, http.Error]) -> S) with Dom
+fn browser.fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, done: fn(S, Result[Res, http.Error]) -> S with Dom) with Dom
 ```
 
 Needs `Dom`.
@@ -684,39 +528,98 @@ A GET of an endpoint from the same place as one still waited for stands
 in for it: the older is cancelled, so its answer never comes last. Other
 methods are never cancelled: the server may have done them already.
 
-### page_app_of
+### run
 
 ```ayu fragment
-fn browser.page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, opened: fn(S, url.Url) -> S with Dom) -> browser.App[S, S] with Dom
+fn browser.run[S, T](job: fn() -> T with Net, done: fn(S, T) -> S with Dom) with Dom
 ```
 
 Needs `Dom`.
 
-`page_app`, of a page with code of its own to draw it, to change what
-differs between two values, and to find what an element listens to
-(`src/parts.rs` writes them).
-
-### page_app_here
+Starts `job`, once the event that calls this is over, and when it has
+ended, `done` makes the next value from the value there is then and what
+the job gave. For calls that follow one another, each using what the one
+before gave: the job is written straight down, waits at each call (`call`,
+or `http.client()` for another server), and the page goes on meanwhile.
 
 ```ayu fragment
-fn browser.page_app_here[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S, S] with Dom
+fn picked(self, file: html.File) -> Editor with Dom {
+  browser.run(fn() { upload(file) }, Editor.uploaded)
+  self.with_saving(true)
+}
+```
+
+The job sees no value of the page, so what it was started with is all it
+has. It is called where `fetch` is, and its answer comes back the same
+way. A job goes on to its end when its place has gone; only `done` is not
+called then. In a browser that cannot wait inside a page's module (no
+JSPI), each call in it is an `Err`.
+
+### call
+
+```ayu fragment
+fn browser.call[Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req) -> Result[Res, http.Error] with Net
+```
+
+Needs `Net`.
+
+Asks `endpoint` of the page's own server for `req`, in a job (`run`), and
+waits for the answer: `Ok` with what came back, or `Err` with why not. The
+network failing is status 0.
+
+### run_job
+
+```ayu fragment
+fn browser.run_job(job: fn() -> fn() with Dom with Net) -> fn() with Dom with Net
+```
+
+Needs `Net`.
+
+Runs a job for the page, which holds what it gives until the app takes
+it. (Called by what the compiler writes, `ayu_job`.)
+
+### dispatch
+
+```ayu fragment
+fn browser.dispatch[S](app: browser.App[S], handler: Int) -> browser.App[S] with Dom
 ```
 
 Needs `Dom`.
 
-`page_app_of`, where `opened` gives back what it is given: nothing reads
-the address.
+Handles the event of handler `handler` (counted in the order `show` drew
+them): makes the next value and shows its page. A handler below 0 is
+`dispatch_derived`'s.
 
-### page_app_still
+### dispatch_derived
 
 ```ayu fragment
-fn browser.page_app_still[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> browser.App[S, S] with Dom
+fn browser.dispatch_derived[S](app: browser.App[S], handler: Int) -> browser.App[S] with Dom
 ```
 
 Needs `Dom`.
 
-`page_app_here`, where no event asks for anything either (see
-`dispatch_lean`).
+`dispatch`, for a page with code of its own. -1 is what the JavaScript
+sent; -2 what the app waited for: the number of a timer that ran out, or of
+a call with `\n`, its status, `\n` and the body; -3 the page's address, as
+`url <address>`; -4 a value kept across a reload, and -5 asks for the value
+to keep; -6 an event, `event\naddress` and what it says. -7 is a call whose
+body came as bytes: its number, `\n`, its status, `\n`, and how many bytes
+the host holds, which `dom_take` takes. -8 is the same for a body of JSON,
+handed over as its bytes so that it is not made a string first. -9 is a job
+(`run`) that ended: its number.
+
+### dispatch_lean
+
+```ayu fragment
+fn browser.dispatch_lean[S](app: browser.App[S], handler: Int) -> browser.App[S] with Dom
+```
+
+Needs `Dom`.
+
+`dispatch_derived` for an app that asks for nothing, listens to nothing,
+hears nothing from JavaScript and keeps no value over a reload (the
+compiler sees that it does not): only its page's events come, and one only
+changes the page.
 
 ### g_same
 
@@ -854,28 +757,167 @@ fn browser.g_row_of[T](xs: Array[T], key: fn(T, Int) -> String, segs: Array[Stri
 
 The element of a loop that `segs` goes through: its key is the second.
 
+### trial
+
+```ayu fragment
+fn browser.trial[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom, path: String) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+The app `page_app(first, view, opened)` makes, on the page at `path`.
+
+### Trial.value
+
+```ayu fragment
+fn browser.Trial.value[S](self: browser.Trial[S]) -> S
+```
+
+The app's value.
+
+### Trial.html
+
+```ayu fragment
+fn browser.Trial.html[S](self: browser.Trial[S]) -> String
+```
+
+Its page, as HTML text.
+
+### Trial.text
+
+```ayu fragment
+fn browser.Trial.text[S](self: browser.Trial[S]) -> String
+```
+
+The text of its page, as one reads it: a space between elements.
+
+### Trial.asked
+
+```ayu fragment
+fn browser.Trial.asked[S](self: browser.Trial[S]) -> Array[String]
+```
+
+The requests to the server not answered yet, in order: the method and
+the address, and the body after a space where there is one.
+
+### Trial.did
+
+```ayu fragment
+fn browser.Trial.did[S](self: browser.Trial[S]) -> Array[String]
+```
+
+What the app had the browser do besides (`browser.go`, `focus`, `to_js`),
+in order: `go /orders`, `focus title`, `to_js {"id":1}`.
+
+### Trial.act
+
+```ayu fragment
+fn browser.Trial.act[S](self: browser.Trial[S], op: fn(S) -> S with Dom) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+The app after `op`, an operation no button is for: what the page's
+JavaScript sends, say.
+
+```ayu fragment
+page.act(fn(b) { b.heard(RunKey) })
+```
+
+### Trial.visit
+
+```ayu fragment
+fn browser.Trial.visit[S](self: browser.Trial[S], path: String) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Goes to `path`, as a link does.
+
+### Trial.click
+
+```ayu fragment
+fn browser.Trial.click[S](self: browser.Trial[S], name: String) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Presses the button, or follows the link, named `name`: by its
+`aria-label` or its text, or its `id`. A button that sends a form sends it.
+
+### Trial.fill
+
+```ayu fragment
+fn browser.Trial.fill[S](self: browser.Trial[S], name: String, text: String) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Types `text` in the input named `name`, in place of what it held: by its
+`<label>`, its `aria-label`, its `placeholder`, its `name` or its `id`.
+
+### Trial.check
+
+```ayu fragment
+fn browser.Trial.check[S](self: browser.Trial[S], name: String, on: Bool) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Checks the box named `name` (as `fill` names one), or with `false`
+clears it.
+
+### Trial.press
+
+```ayu fragment
+fn browser.Trial.press[S](self: browser.Trial[S], key: String) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Presses `key` on the page: what the page listens to anywhere
+(`page_key`), or else the first element that listens to it.
+
+### Trial.wait
+
+```ayu fragment
+fn browser.Trial.wait[S](self: browser.Trial[S], ms: Int) -> browser.Trial[S] with Dom requires ms >= 0
+```
+
+Needs `Dom`.
+
+Requires `ms >= 0`.
+
+Lets `ms` milliseconds pass: the timers that run out (`after`,
+`debounce`) and the clocks the page listens to (`every`) are heard, each
+at its time.
+
+### Trial.answer
+
+```ayu fragment
+fn browser.Trial.answer[S, Req: http.Asked, Res: json.ToJson](self: browser.Trial[S], endpoint: http.Endpoint[Req, Res], with_: Result[Res, http.Error]) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Answers the oldest request to `endpoint` not answered yet: with what it
+gives, or with an error (`Err(http.error(503, "busy"))`; status 0 is the
+network failing).
+
 ### screens
 
 ```ayu fragment
-fn browser.screens[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> html.Html[M], texts: Array[String], depth: Int) -> Array[browser.Screen]
+fn browser.screens[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom, texts: Array[String], depth: Int) -> Array[browser.Screen] with Dom
 ```
 
-The pages an app reaches from `state`, each once, with the shortest way to
-it: from each page, every handler on it is used (an `oninput` once for each
-of `texts`), up to `depth` steps, without a browser. `update` and `view`
-are pure, so this is what the app does, not what a test happened to try
-(SPEC §10.8, a prototype).
+Needs `Dom`.
 
-### screens_cmds
-
-```ayu fragment
-fn browser.screens_cmds[S, M](init: (S, Array[browser.Cmd[M]]), update: fn(S, M) -> (S, Array[browser.Cmd[M]]), view: fn(S) -> html.Html[M], subs: Option[fn(S) -> Array[browser.Sub[M]]], texts: Array[String], depth: Int) -> Array[browser.Screen]
-```
-
-`screens` for an app made with `browser.program`: from what `init` starts
-with, through its pages' handlers and what each state listens to (`subs`,
-if the app has them; a timer once). Its commands are left aside, and what the
-JavaScript might send is not tried.
+The pages an app reaches from `first` at the address `/`, each once, with
+the shortest way to it: from each page, everything on it is used (an
+`oninput` once for each of `texts`), its timers run out and what it listens
+to is heard, up to `depth` steps, without a browser. This is what the app
+does, not what a test happened to try (SPEC §10.8, a prototype). What the
+server would answer is not known here, so what it is asked is left waiting.
 
 ### g_keep
 
@@ -936,16 +978,6 @@ Needs `Dom`.
 
 Writes what changed of an attribute worked out.
 
-### g_nodes
-
-```ayu fragment
-fn browser.g_nodes[M](nodes: Array[html.Html[M]]) with Dom
-```
-
-Needs `Dom`.
-
-Draws a hole's nodes.
-
 ### g_str
 
 ```ayu fragment
@@ -953,28 +985,6 @@ fn browser.g_str[H: html.MaybeText](x: H) -> String
 ```
 
 A hole that is always text, as text.
-
-### g_set_text
-
-```ayu fragment
-fn browser.g_set_text[H: html.MaybeText + Eq](a: H, b: H, at: String, site: String, i: Int) with Dom
-```
-
-Needs `Dom`.
-
-Sets child `i` of the element `site` under `at` to `b`'s text, if it is
-not `a`'s: a hole that is always text, compared before it is made text.
-
-### g_hole_patch
-
-```ayu fragment
-fn browser.g_hole_patch[M](a: Array[html.Html[M]], b: Array[html.Html[M]], addr: String, i: Int) -> Bool with Dom
-```
-
-Needs `Dom`.
-
-Writes the new text of child `i` of `addr`, if both are one text;
-otherwise says the element is to be drawn again.
 
 ### g_text_patch
 
@@ -985,57 +995,6 @@ fn browser.g_text_patch(a: Option[String], b: Option[String], addr: String, i: I
 Needs `Dom`.
 
 The same for a text worked out.
-
-### g_replace
-
-```ayu fragment
-fn browser.g_replace(addr: String, at: String, memo: browser.Memo) -> browser.Memo with Dom
-```
-
-Needs `Dom`.
-
-Opens the op that draws the element at `addr` again, and forgets what
-the loops in it kept. The element's create follows, then `dom_close`.
-
-### g_fill
-
-```ayu fragment
-fn browser.g_fill(addr: String) with Dom
-```
-
-Needs `Dom`.
-
-Opens the op that fills the element at `addr` again.
-
-### g_reopen
-
-```ayu fragment
-fn browser.g_reopen(addr: String, _at: String, memo: browser.Memo) -> browser.Memo with Dom
-```
-
-Needs `Dom`.
-
-`g_replace`, on a page whose loops keep nothing (all written out).
-
-### g_costs
-
-```ayu fragment
-fn browser.g_costs(k: Array[Int]) with Dom
-```
-
-Needs `Dom`.
-
-What one message cost the lets of a page built to count it (`ayu build
---target web --debug`): three numbers for each operation the step went
-through, which `ayu.js` keeps with the message's operations.
-
-### g_key
-
-```ayu fragment
-fn browser.g_key(at: String) -> String
-```
-
-The key of the loop element an address `at` is in, "" outside loops.
 
 ### g_value
 
@@ -1097,22 +1056,6 @@ fn browser.g_rest(segs: Array[String], n: Int) -> Array[String]
 
 The segments of an address after the first `n`.
 
-### g_hint
-
-```ayu fragment
-fn browser.g_hint(memo: browser.Memo, at: Int) -> Array[Int]
-```
-
-What `update` said it did to the list numbered `at` (see `hint_of`).
-
-### g_sets
-
-```ayu fragment
-fn browser.g_sets(h: Array[Int], n: Int) -> Array[Int]
-```
-
-The places a hint of sets names, each once; [] when one is outside `n`.
-
 ### g_places
 
 ```ayu fragment
@@ -1154,17 +1097,6 @@ fn browser.g_join(at: String, more: String) -> String
 
 The address of a loop's element.
 
-### g_row
-
-```ayu fragment
-fn browser.g_row[E, M](batch: Array[String], body: browser.Part[E, M], ex: E, at: String, k: String, memo: browser.Memo) -> (Array[String], browser.Memo) with Dom
-```
-
-Needs `Dom`.
-
-Adds a loop's element to `batch` when it has a shape (its values, after
-its address and key), or draws it.
-
 ### g_flush
 
 ```ayu fragment
@@ -1174,121 +1106,6 @@ fn browser.g_flush(batch: Array[String], template: String) with Dom
 Needs `Dom`.
 
 Writes the elements of `batch` (see `g_row`).
-
-### d_each
-
-```ayu fragment
-fn browser.d_each[E, T, M](site: Int, hint_at: Int, list_reads: Int, items: Int, item: Int, equal: Option[fn(T, T) -> Bool], join_bits: Int, touched: Option[fn(E, E, T) -> Bool], join_key: Option[fn(E) -> String], let_hint: Option[fn(E) -> Array[Int]], list: fn(E) -> Array[T], key_of_item: Option[fn((E, T)) -> String], body: browser.Part[(E, T), M]) -> browser.Part[E, M]
-```
-
-`$for x in list key k { body }`, the only content of its element:
-`list_reads`, what the list reads; `items`, the bit saying its elements
-may have changed (not only which there are); `item`, the bit of its
-element; `equal`, for a type with `Eq`, whether an element is as it was;
-`touched`, for the fields `join_bits` the body reads as `x == state.field`,
-whether an element's `x` is the field's old or new value; `join_key`, when
-that `x` is the loop's key, the key the field's value makes, so the
-elements are found by what the loop keeps.
-
-### h_none
-
-```ayu fragment
-fn browser.h_none() -> Array[Int]
-```
-
-A list's hint before it is set (see `ayu_update_h`): nothing set yet.
-
-### h_sets
-
-```ayu fragment
-fn browser.h_sets(t: Array[Int]) -> Array[Int]
-```
-
-A list's hint as `update` set it: what it did to the list.
-
-### h_gone
-
-```ayu fragment
-fn browser.h_gone[T](_list: Array[T]) -> Array[T]
-```
-
-What `update` gives of a list before it sets any of it: nothing yet.
-
-### h_gone_at
-
-```ayu fragment
-fn browser.h_gone_at[T](gone: Array[T], list: Array[T], i: Int) -> Array[T]
-```
-
-What `update` gives of a list, `gone`, with what its place `i` holds
-before it is set (nothing where there is no such place, which makes the
-list worked out whole).
-
-### program_derived
-
-```ayu fragment
-fn browser.program_derived[S, M](init: (S, Array[browser.Cmd[M]]), update: fn(S, M) -> (S, Array[browser.Cmd[M]]), derive: fn(browser.App[S, M]) -> browser.App[S, M] with Dom) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-`program` for an app whose page `derive` makes (what
-`updates` makes of `browser.program(init, update, view)`): the page is drawn
-once, by `derive`, and `view` is not called, so it need not be in the
-module.
-
-### program_derived_lean
-
-```ayu fragment
-fn browser.program_derived_lean[S, M](init: (S, Array[browser.Cmd[M]]), update: fn(S, M) -> (S, Array[browser.Cmd[M]]), derive: fn(browser.App[S, M]) -> browser.App[S, M] with Dom) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-`program_derived` for an app that gives no commands
-(see `dispatch_lean`).
-
-### App.derived
-
-```ayu fragment
-fn browser.App.derived[S, M](self: browser.App[S, M], root: browser.Part[S, M], changes: fn(M) -> Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-The app, updating the page from what each message
-changes (`ayu.toml`'s experimental `updates` adds it).
-
-### App.derived_inc
-
-```ayu fragment
-fn browser.App.derived_inc[S, M, E](self: browser.App[S, M], make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[browser.Cmd[M]]), (Array[Array[Int]], S))], root: browser.Part[E, M], changes: fn(M) -> Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-The same, with the environment's next worked out from its last (the
-lets of `view` following a list by its changes).
-
-### App.hinted_by
-
-```ayu fragment
-fn browser.App.hinted_by[S, M](self: browser.App[S, M], hinted: fn(S, M) -> ((S, Array[browser.Cmd[M]]), (Array[Array[Int]], S))) -> browser.App[S, M]
-```
-
-The app, with `update` also saying what each message did to the lists
-the page's loops go through.
-
-### App.derived_env
-
-```ayu fragment
-fn browser.App.derived_env[S, M, E](self: browser.App[S, M], make: fn(S) -> E, root: browser.Part[E, M], changes: fn(M) -> Int) -> browser.App[S, M] with Dom
-```
-
-Needs `Dom`.
-
-The same, of a page drawn from an environment `make` works out from the
-state (with `view`'s lets), once for each state.
 
 ### d_diff
 

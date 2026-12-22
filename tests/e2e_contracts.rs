@@ -1218,11 +1218,10 @@ fn pii_free_is_the_compilers_to_say() {
 fn a_page_does_not_hand_personal_data_to_its_javascript() {
     let program = |out: &str| {
         format!(
-            "import \"std/browser\"\nimport \"std/json\"\n\
+            "import \"std/browser\"\nimport \"std/html\"\nimport \"std/json\"\n\
              struct Customer derives Json {{ id: Int, email: PII[String] }}\n\
-             enum Msg {{ Sent }}\n\
-             fn track(c: Customer) -> browser.Cmd[Msg] = browser.to_js({out})\n\
-             pub fn main() {{ let _ = track(Customer {{ id: 1, email: PII.new(\"a\") }}) }}\n"
+             fn track(c: Customer) with Dom {{ browser.to_js({out}) }}\n\
+             pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, fn(n) {{ <p>${{n}}</p> }}, fn(n, _) {{ track(Customer {{ id: 1, email: PII.new(\"a\") }})\n n }})\n"
         )
     };
     for (out, at) in [
@@ -1247,13 +1246,12 @@ fn a_page_does_not_hand_personal_data_to_its_javascript() {
 fn a_page_does_not_put_personal_data_into_a_url() {
     let program = |method: &str, req: &str, value: &str| {
         format!(
-            "import \"std/browser\"\nimport \"std/http\"\nimport \"std/json\"\n\
+            "import \"std/browser\"\nimport \"std/html\"\nimport \"std/http\"\nimport \"std/json\"\n\
              struct Find derives Json {{ email: PII[String] }}\n\
              struct At derives Json {{ id: Int }}\n\
-             enum Msg {{ Got(Result[Array[Int], http.Error]) }}\n\
              fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"/customers/:id\")\n\
-             fn search(e: PII[String]) -> browser.Cmd[Msg] = browser.call(find(), {value}, Got)\n\
-             pub fn main() {{ let _ = search(PII.new(\"a\")) }}\n"
+             fn search(e: PII[String]) with Dom {{ browser.fetch(find(), {value}, fn(n: Int, r: Result[Array[Int], http.Error]) {{ if r.is_ok() {{ n + 1 }} else {{ n }} }}) }}\n\
+             pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, fn(n) {{ <p>${{n}}</p> }}, fn(n, _) {{ search(PII.new(\"a\"))\n n }})\n"
         )
     };
     for (req, value) in [

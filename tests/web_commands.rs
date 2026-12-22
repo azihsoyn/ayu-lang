@@ -1,57 +1,65 @@
-// Commands of std/html (SPEC §10.4): what `update` returns besides the next
-// state, carried out once the page is drawn: timers, and calls to the
-// page's own server (SPEC §10.6).
+// What an operation asks for besides the next value (SPEC §10.4), carried out
+// once the page is drawn: timers, calls to the page's own server (SPEC §10.6),
+// and what the browser does. `tests/web_effects.rs` and `tests/web_fetch.rs`
+// have the parts of one page side by side.
 mod common;
 use common::*;
 
 const APP: &str = r#"
 import "std/browser"
 import "std/html"
+import "std/url"
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   toast: String
   ticks: Int
 }
 
-enum Msg derives Eq, Show {
-  Save
-  Hide
-  Tick
+impl Model {
+  fn save(self) -> Model with Dom {
+    browser.after(20, Model.hide)
+    self.with_toast("saved")
+  }
+
+  fn hide(self) -> Model = self.with_toast("")
+
+  fn tick(self) -> Model with Dom {
+    if self.ticks < 2 {
+      browser.after(5, Model.tick)
+    }
+    self.with_ticks(self.ticks + 1)
+  }
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Save => (Model { toast: "saved", ticks: m.ticks }, [browser.after(20, Hide)])
-  Hide => (Model { toast: "", ticks: m.ticks }, [])
-  Tick if m.ticks < 2 => (Model { toast: m.toast, ticks: m.ticks + 1 }, [browser.after(5, Tick)])
-  Tick => (Model { toast: m.toast, ticks: m.ticks + 1 }, [])
+fn opened(m: Model, _: url.Url) -> Model with Dom {
+  browser.after(5, Model.tick)
+  m
 }
 
-fn view(m: Model) -> html.Html[Msg] =
-  html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.span([], [html.text("${m.toast} ${m.ticks}")])])
+fn view(m: Model) -> html.Html[Model] =
+  <div><button onclick=${m.save()}>Save</button><span>${m.toast} ${m.ticks}</span></div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { toast: "", ticks: 0 }, [browser.after(5, Tick)]), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { toast: "", ticks: 0 }, view, opened)
 
-test "a save shows a toast, and hides it later" {
-  let (m, cmds) = update(Model { toast: "", ticks: 0 }, Save)
-  assert_eq(m.toast, "saved")
-  assert_eq(cmds, [browser.after(20, Hide)])
-  assert(cmds != [browser.after(30, Hide)])
-  assert_eq("${cmds}", "[After(20, Hide)]")
+test "a save shows a toast, and hides it later" with Dom {
+  let page = browser.trial(Model { toast: "", ticks: 0 }, view, opened, "/").wait(100)
+  assert_eq(page.value().ticks, 3)
+  let saved = page.click("Save")
+  assert_eq(saved.wait(19).value().toast, "saved")
+  assert_eq(saved.wait(20).value().toast, "")
 }
 "#;
 
 #[test]
-fn commands_are_values_and_only_std_browser_makes_them() {
+fn a_timer_runs_out_in_a_test_without_waiting() {
     let dir = std::env::temp_dir().join(format!("ayu-commands-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let app = dir.join("timers.ayu");
     std::fs::write(&app, APP).unwrap();
-    // A test of `update` compares the commands it returns.
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
     assert!(ok && out.contains("1 passed"), "{out}{err}");
-    // `ayu screens` takes an `browser.program`, from what `init` starts with.
+    // `ayu screens` goes on by what the timers bring, too.
     let shots = dir.join("shots");
     let (ok, out, err) = ayu_cli(&[
         "screens",
@@ -60,18 +68,9 @@ fn commands_are_values_and_only_std_browser_makes_them() {
         shots.to_str().unwrap(),
     ]);
     assert!(
-        ok && out.starts_with("2 screens within 3 steps"),
+        ok && out.starts_with("7 screens within 3 steps"),
         "{out}{err}"
     );
-    // A command is made only by std/html's functions: `Cmd` is opaque.
-    let forged = dir.join("forged.ayu");
-    std::fs::write(
-        &forged,
-        "import \"std/browser\"\nimport \"std/html\"\nenum Msg { A }\npub fn f() -> browser.Cmd[Msg] = browser.After(1, A)\n",
-    )
-    .unwrap();
-    let (ok, _, err) = ayu_cli(&["check", forged.to_str().unwrap()]);
-    assert!(!ok && err.contains("opaque"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -100,7 +99,7 @@ fn timers_run_out_in_the_page() {
         out.to_str().unwrap(),
     ]);
     assert!(ok, "{err}");
-    // `init` sets a timer that sets another, three times; a save shows a
+    // `opened` sets a timer that sets another, three times; a save shows a
     // toast that a timer hides.
     std::fs::write(
         out.join("drive.mjs"),
@@ -165,65 +164,72 @@ fn remove_todo() -> http.Endpoint[http.Path[At], ()] = http.delete("/todos/:id")
 // An endpoint that answers bytes: they are sent and come as they are.
 fn report() -> http.Endpoint[(), Bytes] = http.get("/report")
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   items: Array[Todo]
   said: String
 }
 
-enum Msg derives Eq, Show {
-  Add
-  Added(Result[Todo, http.Error])
-  Remove
-  Removed(Result[(), http.Error])
-  Fetch
-  Fetched(Result[Bytes, http.Error])
-  Away
+impl Model {
+  fn add(self) -> Model with Dom {
+    browser.fetch(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), Model.added)
+    self
+  }
+
+  fn added(self, r: Result[Todo, http.Error]) -> Model = match r {
+    Ok(t) => self.with_items(self.items.push(t)).with_said("added ${t.id}")
+    Err(e) => self.failed(e)
+  }
+
+  fn remove(self) -> Model with Dom {
+    browser.fetch(remove_todo(), http.Path(At { id: 1 }), Model.removed)
+    self
+  }
+
+  fn removed(self, r: Result[(), http.Error]) -> Model = match r {
+    Ok(_) => Model { items: [], said: "removed" }
+    Err(e) => self.failed(e)
+  }
+
+  fn load(self) -> Model with Dom {
+    browser.fetch(report(), (), Model.loaded)
+    self
+  }
+
+  fn loaded(self, r: Result[Bytes, http.Error]) -> Model = match r {
+    Ok(b) => self.with_said("${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}")
+    Err(e) => self.failed(e)
+  }
+
+  fn failed(self, e: http.Error) -> Model = self.with_said("${e.status}: ${e.message}")
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Add => (m, [browser.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), Added)])
-  Added(Ok(t)) => (Model { items: m.items.push(t), said: "added ${t.id}" }, [])
-  Added(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Remove => (m, [browser.call(remove_todo(), http.Path(At { id: 1 }), Removed)])
-  Removed(Ok(_)) => (Model { items: [], said: "removed" }, [])
-  Removed(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Fetch => (m, [browser.call(report(), (), Fetched)])
-  Fetched(Ok(b)) => (Model { items: m.items, said: "${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}" }, [])
-  Fetched(Err(e)) => (Model { items: m.items, said: "${e.status}: ${e.message}" }, [])
-  Away => (m, [])
-}
+fn view(m: Model) -> html.Html[Model] =
+  <div>
+    <button onclick=${m.add()}>add</button>
+    <button onclick=${m.remove()}>remove</button>
+    <button onclick=${m}>away</button>
+    <button onclick=${m.load()}>fetch</button>
+    <span>${m.items.len()} ${m.said}</span>
+  </div>
 
-fn view(m: Model) -> html.Html[Msg] =
-  html.div([], [
-    html.button([html.on_click(Add)], [html.text("add")]),
-    html.button([html.on_click(Remove)], [html.text("remove")]),
-    html.button([html.on_click(Away)], [html.text("away")]),
-    html.button([html.on_click(Fetch)], [html.text("fetch")]),
-    html.span([], [html.text("${m.items.len()} ${m.said}")]),
-  ])
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { items: [], said: "" }, view, fn(m, _) { m })
 
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { items: [], said: "" }, []), update, view)
-
-test "a call is a value: what it asks is compared, and shown without its body" {
-  let (_, cmds) = update(Model { items: [], said: "" }, Add)
-  assert_eq(cmds, [browser.call(add_todo(), http.Body(NewTodo { text: "milk\nand eggs" }), fn(_: Result[Todo, http.Error]) -> Msg { Away })])
-  assert(cmds != [browser.call(add_todo(), http.Body(NewTodo { text: "milk" }), Added)])
-  assert_eq("${cmds}", "[Call(POST /todos)]")
-  let (_, gone) = update(Model { items: [], said: "" }, Remove)
-  assert_eq("${gone}", "[Call(DELETE /todos/1)]")
+test "what is asked is seen, and answered as the server would" with Dom {
+  let page = browser.trial(Model { items: [], said: "" }, view, fn(m, _) { m }, "/")
+  let asked = page.click("add")
+  assert_eq(asked.asked(), ["POST /todos {\"text\":\"milk\\nand eggs\"}"])
+  let added = asked.answer(add_todo(), Ok(Todo { id: 1, text: "milk" }))
+  assert_eq(added.value().said, "added 1")
+  assert(added.asked().is_empty())
+  let gone = added.click("remove")
+  assert_eq(gone.asked(), ["DELETE /todos/1"])
+  assert_eq(gone.answer(remove_todo(), Err(http.error(404, "there is no todo 1"))).value().said, "404: there is no todo 1")
 }
 
 test "an endpoint that answers bytes sends them as they are" {
   let res = http.router(http.request("GET", "/report")).handle(report(), fn(_: ()) -> Result[Bytes, http.Error] { Ok(Bytes.filled(3, 7)) }).response()
   assert_eq(res.header("Content-Type"), Some("application/octet-stream"))
   assert_eq(res.body, Bytes.filled(3, 7))
-}
-
-test "an answer is a message like any other" {
-  let (m, _) = update(Model { items: [], said: "" }, Added(Ok(Todo { id: 1, text: "milk" })))
-  assert_eq(m.said, "added 1")
-  let (failed, _) = update(m, Removed(Err(http.error(404, "there is no todo 1"))))
-  assert_eq(failed.said, "404: there is no todo 1")
 }
 "#;
 
@@ -234,9 +240,8 @@ fn calls_reach_the_server_and_answers_come_back() {
     std::fs::create_dir_all(&dir).unwrap();
     let app = dir.join("calls.ayu");
     std::fs::write(&app, CALLS).unwrap();
-    // A call compares by what it asks, and shows without its body.
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
-    assert!(ok && out.contains("3 passed"), "{out}{err}");
+    assert!(ok && out.contains("2 passed"), "{out}{err}");
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -442,18 +447,17 @@ fn an_app_is_not_started_outside_a_page() {
         format!(
             "import \"std/browser\"\nimport \"std/html\"\n\n\
              fn view(n: Int) -> html.Html[Int] = html.text(\"${{n}}\")\n\
-             fn update(n: Int, by: Int) -> Int = n + by\n\n\
-             pub fn main() with {clause} {{\n  let _ = browser.app(0, update, view)\n  print(\"on\")\n}}\n"
+             pub fn main() with {clause} {{\n  let _ = browser.page_app(0, view, fn(n, _) {{ n }})\n  print(\"on\")\n}}\n"
         )
     };
     for clause in ["Stdio", "Stdio, Dom"] {
         let e = ayu::check(&program(clause)).err().expect(clause);
-        assert_eq!(e.span.line, 8, "{clause}: {}", e.message);
+        assert_eq!(e.span.line, 6, "{clause}: {}", e.message);
         assert!(
             e.message
-                .contains("'std/browser.app' runs only in a browser")
+                .contains("'std/browser.page_app' runs only in a browser")
                 && e.message
-                    .contains("`pub fn main() -> browser.App[State, Msg] with Dom`"),
+                    .contains("`pub fn main() -> browser.App[State] with Dom`"),
             "{clause}: {}",
             e.message
         );
@@ -472,59 +476,44 @@ struct By derives Json {
 
 fn search() -> http.Endpoint[http.Query[By], String] = http.get("/search")
 
-struct Model derives Eq, Show {
+fn other() -> http.Endpoint[http.Query[By], String] = http.get("/other")
+
+struct Model derives Eq, Show, With {
   text: String
   found: String
 }
 
-fn searching() -> browser.Request = browser.request("search")
-
-enum Msg derives Eq, Show {
-  Typed(String)
-  Search
-  Found(Result[String, http.Error])
-  Close
-  Other
-}
-
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Typed(text) => (Model { text: text, found: m.found }, [searching().after(20, Search)])
-  Search => (m, [searching().call(search(), http.Query(By { text: m.text }), Found)])
-  Found(Ok(t)) => (Model { text: m.text, found: m.found + "[" + t + "]" }, [])
-  Found(Err(e)) => (Model { text: m.text, found: m.found + "[${e.status}]" }, [])
-  Close => (m, [searching().cancel(), browser.request("nothing").cancel()])
-  Other => (m, [browser.request("other").call(search(), http.Query(By { text: "other" }), Found)])
-}
-
-fn view(m: Model) -> html.Html[Msg] =
-  html.div([], [
-    html.input([html.on_input(Typed)]),
-    html.button([html.on_click(Search)], [html.text("search")]),
-    html.button([html.on_click(Close)], [html.text("close")]),
-    html.button([html.on_click(Other)], [html.text("other")]),
-    html.span([], [html.text(m.found)]),
-  ])
-
-pub fn main() -> browser.App[Model, Msg] with Dom = browser.program((Model { text: "", found: "" }, []), update, view)
-
-test "what a request asks is a value" {
-  let (_, typed) = update(Model { text: "", found: "" }, Typed("a"))
-  assert_eq(typed, [searching().after(20, Search)])
-  assert(typed != [browser.after(20, Search)])
-  assert(typed != [browser.request("other").after(20, Search)])
-  assert_eq("${typed}", "[request(\"search\").After(20, Search)]")
-  let (_, closed) = update(Model { text: "", found: "" }, Close)
-  assert_eq("${closed}", "[request(\"search\").Cancel, request(\"nothing\").Cancel]")
-}
-
-fn no_name() -> browser.Request = browser.request("")
-
-test "a request has a name" with Spawn {
-  match (spawn no_name()).try_join() {
-    Ok(_) => assert(false)
-    Err(why) => assert(why.contains("requires"))
+impl Model {
+  fn typed(self, text: String) -> Model with Dom {
+    browser.debounce(20, Model.search)
+    self.with_text(text)
   }
+
+  fn search(self) -> Model with Dom {
+    browser.fetch(search(), http.Query(By { text: self.text }), Model.heard)
+    self
+  }
+
+  fn look(self) -> Model with Dom {
+    browser.fetch(other(), http.Query(By { text: "other" }), Model.heard)
+    self
+  }
+
+  fn heard(self, r: Result[String, http.Error]) -> Model = self.with_found(self.found + match r {
+    Ok(t) => "[${t}]"
+    Err(e) => "[${e.status}]"
+  })
 }
+
+fn view(m: Model) -> html.Html[Model] =
+  <div>
+    <input oninput=${fn(s: String) { m.typed(s) }}/>
+    <button onclick=${m.search()}>search</button>
+    <button onclick=${m.look()}>other</button>
+    <span>${m.found}</span>
+  </div>
+
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { text: "", found: "" }, view, fn(m, _) { m })
 "#;
 
 /// The race of a search as one types: the answer to what was typed first
@@ -536,12 +525,6 @@ fn a_call_is_given_up_for_the_next_of_its_request() {
     std::fs::create_dir_all(&dir).unwrap();
     let app = dir.join("search.ayu");
     std::fs::write(&app, SEARCH).unwrap();
-    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
-    assert!(ok && out.contains("2 passed"), "{out}{err}");
-    // The page is built without the tests: they call `browser.after`, which
-    // alone would keep the runtime that has timers and calls.
-    let (page, _) = SEARCH.split_once("\ntest \"").unwrap();
-    std::fs::write(&app, page).unwrap();
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -586,7 +569,7 @@ const open = async () => {
   return start(readFileSync(new URL("./search.wasm", import.meta.url)), null, { fetch });
 };
 const say = (what, app) => lines.push(`${what}: ${app.html().match(/<span>(.*)<\/span>/s)[1]} (${asked.map((c) => `${c.url.split("=")[1]}${c.signal.aborted ? " given up" : ""}`).join(", ")})`);
-const [TYPE, SEARCH, CLOSE, OTHER] = [0, 1, 2, 3];
+const [TYPE, SEARCH, OTHER] = [0, 1, 2];
 
 let app = await open();
 for (const text of ["a", "ay", "ayu"]) app.dispatch(TYPE, text);
@@ -611,24 +594,14 @@ deaf = false;
 
 app = await open();
 app.dispatch(SEARCH);
+await wait(5);
 app.dispatch(OTHER);
 await wait(5);
-app.dispatch(CLOSE);
-asked[1].yes("other");
-await wait(5);
-say("cancelled, and another request is not", app);
-
-app = await open();
-app.dispatch(TYPE, "a");
-app.dispatch(CLOSE);
-await wait(60);
-say("a timer cancelled", app);
-app.dispatch(CLOSE);
 app.dispatch(SEARCH);
 await wait(5);
-asked[0].yes("again");
+asked[1].yes("other");
 await wait(5);
-say("and asked again", app);
+say("asked again, and another request is not given up", app);
 
 // Given up with the answer half read.
 app = await open();
@@ -637,10 +610,10 @@ await wait(5);
 let fail;
 asked[0].raw({ status: 200, text: () => new Promise((_, no) => { fail = no; }) });
 await wait(5);
-app.dispatch(CLOSE);
+app.dispatch(SEARCH);
 fail(asked[0].signal.reason);
 await wait(5);
-say("cancelled half read", app);
+say("given up half read", app);
 
 // The network fails with the answer half read: the app hears of it.
 app = await open();
@@ -664,10 +637,8 @@ console.log(lines.join("\n"));
                 "typed at once: [ayu] (ayu)",
                 "the first answer last: [ay] (a given up, ay)",
                 "the first answer last, sent already: [ay] (a given up, ay)",
-                "cancelled, and another request is not: [other] ( given up, other)",
-                "a timer cancelled:  ()",
-                "and asked again: [again] (a)",
-                "cancelled half read:  ( given up)",
+                "asked again, and another request is not given up: [other] ( given up, other, )",
+                "given up half read:  ( given up, )",
                 "failed half read: [0] ()",
             ],
             "vdom {vdom}: {}",
@@ -681,47 +652,56 @@ console.log(lines.join("\n"));
 const PLACES: &str = r#"
 import "std/browser"
 import "std/html"
+import "std/url"
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   editing: Bool
   lines: Array[Int]
 }
 
-enum Msg derives Eq, Show {
-  Edit
-  Add
-  Lost
-  Title
+impl Model {
+  fn edit(self) -> Model with Dom {
+    browser.focus("title")
+    self.with_editing(true)
+  }
+
+  fn add(self) -> Model with Dom {
+    let n = self.lines.len() + 1
+    browser.scroll_to("line \"${n}\"")
+    self.with_lines(self.lines.push(n))
+  }
+
+  fn lost(self) -> Model with Dom {
+    browser.focus("outside")
+    browser.scroll_to("outside")
+    browser.focus("")
+    self
+  }
+
+  fn title(self) -> Model with Dom {
+    browser.focus("heading")
+    self
+  }
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Edit => (Model { editing: true, lines: m.lines }, [browser.focus("title")])
-  Add => (Model { editing: m.editing, lines: m.lines.push(m.lines.len() + 1) }, [browser.scroll_to("line \"${m.lines.len() + 1}\"")])
-  Lost => (m, [browser.focus("outside"), browser.scroll_to("outside"), browser.focus("")])
-  Title => (m, [browser.focus("heading")])
-}
+fn opened(m: Model, _: url.Url) -> Model with Dom = m.title()
 
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
     <h1 id="heading">Lines</h1>
-    <button onclick=${Edit}>edit</button>
-    <button onclick=${Add}>add</button>
-    <button onclick=${Lost}>lost</button>
-    <button onclick=${Title}>title</button>
+    <button onclick=${m.edit()}>edit</button>
+    <button onclick=${m.add()}>add</button>
+    <button onclick=${m.lost()}>lost</button>
+    <button onclick=${m.title()}>title</button>
     $if m.editing { <input id="title" value="a"/> }
     <ul>$for n in m.lines key n {<li id=${"line \"${n}\""}>${n}</li>}</ul>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { editing: false, lines: [] }, [browser.focus("heading")]), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { editing: false, lines: [] }, view, opened)
 
-test "where to go is a value" {
-  let (_, cmds) = update(Model { editing: false, lines: [] }, Edit)
-  assert_eq(cmds, [browser.focus("title")])
-  assert(cmds != [browser.focus("other")])
-  assert(cmds != [browser.scroll_to("title")])
-  let (_, added) = update(Model { editing: false, lines: [] }, Add)
-  assert_eq("${cmds} ${added}", "[Focus(\"title\")] [ScrollTo(\"line \\\"1\\\"\")]")
+test "where to go is noted" with Dom {
+  let page = browser.trial(Model { editing: false, lines: [] }, view, opened, "/").click("edit").click("add")
+  assert_eq(page.did(), ["focus heading", "focus title", "scroll_to line \"1\""])
 }
 "#;
 
@@ -762,7 +742,7 @@ fn focus_and_scroll_reach_what_the_same_message_brings() {
         }
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
-        assert!(!err.contains("not derived"), "{err}");
+        assert!(!err.contains("drawn by `view`"), "{err}");
         // The page is drawn into the stand-in for the DOM, given what the
         // two commands ask of an element.
         std::fs::write(
@@ -850,29 +830,32 @@ const RESET: &str = r#"
 import "std/browser"
 import "std/html"
 
-struct Model derives Eq, Show {
+struct Model derives Eq, Show, With {
   city: String
   news: Bool
 }
 
-enum Msg derives Eq, Show {
-  Moved
-  Saved
-  Lost
+impl Model {
+  fn move(self) -> Model = Model { city: "Osaka", news: !self.news }
+
+  fn save(self) -> Model with Dom {
+    browser.reset("new \"user\"")
+    self
+  }
+
+  fn lose(self) -> Model with Dom {
+    browser.reset("outside")
+    browser.reset("title")
+    self
+  }
 }
 
-fn update(m: Model, msg: Msg) -> (Model, Array[browser.Cmd[Msg]]) = match msg {
-  Moved => (Model { city: "Osaka", news: !m.news }, [])
-  Saved => (m, [browser.reset("new \"user\"")])
-  Lost => (m, [browser.reset("outside"), browser.reset("title")])
-}
-
-fn view(m: Model) -> html.Html[Msg] =
+fn view(m: Model) -> html.Html[Model] =
   <div>
     <h1 id="title">Users</h1>
-    <button onclick=${Moved}>move</button>
-    <button onclick=${Saved}>save</button>
-    <button onclick=${Lost}>lost</button>
+    <button onclick=${m.move()}>move</button>
+    <button onclick=${m.save()}>save</button>
+    <button onclick=${m.lose()}>lost</button>
     <form id=${"new \"user\""}>
       <input name="reset" aria-label="Name"/>
       <input name="country" aria-label="Country" value="Japan"/>
@@ -882,15 +865,11 @@ fn view(m: Model) -> html.Html[Msg] =
     </form>
   </div>
 
-pub fn main() -> browser.App[Model, Msg] with Dom =
-  browser.program((Model { city: "Tokyo", news: true }, []), update, view)
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { city: "Tokyo", news: true }, view, fn(m, _) { m })
 
-test "putting a form back is a value" {
-  let (_, cmds) = update(Model { city: "", news: false }, Saved)
-  assert_eq(cmds, [browser.reset("new \"user\"")])
-  assert(cmds != [browser.reset("other")])
-  assert(cmds != [browser.focus("new \"user\"")])
-  assert_eq("${cmds}", "[Reset(\"new \\\"user\\\"\")]")
+test "putting a form back is noted" with Dom {
+  let page = browser.trial(Model { city: "", news: false }, view, fn(m, _) { m }, "/").click("save")
+  assert_eq(page.did(), ["reset new \"user\""])
 }
 "#;
 
@@ -930,7 +909,7 @@ fn a_form_put_back_is_as_the_page_draws_it() {
         }
         let (ok, _, err) = ayu_cli(&args);
         assert!(ok, "{err}");
-        assert!(!err.contains("not derived"), "{err}");
+        assert!(!err.contains("drawn by `view`"), "{err}");
         // The page is drawn into the stand-in for the DOM, given a form whose
         // `reset` knows attributes alone and whose inputs hide its own names,
         // as a browser's does.

@@ -1,7 +1,7 @@
 # The checks of std/hash that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "f8340324e63d9f64"
+hash = "55cb71e516225c6b"
 prelude = [
   "Secret.expose",
   "bytes_concat",
@@ -10,7 +10,9 @@ prelude = [
   "option_unwrap_or",
 ]
 proved = [
+  { fn = "std/hash.from_hex", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/hash.from_hex", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/hash.from_hex", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/hash.from_hex", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/hash.from_hex", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/hash.hex", kind = "overflow", nth = 0, check = "+" },

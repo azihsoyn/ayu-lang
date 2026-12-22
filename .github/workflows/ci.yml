@@ -32,6 +32,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: lint
+      - name: Recordings hold test data only (recordings/, a public repository)
+        run: python3 tools/recordings/check.py
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Clippy

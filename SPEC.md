@@ -3353,9 +3353,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   (`--from`); the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
   the change and the one after it, with what one prints or a test's result that changed,
   and each test's `work` (the instructions it ran, the same at each run, where a time is
-  not) before and after (`tools/certificate/programs.py`); and `bench/`'s programs built
-  before and after the change and run in turn (`ayu-bench --save` and `--compare`). It
-  reports and fails nothing. Inputs recorded from production runs, beside those from tests,
+  not) before and after (`tools/certificate/programs.py`); the runs recorded in
+  `recordings/` replayed on their programs after the change (`ayu replay --against`,
+  §12.8); and `bench/`'s programs built before and after the change and run in turn
+  (`ayu-bench --save` and `--compare`). It reports and fails nothing. The recordings
+  there are of made-up data, as the repository is public: CI refuses one that answers
+  anything but reading the files committed beside it, the clock and `random.bits`
+  (`tools/recordings/check.py`). Inputs recorded from production runs, beside those from tests,
   are to come.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported

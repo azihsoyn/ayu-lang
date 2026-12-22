@@ -616,8 +616,10 @@ impl Site {
         )?;
 
         self.write("playground.md", PLAYGROUND)?;
-        self.summary
-            .insert(1, "[Playground](playground.md)".to_string());
+        add_before_language(
+            &mut self.summary,
+            vec!["[Playground](playground.md)".to_string()],
+        );
         Ok(())
     }
 
@@ -654,7 +656,7 @@ impl Site {
             summary.push(format!("[Benchmarks: {title}](benchmarks/{kind}.md)"));
         }
         self.write("benchmarks/index.md", &list)?;
-        self.summary.splice(2..2, summary);
+        add_before_language(&mut self.summary, summary);
         Ok(())
     }
 
@@ -676,6 +678,17 @@ impl Site {
             ),
         )
     }
+}
+
+/// Adds `entries` to the table of contents after the pages that come first (the
+/// introduction, the installation, and what was added before), which is before
+/// the page on the language.
+fn add_before_language(summary: &mut Vec<String>, entries: Vec<String>) {
+    let at = summary
+        .iter()
+        .position(|line| line.ends_with("](language.md)"))
+        .unwrap_or(summary.len());
+    summary.splice(at..at, entries);
 }
 
 /// The kinds of benchmark in `bench/results/index.json`, each once, by name. A
@@ -1111,6 +1124,26 @@ mod tests {
         assert_eq!(title, "Hello");
         assert_eq!(text, "Say `hi`.\n\n    ayu run x");
         assert_eq!(program, "// Greets.\nfn main() {}\n");
+    }
+
+    #[test]
+    fn the_installation_stays_next_to_the_introduction() {
+        let entries = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| format!("[{n}]({n}.md)")).collect()
+        };
+        let mut summary = entries(&["introduction", "installation", "language", "internals"]);
+        add_before_language(&mut summary, entries(&["playground"]));
+        add_before_language(&mut summary, entries(&["benchmarks", "json"]));
+        let order = [
+            "introduction",
+            "installation",
+            "playground",
+            "benchmarks",
+            "json",
+            "language",
+            "internals",
+        ];
+        assert_eq!(summary, entries(&order));
     }
 
     #[test]

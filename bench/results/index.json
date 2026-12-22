@@ -2,6 +2,30 @@
  "format": 1,
  "files": [
   {
+   "file": "2026-12-22-wasm-b6d1c854.json",
+   "kind": "wasm",
+   "date": "2026-12-22",
+   "commit": "b6d1c8548e2282d11bfb115316112aa2e0220ef6900115593e53f900a449836e"
+  },
+  {
+   "file": "2026-12-22-programs-b6d1c854.json",
+   "kind": "programs",
+   "date": "2026-12-22",
+   "commit": "b6d1c8548e2282d11bfb115316112aa2e0220ef6900115593e53f900a449836e"
+  },
+  {
+   "file": "2026-12-22-json-2f287904.json",
+   "kind": "json",
+   "date": "2026-12-22",
+   "commit": "2f2879040c74845865a11f4b9a6527a88047610e7e09ce99700f278b16caec7f"
+  },
+  {
+   "file": "2026-12-22-tasks-5202bffa.json",
+   "kind": "tasks",
+   "date": "2026-12-22",
+   "commit": "5202bffaacedab95fbed1f62aeaae52eb1a5772efae792aafe88de6cb467e9bb"
+  },
+  {
    "file": "2026-12-22-json-ea2d5f69.json",
    "kind": "json",
    "date": "2026-12-22",

@@ -40,10 +40,10 @@ bench/json/run.sh                               # JSON, in every language (json/
 ## What is measured
 
 The tables of README.md are the median of rounds of `--runs 15` on an arm64 laptop with 18
-cores, with no other builds or tests of ours running (2026-12-20, main at c9e3b736): three
-rounds of the programs, three of JSON and seven of the tasks. The versions were Go 1.27.5, Node 26.15.1,
-MoonBit 0.1.20261207, Rust 1.100.1, serde_json 1.0.157, simd-json 0.19.0, mimalloc
-0.1.52, and the `wasmtime` command 51.0.2. A round runs one language after the other, so a busy moment
+cores, with no other builds or tests of ours running: three rounds of the programs, three of
+JSON and seven of the tasks. Each file in [results/](results) says when it was measured, at
+which commit, and the versions of every toolchain (`versions`); the other languages are
+measured at their latest release. A round runs one language after the other, so a busy moment
 falls on one of them; the rounds are there for that.
 
 The runner prints these columns:

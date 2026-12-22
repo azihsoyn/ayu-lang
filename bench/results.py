@@ -72,6 +72,13 @@ def output(cmd, cwd=ROOT):
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def changed():
+    """Whether the tree has changes that are not committed. Those in
+    bench/results are left out: one measurement keeps several files there,
+    and the commit says what was measured, not what was kept."""
+    return bool(output(["git", "status", "--porcelain", "--", ".", ":!bench/results"]))
+
+
 def machine():
     """The processor's model, how many cores the system sees, and the system."""
     model = output(["sysctl", "-n", "machdep.cpu.brand_string"])
@@ -95,7 +102,7 @@ def document(kind, *, versions, builds, entrants, rounds, runs, benchmarks):
         "kind": kind,
         "date": datetime.date.today().isoformat(),
         "commit": output(["git", "rev-parse", "HEAD"]),
-        "uncommitted_changes": bool(output(["git", "status", "--porcelain"])),
+        "uncommitted_changes": changed(),
         "machine": machine(),
         "versions": versions,
         "builds": builds,

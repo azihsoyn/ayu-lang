@@ -34,7 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 
-from results import document, keep, output, times  # noqa: E402 (bench/results.py)
+from results import changed, document, keep, output, times  # noqa: E402 (bench/results.py)
 from tables import PROGRAMS, header, row  # noqa: E402 (bench/tables.py)
 
 # What is compared, by table. An id never changes, and a name may.
@@ -266,7 +266,7 @@ def main():
         parser.error(f"no program {', '.join(unknown)}; there are {', '.join(PROGRAMS)}")
     if given.keep and given.names:
         parser.error("--keep is for a whole measurement: leave out the names")
-    if given.keep and output(["git", "status", "--porcelain"]):
+    if given.keep and changed():
         parser.error("--keep is for a measurement of a commit: commit the changes first")
     rounds = max(given.rounds, 1)
     args = ["--runs", str(given.runs), *(given.names or PROGRAMS)]

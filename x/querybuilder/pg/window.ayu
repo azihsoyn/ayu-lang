@@ -27,6 +27,18 @@ impl[V] Over[V] for db.Expr[V] {
   fn over(self, rows: Window) -> db.Expr[V] = db.expr(t"${self.sql()} over ${rows.sql()}")
 }
 
+/// An aggregate of only some rows: `pg.count().filter(o.total.gt(100))` counts those over
+/// 100, beside others that count them all. `over` may follow it. What is not an aggregate is
+/// refused by the database.
+pub trait Filter[V] {
+  /// `filter (where ...)`: the aggregate of the rows for which `condition` is true.
+  fn filter(self, condition: db.Expr[Bool]) -> db.Expr[V]
+}
+
+impl[V] Filter[V] for db.Expr[V] {
+  fn filter(self, condition: db.Expr[Bool]) -> db.Expr[V] = db.expr(t"${self.sql()} filter (where ${condition.sql()})")
+}
+
 // ------------------------------------------------------------------- windows
 
 /// The rows that a function sees for each row: `pg.partition_by(o.customer_id)
@@ -35,10 +47,11 @@ pub opaque struct Window {
   partitions: Array[db.Sql]
   orders: Array[db.Sql]
   frame: db.Sql
+  exclude: db.Sql
 }
 
 /// Every row of the query: `over ()`.
-pub fn window() -> Window = Window { partitions: [], orders: [], frame: t"" }
+pub fn window() -> Window = Window { partitions: [], orders: [], frame: t"", exclude: t"" }
 
 /// `partition by`: the rows that have the same value as this one.
 pub fn partition_by[V](by: db.Expr[V]) -> Window = window().partition_by(by)
@@ -49,9 +62,9 @@ pub fn order_by(order: db.Order) -> Window = window().order_by(order)
 
 impl Window {
   /// Another value that the rows share, after those given before.
-  pub fn partition_by[V](self, by: db.Expr[V]) -> Window = Window { partitions: self.partitions.push(by.sql()), orders: self.orders, frame: self.frame }
+  pub fn partition_by[V](self, by: db.Expr[V]) -> Window = Window { partitions: self.partitions.push(by.sql()), orders: self.orders, frame: self.frame, exclude: self.exclude }
   /// What to order the rows by, after what was given before.
-  pub fn order_by(self, order: db.Order) -> Window = Window { partitions: self.partitions, orders: self.orders.push(order.sql()), frame: self.frame }
+  pub fn order_by(self, order: db.Order) -> Window = Window { partitions: self.partitions, orders: self.orders.push(order.sql()), frame: self.frame, exclude: self.exclude }
   /// `rows between`: the frame is so many rows before and after this one.
   pub fn rows_between(self, from: Bound, to: Bound) -> Window = self.framed(t"rows", from, to)
   /// `range between`: the frame is the rows whose value, of the one the window is ordered by,
@@ -61,8 +74,17 @@ impl Window {
   /// that are equal in the order.
   pub fn groups_between(self, from: Bound, to: Bound) -> Window = self.framed(t"groups", from, to)
   fn framed(self, unit: db.Sql, from: Bound, to: Bound) -> Window = Window {
-    partitions: self.partitions, orders: self.orders, frame: t"${unit} between ${from.sql} and ${to.sql}",
+    partitions: self.partitions, orders: self.orders, frame: t"${unit} between ${from.sql} and ${to.sql}", exclude: self.exclude,
   }
+  /// `exclude current row`: the frame without this row, as for the average of the others.
+  pub fn exclude_current_row(self) -> Window = self.without(t"current row")
+  /// `exclude group`: the frame without this row and its equals in the order.
+  pub fn exclude_group(self) -> Window = self.without(t"group")
+  /// `exclude ties`: the frame without this row's equals in the order, and with this row.
+  pub fn exclude_ties(self) -> Window = self.without(t"ties")
+  /// `exclude no others`: the whole frame, as when nothing is said.
+  pub fn exclude_no_others(self) -> Window = self.without(t"no others")
+  fn without(self, what: db.Sql) -> Window = Window { partitions: self.partitions, orders: self.orders, frame: self.frame, exclude: what }
   // In parentheses, each part there is after a space.
   fn sql(self) -> db.Sql {
     var parts: Array[db.Sql] = []
@@ -72,8 +94,15 @@ impl Window {
     if !self.orders.is_empty() {
       parts = parts.push(t"order by ${db.join(self.orders, between: t", ")}")
     }
+    let excludes = self.exclude.text() != ""
     if self.frame.text() != "" {
       parts = parts.push(self.frame)
+    } else if excludes {
+      // SQL has `exclude` only after a frame: this is the one a window has when it says none.
+      parts = parts.push(t"range between unbounded preceding and current row")
+    }
+    if excludes {
+      parts = parts.push(t"exclude ${self.exclude}")
     }
     t"(${db.join(parts, between: t" ")})"
   }

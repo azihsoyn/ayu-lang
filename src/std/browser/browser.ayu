@@ -1054,23 +1054,62 @@ fn stepped[S, M](r: (Option[M], App[S, M])) -> App[S, M] with Dom = match r {
 /// `page_app`, of a page with code of its own to draw it, to change what
 /// differs between two values, and to find what an element listens to
 /// (`src/parts.rs` writes them).
-pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom {
-  let whole: Part[S, S] = Part {
-    reads: -1,
-    site: "",
-    create: fn(s: S, at: String, key: String, memo: Memo) -> Memo with Dom {
-      draw(s, at, key)
-      memo
-    },
-    patch: fn(s0: S, s1: S, _: Int, at: String, _: String, memo: Memo) -> Memo with Dom {
-      fix(s0, s1, at, "", "", 0)
-      memo
-    },
-    message: fn(s: S, _: String, segs: Array[String], event: String, said: String, _: Memo) -> Option[S] with Dom { sent_by(heard(s, segs), event, said) },
-    template: "",
-    values: fn(_: S) -> String { "" },
-  }
-  owned(program_derived((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) }), opened)
+pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom =
+  owned(asking_app(first, draw, fix, heard), opened)
+
+/// `page_app_of`, where `opened` gives back what it is given: nothing reads
+/// the address.
+pub fn page_app_here[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> App[S, S] with Dom {
+  let app = asking_app(first, draw, fix, heard)
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived, own: Some(Own { value: fn(s: S) -> S { s }, opened: None }) }
+}
+
+/// `page_app_here`, where no event asks for anything either (see
+/// `dispatch_lean`).
+pub fn page_app_still[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> App[S, S] with Dom {
+  let whole = whole_page(draw, fix, fn(s: S, segs: Array[String], event: String, said: String, memo: Memo) -> Option[S] with Dom { heard_at(s, heard, segs, event, said, memo) })
+  program_derived_lean((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) })
+}
+
+fn asking_app[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String], String) -> html.Html[S] with Dom) -> App[S, S] with Dom {
+  let whole = whole_page(draw, fix, fn(s: S, segs: Array[String], event: String, said: String, memo: Memo) -> Option[S] with Dom {
+    // (What the event asks is parked: `asking`.)
+    let asked: Array[html.Asked[S]] = dom_unpark()
+    let page = page_at(s, heard, segs, memo)
+    dom_park(asked)
+    sent_by(page, event, said)
+  })
+  program_derived((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) })
+}
+
+// What the element at `segs` listens to, as `heard` finds it.
+fn page_at[S](s: S, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, segs: Array[String], memo: Memo) -> html.Html[S] with Dom {
+  dom_park(memo.lets)
+  let page = heard(s, segs, "")
+  let _: Map[String, fn() with Dom] = dom_unpark()
+  page
+}
+
+fn heard_at[S](s: S, heard: fn(S, Array[String], String) -> html.Html[S] with Dom, segs: Array[String], event: String, said: String, memo: Memo) -> Option[S] with Dom =
+  sent_by(page_at(s, heard, segs, memo), event, said)
+
+// The page as one part, drawn and changed by code of its own.
+fn whole_page[S](draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, message: fn(S, Array[String], String, String, Memo) -> Option[S] with Dom) -> Part[S, S] = Part {
+  reads: -1,
+  site: "",
+  create: fn(s: S, at: String, key: String, memo: Memo) -> Memo with Dom {
+    dom_park(no_lets())
+    draw(s, at, key)
+    Memo { kept: memo.kept, hints: memo.hints, lets: dom_unpark() }
+  },
+  patch: fn(s0: S, s1: S, _: Int, at: String, _: String, memo: Memo) -> Memo with Dom {
+    dom_park(memo.lets)
+    fix(s0, s1, at, "", "", 0)
+    Memo { kept: memo.kept, hints: memo.hints, lets: dom_unpark() }
+  },
+  message: fn(s: S, _: String, segs: Array[String], event: String, said: String, memo: Memo) -> Option[S] with Dom { message(s, segs, event, said, memo) },
+  template: "",
+  values: fn(_: S) -> String { "" },
 }
 
 // What `event`, which says `said`, sends in a page that holds one element
@@ -1248,19 +1287,49 @@ fn keys_by[T](xs: Array[T], key: fn(T, Int) -> String) -> Array[String] {
 }
 
 /// Draws a loop's elements.
-pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String) with Dom {
+pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape: String, values: fn(T) -> String) with Dom {
+  var batch: Array[String] = []
   var i = 0
   for x in xs {
     let k = key(x, i)
-    draw(x, join_at(at, k), k)
+    batch = one_row(batch, x, k, draw, join_at(at, k), shape, values)
     i = i + 1
   }
+  g_flush(batch, shape)
+}
+
+// Draws a loop's element at `at`, or adds its values to `batch`, where the
+// elements have one shape and its values are texts (see `Part.template`).
+fn one_row[T](batch: Array[String], x: T, k: String, draw: fn(T, String, String) with Dom, at: String, shape: String, values: fn(T) -> String) -> Array[String] with Dom {
+  if shape == "" {
+    draw(x, at, k)
+    return batch
+  }
+  let v = values(x)
+  if v == "\u{2}" {
+    g_flush(batch, shape)
+    draw(x, at, k)
+    return []
+  }
+  batch.push(at + "\u{0}" + k + v)
 }
 
 /// Changes a loop's elements: `same` says that what they read beside the
-/// element is as it was.
-pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String) with Dom {
-  if same && g_same(a, b) {
+/// element is as it was; `alone`, that a key reads its element alone;
+/// `touched`, whether an element is drawn otherwise where they are not;
+/// `gone` drops what the parts in the elements lost kept.
+pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape: String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom {
+  if g_same(a, b) && (same || alone) {
+    if !same {
+      var i = 0
+      for x in a {
+        if touched(x) {
+          let k = key1(x, i)
+          fix(x, x, join_at(at, k), k, parent, i)
+        }
+        i = i + 1
+      }
+    }
     return ()
   }
   let k0 = keys_by(a, key0)
@@ -1271,22 +1340,56 @@ pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) ->
   for o in from {
     if o >= 0 {
       let (x, y) = (a.at(o), b.at(j))
-      if !(same && g_same(x, y)) {
+      if !g_same(x, y) || !same && touched(y) {
         fix(x, y, join_at(at, k1.at(j)), k1.at(j), parent, o)
       }
     }
     j = j + 1
   }
   if g_moved(from, k0.len()) && g_order(parent, from, k0.len(), k1) {
+    gone(at, from, k0)
+    var batch: Array[String] = []
     j = 0
     for o in from {
       if o < 0 {
-        draw(b.at(j), join_at(at, k1.at(j)), k1.at(j))
+        batch = one_row(batch, b.at(j), k1.at(j), draw, join_at(at, k1.at(j)), shape, values)
       }
       j = j + 1
     }
+    g_flush(batch, shape)
     dom_close()
   }
+}
+
+/// Drops what the parts in a loop's elements kept, for those whose places in
+/// `k0`, the keys there were, are not in `from`.
+pub fn g_lost(at: String, from: Array[Int], k0: Array[String]) with Dom {
+  let gone = lost(from, k0)
+  if gone.len() > 0 {
+    forget_lets(at, gone)
+  }
+}
+
+// The keys of `k0` whose places are not in `from`.
+fn lost(from: Array[Int], k0: Array[String]) -> Array[String] {
+  var stays: Array[Bool] = []
+  for _ in k0 {
+    stays = stays.push(false)
+  }
+  for o in from {
+    if o >= 0 {
+      stays = stays.set(o, true)
+    }
+  }
+  var gone: Array[String] = []
+  var i = 0
+  for k in k0 {
+    if !stays.at(i) {
+      gone = gone.push(k)
+    }
+    i = i + 1
+  }
+  gone
 }
 
 /// The element of a loop that `segs` goes through: its key is the second.
@@ -1535,11 +1638,68 @@ pub struct Kept {
 pub struct Memo {
   kept: Map[String, Kept]
   hints: Array[Array[Int]]
+  // In a page of parts, what each part's `view` worked out before its
+  // markup, by the part's address: a function that parks it (`g_had`), as
+  // each is of a type of its own.
+  lets: Map[String, fn() with Dom]
 }
 
-fn no_memo() -> Memo = Memo { kept: Map.new(), hints: [] }
+fn no_memo() -> Memo = Memo { kept: Map.new(), hints: [], lets: no_lets() }
 
-fn keep(memo: Memo, at: String, k: Kept) -> Memo = Memo { kept: memo.kept.insert(at, k), hints: memo.hints }
+fn no_lets() -> Map[String, fn() with Dom] = Map.new()
+
+/// Keeps `e`, what the part at `at` worked out before its markup.
+pub fn g_keep[E](at: String, e: E) with Dom {
+  let lets: Map[String, fn() with Dom] = dom_unpark()
+  dom_park(lets.insert(at, fn() with Dom { dom_park(e) }))
+}
+
+/// What `g_keep` keeps at `at`.
+pub fn g_had[E](at: String) -> Option[E] with Dom {
+  let lets: Map[String, fn() with Dom] = dom_unpark()
+  let had: Option[E] = match lets.get(at) {
+    Some(give) => {
+      give()
+      let e: E = dom_unpark()
+      Some(e)
+    }
+    None => None
+  }
+  dom_park(lets)
+  had
+}
+
+// Drops what is kept for the elements of the loop at `at` whose keys are
+// in `gone`.
+fn forget_lets(at: String, gone: Array[String]) with Dom {
+  let lets: Map[String, fn() with Dom] = dom_unpark()
+  // (With one kept there is nothing to drop: the page's own.)
+  if lets.len() <= 1 {
+    dom_park(lets)
+    return ()
+  }
+  var keys: Map[String, Bool] = Map.new()
+  for k in gone {
+    keys = keys.insert(k, true)
+  }
+  let under = at + "\t"
+  var left = lets
+  for a in lets.keys() {
+    if a.starts_with(under) {
+      let rest = a.substring(under.len(), a.len())
+      let key = match rest.split_once("\t") {
+        Some((k, _)) => k
+        None => rest
+      }
+      if keys.contains(key) {
+        left = left.remove(a)
+      }
+    }
+  }
+  dom_park(left)
+}
+
+fn keep(memo: Memo, at: String, k: Kept) -> Memo = Memo { kept: memo.kept.insert(at, k), hints: memo.hints, lets: memo.lets }
 
 fn kept_at(keys: Array[String]) -> Map[String, Int] {
   var at: Map[String, Int] = Map.new()
@@ -1560,7 +1720,7 @@ fn forget_under(memo: Memo, prefix: String, keys: Array[String]) -> Memo {
   if memo.kept.len() <= 1 {
     return memo
   }
-  Memo { kept: forget_kept(memo.kept, prefix, keys), hints: memo.hints }
+  Memo { kept: forget_kept(memo.kept, prefix, keys), hints: memo.hints, lets: memo.lets }
 }
 
 fn forget_kept(memo: Map[String, Kept], prefix: String, keys: Array[String]) -> Map[String, Kept] {
@@ -1762,6 +1922,9 @@ pub fn g_value[M](v: Option[html.Attr[M]]) -> String = match v {
   Some(html.Prop(name, x)) => "\u{0}" + name + "\u{1}" + x
   _ => "\u{0}"
 }
+
+/// The value of an attribute of markup, in a shape's.
+pub fn g_prop_value(v: Option[html.Attr[()]]) -> String = g_value(v)
 
 /// A text's in a shape's values: None when it is not one text.
 pub fn g_text_value(t: Option[String]) -> Option[String] = match t {
@@ -2577,9 +2740,9 @@ fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S)
 
 // What `update` said it did to the lists, for the loops that go through
 // them (`d_each`), in what the page keeps for the time of one message.
-fn hint(kept: Memo, hints: Array[Array[Int]]) -> Memo = Memo { kept: kept.kept, hints: hints }
+fn hint(kept: Memo, hints: Array[Array[Int]]) -> Memo = Memo { kept: kept.kept, hints: hints, lets: kept.lets }
 
-fn unhint(kept: Memo, _hints: Array[Array[Int]]) -> Memo = Memo { kept: kept.kept, hints: [] }
+fn unhint(kept: Memo, _hints: Array[Array[Int]]) -> Memo = Memo { kept: kept.kept, hints: [], lets: kept.lets }
 
 // What `update` said it did to the list `at`, as `hint` keeps it.
 fn hint_of(kept: Memo, at: Int) -> Array[Int] {
@@ -2684,11 +2847,11 @@ pub struct Delta[T] {
 pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
   let (n, m) = (old.len(), new.len())
   var i = 0
-  while i < n && i < m && old.at(i) == new.at(i) {
+  while i < n && i < m && (g_same(old.at(i), new.at(i)) || old.at(i) == new.at(i)) {
     i = i + 1
   }
   var j = 0
-  while j < n - i && j < m - i && old.at(n - 1 - j) == new.at(m - 1 - j) {
+  while j < n - i && j < m - i && (g_same(old.at(n - 1 - j), new.at(m - 1 - j)) || old.at(n - 1 - j) == new.at(m - 1 - j)) {
     j = j + 1
   }
   // More than a quarter of the list: working it all out costs less.
@@ -2704,6 +2867,43 @@ pub fn d_diff[T: Eq](old: Array[T], new: Array[T]) -> Delta[T] {
     came = came.push(new.at(k))
   }
   Delta { gone: gone, came: came, whole: false }
+}
+
+/// What became of the list `old`, now `new`, as a hint and what it gives of
+/// the old list (see `d_hinted`): found by comparing their elements, most of
+/// which are the same ones.
+pub fn d_seen[T: Eq](old: Array[T], new: Array[T]) -> (Array[Int], Array[T]) {
+  if g_same(old, new) {
+    return ([0], [])
+  }
+  let (n, m) = (old.len(), new.len())
+  let most = m / 4 + 64
+  let both = if n < m { n } else { m }
+  var set = [1]
+  var gone: Array[T] = []
+  var i = 0
+  while i < both {
+    let (a, b) = (old.at(i), new.at(i))
+    if !g_same(a, b) && a != b {
+      if n != m {
+        // Something was put in or taken out here.
+        return ([3], old)
+      }
+      if gone.len() >= most {
+        return ([4], [])
+      }
+      set = set.push(i)
+      gone = gone.push(a)
+    }
+    i = i + 1
+  }
+  if n == m {
+    (if gone.len() == 0 { [0] } else { set }, gone)
+  } else if m == n + 1 {
+    ([2], [])
+  } else {
+    ([3], old)
+  }
 }
 
 /// The change to a list, now `new`, from what `update` said it did to the

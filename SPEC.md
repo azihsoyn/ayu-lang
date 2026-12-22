@@ -5367,7 +5367,14 @@ pub fn main() with Stdio {
   that of another, and one that finds what an element listens to. The page's code goes
   through only the values that changed (it compares them as one, without reading
   them), so a key typed beside a list of a thousand rows changes one element, without
-  running `view`. A page whose shape the compiler does not know (a part's page given
+  running `view`. What a part's page works out before its markup (`let hits =
+  self.rows.filter(...)`, a sum, a sorted list's first rows) is kept from one value to
+  the next, for each place the part is in, where the page is a function of that one
+  struct and the lets' types are written or seen. The new value's lists are compared
+  with the old one's, element by element (the same ones are not read), and what is worked
+  out from them follows only the elements that differ, whatever operation or answer
+  made the new value; so changing one element costs a pass over its list, and typing in
+  a search works the search out once. A page whose shape the compiler does not know (a part's page given
   through a value it worked out, not written where it is given) is drawn by running
   `view` for every change, and the build says why.
 

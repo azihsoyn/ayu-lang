@@ -309,6 +309,7 @@ fn page() -> html.Html[()] =
             <p class="lede">The tour runs each lesson in a playground in your browser. Homebrew installs the compiler on macOS (Apple silicon) and Linux.</p>
             <div class="btns">
               <a class="btn p" href="${tour()}">Open the tour</a>
+              <a class="btn s" href="${site()}installation.html">Install</a>
               <a class="btn s" href="${site()}playground.html">Open the playground</a>
               <a class="btn s" href="${repo()}/tree/main/examples">Browse the examples</a>
             </div>

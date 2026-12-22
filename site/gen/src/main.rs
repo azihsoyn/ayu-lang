@@ -4,7 +4,7 @@
 //!
 //! | Pages | Made from |
 //! | --- | --- |
-//! | `introduction.md`, `language.md`, `internals.md` | `README.md` |
+//! | `introduction.md`, `installation.md`, `language.md`, `internals.md` | `README.md` |
 //! | `spec/*.md`, one per section and subsection | `SPEC.md` |
 //! | `tour/*.md`, one per lesson | `tour/`: a lesson's leading comment is its text |
 //! | `examples/*.md`, one per program | `examples/` |
@@ -237,6 +237,13 @@ impl Site {
         // written over the book's index.html once mdBook is done.
         self.write("introduction.md", &map_prose(&index, prose))?;
         let mut summary = vec!["[Introduction](introduction.md)".to_string()];
+        if let Some(install) = section("Install") {
+            self.write(
+                "installation.md",
+                &format!("# Installation\n\n{}", map_prose(install, prose)),
+            )?;
+            summary.push("[Installation](installation.md)".to_string());
+        }
 
         for (name, file, title) in [
             (

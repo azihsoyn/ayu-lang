@@ -1025,6 +1025,9 @@ fn timed(start: Instant) -> String with Clock {
     `dt.in_utc()`, and `t.utc_date_time()` back. It shows as `2026-12-31T09:00:00`,
     with as many digits of the second as it needs.
   - Both have `Eq`, `Ord` and `Hash`, and their JSON is the string they show as.
+  - In a statement of `std/db` (§13.6), a `Time` is a parameter for a `timestamptz`
+    column, a `Date` for a `date` and a `DateTime` for a `timestamp`, and each is read
+    back as a field of its type. Postgres keeps millionths of a second, and rounds.
 - **Time zones.** A `Zone` is the rules of a place's clocks: an IANA zone
   (`Zone.named("Asia/Tokyo")`), `Zone.utc()`, or one offset all year
   (`Zone.offset(Duration.h(9))`, named `+09:00`). A `Zoned` is a `Time` seen in a
@@ -9924,7 +9927,10 @@ drivers: [docs/std/db.md](docs/std/db.md).
   - **Each parameter** with the type of its hole. A parameter is sent as text for the
     database to read as the type it needs, so a `String` fits any type that is not an
     array, and an `Int` fits a number or text; an `Int` for a `uuid` or a `bool`, or a
-    `String` where a list is needed, is an error.
+    `String` where a list is needed, is an error. So is a date or a time whose meaning
+    the database would change without an error: a `Time` for a `timestamp`, which drops
+    its offset, or a `Date` or a `DateTime` for a `timestamptz`, which reads it in the
+    session's time zone.
   - **The columns** with what the rows are read as. For a struct that derives `Row`:
     a column for each field, by its name or its `@column`; the column's type with the field's (`numeric`,
     `uuid` and dates come as text: an `Int` or a `Float` field for one says to cast it

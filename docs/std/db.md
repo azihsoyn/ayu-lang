@@ -847,6 +847,9 @@ of two to six values from a row of as many, in their order.
 - `impl Hole[Part] for Decimal`
 - `impl Hole[Part] for BigInt`
 - `impl Hole[Part] for uuid.Uuid`
+- `impl Hole[Part] for Time`
+- `impl Hole[Part] for Date`
+- `impl Hole[Part] for DateTime`
 - `impl[T: Hole[Part]] Hole[Part] for Option[T]`
 - `impl[T: Hole[Part]] Hole[Part] for PII[T]`
 - `impl[T: Hole[Part]] Hole[Part] for Array[T]`

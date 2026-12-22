@@ -480,6 +480,21 @@ impl Hole[Part] for uuid.Uuid {
   fn hole(self) -> Part = param(Text(self.to_string()))
 }
 
+// A moment is sent as its text in UTC, for a `timestamptz` column, and a date and a time of
+// day as theirs, for a `date` and a `timestamp`: each is read back as a field of its type.
+// Postgres keeps a millionth of a second, and rounds to it.
+impl Hole[Part] for Time {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
+impl Hole[Part] for Date {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
+impl Hole[Part] for DateTime {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
 // `None` is null.
 impl[T: Hole[Part]] Hole[Part] for Option[T] {
   fn hole(self) -> Part = match self {

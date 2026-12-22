@@ -701,6 +701,8 @@ enum Hole {
     Bool,
     Text,
     Bytes,
+    /// A `Time`, a `Date` or a `DateTime`.
+    Moment(&'static str),
     List(Box<Hole>),
 }
 
@@ -721,6 +723,14 @@ impl Hole {
             Hole::Float => matches!(param.shape, Shape::Float) || param.name == "numeric",
             Hole::Bool => matches!(param.shape, Shape::Bool),
             Hole::Bytes => param.name == "bytea",
+            // The text of a `Time` would lose its offset in a `timestamp`, and
+            // that of the others would be read in the session's time zone in a
+            // `timestamptz`, both without an error.
+            Hole::Moment(of) => match *of {
+                "Time" => param.name == "timestamptz",
+                "DateTime" => param.name == "timestamp",
+                _ => matches!(param.name.as_str(), "date" | "timestamp"),
+            },
             Hole::List(of) => match (&param.shape, param.name.strip_prefix('_')) {
                 (Shape::Array(elem), Some(name)) => of.fits(&DbType {
                     name: name.to_string(),
@@ -738,6 +748,7 @@ impl Hole {
             Hole::Bool => "a Bool".into(),
             Hole::Text => "a String".into(),
             Hole::Bytes => "Bytes".into(),
+            Hole::Moment(of) => format!("a {of}"),
             Hole::List(of) => format!("a list of {}", of.shown()),
         }
     }
@@ -924,7 +935,7 @@ impl<'a> Cx<'a> {
                         assembled: false,
                     }];
                     for (i, (ty, part)) in info.holes.iter().zip(parts).enumerate() {
-                        if let Some(hole) = self.hole(*ty) {
+                        if let Some(hole) = self.hole(*ty).map(|h| self.timed(h, part)) {
                             for alt in &mut alts {
                                 alt.segs.push(Seg::Param(hole.clone()));
                             }
@@ -1353,6 +1364,38 @@ impl<'a> Cx<'a> {
                 _ => None,
             },
         }
+    }
+
+    /// `hole` as a moment, if it is one: a `Time` is an `Int` by its type here,
+    /// and the call that makes the parameter, `part`, says which it was, as
+    /// `std/db:Option.hole[Date] (Hole[std/db.Part])`.
+    fn timed(&self, hole: Hole, part: &TExpr) -> Hole {
+        // A value that is made in the hole is put in a local first.
+        let mut part = part;
+        while let TExprKind::Block(_, Some(last)) = &part.kind {
+            part = last;
+        }
+        let TExprKind::Call(Callee::Func(f), _) = &part.kind else {
+            return hole;
+        };
+        let name = self.prog.funcs[*f].name.split(" (").next().unwrap_or("");
+        let Some(name) = name.strip_prefix("std/db:") else {
+            return hole;
+        };
+        let of = match name.rsplit_once('[') {
+            Some((_, of)) => of.trim_end_matches(']'),
+            None => name.trim_end_matches(".hole"),
+        };
+        let Some(moment) = ["Time", "Date", "DateTime"].into_iter().find(|m| *m == of) else {
+            return hole;
+        };
+        fn put(hole: Hole, moment: &'static str) -> Hole {
+            match hole {
+                Hole::List(of) => Hole::List(Box::new(put(*of, moment))),
+                _ => Hole::Moment(moment),
+            }
+        }
+        put(hole, moment)
     }
 
     /// What a value of the type that is written `written` is read from. `ty` is

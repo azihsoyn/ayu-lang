@@ -707,6 +707,108 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// Dates and times as parameters, against a real Postgres (when
+/// `AYU_DB_TEST_URL` names one), in a session whose time zone is not UTC: the
+/// value read back is the one sent, which goes wrong elsewhere when a moment
+/// is sent as a local time, or a date as a midnight that is the day before.
+#[test]
+fn std_db_dates_and_times_are_parameters() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+
+struct Times derives Eq, Show, Row {{
+  at: Time
+  day: Date
+  local: DateTime
+}}
+
+fn go(at: Time, day: Date, local: DateTime) -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let _ = pool.run(t"set time zone 'Asia/Tokyo'")?
+  let _ = pool.run(t"create temporary table ayu_db_times (at timestamptz, day date, local timestamp)")?
+  let _ = pool.run(t"insert into ayu_db_times values (${{at}}, ${{day}}, ${{local}})")?
+  let back: Times = pool.one(t"select at, day, local from ayu_db_times")?
+  print("${{back.at == at}} ${{back.day == day}} ${{back.local == local}} ${{back.day}} ${{back.local}}")
+  let utc: String = pool.one(t"select to_char(at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') from ayu_db_times")?
+  print(utc)
+  let none: Option[Time] = None
+  let same: Int = pool.one(t"select count(*) from ayu_db_times where at = any(${{[at]}}) and day between ${{day}} and ${{day}} and local <= ${{local}} and ${{none}}::timestamptz is null and day = ${{Some(day)}} and day = ${{PII.new(day)}}")?
+  print("${{same}}")
+  // Postgres has no year 10000 or more to lose here, and keeps the first year.
+  let first: Date = pool.one(t"select ${{Date.parse("0001-01-01").unwrap_or(day)}}::date")?
+  print("${{first}}")
+  let _ = pool.run(t"reset time zone")?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio = match (Time.parse_rfc3339("2026-12-31T23:30:00.123456Z"), Date.parse("2028-02-29"), DateTime.parse("2026-03-08T02:30:00")) {{
+  (Ok(at), Ok(day), Ok(local)) => match go(at, day, local) {{
+    Ok(_) => print("ok")
+    Err(e) => print("${{e}}")
+  }}
+  _ => print("not a time")
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "true true true 2028-02-29 2026-03-08T02:30:00",
+            "2026-12-31 23:30:00.123456",
+            "1",
+            "0001-01-01",
+            "ok",
+        ]
+    );
+}
+
+/// `ayu check --db` lets a date or a time be a parameter only of a type that
+/// keeps what it says: the others lose its offset, or are read in the
+/// session's time zone, without an error.
+#[test]
+fn check_db_knows_dates_and_times() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let file = std::env::temp_dir().join(format!("ayu-check-times-{}.ayu", std::process::id()));
+    let check = |conditions: &str| {
+        std::fs::write(
+            &file,
+            format!(
+                "import \"std/db\"\n\nfn go(pool: db.Pool[db.Main], t: Time, d: Date, l: DateTime, n: Int) -> Result[Array[Int], db.Error] with Db {{\n  pool.rows(t\"select 1 where {conditions}\")\n}}\n\npub fn main() {{}}\n"
+            ),
+        )
+        .unwrap();
+        ayu_cli(&["check", file.to_str().unwrap(), "--db", &url])
+    };
+    let (ok, out, err) = check(
+        "now() > ${t} and current_date = ${Some(d)} and localtimestamp > ${l} and localtimestamp > ${d} and now() = any(${[t]}) and current_date = ${PII.new(d)}",
+    );
+    assert!(ok, "{out}{err}");
+    let (ok, _, err) = check(
+        "localtimestamp > ${t} and now() > ${l} and now() > ${d} and current_date = ${t} and now() = any(${[d]}) and now() > ${n}",
+    );
+    assert!(!ok, "{err}");
+    for wrong in [
+        "parameter $1 is `timestamp` in the database, and its hole gives a Time",
+        "parameter $2 is `timestamptz` in the database, and its hole gives a DateTime",
+        "parameter $3 is `timestamptz` in the database, and its hole gives a Date",
+        "parameter $4 is `date` in the database, and its hole gives a Time",
+        "parameter $5 is `timestamptz[]` in the database, and its hole gives a list of a Date",
+        "parameter $6 is `timestamptz` in the database, and its hole gives an Int",
+    ] {
+        assert!(err.contains(wrong), "missing `{wrong}` in:\n{err}");
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
 /// What goes wrong with a pool of connections in other languages, against a
 /// real Postgres (when `AYU_DB_TEST_URL` names one): a wait without end for
 /// a connection, and a connection the server closed given out again.

@@ -14,6 +14,8 @@ behind.
 
 ## Programs
 
+<!-- bench programs -->
+
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `fib` | function calls | 83.2 | **52.6** | 78.1 | **52.4** |
@@ -31,6 +33,8 @@ behind.
 | `topk` | the nearest of 50,000 vectors | 15.9 | **12.3** | 16.8 |  |
 | `routes` | an HTTP router, 203 routes | 5.1 | **3.0** |  |  |
 
+<!-- /bench -->
+
 ## JSON
 
 Reading and writing with `std/json`, next to Rust's `serde_json` and simd-json, `JSON.parse`
@@ -44,6 +48,8 @@ Among those that copy the strings, Ayu is the fastest with structs (`json_read` 
 on one and up to 1.16x behind on the other two; it is ahead of `serde_json` on ten and
 behind on one. [json/](json/README.md) has the programs, and one command
 that runs them all.
+
+<!-- bench json -->
 
 | benchmark | what it does | ayu (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | node (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -61,11 +67,17 @@ that runs them all.
 | `json_gosource` | a tree of Go's source | 23.1 | 36.5 | 26.7 | **21.9** | 34.5 | 80.5 |
 | `json_unicode` | texts in many scripts | 5.4 | **4.6** | 6.4 | 5.7 | 5.6 | 23.8 |
 
+Measured on 2026-12-22 at `ea2d5f69`: the median of 3 rounds of 15 runs ([2026-12-22-json-ea2d5f69.json](results/2026-12-22-json-ea2d5f69.json)).
+
+<!-- /bench -->
+
 ## Tasks and channels
 
 The only table where Ayu's tasks run on
 [greent](https://github.com/azihsoyn/greent-wasmtime)'s scheduler. The other tables have
 programs without tasks, which run directly on the Wasmtime that greent is built on.
+
+<!-- bench tasks -->
 
 | benchmark | what it does | ayu (ms) | go (ms) | ayu on OS threads (ms) |
 | --- | --- | ---: | ---: | ---: |
@@ -74,6 +86,8 @@ programs without tasks, which run directly on the Wasmtime that greent is built 
 | `pipeline` | a channel shared by 4 workers | **9.5** | **9.9** | 110.1 |
 | `parallel` | `fib` in 8 tasks | 24.0 | **20.1** | 31.5 |
 
+<!-- /bench -->
+
 Two varied between the rounds: Go's `pingpong` took 2.8 to 4.5 ms, and Ayu's `pipeline`
 7.6 to 10.3.
 
@@ -81,6 +95,8 @@ Two varied between the rounds: Go's `pingpong` took 2.8 to 4.5 ms, and Ayu's `pi
 
 The other languages compiled to Wasm too, and run by the `wasmtime` command, so that the
 engines are nearly the same. MoonBit's wasm-gc runs on V8.
+
+<!-- bench wasm -->
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) | moonbit wasm-gc, on V8 (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -98,6 +114,8 @@ engines are nearly the same. MoonBit's wasm-gc runs on V8.
 | `csvcheck` | 100,000 CSV rows checked | **11.6** | 17.5 | 35.7 |  |  |
 | `topk` | the nearest of 50,000 vectors | 15.9 | **15.0** | 28.3 |  |  |
 | `routes` | an HTTP router, 203 routes | 5.1 | **4.2** |  |  |  |
+
+<!-- /bench -->
 
 ## More
 

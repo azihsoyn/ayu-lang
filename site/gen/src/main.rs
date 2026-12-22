@@ -46,12 +46,32 @@ const LOGO: &str = r#"<p align="center">
 
 /// What is said of a kind of benchmark: its `kind` in `bench/results/index.json`,
 /// its title, and what it measures. A kind that is not here has its name for a title.
-const BENCHMARKS: &[(&str, &str, &str)] = &[(
-    "json",
-    "JSON",
-    "How long Ayu takes to read and write JSON next to libraries of other languages, from the\n\
-     programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).",
-)];
+const BENCHMARKS: &[(&str, &str, &str)] = &[
+    (
+        "json",
+        "JSON",
+        "How long Ayu takes to read and write JSON next to libraries of other languages, from the\n\
+         programs in [bench/json](https://github.com/azihsoyn/ayu-lang/tree/main/bench/json).",
+    ),
+    (
+        "programs",
+        "Programs",
+        "The same algorithms in Ayu and in other languages. Ayu runs as Wasm, and the others as\n\
+         native programs. [bench/NOTES.md](https://github.com/azihsoyn/ayu-lang/blob/main/bench/NOTES.md)\n\
+         says what each program does.",
+    ),
+    (
+        "tasks",
+        "Tasks and channels",
+        "How long it takes to start tasks and to send between them. Ayu's tasks run on the\n\
+         scheduler of [greent](https://github.com/azihsoyn/greent-wasmtime).",
+    ),
+    (
+        "wasm",
+        "Everything as Wasm",
+        "The same programs with the other languages compiled to Wasm too.",
+    ),
+];
 
 const PLAYGROUND: &str = r#"# Playground
 

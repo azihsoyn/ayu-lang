@@ -273,7 +273,7 @@ fn controls(b: Board, r: Report) -> html.Html[Msg] =
           $for f in b.files { <option value=${f.file}>${f.date} (${f.commit.substring(0, 8)})</option> }
         </select></label>
     }
-    $if b.look == Numbers {
+    $if b.look == Numbers && has_text(r) {
       <div class="ayu-bench-tabs" role="group" aria-label="The table's unit">
         ${unit_tab(b, false, "MB/s")}
         ${unit_tab(b, true, "ms")}
@@ -400,22 +400,30 @@ pub fn cell(m: Benchmark, ns: Float, timed: Bool) -> String {
   if !timed { short(amount(m, ns)) } else if ms >= 1.0 { ms.to_fixed(1) } else { ms.to_fixed(2) }
 }
 
-// Whether every benchmark is in the same unit, which is then said once.
-fn alike(b: Board, r: Report) -> Bool = b.timed || r.benchmarks.all(fn(m: Benchmark) -> Bool { m.bytes.is_some() })
+// Whether any benchmark goes through text. Where none does, there are no
+// megabytes a second to show, and the table is in milliseconds.
+fn has_text(r: Report) -> Bool = r.benchmarks.any(fn(m: Benchmark) -> Bool { m.bytes.is_some() })
 
-// The times themselves, the fastest of each benchmark in bold.
+fn in_times(b: Board, r: Report) -> Bool = b.timed || !has_text(r)
+
+// Whether every benchmark is in the same unit, which is then said once.
+fn alike(b: Board, r: Report) -> Bool = in_times(b, r) || r.benchmarks.all(fn(m: Benchmark) -> Bool { m.bytes.is_some() })
+
+// The times themselves, in bold the fastest of each benchmark and those close
+// to it.
 fn numbers(b: Board, r: Report) -> html.Html[Msg] {
   let entrants = seen(b, r)
+  let timed = in_times(b, r)
   <table>
-    <thead><tr><th>$if alike(b, r) { <span>${if b.timed { "ms, less is better" } else { "MB/s, more is better" }}</span> } else { <span>benchmark</span> }</th>$for e in entrants { <th>${e.name}</th> }</tr></thead>
+    <thead><tr><th>$if alike(b, r) { <span>${if timed { "ms, less is better" } else { "MB/s, more is better" }}</span> } else { <span>benchmark</span> }</th>$for e in entrants { <th>${e.name}</th> }</tr></thead>
     <tbody>
       $for m in r.benchmarks {
         <tr>
           <td>${m.name}: ${m.what}$if !alike(b, r) { <span> (${unit(m)})</span> }</td>
           $for e in entrants {
             <td>$match time_of(m, e.id) {
-                Some(ns) if is_fastest(m, ns, entrants) => <b>${cell(m, ns, b.timed)}</b>
-                Some(ns) => { ${cell(m, ns, b.timed)} }
+                Some(ns) if is_bold(m, ns, entrants) => <b>${cell(m, ns, timed)}</b>
+                Some(ns) => { ${cell(m, ns, timed)} }
                 None => { – }
               }</td>
           }
@@ -425,9 +433,11 @@ fn numbers(b: Board, r: Report) -> html.Html[Msg] {
   </table>
 }
 
-fn is_fastest(m: Benchmark, ns: Float, entrants: Array[Entrant]) -> Bool = entrants.all(fn(e: Entrant) -> Bool {
+// Whether `ns` is the fastest of `entrants` or within 5% of it, which is what
+// bench/README.md has in bold.
+fn is_bold(m: Benchmark, ns: Float, entrants: Array[Entrant]) -> Bool = entrants.all(fn(e: Entrant) -> Bool {
   match time_of(m, e.id) {
-    Some(other) => ns <= other
+    Some(other) => ns <= other * 1.05
     None => true
   }
 })
@@ -533,6 +543,22 @@ test "the table in milliseconds, as README has them" {
   assert_eq((cell(m, 15480000.0, true), cell(m, 250000.0, true)), ("15.5", "0.25"))
   let b = update(update(opened(), Turn(Numbers)).0, InTimes(true)).0
   assert(html.render(view(b)).contains("ms, less is better"))
+}
+
+test "the fastest is in bold, and so is one within 5% of it, as in README" {
+  let m = measure("one", [timed("a", 100.0), timed("b", 105.0), timed("c", 106.0)])
+  let all = [entrant("a", None), entrant("b", None), entrant("c", None)]
+  assert_eq([100.0, 105.0, 106.0].map(fn(ns: Float) -> Bool { is_bold(m, ns, all) }), [true, true, false])
+}
+
+test "without text there is no choice of unit, and the table is in milliseconds" {
+  let r = sample()
+  let r = r.with_benchmarks(r.benchmarks.map(fn(m: Benchmark) -> Benchmark { m.with_bytes(None) }))
+  let b = update(opened(), Heard(Measured(file: "new.json", report: r))).0
+  let page = html.render(view(update(b, Turn(Numbers)).0))
+  assert(!page.contains("MB/s"))
+  assert(page.contains("ms, less is better"))
+  assert(html.render(view(update(opened(), Turn(Numbers)).0)).contains("MB/s"))
 }
 
 test "the first two measured are compared, and each lead is counted" {

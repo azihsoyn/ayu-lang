@@ -2,6 +2,7 @@
 // as functions and are in no catalog (`coalesce`, `greatest`). What every database has and
 // needs no more than a column and a value (`eq`, `in`, `and`) is in `std/db`.
 import "std/db"
+import "std/json"
 
 // -------------------------------------------------------------- comparisons
 
@@ -41,6 +42,82 @@ pub trait AnyCase {
 
 impl[V: db.Textual] AnyCase for db.Expr[V] {
   fn ilike(self, pattern: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} ilike ${pattern}")
+}
+
+// --------------------------------------------------------- JSON and arrays
+
+/// JSON: a column of the type `jsonb`. What it holds is not known by its type, so what is
+/// taken from it is an `Option`, and may be asked again: `e.data.field("plan").field("name")`.
+pub trait Json {
+  /// `->` a name: the value of that field, or null where there is none. JSON's own
+  /// `null` is read as `None` too; `has_key` tells the two apart.
+  fn field(self, name: String) -> db.Expr[Option[json.Value]]
+  /// `->` a number: the item at that place of an array, from 0, or from its end where it is
+  /// negative. Null where there is none.
+  fn item(self, at: Int) -> db.Expr[Option[json.Value]]
+  /// `->>`: the field as text, a string without its quotes. Null where there is none, and
+  /// where it is JSON's `null`.
+  fn field_text(self, name: String) -> db.Expr[Option[String]]
+  /// `?`: whether it is an object with that field, or an array with that string.
+  fn has_key(self, name: String) -> db.Expr[Bool]
+}
+
+// In brackets, since Postgres reads its operators from left to right: `a @> b -> 'c'` is
+// `(a @> b) -> 'c'`. What a name or a place is sent as is said, since `->` takes both.
+impl[V: Nul[json.Value, Never, N], N] Json for db.Expr[V] {
+  fn field(self, name: String) -> db.Expr[Option[json.Value]] = db.expr(t"(${self.sql()} -> cast(${name} as text))")
+  fn item(self, at: Int) -> db.Expr[Option[json.Value]] = db.expr(t"(${self.sql()} -> cast(${at} as integer))")
+  fn field_text(self, name: String) -> db.Expr[Option[String]] = db.expr(t"(${self.sql()} ->> cast(${name} as text))")
+  fn has_key(self, name: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} ? cast(${name} as text)")
+}
+
+/// What may contain another of its type: JSON (`jsonb`), and an array.
+pub trait Container {}
+impl Container for json.Value {}
+impl[T] Container for Array[T] {}
+
+/// JSON or an array beside an operator: an expression, or a value of the program.
+/// Postgres takes the type of an array from the other side. (It could not tell it in the
+/// argument of a function, so an array is no `Arg`.)
+pub trait Operand[V] {
+  /// Its SQL.
+  fn operand(self) -> db.Sql
+}
+
+impl[V] Operand[V] for db.Expr[V] {
+  fn operand(self) -> db.Sql = self.sql()
+}
+
+impl Operand[json.Value] for json.Value {
+  fn operand(self) -> db.Sql = t"cast(${json.write(self)} as jsonb)"
+}
+
+impl[T: Hole[db.Part]] Operand[Array[T]] for Array[T] {
+  fn operand(self) -> db.Sql = t"${self}"
+}
+
+/// JSON, or an array, that another is looked for in.
+pub trait Contains[A] {
+  /// `@>`: whether everything in `other` is in it, `p.tags.contains(["new", "sale"])`. Every
+  /// array contains an empty one.
+  fn contains(self, other: A) -> db.Expr[Bool]
+}
+
+impl[V: Nul[U, Never, N], A: Operand[W], W: Nul[U, Never, M], U: Container, N, M] Contains[A] for db.Expr[V] {
+  fn contains(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} @> ${other.operand()}")
+}
+
+/// An array beside another of the same type.
+pub trait Arrays[A] {
+  /// `<@`: whether all of its items are in `other`. An empty one's are.
+  fn contained_by(self, other: A) -> db.Expr[Bool]
+  /// `&&`: whether at least one of its items is in `other`.
+  fn overlaps(self, other: A) -> db.Expr[Bool]
+}
+
+impl[V: Nul[Array[T], Never, N], A: Operand[W], W: Nul[Array[T], Never, M], T, N, M] Arrays[A] for db.Expr[V] {
+  fn contained_by(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} <@ ${other.operand()}")
+  fn overlaps(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} && ${other.operand()}")
 }
 
 // --------------------------------------------------------------- arithmetic

@@ -64,6 +64,9 @@ struct Invoice derives Table, Row { id: Int }
 @table("ayu_qb_departments")
 struct Department derives Table, Row { id: Int, parent_id: Option[Int], name: String }
 
+@table("ayu_qb_products")
+struct Product derives Table, Row { id: Int, data: json.Value, more: Option[json.Value], tags: Array[String], sizes: Option[Array[Int]] }
+
 struct Line = Order pick(id, total) + Customer pick(email) derives Row
 struct Ordered = Order pick(total) partial
 struct Activity = Customer pick(id) + Ordered derives Row
@@ -79,7 +82,7 @@ fn program(body: &str) -> String {
 fn mistakes_do_not_compile() {
     let of = |returns: &str, query: &str| {
         program(&format!(
-            "fn f(pool: db.Pool[db.Main]) -> Result[{returns}, db.Error] with Db {{\n  let (o, c, i) = (Order.as(\"o\"), Customer.as(\"c\"), Invoice.as(\"i\"))\n  {query}\n}}\npub fn main() {{}}\n"
+            "fn f(pool: db.Pool[db.Main]) -> Result[{returns}, db.Error] with Db {{\n  let (o, c, i, p) = (Order.as(\"o\"), Customer.as(\"c\"), Invoice.as(\"i\"), Product.as(\"p\"))\n  {query}\n}}\npub fn main() {{}}\n"
         ))
     };
     let lines = |query: &str| of("Array[Line]", &format!("{query}.rows(pool)"));
@@ -290,6 +293,38 @@ fn mistakes_do_not_compile() {
             "has no method 'else'",
         ),
         (
+            "a text asked what it contains, as an array is",
+            of(
+                "Array[Int]",
+                "pg.select(c.id).from(c).where(c.plan.contains(\"pro\")).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Operand[_]'",
+        ),
+        (
+            "an array of texts beside one of numbers",
+            of(
+                "Array[Int]",
+                "pg.select(p.id).from(p).where(p.tags.overlaps([1, 2])).rows(pool)",
+            ),
+            "type Array[Int] does not implement trait 'pg.Nul[Array[String], pg.Never, _]'",
+        ),
+        (
+            "a field of what is not JSON",
+            of(
+                "Array[Option[String]]",
+                "pg.select(p.tags.field_text(\"plan\")).from(p).rows(pool)",
+            ),
+            "type Array[String] does not implement trait 'pg.Nul[std/json.Value, pg.Never, _]'",
+        ),
+        (
+            "a field of JSON read as if it were always there",
+            of(
+                "Array[String]",
+                "pg.select(p.data.field_text(\"plan\")).from(p).rows(pool)",
+            ),
+            "found Result[Array[Option[String]], std/db.Error]",
+        ),
+        (
             "a delete from another table's rows by the word of an update",
             changes("pg.delete(o).from(c).where(o.customer_id.same(c.id))"),
             "expected pg.Unbounded[std/db.Main, pg.Updating], found pg.Unbounded[std/db.Main, pg.Deleting]",
@@ -498,6 +533,9 @@ fn statements_run_by_postgres() {
             "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
             "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
             "days 4, hour 2026-12-31T23:00:00Z",
+            "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
+            "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
+            "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
             "by others: noted [(3, Some(\"pro\"), 1)], counted 4 [(1, 3), (2, 3), (3, 3), (4, 1)], nothing [], deleted 1 and 3",
             "undone true, orders 4",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
@@ -625,6 +663,24 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   Ok(())
 }
 
+fn json_and_arrays(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let _ = pool.run(t"create table ayu_qb_products (id bigint primary key, data jsonb not null, more jsonb, tags text[] not null, sizes bigint[])")?
+  let _ = pool.run(t"insert into ayu_qb_products values (1, '{\"plan\": \"pro\", \"of\": [{\"n\": 1}, {\"n\": 2}]}', '{\"plan\": \"pro\"}', '{new,sale}', '{1,2}'), (2, '{\"plan\": null, \"0\": \"zero\"}', null, '{old}', null), (3, '[\"plan\", 7]', '{}', '{}', '{}')")?
+  let p = Product.as("p")
+  let which = fn(e: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db { pg.select(p.id).from(p).where(e).order_by(p.id.asc()).rows(pool) }
+  let all = fn(e: db.Expr[Option[json.Value]]) -> Result[String, db.Error] with Db {
+    Ok(pg.select(e).from(p).order_by(p.id.asc()).rows(pool)?.map(fn(v: Option[json.Value]) -> String { v.map(fn(j: json.Value) -> String { json.write(j) }).unwrap_or("none") }).join(" "))
+  }
+  let plans = pg.select(p.data.field_text("plan")).from(p).order_by(p.id.asc()).rows(pool)?.map(fn(s: Option[String]) -> String { s.unwrap_or("none") }).join(" ")
+  // A name that is a number is a name, and a place is a place.
+  print("json ${all(p.data.field("plan"))?}, text ${plans}, last ${all(p.data.field("of").item(-1).field("n"))?}, named 0 ${all(p.data.field("0"))?}, at 0 ${all(p.data.item(0))?}")
+  let pro = json.parse("{\"plan\": \"pro\"}").unwrap_or(json.Null)
+  print("pro ${which(p.data.field_text("plan").eq(Some("pro")))?} ${which(p.data.contains(pro))?} ${which(p.data.contains(p.more))?}, a key ${which(p.data.has_key("plan"))?}, from the other ${which(p.data.field("plan").contains(p.more.field("plan")))?}")
+  let none: Array[String] = []
+  print("tags all ${which(p.tags.contains(["new", "sale"]))?} ${which(p.tags.contains(["new", "old"]))?} ${which(p.tags.contains(none))?}, within ${which(p.tags.contained_by(["old", "x"]))?}, any ${which(p.tags.overlaps(["new", "old"]))?} ${which(p.tags.overlaps(none))?}, sizes ${which(p.sizes.overlaps([2, 9]))?}")
+  Ok(())
+}
+
 fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   let int = fn(e: db.Expr[Int]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
@@ -719,6 +775,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   let _ = pool.run(t"drop table if exists ayu_qb_orders")?
   let _ = pool.run(t"drop table if exists ayu_qb_customers")?
+  let _ = pool.run(t"drop table if exists ayu_qb_products")?
   let _ = pool.run(t"create table ayu_qb_customers (id bigint generated always as identity primary key, email text not null, plan text not null default 'free')")?
   let _ = pool.run(t"create table ayu_qb_orders (id bigint generated always as identity primary key, customer_id bigint not null references ayu_qb_customers, total bigint not null, note text)")?
 
@@ -853,6 +910,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   windows(pool)?
   operators(pool)?
+  json_and_arrays(pool)?
   by_others(pool)?
   trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
@@ -882,6 +940,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("moved ${moved}, the statement read ${shown(before)}, after it ${shown(after)}")
   let _ = pool.run(t"drop table ayu_qb_orders")?
   let _ = pool.run(t"drop table ayu_qb_customers")?
+  let _ = pool.run(t"drop table ayu_qb_products")?
   Ok(())
 }
 

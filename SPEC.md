@@ -6530,7 +6530,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
-| `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
+| `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run; `--against <program>` replays recorded runs on another version of the program |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [[<name>=]<url>]]...` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu check --costs` | Print which lines copy a whole array or make a check that the compiler could not leave out, and which recursions became loops (§12.7) |
@@ -8216,6 +8216,53 @@ the output differs from line 1
 - *(later)* Searching over many changes (`--find`: which answers make a test fail),
   cancelling the task itself at a call, and replaying past an unmodeled call with an
   answer from a model of the service.
+
+**Regression replay.** `ayu replay <file.ayurec>... --against <program>` replays recorded
+runs of a program on another version of it: the recorded module faithfully, and next to
+it `<program>`, built as `ayu run --record` builds it, as a counterfactual replay with no
+answer changed (`--override` and `--inject` still apply). A recording of production is
+then evidence for a change: each recorded run is the same, or the first place it is not.
+
+```text
+$ ayu replay run.ayurec --against .
+replay of run.ayurec against .
+
+recorded (a faithful replay):
+  | config hello
+  | wrote
+  returned
+
+.:
+  | config hello
+  | wrote
+  returned
+
+the same outcome as recorded
+```
+
+- **What it says**, for each recording: `the same outcome as recorded` (the same output,
+  ending and writes); `the same outcome as recorded, with N of the recorded calls not
+  made` (the new version stopped short of the recording's last calls: it read a file once
+  where the old one read it twice at its end); or how it differs, as a counterfactual
+  replay says it: another output from a line, another ending, writes that wrote something
+  else, or `the run left the recording` at the first call it has no answer for: another
+  call, or the same one asked something else (another query). That is a change of
+  behavior with its place, not necessarily a fault. Calls are matched in order, per task,
+  so a version that leaves out a call in the middle leaves the recording at the next one.
+  With several recordings, a line each and the count; `--json`, one object each, with
+  `against` and `not_made`. It exits with 1 if one recording ends otherwise.
+- **Nothing real is touched.** The new version gets only recorded answers: it reads no
+  file, clock or variable, opens no connection and writes nothing, and a call it makes
+  that the recording has no answer for is not made (above, "The replay never makes a
+  call"). A redacted answer stops it as it stops any replay, unless given with
+  `--override`.
+- **Its report holds recorded data.** What a program printed in the recorded run is shown,
+  and what a write wrote: a report of a production recording is as sensitive as the
+  recording (Secrets, above), and is kept where the recording is. A recording, or a report
+  of one, does not go in a public place, such as a public repository or its CI's logs,
+  unless it was made from test data.
+- *(later)* Matching calls made in another order, and runs whose threads took channels in
+  another order; see §16, "Differential testing on production traffic".
 
 **Omniscient debugging: `ayu why`.** Asked of a recording, `ayu why` answers why a value
 was what it was: the binding that made it, the values, calls and conditions that went into
@@ -10468,9 +10515,10 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   API broke without a major bump).
 - **Change contracts** live in a file per pull request, reviewed by a person (code
   owners), not in the source, so that a model cannot loosen them to pass.
-- **Regression replay** (§7.1, §12.8): `ayu replay <recording> --against <new version>`
-  runs the new code on the recorded capability calls and stops where they diverge; that
-  report is the diff of functions with capabilities.
+- **Regression replay, the rest** (§12.8 has `ayu replay --against`): matching calls that
+  a new version makes in another order, or between threads that took channels in another
+  order, rather than stopping there; and its report beside `ayu diff`'s, as the diff of
+  functions with capabilities.
 - **Property tests from contracts**: inputs that meet `requires`, checked against
   `ensures`, for the goals the verifier could not prove.
 - **`Trusted` in verification results**, saying which proofs rely on a trusted contract

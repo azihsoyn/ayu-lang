@@ -3275,6 +3275,21 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     inputs: 'last': different for b = "a ".to_bytes(): ...
     inputs: 1 the same, 1 different, 0 not run
     ```
+
+    With `--from=<program>` (any number of them), each is also run on the arguments it was
+    called with in the tests of those programs, the inputs a real use gives. The tests of each
+    program are run once with the new version, each such function first giving the host the
+    arguments of its call as a program writes them (`Arbitrary`'s `written`): at most 16 calls
+    of a function in each run, of 2000 characters at most, and 50 different calls of each in
+    all. Each call is then a test that the two versions give the same for it, and the first
+    that differs is shown. Only these runs record: `ayu test` and `ayu run` give no function
+    anything to record with, and a program that does not use the function is not run. A
+    program that does not compile is printed so (`inputs: not recorded from ...`).
+
+    ```text
+    inputs: 'fee': the same on 100 inputs
+    inputs: 'fee': different for recorded x = 1000: ...
+    ```
 - **API compatibility.** `ayu compat [<old-rev> [<new-rev>]] [<program>]` says whether the
   public API (the main package's `pub` items) still serves the callers written against an
   old version, and which version bump the changes need. Where `ayu diff` asks whether
@@ -3334,12 +3349,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   benchmarks, CI writes what the change does into the run's summary, as evidence for the
   review (`.github/workflows/certificate.yml`): for each package changed, `ayu compat` and
   `ayu diff --inputs` against where the branch left main, with the functions in the changed
-  lines first; the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
+  lines first and the inputs recorded from the tests of the programs below
+  (`--from`); the examples, the tour, `x/` and `selfhost/` run and tested by the compiler before
   the change and the one after it, with what one prints or a test's result that changed,
   and each test's `work` (the instructions it ran, the same at each run, where a time is
   not) before and after (`tools/certificate/programs.py`); and `bench/`'s programs built
   before and after the change and run in turn (`ayu-bench --save` and `--compare`). It
-  reports and fails nothing. Inputs recorded from real runs, beside the generated ones,
+  reports and fails nothing. Inputs recorded from production runs, beside those from tests,
   are to come.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
   fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
@@ -6500,7 +6516,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows, the directories `[fs]` allows (§12.5), and the endpoints the program makes (§10.6) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu screens <program> [--depth N] [--text S]... [-o <dir>]` | The pages a web app reaches from its start, with the steps to each (§10.4): `<dir>/index.html`, a catalog, and `<dir>/screens.txt`, to compare between versions |
-| `ayu diff <old-rev> [<new-rev>] [--json] [--all] [--inputs]` | How each function's behavior changed, proved with Z3; `--inputs` runs those not compared on generated inputs (§7.1) |
+| `ayu diff <old-rev> [<new-rev>] [--json] [--all] [--inputs [--from=<program>]...]` | How each function's behavior changed, proved with Z3; `--inputs` runs those not compared on generated inputs, and on the arguments recorded from the tests of each `--from` program (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]] [--trace[=<file>]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |

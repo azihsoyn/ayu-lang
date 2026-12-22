@@ -40,7 +40,24 @@ pub struct Generated {
     /// The test runs once (`gen_once`): it measures `cost`.
     pub once: bool,
     text: Vec<char>,
+    /// The calls whose arguments were recorded (`gen_record`, which `ayu
+    /// diff --inputs --from` puts in the functions it compares): each the
+    /// function's number, then each argument as a program writes it.
+    pub recorded: Vec<Vec<String>>,
+    /// The call being recorded, and its argument being written.
+    call: Vec<String>,
+    arg: String,
+    /// How many calls of each function were asked to be recorded.
+    asked: std::collections::HashMap<i64, u32>,
 }
+
+/// The most calls of one function a run records: a function called in a
+/// loop gives its first ones.
+pub const RECORDED_PER_RUN: u32 = 16;
+
+/// The longest text of one recorded call's arguments; a longer call is left
+/// out.
+pub const RECORDED_TEXT: usize = 2000;
 
 impl Generated {
     pub(super) fn new(given: Option<Arc<Choices>>) -> Generated {
@@ -121,6 +138,43 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                 g.inputs.push(text.into_iter().collect());
             } else {
                 g.text.push(char::from_u32(c as u32).unwrap_or('\u{fffd}'));
+            }
+            Ok(())
+        })
+        .map_err(e)?;
+    // Recording the arguments of calls, in any test (`ayu diff --inputs
+    // --from`): whether one more call of function `f` is wanted, then its
+    // number and arguments, a character at a time.
+    linker
+        .func_wrap(
+            m,
+            "gen_recording",
+            |mut caller: Caller<'_, Host>, f: i64| {
+                let asked = caller.data_mut().inputs.asked.entry(f).or_insert(0);
+                *asked += 1;
+                Ok((*asked <= RECORDED_PER_RUN) as i32)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "gen_recorded", |mut caller: Caller<'_, Host>, c: i64| {
+            let g = &mut caller.data_mut().inputs;
+            match c {
+                // An argument ends.
+                -1 => {
+                    let arg = std::mem::take(&mut g.arg);
+                    g.call.push(arg);
+                }
+                // The call ends.
+                -2 => {
+                    let call = std::mem::take(&mut g.call);
+                    if call.iter().map(String::len).sum::<usize>() <= RECORDED_TEXT {
+                        g.recorded.push(call);
+                    }
+                }
+                // Past the longest kept, the call is left out anyway.
+                _ if g.arg.len() > RECORDED_TEXT => {}
+                c => g.arg.push(char::from_u32(c as u32).unwrap_or('\u{fffd}')),
             }
             Ok(())
         })

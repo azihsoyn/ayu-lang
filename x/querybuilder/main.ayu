@@ -608,3 +608,28 @@ test "where the nulls are, and different values" {
   assert(written(all.union(all).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).sql()).ends_with(" order by 2 desc nulls last, 1"))
   assert_eq(written(pg.count_distinct(o.customer_id).filter(o.total.gt(1)).sql()), "count(distinct o.customer_id) filter (where o.total > $1) [1]")
 }
+
+test "case" {
+  let o = Order.as("o")
+  let size: db.Expr[String] = pg.case()
+    .when(o.total.ge(1000), then: "big")
+    .when(o.total.ge(100), then: "middle")
+    .else("small")
+  assert_eq(
+    written(size.sql())
+    "case when o.total >= $1 then cast($2 as text) when o.total >= $3 then cast($4 as text) else cast($5 as text) end [1000, 'big', 100, 'middle', 'small']"
+  )
+  // Null where none holds, and where one of them may be.
+  let big: db.Expr[Option[Int]] = pg.case().when(o.total.gt(1), then: o.total).end()
+  assert_eq(written(big.sql()), "case when o.total > $1 then o.total end [1]")
+  let note: db.Expr[Option[String]] = pg.case().when(o.total.gt(1), then: o.note).else("")
+  assert_eq(written(note.sql()), "case when o.total > $1 then o.note else cast($2 as text) end [1, '']")
+  let last: db.Expr[Option[String]] = pg.case().when(o.total.gt(1), then: "").else(o.note)
+  assert_eq(written(last.sql()), "case when o.total > $1 then cast($2 as text) else o.note end [1, '']")
+  // One in another, and in what else takes an expression.
+  let nested = pg.case().when(o.total.gt(1), then: pg.case().when(o.id.eq(1), then: 1).else(2)).else(3)
+  assert_eq(
+    written(pg.sum(nested + pg.value(4)).sql())
+    "sum((case when o.total > $1 then case when o.id = $2 then cast($3 as bigint) else cast($4 as bigint) end else cast($5 as bigint) end + cast($6 as bigint))) [1, 1, 1, 2, 3, 4]"
+  )
+}

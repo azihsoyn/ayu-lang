@@ -265,6 +265,30 @@ fn mistakes_do_not_compile() {
             "Option[String]",
         ),
         (
+            "a case whose values are of two types",
+            of(
+                "Array[String]",
+                "pg.select(pg.case().when(o.id.eq(1), then: \"one\").else(2)).from(o).rows(pool)",
+            ),
+            "does not implement trait 'pg.Nul[String",
+        ),
+        (
+            "a case without an else read as never null",
+            of(
+                "Array[String]",
+                "pg.select(pg.case().when(o.id.eq(1), then: \"one\").end()).from(o).rows(pool)",
+            ),
+            "Option[String]",
+        ),
+        (
+            "a case of no condition",
+            of(
+                "Array[Int]",
+                "pg.select(pg.case().else(1)).from(o).rows(pool)",
+            ),
+            "has no method 'else'",
+        ),
+        (
             "queries of other rows put together",
             of(
                 "Array[Int]",
@@ -451,6 +475,7 @@ fn statements_run_by_postgres() {
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
             "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
             "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
             "days 4, hour 2026-12-31T23:00:00Z",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
@@ -469,6 +494,7 @@ fn statements_run_by_postgres() {
 const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Decimal] }
 struct Plan = Customer pick(plan) derives Row
 struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: Option[Int] }
+struct Sized derives Row { size: String }
 struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 struct Branch derives Row { id: Int, parent_id: Option[Int], name: String }
@@ -595,6 +621,16 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let before = firsts(some.order_by(o.note.asc().nulls_first()).order_by(o.id.asc()).rows(pool)?)
   let both = firsts(some.where(o.id.le(2)).union(some.where(o.id.gt(2))).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).rows(pool)?)
   print("nulls last ${last}, first ${before}, of two queries ${both}, customers ${pg.select(pg.count_distinct(o.customer_id)).from(o).one(pool)?}")
+  let size = pg.case().when(o.total.ge(40), then: "big").when(o.total.ge(10), then: "middle").else("small")
+  let sizes = per_order(pool, size, fn(s) { s })?
+  // Numbers and nothing else, which Postgres takes for text when it is not told.
+  let rank = pg.case().when(o.total.ge(40), then: 0).else(1)
+  let ranked = pg.select((o.id, rank)).from(o).order_by(rank.asc()).order_by(o.id.asc()).rows(pool)?
+  let many = pg.select(pg.sum(rank)).from(o).one(pool)?.unwrap_or(Decimal.from(0))
+  let only = per_order(pool, pg.case().when(o.total.ge(20), then: o.total).end(), fn(n) { n.map(fn(n: Int) -> String { "${n}" }).unwrap_or("none") })?
+  let sized = pg.select(Sized.columns(size: size)).from(o).as("sized")
+  let of_each = pg.select((sized.size, pg.count())).from(sized).group_by(sized.size).order_by(sized.size.asc()).rows(pool)?
+  print("case ${sizes}, first ${ranked}, not big ${many}, without else ${only}, of each ${of_each}")
   match (Date.parse("2026-12-31"), Time.parse_rfc3339("2026-12-31T23:30:00Z"), Decimal.parse("2.50")) {
     (Ok(day), Ok(at), Some(d)) => {
       let one = o.id.eq(1)

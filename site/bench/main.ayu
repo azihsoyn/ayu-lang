@@ -193,10 +193,10 @@ pub fn unit(b: Benchmark) -> String = if b.bytes.is_some() { "MB/s" } else { "ms
 // `x` with the decimals its size leaves worth reading: 812, 46.1, 3.25.
 pub fn short(x: Float) -> String = if x >= 100.0 { x.to_fixed(0) } else if x >= 10.0 { x.to_fixed(1) } else { x.to_fixed(2) }
 
-// The largest amount among all that were measured, hidden ones too, so that
-// hiding one leaves the other bars as long as they were.
-fn longest(b: Benchmark) -> Float = b.times.fold(0.0, fn(most: Float, t: Timed) -> Float {
-  match time_of(b, t.entrant) {
+// The largest amount among `entrants`, the ones shown: hiding one that takes a
+// hundred times as long as the others makes their bars long enough to compare.
+fn longest(b: Benchmark, entrants: Array[Entrant]) -> Float = entrants.fold(0.0, fn(most: Float, e: Entrant) -> Float {
+  match time_of(b, e.id) {
     Some(ns) if amount(b, ns) > most => amount(b, ns)
     _ => most
   }
@@ -232,6 +232,16 @@ fn group_name(group: String) -> String = match group {
   "read" => "Reading"
   "write" => "Writing"
   g => g
+}
+
+// `text` with what is between backticks as code, as in README's tables, which
+// have the same texts. One backtick too many is shown as it is.
+fn coded(text: String) -> html.Html[Msg] {
+  let pieces = text.split("`")
+  if pieces.len() % 2 == 0 { return html.text(text) }
+  html.span([], pieces.enumerate().map(fn(p: (Int, String)) -> html.Html[Msg] {
+    if p.0 % 2 == 1 { html.el("code", [], [html.text(p.1)]) } else { html.text(p.1) }
+  }))
 }
 
 fn groups(r: Report) -> Array[String] = r.benchmarks.fold([], fn(seen: Array[String], b: Benchmark) -> Array[String] {
@@ -308,30 +318,30 @@ fn bars(b: Board, r: Report) -> html.Html[Msg] =
   <div>
     $for g in groups(r) {
       <section>
-        <h2>${group_name(g)}</h2>
+        $if groups(r).len() > 1 { <h2>${group_name(g)}</h2> }
         <div class="ayu-bench-cards">
           $for m in r.benchmarks.filter(fn(m: Benchmark) -> Bool { m.group == g }) { ${card(m, seen(b, r))} }
         </div>
       </section>
     }
-    <p class="ayu-bench-hint">Each chart has a scale of its own, from 0 to the fastest one measured.</p>
+    <p class="ayu-bench-hint">Each chart has a scale of its own, from 0 to the longest bar shown.</p>
   </div>
 
 fn card(m: Benchmark, entrants: Array[Entrant]) -> html.Html[Msg] =
   <figure>
-    <figcaption><b>${m.name}</b> ${m.what}<span class="ayu-bench-unit">${unit(m)}, ${if m.bytes.is_some() { "longer" } else { "shorter" }} is better</span></figcaption>
+    <figcaption><b>${m.name}</b> ${coded(m.what)}<span class="ayu-bench-unit">${unit(m)}, ${if m.bytes.is_some() { "longer" } else { "shorter" }} is better</span></figcaption>
     $for e in entrants {
       $match time_of(m, e.id) {
         Some(ns) => <div class="ayu-bench-row" tabindex="0">
           <span class="ayu-bench-name">${e.name}$if has_note(m, e) { <span title="Not measured alike: see the notes below">*</span> }</span>
-          <span class="ayu-bench-track"><span class=${if e.id == "ayu" { "ayu-bench-bar ayu-bench-ours" } else { "ayu-bench-bar" }} style=${"width:${(amount(m, ns) / longest(m) * 80.0).to_fixed(1)}%"}></span><span class="ayu-bench-value">${short(amount(m, ns))}</span></span>
+          <span class="ayu-bench-track"><span class=${if e.id == "ayu" { "ayu-bench-bar ayu-bench-ours" } else { "ayu-bench-bar" }} style=${"width:${(amount(m, ns) / longest(m, entrants) * 80.0).to_fixed(1)}%"}></span><span class="ayu-bench-value">${short(amount(m, ns))}</span></span>
           <span class="ayu-bench-tip"><b>${short(amount(m, ns))} ${unit(m)}</b> ${e.name}, ${(ns / 1000000.0).to_fixed(2)} ms a run (median)</span>
         </div>
         None => <div class="ayu-bench-row"><span class="ayu-bench-name">${e.name}</span><span class="ayu-bench-track ayu-bench-none">not measured</span></div>
       }
     }
     $match m.note {
-      Some(n) => <p class="ayu-bench-hint">${n}</p>
+      Some(n) => <p class="ayu-bench-hint">${coded(n)}</p>
       None => {}
     }
   </figure>
@@ -369,7 +379,7 @@ fn versus(b: Board, r: Report) -> html.Html[Msg] {
       }
     }
     $for e in r.entrants.filter(fn(e: Entrant) -> Bool { e.note.is_some() && (e.id == b.left || e.id == b.right) }) {
-      <p class="ayu-bench-hint">Not measured alike. ${e.name}${remark(e)}</p>
+      <p class="ayu-bench-hint">Not measured alike. ${e.name}${coded(remark(e))}</p>
     }
     <p class="ayu-bench-hint">The middle is the same speed. The scale is logarithmic: 2× to one side is as long as 2× to the other.</p>
   </figure>
@@ -389,7 +399,7 @@ fn against(m: Benchmark, x: Float, most: Float, left: String, right: String) -> 
       <span class=${"ayu-bench-lead ayu-bench-" + side} style=${"width:${width}%"}></span>
       <span class=${"ayu-bench-value ayu-bench-" + side} style=${if x >= 1.0 { "left:calc(50% + ${width}% + 6px)" } else { "right:calc(50% + ${width}% + 6px)" }}>${lead(x)}</span>
     </span>
-    <span class="ayu-bench-tip"><b>${says}</b> ${m.what}</span>
+    <span class="ayu-bench-tip"><b>${says}</b> ${coded(m.what)}</span>
   </div>
 }
 
@@ -419,7 +429,7 @@ fn numbers(b: Board, r: Report) -> html.Html[Msg] {
     <tbody>
       $for m in r.benchmarks {
         <tr>
-          <td>${m.name}: ${m.what}$if !alike(b, r) { <span> (${unit(m)})</span> }</td>
+          <td>${m.name}: ${coded(m.what)}$if !alike(b, r) { <span> (${unit(m)})</span> }</td>
           $for e in entrants {
             <td>$match time_of(m, e.id) {
                 Some(ns) if is_bold(m, ns, entrants) => <b>${cell(m, ns, timed)}</b>
@@ -448,13 +458,13 @@ fn conditions(r: Report) -> html.Html[Msg] =
     <p>${r.machine.cpu.model} (${r.machine.cpu.arch}, ${r.machine.cpu.cores} cores), ${r.machine.os}, on ${r.date}, at commit <a href=${"https://github.com/azihsoyn/ayu-lang/commit/${r.commit}"}>${r.commit.substring(0, 8)}</a>$if r.uncommitted_changes { <span> with uncommitted changes</span> }. Each number is the median of ${r.rounds} rounds of ${r.runs} runs.</p>
     <ul>
       $for e in r.entrants {
-        <li><a href=${"https://github.com/azihsoyn/ayu-lang/tree/main/${e.source}"}>${title(e)}</a>${remark(e)}</li>
+        <li><a href=${"https://github.com/azihsoyn/ayu-lang/tree/main/${e.source}"}>${title(e)}</a>${coded(remark(e))}</li>
       }
     </ul>
     $for m in r.benchmarks {
       $for t in m.times {
         $match t.note {
-          Some(n) => <p>${m.name}, ${name_of(r, t.entrant)}: ${n}</p>
+          Some(n) => <p>${m.name}, ${name_of(r, t.entrant)}: ${coded(n)}</p>
           None => {}
         }
       }
@@ -580,12 +590,30 @@ test "picking the other side's entrant swaps the two" {
   assert_eq((b.left, b.right), ("b", "a"))
 }
 
-test "hiding an entrant leaves the other bars as long as they were" {
+test "hiding an entrant gives the others the whole length" {
+  assert(html.render(view(opened())).contains("width:40.0%"))
   let b = update(opened(), Toggle("a")).0
   let shown = html.render(view(b))
-  assert(!shown.contains("ayu-bench-ours"))
-  assert(shown.contains("width:40.0%"))
+  assert(!shown.contains("width:40.0%"))
+  assert(shown.contains("width:80.0%"))
   assert_eq(update(b, Toggle("a")).0.hidden, [])
+}
+
+test "a heading for each group, and none where there is one" {
+  assert(!html.render(view(opened())).contains("Reading"))
+  let r = sample()
+  let r = r.with_benchmarks(r.benchmarks.push(measure("five", [timed("a", 1000000.0)]).with_group("write")))
+  let page = html.render(view(update(opened(), Heard(Measured(file: "new.json", report: r))).0))
+  assert(page.contains("<h2>Reading</h2>"))
+  assert(page.contains("<h2>Writing</h2>"))
+}
+
+test "what is between backticks is code, and stays text" {
+  assert_eq(
+    html.render(coded(": errors passed up with `<?>`, all"))
+    "<span>: errors passed up with <code>&lt;?&gt;</code>, all</span>"
+  )
+  assert_eq(html.render(coded("one ` alone")), "one ` alone")
 }
 
 test "what was not measured is said, in the notes" {

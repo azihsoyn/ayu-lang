@@ -333,6 +333,22 @@ pg.with_recursive(tree, first.union_all(next))
 // ... cycle "id" set "is_cycle" using "path" select ... where not ("tree"."is_cycle")
 ```
 
+The rows of such a query are in no order that can be relied on. `search` adds a column to
+order them by, as they are on a walk down the tree: `depth first`, each department before
+those under it, or `breadth first`, each level before the next:
+
+```ayu fragment
+let place = pg.search_mark(tree.id, "place")
+pg.with_recursive(tree, first.union_all(next))
+  .search_depth_first_by(tree.name, set: place)
+  .select(tree.name)
+  .from(tree)
+  .order_by(place.asc())
+// ... search depth first by "name" set "place" select ... order by "tree"."place"
+```
+
+`cycle` may follow it.
+
 `with` and `with_recursive` follow each other, in any order: SQL says `recursive` once, for
 them all. A table's own struct, which derives `Table`, has the table's `as`; a query of its
 rows needs a struct that derives `Row` alone.
@@ -371,13 +387,28 @@ pg.sum(o.total).over(by_id)                                                  // 
 pg.avg(o.total).over(by_id.rows_between(pg.preceding(6), pg.current_row()))  // of seven rows
 pg.lag(o.total).over(by_id)                                                  // the row before's
 pg.lag((o.total, 1, 0)).over(by_id)                                          // 0 where there is none
+
+// The mean of the customer's other orders.
+let others = pg.partition_by(o.customer_id)
+  .rows_between(pg.unbounded_preceding(), pg.unbounded_following())
+  .exclude_current_row()
+pg.avg(o.total).over(others)
 ```
 
 They are all that Postgres has: `row_number`, `rank`, `dense_rank`, `percent_rank`,
 `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value` and `nth_value`. One
 without its `over` does not compile. `pg.window()` is every row of the query, and a frame
-is `rows_between`, `range_between` or `groups_between`. What `lag` and `lead` give is an
+is `rows_between`, `range_between` or `groups_between`, without some of its rows by
+`exclude_current_row`, `exclude_group` or `exclude_ties`. What `lag` and `lead` give is an
 `Option`, unless they are told what it is where there is no such row.
+
+**An aggregate of some rows** says which by `filter`, beside others that are of them all,
+with a window or without one:
+
+```ayu fragment
+pg.select((o.customer_id, pg.count(), pg.count().filter(o.total.gt(100)))).from(o).group_by(o.customer_id)
+// count(*) filter (where "o"."total" > $1)
+```
 
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:

@@ -850,6 +850,21 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     if replay.is_some() {
         import_count += 4;
     }
+    // A recording build tells the recorder when a call whose value becomes
+    // a `Secret` or a `PII` starts and ends, `ayu:replay.seal(1)` and
+    // `seal(0)`: what is answered in between is sealed (see
+    // [`crate::sealed`]). A program that makes neither imports nothing.
+    let sealed_calls = if options.record {
+        crate::sealed::calls(program)
+    } else {
+        std::collections::HashSet::new()
+    };
+    let seal = (!sealed_calls.is_empty()).then(|| {
+        let hook = add_type(&mut types, &[Types::BOOL], Types::UNIT);
+        imports.import(REPLAY_MODULE, "seal", EntityType::Function(hook));
+        import_count += 1;
+        (import_count - 1, &sealed_calls)
+    });
 
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
     // per function instance.
@@ -1239,6 +1254,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         ret: Types::UNIT,
         sched,
         replay,
+        seal,
         bench,
         debug,
         hash_seed,
@@ -5520,6 +5536,9 @@ struct Ctx<'a> {
     sched: Option<SchedImports>,
     /// The record and replay hooks, in recording builds with threads.
     replay: Option<ReplayImports>,
+    /// In a recording build that makes a `Secret` or a `PII`: the import
+    /// `ayu:replay.seal`, and the calls it surrounds (see [`crate::sealed`]).
+    seal: Option<(u32, &'a std::collections::HashSet<crate::error::Span>)>,
     /// What `measure` uses, in a module with a `bench` block.
     bench: Option<BenchGen>,
     /// The global `ayu_debug`, in a module that reads it.
@@ -8399,6 +8418,17 @@ impl Ctx<'_> {
     /// Emits `e`, with the `ayu why` hooks that follow it: the binding of
     /// an assignment, and a call of the standard library or a builtin.
     fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        if let Some((seal, calls)) = self.seal
+            && matches!(e.kind, TExprKind::Call(Callee::Func(_), _))
+            && calls.contains(&e.span)
+        {
+            s.i32_const(1);
+            s.call(seal);
+            self.marked(s, e.span, |s| self.expr_told(s, e));
+            s.i32_const(0);
+            s.call(seal);
+            return;
+        }
         self.marked(s, e.span, |s| self.expr_told(s, e));
     }
 

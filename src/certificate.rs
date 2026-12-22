@@ -446,13 +446,23 @@ fn summary(r: &Value) -> (bool, String) {
         _ => 0,
     };
     if matches!(r.get("same"), Some(Value::Bool(true))) {
-        return match num(r.get("not_made")) {
-            0 => (true, "the same outcome as recorded".to_string()),
-            n => (
-                true,
-                format!("the same outcome as recorded, with {n} of the recorded calls not made"),
-            ),
-        };
+        let mut how = Vec::new();
+        match num(r.get("not_made")) {
+            0 => {}
+            n => how.push(format!("{n} of the recorded calls not made")),
+        }
+        match num(r.get("reordered")) {
+            0 => {}
+            n => how.push(format!("{n} made in another order")),
+        }
+        return (
+            true,
+            if how.is_empty() {
+                "the same outcome as recorded".to_string()
+            } else {
+                format!("the same outcome as recorded, with {}", how.join(" and "))
+            },
+        );
     }
     let lines = |k: &str| match r.get(k).and_then(|e| e.get("output")) {
         Some(Value::Arr(xs)) => xs.iter().map(Value::render).collect(),
@@ -481,6 +491,12 @@ fn summary(r: &Value) -> (bool, String) {
         && !w.is_empty()
     {
         parts.push(format!("{} write(s) differ", w.len()));
+    }
+    match num(r.get("kept_not_made")) {
+        0 => {}
+        n => parts.push(format!(
+            "{n} recorded write(s) or other call(s) that keep their order not made"
+        )),
     }
     if parts.is_empty() {
         parts.push("it differs".to_string());

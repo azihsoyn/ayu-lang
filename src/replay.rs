@@ -470,6 +470,65 @@ pub struct Seen {
     pub unmodeled: Option<String>,
     /// Writes that wrote something other than what was recorded.
     pub writes: Vec<Wrote>,
+    /// In a replay matched by content ([`Replay::match_by_content`]): the
+    /// recorded reads, clocks and random numbers passed over, as the run
+    /// made a call that keeps its order after them without making them;
+    /// and the calls answered by a recorded one other than the next.
+    pub passed_over: usize,
+    pub reordered: usize,
+}
+
+/// How a replay matched by content takes a recorded call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// A read that changes nothing outside: answered by a recorded call of
+    /// its name and arguments, in any order, but not past a call that
+    /// keeps its order (a write may change what it reads).
+    Free,
+    /// A clock or a random number: the next recorded one of its name, so
+    /// the values come in their recorded order, whatever else is made.
+    ByKind,
+    /// Everything else (writes, connections, transactions, log lines): in
+    /// its recorded order, as what it does outside depends on it.
+    Kept,
+}
+
+/// How a call of `name` is matched (see [`Order`]).
+pub fn order_of(name: &str) -> Order {
+    match name {
+        "fs.read" | "fs.exists" | "fs.stat" | "fs.list" | "fs.local_zone" | "env.lookup"
+        | "env.list" | "env.arg" | "env.arg_count" | "db.query" => Order::Free,
+        "clock.now" | "clock.monotonic" | "clock.unique" | "random.bits" | "random.secure" => {
+            Order::ByKind
+        }
+        _ => Order::Kept,
+    }
+}
+
+/// Which recorded call of a thread's `q` answers a call of `call`, asked
+/// `asked`, in a replay matched by content: its index, and how many calls
+/// before it are passed over (a call that keeps its order passes over the
+/// reads, clocks and random numbers recorded before it). Where none fits,
+/// the first, which the caller finds is another call.
+fn matched(q: &VecDeque<Call>, call: &str, asked: &Asked) -> (usize, usize) {
+    let kept = q
+        .iter()
+        .position(|c| order_of(&c.name) == Order::Kept)
+        .unwrap_or(q.len());
+    let same_args = |c: &Call| c.asked.as_ref().is_none_or(|a| a.args == asked.args);
+    match order_of(call) {
+        Order::Free => q
+            .iter()
+            .take(kept)
+            .position(|c| c.name == call && same_args(c))
+            .map_or((0, 0), |i| (i, 0)),
+        Order::ByKind => q
+            .iter()
+            .position(|c| c.name == call)
+            .map_or((0, 0), |i| (i, 0)),
+        Order::Kept if kept < q.len() => (kept, kept),
+        Order::Kept => (0, 0),
+    }
 }
 
 /// A write that wrote something else: the recorded answer was kept.
@@ -691,6 +750,8 @@ struct Counterfactual {
     changes: HashMap<usize, Outcome>,
     seen: Mutex<Seen>,
     out: Option<Mutex<Out>>,
+    /// Calls are matched by content, not only in order (see [`Order`]).
+    by_content: bool,
 }
 
 /// What remains to be replayed.
@@ -755,9 +816,22 @@ impl Replay {
                 changes,
                 seen: Mutex::default(),
                 out,
+                by_content: false,
             }));
         }
         Ok(())
+    }
+
+    /// Makes this counterfactual replay match the calls of another build by
+    /// content (SPEC §12.8, "Regression replay"): a read is answered by a
+    /// recorded one of its name and arguments wherever it is before the
+    /// next call that keeps its order, a clock or a random number by the
+    /// next one of its kind, and the rest in order (see [`Order`]). A
+    /// faithful replay, and one of the recorded build, stay in order.
+    pub fn match_by_content(&mut self) {
+        if let Mode::Replay(Playback { cf: Some(cf), .. }) = &mut self.mode {
+            cf.by_content = true;
+        }
     }
 
     /// What a counterfactual replay saw.
@@ -1279,11 +1353,23 @@ impl Replay {
                 None => Turn::Over,
             }
         })?;
-        let recorded = s
-            .calls
-            .get_mut(thread)
-            .and_then(|q| q.pop_front())
-            .expect("its turn");
+        let by_content = p.cf.as_ref().is_some_and(|cf| cf.by_content);
+        let q = s.calls.get_mut(thread).expect("its turn");
+        let recorded = if by_content {
+            let (i, passed) = matched(q, call, asked);
+            if let Some(cf) = &p.cf {
+                let mut seen = cf.seen.lock().unwrap();
+                seen.passed_over += passed;
+                if i > passed {
+                    seen.reordered += 1;
+                }
+            }
+            q.drain(..passed);
+            q.remove(i - passed)
+        } else {
+            q.pop_front()
+        }
+        .expect("its turn");
         drop(s);
         let now = shown_call(call, Some(asked));
         let other_args = recorded

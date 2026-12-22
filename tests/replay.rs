@@ -704,6 +704,92 @@ fn standard_error_is_recorded_and_replayed() {
 
 /// A new version of the program, replayed on a recorded run of the old one
 /// (`--against`): it gets the recorded answers and touches nothing real.
+/// Reads `a.txt` twice and `b.txt` once, then writes `out.txt`.
+const READS: &str = r#"
+fn load(path: String) -> String with Fs {
+  match read_file(path) {
+    Ok(text) => text
+    Err(e) => "unreadable: ${e}"
+  }
+}
+
+pub fn main() with Stdio, Fs {
+  let a = load("a.txt")
+  let b = load("b.txt")
+  let again = load("a.txt")
+  print("${a} ${b} ${again}")
+  match write_file("out.txt", a + b) {
+    Ok(_) => print("wrote")
+    Err(e) => print("write failed: ${e}")
+  }
+}
+"#;
+
+/// Another build is replayed with its calls matched by content: reads in
+/// another order, or fewer of them, are answered; a read moved past a
+/// write is not, as the write may change what it reads.
+#[test]
+fn a_new_version_may_read_in_another_order_but_not_past_a_write() {
+    let dir = Dir::new("matched");
+    let program = dir.write("reads.ayu", READS);
+    dir.write("a.txt", "A");
+    dir.write("b.txt", "B");
+    let (ok, _, err) = dir.ayu(&["run", &program, "--record=run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    std::fs::remove_file(dir.0.join("out.txt")).unwrap();
+    let against = |name: &str, src: &str| -> (bool, String) {
+        let p = dir.write(name, src);
+        let (ok, out, err) = dir.ayu(&["replay", "run.ayurec", "--against", &p], &[]);
+        (ok, format!("{out}{err}"))
+    };
+
+    // `a.txt` read once, as a cache would: one recorded read not made.
+    let (ok, report) = against(
+        "cached.ayu",
+        &READS.replace("let again = load(\"a.txt\")", "let again = a"),
+    );
+    assert!(ok, "{report}");
+    assert!(
+        report.ends_with("the same outcome as recorded, with 1 of the recorded calls not made\n"),
+        "{report}"
+    );
+
+    // `b.txt` read first.
+    let (ok, report) = against(
+        "swapped.ayu",
+        &READS.replace(
+            "  let a = load(\"a.txt\")\n  let b = load(\"b.txt\")",
+            "  let b = load(\"b.txt\")\n  let a = load(\"a.txt\")",
+        ),
+    );
+    assert!(ok, "{report}");
+    assert!(
+        report.ends_with("the same outcome as recorded, with 1 made in another order\n"),
+        "{report}"
+    );
+
+    // `a.txt` read again after the write: the recording has no answer
+    // there, and no file is written.
+    let moved = READS
+        .replace("  let again = load(\"a.txt\")\n", "")
+        .replace("  print(\"${a} ${b} ${again}\")\n", "")
+        .replace(
+            "    Err(e) => print(\"write failed: ${e}\")\n  }\n",
+            "    Err(e) => print(\"write failed: ${e}\")\n  }\n  let again = load(\"a.txt\")\n  print(\"${a} ${b} ${again}\")\n",
+        );
+    let (ok, report) = against("moved.ayu", &moved);
+    assert!(!ok, "{report}");
+    assert!(
+        report.contains("the run left the recording (an unmodeled call)"),
+        "{report}"
+    );
+    assert!(!dir.0.join("out.txt").exists());
+
+    // The recorded build itself is still replayed in order: exactly.
+    let (ok, out, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(ok, "{out}{err}");
+}
+
 #[test]
 fn a_new_version_is_replayed_on_a_recorded_run() {
     let dir = Dir::new("against");
@@ -742,7 +828,8 @@ fn a_new_version_is_replayed_on_a_recorded_run() {
         "{report}"
     );
 
-    // The last call left out: the same outcome, one recorded call not made.
+    // The write left out: the same output, but what the run did outside
+    // changed, so it differs.
     let (ok, report) = against(
         "no_copy.ayu",
         &CONFIG.replace(
@@ -750,9 +837,9 @@ fn a_new_version_is_replayed_on_a_recorded_run() {
             "print(\"wrote\")",
         ),
     );
-    assert!(ok, "{report}");
+    assert!(!ok, "{report}");
     assert!(
-        report.ends_with("the same outcome as recorded, with 1 of the recorded calls not made\n"),
+        report.ends_with("1 recorded write(s) or other call(s) that keep their order not made\n"),
         "{report}"
     );
 
@@ -791,5 +878,8 @@ fn a_new_version_is_replayed_on_a_recorded_run() {
         "{out}"
     );
     let json = dir.ok(&["replay", "run.ayurec", "--against", &refactored, "--json"]);
-    assert!(json.contains(r#""not_made":0,"same":true"#), "{json}");
+    assert!(
+        json.contains(r#""not_made":0,"reordered":0,"kept_not_made":0,"same":true"#),
+        "{json}"
+    );
 }

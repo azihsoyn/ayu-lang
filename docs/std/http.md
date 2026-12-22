@@ -2346,6 +2346,24 @@ A handler's failure: the status (`404`) and words for the one who asked
 (`"there is no todo 9"`), which are sent to them, so they say nothing
 that is not theirs to know.
 
+### join
+
+```ayu fragment
+fn http.join[T](task: Task[Result[T, http.Error]]) -> Result[T, http.Error]
+```
+
+Waits for a task that asks a server (`spawn browser.call(...)`, or a
+function of yours) and gives what it gave. `task.join()` puts that in a
+`Result` of its own, `Err` when the task that waits is cancelled; here
+that is an `Error` of status 0, as a call that got no answer is, so one
+`?` passes on both.
+
+```ayu fragment
+let c = spawn get_customer(id)
+let o = spawn get_orders(id)
+Ok(Loaded { customer: http.join(c)?, orders: http.join(o)? })
+```
+
 ### router
 
 ```ayu fragment

@@ -5450,7 +5450,73 @@ impl Editor {
   certificates or addresses to trust, and headers such as `Cookie` and `Host`. A job
   waits by the browser's JavaScript Promise Integration (JSPI); in a browser without it
   each call in a job is an `Err` that says so, and the rest of the page works. *(later)*
-  Calls at the same time in one job, and a job stopped before its end.
+  A job stopped before its end.
+
+  **Calls at the same time.** A job is written with what any program has (§8): `spawn`
+  starts a task, `http.join(task)` waits for one that asks a server and gives what it
+  gave, and `sleep`, channels and `school(deadline: d)` work as they do elsewhere. A
+  page that shows a customer once both answers have come, and gives up after five
+  seconds:
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct At derives Json { id: Int }
+struct Customer derives Json { name: String }
+struct Order derives Json { total: Int }
+
+fn customer() -> http.Endpoint[http.Path[At], Customer] = http.get("/api/customers/:id")
+fn orders() -> http.Endpoint[http.Path[At], Array[Order]] = http.get("/api/customers/:id/orders")
+
+struct Loaded { customer: Customer, orders: Array[Order] }
+
+fn load(id: Int) -> Result[Loaded, http.Error] with Net, Spawn {
+  let c = spawn browser.call(customer(), http.Path(At { id: id }))
+  let o = spawn browser.call(orders(), http.Path(At { id: id }))
+  Ok(Loaded { customer: http.join(c)?, orders: http.join(o)? })
+}
+
+fn quick(id: Int) -> Result[Loaded, http.Error] with Net, Spawn, Clock =
+  school(deadline: Duration.s(5)) { load(id) }
+
+struct Detail derives With { said: String }
+
+impl Detail {
+  fn open(self, id: Int) -> Detail with Dom {
+    browser.run(fn() { quick(id) }, Detail.loaded)
+    self.with_said("loading")
+  }
+
+  fn loaded(self, r: Result[Loaded, http.Error]) -> Detail = match r {
+    Ok(l) => self.with_said("${l.customer.name}: ${l.orders.len()} orders")
+    Err(e) => self.with_said(e.message)
+  }
+
+  fn view(self) -> html.Html[Detail] = <p>${self.said}<button onclick=${self.open(7)}>open</button></p>
+}
+```
+
+  What is shown as each answer comes needs no job: two calls of `browser.fetch` are out at
+  the same time. The rules are those of §8.2: a function ends once its tasks have, so where
+  one call fails the job still waits for the other, and a task that fails (a broken
+  contract) fails the app. A deadline stops the calls of the tasks it cancels, whose
+  answers are errors that say `cancelled`.
+  - A page has one thread. Its tasks take turns, and one goes on until it waits, so calls
+    overlap and computing does not: a long computation holds up the page wherever it is.
+    A loop that asks `cancelled()` lets the page have its turn there.
+  - `spawn`, a channel and `sleep` are for jobs. An event, `opened` and `main` cannot wait.
+  - How it works: the module is built as one with threads is (§8.4), but its memory is its
+    own, not a shared one, so the page loads in a browser that has no JSPI, too. All
+    tasks run in the page's one instance. They change places only inside
+    `ayu:sched.wait`, `sleep` and `http_send`, where `ayu.js` waits by JSPI, and each puts
+    back its own globals (its record, its deadline, its log level) as it goes on. In a
+    browser without JSPI a task runs to its end where something waits for it, its calls
+    being errors; a job that cannot go on so (it waits for a message no task sends) says so
+    on the console and never ends. A failure is a WebAssembly exception (`try_table`) in
+    such a page, which its browser must have.
 
 ### 10.5 Component model *(later)*
 

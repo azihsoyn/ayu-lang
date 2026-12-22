@@ -327,6 +327,7 @@ fn real_main() -> Result<()> {
                 // Pages do not trace yet.
                 trace: trace && !web,
                 compact: web,
+                page: web,
                 // A page built for debugging counts what it copies.
                 count_copies: web && debug == Some(true),
                 ..codegen::Options::default()

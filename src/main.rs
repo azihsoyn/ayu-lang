@@ -1214,11 +1214,21 @@ fn real_main() -> Result<()> {
             let json = args[1..].iter().any(|a| a == "--json");
             let all = args[1..].iter().any(|a| a == "--all");
             let inputs = args[1..].iter().any(|a| a == "--inputs");
+            // Programs whose tests' calls are recorded, for `--inputs`.
+            let from: Vec<&str> = args[1..]
+                .iter()
+                .filter_map(|a| a.strip_prefix("--from="))
+                .collect();
             let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
             if let Some(f) = args[1..].iter().find(|a| {
-                a.starts_with("--") && !["--json", "--all", "--inputs"].contains(&a.as_str())
+                a.starts_with("--")
+                    && !a.starts_with("--from=")
+                    && !["--json", "--all", "--inputs"].contains(&a.as_str())
             }) {
                 bail!("unknown flag {f}\n{USAGE}");
+            }
+            if !from.is_empty() && !inputs {
+                bail!("--from is for --inputs\n{USAGE}");
             }
             // <old-rev> [<new-rev>] [<program>]: a program is a path that exists.
             let (old_rev, new_rev, program) = match rest.as_slice() {
@@ -1317,7 +1327,43 @@ fn real_main() -> Result<()> {
                 let (old_ast, _) = ast_at(Some(&old_tree))?;
                 let (new_ast, files) = ast_at(new_tree.as_ref())?;
                 let package = prefix.clone().unwrap_or_default();
-                let found = ayu::diff_inputs::compare(&old_ast, &new_ast, &files, &package, &names);
+                // The calls the tests of each `--from` program make, with
+                // the new version.
+                let mut recorded = ayu::diff_inputs::Recorded::new();
+                if !names.is_empty() {
+                    let at = |p: &str| match &new_tree {
+                        Some(t) => t.path_of(p),
+                        None => PathBuf::from(p),
+                    };
+                    let std_root = std.as_ref().map(|(_, dir)| at(dir));
+                    for p in &from {
+                        let mut files = Vec::new();
+                        let loaded = ayu::on_compiler_stack(|| {
+                            ayu::package::load_versioned_with(
+                                &at(p),
+                                &mut files,
+                                std_root.as_deref(),
+                            )
+                        });
+                        let done = match loaded {
+                            Ok((ast, _)) => ayu::diff_inputs::record(
+                                &ast,
+                                &files,
+                                &package,
+                                &names,
+                                &mut recorded,
+                            ),
+                            Err(e) => Err(ayu::package::describe(&files, &e)),
+                        };
+                        if let Err(e) = done {
+                            let first = e.lines().next().unwrap_or("");
+                            println!("inputs: not recorded from {p}: {first}");
+                        }
+                    }
+                }
+                let found = ayu::diff_inputs::compare(
+                    &old_ast, &new_ast, &files, &package, &names, &recorded,
+                );
                 for f in &found {
                     println!("{}", f.describe());
                 }

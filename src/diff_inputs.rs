@@ -9,6 +9,10 @@
 //! A function the old version calls is the new one's, as `ayu diff` takes
 //! a callee whose contract is the same to be the same function: each
 //! function is compared for what its own body does.
+//!
+//! With `--from`, each is also compared on the arguments the tests of other
+//! programs call it with ([`record`]): each recorded call is a test of its
+//! own that the two versions give the same.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,28 +41,175 @@ pub struct Found {
     /// As the package writes it: `number`.
     pub func: String,
     pub outcome: Outcome,
+    /// Whether the inputs are those its calls were recorded with (see
+    /// [`record`]), not generated ones.
+    pub recorded: bool,
 }
 
 impl Found {
     /// One line, as `ayu diff --inputs` prints it.
     pub fn describe(&self) -> String {
         let f = &self.func;
+        let (kind, of) = if self.recorded {
+            ("recorded ", "recorded inputs ")
+        } else {
+            ("", "")
+        };
         match &self.outcome {
-            Outcome::Same { inputs } => format!("inputs: '{f}': the same on {inputs} inputs"),
+            Outcome::Same { inputs } => {
+                format!("inputs: '{f}': the same on {inputs} {kind}inputs")
+            }
             Outcome::Different { failure, inputs } => {
                 let first = failure.lines().next().unwrap_or("");
                 if inputs.is_empty() {
                     format!("inputs: '{f}': different: {first}")
                 } else {
                     format!(
-                        "inputs: '{f}': different for {}: {first}",
+                        "inputs: '{f}': different for {kind}{}: {first}",
                         inputs.join(", ")
                     )
                 }
             }
-            Outcome::NotRun(why) => format!("inputs: '{f}': not run: {why}"),
+            Outcome::NotRun(why) => format!("inputs: '{f}': {of}not run: {why}"),
         }
     }
+}
+
+/// The arguments recorded for each function (as its package writes it):
+/// each call's, as a program writes them.
+pub type Recorded = HashMap<String, Vec<Vec<String>>>;
+
+/// The most recorded calls of one function that are compared.
+pub const RECORDED_KEPT: usize = 50;
+
+/// Whether the calls of `f` can be recorded and compared: as a `same as`
+/// test can call it (see `add_same_as_tests`), with arguments a program can
+/// write (`Arbitrary`'s `written`).
+fn recordable(f: &FnDecl, own: &std::collections::HashSet<String>) -> bool {
+    f.generics.is_empty()
+        && f.effects.is_empty()
+        && f.params.iter().all(|p| {
+            p.name.starts_with(|c: char| c.is_ascii_lowercase())
+                && crate::generated_type(&p.ty, own)
+        })
+}
+
+/// Records the arguments the tests of `program` call the functions `names`
+/// of `package` with, into `into`: at most [`RECORDED_KEPT`] calls of each,
+/// each once. `program` is loaded with the package's new version, and
+/// `files` are its source files. Each function is made to give its
+/// arguments' text to the host first (`gen_record`), which is how they are
+/// recorded; a run of `ayu test` or `ayu run` records nothing. A program
+/// that has none of the functions is not run.
+pub fn record(
+    program: &Program,
+    files: &[PathBuf],
+    package: &str,
+    names: &[String],
+    into: &mut Recorded,
+) -> Result<(), String> {
+    let own = crate::arbitrary_types(program);
+    let fns = functions(program, package);
+    let mut targets: Vec<&String> = names
+        .iter()
+        .filter(|n| fns.get(n.as_str()).is_some_and(|f| recordable(f, &own)))
+        .collect();
+    targets.sort();
+    targets.dedup();
+    if targets.is_empty() {
+        return Ok(());
+    }
+    let mut program = program.clone();
+    for item in program.items.iter_mut() {
+        let Item::Fn(f) = item else { continue };
+        if f.package != package || f.owner.is_some() || f.prelude || f.test.is_some() {
+            continue;
+        }
+        let name = short(package, &f.name).to_string();
+        if let Some(i) = targets.iter().position(|t| **t == name) {
+            record_calls(f, i)?;
+        }
+    }
+    let typed = crate::on_compiler_stack(|| {
+        crate::check_program(program, crate::Mode::Test, files, Default::default())
+    })
+    .map_err(|e| crate::package::describe(files, &e))?;
+    let wasm = crate::generate_tests(&typed);
+    for r in crate::runtime::run_tests(&wasm, "") {
+        for call in r.recorded {
+            let Some((f, args)) = call.split_first() else {
+                continue;
+            };
+            let Some(t) = f.parse::<usize>().ok().and_then(|i| targets.get(i)) else {
+                continue;
+            };
+            let kept = into.entry(t.to_string()).or_default();
+            if kept.len() < RECORDED_KEPT && !kept.iter().any(|k| k == args) {
+                kept.push(args.to_vec());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Puts at the start of `f` the recording of its calls, as function number
+/// `i`: `if gen_wants_record(i) { gen_record(i, [a.written(), b.written()]) }`.
+fn record_calls(f: &mut FnDecl, i: usize) -> Result<(), String> {
+    let args: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| format!("{}.written()", p.name))
+        .collect();
+    let src = format!(
+        "fn recording() {{\n  if gen_wants_record({i}) {{\n    gen_record({i}, [{}])\n  }}\n}}\n",
+        args.join(", ")
+    );
+    let span = f.span;
+    let mut first = parsed_body(&src, span).ok_or_else(|| format!("cannot record {}", f.name))?;
+    first.span = span;
+    let body = std::mem::replace(
+        &mut f.body,
+        Expr {
+            kind: ExprKind::Unit,
+            span,
+        },
+    );
+    f.body = Expr {
+        kind: ExprKind::Block(crate::ast::Block {
+            stmts: vec![crate::ast::Stmt::Expr(first)],
+            tail: Some(Box::new(body)),
+            span,
+        }),
+        span,
+    };
+    Ok(())
+}
+
+/// The body of the one function of `src`, each part of it at `at`.
+fn parsed_body(src: &str, at: crate::error::Span) -> Option<Expr> {
+    let mut tokens = crate::lexer::lex(src).ok()?;
+    for t in &mut tokens {
+        t.span = at;
+    }
+    let program = crate::parser::parse(tokens, src).ok()?;
+    match program.items.into_iter().next()? {
+        Item::Fn(f) => Some(f.body),
+        _ => None,
+    }
+}
+
+/// The arguments of a recorded call, each as a program writes it, parsed;
+/// `None` if one does not parse.
+fn parsed_args(call: &[String], at: crate::error::Span) -> Option<Vec<Expr>> {
+    let src = format!("fn recorded() {{\n  recorded({})\n}}\n", call.join(", "));
+    let body = parsed_body(&src, at)?;
+    let ExprKind::Block(b) = body.kind else {
+        return None;
+    };
+    let ExprKind::Call(_, args) = b.tail?.kind else {
+        return None;
+    };
+    (args.len() == call.len()).then_some(args)
 }
 
 /// The function as written, without where: two versions that differ only
@@ -124,13 +275,16 @@ fn before(package: &str, short: &str) -> String {
 /// the two versions of a program, loaded; `package` is the package of the
 /// functions (empty for the main package), and `files` the new program's
 /// source files. A name one version does not have, or whose text is the
-/// same in both, is left out: there is nothing to compare.
+/// same in both, is left out: there is nothing to compare. A function with
+/// `recorded` calls is compared on those too, each call in a test of its
+/// own, and found once more, for them.
 pub fn compare(
     old: &Program,
     new: &Program,
     files: &[PathBuf],
     package: &str,
     names: &[String],
+    recorded: &Recorded,
 ) -> Vec<Found> {
     let (olds, news) = (functions(old, package), functions(new, package));
     let targets: Vec<&str> = names
@@ -145,23 +299,120 @@ pub fn compare(
         return Vec::new();
     }
     // All of them in one build; if that does not compile (an old version
-    // calls what the new one no longer has), each in a build of its own.
-    match run(new, &olds, package, &targets, files) {
+    // calls what the new one no longer has), each in a build of its own,
+    // and then without its recorded calls.
+    let none = Recorded::new();
+    let first_line = |e: &str| e.lines().next().unwrap_or("").to_string();
+    match run(new, &olds, package, &targets, files, recorded) {
         Ok(found) => found,
         Err(_) => targets
             .iter()
-            .flat_map(|t| match run(new, &olds, package, &[t], files) {
+            .flat_map(|t| match run(new, &olds, package, &[t], files, recorded) {
                 Ok(found) => found,
-                Err(e) => vec![Found {
-                    func: t.to_string(),
-                    outcome: Outcome::NotRun(format!(
-                        "the old version does not compile beside the new one: {}",
-                        e.lines().next().unwrap_or("")
-                    )),
-                }],
+                Err(with) => match run(new, &olds, package, &[t], files, &none) {
+                    Ok(mut found) => {
+                        found.push(Found {
+                            func: t.to_string(),
+                            outcome: Outcome::NotRun(format!(
+                                "they do not compile: {}",
+                                first_line(&with)
+                            )),
+                            recorded: true,
+                        });
+                        found
+                    }
+                    Err(e) => vec![Found {
+                        func: t.to_string(),
+                        outcome: Outcome::NotRun(format!(
+                            "the old version does not compile beside the new one: {}",
+                            first_line(&e)
+                        )),
+                        recorded: false,
+                    }],
+                },
             })
             .collect(),
     }
+}
+
+/// A test, in the main package, named `name`, whose body is `body`.
+fn test_fn(name: String, body: Expr) -> Item {
+    let span = body.span;
+    Item::Fn(FnDecl {
+        prelude: false,
+        attrs: Vec::new(),
+        package: String::new(),
+        name: format!("test {name:?}"),
+        generics: Vec::new(),
+        bounds: Vec::new(),
+        owner: None,
+        effect_params: Vec::new(),
+        public: false,
+        params: Vec::new(),
+        ret: None,
+        effects: Vec::new(),
+        contracts: Vec::new(),
+        test: Some(name),
+        cases: Vec::new(),
+        case_of: None,
+        body,
+        span,
+    })
+}
+
+/// For each recorded call of the targets, a test that the two versions
+/// give the same for it: `assert(number_before(s, 0) == number(s, 0))`.
+/// Returns each target's calls that parse, as the tests name them.
+fn add_recorded_tests(
+    program: &mut Program,
+    new: &Program,
+    package: &str,
+    targets: &[&str],
+    recorded: &Recorded,
+) -> HashMap<String, Vec<(String, Vec<String>)>> {
+    let news = functions(new, package);
+    let mut made = HashMap::new();
+    for t in targets {
+        let (Some(calls), Some(f)) = (recorded.get(*t), news.get(*t)) else {
+            continue;
+        };
+        let span = f.span;
+        let at = |kind| Expr { kind, span };
+        let mut tests = Vec::new();
+        for (k, call) in calls.iter().enumerate() {
+            let Some(args) = parsed_args(call, span) else {
+                continue;
+            };
+            // A labelled parameter's argument is passed with its label.
+            let args: Vec<Expr> = args
+                .into_iter()
+                .zip(&f.params)
+                .map(|(a, p)| match p.labelled {
+                    true => at(ExprKind::Labelled(p.name.clone(), Box::new(a))),
+                    false => a,
+                })
+                .collect();
+            let name = format!("recorded {t} {k}");
+            let compared = at(ExprKind::Binary(
+                crate::ast::BinOp::Eq,
+                Box::new(at(ExprKind::Call(before(package, t), args.clone()))),
+                Box::new(at(ExprKind::Call(f.name.clone(), args))),
+            ));
+            program.items.push(test_fn(
+                name.clone(),
+                at(ExprKind::Call("assert".into(), vec![compared])),
+            ));
+            let shown = f
+                .params
+                .iter()
+                .zip(call)
+                .map(|(p, a)| format!("{} = {a}", p.name))
+                .collect();
+            tests.push((name, shown));
+        }
+        made.insert(t.to_string(), tests);
+    }
+    made
 }
 
 /// The new program with the old version of each target beside it and a
@@ -172,6 +423,7 @@ fn run(
     package: &str,
     targets: &[&str],
     files: &[PathBuf],
+    recorded: &Recorded,
 ) -> Result<Vec<Found>, String> {
     let mut program = new.clone();
     // Only the tests made here run.
@@ -218,12 +470,40 @@ fn run(
         old.contracts.retain(|c| c.kind != ContractKind::Same);
         program.items.push(Item::Fn(old));
     }
+    let made = add_recorded_tests(&mut program, new, package, targets, recorded);
     let typed = crate::on_compiler_stack(|| {
         crate::check_program(program, crate::Mode::Test, files, Default::default())
     })
     .map_err(|e| crate::package::describe(files, &e))?;
     let wasm = crate::generate_tests(&typed);
     let results = crate::runtime::run_tests(&wasm, "");
+    // On the recorded calls: the first that differs, in the order recorded.
+    let on_recorded = targets.iter().filter_map(|t| {
+        let tests = made.get(*t)?;
+        let outcome = if tests.is_empty() {
+            Outcome::NotRun("their text does not parse".into())
+        } else {
+            let failed = tests.iter().find_map(|(name, shown)| {
+                let r = results.iter().find(|r| &r.name == name)?;
+                Some((r.failure.clone()?, shown))
+            });
+            match failed {
+                Some((failure, shown)) => Outcome::Different {
+                    failure,
+                    inputs: shown.clone(),
+                },
+                None => Outcome::Same {
+                    inputs: tests.len() as u64,
+                },
+            }
+        };
+        Some(Found {
+            func: t.to_string(),
+            outcome,
+            recorded: true,
+        })
+    });
+    let on_recorded: Vec<Found> = on_recorded.collect();
     Ok(targets
         .iter()
         .map(|t| {
@@ -250,8 +530,10 @@ fn run(
             Found {
                 func: t.to_string(),
                 outcome,
+                recorded: false,
             }
         })
+        .chain(on_recorded)
         .collect())
 }
 

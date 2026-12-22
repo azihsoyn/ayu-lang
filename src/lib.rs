@@ -382,7 +382,7 @@ fn check_program_with(
 }
 
 /// The types a program gives `Arbitrary`, by name.
-fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> {
+pub(crate) fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> {
     program
         .items
         .iter()
@@ -400,7 +400,7 @@ fn arbitrary_types(program: &ast::Program) -> std::collections::HashSet<String> 
 
 /// Whether a test can make a value of a type: the prelude gives it
 /// `Arbitrary`, or the program does (`own`).
-fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
+pub(crate) fn generated_type(t: &ast::TypeExpr, own: &std::collections::HashSet<String>) -> bool {
     let ast::TypeExpr::Named(n, args, _) = t else {
         return false;
     };

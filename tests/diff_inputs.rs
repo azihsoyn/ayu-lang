@@ -1,7 +1,7 @@
 //! `ayu diff --inputs`: functions run on generated inputs, the old version
 //! against the new one.
 
-use ayu::diff_inputs::{Outcome, compare};
+use ayu::diff_inputs::{Outcome, Recorded, compare, record};
 
 fn load(src: &str) -> ayu::ast::Program {
     ayu::package::load_text_with(src, &mut Vec::new(), None).expect("it loads")
@@ -9,10 +9,68 @@ fn load(src: &str) -> ayu::ast::Program {
 
 fn outcomes(old: &str, new: &str, names: &[&str]) -> Vec<(String, Outcome)> {
     let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-    compare(&load(old), &load(new), &[], "", &names)
+    compare(&load(old), &load(new), &[], "", &names, &Recorded::new())
         .into_iter()
         .map(|f| (f.func, f.outcome))
         .collect()
+}
+
+#[test]
+fn the_calls_a_programs_tests_make_are_recorded_and_compared() {
+    let old = r#"
+fn fee(x: Int) -> Int = x / 10
+
+test "fees" {
+  assert_eq(fee(1000), 100)
+  assert_eq(fee(20), 2)
+}
+"#;
+    // Different on 1000 only, which generated inputs seldom are.
+    let new = r#"
+fn fee(x: Int) -> Int = if x == 1000 { 99 } else { x / 10 }
+
+test "fees" {
+  assert_eq(fee(1000), 99)
+  assert_eq(fee(20), 2)
+}
+"#;
+    let names = vec!["fee".to_string()];
+    let mut recorded = Recorded::new();
+    record(&load(new), &[], "", &names, &mut recorded).expect("it records");
+    assert_eq!(
+        recorded.get("fee"),
+        Some(&vec![vec!["1000".to_string()], vec!["20".to_string()]]),
+        "{recorded:?}"
+    );
+    let found = compare(&load(old), &load(new), &[], "", &names, &recorded);
+    let on_recorded = found.iter().find(|f| f.recorded).expect("{found:?}");
+    assert_eq!(
+        on_recorded.outcome,
+        Outcome::Different {
+            failure: on_recorded_failure(&on_recorded.outcome),
+            inputs: vec!["x = 1000".to_string()],
+        },
+        "{found:?}"
+    );
+    assert!(
+        on_recorded
+            .describe()
+            .starts_with("inputs: 'fee': different for recorded x = 1000: "),
+        "{}",
+        on_recorded.describe()
+    );
+    // A program without the function records nothing.
+    let mut none = Recorded::new();
+    record(&load("fn other() -> Int = 1\n"), &[], "", &names, &mut none)
+        .expect("nothing to record");
+    assert!(none.is_empty(), "{none:?}");
+}
+
+fn on_recorded_failure(o: &Outcome) -> String {
+    match o {
+        Outcome::Different { failure, .. } => failure.clone(),
+        _ => String::new(),
+    }
 }
 
 #[test]

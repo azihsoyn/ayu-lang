@@ -392,8 +392,8 @@ fn example(of: Array[Function]) -> String = match of.get(0) {
 
 // What every function below needs.
 fn base() -> String {
-  let sent = ["Bool", "Int", "Float", "Decimal", "String", "Bytes", "uuid.Uuid"]
-  let all = sent.concat(["Date", "DateTime", "Time", "json.Value"]).concat(kept_types().map(fn(t: (String, String)) -> String { t.1 }))
+  let sent = ["Bool", "Int", "Float", "Decimal", "String", "Bytes", "uuid.Uuid", "Date", "DateTime", "Time"]
+  let all = sent.concat(["json.Value"]).concat(kept_types().map(fn(t: (String, String)) -> String { t.1 }))
   let head = [
     "// Written by x/pggen from Postgres's catalogs, which are (c) 1996-2026, PostgreSQL Global"
     "// Development Group, and (c) 1994, The Regents of the University of California, under the"
@@ -470,7 +470,16 @@ fn base() -> String {
     ""
   ]
   let args = [2, 3, 4, 5, 6].map(fn(n: Int) -> String { args_of(n, sent) })
-  let values = sent.map(fn(t: String) -> String { "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${hole("self")}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${hole("self")}\")\n}" })
+  let values = sent.map(fn(t: String) -> String {
+    // Many functions take each of the three, so the database is told which it is.
+    let as_sql = match t {
+      "Date" => "cast(${hole("self")} as date)"
+      "DateTime" => "cast(${hole("self")} as timestamp)"
+      "Time" => "cast(${hole("self")} as timestamptz)"
+      _ => hole("self")
+    }
+    "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n}"
+  })
   let never = all.map(fn(t: String) -> String { "impl[N] Nul[${t}, N, N] for ${t} {}" })
   head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).join("\n")
 }

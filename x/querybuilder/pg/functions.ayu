@@ -158,6 +158,18 @@ impl Arg[uuid.Uuid] for uuid.Uuid {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
 }
+impl Arg[Date] for Date {
+  fn arg(self) -> db.Sql = t"cast(${self} as date)"
+  fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as date)")
+}
+impl Arg[DateTime] for DateTime {
+  fn arg(self) -> db.Sql = t"cast(${self} as timestamp)"
+  fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamp)")
+}
+impl Arg[Time] for Time {
+  fn arg(self) -> db.Sql = t"cast(${self} as timestamptz)"
+  fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamptz)")
+}
 
 /// One argument, or a tuple of two.
 pub trait Args2[A, B] {
@@ -172,6 +184,9 @@ impl Args2[Decimal, Absent] for Decimal { fn args2(self) -> (Decimal, Absent) = 
 impl Args2[String, Absent] for String { fn args2(self) -> (String, Absent) = (self, Absent {}) }
 impl Args2[Bytes, Absent] for Bytes { fn args2(self) -> (Bytes, Absent) = (self, Absent {}) }
 impl Args2[uuid.Uuid, Absent] for uuid.Uuid { fn args2(self) -> (uuid.Uuid, Absent) = (self, Absent {}) }
+impl Args2[Date, Absent] for Date { fn args2(self) -> (Date, Absent) = (self, Absent {}) }
+impl Args2[DateTime, Absent] for DateTime { fn args2(self) -> (DateTime, Absent) = (self, Absent {}) }
+impl Args2[Time, Absent] for Time { fn args2(self) -> (Time, Absent) = (self, Absent {}) }
 impl[A, B] Args2[A, B] for (A, B) { fn args2(self) -> (A, B) = (self.0, self.1) }
 
 /// One argument, or a tuple of two to 3.
@@ -187,6 +202,9 @@ impl Args3[Decimal, Absent, Absent] for Decimal { fn args3(self) -> (Decimal, Ab
 impl Args3[String, Absent, Absent] for String { fn args3(self) -> (String, Absent, Absent) = (self, Absent {}, Absent {}) }
 impl Args3[Bytes, Absent, Absent] for Bytes { fn args3(self) -> (Bytes, Absent, Absent) = (self, Absent {}, Absent {}) }
 impl Args3[uuid.Uuid, Absent, Absent] for uuid.Uuid { fn args3(self) -> (uuid.Uuid, Absent, Absent) = (self, Absent {}, Absent {}) }
+impl Args3[Date, Absent, Absent] for Date { fn args3(self) -> (Date, Absent, Absent) = (self, Absent {}, Absent {}) }
+impl Args3[DateTime, Absent, Absent] for DateTime { fn args3(self) -> (DateTime, Absent, Absent) = (self, Absent {}, Absent {}) }
+impl Args3[Time, Absent, Absent] for Time { fn args3(self) -> (Time, Absent, Absent) = (self, Absent {}, Absent {}) }
 impl[A, B] Args3[A, B, Absent] for (A, B) { fn args3(self) -> (A, B, Absent) = (self.0, self.1, Absent {}) }
 impl[A, B, C] Args3[A, B, C] for (A, B, C) { fn args3(self) -> (A, B, C) = (self.0, self.1, self.2) }
 
@@ -203,6 +221,9 @@ impl Args4[Decimal, Absent, Absent, Absent] for Decimal { fn args4(self) -> (Dec
 impl Args4[String, Absent, Absent, Absent] for String { fn args4(self) -> (String, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
 impl Args4[Bytes, Absent, Absent, Absent] for Bytes { fn args4(self) -> (Bytes, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
 impl Args4[uuid.Uuid, Absent, Absent, Absent] for uuid.Uuid { fn args4(self) -> (uuid.Uuid, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
+impl Args4[Date, Absent, Absent, Absent] for Date { fn args4(self) -> (Date, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
+impl Args4[DateTime, Absent, Absent, Absent] for DateTime { fn args4(self) -> (DateTime, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
+impl Args4[Time, Absent, Absent, Absent] for Time { fn args4(self) -> (Time, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}) }
 impl[A, B] Args4[A, B, Absent, Absent] for (A, B) { fn args4(self) -> (A, B, Absent, Absent) = (self.0, self.1, Absent {}, Absent {}) }
 impl[A, B, C] Args4[A, B, C, Absent] for (A, B, C) { fn args4(self) -> (A, B, C, Absent) = (self.0, self.1, self.2, Absent {}) }
 impl[A, B, C, D] Args4[A, B, C, D] for (A, B, C, D) { fn args4(self) -> (A, B, C, D) = (self.0, self.1, self.2, self.3) }
@@ -220,6 +241,9 @@ impl Args5[Decimal, Absent, Absent, Absent, Absent] for Decimal { fn args5(self)
 impl Args5[String, Absent, Absent, Absent, Absent] for String { fn args5(self) -> (String, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl Args5[Bytes, Absent, Absent, Absent, Absent] for Bytes { fn args5(self) -> (Bytes, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl Args5[uuid.Uuid, Absent, Absent, Absent, Absent] for uuid.Uuid { fn args5(self) -> (uuid.Uuid, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args5[Date, Absent, Absent, Absent, Absent] for Date { fn args5(self) -> (Date, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args5[DateTime, Absent, Absent, Absent, Absent] for DateTime { fn args5(self) -> (DateTime, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args5[Time, Absent, Absent, Absent, Absent] for Time { fn args5(self) -> (Time, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl[A, B] Args5[A, B, Absent, Absent, Absent] for (A, B) { fn args5(self) -> (A, B, Absent, Absent, Absent) = (self.0, self.1, Absent {}, Absent {}, Absent {}) }
 impl[A, B, C] Args5[A, B, C, Absent, Absent] for (A, B, C) { fn args5(self) -> (A, B, C, Absent, Absent) = (self.0, self.1, self.2, Absent {}, Absent {}) }
 impl[A, B, C, D] Args5[A, B, C, D, Absent] for (A, B, C, D) { fn args5(self) -> (A, B, C, D, Absent) = (self.0, self.1, self.2, self.3, Absent {}) }
@@ -238,6 +262,9 @@ impl Args6[Decimal, Absent, Absent, Absent, Absent, Absent] for Decimal { fn arg
 impl Args6[String, Absent, Absent, Absent, Absent, Absent] for String { fn args6(self) -> (String, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl Args6[Bytes, Absent, Absent, Absent, Absent, Absent] for Bytes { fn args6(self) -> (Bytes, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl Args6[uuid.Uuid, Absent, Absent, Absent, Absent, Absent] for uuid.Uuid { fn args6(self) -> (uuid.Uuid, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args6[Date, Absent, Absent, Absent, Absent, Absent] for Date { fn args6(self) -> (Date, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args6[DateTime, Absent, Absent, Absent, Absent, Absent] for DateTime { fn args6(self) -> (DateTime, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
+impl Args6[Time, Absent, Absent, Absent, Absent, Absent] for Time { fn args6(self) -> (Time, Absent, Absent, Absent, Absent, Absent) = (self, Absent {}, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl[A, B] Args6[A, B, Absent, Absent, Absent, Absent] for (A, B) { fn args6(self) -> (A, B, Absent, Absent, Absent, Absent) = (self.0, self.1, Absent {}, Absent {}, Absent {}, Absent {}) }
 impl[A, B, C] Args6[A, B, C, Absent, Absent, Absent] for (A, B, C) { fn args6(self) -> (A, B, C, Absent, Absent, Absent) = (self.0, self.1, self.2, Absent {}, Absent {}, Absent {}) }
 impl[A, B, C, D] Args6[A, B, C, D, Absent, Absent] for (A, B, C, D) { fn args6(self) -> (A, B, C, D, Absent, Absent) = (self.0, self.1, self.2, self.3, Absent {}, Absent {}) }

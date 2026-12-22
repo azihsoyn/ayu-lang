@@ -239,8 +239,12 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |
 | `like`, `starts_with`, `lower` | text, also a `PII`. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
-| `pg.count()`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
-| `db.expr(t"...")` | anything else SQL has, in any of these places, such as a computed column: `let with_tax: db.Expr[Int] = db.expr(t"${o.total.sql()} * 110 / 100")`. Its type is what you say, and is not checked |
+| `between`, `ilike`, `is_distinct_from`, `is_not_distinct_from` | `o.total.between(10, 20)`, of numbers, texts, dates and times; `ilike` is `like` in any case; to be distinct is `<>` where a null is a value like the others |
+| `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `pg.div` and `pg.mod` |
+| `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
+| `o.note.desc().nulls_last()`, `nulls_first()` | where the nulls are in an order |
+| `pg.count()`, `pg.count_distinct(o.customer_id)`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
+| `db.expr(t"...")` | anything else SQL has, in any of these places, such as an operator that is not here: `let tagged: db.Expr[Bool] = db.expr(t"${o.tags.sql()} @> ${tags}")`. Its type is what you say, and is not checked |
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `insert(a).columns((a.id, a.total)).select(q)` | the rows of a query, whose types are the columns', in their order: `q` gives `(Int, Int)` rows here, or it does not compile. A column, or a tuple of two to six |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |

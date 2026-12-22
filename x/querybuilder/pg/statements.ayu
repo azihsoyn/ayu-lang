@@ -346,11 +346,11 @@ fn combined[D, T](columns: Array[db.Sql], withs: Array[db.Sql], first: db.Sql, h
 @allow(unsafe_sql)
 fn placed(columns: Array[db.Sql], order: db.Order) -> db.Sql {
   let text = order.sql().text()
-  let down = text.ends_with(" desc")
-  let what = if down { text.drop_last(" desc".len()) } else { text }
+  let how = [" desc nulls first", " desc nulls last", " nulls first", " nulls last", " desc"].find(fn(h: String) -> Bool { text.ends_with(h) }).unwrap_or("")
+  let what = text.drop_last(how.len())
   if text.contains("$") { return order.sql() }
   match columns.enumerate().find(fn((_, c)) -> Bool { c.text().starts_with(what + " as \"") }) {
-    Some((i, _)) => db.unsafe_sql(if down { "${i + 1} desc" } else { "${i + 1}" })
+    Some((i, _)) => db.unsafe_sql("${i + 1}${how}")
     None => order.sql()
   }
 }

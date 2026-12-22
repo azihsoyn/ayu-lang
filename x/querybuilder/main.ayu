@@ -633,3 +633,24 @@ test "case" {
     "sum((case when o.total > $1 then case when o.id = $2 then cast($3 as bigint) else cast($4 as bigint) end else cast($5 as bigint) end + cast($6 as bigint))) [1, 1, 1, 2, 3, 4]"
   )
 }
+
+test "groups by what has values in it" {
+  let o = Order.as("o")
+  let size = fn(least: Int) -> db.Expr[String] { pg.case().when(o.total.ge(least), then: "big").else("small") }
+  let of = pg.select((pg.count(), size(10))).from(o).group_by(size(10))
+  let ends = fn(q: pg.Query[db.Main, (Int, String)]) -> String { written(q.sql()).split(" from ").get(1).unwrap_or("") }
+  assert_eq(ends(of), "orders as o group by 2 [10, 'big', 'small']")
+  assert_eq(ends(of.order_by(size(10).desc()).order_by(pg.count().asc())), "orders as o group by 2 order by 2 desc, count(*) [10, 'big', 'small']")
+  // Another value is another expression, which is left to Postgres to refuse.
+  assert_eq(
+    ends(pg.select((pg.count(), size(10))).from(o).group_by(size(20)))
+    "orders as o group by case when o.total >= $4 then cast($5 as text) else cast($6 as text) end [10, 'big', 'small', 20, 'big', 'small']"
+  )
+  // A column is written as before, and so is the order of rows that are not put together.
+  assert_eq(written(pg.select(pg.count()).from(o).group_by(o.id).sql()).split(" from ").get(1), Some("orders as o group by o.id"))
+  let rows = pg.select((o.id, size(10))).from(o)
+  assert(ends(rows.order_by(size(10).asc())).contains(" order by case when "))
+  // Queries put together are ordered by it too, and distinct rows.
+  assert(written(rows.union(rows).order_by(size(10).desc()).sql()).contains(" order by 2 desc ["))
+  assert(written(pg.select_distinct(size(10)).from(o).order_by(size(10).asc()).sql()).contains(" order by 1 ["))
+}

@@ -19,22 +19,22 @@ behind.
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `fib` | function calls | 84.1 | **56.1** | 84.7 | **56.9** |
-| `collatz` | a loop of arithmetic | 120.3 | **94.7** | 142.8 | **94.6** |
-| `lists` | a linked list mapped, filtered, reversed | 25.5 | **16.2** | 32.3 | 28.5 |
-| `arrays` | arrays built, mapped, filtered | **3.7** | 4.9 | 12.2 | 5.0 |
-| `sieve` | an array changed in place | 4.6 | **2.9** | 3.7 | 3.3 |
-| `trees` | allocating and freeing | **69.3** | **66.7** | 95.7 | 89.4 |
-| `maps` | a map of numbers | 4.3 | 3.0 | **2.8** | 3.5 |
-| `strings` | building and splitting text | 2.6 | **2.5** | 3.6 | 4.7 |
-| `words` | words counted in a map | 3.0 | **2.3** | 2.9 | 3.8 |
+| `fib` | function calls | 84.2 | **56.0** | 82.7 | **57.2** |
+| `collatz` | a loop of arithmetic | 120.4 | **94.3** | 141.0 | **96.1** |
+| `lists` | a linked list mapped, filtered, reversed | 25.4 | **16.2** | 30.8 | 28.8 |
+| `arrays` | arrays built, mapped, filtered | **3.8** | 4.7 | 11.8 | 4.9 |
+| `sieve` | an array changed in place | 4.6 | **3.3** | 3.6 | **3.3** |
+| `trees` | allocating and freeing | 70.1 | **65.8** | 94.0 | 89.2 |
+| `maps` | a map of numbers | 4.3 | **3.0** | **2.9** | 3.5 |
+| `strings` | building and splitting text | **2.7** | **2.5** | 3.6 | 4.8 |
+| `words` | words counted in a map | 2.9 | **2.2** | 3.0 | 3.9 |
 | `results` | errors passed up with `?` | 1.6 | 1.2 | 3.6 | **1.1** |
-| `sha256` | bit operations | 15.4 | **10.3** |  |  |
-| `csvcheck` | 100,000 CSV rows checked | 11.7 | 11.0 | **8.7** |  |
-| `topk` | the nearest of 50,000 vectors | 17.4 | **13.4** | 17.7 |  |
-| `routes` | an HTTP router, 203 routes | 5.2 | **3.3** |  |  |
+| `sha256` | bit operations | 15.4 | **10.4** |  |  |
+| `csvcheck` | 100,000 CSV rows checked | 11.6 | 10.9 | **8.9** |  |
+| `topk` | the nearest of 50,000 vectors | 17.1 | **13.2** | 17.8 |  |
+| `routes` | an HTTP router, 203 routes | 5.2 | **3.2** |  |  |
 
-Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-programs-5202bffa.json](results/2026-12-22-programs-5202bffa.json)).
+Measured on 2026-12-22 at `b6d1c854`: the median of 3 rounds of 15 runs ([2026-12-22-programs-b6d1c854.json](results/2026-12-22-programs-b6d1c854.json)).
 
 <!-- /bench -->
 
@@ -105,22 +105,22 @@ engines are nearly the same. MoonBit's wasm-gc runs on V8.
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) | moonbit wasm-gc, on V8 (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | function calls | **84.1** | 95.1 | 343.2 | 126.8 | 93.9 |
-| `collatz` | a loop of arithmetic | **120.3** | 160.0 | 161.4 | 160.6 | 167.4 |
-| `lists` | a linked list mapped, filtered, reversed | 25.5 | 26.5 | 184.4 | 119.7 | **14.3** |
-| `arrays` | arrays built, mapped, filtered | **3.7** | 4.7 | 11.3 | 9.1 | 14.4 |
-| `sieve` | an array changed in place | **4.6** | **4.6** | 5.6 | 12.4 | 7.6 |
-| `trees` | allocating and freeing | 69.3 | 129.6 | 636.6 | 285.6 | **52.8** |
-| `maps` | a map of numbers | 4.3 | **2.9** | 6.2 | 6.5 | 3.2 |
-| `strings` | building and splitting text | **2.6** | 3.8 | 7.1 | 21.1 | 4.0 |
-| `words` | words counted in a map | **3.0** | 3.2 | 10.2 | 13.8 | 4.2 |
-| `results` | errors passed up with `?` | **1.6** | 1.8 | 10.2 | 7.0 | 7.5 |
-| `sha256` | bit operations | 15.4 | **11.8** |  |  |  |
-| `csvcheck` | 100,000 CSV rows checked | **11.7** | 18.2 | 37.6 |  |  |
-| `topk` | the nearest of 50,000 vectors | 17.4 | **15.7** | 27.6 |  |  |
+| `fib` | function calls | **84.2** | 95.4 | 309.6 | 125.6 | 93.3 |
+| `collatz` | a loop of arithmetic | **120.4** | 164.4 | 216.7 | 160.9 | 168.4 |
+| `lists` | a linked list mapped, filtered, reversed | 25.4 | 26.3 | 189.0 | 118.3 | **14.5** |
+| `arrays` | arrays built, mapped, filtered | **3.8** | 4.4 | 12.0 | 9.1 | 15.7 |
+| `sieve` | an array changed in place | 4.6 | **4.4** | 6.4 | 16.5 | 7.4 |
+| `trees` | allocating and freeing | 70.1 | 130.4 | 631.0 | 270.4 | **53.2** |
+| `maps` | a map of numbers | 4.3 | **2.9** | 6.2 | 7.0 | 3.2 |
+| `strings` | building and splitting text | **2.7** | 4.1 | 7.0 | 21.1 | 4.0 |
+| `words` | words counted in a map | **2.9** | 3.2 | 10.3 | 13.1 | 4.1 |
+| `results` | errors passed up with `?` | **1.6** | 1.8 | 9.6 | 7.2 | 7.4 |
+| `sha256` | bit operations | 15.4 | **12.1** |  |  |  |
+| `csvcheck` | 100,000 CSV rows checked | **11.6** | 18.3 | 37.3 |  |  |
+| `topk` | the nearest of 50,000 vectors | 17.1 | **15.4** | 30.1 |  |  |
 | `routes` | an HTTP router, 203 routes | 5.2 | **4.4** |  |  |  |
 
-Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-wasm-5202bffa.json](results/2026-12-22-wasm-5202bffa.json)).
+Measured on 2026-12-22 at `b6d1c854`: the median of 3 rounds of 15 runs ([2026-12-22-wasm-b6d1c854.json](results/2026-12-22-wasm-b6d1c854.json)).
 
 <!-- /bench -->
 

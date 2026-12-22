@@ -21,22 +21,22 @@ Where the rows stand (Rust with mimalloc, link-time optimization and one codegen
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `arrays` | 3.7 ms | 4.9 ms | 1.3x faster |
-| `trees` | 69.3 ms | 66.7 ms | 1.0x slower |
-| `strings` | 2.6 ms | 2.5 ms | 1.1x slower |
-| `csvcheck` | 11.7 ms | 11.0 ms | 1.1x slower |
-| `collatz` | 120.3 ms | 94.7 ms | 1.3x slower |
+| `arrays` | 3.8 ms | 4.7 ms | 1.2x faster |
+| `strings` | 2.7 ms | 2.5 ms | 1.0x slower |
+| `csvcheck` | 11.6 ms | 10.9 ms | 1.1x slower |
+| `trees` | 70.1 ms | 65.8 ms | 1.1x slower |
+| `collatz` | 120.4 ms | 94.3 ms | 1.3x slower |
 | `results` | 1.6 ms | 1.2 ms | 1.3x slower |
-| `topk` | 17.4 ms | 13.4 ms | 1.3x slower |
-| `words` | 3.0 ms | 2.3 ms | 1.3x slower |
+| `topk` | 17.1 ms | 13.2 ms | 1.3x slower |
+| `words` | 2.9 ms | 2.2 ms | 1.3x slower |
+| `sieve` | 4.6 ms | 3.3 ms | 1.4x slower |
 | `maps` | 4.3 ms | 3.0 ms | 1.4x slower |
-| `sha256` | 15.4 ms | 10.3 ms | 1.5x slower |
-| `fib` | 84.1 ms | 56.1 ms | 1.5x slower |
-| `sieve` | 4.6 ms | 2.9 ms | 1.6x slower |
-| `lists` | 25.5 ms | 16.2 ms | 1.6x slower |
-| `routes` | 5.2 ms | 3.3 ms | 1.6x slower |
+| `sha256` | 15.4 ms | 10.4 ms | 1.5x slower |
+| `fib` | 84.2 ms | 56.0 ms | 1.5x slower |
+| `lists` | 25.4 ms | 16.2 ms | 1.6x slower |
+| `routes` | 5.2 ms | 3.2 ms | 1.6x slower |
 
-Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-programs-5202bffa.json](results/2026-12-22-programs-5202bffa.json)).
+Measured on 2026-12-22 at `b6d1c854`: the median of 3 rounds of 15 runs ([2026-12-22-programs-b6d1c854.json](results/2026-12-22-programs-b6d1c854.json)).
 
 <!-- /bench -->
 
@@ -45,8 +45,9 @@ Above 1.5x, and what is known of why:
 - **`lists`**: Ayu's `map` and `filter` make one pass since #1284, as Rust's version does;
   it was 2.1x before. A cell takes 32 bytes with its header, and Rust's 16: smaller cells
   are being tried. Rust took 35.5 ms with the system's allocator, which hid all this.
-- **`sieve`**: not looked into yet. Rust took 4.4 ms before it was built with link-time
-  optimization and one codegen unit.
+- **`sieve`**: not looked into yet. It moves between 1.4x and 1.6x from one measurement
+  to the next, since Rust's time, 2.6 to 3.3 ms, moves with it. Rust took 4.4 ms before
+  it was built with link-time optimization and one codegen unit.
 - **`collatz` and `results`** are below 1.5x since 2026-12-22. `collatz` went from 1.6x
   to 1.3x when greent's Cranelift tested a bit with one `tst` again and checked an
   add's overflow with the add (#1391). `results` went from 2.0x to 1.3x when a 64-bit

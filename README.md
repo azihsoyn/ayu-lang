@@ -141,19 +141,19 @@ laptop (less is faster, the fastest in bold; Rust with LTO and mimalloc):
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: |
-| `trees` | allocating and freeing | **69.3** | **66.7** | 95.7 |
-| `csvcheck` | 100,000 CSV rows checked | 11.7 | 11.0 | **8.7** |
-| `strings` | building and splitting text | 2.6 | **2.5** | 3.6 |
-| `lists` | a linked list mapped, filtered, reversed | 25.5 | **16.2** | 32.3 |
-| `arrays` | arrays built, mapped, filtered | **3.7** | 4.9 | 12.2 |
-| `words` | words counted in a map | 3.0 | **2.3** | 2.9 |
-| `maps` | a map of numbers | 4.3 | 3.0 | **2.8** |
-| `fib` | function calls | 84.1 | **56.1** | 84.7 |
-| `sha256` | bit operations | 15.4 | **10.3** |  |
-| `routes` | an HTTP router, 203 routes | 5.2 | **3.3** |  |
+| `trees` | allocating and freeing | 70.1 | **65.8** | 94.0 |
+| `csvcheck` | 100,000 CSV rows checked | 11.6 | 10.9 | **8.9** |
+| `strings` | building and splitting text | **2.7** | **2.5** | 3.6 |
+| `lists` | a linked list mapped, filtered, reversed | 25.4 | **16.2** | 30.8 |
+| `arrays` | arrays built, mapped, filtered | **3.8** | 4.7 | 11.8 |
+| `words` | words counted in a map | 2.9 | **2.2** | 3.0 |
+| `maps` | a map of numbers | 4.3 | **3.0** | **2.9** |
+| `fib` | function calls | 84.2 | **56.0** | 82.7 |
+| `sha256` | bit operations | 15.4 | **10.4** |  |
+| `routes` | an HTTP router, 203 routes | 5.2 | **3.2** |  |
 | `results` | errors passed up with `?` | 1.6 | **1.2** | 3.6 |
 
-Measured on 2026-12-22 at `5202bffa`: the median of 3 rounds of 15 runs ([2026-12-22-programs-5202bffa.json](bench/results/2026-12-22-programs-5202bffa.json)).
+Measured on 2026-12-22 at `b6d1c854`: the median of 3 rounds of 15 runs ([2026-12-22-programs-b6d1c854.json](bench/results/2026-12-22-programs-b6d1c854.json)).
 
 <!-- /bench -->
 

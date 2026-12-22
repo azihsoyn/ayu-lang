@@ -98,7 +98,8 @@ const WIPE: i32 = 1;
 pub const HDR_RC: u32 = 4;
 /// Free lists, in modules without threads: the head of the list for objects
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
-/// the list of larger objects, which is searched first-fit.
+/// the list of larger objects, of which the first that fits is taken (see
+/// [`first_fit`]).
 const FREE_LISTS: u32 = 8;
 /// In modules with threads: the lock that guards the free lists, which are
 /// shared: slot `k` heads a stack of batches of freed objects of size
@@ -161,6 +162,10 @@ const BATCH: i32 = 32;
 /// its work.
 const BATCH_BYTES: i32 = 64 * 1024;
 const SMALL_MAX: i32 = 1024;
+
+/// The bytes from which an array that grows takes any large object with the
+/// room (see [`room_to_grow`]).
+const GROWS_WHOLE: i32 = 16 << 10;
 /// In modules without threads, objects of at most [`PAGED_MAX`] bytes live
 /// in pages of [`PAGE`] bytes, each of one size, so that objects allocated one after another lie
 /// together however the program has freed and reused memory before: with
@@ -361,6 +366,21 @@ const HELPERS: [&str; 12] = [
     "ayu.free_slow",
     "ayu.give_back",
 ];
+/// The helper functions after those in a page ([`Options::page`]).
+const PAGE_HELPERS: [&str; 4] = [
+    "ayu.page_wait",
+    "ayu.page_idle",
+    "ayu.page_send",
+    "ayu.page_sleep",
+];
+const PAGE_WAIT: u32 = 0;
+const PAGE_IDLE: u32 = 1;
+const PAGE_SEND: u32 = 2;
+const PAGE_SLEEP: u32 = 3;
+/// The globals of the running task that a page exports beside `ayu_task`,
+/// for `ayu.js` to give their first values while the task waits.
+const PAGE_DEADLINE_EXPORT: &str = "ayu_task_deadline";
+const PAGE_LOG_EXPORT: &str = "ayu_task_log";
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
 const SCHOOL_PRUNE: u32 = 2;
@@ -495,6 +515,10 @@ pub struct Options {
     /// imports, so the host's deterministic scheduler decides who runs
     /// (SPEC §8.5). Used by `ayu test`.
     pub sched: bool,
+    /// For a web page: its tasks run one at a time in one instance, and
+    /// change places where one waits ([`page_wait_function`]). The page's
+    /// `ayu.js` runs them, through the `ayu:sched` imports.
+    pub page: bool,
     /// Report channel creation and every channel lock to `ayu:replay`
     /// imports, so a run with threads can be recorded and replayed
     /// (`crate::replay`). Used by `ayu run --record`.
@@ -535,6 +559,7 @@ impl Default for Options {
         Options {
             trace: true,
             sched: false,
+            page: false,
             record: false,
             why: false,
             compact: false,
@@ -794,6 +819,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // A readiness check runs in an instance of its own, on the host's
     // thread (SPEC §12.9), so its module shares its memory.
     let threaded = live_funcs().any(|f| f.ready || uses_threads(&f.body));
+    let paged = threaded && options.page;
     let thread_spawn = spawns.then(|| {
         // Bool is an i32, so this is the type (i32) -> i32.
         let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
@@ -801,14 +827,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         used_builtins.len() as u32
     });
     // The deterministic scheduler wakes every thread itself (`ayu.cancel`).
-    let wake_all = (spawns && !options.sched).then(|| {
+    let wake_all = (spawns && !options.sched && !paged).then(|| {
         let ty = add_type(&mut types, &[], Types::BOOL);
         imports.import(WAKE_MODULE, WAKE_ALL, EntityType::Function(ty));
         used_builtins.len() as u32 + 1
     });
     let mut import_count =
         used_builtins.len() as u32 + u32::from(spawns) + u32::from(wake_all.is_some());
-    let sched = (threaded && options.sched).then(|| {
+    let sched = (threaded && (options.sched || paged)).then(|| {
         let i32_ = Types::BOOL;
         let wait = add_type(
             &mut types,
@@ -819,19 +845,19 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let yield_ = add_type(&mut types, &[], Types::UNIT);
         imports.import(SCHED_MODULE, "wait", EntityType::Function(wait));
         imports.import(SCHED_MODULE, "notify", EntityType::Function(notify));
-        imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        if !paged {
+            imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        }
         imports.import(SCHED_MODULE, "idle", EntityType::Function(yield_));
         let first = import_count;
+        import_count += if paged { 3 } else { 4 };
         SchedImports {
             wait: first,
             notify: first + 1,
-            yield_: first + 2,
-            idle: first + 3,
+            yield_: (!paged).then_some(first + 2),
+            idle: import_count - 1,
         }
     });
-    if sched.is_some() {
-        import_count += 4;
-    }
     let replay = (threaded && options.record).then(|| {
         let hook = add_type(&mut types, &[Types::BOOL], Types::UNIT);
         for n in ["chan", "lock", "locked"] {
@@ -1042,7 +1068,23 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
     }
     let alloc_index = import_count + program.funcs.len() as u32;
-    let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
+    let helper_count = match (threaded, paged) {
+        (false, _) => 0,
+        (true, false) => HELPERS.len() as u32,
+        (true, true) => (HELPERS.len() + PAGE_HELPERS.len()) as u32,
+    };
+    // In a page a wait goes through a function that puts back what the task
+    // had in the globals.
+    let page_helper = |h: u32| alloc_index + 1 + HELPERS.len() as u32 + h;
+    let page_waits = sched.filter(|_| paged);
+    let sched = sched.map(|sc| match paged {
+        true => SchedImports {
+            wait: page_helper(PAGE_WAIT),
+            idle: page_helper(PAGE_IDLE),
+            ..sc
+        },
+        false => sc,
+    });
     let arith: HashMap<(SiteKind, u32, usize, usize), u32> = program
         .sites
         .iter()
@@ -1253,6 +1295,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         scratch: 0,
         ret: Types::UNIT,
         sched,
+        paged,
         replay,
         seal,
         bench,
@@ -1751,6 +1794,34 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             functions.function(ty);
             codes.function(body);
         }
+        if let Some(sc) = page_waits {
+            let trace = trace.is_some();
+            let import = |b: Builtin| used_builtins.iter().position(|u| *u == b);
+            let import = |b: Builtin| import(b).map(|i| i as u32);
+            for (params, ret, to) in [
+                (
+                    vec![
+                        ValType::I32,
+                        ValType::I64,
+                        ValType::I32,
+                        ValType::I32,
+                        ValType::I32,
+                    ],
+                    None,
+                    Some(sc.wait),
+                ),
+                (vec![], None, Some(sc.idle)),
+                (
+                    vec![ValType::I32],
+                    Some(ValType::I64),
+                    import(Builtin::HttpSend),
+                ),
+                (vec![ValType::I64], None, import(Builtin::ClockSleep)),
+            ] {
+                functions.function(types.func(params.clone(), ret.into_iter().collect()));
+                codes.function(&page_wait_function(&params, ret, to, trace, log_global));
+            }
+        }
         let ty = add_type(&mut types, &[], Types::UNIT);
         tags.tag(TagType {
             kind: TagKind::Exception,
@@ -1877,7 +1948,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::BOOL,
             );
             functions.function(own);
-            codes.function(&array_own_function(rc, threaded, copies_global));
+            codes.function(&array_own_function(rc, threaded, copies_global, bench));
             functions.function(add_type(
                 &mut types,
                 &[
@@ -1996,6 +2067,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         for h in HELPERS {
             name(h);
         }
+        if paged {
+            for h in PAGE_HELPERS {
+                name(h);
+            }
+        }
     }
     if strings.used {
         for h in STR_HELPERS {
@@ -2038,7 +2114,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // Enough pages for the static data: a program with many literals has
     // more than one page of it.
     let pages = (strings.heap_start as u64).div_ceil(1 << 16).max(1);
-    if threaded {
+    if threaded && !paged {
         // The last import: the functions' indices count only functions.
         imports.import(
             "env",
@@ -2169,6 +2245,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             &ConstExpr::i32_const(LOG_NONE),
         );
     }
+    if paged {
+        let deadline = deadline_global(trace.is_some());
+        exports.export(PAGE_DEADLINE_EXPORT, ExportKind::Global, deadline);
+        if let Some(g) = log_global {
+            exports.export(PAGE_LOG_EXPORT, ExportKind::Global, g);
+        }
+    }
     if let Some(g) = copies_global {
         globals.global(
             GlobalType {
@@ -2264,9 +2347,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         });
         module.section(&tables);
     }
-    if !threaded {
+    if !threaded || paged {
         module.section(&memories);
-    } else {
+    }
+    if threaded {
         module.section(&tags);
     }
     module.section(&globals);
@@ -2715,7 +2799,10 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
         ("ayu.free", free),
         ("ayu.dup", dup_function(threads)),
         ("ayu.array_alloc", array_alloc_function(ALLOC)),
-        ("ayu.array_own", array_own_function(&rc, threads, None)),
+        (
+            "ayu.array_own",
+            array_own_function(&rc, threads, None, None),
+        ),
         ("ayu.bytes_scan", bytes_scan_function(false)),
         ("ayu.bytes_skip_space", bytes_skip_space_function()),
         ("ayu.bytes_utf8", bytes_utf8_function()),
@@ -2886,7 +2973,8 @@ enum WaitFor {
 struct SchedImports {
     wait: u32,
     notify: u32,
-    yield_: u32,
+    /// None in a page, whose tasks change places only where one waits.
+    yield_: Option<u32>,
     idle: u32,
 }
 
@@ -3012,9 +3100,51 @@ fn emit_notify(s: &mut InstructionSink<'_>, sched: Option<SchedImports>, offset:
 
 /// A point where the deterministic scheduler may switch threads.
 fn emit_yield(s: &mut InstructionSink<'_>, sched: Option<SchedImports>) {
-    if let Some(sc) = sched {
-        s.call(sc.yield_);
+    if let Some(yield_) = sched.and_then(|sc| sc.yield_) {
+        s.call(yield_);
     }
+}
+
+/// A wait of a page (`import`: `ayu:sched.wait`, `http_send`, `sleep`): while
+/// this task waits, others and the page's events run in the same instance.
+/// `ayu.js` gives the globals of the running task (its record, the deadline
+/// of the tasks it spawns, its log level) their first values as the wait
+/// starts, and here the task puts back its own before it goes on. Here and
+/// not in JavaScript: between a promise and the task it lets go on, another
+/// task's turn may come.
+fn page_wait_function(
+    params: &[ValType],
+    ret: Option<ValType>,
+    import: Option<u32>,
+    trace: bool,
+    log: Option<u32>,
+) -> Function {
+    let n = params.len() as u32;
+    let mut f = Function::new([(2, ValType::I32), (1, ValType::I64)]);
+    let mut s = f.instructions();
+    let Some(import) = import else {
+        // The module has no such wait.
+        s.unreachable().end();
+        return f;
+    };
+    let (task, level, deadline) = (n, n + 1, n + 2);
+    s.global_get(task_global(trace)).local_set(task);
+    s.global_get(deadline_global(trace)).local_set(deadline);
+    if let Some(g) = log {
+        s.global_get(g).local_set(level);
+    }
+    for i in 0..n {
+        s.local_get(i);
+    }
+    s.call(import);
+    s.local_get(task).global_set(task_global(trace));
+    s.local_get(deadline).global_set(deadline_global(trace));
+    if let Some(g) = log {
+        s.local_get(level).global_set(g);
+    }
+    let _ = ret; // (It is on the stack, as the import left it.)
+    s.end();
+    f
 }
 
 /// `ayu.fail(site)`: records `site` as the failure and throws.
@@ -3570,11 +3700,36 @@ fn get_count(s: &mut InstructionSink<'_>, object: u32) {
         .i32_load(mem(HDR_RC, 2));
 }
 
-/// Takes the first object of at least the size in local `size` from the list
-/// of large objects and returns it from the enclosing function. `cell` is
+/// Takes the first object that fits the size in local `size`, being of at
+/// least that and at most twice that, from the list of large objects and
+/// returns it from the enclosing function. It is handed out whole, so
+/// without the upper bound a small request takes a large object, and the
+/// next large request needs new memory, each time a program frees one large
+/// array and allocates a small one and a large one. `cell` is
 /// the cell that links to `object`: the list head, or the previous object.
 /// With `lock`, the list is shared between threads.
 fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
+    let fits = |s: &mut InstructionSink<'_>| {
+        s.local_get(size).i32_sub().local_get(size).i32_le_u();
+    };
+    take_large(s, lock, object, cell, &fits, &|s| {
+        s.local_get(object).return_();
+    });
+}
+
+/// Takes the first object from the list of large objects of whose size
+/// `fits` says so (it finds that on the stack and leaves whether it does),
+/// with a count of 1, and does what `taken` says, which leaves the blocks it
+/// is in (two of them end here). Falls through with 0 in `object` where none
+/// fits. `cell` and `lock` are as in [`first_fit`].
+fn take_large(
+    s: &mut InstructionSink<'_>,
+    lock: bool,
+    object: u32,
+    cell: u32,
+    fits: &dyn Fn(&mut InstructionSink<'_>),
+    taken: &dyn Fn(&mut InstructionSink<'_>),
+) {
     if lock {
         spin_lock(s);
     }
@@ -3588,9 +3743,8 @@ fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, ce
     s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .i32_load(mem(HDR_SIZE, 2))
-        .local_get(size)
-        .i32_ge_u();
+        .i32_load(mem(HDR_SIZE, 2));
+    fits(s);
     s.if_(BlockType::Empty);
     s.local_get(cell)
         .local_get(object)
@@ -3602,13 +3756,101 @@ fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, ce
     if lock {
         unlock(s);
     }
-    s.local_get(object).return_();
+    taken(s);
     s.end();
     s.local_get(object).local_set(cell);
     s.br(0).end().end();
     if lock {
         unlock(s);
     }
+}
+
+/// In [`array_own_function`], for an array held alone that must grow to
+/// `new_cap` elements: takes a free large object with the room, which is left
+/// in `copy` as an empty array, or 0 where there is none. To grow to
+/// [`GROWS_WHOLE`] bytes or more it takes any, whole, as the array may well
+/// grow into it (an array that `push` builds again and again is then copied
+/// once, and not each time it doubles). To grow to less it takes one of at
+/// most twice the size, as [`first_fit`] does: there may be many such arrays
+/// (the runs a sorted list is kept in), each in a megabyte.
+///
+/// Without threads this comes before each growth at the end of the heap
+/// (see [`grow_at_heap_end`]), which makes a large object out of a smaller
+/// one: if it did not look for one that is free, a program that builds an
+/// array and frees it, again and again, would add one each time. Where the
+/// array's own object has the room for `capacity`, it is left to grow there.
+#[allow(clippy::too_many_arguments)]
+fn room_to_grow(
+    s: &mut InstructionSink<'_>,
+    lock: bool,
+    array: u32,
+    unique: u32,
+    capacity: u32,
+    new_cap: u32,
+    shift: u32,
+    copy: u32,
+    cell: u32,
+    size: u32,
+    wipes: bool,
+    bench: Option<BenchGen>,
+) {
+    s.i32_const(0).local_set(copy);
+    s.block(BlockType::Empty);
+    s.local_get(unique).i32_eqz().br_if(0);
+    s.local_get(new_cap)
+        .i32_const(ARR_MAX as i32)
+        .i32_gt_u()
+        .br_if(0);
+    if !lock {
+        s.local_get(array)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2));
+        unmarked(s, wipes);
+        s.i32_const(ARR_SLOTS as i32)
+            .i32_sub()
+            .local_get(shift)
+            .i32_shr_u()
+            .local_get(capacity)
+            .i32_ge_u()
+            .br_if(0);
+    }
+    s.local_get(new_cap)
+        .local_get(shift)
+        .i32_shl()
+        .i32_const(ARR_SLOTS as i32 + 7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_tee(size)
+        .i32_const(if lock { GROWS_WHOLE } else { SMALL_MAX + 1 })
+        .i32_lt_u()
+        .br_if(0);
+    // At most as much more than `size` as `size`, or than any object has.
+    // (Less than `size` is more than either.)
+    let fits = |s: &mut InstructionSink<'_>| {
+        s.local_get(size)
+            .i32_sub()
+            .local_get(size)
+            .i32_const(GROWS_WHOLE)
+            .i32_ge_u()
+            .i32_const(i32::MAX)
+            .i32_mul()
+            .local_get(size)
+            .i32_or()
+            .i32_le_u();
+    };
+    take_large(s, lock, copy, cell, &fits, &|s| {
+        if let Some(b) = bench {
+            b.count(s, size);
+        }
+        s.local_get(copy).i32_const(0).i32_store(mem(ARR_LEN, 2));
+        s.local_get(copy)
+            .local_get(new_cap)
+            .i32_store(mem(ARR_CAP, 2));
+        s.br(3);
+    });
+    s.end();
 }
 
 /// Pushes the address of the shared list for the size in local `size`.
@@ -4806,7 +5048,12 @@ fn array_alloc_function(alloc_index: u32) -> Function {
 /// owned array is freed after its elements move to the copy; a shared one
 /// keeps them, so each gets a reference more (when `managed`, the elements
 /// are reference counted).
-fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Function {
+fn array_own_function(
+    rc: &RcPlan,
+    atomic: bool,
+    copied: Option<u32>,
+    bench: Option<BenchGen>,
+) -> Function {
     let ([array, capacity, managed, shift], mut l) = Locals::params();
     let copy = l.i32();
     let unique = l.i32();
@@ -4814,6 +5061,8 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
     let index = l.i32();
     let len = l.i32();
     let elem = l.i32();
+    let cell = l.i32();
+    let size = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     let rc_cell = |s: &mut InstructionSink<'_>, local: u32| {
@@ -4899,6 +5148,21 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         .select()
         .local_set(new_cap);
     s.end();
+    room_to_grow(
+        &mut s,
+        atomic,
+        array,
+        unique,
+        capacity,
+        new_cap,
+        shift,
+        copy,
+        cell,
+        size,
+        rc.wipes(),
+        bench,
+    );
+    s.local_get(copy).i32_eqz().if_(BlockType::Empty);
     if !atomic {
         let wipes = rc.wipes();
         grow_at_heap_end(&mut s, array, unique, capacity, new_cap, shift, copy, wipes);
@@ -4908,6 +5172,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         .local_get(shift)
         .call(rc.array_alloc_index())
         .local_set(copy);
+    s.end();
     if rc.wipes() {
         carry_mark(&mut s, array, copy);
     }
@@ -4990,7 +5255,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
 ///
 /// - When its object has room for `capacity` elements already, that room is
 ///   its capacity. A large object is taken from the free list whole, so an
-///   array may be given more than it asked for.
+///   array may be given more than it asked for (see [`room_to_grow`]).
 /// - A large array (more than [`SMALL_MAX`] bytes, whose object goes on the
 ///   list of large objects when freed) that is the last object of the heap
 ///   grows where it is: the heap's end moves past the new capacity, with no
@@ -5534,6 +5799,8 @@ struct Ctx<'a> {
     ret: Ty,
     /// The deterministic scheduler's imports, in test builds with threads.
     sched: Option<SchedImports>,
+    /// Whether the tasks are a page's ([`Options::page`]).
+    paged: bool,
     /// The record and replay hooks, in recording builds with threads.
     replay: Option<ReplayImports>,
     /// In a recording build that makes a `Secret` or a `PII`: the import
@@ -5688,7 +5955,10 @@ impl Ctx<'_> {
     }
 
     fn func_index(&self, callee: Callee) -> u32 {
+        let page = |h: u32| self.helper(HELPERS.len() as u32 + h);
         match callee {
+            Callee::Builtin(Builtin::HttpSend) if self.paged => page(PAGE_SEND),
+            Callee::Builtin(Builtin::ClockSleep) if self.paged => page(PAGE_SLEEP),
             Callee::Func(i) => self.import_count + i as u32,
             Callee::Pending(_) => unreachable!("unresolved call"),
             Callee::Builtin(b) => self.used_builtins.iter().position(|u| *u == b).unwrap() as u32,
@@ -6018,7 +6288,10 @@ impl Ctx<'_> {
         let head = 3;
         let [cell, object, size] = [4, 5, 6];
         s.local_get(task).global_set(self.me());
-        enter_cache(&mut s, self.alloc_index, cache, head);
+        // (A page's tasks are in one instance: its cache is theirs.)
+        if !self.paged {
+            enter_cache(&mut s, self.alloc_index, cache, head);
+        }
         if self.deadlines() {
             // The tasks it spawns are cancelled at its deadline too.
             s.local_get(task)
@@ -6069,8 +6342,12 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size, true);
-        leave_cache(&mut s, cache, head);
+        if self.paged {
+            self.leave_task(&mut s);
+        } else {
+            give_back(&mut s, cell, object, size, true);
+            leave_cache(&mut s, cache, head);
+        }
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -6095,10 +6372,25 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size, true);
-        leave_cache(&mut s, cache, head);
+        if self.paged {
+            self.leave_task(&mut s);
+        } else {
+            give_back(&mut s, cell, object, size, true);
+            leave_cache(&mut s, cache, head);
+        }
         s.end();
         f
+    }
+
+    /// At the end of a page's task: the globals of the running task as they
+    /// are when none runs, for the event or the job that is next.
+    fn leave_task(&self, s: &mut InstructionSink<'_>) {
+        s.i32_const(0).global_set(self.me());
+        s.i32_const(0).global_set(FAIL_SITE);
+        s.i64_const(0).global_set(self.deadline_global());
+        if let Some(g) = self.log_global {
+            s.i32_const(LOG_NONE).global_set(g);
+        }
     }
 
     /// The thread running a task drops its reference when the task ends.
@@ -8299,12 +8591,12 @@ impl Ctx<'_> {
         self.lent(e) && self.kept_over(e, then)
     }
 
-    /// Emits the string `e` for something that only reads it, after which
-    /// `then` runs before the read. True if a reference was taken, which the
+    /// Emits `e`, a string or another object, for something that only reads
+    /// it, after which `then` runs before the read. True if a reference was taken, which the
     /// caller drops after the read; false if `e` is read where it is: a
     /// literal, or a variable, a field of one or an element of such an array
     /// (see [`Ctx::lent_element`]) that `then` leaves alone.
-    fn read_string(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
+    fn read_only(&self, s: &mut InstructionSink<'_>, e: &TExpr, then: Option<&TExpr>) -> bool {
         let kept = |x: &TExpr| self.lent(x) && then.is_none_or(|t| self.kept_over(x, t));
         match &e.kind {
             TExprKind::Str(_) => self.expr(s, e),
@@ -8918,11 +9210,10 @@ impl Ctx<'_> {
                 }
                 s.local_get(text);
             }
-            // The host holds the value, with a reference of its own, until
-            // `dom_unpark` gives it back with that reference.
+            // The host holds the value, with the reference that `expr` gives,
+            // until `dom_unpark` gives it back with that reference.
             TExprKind::Call(Callee::Builtin(Builtin::DomPark), args) => {
                 self.expr(s, &args[0]);
-                self.dup(s, args[0].ty);
                 s.call(self.func_index(Callee::Builtin(Builtin::DomPark)));
             }
             TExprKind::Call(Callee::Builtin(Builtin::DomUnpark), _) => {
@@ -9270,7 +9561,7 @@ impl Ctx<'_> {
                     _ => None,
                 };
                 if let Some((other, text)) = literal {
-                    let own = self.read_string(s, other, None);
+                    let own = self.read_only(s, other, None);
                     s.local_set(a);
                     self.str_is(s, text, &|s| {
                         s.local_get(a);
@@ -9280,8 +9571,8 @@ impl Ctx<'_> {
                         self.drop_value(s, other.ty);
                     }
                 } else {
-                    let own_l = self.read_string(s, l, Some(r));
-                    let own_r = self.read_string(s, r, None);
+                    let own_l = self.read_only(s, l, Some(r));
+                    let own_r = self.read_only(s, r, None);
                     if own_l || own_r {
                         s.local_set(b).local_tee(a).local_get(b);
                     }
@@ -9526,8 +9817,8 @@ impl Ctx<'_> {
             // it is, and any other is a string this owns, dropped after.
             TExprKind::StrOp(StrOp::Find, args) => {
                 let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
-                let own_l = self.read_string(s, &args[0], Some(&args[1]));
-                let own_r = self.read_string(s, &args[1], None);
+                let own_l = self.read_only(s, &args[0], Some(&args[1]));
+                let own_r = self.read_only(s, &args[1], None);
                 if own_l || own_r {
                     s.local_set(b).local_tee(a).local_get(b);
                 }
@@ -9631,8 +9922,8 @@ impl Ctx<'_> {
                     TyKind::Adt(..) | TyKind::Fn(..) | TyKind::Unit
                 ) =>
             {
-                self.expr(s, l);
                 if val_type(self.types, l.ty) != Some(ValType::I32) {
+                    self.expr(s, l);
                     // A value held in one word, or none: taken as another.
                     if l.ty != Types::UNIT {
                         self.drop_value(s, l.ty);
@@ -9643,13 +9934,20 @@ impl Ctx<'_> {
                     }
                     s.i32_const(i32::from(l.ty == Types::UNIT));
                 } else {
-                    self.expr(s, r);
+                    // Only looked at: a variable's, a field's or an element's
+                    // takes no reference.
+                    let owned = [self.read_only(s, l, Some(r)), self.read_only(s, r, None)];
                     let (a, b) = (self.rc_scratch, self.rc_scratch + 1);
-                    s.local_set(b).local_tee(a).local_get(b).i32_eq();
-                    s.local_get(a);
-                    self.drop_value(s, l.ty);
-                    s.local_get(b);
-                    self.drop_value(s, r.ty);
+                    if owned != [false, false] {
+                        s.local_set(b).local_tee(a).local_get(b);
+                    }
+                    s.i32_eq();
+                    for (of, x) in [a, b].into_iter().zip(owned) {
+                        if x {
+                            s.local_get(of);
+                            self.drop_value(s, l.ty);
+                        }
+                    }
                 }
             }
             TExprKind::Binary(op, l, r) => {
@@ -11377,7 +11675,7 @@ impl Ctx<'_> {
         {
             self.why_out(s, a, e.span);
         }
-        if self.threaded && matches!(callee, Callee::Builtin(b) if b.parks()) {
+        if self.threaded && !self.paged && matches!(callee, Callee::Builtin(b) if b.parks()) {
             s.call(self.helper(GIVE_BACK));
         }
         s.call(self.call_target(callee, args));

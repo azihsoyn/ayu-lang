@@ -418,7 +418,6 @@ const METHODS: &[Method] = &[
     m(R::String, "ends_with", "ends_with(s)", Op::Str),
     m(R::String, "substring", "substring(from, to)", Op::Str),
     m(R::String, "trim", "trim()", Op::Str),
-    m(R::String, "to_int", "to_int()", Op::Str),
     m(R::String, "to_bytes", "to_bytes()", Op::ToBytes),
     private(R::String, "byte_at", Access::Std, Op::StrByte),
     private(R::String, "find_from", Access::Prelude, Op::StrFindFrom),

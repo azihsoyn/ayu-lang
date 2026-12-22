@@ -531,7 +531,7 @@ methods are never cancelled: the server may have done them already.
 ### run
 
 ```ayu fragment
-fn browser.run[S, T](job: fn() -> T with Net, done: fn(S, T) -> S with Dom) with Dom
+fn browser.run[S, T](job: fn() -> T with Net, Clock, Spawn, done: fn(S, T) -> S with Dom) with Dom
 ```
 
 Needs `Dom`.
@@ -549,7 +549,19 @@ fn picked(self, file: html.File) -> Editor with Dom {
 }
 ```
 
-The job sees no value of the page, so what it was started with is all it
+Calls that do not need each other go at the same time with `spawn`, and
+`http.join` waits for each; `sleep` and `school(deadline: d)` work, too:
+
+```ayu fragment
+fn load(id: Int) -> Result[Loaded, http.Error] with Net, Spawn {
+  let c = spawn browser.call(customer(), http.Path(At { id: id }))
+  let o = spawn browser.call(orders(), http.Path(At { id: id }))
+  Ok(Loaded { customer: http.join(c)?, orders: http.join(o)? })
+}
+```
+
+Tasks of a page take turns where they wait: what they compute is not done
+at the same time. The job sees no value of the page, so what it was started with is all it
 has. It is called where `fetch` is, and its answer comes back the same
 way. A job goes on to its end when its place has gone; only `done` is not
 called then. In a browser that cannot wait inside a page's module (no
@@ -570,10 +582,10 @@ network failing is status 0.
 ### run_job
 
 ```ayu fragment
-fn browser.run_job(job: fn() -> fn() with Dom with Net) -> fn() with Dom with Net
+fn browser.run_job(job: fn() -> fn() with Dom with Net, Clock, Spawn) -> fn() with Dom with Net, Clock, Spawn
 ```
 
-Needs `Net`.
+Needs `Net`, `Clock` and `Spawn`.
 
 Runs a job for the page, which holds what it gives until the app takes
 it. (Called by what the compiler writes, `ayu_job`.)

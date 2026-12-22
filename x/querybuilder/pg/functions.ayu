@@ -121,54 +121,68 @@ pub trait Arg[T] {
   fn arg(self) -> db.Sql
   /// Its SQL, if it is given.
   fn part(self) -> Option[db.Sql]
+  /// Its SQL, where nothing beside it says of which type a value is.
+  fn typed(self) -> db.Sql
 }
 impl[T] Arg[T] for db.Expr[T] {
   fn arg(self) -> db.Sql = self.sql()
   fn part(self) -> Option[db.Sql] = Some(self.sql())
+  fn typed(self) -> db.Sql = self.sql()
 }
 impl Arg[Absent] for Absent {
   fn arg(self) -> db.Sql = t""
   fn part(self) -> Option[db.Sql] = None
+  fn typed(self) -> db.Sql = t""
 }
 impl Arg[Bool] for Bool {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as boolean)"
 }
 impl Arg[Int] for Int {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bigint)"
 }
 impl Arg[Float] for Float {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as double precision)"
 }
 impl Arg[Decimal] for Decimal {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as numeric)"
 }
 impl Arg[String] for String {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as text)"
 }
 impl Arg[Bytes] for Bytes {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bytea)"
 }
 impl Arg[uuid.Uuid] for uuid.Uuid {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as uuid)"
 }
 impl Arg[Date] for Date {
   fn arg(self) -> db.Sql = t"cast(${self} as date)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as date)")
+  fn typed(self) -> db.Sql = t"cast(${self} as date)"
 }
 impl Arg[DateTime] for DateTime {
   fn arg(self) -> db.Sql = t"cast(${self} as timestamp)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamp)")
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamp)"
 }
 impl Arg[Time] for Time {
   fn arg(self) -> db.Sql = t"cast(${self} as timestamptz)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamptz)")
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)"
 }
 
 /// One argument, or a tuple of two.
@@ -332,7 +346,7 @@ pub fn age[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: N
 }
 
 /// `any_value`, since Postgres 16: arbitrary value from among input values.
-pub fn any_value[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[T]] = db.expr(t"any_value(${a.arg()})")
+pub fn any_value[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[T]] = db.aggregate(t"any_value", t"${a.arg()}")
 
 /// `pg.area` takes one argument: `Box`, `Circle` or `Path`.
 pub trait OfArea[R] {}
@@ -465,7 +479,7 @@ impl OfAvg[Decimal] for Int {}
 impl OfAvg[Interval] for Interval {}
 
 /// `avg`: the average (arithmetic mean) as numeric of all numeric values.
-pub fn avg[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfAvg[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"avg(${a.arg()})")
+pub fn avg[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfAvg[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"avg", t"${a.arg()}")
 
 /// `pg.bit_and` takes one argument: `Bit` or `Int`.
 pub trait OfBitAnd[R] {}
@@ -473,7 +487,7 @@ impl OfBitAnd[Bit] for Bit {}
 impl OfBitAnd[Int] for Int {}
 
 /// `bit_and`: bitwise-and bit aggregate.
-pub fn bit_and[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitAnd[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"bit_and(${a.arg()})")
+pub fn bit_and[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitAnd[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"bit_and", t"${a.arg()}")
 
 /// `pg.bit_count` takes one argument: `Bit` or `Bytes`.
 pub trait OfBitCount[R] {}
@@ -498,7 +512,7 @@ impl OfBitOr[Bit] for Bit {}
 impl OfBitOr[Int] for Int {}
 
 /// `bit_or`: bitwise-or bit aggregate.
-pub fn bit_or[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitOr[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"bit_or(${a.arg()})")
+pub fn bit_or[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitOr[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"bit_or", t"${a.arg()}")
 
 /// `pg.bit_xor` takes one argument: `Bit` or `Int`.
 pub trait OfBitXor[R] {}
@@ -506,7 +520,7 @@ impl OfBitXor[Bit] for Bit {}
 impl OfBitXor[Int] for Int {}
 
 /// `bit_xor`: bitwise-xor bit aggregate.
-pub fn bit_xor[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitXor[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"bit_xor(${a.arg()})")
+pub fn bit_xor[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitXor[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"bit_xor", t"${a.arg()}")
 
 /// `bitcmp`: less-equal-greater.
 pub fn bitcmp[A: Arg[V1], B: Arg[V2], V1: Nul[Bit, Never, N1], V2: Nul[Bit, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"bitcmp(${a.arg()}, ${b.arg()})")
@@ -612,7 +626,7 @@ pub fn convert_from[A: Arg[V1], B: Arg[V2], V1: Nul[Bytes, Never, N1], V2: Nul[S
 pub fn convert_to[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Bytes, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"convert_to(${a.arg()}, ${b.arg()})")
 
 /// `corr`: correlation coefficient.
-pub fn corr[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"corr(${a.arg()}, ${b.arg()})")
+pub fn corr[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"corr", t"${a.arg()}, ${b.arg()}")
 
 /// `cos`: cosine.
 pub fn cos[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"cos(${a.arg()})")
@@ -630,13 +644,13 @@ pub fn cot[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: 
 pub fn cotd[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"cotd(${a.arg()})")
 
 /// `count`: number of input rows.
-pub fn count() -> db.Expr[Int] = db.expr(t"count(*)")
+pub fn count() -> db.Expr[Int] = db.aggregate(t"count", t"*")
 
 /// `covar_pop`: population covariance.
-pub fn covar_pop[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"covar_pop(${a.arg()}, ${b.arg()})")
+pub fn covar_pop[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"covar_pop", t"${a.arg()}, ${b.arg()}")
 
 /// `covar_samp`: sample covariance.
-pub fn covar_samp[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"covar_samp(${a.arg()}, ${b.arg()})")
+pub fn covar_samp[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"covar_samp", t"${a.arg()}, ${b.arg()}")
 
 /// `crc32`, since Postgres 18: CRC-32 value.
 pub fn crc32[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"crc32(${a.arg()})")
@@ -787,7 +801,7 @@ pub fn erf[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: 
 pub fn erfc[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"erfc(${a.arg()})")
 
 /// `every`: boolean-and aggregate.
-pub fn every[A: Arg[V1], V1: Nul[Bool, Never, N1], N1](a: A) -> db.Expr[Option[Bool]] = db.expr(t"every(${a.arg()})")
+pub fn every[A: Arg[V1], V1: Nul[Bool, Never, N1], N1](a: A) -> db.Expr[Option[Bool]] = db.aggregate(t"every", t"${a.arg()}")
 
 /// `pg.exp` takes one argument: `Decimal` or `Float`.
 pub trait OfExp[R] {}
@@ -955,10 +969,10 @@ pub fn isvertical[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1]
 }
 
 /// `json_agg`: aggregate input into json.
-pub fn json_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.expr(t"json_agg(${a.arg()})")
+pub fn json_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_agg", t"${a.arg()}")
 
 /// `json_agg_strict`, since Postgres 16: aggregate input into json.
-pub fn json_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.expr(t"json_agg_strict(${a.arg()})")
+pub fn json_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_agg_strict", t"${a.arg()}")
 
 /// `json_array_length`: length of json array.
 pub fn json_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_length(cast(${a.arg()} as json))")
@@ -998,10 +1012,10 @@ pub fn json_to_tsvector[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V
 pub fn json_typeof[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_typeof(cast(${a.arg()} as json))")
 
 /// `jsonb_agg`: aggregate input into jsonb.
-pub fn jsonb_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.expr(t"jsonb_agg(${a.arg()})")
+pub fn jsonb_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_agg", t"${a.arg()}")
 
 /// `jsonb_agg_strict`, since Postgres 16: aggregate input into jsonb skipping nulls.
-pub fn jsonb_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.expr(t"jsonb_agg_strict(${a.arg()})")
+pub fn jsonb_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_agg_strict", t"${a.arg()}")
 
 /// `jsonb_array_length`: length of jsonb array.
 pub fn jsonb_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_length(${a.arg()})")
@@ -1242,7 +1256,7 @@ impl OfMax[Time] for Time {}
 impl OfMax[TimeOfDay] for TimeOfDay {}
 
 /// `max`: maximum value of all bytea input values.
-pub fn max[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMax[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"max(${a.arg()})")
+pub fn max[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMax[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"max", t"${a.arg()}")
 
 /// `pg.md5` takes one argument: `Bytes` or `String`.
 pub trait OfMd5[R] {}
@@ -1268,7 +1282,7 @@ impl OfMin[Time] for Time {}
 impl OfMin[TimeOfDay] for TimeOfDay {}
 
 /// `min`: minimum value of all bytea input values.
-pub fn min[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMin[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"min(${a.arg()})")
+pub fn min[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMin[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"min", t"${a.arg()}")
 
 /// `min_scale`: minimum scale needed to represent the value.
 pub fn min_scale[A: Arg[V1], V1: Nul[Decimal, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"min_scale(${a.arg()})")
@@ -1565,31 +1579,31 @@ pub fn regexp_substr[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg[
 }
 
 /// `regr_avgx`: average of the independent variable (sum(X)/N).
-pub fn regr_avgx[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_avgx(${a.arg()}, ${b.arg()})")
+pub fn regr_avgx[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_avgx", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_avgy`: average of the dependent variable (sum(Y)/N).
-pub fn regr_avgy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_avgy(${a.arg()}, ${b.arg()})")
+pub fn regr_avgy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_avgy", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_count`: number of input rows in which both expressions are not null.
-pub fn regr_count[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Int]] = db.expr(t"regr_count(${a.arg()}, ${b.arg()})")
+pub fn regr_count[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Int]] = db.aggregate(t"regr_count", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_intercept`: y-intercept of the least-squares-fit linear equation determined by the (X, Y) pairs.
-pub fn regr_intercept[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_intercept(${a.arg()}, ${b.arg()})")
+pub fn regr_intercept[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_intercept", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_r2`: square of the correlation coefficient.
-pub fn regr_r2[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_r2(${a.arg()}, ${b.arg()})")
+pub fn regr_r2[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_r2", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_slope`: slope of the least-squares-fit linear equation determined by the (X, Y) pairs.
-pub fn regr_slope[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_slope(${a.arg()}, ${b.arg()})")
+pub fn regr_slope[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_slope", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_sxx`: sum of squares of the independent variable (sum(X^2) - sum(X)^2/N).
-pub fn regr_sxx[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_sxx(${a.arg()}, ${b.arg()})")
+pub fn regr_sxx[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_sxx", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_sxy`: sum of products of independent times dependent variable (sum(X*Y) - sum(X) * sum(Y)/N).
-pub fn regr_sxy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_sxy(${a.arg()}, ${b.arg()})")
+pub fn regr_sxy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_sxy", t"${a.arg()}, ${b.arg()}")
 
 /// `regr_syy`: sum of squares of the dependent variable (sum(Y^2) - sum(Y)^2/N).
-pub fn regr_syy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.expr(t"regr_syy(${a.arg()}, ${b.arg()})")
+pub fn regr_syy[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"regr_syy", t"${a.arg()}, ${b.arg()}")
 
 /// `repeat`: replicate string n times.
 pub fn repeat[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"repeat(${a.arg()}, cast(${b.arg()} as integer))")
@@ -1750,7 +1764,7 @@ impl OfStddev[Float] for Float {}
 impl OfStddev[Decimal] for Int {}
 
 /// `stddev`: historical alias for stddev_samp.
-pub fn stddev[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddev[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev(${a.arg()})")
+pub fn stddev[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddev[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"stddev", t"${a.arg()}")
 
 /// `pg.stddev_pop` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfStddevPop[R] {}
@@ -1759,7 +1773,7 @@ impl OfStddevPop[Float] for Float {}
 impl OfStddevPop[Decimal] for Int {}
 
 /// `stddev_pop`: population standard deviation of numeric input values.
-pub fn stddev_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev_pop(${a.arg()})")
+pub fn stddev_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"stddev_pop", t"${a.arg()}")
 
 /// `pg.stddev_samp` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfStddevSamp[R] {}
@@ -1768,7 +1782,7 @@ impl OfStddevSamp[Float] for Float {}
 impl OfStddevSamp[Decimal] for Int {}
 
 /// `stddev_samp`: sample standard deviation of numeric input values.
-pub fn stddev_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"stddev_samp(${a.arg()})")
+pub fn stddev_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfStddevSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"stddev_samp", t"${a.arg()}")
 
 /// `pg.string_agg` takes 2 arguments: `Bytes, Bytes` or `String, String`.
 pub trait OfStringAgg[U2, R] {}
@@ -1776,7 +1790,7 @@ impl OfStringAgg[Bytes, Bytes] for Bytes {}
 impl OfStringAgg[String, String] for String {}
 
 /// `string_agg`: concatenate aggregate input into a bytea.
-pub fn string_agg[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfStringAgg[U2, R], U2, N1, N2, R](a: A, b: B) -> db.Expr[Option[R]] = db.expr(t"string_agg(${a.arg()}, ${b.arg()})")
+pub fn string_agg[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfStringAgg[U2, R], U2, N1, N2, R](a: A, b: B) -> db.Expr[Option[R]] = db.aggregate(t"string_agg", t"${a.arg()}, ${b.arg()}")
 
 /// `pg.string_to_array` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfStringToArray[U2, U3, R] {}
@@ -1832,7 +1846,7 @@ impl OfSum[Interval] for Interval {}
 impl OfSum[Money] for Money {}
 
 /// `sum`: sum as numeric across all numeric input values.
-pub fn sum[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfSum[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"sum(${a.arg()})")
+pub fn sum[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfSum[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"sum", t"${a.arg()}")
 
 /// `tan`: tangent.
 pub fn tan[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"tan(${a.arg()})")
@@ -2101,7 +2115,7 @@ impl OfVarPop[Float] for Float {}
 impl OfVarPop[Decimal] for Int {}
 
 /// `var_pop`: population variance of numeric input values (square of the population standard deviation).
-pub fn var_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"var_pop(${a.arg()})")
+pub fn var_pop[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarPop[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"var_pop", t"${a.arg()}")
 
 /// `pg.var_samp` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfVarSamp[R] {}
@@ -2110,7 +2124,7 @@ impl OfVarSamp[Float] for Float {}
 impl OfVarSamp[Decimal] for Int {}
 
 /// `var_samp`: sample variance of numeric input values (square of the sample standard deviation).
-pub fn var_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"var_samp(${a.arg()})")
+pub fn var_samp[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVarSamp[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"var_samp", t"${a.arg()}")
 
 /// `pg.variance` takes one argument: `Decimal`, `Float` or `Int`.
 pub trait OfVariance[R] {}
@@ -2119,7 +2133,7 @@ impl OfVariance[Float] for Float {}
 impl OfVariance[Decimal] for Int {}
 
 /// `variance`: historical alias for var_samp.
-pub fn variance[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVariance[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"variance(${a.arg()})")
+pub fn variance[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfVariance[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"variance", t"${a.arg()}")
 
 /// `version`: PostgreSQL version string.
 pub fn version() -> db.Expr[String] = db.expr(t"version()")
@@ -2159,7 +2173,7 @@ pub fn xml_is_well_formed_content[A: Arg[V1], V1: Nul[String, Never, N1], N1: Do
 pub fn xml_is_well_formed_document[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"xml_is_well_formed_document(${a.arg()})")
 
 /// `xmlagg`: concatenate XML values.
-pub fn xmlagg[A: Arg[V1], V1: Nul[Xml, Never, N1], N1](a: A) -> db.Expr[Option[Xml]] = db.expr(t"xmlagg(${a.arg()})")
+pub fn xmlagg[A: Arg[V1], V1: Nul[Xml, Never, N1], N1](a: A) -> db.Expr[Option[Xml]] = db.aggregate(t"xmlagg", t"${a.arg()}")
 
 /// `xmlcomment`: generate XML comment.
 pub fn xmlcomment[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Xml, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"xmlcomment(${a.arg()})")

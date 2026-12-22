@@ -9,7 +9,7 @@ import "std/db"
 /// A `select` that does not say its tables yet. `T` is what a row is read as.
 pub opaque struct Select[T] {
   columns: Array[db.Sql]
-  distinct: Bool
+  distinct: Option[db.Sql]
   // The queries written before it, as tables.
   withs: Array[db.Sql]
 }
@@ -24,7 +24,7 @@ pub opaque struct Query[D, T] {
 // What a `select` has beside its columns and its tables.
 struct Parts derives With {
   withs: Array[db.Sql]
-  distinct: Bool
+  distinct: Option[db.Sql]
   wheres: Array[db.Sql]
   groups: Array[db.Sql]
   havings: Array[db.Sql]
@@ -43,6 +43,13 @@ pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.sele
 /// `select distinct`: each row that is the same once.
 pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.select_distinct(of)
 
+/// `select distinct on (...)`: of the rows that have the same `on`, a column or a tuple of
+/// two to four, the first in the order of the query. The newest order of each customer is
+/// `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
+/// .order_by(o.customer_id.asc()).order_by(o.id.desc())`. The order begins with what `on`
+/// has, or Postgres refuses the query. Without an order, which row it is is not known.
+pub fn select_distinct_on[T, K: Key, C: db.Choice[T]](on: K, of: C) -> Select[T] = With { tables: [] }.select_distinct_on(on, of)
+
 /// `with`: queries used as tables that are written once, before the statement, also where
 /// it has them twice or in a query inside it. Without it such a query is written where it
 /// is used, and means the same.
@@ -59,9 +66,14 @@ impl With {
   /// Another one, which may have those before it as tables.
   pub fn with[D, C: db.Source[D]](self, table: C) -> With = With { tables: self.tables.push(table.source()) }
   /// The `select` after them, as `pg.select`.
-  pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: false, withs: self.tables }
+  pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: None, withs: self.tables }
   /// The `select distinct` after them, as `pg.select_distinct`.
-  pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: true, withs: self.tables }
+  pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: Some(t"distinct "), withs: self.tables }
+  /// The `select distinct on` after them, as `pg.select_distinct_on`.
+  pub fn select_distinct_on[T, K: Key, C: db.Choice[T]](self, on: K, of: C) -> Select[T] {
+    let columns = of.selected().columns()
+    Select { columns: columns, distinct: Some(t"distinct on (${db.join(placed_values(columns, on.exprs()), between: t", ")}) "), withs: self.tables }
+  }
   /// A query that has itself as a table after them, as `pg.with_recursive`.
   pub fn with_recursive[D, T: db.AsTable[D, C], C: db.Source[D], Q: Part[D, T]](self, table: C, query: Q) -> Recursive = Recursive {
     tables: self.tables, table: table.source(), query: query.part(), search: t"",
@@ -117,12 +129,14 @@ impl Recursive {
   pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = self.then(t"").select(of)
   /// The `select distinct` after them, as `pg.select_distinct`.
   pub fn select_distinct[T, C: db.Choice[T]](self, of: C) -> Select[T] = self.then(t"").select_distinct(of)
+  /// The `select distinct on` after them, as `pg.select_distinct_on`.
+  pub fn select_distinct_on[T, K: Key, C: db.Choice[T]](self, on: K, of: C) -> Select[T] = self.then(t"").select_distinct_on(on, of)
   /// The `insert` after them, as `pg.insert`.
   pub fn insert[D, C: db.Source[D]](self, table: C) -> Insert[D] = self.then(t"").insert(table)
   /// The `update` after them, as `pg.update`.
   pub fn update[D, C: db.Source[D]](self, table: C) -> Update[D] = self.then(t"").update(table)
   /// The `delete` after them, as `pg.delete`.
-  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D] = self.then(t"").delete(table)
+  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = self.then(t"").delete(table)
 }
 
 /// The column `name` that `cycle` adds to the query whose column `beside` is: `set`,
@@ -159,10 +173,20 @@ impl[D, T] Query[D, T] {
   /// as `o.total.optional()`. A row
   /// without a match is one whose key there `is_null()`.
   pub fn left_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" left join ", table.source(), on)
+  /// Every row of this table, and nulls for the tables before it where none of theirs
+  /// matches: those are the ones read as `Option`s, as in a `left_join` this one is.
+  pub fn right_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" right join ", table.source(), on)
+  /// Every row of both sides, and nulls for the one that has none that matches, so the
+  /// columns of both are read as `Option`s. Postgres takes a condition that two columns
+  /// are equal, and not any other alone.
+  pub fn full_join[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Query[D, T] = self.joined(t" full join ", table.source(), on)
+  /// Each row with each of this table, without a condition.
+  pub fn cross_join[C: db.Source[D]](self, table: C) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source} cross join ${table.source()}", parts: self.parts }
   fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
   /// A condition. Every one given must hold.
   pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))
-  /// A column to group by, after those given before.
+  /// A column to group by, after those given before, or any expression. One that has
+  /// values in it, as a `case` has, is one of those selected.
   pub fn group_by[V](self, column: db.Expr[V]) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(column.sql())))
   /// A condition on a group. Every one given must hold.
   pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
@@ -176,13 +200,15 @@ impl[D, T] Query[D, T] {
   // Without its order and its page, which do not change how many rows there are.
   fn unpaged(self) -> db.Sql {
     let p = self.parts
-    let once: db.Sql = if p.distinct { t"distinct " } else { t"" }
-    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups, t", ")}${conditions(t" having ", p.havings)}"
+    let once = p.distinct.unwrap_or(t"")
+    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", placed_values(self.columns, p.groups), t", ")}${conditions(t" having ", p.havings)}"
   }
   // Without what is `with` it.
   fn body(self) -> db.Sql {
     let p = self.parts
-    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${paged(p.limit, p.offset)}"
+    // Where rows are put together, an order by what they are is by that alone.
+    let orders = if p.distinct.is_some() || !p.groups.is_empty() { placed_values(self.columns, p.orders) } else { p.orders }
+    t"${self.unpaged()}${listed(t" order by ", orders, t", ")}${paged(p.limit, p.offset)}"
   }
   /// The statement `total` runs.
   pub fn total_sql(self) -> db.Sql = db.with_queries(self.parts.withs, t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}")
@@ -301,7 +327,7 @@ impl[D, T] Combined[D, T] {
   /// column's place, `order by 2 desc`, since SQL knows no table here. What the first
   /// query does not select is the database's error.
   pub fn order_by(self, order: db.Order) -> Combined[D, T] = Combined {
-    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders.push(placed(self.columns, order)), limit: self.limit, offset: self.offset,
+    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders.push(placed(self.columns, order.sql())), limit: self.limit, offset: self.offset,
   }
   /// At most `n` rows of all.
   pub fn limit(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
@@ -338,22 +364,47 @@ fn combined[D, T](columns: Array[db.Sql], withs: Array[db.Sql], first: db.Sql, h
   columns: columns, withs: withs, queries: t"(${first}) ${how} (${second})", orders: [], limit: None, offset: 0,
 }
 
-// An order by one of `columns` (each `<what> as "<name>"`), by its place among them. One
-// with a parameter is left as it is: its text does not say which value it has.
+// `what`, or an order by it, by its place among `columns` (each `<what> as "<name>"`) where
+// it is one of them, with the same values.
 //
 // The SQL made from text is a number counted here and a word: a template would make the
 // number a parameter, which `order by` takes as a value and not as a place.
 @allow(unsafe_sql)
-fn placed(columns: Array[db.Sql], order: db.Order) -> db.Sql {
-  let text = order.sql().text()
-  let how = [" desc nulls first", " desc nulls last", " nulls first", " nulls last", " desc"].find(fn(h: String) -> Bool { text.ends_with(h) }).unwrap_or("")
-  let what = text.drop_last(how.len())
-  if text.contains("$") { return order.sql() }
-  match columns.enumerate().find(fn((_, c)) -> Bool { c.text().starts_with(what + " as \"") }) {
+fn placed(columns: Array[db.Sql], what: db.Sql) -> db.Sql {
+  let of = spelled(what)
+  let how = [" desc nulls first", " desc nulls last", " nulls first", " nulls last", " desc"].find(fn(h: String) -> Bool { of.text.ends_with(h) }).unwrap_or("")
+  let named = of.text.drop_last(how.len()) + " as \""
+  let found = columns.enumerate().find(fn((_, c)) -> Bool {
+    let column = spelled(c)
+    column.text.starts_with(named) && same_values(column.params, of.params)
+  })
+  match found {
     Some((i, _)) => db.unsafe_sql("${i + 1}${how}")
-    None => order.sql()
+    None => what
   }
 }
+
+// `placed`, for what has values in it. Each value of a statement is a parameter of its own,
+// so Postgres does not see that the one here and the one in the `select` are the same.
+fn placed_values(columns: Array[db.Sql], what: Array[db.Sql]) -> Array[db.Sql] = what.map(fn(w: db.Sql) -> db.Sql {
+  if spelled(w).params.is_empty() { w } else { placed(columns, w) }
+})
+
+fn same_values(a: Array[db.Param], b: Array[db.Param]) -> Bool = a.len() == b.len() && a.zip(b).all(fn((x, y)) -> Bool { same_value(x, y) })
+
+fn same_value(a: db.Param, b: db.Param) -> Bool = match (a, b) {
+  (db.Null, db.Null) => true
+  (db.Bool(x), db.Bool(y)) => x == y
+  (db.Int(x), db.Int(y)) => x == y
+  (db.Float(x), db.Float(y)) => x == y
+  (db.Text(x), db.Text(y)) => x == y
+  (db.Bytes(x), db.Bytes(y)) => x == y
+  (db.Array(x), db.Array(y)) => same_values(x, y)
+  _ => false
+}
+
+// The text of `q` and its values.
+fn spelled(q: db.Sql) -> db.Statement = db.statement_as(q, fn(n: Int) -> String { "$${n}" }, fn(name: String) -> String { "\"${name}\"" })
 
 /// `in` the rows of queries of one column put together.
 impl[D, V] db.In[Combined[D, V]] for db.Expr[V] {
@@ -461,11 +512,20 @@ pub opaque struct Update[D] {
   withs: Array[db.Sql]
 }
 
+/// What an `update` does.
+pub struct Updating {}
+
+/// What a `delete` does.
+pub struct Deleting {}
+
 /// An `update` or a `delete` that does not say which rows yet, and so cannot
-/// run: `.where(...)`, or `.every_row()`.
-pub opaque struct Unbounded[D] {
+/// run: `.where(...)`, or `.every_row()`. `Doing` is which of the two it is.
+pub opaque struct Unbounded[D, Doing] {
   // `None` for an update that sets nothing.
   head: Option[db.Sql]
+  // The tables it reads beside its own, and the word before them.
+  others: Array[db.Sql]
+  word: db.Sql
   table: db.Sql
   withs: Array[db.Sql]
 }
@@ -475,7 +535,7 @@ pub opaque struct Change[D] {
   // `None` for one that has nothing to do.
   head: Option[db.Sql]
   wheres: Array[db.Sql]
-  // The table it changes, and the queries of its `with`.
+  // The table it changes and those it reads, and the queries of its `with`.
   table: db.Sql
   withs: Array[db.Sql]
 }
@@ -494,7 +554,7 @@ pub fn insert[D, C: db.Source[D]](table: C) -> Insert[D] = With { tables: [] }.i
 pub fn update[D, C: db.Source[D]](table: C) -> Update[D] = With { tables: [] }.update(table)
 
 /// `delete from`
-pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D] = With { tables: [] }.delete(table)
+pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D, Deleting] = With { tables: [] }.delete(table)
 
 impl With {
   /// `with ... insert into`: an `insert` that may have the queries before it as tables.
@@ -502,8 +562,8 @@ impl With {
   /// `with ... update`
   pub fn update[D, C: db.Source[D]](self, table: C) -> Update[D] = Update { table: table.source(), withs: self.tables }
   /// `with ... delete from`
-  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D] = Unbounded {
-    head: Some(t"delete from ${table.source()}"), table: table.source(), withs: self.tables,
+  pub fn delete[D, C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = Unbounded {
+    head: Some(t"delete from ${table.source()}"), others: [], word: t" using ", table: table.source(), withs: self.tables,
   }
 }
 
@@ -600,26 +660,33 @@ impl[D] Conflict[D] {
   }
 }
 
-/// The columns of a unique index: one, or a tuple of two to four.
+/// What rows are told apart by, in `on_conflict` and `select_distinct_on`: a column, or a
+/// tuple of two to four.
 pub trait Key {
   /// Each column's name, without its table's.
   fn key(self) -> Array[db.Sql]
+  /// Each as it is written in a query.
+  fn exprs(self) -> Array[db.Sql]
 }
 
 impl[A] Key for db.Expr[A] {
   fn key(self) -> Array[db.Sql] = [db.bare(self)]
+  fn exprs(self) -> Array[db.Sql] = [self.sql()]
 }
 
 impl[A, B] Key for (db.Expr[A], db.Expr[B]) {
   fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql()]
 }
 
 impl[A, B, C] Key for (db.Expr[A], db.Expr[B], db.Expr[C]) {
   fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql()]
 }
 
 impl[A, B, C, E] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E]) {
   fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()]
 }
 
 // What a `set` says.
@@ -628,20 +695,42 @@ fn assigned(to: Array[db.Assignment]) -> db.Sql = db.join(to.map(fn(a: db.Assign
 impl[D] Update[D] {
   /// What is set. With nothing set (a change where no field was given), nothing
   /// is sent and no row changed.
-  pub fn set(self, to: Array[db.Assignment]) -> Unbounded[D] = Unbounded {
+  pub fn set(self, to: Array[db.Assignment]) -> Unbounded[D, Updating] = Unbounded {
     head: if to.is_empty() { None } else { Some(t"update ${self.table} set ${assigned(to)}") },
+    others: [],
+    word: t" from ",
     table: self.table,
     withs: self.withs,
   }
 }
 
-impl[D] Unbounded[D] {
+impl[D] Unbounded[D, Updating] {
+  /// `from`: another table, or a query as one, whose columns the `set`, the `where` and the
+  /// `returning` may have: `pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c)
+  /// .where(o.customer_id.same(c.id))`. More are said one after another. Where several of
+  /// its rows match one that is updated, Postgres takes any of them, and says nothing.
+  pub fn from[C: db.Source[D]](self, table: C) -> Unbounded[D, Updating] = self.beside(table.source())
+}
+
+impl[D] Unbounded[D, Deleting] {
+  /// `using`: another table, or a query as one, whose columns the `where` and the
+  /// `returning` may have: `pg.delete(o).using(c).where(o.customer_id.same(c.id))`. More
+  /// are said one after another. A row is deleted once, however many match it.
+  pub fn using[C: db.Source[D]](self, table: C) -> Unbounded[D, Deleting] = self.beside(table.source())
+}
+
+impl[D, Doing] Unbounded[D, Doing] {
+  fn beside(self, table: db.Sql) -> Unbounded[D, Doing] = Unbounded { head: self.head, others: self.others.push(table), word: self.word, table: self.table, withs: self.withs }
   /// The rows it is of.
-  pub fn where(self, condition: db.Expr[Bool]) -> Change[D] = Change {
-    head: self.head, wheres: [condition.sql()], table: self.table, withs: self.withs,
-  }
+  pub fn where(self, condition: db.Expr[Bool]) -> Change[D] = self.of([condition.sql()])
   /// It is of every row of the table.
-  pub fn every_row(self) -> Change[D] = Change { head: self.head, wheres: [], table: self.table, withs: self.withs }
+  pub fn every_row(self) -> Change[D] = self.of([])
+  fn of(self, wheres: Array[db.Sql]) -> Change[D] = Change {
+    head: self.head.map(fn(h: db.Sql) -> db.Sql { t"${h}${listed(self.word, self.others, t", ")}" }),
+    wheres: wheres,
+    table: db.join([self.table].concat(self.others), between: t", "),
+    withs: self.withs,
+  }
 }
 
 impl[D] Change[D] {

@@ -2223,6 +2223,20 @@ pub struct Error derives Eq, Show {
 /// that is not theirs to know.
 pub fn error(status: Int, message: String) -> Error = Error { status: status, message: message }
 
+/// Waits for a task that asks a server (`spawn browser.call(...)`, or a
+/// function of yours) and gives what it gave. `task.join()` puts that in a
+/// `Result` of its own, `Err` when the task that waits is cancelled; here
+/// that is an `Error` of status 0, as a call that got no answer is, so one
+/// `?` passes on both.
+///
+///   let c = spawn get_customer(id)
+///   let o = spawn get_orders(id)
+///   Ok(Loaded { customer: http.join(c)?, orders: http.join(o)? })
+pub fn join[T](task: Task[Result[T, Error]]) -> Result[T, Error] = match task.join() {
+  Ok(r) => r
+  Err(why) => Err(error(0, why))
+}
+
 /// A request on its way through the endpoints of a server: each `handle`
 /// answers it if it is that endpoint's, and `response` is the answer.
 ///

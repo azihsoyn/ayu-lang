@@ -1,5 +1,5 @@
-//! The web runtime as pages load it: `src/web/ayu.js` minified by oxc, whole
-//! and lean (without what an app whose page the compiler derived, and that
+//! The web runtime as pages load it: `src/web/ayu.js` minified by oxc, whole,
+//! without what runs jobs (`ayu::web::without_jobs`) and lean (without what an app whose page the compiler derived, and that
 //! gives no commands and listens to nothing, never asks for: see
 //! `ayu::web::lean`).
 
@@ -33,13 +33,15 @@ pub fn minify(src: &str) -> String {
         .code
 }
 
-/// The two files, as they are written: (whole, lean), each with the line
-/// that says what it was made from (`ayu::web::made_from`).
-pub fn runtimes() -> (String, String) {
+/// The files of `src/web`, as they are written: the name and the text of
+/// each, whose first line says what it was made from (`ayu::web::made_from`).
+pub fn runtimes() -> [(&'static str, String); 3] {
     let src = ayu::web::RUNTIME;
     let head = ayu::web::made_from(src);
-    (
-        format!("{head}\n{}", minify(src)),
-        format!("{head}\n{}", minify(&ayu::web::lean(src))),
-    )
+    let made = |src: &str| format!("{head}\n{}", minify(src));
+    [
+        ("ayu.min.js", made(src)),
+        ("ayu.nojobs.min.js", made(&ayu::web::without_jobs(src))),
+        ("ayu.lean.min.js", made(&ayu::web::lean(src))),
+    ]
 }

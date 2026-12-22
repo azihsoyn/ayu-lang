@@ -5,6 +5,7 @@
 //   ayu run x/querybuilder/main.ayu
 import "pg"
 import "std/db"
+import "std/json"
 
 @table("orders")
 struct Order derives Table, Row {
@@ -607,4 +608,138 @@ test "where the nulls are, and different values" {
   assert(written(all.order_by(o.note.desc().nulls_last()).order_by(o.id.asc().nulls_first()).sql()).ends_with("order by o.note desc nulls last, o.id nulls first"))
   assert(written(all.union(all).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).sql()).ends_with(" order by 2 desc nulls last, 1"))
   assert_eq(written(pg.count_distinct(o.customer_id).filter(o.total.gt(1)).sql()), "count(distinct o.customer_id) filter (where o.total > $1) [1]")
+}
+
+test "case" {
+  let o = Order.as("o")
+  let size: db.Expr[String] = pg.case()
+    .when(o.total.ge(1000), then: "big")
+    .when(o.total.ge(100), then: "middle")
+    .else("small")
+  assert_eq(
+    written(size.sql())
+    "case when o.total >= $1 then cast($2 as text) when o.total >= $3 then cast($4 as text) else cast($5 as text) end [1000, 'big', 100, 'middle', 'small']"
+  )
+  // Null where none holds, and where one of them may be.
+  let big: db.Expr[Option[Int]] = pg.case().when(o.total.gt(1), then: o.total).end()
+  assert_eq(written(big.sql()), "case when o.total > $1 then o.total end [1]")
+  let note: db.Expr[Option[String]] = pg.case().when(o.total.gt(1), then: o.note).else("")
+  assert_eq(written(note.sql()), "case when o.total > $1 then o.note else cast($2 as text) end [1, '']")
+  let last: db.Expr[Option[String]] = pg.case().when(o.total.gt(1), then: "").else(o.note)
+  assert_eq(written(last.sql()), "case when o.total > $1 then cast($2 as text) else o.note end [1, '']")
+  // One in another, and in what else takes an expression.
+  let nested = pg.case().when(o.total.gt(1), then: pg.case().when(o.id.eq(1), then: 1).else(2)).else(3)
+  assert_eq(
+    written(pg.sum(nested + pg.value(4)).sql())
+    "sum((case when o.total > $1 then case when o.id = $2 then cast($3 as bigint) else cast($4 as bigint) end else cast($5 as bigint) end + cast($6 as bigint))) [1, 1, 1, 2, 3, 4]"
+  )
+}
+
+test "groups by what has values in it" {
+  let o = Order.as("o")
+  let size = fn(least: Int) -> db.Expr[String] { pg.case().when(o.total.ge(least), then: "big").else("small") }
+  let of = pg.select((pg.count(), size(10))).from(o).group_by(size(10))
+  let ends = fn(q: pg.Query[db.Main, (Int, String)]) -> String { written(q.sql()).split(" from ").get(1).unwrap_or("") }
+  assert_eq(ends(of), "orders as o group by 2 [10, 'big', 'small']")
+  assert_eq(ends(of.order_by(size(10).desc()).order_by(pg.count().asc())), "orders as o group by 2 order by 2 desc, count(*) [10, 'big', 'small']")
+  // Another value is another expression, which is left to Postgres to refuse.
+  assert_eq(
+    ends(pg.select((pg.count(), size(10))).from(o).group_by(size(20)))
+    "orders as o group by case when o.total >= $4 then cast($5 as text) else cast($6 as text) end [10, 'big', 'small', 20, 'big', 'small']"
+  )
+  // A column is written as before, and so is the order of rows that are not put together.
+  assert_eq(written(pg.select(pg.count()).from(o).group_by(o.id).sql()).split(" from ").get(1), Some("orders as o group by o.id"))
+  let rows = pg.select((o.id, size(10))).from(o)
+  assert(ends(rows.order_by(size(10).asc())).contains(" order by case when "))
+  // Queries put together are ordered by it too, and distinct rows.
+  assert(written(rows.union(rows).order_by(size(10).desc()).sql()).contains(" order by 2 desc ["))
+  assert(written(pg.select_distinct(size(10)).from(o).order_by(size(10).asc()).sql()).contains(" order by 1 ["))
+}
+
+test "the first row of each" {
+  let o = Order.as("o")
+  let newest = pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
+  let ordered = newest.order_by(o.customer_id.asc()).order_by(o.id.desc())
+  assert_eq(written(ordered.sql()), "select distinct on (o.customer_id) o.customer_id as c0, o.id as c1 from orders as o order by o.customer_id, o.id desc")
+  assert_eq(written(ordered.total_sql()), "select count(*) from (select distinct on (o.customer_id) o.customer_id as c0, o.id as c1 from orders as o) rows")
+  assert(written(pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).sql()).starts_with("select distinct on (o.customer_id, o.note) o.id as c0 from "))
+  // What has values in it is by its place, there and in the order.
+  let size = pg.case().when(o.total.ge(10), then: "big").else("small")
+  let of_each = pg.select_distinct_on(size, (o.id, size)).from(o).order_by(size.asc()).order_by(o.total.desc())
+  let text = written(of_each.sql())
+  assert(text.starts_with("select distinct on (2) o.id as c0, case when "))
+  assert(text.contains(" order by 2, o.total desc [10, 'big', 'small']"))
+}
+
+test "joins that keep the rows of the other side, or of both" {
+  let (c, o) = (Customer.as("c"), Order.as("o"))
+  let of = pg.select((c.id.optional(), o.id.optional())).from(c)
+  let ends = fn(q: pg.Query[db.Main, (Option[Int], Option[Int])]) -> String { written(q.sql()).split(" from ").get(1).unwrap_or("") }
+  let same = o.customer_id.same(c.id)
+  assert_eq(ends(of.right_join(o, same)), "crm.customers as c right join orders as o on o.customer_id = c.id")
+  assert_eq(ends(of.full_join(o, same)), "crm.customers as c full join orders as o on o.customer_id = c.id")
+  assert_eq(ends(of.cross_join(o)), "crm.customers as c cross join orders as o")
+  // One after another, in the order they are written.
+  let other = Customer.as("other")
+  assert_eq(
+    ends(of.cross_join(o).left_join(other, other.id.same(o.customer_id)).where(o.total.gt(1)))
+    "crm.customers as c cross join orders as o left join crm.customers as other on other.id = o.customer_id where ((o.total > $1)) [1]"
+  )
+}
+
+test "a change by the rows of other tables" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let theirs = o.customer_id.same(c.id)
+  let noted = pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c)
+  assert_eq(maybe_written(noted.where(theirs).sql()), "update orders as o set note = c.plan from crm.customers as c where ((o.customer_id = c.id))")
+  assert_eq(maybe_written(pg.delete(o).using(c).where(theirs.and(c.plan.eq("free"))).sql()), "delete from orders as o using crm.customers as c where (((o.customer_id = c.id and c.plan = $1))) ['free']")
+  // Several tables, of which one is a query with a value in it.
+  let s = spent(5)
+  let both = pg.update(o).set([o.total.to(1), o.note.to_expr(c.plan.optional())]).from(c).from(s).where(theirs.and(s.customer_id.same(c.id)))
+  let text = maybe_written(both.returning((o.id, c.plan)).sql())
+  assert(text.starts_with("update orders as o set total = $1, note = c.plan from crm.customers as c, (select "))
+  assert(text.contains(" returning o.id as c0, c.plan as c1 [1, 5"))
+  assert(maybe_written(pg.with(s).delete(o).using(s).every_row().sql()).ends_with(" delete from orders as o using spent [5]"))
+  // One that sets nothing is not sent.
+  assert_eq(maybe_written(pg.update(o).set([]).from(c).where(theirs).sql()), "nothing")
+}
+
+test "an aggregate of rows in an order" {
+  let o = Order.as("o")
+  let is = fn(e: db.Expr[Option[String]]) -> String { written(e.sql()) }
+  let notes = pg.string_agg(o.note, ", ")
+  assert_eq(is(notes.order_by(o.id.asc())), "string_agg(o.note, $1 order by o.id) [', ']")
+  assert_eq(
+    is(notes.order_by(o.total.desc().nulls_last()).order_by(o.id.asc()).filter(o.total.gt(1)))
+    "string_agg(o.note, $1 order by o.total desc nulls last, o.id) filter (where o.total > $2) [', ', 1]"
+  )
+  // Never in the brackets of something else, where it would mean another thing: after
+  // them, the database refuses it.
+  let window = pg.partition_by(o.customer_id)
+  assert_eq(is(notes.over(window).order_by(o.id.asc())), "string_agg(o.note, $1) over (partition by o.customer_id) order by o.id [', ']")
+  assert_eq(is(notes.filter(o.total.gt(1)).order_by(o.id.asc())), "string_agg(o.note, $1) filter (where o.total > $2) order by o.id [', ', 1]")
+  assert_eq(written(pg.lower(pg.value("A")).order_by(o.id.asc()).sql()), "lower(cast($1 as text)) order by o.id ['A']")
+  assert_eq(written(pg.count().sql()), "count(*)")
+}
+
+@table("products")
+struct Product derives Table, Row {
+  id: Int
+  data: json.Value
+  more: Option[json.Value]
+  tags: Array[String]
+  sizes: Option[Array[Int]]
+}
+
+test "JSON and arrays" {
+  let p = Product.as("p")
+  assert_eq(written(p.data.field("plan").sql()), "(p.data -> cast($1 as text)) ['plan']")
+  assert_eq(written(p.data.field_text("plan").eq(Some("pro")).sql()), "(p.data ->> cast($1 as text)) = $2 ['plan', 'pro']")
+  assert_eq(written(p.more.field("items").item(-1).field_text("name").sql()), "(((p.more -> cast($1 as text)) -> cast($2 as integer)) ->> cast($3 as text)) ['items', -1, 'name']")
+  assert_eq(written(p.more.has_key("a").sql()), "p.more ? cast($1 as text) ['a']")
+  // What is taken from the other side is taken first.
+  assert_eq(written(p.data.contains(p.more.field("a")).sql()), "p.data @> (p.more -> cast($1 as text)) ['a']")
+  assert_eq(written(p.tags.contains(["a", "b"]).sql()).starts_with("p.tags @> $1 ["), true)
+  assert_eq(written(p.tags.overlaps(p.tags).sql()), "p.tags && p.tags")
+  assert_eq(written(p.sizes.contained_by([1]).and(p.id.eq(2)).sql()).starts_with("(p.sizes <@ $1 and p.id = $2)"), true)
 }

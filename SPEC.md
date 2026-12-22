@@ -196,12 +196,12 @@ down even when it is convenient.
   - the other words that start an item: `trait`, `impl`, `newtype`, `capability`,
     `const`, `extern`, `import`, `test` and `bench`.
 
-  Four of them are names in one place: `select`, `where`, `in` and `with` right after a
-  `.` or `fn` on the same line, where none can stand as itself. So a package or a type may
-  have a function of that name (`db.select(...)`, `fn where(self, ...)`, `id.in(...)`). They
-  are the four that SQL has too, so that a library which writes SQL can call each thing
-  what SQL calls it. Such a function is always called after a `.`: `select` at the start
-  of an expression is the one of §8.4.
+  Five of them are names in one place: `select`, `where`, `in`, `with` and `else` right
+  after a `.` or `fn` on the same line, where none can stand as itself. So a package or a
+  type may have a function of that name (`db.select(...)`, `fn where(self, ...)`,
+  `id.in(...)`). They are the five that SQL has too, so that a library which writes SQL can
+  call each thing what SQL calls it. Such a function is always called after a `.`: `select`
+  at the start of an expression is the one of §8.4.
 
   The words the grammar reads in one place only (`as`, `derives`, `pick`, `omit`,
   `partial`, `cost`, `same`, `t` before a `"`, and `each case`, `run case` and
@@ -4204,7 +4204,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     functions return them as their parts, and the host reads them (`src/layout.rs`,
     `tests/beside_tag.rs`).
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
-    share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
+    share one list, of which the first that is large enough and at most twice as large
+    as asked is taken, whole; an array that grows to 16 KiB or more takes any that is large enough) and
+    bumps the heap otherwise. Freed objects go back on their
     list, except, in a module without threads, an object of more than 128 bytes that is
     the last of the heap: the heap's end moves back to where it began. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start
@@ -5248,8 +5250,10 @@ pub fn main() with Stdio {
 - **Text** is text: `{`, `}` and a `$` before anything but `{`, `if`, `for` or `match`
   are written as they are. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&nbsp;` and `&#digits;`
   are the references; `<` in text is written `&lt;`. Whitespace with a line break at
-  either end of a run of text is dropped, so indenting markup changes nothing; in `<pre>`
-  and `<textarea>` text is kept as written.
+  either end of a run of text is dropped, so indenting markup changes nothing, and so is
+  whitespace right inside the braces of a body: `$if new { <b>new</b> }` holds the element
+  alone, as it does over three lines. A space that belongs to the page is written outside
+  the braces, or as `${" "}`. In `<pre>` and `<textarea>` text is kept as written.
 - **Values.** In content, `${...}` takes a `String` (escaped), an `Int`, an `Html[M]` or
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when
@@ -5450,7 +5454,73 @@ impl Editor {
   certificates or addresses to trust, and headers such as `Cookie` and `Host`. A job
   waits by the browser's JavaScript Promise Integration (JSPI); in a browser without it
   each call in a job is an `Err` that says so, and the rest of the page works. *(later)*
-  Calls at the same time in one job, and a job stopped before its end.
+  A job stopped before its end.
+
+  **Calls at the same time.** A job is written with what any program has (§8): `spawn`
+  starts a task, `http.join(task)` waits for one that asks a server and gives what it
+  gave, and `sleep`, channels and `school(deadline: d)` work as they do elsewhere. A
+  page that shows a customer once both answers have come, and gives up after five
+  seconds:
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct At derives Json { id: Int }
+struct Customer derives Json { name: String }
+struct Order derives Json { total: Int }
+
+fn customer() -> http.Endpoint[http.Path[At], Customer] = http.get("/api/customers/:id")
+fn orders() -> http.Endpoint[http.Path[At], Array[Order]] = http.get("/api/customers/:id/orders")
+
+struct Loaded { customer: Customer, orders: Array[Order] }
+
+fn load(id: Int) -> Result[Loaded, http.Error] with Net, Spawn {
+  let c = spawn browser.call(customer(), http.Path(At { id: id }))
+  let o = spawn browser.call(orders(), http.Path(At { id: id }))
+  Ok(Loaded { customer: http.join(c)?, orders: http.join(o)? })
+}
+
+fn quick(id: Int) -> Result[Loaded, http.Error] with Net, Spawn, Clock =
+  school(deadline: Duration.s(5)) { load(id) }
+
+struct Detail derives With { said: String }
+
+impl Detail {
+  fn open(self, id: Int) -> Detail with Dom {
+    browser.run(fn() { quick(id) }, Detail.loaded)
+    self.with_said("loading")
+  }
+
+  fn loaded(self, r: Result[Loaded, http.Error]) -> Detail = match r {
+    Ok(l) => self.with_said("${l.customer.name}: ${l.orders.len()} orders")
+    Err(e) => self.with_said(e.message)
+  }
+
+  fn view(self) -> html.Html[Detail] = <p>${self.said}<button onclick=${self.open(7)}>open</button></p>
+}
+```
+
+  What is shown as each answer comes needs no job: two calls of `browser.fetch` are out at
+  the same time. The rules are those of §8.2: a function ends once its tasks have, so where
+  one call fails the job still waits for the other, and a task that fails (a broken
+  contract) fails the app. A deadline stops the calls of the tasks it cancels, whose
+  answers are errors that say `cancelled`.
+  - A page has one thread. Its tasks take turns, and one goes on until it waits, so calls
+    overlap and computing does not: a long computation holds up the page wherever it is.
+    A loop that asks `cancelled()` lets the page have its turn there.
+  - `spawn`, a channel and `sleep` are for jobs. An event, `opened` and `main` cannot wait.
+  - How it works: the module is built as one with threads is (§8.4), but its memory is its
+    own, not a shared one, so the page loads in a browser that has no JSPI, too. All
+    tasks run in the page's one instance. They change places only inside
+    `ayu:sched.wait`, `sleep` and `http_send`, where `ayu.js` waits by JSPI, and each puts
+    back its own globals (its record, its deadline, its log level) as it goes on. In a
+    browser without JSPI a task runs to its end where something waits for it, its calls
+    being errors; a job that cannot go on so (it waits for a message no task sends) says so
+    on the console and never ends. A failure is a WebAssembly exception (`try_table`) in
+    such a page, which its browser must have.
 
 ### 10.5 Component model *(later)*
 

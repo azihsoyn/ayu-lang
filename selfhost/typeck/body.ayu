@@ -428,6 +428,9 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
   if d.name == "main" && returns_app(d.ret) && minus(needing("Net"), needed) == Nil {
     return wrong(s, "'${callee}' waits for a server (it needs the capability Net), which the `main` of a page cannot do; start it in `opened` or an event, with `browser.run`")
   }
+  if d.name == "main" && returns_app(d.ret) && minus(needing("Spawn"), needed) == Nil {
+    return wrong(s, "'${callee}' needs the capability Spawn, and the `main` of a page cannot wait for a task; do it in a job, with `browser.run`")
+  }
   if missing == Nil {
     return Ok(st)
   }

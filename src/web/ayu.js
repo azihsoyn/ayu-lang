@@ -222,10 +222,12 @@ export async function start(source, mount, options = {}) {
         waits.set(id, () => clearTimeout(timer));
         continue;
       }
+      // ayu:jobs {
       if (kind === "run") {
         run(text, bytes);
         continue;
       }
+      // ayu:jobs }
       if (kind === "cancel") {
         waits.get(text)?.();
         waits.delete(text);
@@ -253,6 +255,7 @@ export async function start(source, mount, options = {}) {
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
   // ayu:full {
+  // ayu:jobs {
   // Runs a job (`browser.run`), the function value at `job`, which waits at
   // each call it makes, while the page goes on. What it gives is handed back
   // as handler -9, its number, with `unpark`. Where the browser cannot wait
@@ -266,15 +269,17 @@ export async function start(source, mount, options = {}) {
         view.park(gave);
         view.dispatch(-9, id);
       },
-      (e) => {
-        // It failed (a broken contract, an assertion): so does the app, as
-        // when an event fails.
-        handle = null;
-        const failure = explain(module, instance);
-        told(failure ? new AyuFailure(failure) : e).then(onFailure);
-      },
+      (e) => (e instanceof Stuck ? console.error(e.message) : view.failed(e)),
     );
   };
+  // A job or a task of one failed (a broken contract, an assertion): so does
+  // the app, as when an event fails.
+  view.failed = (e) => {
+    handle = null;
+    const failure = explain(module, instance);
+    told(failure ? new AyuFailure(failure) : e).then(onFailure);
+  };
+  // ayu:jobs }
   // How to stop each timer and call the app waits for (`browser.Request`), by
   // its number.
   const waits = new Map();
@@ -608,6 +613,11 @@ export async function load(
   const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
+  // ayu:jobs {
+  host.exports = instance.exports;
+  host.failed = (e) => view?.failed?.(e);
+  host.ready();
+  // ayu:jobs }
   // A page built with `--debug` counts the elements it copies.
   if (view && instance.exports.ayu_copied) view.copied = instance.exports.ayu_copied;
   setDebug(instance, debug);
@@ -864,14 +874,14 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         const what = str(kind);
-        // ayu:full {
+        // ayu:jobs {
         // A job to run, which `park` holds.
         if (what === "run") {
           view?.emitted?.push([what, str(text), parked]);
           parked = 0;
           return;
         }
-        // ayu:full }
+        // ayu:jobs }
         if (view) view.emitted?.push([what, str(text)]);
       },
       // Bytes as they are, copied out (a `Bytes`: its length at offset 0,
@@ -988,17 +998,155 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       scale_stop: () => {},
     },
   };
-  // ayu:full {
+  // ayu:jobs {
   if (view) view.park = imports["ayu:dom"].park;
+  taskImports(host, imports);
   imports["ayu:net"] = netImports(host);
-  // ayu:full }
+  // ayu:jobs }
   host.imports = imports;
   return host;
 }
 
-// ayu:full {
+// ayu:jobs {
 /** Whether this browser can wait for a promise inside a module (JSPI). */
 const canWait = () => typeof WebAssembly.Suspending === "function" && typeof WebAssembly.promising === "function";
+
+/**
+ * The tasks of a page's jobs (`spawn` in `browser.run`). They run one at a
+ * time in the page's one instance, and change places where one waits: for a
+ * task, for a channel, for the time (`sleep`) or for a server. What waits is
+ * in `host.waiting`, each with where it waits (an address of the memory, or
+ * -1) and `wake`, which lets it look again at what it waits for.
+ *
+ * As a wait starts, the globals of the running task get their first values
+ * (`leave`), for the event or the task that runs next; the module puts the
+ * task's own back when it goes on (`page_wait_function` in src/codegen.rs).
+ *
+ * A browser that cannot wait inside a module runs each task to its end where
+ * something would wait for it: its calls are refused at once.
+ */
+function taskImports(host, imports) {
+  const waiting = (host.waiting = new Set());
+  const wakeAll = () => {
+    for (const w of [...waiting]) w.wake();
+  };
+  // Tasks started and not yet running.
+  const started = [];
+  let first = null;
+  const leave = () => {
+    const { ayu_task, ayu_task_deadline, ayu_task_log } = host.exports;
+    const task = ayu_task?.value ?? 0;
+    if (ayu_task) ayu_task.value = 0;
+    if (ayu_task_deadline) ayu_task_deadline.value = 0n;
+    if (ayu_task_log) ayu_task_log.value = first;
+    return task;
+  };
+  host.leave = leave;
+  host.ready = () => {
+    first = host.exports.ayu_task_log?.value;
+  };
+  // Whether `task` or one above it is cancelled, or its deadline has passed
+  // (`ayu.cancelled`; the offsets are src/codegen.rs's TASK_...).
+  host.cancelled = (task) => {
+    const memory = new DataView(host.memory.buffer);
+    const deadline = task ? memory.getBigInt64(task + 56, true) : 0n;
+    if (deadline !== 0n && passed(deadline)) return true;
+    for (let t = task; t; t = memory.getUint32(t + 44, true)) {
+      if (memory.getInt32(t + 40, true)) return true;
+    }
+    return false;
+  };
+  // Waits at `addr` until it is woken, or `ms` have passed.
+  const park = (addr, ms) =>
+    new Promise((resolve) => {
+      // (A browser's timer takes no more than 2^31 - 1 ms.)
+      const timer = ms === undefined ? 0 : setTimeout(() => w.wake(), Math.min(Math.ceil(ms), 0x7fffffff));
+      const w = {
+        addr,
+        wake: () => {
+          clearTimeout(timer);
+          if (waiting.delete(w)) resolve();
+        },
+      };
+      waiting.add(w);
+    });
+  const same = (at, wide, expected) => {
+    const memory = new DataView(host.memory.buffer);
+    return (wide ? memory.getBigInt64(at, true) : BigInt(memory.getUint32(at, true))) === expected;
+  };
+  const clock = () => BigInt(Math.round(performance.now() * 1e6));
+  const passed = (at) => clock() >= at;
+  const can = canWait();
+  const runNext = () => {
+    const task = started.shift();
+    if (task === undefined) throw new Stuck("a job waits for what only another task can do, and this browser cannot wait inside a page's module (it has no JSPI)");
+    host.exports.wasi_thread_start(1, task);
+  };
+  const waits = (f) => (can ? new WebAssembly.Suspending(f) : f);
+  imports["ayu:sched"] = {
+    wait: waits(
+      can
+        ? (addr, expected, offset, wide) => {
+            leave();
+            const at = (addr + offset) >>> 0;
+            return same(at, wide, expected) ? park(at) : undefined;
+          }
+        : (addr, expected, offset, wide) => {
+            leave();
+            while (same((addr + offset) >>> 0, wide, expected)) runNext();
+          },
+    ),
+    // (At address -1, from `task.cancel()`: every task that waits.)
+    notify: (addr, offset) => {
+      const at = (addr + offset) >>> 0;
+      for (const w of [...waiting]) if (w.addr === at || at === 0xffffffff) w.wake();
+    },
+    // A loop that asks whether it is cancelled lets the page go on.
+    idle: waits(() => {
+      leave();
+      if (can) return park(-1, 0);
+      if (started.length) runNext();
+    }),
+  };
+  imports.wasi = {
+    "thread-spawn": (task) => {
+      if (can) {
+        // Once the task that started it waits or ends.
+        queueMicrotask(() => WebAssembly.promising(host.exports.wasi_thread_start)(1, task).catch((e) => host.failed(e)));
+      } else {
+        started.push(task);
+      }
+      return 1;
+    },
+  };
+  Object.assign(imports["ayu:clock"], {
+    sleep: waits((ns) => {
+      const task = leave();
+      if (!can) return;
+      const until = performance.now() + Number(ns) / 1e6;
+      const on = () => {
+        const left = until - performance.now();
+        return left <= 0 || host.cancelled(task) ? undefined : park(-1, left).then(on);
+      };
+      return on();
+    }),
+    // `school(deadline: d)`: when it is, and those who wait look again then.
+    deadline: (ns) => {
+      const at = clock() + (ns > 0n ? ns : 0n);
+      const ring = () => {
+        const left = Number(at - clock()) / 1e6;
+        if (left > 0) setTimeout(ring, Math.min(Math.ceil(left), 0x7fffffff));
+        else wakeAll();
+      };
+      ring();
+      return at > 0n ? at : 1n;
+    },
+    passed: (at) => (passed(at) ? 1 : 0),
+  });
+}
+
+/** Thrown into a job that can never go on, where the browser has no JSPI. */
+class Stuck extends Error {}
 
 /**
  * `http.client()`'s calls in a page: `http_send` takes the request as
@@ -1044,7 +1192,7 @@ function netImports(host) {
   const netstring = (s) => `${new TextEncoder().encode(s).length}:${s}`;
   // What a page cannot say, and a browser leaves out without a word.
   const unsaid = /^(cookie|host|origin|referer|connection|content-length|transfer-encoding|date|expect|te|trailer|upgrade|via|keep-alive|proxy-.*|sec-.*)$/i;
-  const send = async (r) => {
+  const send = async (r, task) => {
     if (r.own) return refused("unsupported", "a page cannot choose which certificates or addresses to trust: the browser does");
     if (!ownPath(r.url) && !/^https?:\/\/[^/\\]/i.test(r.url)) return refused("invalid", "the URL is neither a path of the page's server nor a whole http:// or https:// one");
     const headers = new Headers();
@@ -1065,6 +1213,10 @@ function netImports(host) {
       late = true;
       stop.abort();
     }, r.timeout);
+    // A task that is cancelled, or whose deadline passes, stops its call.
+    if (host.cancelled(task)) return clearTimeout(timer), refused("cancelled", "");
+    const w = { addr: -1, wake: () => host.cancelled(task) && stop.abort() };
+    host.waiting.add(w);
     try {
       const res = await host.fetch(r.url, {
         method: r.method,
@@ -1099,10 +1251,12 @@ function netImports(host) {
       }
       return { answer };
     } catch {
+      if (host.cancelled(task)) return refused("cancelled", "");
       if (late) return refused("timeout", "");
       return refused("io", "no response: the network failed, or the server does not let this page call it (CORS)");
     } finally {
       clearTimeout(timer);
+      host.waiting.delete(w);
     }
   };
   const hand = ({ answer, error }) => {
@@ -1110,7 +1264,7 @@ function netImports(host) {
     return BigInt(answer ? answer.length : -1 - error.length);
   };
   const waiting = async (ptr) => {
-    const got = await send(read(ptr));
+    const got = await send(read(ptr), host.leave());
     while (held !== null) await new Promise((r) => next.push(r));
     return hand(got);
   };
@@ -1124,7 +1278,7 @@ function netImports(host) {
     },
   };
 }
-// ayu:full }
+// ayu:jobs }
 
 // ------------------------------------------------------------ the document
 

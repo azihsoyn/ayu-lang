@@ -2,7 +2,7 @@
 // as functions and are in no catalog (`coalesce`, `greatest`). What every database has and
 // needs no more than a column and a value (`eq`, `in`, `and`) is in `std/db`.
 import "std/db"
-import "std/uuid"
+import "std/json"
 
 // -------------------------------------------------------------- comparisons
 
@@ -44,6 +44,82 @@ impl[V: db.Textual] AnyCase for db.Expr[V] {
   fn ilike(self, pattern: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} ilike ${pattern}")
 }
 
+// --------------------------------------------------------- JSON and arrays
+
+/// JSON: a column of the type `jsonb`. What it holds is not known by its type, so what is
+/// taken from it is an `Option`, and may be asked again: `e.data.field("plan").field("name")`.
+pub trait Json {
+  /// `->` a name: the value of that field, or null where there is none. JSON's own
+  /// `null` is read as `None` too; `has_key` tells the two apart.
+  fn field(self, name: String) -> db.Expr[Option[json.Value]]
+  /// `->` a number: the item at that place of an array, from 0, or from its end where it is
+  /// negative. Null where there is none.
+  fn item(self, at: Int) -> db.Expr[Option[json.Value]]
+  /// `->>`: the field as text, a string without its quotes. Null where there is none, and
+  /// where it is JSON's `null`.
+  fn field_text(self, name: String) -> db.Expr[Option[String]]
+  /// `?`: whether it is an object with that field, or an array with that string.
+  fn has_key(self, name: String) -> db.Expr[Bool]
+}
+
+// In brackets, since Postgres reads its operators from left to right: `a @> b -> 'c'` is
+// `(a @> b) -> 'c'`. What a name or a place is sent as is said, since `->` takes both.
+impl[V: Nul[json.Value, Never, N], N] Json for db.Expr[V] {
+  fn field(self, name: String) -> db.Expr[Option[json.Value]] = db.expr(t"(${self.sql()} -> cast(${name} as text))")
+  fn item(self, at: Int) -> db.Expr[Option[json.Value]] = db.expr(t"(${self.sql()} -> cast(${at} as integer))")
+  fn field_text(self, name: String) -> db.Expr[Option[String]] = db.expr(t"(${self.sql()} ->> cast(${name} as text))")
+  fn has_key(self, name: String) -> db.Expr[Bool] = db.expr(t"${self.sql()} ? cast(${name} as text)")
+}
+
+/// What may contain another of its type: JSON (`jsonb`), and an array.
+pub trait Container {}
+impl Container for json.Value {}
+impl[T] Container for Array[T] {}
+
+/// JSON or an array beside an operator: an expression, or a value of the program.
+/// Postgres takes the type of an array from the other side. (It could not tell it in the
+/// argument of a function, so an array is no `Arg`.)
+pub trait Operand[V] {
+  /// Its SQL.
+  fn operand(self) -> db.Sql
+}
+
+impl[V] Operand[V] for db.Expr[V] {
+  fn operand(self) -> db.Sql = self.sql()
+}
+
+impl Operand[json.Value] for json.Value {
+  fn operand(self) -> db.Sql = t"cast(${json.write(self)} as jsonb)"
+}
+
+impl[T: Hole[db.Part]] Operand[Array[T]] for Array[T] {
+  fn operand(self) -> db.Sql = t"${self}"
+}
+
+/// JSON, or an array, that another is looked for in.
+pub trait Contains[A] {
+  /// `@>`: whether everything in `other` is in it, `p.tags.contains(["new", "sale"])`. Every
+  /// array contains an empty one.
+  fn contains(self, other: A) -> db.Expr[Bool]
+}
+
+impl[V: Nul[U, Never, N], A: Operand[W], W: Nul[U, Never, M], U: Container, N, M] Contains[A] for db.Expr[V] {
+  fn contains(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} @> ${other.operand()}")
+}
+
+/// An array beside another of the same type.
+pub trait Arrays[A] {
+  /// `<@`: whether all of its items are in `other`. An empty one's are.
+  fn contained_by(self, other: A) -> db.Expr[Bool]
+  /// `&&`: whether at least one of its items is in `other`.
+  fn overlaps(self, other: A) -> db.Expr[Bool]
+}
+
+impl[V: Nul[Array[T], Never, N], A: Operand[W], W: Nul[Array[T], Never, M], T, N, M] Arrays[A] for db.Expr[V] {
+  fn contained_by(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} <@ ${other.operand()}")
+  fn overlaps(self, other: A) -> db.Expr[Bool] = db.expr(t"${self.sql()} && ${other.operand()}")
+}
+
 // --------------------------------------------------------------- arithmetic
 
 /// A type whose expressions are added, subtracted and multiplied: `o.price * o.quantity`.
@@ -72,24 +148,8 @@ impl[V: Number] Neg for db.Expr[V] {
   fn neg(self) -> db.Expr[V] = db.expr(t"(- ${self.sql()})")
 }
 
-/// A value of the program that is an expression by itself.
-pub trait Value {
-  /// Its SQL: a parameter, and the type it is.
-  fn typed(self) -> db.Sql
-}
-impl Value for Bool { fn typed(self) -> db.Sql = t"cast(${self} as boolean)" }
-impl Value for Int { fn typed(self) -> db.Sql = t"cast(${self} as bigint)" }
-impl Value for Float { fn typed(self) -> db.Sql = t"cast(${self} as double precision)" }
-impl Value for Decimal { fn typed(self) -> db.Sql = t"cast(${self} as numeric)" }
-impl Value for String { fn typed(self) -> db.Sql = t"cast(${self} as text)" }
-impl Value for Bytes { fn typed(self) -> db.Sql = t"cast(${self} as bytea)" }
-impl Value for uuid.Uuid { fn typed(self) -> db.Sql = t"cast(${self} as uuid)" }
-impl Value for Date { fn typed(self) -> db.Sql = t"cast(${self} as date)" }
-impl Value for DateTime { fn typed(self) -> db.Sql = t"cast(${self} as timestamp)" }
-impl Value for Time { fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)" }
-
 /// A value as an expression, always a parameter: `o.price * pg.value(2)`.
-pub fn value[V: Value](of: V) -> db.Expr[V] = db.expr(of.typed())
+pub fn value[V: Arg[V]](of: V) -> db.Expr[V] = db.expr(of.typed())
 
 // --------------------------------------------------------------------- null
 
@@ -125,6 +185,36 @@ pub fn greatest[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"greates
 
 /// `least`: the smallest of those that are not null.
 pub fn least[X: Several[Out], Out](of: X) -> db.Expr[Out] = db.expr(t"least(${of.several()})")
+
+// --------------------------------------------------------------------- case
+
+/// A `case` of which nothing is said yet.
+pub struct Case {}
+
+/// `case`: the value of the first condition that holds, in the order they are written:
+/// `pg.case().when(o.total.ge(100), then: "big").else("small")`. Each is a value or another
+/// expression, all of one type.
+pub fn case() -> Case = Case {}
+
+impl Case {
+  /// `when condition then value`.
+  pub fn when[A: Arg[V], V: Nul[U, Never, N], U, N](self, condition: db.Expr[Bool], *, then: A) -> When[U, N] =
+    When { sql: t"case when ${condition.sql()} then ${then.typed()}" }
+}
+
+/// A `case` with a condition or more, whose values are `U`s. `N` says whether one may be null.
+pub struct When[U, N] { sql: db.Sql }
+
+impl[U, N] When[U, N] {
+  /// One more condition, for the rows of which none before it holds.
+  pub fn when[A: Arg[V], V: Nul[U, N, M], M](self, condition: db.Expr[Bool], *, then: A) -> When[U, M] =
+    When { sql: t"${self.sql} when ${condition.sql()} then ${then.typed()}" }
+  /// `else value end`: where no condition holds.
+  pub fn else[A: Arg[V], V: Nul[U, N, M], M: Done[U, Out], Out](self, value: A) -> db.Expr[Out] =
+    db.expr(t"${self.sql} else ${value.typed()} end")
+  /// `end` without an `else`: null where no condition holds.
+  pub fn end(self) -> db.Expr[Option[U]] = db.expr(t"${self.sql} end")
+}
 
 /// Where the nulls are in an order.
 pub trait Nulls {

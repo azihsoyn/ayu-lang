@@ -11,7 +11,7 @@ the benchmarks run is in [bench/frontend/README.md](../../bench/frontend/README.
 | What | Where |
 | --- | --- |
 | Apps: `init`, `update`, `view`, commands, subscriptions | `src/std/browser/browser.ayu` |
-| The page's runtime, and its minified forms | `src/web/ayu.js`; `ayu.min.js` and `ayu.lean.min.js` are written by `cargo run -p ayu-minify-runtime` after every change to it |
+| The page's runtime, and its minified forms | `src/web/ayu.js`; `ayu.min.js`, `ayu.nojobs.min.js` and `ayu.lean.min.js` are written by `cargo run -p ayu-minify-runtime` after every change to it |
 | What `ayu build --target web` writes | `src/web.rs` |
 | Derived updates: what each message changes, and the code that follows it | `src/updates.rs`, `tests/derived_updates.rs` |
 | Benchmarks against vanilla JS, React, Solid and Svelte | `bench/frontend/` |
@@ -81,8 +81,11 @@ single big lever: the size is the runtime's code (std/json and std/html are abou
 quarter of the module each).
 
 - `ayu build --target web` leaves out the name section; `--debug` keeps it.
-- `ayu.js` comes whole, or lean for a derived page that gives no commands and listens to
-  nothing (lines between `// ayu:full {` and `// ayu:full }`, `web::lean`). It still ships
+- `ayu.js` comes in three sizes: whole (12.6 KB) for a page that starts a job with
+  `browser.run`; without what runs jobs (10.5 KB; lines between `// ayu:jobs {` and
+  `// ayu:jobs }`, `web::without_jobs`) for one that starts none; and lean (8.2 KB; lines
+  between `// ayu:full {` and `// ayu:full }` left out too, `web::lean`) for a derived page
+  that gives no commands and listens to nothing. It still ships
   parts a page does not import (the program runner, test and trace hooks).
 - `wasm-opt -Oz` took the pages module from 42.9 to 39.0 KB on 2026-12-18 (38.1 without its
   inlining); it is not part of the build. Leaving one of its passes out at a time showed what

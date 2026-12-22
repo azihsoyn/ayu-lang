@@ -224,7 +224,8 @@ fn totals(pool: db.Pool[db.Main]) -> Result[Array[(Int, Int)], db.Error] with Db
 
 Nothing tells two columns of one type apart in a tuple; a struct's names do. A column of
 a left join may be null, and is said to be: `(c.id, o.total.optional())` is an
-`(Int, Option[Int])`, and a struct takes it from a part that is `partial`.
+`(Int, Option[Int])`, and a struct takes it from a part that is `partial`. In a
+`right_join` those are the tables before it, and in a `full_join` both sides.
 
 A column that is not there, a field left out, a value of another type, and a table or a
 pool of another database do not compile.
@@ -234,20 +235,25 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 
 | | |
 | --- | --- |
-| `select`, `select_distinct`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
+| `select`, `select_distinct`, `from`, `join`, `left_join`, `right_join`, `full_join`, `cross_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |
 | `like`, `starts_with`, `lower` | text, also a `PII`. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
 | `between`, `ilike`, `is_distinct_from`, `is_not_distinct_from` | `o.total.between(10, 20)`, of numbers, texts, dates and times; `ilike` is `like` in any case; to be distinct is `<>` where a null is a value like the others |
+| `p.data.field("plan")`, `.item(0)`, `.field_text("plan")`, `.has_key("plan")` | `->`, `->` a place, `->>` and `?` of a `jsonb`: a column whose type is `json.Value`. What is taken from it is an `Option`, and may be asked again: `p.data.field("of").item(0)` |
+| `p.tags.contains(["new"])`, `.contained_by(...)`, `.overlaps(...)` | `@>`, `<@` and `&&` of an array, with another of the same type, a value or an expression; `contains` is of a `jsonb` too. They are operators, not functions, so that a GIN index of the column can serve them |
 | `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `pg.div` and `pg.mod` |
 | `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
+| `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id))` | `select distinct on`: the first row of each customer, in the order of the query, which begins with the same: `.order_by(o.customer_id.asc()).order_by(o.id.desc())` |
+| `pg.case().when(o.total.ge(100), then: "big").else("small")` | the first condition that holds; the values are of one type. `.end()` in place of `.else(...)` gives an `Option`: null where none holds. The same one in `select` and `group_by` counts the rows of each |
 | `o.note.desc().nulls_last()`, `nulls_first()` | where the nulls are in an order |
 | `pg.count()`, `pg.count_distinct(o.customer_id)`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
-| `db.expr(t"...")` | anything else SQL has, in any of these places, such as an operator that is not here: `let tagged: db.Expr[Bool] = db.expr(t"${o.tags.sql()} @> ${tags}")`. Its type is what you say, and is not checked |
+| `db.expr(t"...")` | anything else SQL has, in any of these places, such as an operator that is not here: `let coded: db.Expr[Bool] = db.expr(t"${o.note.sql()} ~ ${pattern}")`. Its type is what you say, and is not checked |
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `insert(a).columns((a.id, a.total)).select(q)` | the rows of a query, whose types are the columns', in their order: `q` gives `(Int, Int)` rows here, or it does not compile. A column, or a tuple of two to six |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
+| `update(o).set([o.note.to_expr(c.plan.optional())]).from(c)`, `delete(o).using(c)` | another table, or a query by its name, for the `where`, the `set` and the `returning`. Where several of its rows match one that is updated, Postgres takes any of them |
 | `.run(pool)`, `.returning(Customer.columns(c)).rows(pool)` | how many rows; or the rows themselves |
 
 **A query in a query.** Its conditions may name the tables of the one it is in:
@@ -414,6 +420,14 @@ pg.select((o.customer_id, pg.count(), pg.count().filter(o.total.gt(100)))).from(
 // count(*) filter (where "o"."total" > $1)
 ```
 
+**An aggregate of rows in an order**, as one that puts them together has them, says it by
+`order_by`, before its `filter`:
+
+```ayu fragment
+pg.string_agg(o.note, ", ").order_by(o.id.asc())
+// string_agg("o"."note", $1 order by "o"."id")
+```
+
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:
 
@@ -482,9 +496,8 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `search` of a `with recursive`, `with` before an `insert`, an `update` or a `delete`, or
-with one in it, `filter` and `exclude` of a window,
-and other databases' packages.
+Not there yet: `lateral`, `where` of an `on conflict`, `extract`, `within group`, `grouping
+sets`, `merge`, and other databases' packages.
 
 ## pggen
 

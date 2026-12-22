@@ -15,6 +15,9 @@ pub const RUNTIME: &str = include_str!("web/ayu.js");
 /// it from [`RUNTIME`]; its first line says from which, see [`made_from`]).
 pub const RUNTIME_MIN: &str = include_str!("web/ayu.min.js");
 
+/// The same, of the runtime [`without_jobs`].
+pub const RUNTIME_NO_JOBS_MIN: &str = include_str!("web/ayu.nojobs.min.js");
+
 /// The same, of the [`lean`] runtime.
 pub const RUNTIME_LEAN_MIN: &str = include_str!("web/ayu.lean.min.js");
 
@@ -67,6 +70,18 @@ const SUPPORTED_FUNCS: &[(&str, &str)] = &[
     // A call of `http.client()`, which waits where `browser.run` runs it.
     ("ayu:net", "http_send"),
     ("ayu:net", "take"),
+];
+
+/// What a page supplies to its jobs (`browser.run`), in which tasks take
+/// turns where they wait (a build with `codegen::Options::page`).
+const IN_JOBS: &[(&str, &str)] = &[
+    ("ayu:clock", "sleep"),
+    ("ayu:clock", "deadline"),
+    ("ayu:clock", "passed"),
+    ("wasi", "thread-spawn"),
+    (crate::codegen::SCHED_MODULE, "wait"),
+    (crate::codegen::SCHED_MODULE, "notify"),
+    (crate::codegen::SCHED_MODULE, "idle"),
 ];
 
 /// Whether a page supplies `effect`, or part of it (the clock's readings).
@@ -123,9 +138,12 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
             {
                 continue;
             }
+            if runs_jobs && IN_JOBS.contains(&(import.module, import.name)) {
+                continue;
+            }
             if (import.module, import.name) == ("ayu:clock", "sleep") {
                 return Err(
-                    "this program cannot run in a browser: it calls sleep, which would stop the page".to_string(),
+                    "this program cannot run in a browser: it calls sleep, which a page does only in a job that an event starts with `browser.run`".to_string(),
                 );
             }
             let why = match crate::effects::Effect::ALL
@@ -152,7 +170,8 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
 /// `index.html` that runs `main` (with its `page.js` and `page.css`), and `dom.js`, which a browser never loads
 /// (see [`STAND_IN_DOM`]). With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
-/// runtime is without what such an app never asks for (see [`lean`]). The
+/// runtime is without what such an app never asks for (see [`lean`]); one
+/// that starts no job gets it without what runs them ([`without_jobs`]). The
 /// module's `ayu:sites` goes in a file of its own, `<name>.sites`, which
 /// the page fetches only to explain a failure.
 pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Result<()> {
@@ -162,10 +181,12 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
     if let Some(sites) = &sites {
         std::fs::write(dir.join(format!("{name}.sites")), sites)?;
     }
-    let runtime = if lean_app {
+    let runtime = if has_export(&wasm, crate::package::JOB_ENTRY) {
+        minified(RUNTIME_MIN, RUNTIME)
+    } else if lean_app {
         minified(RUNTIME_LEAN_MIN, &lean(RUNTIME))
     } else {
-        minified(RUNTIME_MIN, RUNTIME)
+        minified(RUNTIME_NO_JOBS_MIN, &without_jobs(RUNTIME))
     };
     std::fs::write(dir.join("ayu.js"), runtime)?;
     std::fs::write(dir.join("dom.js"), STAND_IN_DOM)?;
@@ -220,17 +241,31 @@ pub fn without_section(wasm: &[u8], name: &str) -> (Vec<u8>, Option<Vec<u8>>) {
     (out.finish(), taken)
 }
 
-/// The runtime without the lines between `// ayu:full {` and
-/// `// ayu:full }`: drawing a page from `view` (a derived page is drawn by
-/// operations), commands (timers, calls, downloads, what goes to
-/// JavaScript), what the app listens to, and a state kept over a reload.
+/// The runtime [`without_jobs`], and without the lines between
+/// `// ayu:full {` and `// ayu:full }`: drawing a page from `view` (a derived
+/// page is drawn by operations), commands (timers, calls, downloads, what
+/// goes to JavaScript), what the app listens to, and a state kept over a
+/// reload.
 pub fn lean(src: &str) -> String {
+    without(&without_jobs(src), "full")
+}
+
+/// The runtime without the lines between `// ayu:jobs {` and
+/// `// ayu:jobs }`: what runs a job (`browser.run`), its tasks and its calls.
+/// A module that runs none does not export `ayu_job`.
+pub fn without_jobs(src: &str) -> String {
+    without(src, "jobs")
+}
+
+/// `src` without the lines between `// ayu:<part> {` and `// ayu:<part> }`.
+fn without(src: &str, part: &str) -> String {
+    let (open, close) = (format!("// ayu:{part} {{"), format!("// ayu:{part} }}"));
     let mut out = String::with_capacity(src.len());
     let mut cut = 0;
     for line in src.lines() {
         match line.trim() {
-            "// ayu:full {" => cut += 1,
-            "// ayu:full }" => cut -= 1,
+            t if t == open => cut += 1,
+            t if t == close => cut -= 1,
             _ if cut == 0 => {
                 out.push_str(line);
                 out.push('\n');

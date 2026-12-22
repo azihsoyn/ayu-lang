@@ -3,7 +3,7 @@ name = "ayu-minify-runtime"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Writes src/web/ayu.min.js and src/web/ayu.lean.min.js, the web runtime as pages load it, from src/web/ayu.js"
+description = "Writes src/web/ayu.min.js, ayu.nojobs.min.js and ayu.lean.min.js, the web runtime as pages load it, from src/web/ayu.js"
 
 [dependencies]
 # oxc's parser, minifier and printer (MIT), their version pinned by

@@ -55,6 +55,42 @@ fn decimal_word(b: Bytes, i: Int, word: String) -> Bool {
   true
 }
 
+/// The number the text is: an optional `-` or `+`, then one or more decimal
+/// digits, within `Int`. Nothing else: no spaces, no `_`, no point.
+pub fn string_to_int(s: String) -> Option[Int] {
+  // One pass over the text. The digits are counted below zero, where `Int`
+  // reaches one further, so the least `Int` is read too.
+  let len = s.len()
+  if len == 0 {
+    return None
+  }
+  let first = s.byte_at(0)
+  let negative = first == 45
+  var i = if negative || first == 43 { 1 } else { 0 }
+  if i >= len {
+    return None
+  }
+  var n = 0
+  while i < len {
+    let d = s.byte_at(i) - 48
+    if d < 0 || d > 9 {
+      return None
+    }
+    if n < -922337203685477580 || (n == -922337203685477580 && d > 8) {
+      return None
+    }
+    n = n * 10 - d
+    i = i + 1
+  }
+  if negative {
+    Some(n)
+  } else if n < -9223372036854775807 {
+    None
+  } else {
+    Some(0 - n)
+  }
+}
+
 /// The number the text is, as Rust's `f64::from_str` reads it: a sign, digits
 /// with a point among them or after or before them (`1.5`, `5.`, `.5`), and an
 /// exponent (`e-3`, `E+5`); or `inf`, `infinity` or `nan` in any case, after a

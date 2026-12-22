@@ -196,6 +196,48 @@ pub fn main() with Stdio {
     );
 }
 
+/// Whitespace right inside a body's braces is no part of it, so a body on one
+/// line is what it is over three. Between words it stays, and in `<pre>` all
+/// of it does.
+#[test]
+fn a_body_on_one_line_is_as_over_three() {
+    let src = r#"import "std/html"
+
+fn page(xs: Array[Int], new: Bool) -> html.Html[()] =
+  <main>
+    <ul>$for x in xs key x { <li>${x}</li> }</ul>
+    <ul>
+      $for x in xs key x {
+        <li>${x}</li>
+      }
+    </ul>
+    <p>a$if new { <b>b</b> } else { <i>c</i> }d</p>
+    <p>a $if new { b  <b>c</b> d } e</p>
+    <p>$match xs.get(0) {
+      Some(x) => { ${x} }
+      None => { none }
+    }</p>
+    <p>a$if new { ${" "}b${" "} }c$if new { &nbsp;d }</p>
+    <p>$if new { }$if !new { x } else { }</p>
+    <pre>$if new { a }</pre>
+  </main>
+
+pub fn main() with Stdio {
+  print(html.render(page([1, 2], true)))
+  print(html.render(page([], false)))
+}
+"#;
+    assert_eq!(
+        printed("one_line_bodies", src),
+        "<main><ul><li>1</li><li>2</li></ul><ul><li>1</li><li>2</li></ul>\
+         <p>a<b>b</b>d</p><p>a b  <b>c</b> d e</p><p>1</p><p>a b c\u{a0}d</p><p></p>\
+         <pre> a </pre></main>\n\
+         <main><ul></ul><ul></ul>\
+         <p>a<i>c</i>d</p><p>a  e</p><p>none</p><p>ac</p><p>x</p>\
+         <pre></pre></main>\n"
+    );
+}
+
 #[test]
 fn less_than_is_still_less_than() {
     let src = r#"import "std/html"

@@ -1292,6 +1292,27 @@ fn db.expr[V](sql: db.Sql) -> db.Expr[V]
 `sql` as an expression whose value is a `V`, which nothing checks: for a
 library that writes statements.
 
+### aggregate
+
+```ayu fragment
+fn db.aggregate[V](name: db.Sql, args: db.Sql) -> db.Expr[V]
+```
+
+A call of the aggregate `name`, `string_agg(...)`, whose value is a `V`: as
+`expr(t"${name}(${args})")`, and `ordered` can say the order of its rows. (For a library
+that writes statements.)
+
+### ordered
+
+```ayu fragment
+fn db.ordered[V](of: db.Expr[V], by: db.Order) -> db.Expr[V]
+```
+
+The aggregate `of` with its rows in an order, `string_agg("o"."note", $1 order by
+"o"."id")`, after what was said before. What is not made by `aggregate`, or has
+something after it, has the order after it too, which the database refuses. (For a
+library that writes statements.)
+
 ### Expr.sql
 
 ```ayu fragment

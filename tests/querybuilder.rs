@@ -47,6 +47,7 @@ impl Drop for Program {
 
 const TABLES: &str = r#"import "pg"
 import "std/db"
+import "std/json"
 
 @database("billing")
 struct Billing derives Database {}
@@ -63,6 +64,9 @@ struct Invoice derives Table, Row { id: Int }
 @table("ayu_qb_departments")
 struct Department derives Table, Row { id: Int, parent_id: Option[Int], name: String }
 
+@table("ayu_qb_products")
+struct Product derives Table, Row { id: Int, data: json.Value, more: Option[json.Value], tags: Array[String], sizes: Option[Array[Int]] }
+
 struct Line = Order pick(id, total) + Customer pick(email) derives Row
 struct Ordered = Order pick(total) partial
 struct Activity = Customer pick(id) + Ordered derives Row
@@ -78,7 +82,7 @@ fn program(body: &str) -> String {
 fn mistakes_do_not_compile() {
     let of = |returns: &str, query: &str| {
         program(&format!(
-            "fn f(pool: db.Pool[db.Main]) -> Result[{returns}, db.Error] with Db {{\n  let (o, c, i) = (Order.as(\"o\"), Customer.as(\"c\"), Invoice.as(\"i\"))\n  {query}\n}}\npub fn main() {{}}\n"
+            "fn f(pool: db.Pool[db.Main]) -> Result[{returns}, db.Error] with Db {{\n  let (o, c, i, p) = (Order.as(\"o\"), Customer.as(\"c\"), Invoice.as(\"i\"), Product.as(\"p\"))\n  {query}\n}}\npub fn main() {{}}\n"
         ))
     };
     let lines = |query: &str| of("Array[Line]", &format!("{query}.rows(pool)"));
@@ -263,6 +267,77 @@ fn mistakes_do_not_compile() {
                 "pg.select(pg.coalesce(o.note, o.note)).from(o).rows(pool)",
             ),
             "Option[String]",
+        ),
+        (
+            "a case whose values are of two types",
+            of(
+                "Array[String]",
+                "pg.select(pg.case().when(o.id.eq(1), then: \"one\").else(2)).from(o).rows(pool)",
+            ),
+            "does not implement trait 'pg.Nul[String",
+        ),
+        (
+            "a case without an else read as never null",
+            of(
+                "Array[String]",
+                "pg.select(pg.case().when(o.id.eq(1), then: \"one\").end()).from(o).rows(pool)",
+            ),
+            "Option[String]",
+        ),
+        (
+            "a case of no condition",
+            of(
+                "Array[Int]",
+                "pg.select(pg.case().else(1)).from(o).rows(pool)",
+            ),
+            "has no method 'else'",
+        ),
+        (
+            "a text asked what it contains, as an array is",
+            of(
+                "Array[Int]",
+                "pg.select(c.id).from(c).where(c.plan.contains(\"pro\")).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Operand[_]'",
+        ),
+        (
+            "an array of texts beside one of numbers",
+            of(
+                "Array[Int]",
+                "pg.select(p.id).from(p).where(p.tags.overlaps([1, 2])).rows(pool)",
+            ),
+            "type Array[Int] does not implement trait 'pg.Nul[Array[String], pg.Never, _]'",
+        ),
+        (
+            "a field of what is not JSON",
+            of(
+                "Array[Option[String]]",
+                "pg.select(p.tags.field_text(\"plan\")).from(p).rows(pool)",
+            ),
+            "type Array[String] does not implement trait 'pg.Nul[std/json.Value, pg.Never, _]'",
+        ),
+        (
+            "a field of JSON read as if it were always there",
+            of(
+                "Array[String]",
+                "pg.select(p.data.field_text(\"plan\")).from(p).rows(pool)",
+            ),
+            "found Result[Array[Option[String]], std/db.Error]",
+        ),
+        (
+            "a delete from another table's rows by the word of an update",
+            changes("pg.delete(o).from(c).where(o.customer_id.same(c.id))"),
+            "expected pg.Unbounded[std/db.Main, pg.Updating], found pg.Unbounded[std/db.Main, pg.Deleting]",
+        ),
+        (
+            "an update by a table of another database",
+            changes("pg.update(o).set([o.total.to(1)]).from(i).where(o.id.same(i.id))"),
+            "type InvoiceColumns does not implement trait 'std/db.Source[std/db.Main]'",
+        ),
+        (
+            "an update by another table of no rows said",
+            changes("pg.update(o).set([o.total.to(1)]).from(c)"),
+            "has no method 'run'",
         ),
         (
             "queries of other rows put together",
@@ -451,8 +526,18 @@ fn statements_run_by_postgres() {
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
             "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "in an order 1=none, 50% off, none/[40,20] 2=none/none, not an aggregate true, after a filter true",
+            "right [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4))], full [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4)), (Some(3), None)], cross 12, unsaid true",
+            "newest of each [(1, 3), (2, 4)], of 2, largest [(\"big\", 40), (\"middle\", 20), (\"small\", 5)], of two [2, 1, 4], another order true",
+            "grouped the same true, distinct [\"small\", \"middle\", \"big\"], groups 3",
+            "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
             "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
             "days 4, hour 2026-12-31T23:00:00Z",
+            "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
+            "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
+            "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
+            "by others: noted [(3, Some(\"pro\"), 1)], counted 4 [(1, 3), (2, 3), (3, 3), (4, 1)], nothing [], deleted 1 and 3",
+            "undone true, orders 4",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
             "a loop [6, 7], with where it stopped 3 [false, false, true]",
             "depth first [1, 2, 3, 4], breadth first [1, 2, 4, 3], in a loop [6, 7, 6]",
@@ -469,6 +554,7 @@ fn statements_run_by_postgres() {
 const RUN: &str = r#"struct Sums derives Row { plan: String, orders: Int, total: Option[Decimal] }
 struct Plan = Customer pick(plan) derives Row
 struct Spent derives Row { @column("who") customer_id: Int, orders: Int, most: Option[Int] }
+struct Sized derives Row { size: String }
 struct Ranked derives Row { id: Int, customer_id: Int, n: Int }
 struct Two = Order pick(id) + Order pick(id as other) derives Row
 struct Branch derives Row { id: Int, parent_id: Option[Int], name: String }
@@ -577,8 +663,26 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   Ok(())
 }
 
+fn json_and_arrays(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let _ = pool.run(t"create table ayu_qb_products (id bigint primary key, data jsonb not null, more jsonb, tags text[] not null, sizes bigint[])")?
+  let _ = pool.run(t"insert into ayu_qb_products values (1, '{\"plan\": \"pro\", \"of\": [{\"n\": 1}, {\"n\": 2}]}', '{\"plan\": \"pro\"}', '{new,sale}', '{1,2}'), (2, '{\"plan\": null, \"0\": \"zero\"}', null, '{old}', null), (3, '[\"plan\", 7]', '{}', '{}', '{}')")?
+  let p = Product.as("p")
+  let which = fn(e: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db { pg.select(p.id).from(p).where(e).order_by(p.id.asc()).rows(pool) }
+  let all = fn(e: db.Expr[Option[json.Value]]) -> Result[String, db.Error] with Db {
+    Ok(pg.select(e).from(p).order_by(p.id.asc()).rows(pool)?.map(fn(v: Option[json.Value]) -> String { v.map(fn(j: json.Value) -> String { json.write(j) }).unwrap_or("none") }).join(" "))
+  }
+  let plans = pg.select(p.data.field_text("plan")).from(p).order_by(p.id.asc()).rows(pool)?.map(fn(s: Option[String]) -> String { s.unwrap_or("none") }).join(" ")
+  // A name that is a number is a name, and a place is a place.
+  print("json ${all(p.data.field("plan"))?}, text ${plans}, last ${all(p.data.field("of").item(-1).field("n"))?}, named 0 ${all(p.data.field("0"))?}, at 0 ${all(p.data.item(0))?}")
+  let pro = json.parse("{\"plan\": \"pro\"}").unwrap_or(json.Null)
+  print("pro ${which(p.data.field_text("plan").eq(Some("pro")))?} ${which(p.data.contains(pro))?} ${which(p.data.contains(p.more))?}, a key ${which(p.data.has_key("plan"))?}, from the other ${which(p.data.field("plan").contains(p.more.field("plan")))?}")
+  let none: Array[String] = []
+  print("tags all ${which(p.tags.contains(["new", "sale"]))?} ${which(p.tags.contains(["new", "old"]))?} ${which(p.tags.contains(none))?}, within ${which(p.tags.contained_by(["old", "x"]))?}, any ${which(p.tags.overlaps(["new", "old"]))?} ${which(p.tags.overlaps(none))?}, sizes ${which(p.sizes.overlaps([2, 9]))?}")
+  Ok(())
+}
+
 fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
-  let o = Order.as("o")
+  let (o, c) = (Order.as("o"), Customer.as("c"))
   let int = fn(e: db.Expr[Int]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
   let off = pg.value("50% off").optional()
   let nothing = pg.nullif(pg.value(""), "")
@@ -595,6 +699,43 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let before = firsts(some.order_by(o.note.asc().nulls_first()).order_by(o.id.asc()).rows(pool)?)
   let both = firsts(some.where(o.id.le(2)).union(some.where(o.id.gt(2))).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).rows(pool)?)
   print("nulls last ${last}, first ${before}, of two queries ${both}, customers ${pg.select(pg.count_distinct(o.customer_id)).from(o).one(pool)?}")
+  let size = pg.case().when(o.total.ge(40), then: "big").when(o.total.ge(10), then: "middle").else("small")
+  let sizes = per_order(pool, size, fn(s) { s })?
+  // Numbers and nothing else, which Postgres takes for text when it is not told.
+  let rank = pg.case().when(o.total.ge(40), then: 0).else(1)
+  let ranked = pg.select((o.id, rank)).from(o).order_by(rank.asc()).order_by(o.id.asc()).rows(pool)?
+  let many = pg.select(pg.sum(rank)).from(o).one(pool)?.unwrap_or(Decimal.from(0))
+  let only = per_order(pool, pg.case().when(o.total.ge(20), then: o.total).end(), fn(n) { n.map(fn(n: Int) -> String { "${n}" }).unwrap_or("none") })?
+  let sized = pg.select(Sized.columns(size: size)).from(o).as("sized")
+  let of_each = pg.select((sized.size, pg.count())).from(sized).group_by(sized.size).order_by(sized.size.asc()).rows(pool)?
+  let same = pg.select((size, pg.count())).from(o).group_by(size).order_by(size.asc()).rows(pool)? == of_each
+  let different = pg.select_distinct(size).from(o).order_by(size.desc()).rows(pool)?
+  let page = pg.select((size, pg.count())).from(o).group_by(size).total(pool)?
+  let newest = pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
+  let of_customers = newest.order_by(o.customer_id.asc()).order_by(o.id.desc())
+  let largest = pg.select_distinct_on(size, (size, o.total)).from(o).order_by(size.asc()).order_by(o.total.desc()).rows(pool)?
+  let by_two = pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).order_by(o.customer_id.asc()).order_by(o.note.asc()).order_by(o.id.asc()).rows(pool)?
+  // The order begins with another column.
+  let refused = newest.order_by(o.id.desc()).rows(pool).is_err()
+  // The notes and the totals of each customer's orders, in an order said by each.
+  let named = pg.coalesce(o.note, pg.lower("NONE"))
+  let joined = pg.select((o.customer_id, pg.string_agg(named, ", ").order_by(o.id.desc()), pg.jsonb_agg(o.total).order_by(o.total.desc()).filter(o.total.gt(10)))).from(o).group_by(o.customer_id).order_by(o.customer_id.asc()).rows(pool)?
+  let shown = joined.map(fn((id, notes, totals)) -> String { "${id}=${notes.unwrap_or("none")}/${totals.map(fn(j) { json.write(j) }).unwrap_or("none")}" }).join(" ")
+  let none = pg.select(pg.lower(c.plan).order_by(c.id.asc())).from(c).rows(pool).is_err()
+  let late = pg.select(pg.sum(o.total).filter(o.total.gt(1)).order_by(o.id.asc())).from(o).rows(pool).is_err()
+  print("in an order ${shown}, not an aggregate ${none}, after a filter ${late}")
+  // The customers 1 to 3 beside the orders 3 to 5, of which there is no fifth.
+  let two_on = o.id.same(c.id + pg.value(2))
+  let sides = pg.select((c.id.optional(), o.id.optional())).from(c)
+  let right = sides.right_join(o, two_on).order_by(o.id.asc()).rows(pool)?
+  let full = sides.full_join(o, two_on).order_by(o.id.asc()).rows(pool)?
+  let crossed = pg.select((c.id, o.id)).from(c).cross_join(o).total(pool)?
+  // A column that is null and was not said to be is an error, and no value made up.
+  let unsaid = pg.select(c.id).from(c).right_join(o, two_on).rows(pool).is_err()
+  print("right ${right}, full ${full}, cross ${crossed}, unsaid ${unsaid}")
+  print("newest of each ${of_customers.rows(pool)?}, of ${of_customers.total(pool)?}, largest ${largest}, of two ${by_two}, another order ${refused}")
+  print("grouped the same ${same}, distinct ${different}, groups ${page}")
+  print("case ${sizes}, first ${ranked}, not big ${many}, without else ${only}, of each ${of_each}")
   match (Date.parse("2026-12-31"), Time.parse_rfc3339("2026-12-31T23:30:00Z"), Decimal.parse("2.50")) {
     (Ok(day), Ok(at), Some(d)) => {
       let one = o.id.eq(1)
@@ -610,11 +751,31 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   Ok(())
 }
 
+fn by_others(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let theirs = o.customer_id.same(c.id)
+  let spent = pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count(), most: pg.max(o.total))).from(o).group_by(o.customer_id).as("spent")
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let noted = pg.update(o).set([o.note.to_expr(c.plan.optional())]).from(c).where(theirs.and(o.total.ge(40))).returning((o.id, o.note, c.id)).rows(tx)?
+    let counted = pg.update(o).set([o.total.to_expr(spent.orders)]).from(spent).where(o.customer_id.same(spent.customer_id)).run(tx)?
+    let totals = pg.select((o.id, o.total)).from(o).order_by(o.id.asc()).rows(tx)?
+    // Nothing is set, and the rows it would give are read of both tables.
+    let nothing = pg.update(o).set([]).from(c).where(theirs).returning((o.id, c.plan)).rows(tx)?
+    let one = pg.delete(o).using(c).where(theirs.and(c.id.eq(2))).run(tx)?
+    let rest = pg.delete(o).using(c).using(spent).where(theirs.and(spent.customer_id.same(c.id)).and(spent.orders.eq(3))).run(tx)?
+    print("by others: noted ${noted}, counted ${counted} ${totals}, nothing ${nothing}, deleted ${one} and ${rest}")
+    tx.one(t"select id from ayu_qb_orders").map(fn(_: Int) -> () { () })
+  })
+  print("undone ${undone.is_err()}, orders ${pg.select(pg.count()).from(o).one(pool)?}")
+  Ok(())
+}
+
 fn go() -> Result[(), db.Error] with Db, Stdio {
   let pool = db.pool(Secret.new("<url>")).open()?
   let (o, c) = (Order.as("o"), Customer.as("c"))
   let _ = pool.run(t"drop table if exists ayu_qb_orders")?
   let _ = pool.run(t"drop table if exists ayu_qb_customers")?
+  let _ = pool.run(t"drop table if exists ayu_qb_products")?
   let _ = pool.run(t"create table ayu_qb_customers (id bigint generated always as identity primary key, email text not null, plan text not null default 'free')")?
   let _ = pool.run(t"create table ayu_qb_orders (id bigint generated always as identity primary key, customer_id bigint not null references ayu_qb_customers, total bigint not null, note text)")?
 
@@ -749,6 +910,8 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   windows(pool)?
   operators(pool)?
+  json_and_arrays(pool)?
+  by_others(pool)?
   trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")
@@ -777,6 +940,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   print("moved ${moved}, the statement read ${shown(before)}, after it ${shown(after)}")
   let _ = pool.run(t"drop table ayu_qb_orders")?
   let _ = pool.run(t"drop table ayu_qb_customers")?
+  let _ = pool.run(t"drop table ayu_qb_products")?
   Ok(())
 }
 

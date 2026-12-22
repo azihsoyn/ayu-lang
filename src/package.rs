@@ -557,7 +557,7 @@ fn add_app_dispatch(items: &mut Vec<Item>) {
     // no handler is looked for in it.
     let derived = items
         .iter()
-        .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_view"));
+        .any(|i| matches!(i, Item::Fn(g) if ["ayu_derived_view", "ayu_derived_parts"].contains(&g.name.as_str())));
     let lean = items
         .iter()
         .any(|i| matches!(i, Item::Fn(g) if g.name == "ayu_derived_lean"));

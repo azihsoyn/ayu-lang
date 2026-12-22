@@ -419,6 +419,151 @@ struct Gen {
     /// inside another (`nested`).
     last_el: Option<El>,
     nested: bool,
+    /// The lets are kept by a function of a page of parts (see
+    /// [`keep_lets`]): what changed is found by comparing two values.
+    parts: bool,
+}
+
+impl Gen {
+    fn of(
+        items: &[Item],
+        loaded: &[Item],
+        state: String,
+        state_type: String,
+        msg_type: String,
+        fields: Vec<(String, TypeExpr)>,
+    ) -> Gen {
+        let html_fns = items
+            .iter()
+            .chain(loaded)
+            .filter_map(|i| match i {
+                Item::Fn(f)
+                    if f.ret
+                        .as_ref()
+                        .is_some_and(|t| format!("{t:?}").contains("std/html.Html")) =>
+                {
+                    Some(f.name.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        Gen {
+            state,
+            state_type,
+            msg_type,
+            fields,
+            text_fields: items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Struct(s) if s.generics.is_empty() => Some(s),
+                    _ => None,
+                })
+                .flat_map(|s| {
+                    s.fields
+                        .iter()
+                        .filter(|f| matches!(type_text(&f.ty).as_deref(), Some("String" | "Int")))
+                        .map(|f| (s.name.clone(), f.name.clone()))
+                })
+                .collect(),
+            holes: Vec::new(),
+            sites: 0,
+            struct_fields: items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Struct(s) if s.generics.is_empty() => Some((
+                        s.name.clone(),
+                        s.fields
+                            .iter()
+                            .filter_map(|f| Some((f.name.clone(), type_text(&f.ty)?)))
+                            .collect(),
+                    )),
+                    _ => None,
+                })
+                .collect(),
+            fn_types: items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Fn(f) if f.owner.is_none() && f.generics.is_empty() => {
+                        Some((f.name.clone(), type_text(f.ret.as_ref()?)?))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            // The types that compare: the built-in ones, and the program's
+            // structs and enums that derive `Eq`.
+            eq_types: ["Int", "Float", "Bool", "Char", "String"]
+                .into_iter()
+                .map(String::from)
+                .chain(items.iter().filter_map(|i| match i {
+                    Item::Struct(s)
+                        if s.generics.is_empty() && s.derives.iter().any(|(d, _)| d == "Eq") =>
+                    {
+                        Some(s.name.clone())
+                    }
+                    Item::Enum(e)
+                        if e.generics.is_empty() && e.derives.iter().any(|(d, _)| d == "Eq") =>
+                    {
+                        Some(e.name.clone())
+                    }
+                    _ => None,
+                }))
+                .collect(),
+            lets: Vec::new(),
+            let_written: Vec::new(),
+            let_items: Vec::new(),
+            let_types: None,
+            env_slots: None,
+            inc_why: None,
+            hint_lists: Vec::new(),
+            strip: Vec::new(),
+            positional: Vec::new(),
+            pos_holes: Vec::new(),
+            html_fns,
+            event_fns: event_fns(items, loaded),
+            body_next: false,
+            last_el: None,
+            nested: false,
+            parts: false,
+        }
+    }
+
+    /// Reads `view`'s lets: their holes, types and what each reads.
+    fn read_lets(&mut self, view_lets: &[(String, Option<TypeExpr>, Expr)]) {
+        let g = self;
+        for (name, ty, value) in view_lets {
+            let (name, ty, value) = (name, ty, value);
+            let written = ty
+                .as_ref()
+                .and_then(type_text)
+                .or_else(|| g.infer_let(value));
+            g.let_types = match (g.let_types.take(), written) {
+                (Some(mut ts), Some(t)) => {
+                    ts.push(t);
+                    Some(ts)
+                }
+                (None, Some(t)) if g.lets.is_empty() => Some(vec![t]),
+                _ => None,
+            };
+            let item = match ty {
+                Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
+                    type_text(&targs[0])
+                }
+                _ => g
+                    .item_type(value)
+                    .or_else(|| array_of(&g.body_type(value, &g.view_names())?)),
+            };
+            if let Some(item) = item {
+                g.let_items.push((name.clone(), item));
+            }
+            let reads = g.reads(value, &[]);
+            if g.has_events(value) {
+                g.event_fns.insert(name.clone());
+            }
+            g.holes.push(value.clone());
+            g.lets.push((name.clone(), g.holes.len() - 1, reads));
+            g.let_written.push(ty.as_ref().and_then(type_text));
+        }
+    }
 }
 
 /// An element written out (see [`Gen::write_out`]): what it holds, with
@@ -469,14 +614,14 @@ enum Child {
 }
 
 /// HTML's escaping of text and attribute values, as `std/html` does it.
-fn escape_html(s: &str) -> String {
+pub(crate) fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
-const VOID: [&str; 13] = [
+pub(crate) const VOID: [&str; 13] = [
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track",
     "wbr",
 ];
@@ -2202,7 +2347,7 @@ fn uses_any(e: &Expr, fns: &[&str], ctors: &[&str], methods: &[&str]) -> bool {
 /// included), hears nothing from JavaScript and keeps no state over a
 /// reload: then its events are
 /// only its page's (`browser.dispatch_lean`).
-fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
+pub(crate) fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
     // Every function of std/browser that gives a command or a subscription,
     // or a request, whose methods do: read from the package, so that a new
     // one is not forgotten here.
@@ -2237,6 +2382,20 @@ fn lean_app(items: &[Item], loaded: &[Item]) -> bool {
     // The app may keep those that use them in packages of its own.
     !items.iter().chain(loaded).any(|i| match i {
         Item::Fn(f) => !f.name.starts_with("std/") && uses_any(&f.body, &fns, &ctors, &methods),
+        _ => false,
+    })
+}
+
+/// Says whether the page being built is of a lean app (see [`lean_app`]).
+pub(crate) fn set_lean(lean: bool) {
+    LEAN.store(lean, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the program asks a server for something (`browser.fetch`).
+pub(crate) fn asks(items: &[Item], loaded: &[Item]) -> bool {
+    let fns = ["std/browser.fetch"];
+    items.iter().chain(loaded).any(|i| match i {
+        Item::Fn(f) => !f.name.starts_with("std/") && uses_any(&f.body, &fns, &[], &[]),
         _ => false,
     })
 }
@@ -2723,6 +2882,14 @@ impl Gen {
         // The filters of a list of the state that a `$for` goes through.
         let mut looped = Vec::new();
         for_lists(markup, &mut looped);
+        if self.parts {
+            // A filter read whole is kept as a list for it, as for a `$for`.
+            for n in whole_uses(markup, &plan.filters) {
+                if !looped.contains(&n) {
+                    looped.push(n);
+                }
+            }
+        }
         for n in &looped {
             self.positional(&mut plan, &items, n);
         }
@@ -3090,6 +3257,18 @@ impl Gen {
         Ok(())
     }
 
+    /// In a page of parts, the fields that a let worked out again reads: while
+    /// none of them changes, it is what it was.
+    fn kept_while(&self, name: &str, k: &LetKind) -> Option<u64> {
+        if !self.parts || !matches!(k, LetKind::Other { .. }) {
+            return None;
+        }
+        self.lets
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, _, r)| *r)
+    }
+
     /// `ayu_env_make`, the environment of a state, and `ayu_env_step`, the next from
     /// the last and what changed.
     ///
@@ -3103,7 +3282,7 @@ impl Gen {
     /// follow, 4: a filter's places could not), and the lists' lengths.
     fn inc_fns(&self, plan: &IncPlan, env_ty: &str) -> (String, Vec<String>) {
         let (st, sty) = (&self.state, &self.state_type);
-        let count = counting();
+        let count = counting() && !self.parts;
         let lens: Vec<String> = plan
             .sources
             .iter()
@@ -3289,7 +3468,12 @@ impl Gen {
                 }
                 LetKind::Other { hole } | LetKind::Places { hole, .. } => {
                     make.push_str(&format!("let {name} = ayu_hole({hole})\n "));
-                    step.push_str(&format!("let {name} = ayu_hole({hole})\n "));
+                    step.push_str(&match self.kept_while(name, k) {
+                        Some(bits) => format!(
+                            "let {name} = if ayu_changed.bit_and({bits}) == 0 {{ ayu_o_{name} }} else {{ ayu_hole({hole}) }}\n "
+                        ),
+                        None => format!("let {name} = ayu_hole({hole})\n "),
+                    });
                 }
             }
             let note = match k {
@@ -3329,7 +3513,11 @@ impl Gen {
                 }
                 LetKind::Extreme { .. } => vec![format!("ayu_sorted_{n}"), format!("ayu_t_{n}")],
                 LetKind::Any { .. } => vec![format!("ayu_c_{n}")],
-                LetKind::Places { .. } | LetKind::Other { .. } => vec![],
+                LetKind::Places { .. } | LetKind::Other { .. } => self
+                    .kept_while(n, k)
+                    .map(|_| n.clone())
+                    .into_iter()
+                    .collect(),
             })
             .collect();
         let mut olds = vec!["_".to_string()];
@@ -3342,11 +3530,45 @@ impl Gen {
         }
         let old = balanced(&olds);
         let mut diffs = String::new();
+        let mut seen = String::new();
+        if self.parts {
+            // What changed, from the two values: `ayu_given` is the old one.
+            let bits: Vec<String> = self
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(i, (n, t))| {
+                    let same = match type_text(t).as_deref() {
+                        Some("String" | "Int" | "Bool") => format!("ayu_given.{n} == {st}.{n}"),
+                        _ => format!("browser.g_same(ayu_given.{n}, {st}.{n})"),
+                    };
+                    format!("(if {same} {{ 0 }} else {{ {} }})", 1u64 << i)
+                })
+                .collect();
+            seen = format!("let ayu_changed = {}\n ", bits.join(" + "));
+            let mut hints = Vec::new();
+            for f in &plan.sources {
+                let n = field(*f);
+                diffs.push_str(&format!(
+                    "let (ayu_s_{n}, ayu_g_{n}) = browser.d_seen(ayu_given.{n}, {st}.{n})\n "
+                ));
+                hints.push(format!("ayu_s_{n}"));
+            }
+            diffs.push_str(&format!(
+                "let ayu_hints: Array[Array[Int]] = [{}]\n ",
+                hints.join(", ")
+            ));
+        }
         for (k, f) in plan.sources.iter().enumerate() {
             let name = field(*f);
             diffs.push_str(&format!(
-                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ browser.d_same({st}.{name}) }} else {{ browser.d_hinted(ayu_given.{name}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
+                "let ayu_d_{name} = if ayu_changed.bit_and({bit}) == 0 {{ browser.d_same({st}.{name}) }} else {{ browser.d_hinted({given}, {st}.{name}, ayu_hints, {k}) }}\n if ayu_d_{name}.whole {{\n {}\n }}\n ",
                 again(2),
+                given = if self.parts {
+                    format!("ayu_g_{name}")
+                } else {
+                    format!("ayu_given.{name}")
+                },
                 bit = 1u64 << f
             ));
             // (The lists come first among the operations.)
@@ -3385,14 +3607,233 @@ impl Gen {
         } else {
             (env_ty.to_string(), "", pat.clone())
         };
+        let takes = if self.parts {
+            ""
+        } else {
+            "ayu_changed: Int, ayu_hints: Array[Array[Int]], "
+        };
         let fns = format!(
             "fn ayu_env_make({st}: {sty}) -> {env_ty} {{\n {make}{strip}{pat}\n}}\n\
-             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, ayu_changed: Int, ayu_hints: Array[Array[Int]], ayu_given: {sty}) -> {out_ty} {{\n let {old} = ayu_old\n {start}if ayu_changed.bit_and({params}) != 0 {{\n {}\n }}\n {diffs}{step}{strip}{end}\n}}\n",
+             fn ayu_env_step(ayu_old: {env_ty}, {st}: {sty}, {takes}ayu_given: {sty}) -> {out_ty} {{\n let {old} = ayu_old\n {seen}{start}if ayu_changed.bit_and({params}) != 0 {{\n {}\n }}\n {diffs}{step}{strip}{end}\n}}\n",
             again(1),
             params = plan.params
         );
         (fns, ops)
     }
+}
+
+/// The lets of a function of a page of parts, kept from one value to the
+/// next (see [`keep_lets`]).
+pub(crate) struct KeptLets {
+    /// `<prefix>make(state)`, `<prefix>step(last, state, last state)` and
+    /// `<prefix>had(at, state)`: what is kept at an address, or made anew.
+    pub fns: Vec<Item>,
+    /// How what is kept is taken apart: the names the page reads, `_` for
+    /// the others.
+    pub pat: String,
+    pub names: Vec<String>,
+    /// The page, reading those names.
+    pub tail: Expr,
+}
+
+/// For a function of one struct that works out lets and gives a page: code
+/// that keeps the lets and works out the next from the last, by comparing
+/// the two structs. None where the lets' types are not seen.
+pub(crate) fn keep_lets(
+    items: &[Item],
+    loaded: &[Item],
+    f: &FnDecl,
+    prefix: &str,
+) -> Option<KeptLets> {
+    const STATE: &str = "ayu_st";
+    let [state] = f.params.as_slice() else {
+        return None;
+    };
+    let ExprKind::Block(b) = &plain(&f.body).kind else {
+        return None;
+    };
+    let state_type = type_text(&state.ty)?;
+    let fields: Vec<(String, TypeExpr)> = items.iter().find_map(|i| match i {
+        Item::Struct(s) if s.name == state_type && s.generics.is_empty() => Some(
+            s.fields
+                .iter()
+                .map(|f| (f.name.clone(), f.ty.clone()))
+                .collect(),
+        ),
+        _ => None,
+    })?;
+    if fields.is_empty() || fields.len() > ITEMS || b.stmts.is_empty() {
+        return None;
+    }
+    let mut lets: Vec<(String, Option<TypeExpr>, Expr)> = Vec::new();
+    for st in &b.stmts {
+        let Stmt::Let {
+            name,
+            value,
+            ty,
+            mutable: false,
+            ..
+        } = st
+        else {
+            return None;
+        };
+        // (A name given twice would be two of one name in what is kept.)
+        if *name == state.name || lets.iter().any(|(n, ..)| n == name) {
+            return None;
+        }
+        match loop_as_ops(items, name, value) {
+            Ok(Some((more, value))) => {
+                lets.extend(more.into_iter().map(|(n, t, v)| (n, Some(t), v)));
+                lets.push((name.clone(), ty.clone(), value));
+            }
+            _ => lets.push((name.clone(), ty.clone(), value.clone())),
+        }
+    }
+    let mut tail = b.tail.as_deref()?.clone();
+    fold_sorted(&mut lets, &mut tail);
+    let taken = |name: &str| lets.iter().any(|(_, _, v)| rebinds(v, name)) || rebinds(&tail, name);
+    if lets.is_empty() || taken(&state.name) || lets.iter().any(|(n, ..)| taken(n)) {
+        return None;
+    }
+    let renamed = |e: &mut Expr, from: &str, to: &str| {
+        e.walk_mut(&mut |x| {
+            if let ExprKind::Var(v) = &mut x.kind
+                && v == from
+            {
+                *v = to.to_string();
+            }
+        })
+    };
+    for (_, _, v) in &mut lets {
+        renamed(v, &state.name, STATE);
+    }
+    renamed(&mut tail, &state.name, STATE);
+    let mut g = Gen::of(
+        items,
+        loaded,
+        STATE.to_string(),
+        state_type.clone(),
+        state_type.clone(),
+        fields,
+    );
+    g.parts = true;
+    g.read_lets(&lets);
+    let types = g.let_types.clone()?;
+    if types.len() != lets.len() {
+        return None;
+    }
+    let plan = match g.plan_inc(&tail) {
+        Some(mut p) => {
+            g.rewrite_counts(&mut p).ok()?;
+            let listed: Vec<String> = p
+                .positional
+                .iter()
+                .map(|(n, ..)| n.clone())
+                .filter(|n| !p.pos_runs.contains(n))
+                .collect();
+            tail = kept_reads(tail, &p, &listed);
+            p
+        }
+        // Nothing follows a list: each let is kept while what it reads is.
+        None => IncPlan {
+            kinds: g
+                .lets
+                .iter()
+                .map(|(n, h, _)| (n.clone(), LetKind::Other { hole: *h }))
+                .collect(),
+            slots: g.lets.iter().map(|(n, ..)| n.clone()).zip(types).collect(),
+            params: 0,
+            windows: 0,
+            sources: Vec::new(),
+            filters: Vec::new(),
+            defs: Vec::new(),
+            whole: Vec::new(),
+            page_whole: Vec::new(),
+            positional: Vec::new(),
+            pos_runs: Vec::new(),
+        },
+    };
+    g.env_slots = Some(plan.slots.clone());
+    let (ty, _) = g.env(&[]);
+    let ty = ty?;
+    let (fns, _) = g.inc_fns(&plan, &ty);
+    // The packages the types are of.
+    let mut imports = String::new();
+    for i in loaded {
+        let Item::Fn(FnDecl { package, .. }) = i else {
+            continue;
+        };
+        let line = format!("import \"{package}\"\n");
+        if let Some(short) = package.strip_prefix("std/")
+            && !["browser", "html"].contains(&short)
+            && ty.contains(&format!("{short}."))
+            && !imports.contains(&line)
+        {
+            imports += &line;
+        }
+    }
+    let src = format!(
+        "import \"std/browser\"\nimport \"std/html\"\n{imports}{fns}\
+         fn ayu_env_had(ayu_at: String, {STATE}: {state_type}) -> {ty} with Dom {{\n let ayu_had: Option[{ty}] = browser.g_had(ayu_at)\n match ayu_had {{\n Some(ayu_e) => ayu_e\n None => ayu_env_make({STATE})\n }}\n}}\n"
+    )
+    .replace("ayu_env_", prefix);
+    if show() {
+        eprintln!("{src}");
+    }
+    let tokens = lexer::lex(&src).ok()?;
+    let mut fns = parser::parse(tokens, &src).ok()?.items;
+    for i in &mut fns {
+        if let Item::Fn(f) = i {
+            fill(&mut f.body, &g.holes);
+        }
+    }
+    renamed(&mut tail, STATE, &state.name);
+    let mut names = Vec::new();
+    let mut parts = vec!["_".to_string()];
+    for (n, _) in &plan.slots {
+        let mut read = false;
+        tail.walk_mut(&mut |x| read |= matches!(&x.kind, ExprKind::Var(v) if v == n));
+        parts.push(if read { n.clone() } else { "_".into() });
+        if read {
+            names.push(n.clone());
+        }
+    }
+    Some(KeptLets {
+        fns,
+        pat: balanced(&parts),
+        names,
+        tail,
+    })
+}
+
+/// The page `e` reading what is kept: a filter's count for its `len()`, the
+/// filters `listed` as the lists kept for them, and any other followed list
+/// worked out whole.
+fn kept_reads(mut e: Expr, p: &IncPlan, listed: &[String]) -> Expr {
+    fn go(e: &mut Expr, p: &IncPlan, listed: &[String]) {
+        if let ExprKind::Method(recv, m, args) = &e.kind
+            && m == "len"
+            && args.is_empty()
+            && let ExprKind::Var(v) = &plain(recv).kind
+            && p.filters.contains(v)
+        {
+            e.kind = ExprKind::Var(v.clone());
+            return;
+        }
+        if let ExprKind::Var(v) = &mut e.kind {
+            if listed.contains(v) {
+                *v = format!("ayu_pl_{v}");
+            } else {
+                whole_lists(e, &p.defs);
+            }
+            return;
+        }
+        for c in children_mut(e) {
+            go(c, p, listed);
+        }
+    }
+    go(&mut e, p, listed);
+    e
 }
 
 /// Whether `v` is `state.f.set(i, x)`, or a chain of such sets.
@@ -4038,99 +4479,16 @@ fn derive(
     if fields.len() > ITEMS {
         return Err("a state of too many fields".into());
     }
-    let html_fns = items
-        .iter()
-        .chain(loaded)
-        .filter_map(|i| match i {
-            Item::Fn(f)
-                if f.ret
-                    .as_ref()
-                    .is_some_and(|t| format!("{t:?}").contains("std/html.Html")) =>
-            {
-                Some(f.name.clone())
-            }
-            _ => None,
-        })
-        .collect();
     // Why a let that calls a loop is not read through it.
     let mut loop_why: Vec<String> = Vec::new();
-    let mut g = Gen {
-        state: state.name.clone(),
-        state_type: state_type.clone(),
-        msg_type: msg_type.clone(),
+    let mut g = Gen::of(
+        items,
+        loaded,
+        state.name.clone(),
+        state_type.clone(),
+        msg_type.clone(),
         fields,
-        text_fields: items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Struct(s) if s.generics.is_empty() => Some(s),
-                _ => None,
-            })
-            .flat_map(|s| {
-                s.fields
-                    .iter()
-                    .filter(|f| matches!(type_text(&f.ty).as_deref(), Some("String" | "Int")))
-                    .map(|f| (s.name.clone(), f.name.clone()))
-            })
-            .collect(),
-        holes: Vec::new(),
-        sites: 0,
-        struct_fields: items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Struct(s) if s.generics.is_empty() => Some((
-                    s.name.clone(),
-                    s.fields
-                        .iter()
-                        .filter_map(|f| Some((f.name.clone(), type_text(&f.ty)?)))
-                        .collect(),
-                )),
-                _ => None,
-            })
-            .collect(),
-        fn_types: items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Fn(f) if f.owner.is_none() && f.generics.is_empty() => {
-                    Some((f.name.clone(), type_text(f.ret.as_ref()?)?))
-                }
-                _ => None,
-            })
-            .collect(),
-        // The types that compare: the built-in ones, and the program's
-        // structs and enums that derive `Eq`.
-        eq_types: ["Int", "Float", "Bool", "Char", "String"]
-            .into_iter()
-            .map(String::from)
-            .chain(items.iter().filter_map(|i| match i {
-                Item::Struct(s)
-                    if s.generics.is_empty() && s.derives.iter().any(|(d, _)| d == "Eq") =>
-                {
-                    Some(s.name.clone())
-                }
-                Item::Enum(e)
-                    if e.generics.is_empty() && e.derives.iter().any(|(d, _)| d == "Eq") =>
-                {
-                    Some(e.name.clone())
-                }
-                _ => None,
-            }))
-            .collect(),
-        lets: Vec::new(),
-        let_written: Vec::new(),
-        let_items: Vec::new(),
-        let_types: None,
-        env_slots: None,
-        inc_why: None,
-        hint_lists: Vec::new(),
-        strip: Vec::new(),
-        positional: Vec::new(),
-        pos_holes: Vec::new(),
-        html_fns,
-        event_fns: event_fns(items, loaded),
-        body_next: false,
-        last_el: None,
-        nested: false,
-    };
+    );
     // `view`: `let`s, then the markup.
     let view_tail: Option<Expr>;
     let markup = match &view.body.kind {
@@ -4161,39 +4519,7 @@ fn derive(
             let mut tail = b.tail.as_deref().ok_or("view ends without markup")?.clone();
             fold_sorted(&mut view_lets, &mut tail);
             view_tail = Some(tail);
-            for (name, ty, value) in &view_lets {
-                let (name, ty, value) = (name, ty, value);
-                let written = ty
-                    .as_ref()
-                    .and_then(type_text)
-                    .or_else(|| g.infer_let(value));
-                g.let_types = match (g.let_types.take(), written) {
-                    (Some(mut ts), Some(t)) => {
-                        ts.push(t);
-                        Some(ts)
-                    }
-                    (None, Some(t)) if g.lets.is_empty() => Some(vec![t]),
-                    _ => None,
-                };
-                let item = match ty {
-                    Some(TypeExpr::Named(arr, targs, _)) if arr == "Array" && targs.len() == 1 => {
-                        type_text(&targs[0])
-                    }
-                    _ => g
-                        .item_type(value)
-                        .or_else(|| array_of(&g.body_type(value, &g.view_names())?)),
-                };
-                if let Some(item) = item {
-                    g.let_items.push((name.clone(), item));
-                }
-                let reads = g.reads(value, &[]);
-                if g.has_events(value) {
-                    g.event_fns.insert(name.clone());
-                }
-                g.holes.push(value.clone());
-                g.lets.push((name.clone(), g.holes.len() - 1, reads));
-                g.let_written.push(ty.as_ref().and_then(type_text));
-            }
+            g.read_lets(&view_lets);
             plain(view_tail.as_ref().expect("the tail"))
         }
         _ => {
@@ -4292,6 +4618,7 @@ fn derive(
         body_next: false,
         last_el: None,
         nested: false,
+        parts: false,
     };
     let masks: Vec<u64> = arms
         .iter()
@@ -5040,7 +5367,7 @@ fn fold_sorted(lets: &mut Vec<(String, Option<TypeExpr>, Expr)>, tail: &mut Expr
 
 /// Whether `e` binds `name` anew somewhere: a closure's parameter, a let of
 /// a block, a loop's or an arm's pattern.
-fn rebinds(e: &Expr, name: &str) -> bool {
+pub(crate) fn rebinds(e: &Expr, name: &str) -> bool {
     let bound = format!("Bind({name:?})");
     let mut found = false;
     let mut e = e.clone();

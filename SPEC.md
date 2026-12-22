@@ -1809,18 +1809,24 @@ print("${password}")                  // error: a Secret is never shown, printed
   `std/db`. A `to_json` written by hand is not looked into, nor is a call of it.
 - An error of reading either does not quote what was found (`password: expected a
   String`), since an error is logged.
-- **Recordings hold what the host answered, untyped.** `ayu run --record` (§12.8) records
-  each capability call's answer at the Wasm boundary, where it is bytes, not a `Secret`:
-  the value of `DB_PASSWORD` is in the recording as the environment gave it, and so are a
-  network read and a database row that held a password or personal data. Treat recording
-  files as sensitive. `ayu why` (§12.8) masks only values the program holds as `Secret` or
-  `PII`, not what the call returned before the program wrapped it.
-  `AYU_RECORD_REDACT=DB_PASSWORD,API_KEY` keeps the values of the named variables out
-  (§12.8); a replay that reads one stops and says to give it with `--override`.
-- *(later)* Marking secrets at the boundary by their type, so that a recording leaves out
-  or encrypts every answer that becomes a `Secret` or a `PII` (§16); and following a value
-  once exposed (information flow), so that what is computed from a secret is not shown
-  either, and is wiped too.
+- **Recordings hold what the host answered, unless the program made it a secret.**
+  `ayu run --record` (§12.8) records each capability call's answer at the Wasm boundary,
+  where it is bytes, not a `Secret`. The compiler marks the calls whose value the
+  function that makes them passes to `Secret.new` or `PII.new`
+  (`Secret.new(env_var("DB_PASSWORD").unwrap())`), and the recording keeps only a
+  fingerprint of what they answered (§12.8, "Secrets"). A network read or a database row
+  that held a password or personal data is in the recording as it was read when the
+  value reaches its `Secret` some other way (through a parameter, a decoder or a stored
+  structure). Treat recording files as sensitive. `ayu why` (§12.8) masks only values
+  the program holds as `Secret` or `PII`, not what the call returned before the program
+  wrapped it. `AYU_RECORD_REDACT=DB_PASSWORD,API_KEY` keeps the values of the named
+  variables out (§12.8); a replay that reads one stops and says to give it with
+  `--override`.
+- *(later)* Sealing every answer that becomes a `Secret` or a `PII` wherever it is
+  wrapped: a database column and a `std/config` field typed so (§16); encrypting them
+  with a key kept outside the recording, so that a replay with the key runs on; and
+  following a value once exposed (information flow), so that what is computed from a
+  secret is not shown either, and is wiped too.
 
 *(later)* Refinement types built on the contract machinery, written with `where`
 (`type Nat = Int where self >= 0`, §7.1), not with braces, which read like a block or a
@@ -8222,9 +8228,26 @@ the output differs from line 1
 - **It is deterministic**, as a replay is, up to where it leaves the recording, so
   `--record=<out>` records it; the recording replays exactly and `ayu why` explains it.
 - **Secrets.** A recording holds the raw answers of the host, which have no type at the
-  Wasm boundary: an environment variable, a network read or a database row that held a
-  secret is in it as it was read, whether or not the program then made it a `Secret`
-  (§4). Treat recording files as sensitive. What is left out: the password of a database
+  Wasm boundary. What the program makes a `Secret` or a `PII` (§4) is *sealed*: the
+  compiler marks each call whose value reaches `Secret.new` or `PII.new` in the function
+  that makes the call (through variables, `match`, `if`, blocks and the value's own
+  operations, as in `Secret.new(env_var("API_KEY").unwrap_or(""))`), and the recording
+  keeps of what that call answered, and of every capability call made inside it, only a
+  fingerprint: `sealed`, with the SHA-256 and the length of the answer. A replay that
+  reads a sealed value stops with `env.lookup("API_KEY") in task 0 read a value that was
+  sealed in the recording (the program made it a Secret or a PII; the recording keeps
+  only its fingerprint): give it with ayu replay <recording> --override
+  env.lookup#1=<value>`, and with that `--override` runs on. The report does not show
+  the value given, only whether it is the recorded one (`sealed -> (given, the recorded
+  value)`, or `not the recorded value`). It errs toward sealing: a call that is not
+  read into the secret but made inside one that is (the `env.lookup` inside a helper
+  whose result becomes a `Secret`) is sealed too. It does not see a value that reaches
+  its `Secret` through a parameter, a stored structure, or a decoder: a database column
+  or a `std/config` field typed `Secret`, which the row's or the file's decoder wraps
+  after the read answered. Those are in the recording as they were read. A program that
+  makes no `Secret` or `PII` from a capability call is built as before, and a build that
+  does not record pays nothing. Treat recording files as sensitive. What is left out
+  besides: the password of a database
   URL as `db.open` was asked it (`db.open("postgres://ayu:***@db/shop")`), the values of
   an HTTP call's secret headers and of its `Authorization`, `Proxy-Authorization` and
   `Cookie` (`Authorization: ***`, §13.6, "The client"), and the values
@@ -8240,8 +8263,9 @@ the output differs from line 1
   (secure_bytes): give it with ayu replay <recording> --override random.secure#1=<value>`,
   one override for each 8 bytes. `random_bytes` is kept, so a UUID the program wrote
   replays as it was. A change only
-  puts a value in; it reveals nothing recorded. *(later)* Leaving out, or encrypting,
-  every answer that the program reads into a `Secret` or a `PII` (§16).
+  puts a value in; it reveals nothing recorded. *(later)* Sealing what a decoder wraps
+  (a database column, a `std/config` field), and encrypting sealed answers with a key
+  kept outside the recording, so that a replay with the key runs on (§16).
 - **Time**: a change moves no clock. A timeout injected into a `read` is what the
   program sees from that call; the next `clock.monotonic` still answers what was recorded
   (override it as well for the time to pass). A school's deadline (§8.2) is not a read of
@@ -10816,15 +10840,14 @@ an experimental flag first (§13.9).
   are the same, and the first difference where not. Nothing real is touched. It rests on
   what counterfactual replay (§12.8) already does: answer from the recording, and stop at
   the first call it has no answer for. The runtime
-  samples recordings in production (`AYU_RECORD_SAMPLE=0.01`). Leaving secrets and
-  personal data (§4) out of them is not possible by type today: at the Wasm boundary a
-  host answer is bytes, and a recording holds it whether or not the program wraps it in
-  a `Secret` or a `PII` afterwards. What exists is `AYU_RECORD_REDACT`, by variable name
-  (§12.8). The design: the compiler marks each capability call whose answer the program
-  reads into a `Secret` or a `PII` (an `env_var` passed to `Secret.new`, a `std/config`
-  field or a database column typed so), and the recorder writes those answers encrypted
-  with a key kept outside the recording, or only their digest; a replay without the key
-  stops at them and asks for an `--override`, as a redacted variable does now. A deploy is then reviewed as "these 37 of 10,000 requests of
+  samples recordings in production (`AYU_RECORD_SAMPLE=0.01`). Secrets and personal
+  data (§4) are kept out of them in part: the compiler marks each capability call whose
+  answer the program reads into a `Secret` or a `PII` in the function that makes it (an
+  `env_var` passed to `Secret.new`), and the recorder keeps only its fingerprint (§12.8,
+  "Secrets"); `AYU_RECORD_REDACT` leaves variables out by name. Still to come: a
+  `std/config` field and a database column typed so, which a decoder wraps; and
+  encrypting those answers with a key kept outside the recording, so that a replay
+  with the key runs on, and one without it stops and asks for an `--override`, as now. A deploy is then reviewed as "these 37 of 10,000 requests of
   today would behave differently, and here is how".
 - **Changing code while it runs.** `ayu run --live` (and the production runtime) swaps
   in a new version of a running program between requests or messages, keeping its state:

@@ -65,6 +65,20 @@ pub use crate::codegen::CANCEL_WAIT as WAIT;
 /// is named in `AYU_RECORD_REDACT` (see [`redacted_names`]).
 pub const REDACTED: &str = "ayu:redacted";
 
+/// The error a recorded answer is replaced with when the program made what
+/// it read a `Secret` or a `PII` (see [`crate::sealed`]); the bytes are its
+/// fingerprint, `<sha256 of the answer's bytes>:<their length>`.
+pub const SEALED: &str = "ayu:sealed";
+
+/// What a recording keeps of a sealed answer: its fingerprint only.
+fn sealed(o: &Outcome) -> Outcome {
+    Outcome {
+        ret: -1,
+        bytes: format!("{}:{}", sha256(&o.bytes), o.bytes.len()).into_bytes(),
+        error: Some(SEALED.to_string()),
+    }
+}
+
 /// The variables whose values a recording leaves out: `AYU_RECORD_REDACT`,
 /// names separated by commas.
 pub fn redacted_names() -> Vec<String> {
@@ -555,6 +569,8 @@ pub struct Replay {
     /// Where each thread is: its events so far, and the checks of a
     /// cancellation it made since the last one (see [`Replay::cancelled`]).
     positions: Mutex<HashMap<String, Position>>,
+    /// Thread -> how many sealed calls it is inside (see [`Replay::seal`]).
+    sealing: Mutex<HashMap<String, u32>>,
 }
 
 /// A thread's place in a recording, which names a check of a cancellation:
@@ -794,7 +810,30 @@ impl Replay {
             chans: Mutex::default(),
             events: AtomicU64::new(0),
             positions: Mutex::default(),
+            sealing: Mutex::default(),
         })
+    }
+
+    /// `thread` starts (`start`) or ends a call whose value the program
+    /// makes a `Secret` or a `PII` (see [`crate::sealed`]): while it is
+    /// inside one, what its capability calls answer is recorded sealed,
+    /// as its fingerprint only. A replay gives it back as recorded.
+    pub fn seal(&self, thread: &str, start: bool) {
+        let mut sealing = self.sealing.lock().unwrap();
+        let depth = sealing.entry(thread.to_string()).or_default();
+        if start {
+            *depth += 1;
+        } else {
+            *depth = depth.saturating_sub(1);
+        }
+    }
+
+    fn sealing(&self, thread: &str) -> bool {
+        self.sealing
+            .lock()
+            .unwrap()
+            .get(thread)
+            .is_some_and(|d| *d > 0)
     }
 
     /// Makes this replay counterfactual: the recorded calls in `changes`
@@ -1003,6 +1042,7 @@ impl Replay {
             chans: Mutex::default(),
             events: AtomicU64::new(0),
             positions: Mutex::default(),
+            sealing: Mutex::default(),
         };
         Ok((replay, header))
     }
@@ -1339,7 +1379,12 @@ impl Replay {
         let p = match &self.mode {
             Mode::Record(out) => {
                 let o = real();
-                out.lock().unwrap().call(thread, call, &o, asked);
+                let kept = if self.sealing(thread) {
+                    sealed(&o)
+                } else {
+                    o.clone()
+                };
+                out.lock().unwrap().call(thread, call, &kept, asked);
                 self.moved(thread);
                 self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(o);
@@ -1443,6 +1488,12 @@ impl Replay {
             };
             return Err(format!(
                 "{now} in task {thread} read a value that was redacted in the recording ({why}): give it with `ayu replay <recording> --override {}#{}=<value>`",
+                recorded.name, recorded.nth
+            ));
+        }
+        if outcome.error.as_deref() == Some(SEALED) {
+            return Err(format!(
+                "{now} in task {thread} read a value that was sealed in the recording (the program made it a Secret or a PII; the recording keeps only its fingerprint): give it with `ayu replay <recording> --override {}#{}=<value>`",
                 recorded.name, recorded.nth
             ));
         }

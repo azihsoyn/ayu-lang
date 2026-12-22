@@ -81,6 +81,7 @@ pub mod runtime;
 #[cfg(feature = "run")]
 pub mod sched;
 pub mod screens;
+pub mod sealed;
 pub mod semconv;
 pub mod sources;
 pub mod std_proofs;

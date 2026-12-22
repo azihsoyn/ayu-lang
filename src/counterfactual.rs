@@ -100,6 +100,31 @@ fn faults(kind: &str) -> &'static [&'static str] {
 
 /// Answers `--list` does not show: an environment holds secrets, and a
 /// list is pasted into issues. The recording itself still holds them.
+/// Whether a recording kept a call's answer out: sealed, as the program
+/// made it a `Secret` or a `PII`, or redacted.
+fn kept_out(o: &Outcome) -> bool {
+    matches!(o.error.as_deref(), Some(REDACTED | crate::replay::SEALED))
+}
+
+/// What a report says of the value given for a call whose answer the
+/// recording kept out: not the value, but, for a sealed one, whether it is
+/// the one recorded (its fingerprint is the same).
+fn given_for(recorded: &Outcome, given: &Outcome) -> String {
+    if recorded.error.as_deref() != Some(crate::replay::SEALED) {
+        return "(given)".to_string();
+    }
+    let fingerprint = format!(
+        "{}:{}",
+        crate::replay::sha256(&given.bytes),
+        given.bytes.len()
+    );
+    if given.error.is_none() && fingerprint.as_bytes() == recorded.bytes.as_slice() {
+        "(given, the recorded value)".to_string()
+    } else {
+        "(given, not the recorded value)".to_string()
+    }
+}
+
 fn hidden(kind: &str) -> bool {
     matches!(kind, "env.lookup" | "env.list")
 }
@@ -158,6 +183,9 @@ fn answer(kind: &str, o: &Outcome) -> String {
     };
     if o.error.as_deref() == Some(REDACTED) {
         return "redacted".to_string();
+    }
+    if o.error.as_deref() == Some(crate::replay::SEALED) {
+        return "sealed".to_string();
     }
     if let Some(e) = &o.error {
         return failed(e.clone());
@@ -493,7 +521,12 @@ pub fn resolve(
                 call: name(c),
                 thread: c.thread.clone(),
                 recorded: answer(kind, &c.outcome),
-                now: if hidden(kind) && !injected {
+                // A value given for one the recording kept out (sealed or
+                // redacted) is as secret as it was: the report does not
+                // show it.
+                now: if kept_out(&c.outcome) {
+                    given_for(&c.outcome, &outcome)
+                } else if hidden(kind) && !injected {
                     shown(given.as_bytes())
                 } else {
                     answer(kind, &outcome)

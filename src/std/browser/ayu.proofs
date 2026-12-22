@@ -1,7 +1,7 @@
 # The checks of std/browser that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "11380a0d8bd16e50"
+hash = "3c0790f995f7f1f4"
 prelude = [
   "Int.compare",
   "Int.hash",
@@ -16,10 +16,10 @@ prelude = [
   "String.compare",
   "String.eq",
   "String.hash",
+  "array_all",
+  "array_enumerate",
   "array_get",
   "array_join",
-  "array_last",
-  "array_map",
   "bytes_concat",
   "bytes_decode_utf8",
   "bytes_decode_utf8_range",
@@ -135,23 +135,12 @@ proved = [
   { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
-  { fn = "std/browser:forget_kept", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/browser:forget_kept", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 2, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 3, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 4, check = "+" },
-  { fn = "std/browser:in_order", kind = "overflow", nth = 0, check = "-" },
-  { fn = "std/browser:in_order", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
-  { fn = "std/browser:kept_at", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/browser:kept_at", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/browser:later", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/browser:later", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/browser:lost", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:lost", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/browser:lost", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/browser:lost", kind = "overflow", nth = 3, check = "+" },
-  { fn = "std/browser:place_of", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/browser:place_of", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/browser:pos_hint", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/browser:pos_hint", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/browser:pos_hint", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

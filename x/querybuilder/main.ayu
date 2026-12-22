@@ -654,3 +654,18 @@ test "groups by what has values in it" {
   assert(written(rows.union(rows).order_by(size(10).desc()).sql()).contains(" order by 2 desc ["))
   assert(written(pg.select_distinct(size(10)).from(o).order_by(size(10).asc()).sql()).contains(" order by 1 ["))
 }
+
+test "the first row of each" {
+  let o = Order.as("o")
+  let newest = pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
+  let ordered = newest.order_by(o.customer_id.asc()).order_by(o.id.desc())
+  assert_eq(written(ordered.sql()), "select distinct on (o.customer_id) o.customer_id as c0, o.id as c1 from orders as o order by o.customer_id, o.id desc")
+  assert_eq(written(ordered.total_sql()), "select count(*) from (select distinct on (o.customer_id) o.customer_id as c0, o.id as c1 from orders as o) rows")
+  assert(written(pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).sql()).starts_with("select distinct on (o.customer_id, o.note) o.id as c0 from "))
+  // What has values in it is by its place, there and in the order.
+  let size = pg.case().when(o.total.ge(10), then: "big").else("small")
+  let of_each = pg.select_distinct_on(size, (o.id, size)).from(o).order_by(size.asc()).order_by(o.total.desc())
+  let text = written(of_each.sql())
+  assert(text.starts_with("select distinct on (2) o.id as c0, case when "))
+  assert(text.contains(" order by 2, o.total desc [10, 'big', 'small']"))
+}

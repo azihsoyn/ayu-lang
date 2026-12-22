@@ -242,6 +242,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `between`, `ilike`, `is_distinct_from`, `is_not_distinct_from` | `o.total.between(10, 20)`, of numbers, texts, dates and times; `ilike` is `like` in any case; to be distinct is `<>` where a null is a value like the others |
 | `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `pg.div` and `pg.mod` |
 | `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
+| `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id))` | `select distinct on`: the first row of each customer, in the order of the query, which begins with the same: `.order_by(o.customer_id.asc()).order_by(o.id.desc())` |
 | `pg.case().when(o.total.ge(100), then: "big").else("small")` | the first condition that holds; the values are of one type. `.end()` in place of `.else(...)` gives an `Option`: null where none holds. The same one in `select` and `group_by` counts the rows of each |
 | `o.note.desc().nulls_last()`, `nulls_first()` | where the nulls are in an order |
 | `pg.count()`, `pg.count_distinct(o.customer_id)`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |

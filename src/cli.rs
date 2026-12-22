@@ -111,6 +111,15 @@ usage:
                                                  the old version is the latest vX.Y.Z tag, else
                                                  HEAD; fails if a breaking change comes without
                                                  a major bump, given by tags or --as)
+  ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=<program>]...
+                                                (the evidence of a change, as Markdown for a
+                                                 review: its API [compat], its functions'
+                                                 behavior [diff --all --inputs, with the
+                                                 arguments its tests and each --from program's
+                                                 pass], and its tests' results and work before
+                                                 and after; never a test's output; the old
+                                                 version as compat takes it; --strict: fails
+                                                 if any of them differs)
   ayu caps <program> [--json]                   (capabilities of every function, which way
                                                  its connections go, and the peers [net]
                                                  and the directories [fs] in ayu.toml

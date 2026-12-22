@@ -325,6 +325,14 @@ fn mistakes_do_not_compile() {
             "found Result[Array[Option[String]], std/db.Error]",
         ),
         (
+            "a table of another database for each row",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).cross_join(pg.lateral(i)).rows(pool)",
+            ),
+            "type pg.Lateral[Billing] does not implement trait 'std/db.Source[std/db.Main]'",
+        ),
+        (
             "a delete from another table's rows by the word of an update",
             changes("pg.delete(o).from(c).where(o.customer_id.same(c.id))"),
             "expected pg.Unbounded[std/db.Main, pg.Updating], found pg.Unbounded[std/db.Main, pg.Deleting]",
@@ -536,6 +544,7 @@ fn statements_run_by_postgres() {
             "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
             "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
             "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
+            "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
             "by others: noted [(3, Some(\"pro\"), 1)], counted 4 [(1, 3), (2, 3), (3, 3), (4, 1)], nothing [], deleted 1 and 3",
             "undone true, orders 4",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
@@ -660,6 +669,19 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("of all and over 10 ${counts}, over 10 so far ${so_far}")
   let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
   print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
+  Ok(())
+}
+
+fn for_each(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let latest = pg.select(Moved.columns(o)).from(o).where(o.customer_id.same(c.id)).order_by(o.id.desc()).limit(2).as("latest")
+  let two = pg.select((c.id, latest.id)).from(c).cross_join(pg.lateral(latest)).order_by(c.id.asc()).order_by(latest.id.desc()).rows(pool)?
+  let kept = pg.select((c.id, latest.total.optional())).from(c).left_join(pg.lateral(latest), pg.value(true)).order_by(c.id.asc()).order_by(latest.id.desc()).rows(pool)?
+  // Of one that has a condition of its own, and beside a table after it.
+  let dear = pg.select((c.id, latest.id)).from(c).join(pg.lateral(latest), latest.total.gt(20)).join(o, o.id.same(latest.id)).rows(pool)?
+  let forgotten = pg.select((c.id, latest.id)).from(c).cross_join(latest).rows(pool).is_err()
+  let right = pg.select((c.id.optional(), latest.id)).from(c).right_join(pg.lateral(latest), pg.value(true)).rows(pool).is_err()
+  print("for each ${two}, kept ${kept}, dear ${dear}, without lateral ${forgotten}, on the right ${right}")
   Ok(())
 }
 
@@ -911,6 +933,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   windows(pool)?
   operators(pool)?
   json_and_arrays(pool)?
+  for_each(pool)?
   by_others(pool)?
   trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?

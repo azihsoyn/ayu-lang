@@ -133,27 +133,13 @@ fn unlock(before: wasm.Code) -> wasm.Code {
   s
 }
 
-// Takes the first object of at least the size in local `size` from the list
-// of large objects and returns it from the enclosing function. `cell` is
-// the cell that links to `object`: the list head, or the previous object.
-fn first_fit_shared(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code {
-  var s = before
-  s = spin_lock(s)
-  s = s.i32_const(free_lists).local_set(cell)
-  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
-  s = s.local_get(cell).i32_load(0).local_tee(object).i32_eqz().br_if(1)
-  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_get(size).i32_ge_u()
-  s = s.if_(wasm.NoValue)
-  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
-  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
-  s = unlock(s)
-  s = s.local_get(object).return_()
-  s = s.end()
-  s = s.local_get(object).local_set(cell)
-  s = s.br(0).end().end()
-  s = unlock(s)
-  s
-}
+// `first_fit`, for the list that threads share.
+fn first_fit_shared(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.Code =
+  take_large_shared(before, object, cell, fn(c: wasm.Code) -> wasm.Code { c.local_get(size).i32_sub().local_get(size).i32_le_u() }, fn(c: wasm.Code) -> wasm.Code { c.local_get(object).return_() })
+
+// `take_large`, for the list that threads share, which a lock guards.
+fn take_large_shared(before: wasm.Code, object: Int, cell: Int, fits: fn(wasm.Code) -> wasm.Code, taken: fn(wasm.Code) -> wasm.Code) -> wasm.Code =
+  unlock(take_large(spin_lock(before), object, cell, fits, fn(c: wasm.Code) -> wasm.Code { taken(unlock(c)) }))
 
 // Pushes the address of the shared list for the size in local `size`.
 fn shared_list(before: wasm.Code, size: Int) -> wasm.Code = before.local_get(size).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add()

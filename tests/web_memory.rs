@@ -107,3 +107,17 @@ fn a_page_does_not_keep_the_lists_it_had() {
         "{few} bytes after 20 events, {all} after 300"
     );
 }
+
+/// A sorted list is kept in runs of 64, which grow as rows are put in them:
+/// each once took a freed copy of the whole list to grow into.
+#[test]
+fn the_runs_of_a_sorted_list_stay_small() {
+    let lets = "let best = p.rows.sort_by(fn(a: Row, b: Row) -> Int { if a.value != b.value { b.value - a.value } else { a.id - b.id } }).take(10)";
+    let Some((few, all)) = grown("sorted", lets, "${best.at(0).id}", 600) else {
+        return;
+    };
+    assert!(
+        all <= few + (2 << 20),
+        "{few} bytes after 20 events, {all} after 600"
+    );
+}

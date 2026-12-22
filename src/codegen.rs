@@ -98,7 +98,8 @@ const WIPE: i32 = 1;
 pub const HDR_RC: u32 = 4;
 /// Free lists, in modules without threads: the head of the list for objects
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
-/// the list of larger objects, which is searched first-fit.
+/// the list of larger objects, of which the first that fits is taken (see
+/// [`first_fit`]).
 const FREE_LISTS: u32 = 8;
 /// In modules with threads: the lock that guards the free lists, which are
 /// shared: slot `k` heads a stack of batches of freed objects of size
@@ -161,6 +162,10 @@ const BATCH: i32 = 32;
 /// its work.
 const BATCH_BYTES: i32 = 64 * 1024;
 const SMALL_MAX: i32 = 1024;
+
+/// The bytes from which an array that grows takes any large object with the
+/// room (see [`room_to_grow`]).
+const GROWS_WHOLE: i32 = 16 << 10;
 /// In modules without threads, objects of at most [`PAGED_MAX`] bytes live
 /// in pages of [`PAGE`] bytes, each of one size, so that objects allocated one after another lie
 /// together however the program has freed and reused memory before: with
@@ -1943,7 +1948,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::BOOL,
             );
             functions.function(own);
-            codes.function(&array_own_function(rc, threaded, copies_global));
+            codes.function(&array_own_function(rc, threaded, copies_global, bench));
             functions.function(add_type(
                 &mut types,
                 &[
@@ -2794,7 +2799,10 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
         ("ayu.free", free),
         ("ayu.dup", dup_function(threads)),
         ("ayu.array_alloc", array_alloc_function(ALLOC)),
-        ("ayu.array_own", array_own_function(&rc, threads, None)),
+        (
+            "ayu.array_own",
+            array_own_function(&rc, threads, None, None),
+        ),
         ("ayu.bytes_scan", bytes_scan_function(false)),
         ("ayu.bytes_skip_space", bytes_skip_space_function()),
         ("ayu.bytes_utf8", bytes_utf8_function()),
@@ -3692,11 +3700,36 @@ fn get_count(s: &mut InstructionSink<'_>, object: u32) {
         .i32_load(mem(HDR_RC, 2));
 }
 
-/// Takes the first object of at least the size in local `size` from the list
-/// of large objects and returns it from the enclosing function. `cell` is
+/// Takes the first object that fits the size in local `size`, being of at
+/// least that and at most twice that, from the list of large objects and
+/// returns it from the enclosing function. It is handed out whole, so
+/// without the upper bound a small request takes a large object, and the
+/// next large request needs new memory, each time a program frees one large
+/// array and allocates a small one and a large one. `cell` is
 /// the cell that links to `object`: the list head, or the previous object.
 /// With `lock`, the list is shared between threads.
 fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
+    let fits = |s: &mut InstructionSink<'_>| {
+        s.local_get(size).i32_sub().local_get(size).i32_le_u();
+    };
+    take_large(s, lock, object, cell, &fits, &|s| {
+        s.local_get(object).return_();
+    });
+}
+
+/// Takes the first object from the list of large objects of whose size
+/// `fits` says so (it finds that on the stack and leaves whether it does),
+/// with a count of 1, and does what `taken` says, which leaves the blocks it
+/// is in (two of them end here). Falls through with 0 in `object` where none
+/// fits. `cell` and `lock` are as in [`first_fit`].
+fn take_large(
+    s: &mut InstructionSink<'_>,
+    lock: bool,
+    object: u32,
+    cell: u32,
+    fits: &dyn Fn(&mut InstructionSink<'_>),
+    taken: &dyn Fn(&mut InstructionSink<'_>),
+) {
     if lock {
         spin_lock(s);
     }
@@ -3710,9 +3743,8 @@ fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, ce
     s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .i32_load(mem(HDR_SIZE, 2))
-        .local_get(size)
-        .i32_ge_u();
+        .i32_load(mem(HDR_SIZE, 2));
+    fits(s);
     s.if_(BlockType::Empty);
     s.local_get(cell)
         .local_get(object)
@@ -3724,13 +3756,101 @@ fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, ce
     if lock {
         unlock(s);
     }
-    s.local_get(object).return_();
+    taken(s);
     s.end();
     s.local_get(object).local_set(cell);
     s.br(0).end().end();
     if lock {
         unlock(s);
     }
+}
+
+/// In [`array_own_function`], for an array held alone that must grow to
+/// `new_cap` elements: takes a free large object with the room, which is left
+/// in `copy` as an empty array, or 0 where there is none. To grow to
+/// [`GROWS_WHOLE`] bytes or more it takes any, whole, as the array may well
+/// grow into it (an array that `push` builds again and again is then copied
+/// once, and not each time it doubles). To grow to less it takes one of at
+/// most twice the size, as [`first_fit`] does: there may be many such arrays
+/// (the runs a sorted list is kept in), each in a megabyte.
+///
+/// Without threads this comes before each growth at the end of the heap
+/// (see [`grow_at_heap_end`]), which makes a large object out of a smaller
+/// one: if it did not look for one that is free, a program that builds an
+/// array and frees it, again and again, would add one each time. Where the
+/// array's own object has the room for `capacity`, it is left to grow there.
+#[allow(clippy::too_many_arguments)]
+fn room_to_grow(
+    s: &mut InstructionSink<'_>,
+    lock: bool,
+    array: u32,
+    unique: u32,
+    capacity: u32,
+    new_cap: u32,
+    shift: u32,
+    copy: u32,
+    cell: u32,
+    size: u32,
+    wipes: bool,
+    bench: Option<BenchGen>,
+) {
+    s.i32_const(0).local_set(copy);
+    s.block(BlockType::Empty);
+    s.local_get(unique).i32_eqz().br_if(0);
+    s.local_get(new_cap)
+        .i32_const(ARR_MAX as i32)
+        .i32_gt_u()
+        .br_if(0);
+    if !lock {
+        s.local_get(array)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2));
+        unmarked(s, wipes);
+        s.i32_const(ARR_SLOTS as i32)
+            .i32_sub()
+            .local_get(shift)
+            .i32_shr_u()
+            .local_get(capacity)
+            .i32_ge_u()
+            .br_if(0);
+    }
+    s.local_get(new_cap)
+        .local_get(shift)
+        .i32_shl()
+        .i32_const(ARR_SLOTS as i32 + 7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_tee(size)
+        .i32_const(if lock { GROWS_WHOLE } else { SMALL_MAX + 1 })
+        .i32_lt_u()
+        .br_if(0);
+    // At most as much more than `size` as `size`, or than any object has.
+    // (Less than `size` is more than either.)
+    let fits = |s: &mut InstructionSink<'_>| {
+        s.local_get(size)
+            .i32_sub()
+            .local_get(size)
+            .i32_const(GROWS_WHOLE)
+            .i32_ge_u()
+            .i32_const(i32::MAX)
+            .i32_mul()
+            .local_get(size)
+            .i32_or()
+            .i32_le_u();
+    };
+    take_large(s, lock, copy, cell, &fits, &|s| {
+        if let Some(b) = bench {
+            b.count(s, size);
+        }
+        s.local_get(copy).i32_const(0).i32_store(mem(ARR_LEN, 2));
+        s.local_get(copy)
+            .local_get(new_cap)
+            .i32_store(mem(ARR_CAP, 2));
+        s.br(3);
+    });
+    s.end();
 }
 
 /// Pushes the address of the shared list for the size in local `size`.
@@ -4928,7 +5048,12 @@ fn array_alloc_function(alloc_index: u32) -> Function {
 /// owned array is freed after its elements move to the copy; a shared one
 /// keeps them, so each gets a reference more (when `managed`, the elements
 /// are reference counted).
-fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Function {
+fn array_own_function(
+    rc: &RcPlan,
+    atomic: bool,
+    copied: Option<u32>,
+    bench: Option<BenchGen>,
+) -> Function {
     let ([array, capacity, managed, shift], mut l) = Locals::params();
     let copy = l.i32();
     let unique = l.i32();
@@ -4936,6 +5061,8 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
     let index = l.i32();
     let len = l.i32();
     let elem = l.i32();
+    let cell = l.i32();
+    let size = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     let rc_cell = |s: &mut InstructionSink<'_>, local: u32| {
@@ -5021,6 +5148,21 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         .select()
         .local_set(new_cap);
     s.end();
+    room_to_grow(
+        &mut s,
+        atomic,
+        array,
+        unique,
+        capacity,
+        new_cap,
+        shift,
+        copy,
+        cell,
+        size,
+        rc.wipes(),
+        bench,
+    );
+    s.local_get(copy).i32_eqz().if_(BlockType::Empty);
     if !atomic {
         let wipes = rc.wipes();
         grow_at_heap_end(&mut s, array, unique, capacity, new_cap, shift, copy, wipes);
@@ -5030,6 +5172,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
         .local_get(shift)
         .call(rc.array_alloc_index())
         .local_set(copy);
+    s.end();
     if rc.wipes() {
         carry_mark(&mut s, array, copy);
     }
@@ -5112,7 +5255,7 @@ fn array_own_function(rc: &RcPlan, atomic: bool, copied: Option<u32>) -> Functio
 ///
 /// - When its object has room for `capacity` elements already, that room is
 ///   its capacity. A large object is taken from the free list whole, so an
-///   array may be given more than it asked for.
+///   array may be given more than it asked for (see [`room_to_grow`]).
 /// - A large array (more than [`SMALL_MAX`] bytes, whose object goes on the
 ///   list of large objects when freed) that is the last object of the heap
 ///   grows where it is: the heap's end moves past the new capacity, with no

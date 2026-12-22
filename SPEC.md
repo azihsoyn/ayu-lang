@@ -4204,7 +4204,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     functions return them as their parts, and the host reads them (`src/layout.rs`,
     `tests/beside_tag.rs`).
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
-    share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
+    share one list, of which the first that is large enough and at most twice as large
+    as asked is taken, whole; an array that grows to 16 KiB or more takes any that is large enough) and
+    bumps the heap otherwise. Freed objects go back on their
     list, except, in a module without threads, an object of more than 128 bytes that is
     the last of the heap: the heap's end moves back to where it began. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start

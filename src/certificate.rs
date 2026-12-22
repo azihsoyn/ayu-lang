@@ -11,6 +11,13 @@
 //! function that behaves differently, a test whose result or output changed).
 //! A certificate is made to be shown in a pull request, so it never holds a
 //! test's output: only that it changed.
+//!
+//! Recorded runs (`.ayurec`) in the program's directory and in its
+//! `recordings/`, and each `--replay=<file>`, are replayed on the new version
+//! (`ayu replay --against`, SPEC §12.8), with the recorded answers only. Of
+//! each, the certificate says only whether the outcome is the same, or where
+//! it differs (a line number, a count): never what the run printed or was
+//! given, so a recording of a real run can be checked without showing it.
 
 use anyhow::{Context, Result, bail};
 use ayu::cli::USAGE;
@@ -31,18 +38,21 @@ struct Args {
     json: bool,
     strict: bool,
     from: Vec<String>,
+    replay: Vec<String>,
 }
 
 fn parse(args: &[String]) -> Result<Args> {
     let mut json = false;
     let mut strict = false;
     let mut from = Vec::new();
+    let mut replay = Vec::new();
     let mut rest: Vec<&str> = Vec::new();
     for a in args {
         match a.as_str() {
             "--json" => json = true,
             "--strict" => strict = true,
             f if f.starts_with("--from=") => from.push(f["--from=".len()..].to_string()),
+            f if f.starts_with("--replay=") => replay.push(f["--replay=".len()..].to_string()),
             f if f.starts_with("--") => bail!("unknown flag {f}\n{USAGE}"),
             r => rest.push(r),
         }
@@ -65,6 +75,7 @@ fn parse(args: &[String]) -> Result<Args> {
         json,
         strict,
         from,
+        replay,
     })
 }
 
@@ -336,6 +347,114 @@ impl Tests {
     }
 }
 
+/// The recordings to replay: each `--replay`, then the `.ayurec` files in
+/// the program's directory and in its `recordings/`, by name.
+fn recordings(a: &Args) -> Vec<String> {
+    let path = Path::new(&a.program);
+    let dir = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(Path::new("."))
+    };
+    let mut found: Vec<String> = a.replay.clone();
+    for d in [dir.to_path_buf(), dir.join("recordings")] {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        let mut here: Vec<String> = entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "ayurec") && p.is_file())
+            .map(|p| p.to_string_lossy().trim_start_matches("./").to_string())
+            .collect();
+        here.sort();
+        for r in here {
+            if !found.contains(&r) {
+                found.push(r);
+            }
+        }
+    }
+    found
+}
+
+/// A recording replayed on the new version: whether the outcome is the
+/// same, and the summary; or why it could not be replayed.
+type Replayed = (String, std::result::Result<(bool, String), String>);
+
+/// What a replay found, from `ayu replay --against --json`, as
+/// `counterfactual::Report::summary` says it: where it differs, never what.
+fn summary(r: &Value) -> (bool, String) {
+    let num = |v: Option<&Value>| match v {
+        Some(Value::Num(n)) => *n as usize,
+        _ => 0,
+    };
+    if matches!(r.get("same"), Some(Value::Bool(true))) {
+        return match num(r.get("not_made")) {
+            0 => (true, "the same outcome as recorded".to_string()),
+            n => (
+                true,
+                format!("the same outcome as recorded, with {n} of the recorded calls not made"),
+            ),
+        };
+    }
+    let lines = |k: &str| match r.get(k).and_then(|e| e.get("output")) {
+        Some(Value::Arr(xs)) => xs.iter().map(Value::render).collect(),
+        _ => Vec::new(),
+    };
+    let (a, b): (Vec<String>, Vec<String>) = (lines("recorded"), lines("counterfactual"));
+    let mut parts = Vec::new();
+    if a != b {
+        let line = a.iter().zip(&b).take_while(|(x, y)| x == y).count() + 1;
+        parts.push(format!("the output differs from line {line}"));
+    }
+    let ending = |k: &str| {
+        r.get(k).map(|e| {
+            ["result", "failure", "cut_short"]
+                .map(|f| e.get(f).map(Value::render).unwrap_or_default())
+        })
+    };
+    if ending("recorded") != ending("counterfactual") {
+        parts.push(if matches!(r.get("unmodeled"), Some(Value::Str(_))) {
+            "the run left the recording (an unmodeled call)".to_string()
+        } else {
+            "it ends differently".to_string()
+        });
+    }
+    if let Some(Value::Arr(w)) = r.get("writes")
+        && !w.is_empty()
+    {
+        parts.push(format!("{} write(s) differ", w.len()));
+    }
+    if parts.is_empty() {
+        parts.push("it differs".to_string());
+    }
+    (false, parts.join("; "))
+}
+
+fn replays(a: &Args, new_tree: Option<&GitTree>) -> Vec<Replayed> {
+    let program = match new_tree {
+        Some(t) => t.path_of(&a.program),
+        None => PathBuf::from(&a.program),
+    };
+    let program = program.to_string_lossy();
+    recordings(a)
+        .into_iter()
+        .map(|rec| {
+            let done = ayu(&["replay", &rec, "--against", &program, "--json"])
+                .map_err(|e| e.to_string())
+                .and_then(|(_, out)| {
+                    out.lines()
+                        .filter(|l| l.starts_with('{'))
+                        .find_map(|l| json::parse(l).ok())
+                        .map(|r| summary(&r))
+                        // Only the last line: an error names the problem,
+                        // not the recording's contents.
+                        .ok_or_else(|| without_trees(out.lines().last().unwrap_or("")))
+                });
+            (rec, done)
+        })
+        .collect()
+}
+
 /// `ayu certificate`: false if `--strict` and a part found a difference.
 pub fn run(args: &[String]) -> Result<bool> {
     let a = parse(args)?;
@@ -348,6 +467,7 @@ pub fn run(args: &[String]) -> Result<bool> {
     let behavior = behavior(&a);
     // A standard package's tests are the repository's, not its own.
     let tests = (!std).then(|| tests(&a, &old_tree, new_tree.as_ref()));
+    let replayed = replays(&a, new_tree.as_ref());
 
     let api_ok = match &api {
         Ok(v) => !matches!(v.get("ok"), Some(Value::Bool(false))),
@@ -355,15 +475,30 @@ pub fn run(args: &[String]) -> Result<bool> {
     };
     let differs = !api_ok
         || behavior.as_ref().is_ok_and(Behavior::differs)
-        || tests.as_ref().is_some_and(Tests::differs);
+        || tests.as_ref().is_some_and(Tests::differs)
+        || replayed.iter().any(|(_, r)| matches!(r, Ok((false, _))));
     let new_name = a.new.as_deref().unwrap_or("the working tree");
     if a.json {
-        println!("{}", to_json(&a, &api, &behavior, tests.as_ref(), differs));
-    } else {
-        print!(
+        println!(
             "{}",
-            markdown(&a, new_name, &api, &behavior, tests.as_ref(), differs)
+            to_json(&a, &api, &behavior, tests.as_ref(), &replayed, differs)
         );
+    } else {
+        let mut out = markdown(&a, new_name, &api, &behavior, tests.as_ref(), differs);
+        if !replayed.is_empty() {
+            out.push_str(
+                "\n### Recorded runs (`ayu replay --against`)\n\n\
+                 Each replayed on the new version with the recorded answers only; \
+                 where it differs, never what.\n\n",
+            );
+            for (rec, r) in &replayed {
+                match r {
+                    Ok((_, s)) => out.push_str(&format!("- `{rec}`: {s}\n")),
+                    Err(e) => out.push_str(&format!("- `{rec}`: not replayed: {e}\n")),
+                }
+            }
+        }
+        print!("{out}");
     }
     Ok(!(a.strict && differs))
 }
@@ -551,8 +686,21 @@ fn to_json(
     api: &std::result::Result<Value, String>,
     behavior: &std::result::Result<Behavior, String>,
     tests: Option<&Tests>,
+    replayed: &[Replayed],
     differs: bool,
 ) -> String {
+    let recordings: Vec<String> = replayed
+        .iter()
+        .map(|(rec, r)| match r {
+            Ok((same, s)) => format!(
+                r#"{{"recording":{},"same":{same},"summary":{}}}"#,
+                quote(rec),
+                quote(s)
+            ),
+            Err(e) => format!(r#"{{"recording":{},"error":{}}}"#, quote(rec), quote(e)),
+        })
+        .collect();
+    let recordings = recordings.join(",");
     let strs = |xs: &[String]| {
         let q: Vec<String> = xs.iter().map(|x| quote(x)).collect();
         format!("[{}]", q.join(","))
@@ -597,7 +745,7 @@ fn to_json(
         },
     };
     format!(
-        r#"{{"program":{},"old":{},"new":{},"api":{api},"behavior":{behavior},"tests":{tests},"differs":{differs}}}"#,
+        r#"{{"program":{},"old":{},"new":{},"api":{api},"behavior":{behavior},"tests":{tests},"recordings":[{recordings}],"differs":{differs}}}"#,
         quote(&a.program),
         quote(&a.old),
         a.new.as_deref().map_or("null".to_string(), quote),

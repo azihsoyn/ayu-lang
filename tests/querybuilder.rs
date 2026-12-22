@@ -475,6 +475,7 @@ fn statements_run_by_postgres() {
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
             "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "newest of each [(1, 3), (2, 4)], of 2, largest [(\"big\", 40), (\"middle\", 20), (\"small\", 5)], of two [2, 1, 4], another order true",
             "grouped the same true, distinct [\"small\", \"middle\", \"big\"], groups 3",
             "case middle middle big small, first [(3, 0), (1, 1), (2, 1), (4, 1)], not big 3, without else none 20 40 none, of each [(\"big\", 1), (\"middle\", 2), (\"small\", 1)]",
             "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
@@ -634,6 +635,13 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   let same = pg.select((size, pg.count())).from(o).group_by(size).order_by(size.asc()).rows(pool)? == of_each
   let different = pg.select_distinct(size).from(o).order_by(size.desc()).rows(pool)?
   let page = pg.select((size, pg.count())).from(o).group_by(size).total(pool)?
+  let newest = pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
+  let of_customers = newest.order_by(o.customer_id.asc()).order_by(o.id.desc())
+  let largest = pg.select_distinct_on(size, (size, o.total)).from(o).order_by(size.asc()).order_by(o.total.desc()).rows(pool)?
+  let by_two = pg.select_distinct_on((o.customer_id, o.note), o.id).from(o).order_by(o.customer_id.asc()).order_by(o.note.asc()).order_by(o.id.asc()).rows(pool)?
+  // The order begins with another column.
+  let refused = newest.order_by(o.id.desc()).rows(pool).is_err()
+  print("newest of each ${of_customers.rows(pool)?}, of ${of_customers.total(pool)?}, largest ${largest}, of two ${by_two}, another order ${refused}")
   print("grouped the same ${same}, distinct ${different}, groups ${page}")
   print("case ${sizes}, first ${ranked}, not big ${many}, without else ${only}, of each ${of_each}")
   match (Date.parse("2026-12-31"), Time.parse_rfc3339("2026-12-31T23:30:00Z"), Decimal.parse("2.50")) {

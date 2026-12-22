@@ -844,6 +844,79 @@ fn a_value_the_program_makes_a_secret_is_sealed_in_its_recording() {
     )));
 }
 
+/// With `AYU_RECORD_KEY_FILE`, a sealed answer is recorded encrypted as
+/// well, and a replay with the same key runs on; one without it, or with
+/// another key, stops and says why. A key file others may read is refused.
+#[test]
+fn a_sealed_value_is_given_back_with_the_key_it_was_recorded_with() {
+    let dir = Dir::new("sealed-key");
+    let program = dir.write("main.ayu", SECRET);
+    let key = |name: &str, hex: &str| {
+        let path = dir.write(name, &format!("{hex}\n"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        path
+    };
+    let k1 = key("k1", &"ab".repeat(32));
+    let k2 = key("k2", &"cd".repeat(32));
+    let (ok, out, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[
+            ("API_KEY", "made-up-key-1234"),
+            ("REGION", "tokyo"),
+            ("AYU_RECORD_KEY_FILE", &k1),
+        ],
+    );
+    assert!(ok, "{err}");
+    assert!(out.starts_with("region tokyo, key of 16 chars\n"), "{out}");
+    let recording = std::fs::read_to_string(dir.0.join("run.ayurec")).unwrap();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!recording.contains(&hex("made-up-key")), "{recording}");
+    assert!(!recording.contains(&"ab".repeat(32)), "{recording}");
+
+    // With the key, the replay is the run it recorded.
+    let (ok, out, err) = dir.ayu(&["replay", "run.ayurec"], &[("AYU_RECORD_KEY_FILE", &k1)]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("region tokyo, key of 16 chars"), "{out}");
+    // What is listed stays sealed.
+    let (ok, list, _) = dir.ayu(
+        &["replay", "run.ayurec", "--list"],
+        &[("AYU_RECORD_KEY_FILE", &k1)],
+    );
+    assert!(ok);
+    assert!(
+        list.contains("sealed") && !list.contains("made-up-key"),
+        "{list}"
+    );
+
+    // Without it, or with another, the replay stops and says why.
+    let (ok, _, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains("set AYU_RECORD_KEY_FILE to the key it was recorded with"),
+        "{err}"
+    );
+    let (ok, _, err) = dir.ayu(&["replay", "run.ayurec"], &[("AYU_RECORD_KEY_FILE", &k2)]);
+    assert!(!ok);
+    assert!(err.contains("encrypted with another key"), "{err}");
+
+    // A key file that others may read is not used.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&k2, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (ok, _, err) = dir.ayu(
+            &["run", &program, "--record=other.ayurec"],
+            &[("AYU_RECORD_KEY_FILE", &k2)],
+        );
+        assert!(!ok);
+        assert!(err.contains("readable by its owner only"), "{err}");
+    }
+}
+
 /// Another build is replayed with its calls matched by content: reads in
 /// another order, or fewer of them, are answered; a read moved past a
 /// write is not, as the write may change what it reads.

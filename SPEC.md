@@ -1825,10 +1825,11 @@ print("${password}")                  // error: a Secret is never shown, printed
   wrapped it. `AYU_RECORD_REDACT=DB_PASSWORD,API_KEY` keeps the values of the named
   variables out (§12.8); a replay that reads one stops and says to give it with
   `--override`.
+  With `AYU_RECORD_KEY_FILE`, a sealed answer is kept encrypted as well, and a replay
+  with the same key runs on.
 - *(later)* Sealing every answer that becomes a `Secret` or a `PII` wherever it is
-  wrapped: a database column and a `std/config` field typed so (§16); encrypting them
-  with a key kept outside the recording, so that a replay with the key runs on; and
-  following a value once exposed (information flow), so that what is computed from a
+  wrapped: a database column and a `std/config` field typed so (§16); and following a
+  value once exposed (information flow), so that what is computed from a
   secret is not shown either, and is wiped too.
 
 *(later)* Refinement types built on the contract machinery, written with `where`
@@ -6607,7 +6608,8 @@ exit with status 0, and a mistake in a command's arguments exits with 1.
 **Environment variables.** Each is described where it applies; those that change how a
 run goes are `AYU_MODE` (§12.12), `AYU_RUNTIME` and `AYU_WORKERS` (§8.4), `AYU_ADMIN_PORT`,
 `AYU_DRAIN_MS`, `AYU_GRACE_MS` and `AYU_READY_TIMEOUT_MS` (§12.9), `AYU_LOG_LEVEL` and
-`AYU_LOG_FORMAT` (§12.7), `AYU_RECORD_REDACT` (§12.8) and `AYU_DEBUG_HASH_SEED` (§4). A
+`AYU_LOG_FORMAT` (§12.7), `AYU_RECORD_REDACT` and `AYU_RECORD_KEY_FILE` (§12.8) and
+`AYU_DEBUG_HASH_SEED` (§4). A
 variable that is not meant for production says so in its name: it starts `AYU_DEBUG_`,
 and a run that reads one set says so on stderr as it starts, so that it is not left on
 in a deployment by accident. `AYU_DEBUG_HASH_SEED` is the first: it fixes the hash seed,
@@ -8236,11 +8238,17 @@ the output differs from line 1
   that makes the call (through variables, `match`, `if`, blocks and the value's own
   operations, as in `Secret.new(env_var("API_KEY").unwrap_or(""))`), and the recording
   keeps of what that call answered, and of every capability call made inside it, only a
-  fingerprint: `sealed`, with the SHA-256 and the length of the answer. A replay that
-  reads a sealed value stops with `env.lookup("API_KEY") in task 0 read a value that was
-  sealed in the recording (the program made it a Secret or a PII; the recording keeps
-  only its fingerprint): give it with ayu replay <recording> --override
-  env.lookup#1=<value>`, and with that `--override` runs on. The report does not show
+  fingerprint: `sealed`, with the SHA-256 and the length of the answer. With
+  `AYU_RECORD_KEY_FILE` naming a file of 32 random bytes in hex (`openssl rand -hex 32`),
+  readable by its owner only, the answer is kept encrypted as well (AES-256-GCM, bound to
+  the call's name), with an id of the key but not the key; a replay with the same
+  `AYU_RECORD_KEY_FILE` gives the program the answer, checked against its fingerprint,
+  while `--list`, the report and a recording made by the replay keep it sealed. A replay
+  that cannot give it back (no key was used, or none or another is given) stops with
+  `env.lookup("API_KEY") in task 0 read a value that was sealed in the recording (the
+  program made it a Secret or a PII), and only its fingerprint was recorded: give it
+  with ayu replay <recording> --override env.lookup#1=<value>`, and with that
+  `--override` runs on. The report does not show
   the value given, only whether it is the recorded one (`sealed -> (given, the recorded
   value)`, or `not the recorded value`). It errs toward sealing: a call that is not
   read into the secret but made inside one that is (the `env.lookup` inside a helper
@@ -8267,8 +8275,7 @@ the output differs from line 1
   one override for each 8 bytes. `random_bytes` is kept, so a UUID the program wrote
   replays as it was. A change only
   puts a value in; it reveals nothing recorded. *(later)* Sealing what a decoder wraps
-  (a database column, a `std/config` field), and encrypting sealed answers with a key
-  kept outside the recording, so that a replay with the key runs on (§16).
+  (a database column, a `std/config` field) (§16).
 - **Time**: a change moves no clock. A timeout injected into a `read` is what the
   program sees from that call; the next `clock.monotonic` still answers what was recorded
   (override it as well for the time to pass). A school's deadline (§8.2) is not a read of
@@ -10849,11 +10856,10 @@ an experimental flag first (§13.9).
   samples recordings in production (`AYU_RECORD_SAMPLE=0.01`). Secrets and personal
   data (§4) are kept out of them in part: the compiler marks each capability call whose
   answer the program reads into a `Secret` or a `PII` in the function that makes it (an
-  `env_var` passed to `Secret.new`), and the recorder keeps only its fingerprint (§12.8,
-  "Secrets"); `AYU_RECORD_REDACT` leaves variables out by name. Still to come: a
-  `std/config` field and a database column typed so, which a decoder wraps; and
-  encrypting those answers with a key kept outside the recording, so that a replay
-  with the key runs on, and one without it stops and asks for an `--override`, as now. A deploy is then reviewed as "these 37 of 10,000 requests of
+  `env_var` passed to `Secret.new`), and the recorder keeps only its fingerprint, and
+  with `AYU_RECORD_KEY_FILE` the answer encrypted, which a replay with the key gives
+  back (§12.8, "Secrets"); `AYU_RECORD_REDACT` leaves variables out by name. Still to
+  come: a `std/config` field and a database column typed so, which a decoder wraps. A deploy is then reviewed as "these 37 of 10,000 requests of
   today would behave differently, and here is how".
 - **Changing code while it runs.** `ayu run --live` (and the production runtime) swaps
   in a new version of a running program between requests or messages, keeping its state:

@@ -70,13 +70,64 @@ pub const REDACTED: &str = "ayu:redacted";
 /// fingerprint, `<sha256 of the answer's bytes>:<their length>`.
 pub const SEALED: &str = "ayu:sealed";
 
-/// What a recording keeps of a sealed answer: its fingerprint only.
-fn sealed(o: &Outcome) -> Outcome {
+/// What a recording keeps of a sealed answer of a call named `call`: its
+/// fingerprint, `<sha256>:<length>`, and with a key (see
+/// [`crate::record_key`]) the answer encrypted,
+/// `<sha256>:<length>:<key id>:<nonce and ciphertext in hex>`.
+fn sealed(o: &Outcome, call: &str, key: Option<&crate::record_key::RecordKey>) -> Outcome {
+    let mut bytes = format!("{}:{}", sha256(&o.bytes), o.bytes.len());
+    if let Some(key) = key {
+        bytes = format!("{bytes}:{}:{}", key.id, hex(&key.seal(call, o)));
+    }
     Outcome {
         ret: -1,
-        bytes: format!("{}:{}", sha256(&o.bytes), o.bytes.len()).into_bytes(),
+        bytes: bytes.into_bytes(),
         error: Some(SEALED.to_string()),
     }
+}
+
+/// The fingerprint of a sealed answer, `<sha256>:<length>`, without what
+/// follows it.
+pub fn fingerprint(sealed: &[u8]) -> &[u8] {
+    let mut colons = sealed.iter().enumerate().filter(|(_, b)| **b == b':');
+    match colons.nth(1) {
+        Some((i, _)) => &sealed[..i],
+        None => sealed,
+    }
+}
+
+/// A sealed answer given back by `key`, checked against its fingerprint;
+/// or why it cannot be.
+fn unseal(
+    sealed: &[u8],
+    call: &str,
+    key: Option<&crate::record_key::RecordKey>,
+) -> Result<Outcome, &'static str> {
+    let text = std::str::from_utf8(sealed).map_err(|_| "it is not a sealed answer")?;
+    let mut parts = text.splitn(4, ':');
+    let (Some(_), Some(_), Some(id), Some(data)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("only its fingerprint was recorded");
+    };
+    let Some(key) = key else {
+        return Err(
+            "it was recorded encrypted; set AYU_RECORD_KEY_FILE to the key it was recorded with",
+        );
+    };
+    if key.id != id {
+        return Err(
+            "it was recorded encrypted with another key than the one AYU_RECORD_KEY_FILE names",
+        );
+    }
+    let o = unhex(data)
+        .and_then(|d| key.open(call, &d))
+        .ok_or("its encrypted answer does not open with the key")?;
+    let again = format!("{}:{}", sha256(&o.bytes), o.bytes.len());
+    if again.as_bytes() != fingerprint(sealed) {
+        return Err("its encrypted answer is not the one its fingerprint names");
+    }
+    Ok(o)
 }
 
 /// The variables whose values a recording leaves out: `AYU_RECORD_REDACT`,
@@ -571,6 +622,9 @@ pub struct Replay {
     positions: Mutex<HashMap<String, Position>>,
     /// Thread -> how many sealed calls it is inside (see [`Replay::seal`]).
     sealing: Mutex<HashMap<String, u32>>,
+    /// The key that encrypts sealed answers, or gives them back in a
+    /// replay (`AYU_RECORD_KEY_FILE`, see [`crate::record_key`]).
+    key: Option<crate::record_key::RecordKey>,
 }
 
 /// A thread's place in a recording, which names a check of a cancellation:
@@ -806,6 +860,7 @@ impl Replay {
     /// Starts recording to `path`.
     pub fn record(path: &Path, header: &Header) -> std::io::Result<Replay> {
         Ok(Replay {
+            key: crate::record_key::RecordKey::from_env().map_err(std::io::Error::other)?,
             mode: Mode::Record(Mutex::new(Out::create(path, header)?)),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
@@ -1043,6 +1098,7 @@ impl Replay {
             events: AtomicU64::new(0),
             positions: Mutex::default(),
             sealing: Mutex::default(),
+            key: crate::record_key::RecordKey::from_env()?,
         };
         Ok((replay, header))
     }
@@ -1380,7 +1436,7 @@ impl Replay {
             Mode::Record(out) => {
                 let o = real();
                 let kept = if self.sealing(thread) {
-                    sealed(&o)
+                    sealed(&o, call, self.key.as_ref())
                 } else {
                     o.clone()
                 };
@@ -1492,8 +1548,10 @@ impl Replay {
             ));
         }
         if outcome.error.as_deref() == Some(SEALED) {
-            return Err(format!(
-                "{now} in task {thread} read a value that was sealed in the recording (the program made it a Secret or a PII; the recording keeps only its fingerprint): give it with `ayu replay <recording> --override {}#{}=<value>`",
+            // Given back with the key, only to the program: what is shown
+            // and recorded again stays sealed.
+            return unseal(&outcome.bytes, &recorded.name, self.key.as_ref()).map_err(|why| format!(
+                "{now} in task {thread} read a value that was sealed in the recording (the program made it a Secret or a PII), and {why}: give it with `ayu replay <recording> --override {}#{}=<value>`",
                 recorded.name, recorded.nth
             ));
         }

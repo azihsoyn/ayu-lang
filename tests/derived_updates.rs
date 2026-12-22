@@ -1579,6 +1579,199 @@ fn an_app_that_gives_commands_or_listens_gets_the_whole_runtime() {
     );
 }
 
+/// Parts whose `view` works out lists before its markup: at the root, in a
+/// part placed once, in one a `match` shows or not, and in each element of
+/// a list; a list read by a `$for`, whole, sorted, by a window and by folds;
+/// events that change one element, several, the ends, the order, or all.
+const KEPT_PARTS: &str = r#"
+import "std/browser"
+import "std/html"
+import "std/url"
+
+struct Item derives Eq {
+  id: Int
+  name: String
+  size: Int
+  open: Bool
+}
+
+struct Shelf {
+  items: Array[Item]
+  query: String
+  from: Int
+  picked: Int
+  next: Int
+}
+
+fn words() -> Array[String] = ["milk", "eggs", "tea", "green tea"]
+
+fn made(id: Int) -> Item = Item { id: id, name: words().at(id % 4), size: (id * 37) % 11, open: id % 3 == 0 }
+
+impl Shelf {
+  fn with_items(self, items: Array[Item]) -> Shelf = Shelf { items: items, query: self.query, from: self.from, picked: self.picked, next: self.next }
+
+  fn push(self) -> Shelf = Shelf { items: self.items.push(made(self.next)), query: self.query, from: self.from, picked: self.picked, next: self.next + 1 }
+
+  fn put_first(self) -> Shelf = Shelf { items: [made(self.next)].concat(self.items), query: self.query, from: self.from, picked: self.picked, next: self.next + 1 }
+
+  fn toggle(self, id: Int) -> Shelf = self.with_items(self.items.map(fn(i: Item) -> Item { if i.id == id { Item { id: i.id, name: i.name, size: i.size, open: !i.open } } else { i } }))
+
+  fn grow(self) -> Shelf {
+    var items = self.items
+    var k = 0
+    while k < items.len() {
+      let i = items.at(k)
+      items = items.set(k, Item { id: i.id, name: i.name, size: i.size + 1, open: i.open })
+      k = k + 3
+    }
+    self.with_items(items)
+  }
+
+  fn drop(self, id: Int) -> Shelf = self.with_items(self.items.filter(fn(i: Item) -> Bool { i.id != id }))
+
+  fn search(self, q: String) -> Shelf = Shelf { items: self.items, query: q, from: 0, picked: self.picked, next: self.next }
+
+  fn on(self, by: Int) -> Shelf = Shelf { items: self.items, query: self.query, from: if self.from + by < 0 { 0 } else { self.from + by }, picked: self.picked, next: self.next }
+
+  fn pick(self, id: Int) -> Shelf = Shelf { items: self.items, query: self.query, from: self.from, picked: id, next: self.next }
+
+  fn view(self) -> html.Html[Shelf] {
+    let hits: Array[Item] = self.items.filter(fn(i: Item) -> Bool { i.name.contains(self.query) })
+    let open: Array[Item] = hits.filter(fn(i: Item) -> Bool { i.open })
+    let total: Int = open.fold(0, fn(a: Int, i: Item) -> Int { a + i.size })
+    let best: Array[Item] = hits.sort_by(fn(a: Item, b: Item) -> Int { if a.size != b.size { b.size - a.size } else { a.id - b.id } }).take(3)
+    let page: Array[Item] = self.items.sort_by(fn(a: Item, b: Item) -> Int { a.size * 100 + a.id - b.size * 100 - b.id }).window(self.from, 2)
+    let all_open: Bool = self.items.all(fn(i: Item) -> Bool { i.open })
+    let title: String = "${self.query}: ${total}"
+    <section>
+      <h2>${title}</h2>
+      <p>${hits.len()} of ${self.items.len()}, ${open.len()} open, ${if all_open { "all" } else { "not all" }}</p>
+      <input oninput=${fn(q: String) -> Shelf { self.search(q) }} />
+      <button onclick=${self.push()}>push</button>
+      <button onclick=${self.put_first()}>put first</button>
+      <button onclick=${self.with_items(self.items.reverse())}>reverse</button>
+      <button onclick=${self.grow()}>grow</button>
+      <button onclick=${self.on(1)}>on</button>
+      <button onclick=${self.on(-1)}>back</button>
+      <button onclick=${self.pick(hits.len())}>pick by count</button>
+      <ul>
+        $for i in hits key i.id {
+          <li class=${if i.id == self.picked { Some("on") } else { None }}>
+            <b>${i.name}</b><button onclick=${self.toggle(i.id)}>${i.size}</button>
+            <button onclick=${self.drop(i.id)}>drop</button><button onclick=${self.pick(i.id)}>pick</button>
+          </li>
+        }
+      </ul>
+      <ol>
+        $for i in best key i.id {
+          <li>${i.id}: ${i.size}</li>
+        }
+      </ol>
+      <p>${named(open)}</p>
+      <ol>
+        $for i in page {
+          <li><button onclick=${self.drop(i.id)}>${i.name}</button></li>
+        }
+      </ol>
+    </section>
+  }
+}
+
+fn named(items: Array[Item]) -> String = items.map(fn(i: Item) -> String { i.name }).join(", ")
+
+struct Home {
+  first: Shelf
+  second: Option[Shelf]
+  more: Array[Shelf]
+  clicks: Int
+}
+
+fn shelf(n: Int) -> Shelf = Shelf { items: [made(n), made(n + 1), made(n + 2)], query: "", from: 0, picked: 0, next: n + 3 }
+
+impl Home {
+  fn with_first(self, s: Shelf) -> Home = Home { first: s, second: self.second, more: self.more, clicks: self.clicks }
+
+  fn with_second(self, s: Option[Shelf]) -> Home = Home { first: self.first, second: s, more: self.more, clicks: self.clicks }
+
+  // (Each has a `picked` of its own, its key.)
+  fn add(self) -> Home = Home { first: self.first, second: self.second, more: self.more.push(shelf(self.clicks).pick(self.clicks)), clicks: self.clicks + 1 }
+
+  fn with_more(self, more: Array[Shelf]) -> Home = Home { first: self.first, second: self.second, more: more, clicks: self.clicks }
+}
+
+// Each element of a list works out its own.
+fn card(s: Shelf) -> html.Html[Home] {
+  let open: Array[Item] = s.items.filter(fn(i: Item) -> Bool { i.open })
+  let text: String = "${s.next}: ${named(open)}"
+  <p title=${text}>${open.len()} open<i>${text}</i></p>
+}
+
+fn second(h: Home) -> html.Html[Home] = match h.second {
+  Some(s) => <div>${s.view()}</div>
+  None => <i>none</i>
+}
+
+fn view(h: Home) -> html.Html[Home] {
+  let items: Int = h.first.items.len() + h.more.len()
+  let full: Array[Shelf] = h.more.filter(fn(s: Shelf) -> Bool { s.items.len() > 2 })
+  <main>
+    <p>${items} and ${full.len()} full, ${h.clicks}</p>
+    <button onclick=${Home { first: h.first, second: h.second, more: h.more, clicks: h.clicks + 1 }}>count</button>
+    <button onclick=${h.with_second(if h.second.is_some() { None } else { Some(shelf(40)) })}>second</button>
+    <button onclick=${h.add()}>more</button>
+    <button onclick=${h.with_more(h.more.reverse())}>turn</button>
+    <button onclick=${h.with_more(h.more.take(1))}>fewer</button>
+    ${h.first.view()}
+    ${second(h)}
+    <ul>
+      $for s in h.more key s.picked {
+        <li>${card(s)}<button onclick=${h.with_more(h.more.map(fn(x: Shelf) -> Shelf { if x.picked == s.picked { x.push() } else { x } }))}>put in</button></li>
+      }
+    </ul>
+  </main>
+}
+
+fn opened(h: Home, _: url.Url) -> Home = h
+
+pub fn main() -> browser.App[Home, Home] with Dom = browser.page_app(Home { first: shelf(1), second: None, more: [], clicks: 0 }, view, opened)
+"#;
+
+#[test]
+fn what_parts_work_out_is_kept_and_is_the_page_view_draws() {
+    commutes("kept-parts", KEPT_PARTS);
+}
+
+/// The benchmarks' pages as parts: an event gives the next value.
+fn as_parts(src: &str, state: &str, first: &str) -> String {
+    let main = src.find("pub fn main()").unwrap();
+    format!(
+        "{}fn opened(m: {state}, _: url.Url) -> {state} = m\n\npub fn main() -> browser.App[{state}, {state}] with Dom = browser.page_app({first}, view, opened)\n",
+        &src[..main]
+    )
+    .replacen("import \"std/html\"", "import \"std/html\"\nimport \"std/url\"", 1)
+    .replace("html.Html[Msg]", &format!("html.Html[{state}]"))
+}
+
+#[test]
+fn the_dashboard_of_operators_as_parts_is_the_page_view_draws() {
+    let mut src = as_parts(
+        &include_str!("../bench/frontend/dashops/dash.ayu").replace("load(100000)", "load(300)"),
+        "Model",
+        "Model { rows: [], query: \"\", edits: 0 }",
+    );
+    for m in ["Load", "Edit", "Add"] {
+        src = src.replace(
+            &format!("onclick=${{{m}}}"),
+            &format!("onclick=${{update(m, {m}).0}}"),
+        );
+    }
+    src = src.replace(
+        "oninput=${Query}",
+        "oninput=${fn(q: String) -> Model { update(m, Query(q)).0 }}",
+    );
+    commutes("dashops-parts", &src);
+}
+
 /// Builds `app` with and without derived updates and drives both with the
 /// same 400 random events.
 fn commutes(label: &str, app_src: &str) {

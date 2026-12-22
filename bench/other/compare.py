@@ -2,7 +2,13 @@
 """Runs the programs in Ayu, Rust, Go and MoonBit and prints the tables of
 bench/README.md. (The JSON ones are bench/json/run.sh's.)
 
-    python3 bench/other/compare.py [--runs N] [name...]
+    python3 bench/other/compare.py [--rounds N] [--runs N] [--keep] [name...]
+
+A round runs each language in turn, so what else the machine does in a moment
+falls on one round of one of them; a time is the median of the rounds'.
+`--keep` writes the measurement into bench/results, two files (`programs` and
+`wasm`), from which `bench/readme.py` writes the tables of README.md and
+bench/README.md and the site draws its page.
 
 The first table has each language as it is usually run: Ayu from `ayu-bench`, Rust from `rust/`, Go from `go/`, MoonBit from
 `moonbit/`, built for native. The last is the same programs compiled to Wasm
@@ -17,6 +23,7 @@ why. Fails if a program's result differs from Ayu's.
 import argparse
 import json
 import os
+import re
 import pathlib
 import shutil
 import subprocess
@@ -27,7 +34,48 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE.parent))
 
+from results import document, keep, output, times  # noqa: E402 (bench/results.py)
 from tables import PROGRAMS, header, row  # noqa: E402 (bench/tables.py)
+
+# What is compared, by table. An id never changes, and a name may.
+NATIVE = [
+    {"id": "ayu", "name": "ayu", "language": "Ayu", "source": "bench/programs"},
+    {"id": "rust", "name": "rust", "language": "Rust", "build": "rust", "source": "bench/other/rust"},
+    {"id": "go", "name": "go", "language": "Go", "source": "bench/other/go"},
+    {"id": "moonbit", "name": "moonbit", "language": "MoonBit", "source": "bench/other/moonbit"},
+]
+WASM = [
+    {"id": "ayu", "name": "ayu", "language": "Ayu", "source": "bench/programs"},
+    {
+        "id": "rust",
+        "name": "rust",
+        "language": "Rust",
+        "source": "bench/other/rust",
+        "note": "Built for wasm32-wasip1, with Rust's own allocator, and run by the `wasmtime` command.",
+    },
+    {
+        "id": "go",
+        "name": "go",
+        "language": "Go",
+        "source": "bench/other/go",
+        "note": "Built with GOOS=wasip1 and run by the `wasmtime` command.",
+    },
+    {
+        "id": "moonbit",
+        "name": "moonbit",
+        "language": "MoonBit",
+        "source": "bench/other/moonbit",
+        "note": "Its `wasm` target, run by the `wasmtime` command; it runs each benchmark 15 times whatever `--runs` says.",
+    },
+    {
+        "id": "moonbit-wasm-gc",
+        "name": "moonbit wasm-gc, on V8",
+        "language": "MoonBit",
+        "source": "bench/other/moonbit",
+        "note": "Its `wasm-gc` target, which `moon` runs on V8, not on Wasmtime.",
+    },
+]
+BUILDS = {"rust": "lto = true, codegen-units = 1, mimalloc"}
 
 # What each toolchain says its version is, asked in the directory its programs
 # are built in (Go takes the version that `go.mod` names).
@@ -136,35 +184,23 @@ def build(column, cmd, cwd, env=None):
     return done.returncode == 0
 
 
-def on_wasmtime(args, scratch):
-    """The columns of the programs that Wasmtime runs."""
-    columns = []
-    if installed("cargo", "rust on Wasmtime"):
-        rust = HERE / "rust"
-        if build("rust on Wasmtime", ["cargo", "build", "--release", "--quiet", "--target", "wasm32-wasip1"], rust):
-            module = rust / "target/wasm32-wasip1/release/ayu-bench-rust.wasm"
-            columns.append(("rust", lines(["wasmtime", "run", str(module), *args], HERE)))
-    if installed("go", "go on Wasmtime"):
-        module = pathlib.Path(scratch) / "go.wasm"
-        wasi = {"GOOS": "wasip1", "GOARCH": "wasm"}
-        if build("go on Wasmtime", ["go", "build", "-o", str(module), "."], HERE / "go", wasi):
-            columns.append(("go", lines(["wasmtime", "run", str(module), *args], HERE)))
-    if installed("moon", "moonbit on Wasmtime"):
-        moonbit = HERE / "moonbit"
-        if build("moonbit on Wasmtime", ["moon", "build", "--release", "--target", "wasm"], moonbit):
-            module = moonbit / "_build/wasm/release/build/benchmarks.wasm"
-            columns.append(("moonbit", lines(["wasmtime", "run", str(module)], HERE)))
-    return columns
+def versions():
+    """The toolchains' versions, by entrant id."""
+    found = {}
+    for key, cmd, cwd in [
+        ("rust", ["rustc", "--version"], HERE / "rust"),
+        ("go", ["go", "env", "GOVERSION"], HERE / "go"),
+        ("moonbit", ["moon", "version"], HERE / "moonbit"),
+        ("wasmtime", ["wasmtime", "--version"], HERE),
+    ]:
+        if said := output(cmd, cwd):
+            found[key] = re.search(r"\d+(\.\d+)+", said.splitlines()[0])[0]
+    return found
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("names", nargs="*", metavar="name")
-    given = parser.parse_args()
-    if unknown := [n for n in given.names if n not in PROGRAMS]:
-        parser.error(f"no program {', '.join(unknown)}; there are {', '.join(PROGRAMS)}")
-    args = ["--runs", str(given.runs), *(given.names or PROGRAMS)]
+def one_round(args, scratch, built):
+    """Each column once: {column: {name: (result, ms)}}. `built` is what
+    built, so that a round builds nothing."""
     ayu = json.loads(
         subprocess.run(
             ["cargo", "run", "--release", "--quiet", "-p", "ayu-bench", "--", "--json", *args],
@@ -174,42 +210,158 @@ def main():
             text=True,
         ).stdout
     )["benchmarks"]
-    ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
-    # The same functions as `ayu-bench` runs, built with Rust's best settings.
+    found = {"ayu": {b["name"]: (b["result"], b["run_ms"]) for b in ayu}}
+    found["rust"] = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
+    if "go" in built:
+        found["go"] = lines(["go", "run", ".", *args], HERE / "go")
+    for target in ["native", "wasm-gc"]:
+        if target in built:
+            cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
+            found["moonbit" if target == "native" else "moonbit wasm-gc"] = lines(cmd, HERE / "moonbit")
+    for column, module in built.get("wasmtime", []):
+        cmd = ["wasmtime", "run", str(module)] + ([] if column == "moonbit on Wasmtime" else args)
+        found[column] = lines(cmd, HERE)
+    return found
+
+
+def build_all(scratch):
+    """Builds every column that can be: {column: ...} of those that built."""
     if not build("rust", ["cargo", "build", "--release", "--quiet"], HERE / "rust"):
         sys.exit("the Rust versions did not build")
-    rust = lines([str(HERE / "rust/target/release/ayu-bench-rust"), *args], HERE)
-    go = lines(["go", "run", ".", *args], HERE / "go") if installed("go", "go") else {}
-    moonbit = {}
+    built = {}
+    if installed("go", "go"):
+        built["go"] = True
     if installed("moon", "moonbit", "moonbit wasm-gc"):
         for target in ["native", "wasm-gc"]:
             column = "moonbit" if target == "native" else "moonbit wasm-gc"
             if build(column, ["moon", "build", "--release", "--target", target], HERE / "moonbit"):
-                cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
-                moonbit[target] = lines(cmd, HERE / "moonbit")
+                built[target] = True
+    if installed("wasmtime", "the table of Wasm programs"):
+        modules = []
+        if installed("cargo", "rust on Wasmtime"):
+            rust = HERE / "rust"
+            if build("rust on Wasmtime", ["cargo", "build", "--release", "--quiet", "--target", "wasm32-wasip1"], rust):
+                modules.append(("rust on Wasmtime", rust / "target/wasm32-wasip1/release/ayu-bench-rust.wasm"))
+        if installed("go", "go on Wasmtime"):
+            module = pathlib.Path(scratch) / "go.wasm"
+            wasi = {"GOOS": "wasip1", "GOARCH": "wasm"}
+            if build("go on Wasmtime", ["go", "build", "-o", str(module), "."], HERE / "go", wasi):
+                modules.append(("go on Wasmtime", module))
+        if installed("moon", "moonbit on Wasmtime"):
+            moonbit = HERE / "moonbit"
+            if build("moonbit on Wasmtime", ["moon", "build", "--release", "--target", "wasm"], moonbit):
+                modules.append(("moonbit on Wasmtime", moonbit / "_build/wasm/release/build/benchmarks.wasm"))
+        built["wasmtime"] = modules
+    return built
 
-    columns = [ayu_column, ("rust", rust)]
-    if go:
-        columns.append(("go", go))
-    if "native" in moonbit:
-        columns.append(("moonbit", moonbit["native"]))
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--rounds", type=int, default=1, help="times each language has its turn (1)")
+    parser.add_argument("--runs", type=int, default=5, help="runs of a program in a round (5)")
+    parser.add_argument("--keep", action="store_true", help="keep the measurement in bench/results")
+    parser.add_argument("names", nargs="*", metavar="name")
+    given = parser.parse_args()
+    if unknown := [n for n in given.names if n not in PROGRAMS]:
+        parser.error(f"no program {', '.join(unknown)}; there are {', '.join(PROGRAMS)}")
+    if given.keep and given.names:
+        parser.error("--keep is for a whole measurement: leave out the names")
+    if given.keep and output(["git", "status", "--porcelain"]):
+        parser.error("--keep is for a measurement of a commit: commit the changes first")
+    rounds = max(given.rounds, 1)
+    args = ["--runs", str(given.runs), *(given.names or PROGRAMS)]
+
+    # Each column's time of each program, a list of one median a round.
+    per_round = {}
+    results = {}
+    with tempfile.TemporaryDirectory() as scratch:
+        built = build_all(scratch)
+        for i in range(rounds):
+            print(f"round {i + 1} of {rounds}", file=sys.stderr)
+            for column, rows in one_round(args, scratch, built).items():
+                for name, (result, ms) in rows.items():
+                    results.setdefault(column, {})[name] = result
+                    per_round.setdefault(column, {}).setdefault(name, []).append(ms)
+
+    import statistics
+
+    def column(name):
+        """{program: (result, median ms)} of a column that ran."""
+        return {p: (results[name][p], statistics.median(ms)) for p, ms in per_round.get(name, {}).items()}
+
+    ayu = [{"name": n, "result": results["ayu"][n], "run_ms": column("ayu")[n][1]} for n in per_round["ayu"]]
+    native = [("ayu", column("ayu")), ("rust", column("rust"))]
+    native += [(c, column(c)) for c in ["go", "moonbit"] if c in per_round]
     print("Programs:")
     print()
-    agree = table(ayu, columns)
-    agree = by_hand(ayu, go) and agree
-
-    if installed("wasmtime", "the table of Wasm programs"):
-        with tempfile.TemporaryDirectory() as scratch:
-            columns = [ayu_column, *on_wasmtime(args, scratch)]
-        if "wasm-gc" in moonbit:
-            columns.append(("moonbit wasm-gc, on V8", moonbit["wasm-gc"]))
-        if len(columns) > 1:
-            print()
-            print("On Wasmtime:")
-            print()
-            agree = table(ayu, columns) and agree
+    agree = table(ayu, native)
+    agree = by_hand(ayu, column("go") if "go" in per_round else {}) and agree
+    wasm = [("ayu", column("ayu"))]
+    for name, shown in [
+        ("rust on Wasmtime", "rust"),
+        ("go on Wasmtime", "go"),
+        ("moonbit on Wasmtime", "moonbit"),
+        ("moonbit wasm-gc", "moonbit wasm-gc, on V8"),
+    ]:
+        if name in per_round:
+            wasm.append((shown, column(name)))
+    if len(wasm) > 1:
+        print()
+        print("On Wasmtime:")
+        print()
+        agree = table(ayu, wasm) and agree
     measured_with()
-    sys.exit(0 if agree else 1)
+    if not agree:
+        sys.exit(1)
+
+    if given.keep:
+        found = versions()
+
+        def kept(kind, entrants, columns):
+            """The document of one table: `columns` maps an entrant's id to
+            the column it was measured as."""
+            entrants = [e for e in entrants if columns[e["id"]] in per_round]
+            benchmarks = [
+                {
+                    "id": n,
+                    "name": n,
+                    "group": "programs",
+                    "what": PROGRAMS[n],
+                    "better": "less",
+                    "result": str(results["ayu"][n]),
+                    "times": times(
+                        {
+                            e["id"]: [round(ms * 1e6) for ms in per_round[columns[e["id"]]].get(n, [])]
+                            for e in entrants
+                        }
+                    ),
+                }
+                for n in PROGRAMS
+            ]
+            used = {k: v for k, v in found.items() if k in columns or (kind == "wasm" and k == "wasmtime")}
+            doc = document(
+                kind,
+                versions=used,
+                builds=BUILDS if kind == "programs" else {},
+                entrants=entrants,
+                rounds=rounds,
+                runs=given.runs,
+                benchmarks=benchmarks,
+            )
+            print(f"kept in {keep(doc)}", file=sys.stderr)
+
+        kept("programs", NATIVE, {"ayu": "ayu", "rust": "rust", "go": "go", "moonbit": "moonbit"})
+        kept(
+            "wasm",
+            WASM,
+            {
+                "ayu": "ayu",
+                "rust": "rust on Wasmtime",
+                "go": "go on Wasmtime",
+                "moonbit": "moonbit on Wasmtime",
+                "moonbit-wasm-gc": "moonbit wasm-gc",
+            },
+        )
 
 
 if __name__ == "__main__":

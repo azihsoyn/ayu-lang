@@ -4,6 +4,22 @@
 program does, and why it stands where it does. The tables of results there are what the
 scripts print (their one form is in [tables.py](tables.py)); this page keeps none of them.
 
+## One measurement, three places
+
+A measurement kept with `--keep` is a file in [results/](results), one for each kind of
+table, and the tables of README.md, of the repository's README.md, and the site's
+benchmark page are all made from the newest file of each kind. Nobody types a number:
+
+```sh
+python3 bench/other/compare.py --rounds 3 --runs 15 --keep   # programs, and on Wasmtime
+bench/json/run.sh --keep                                     # JSON
+python3 bench/concurrent/compare.py --rounds 7 --keep        # tasks
+python3 bench/readme.py                                      # the tables, from bench/results
+```
+
+`--keep` refuses a tree with changes that are not committed, so that the commit a file
+names is what was measured. `tests/bench_tables.rs` fails if a table differs from its file.
+
 ## Running the programs
 
 Each program in [programs/](programs) stresses one thing, and [src/native.rs](src/native.rs)

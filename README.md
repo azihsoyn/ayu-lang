@@ -137,6 +137,8 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 in idiomatic Rust, and checks that they agree. Some of them, in milliseconds on an arm64
 laptop (less is faster, the fastest in bold; Rust with LTO and mimalloc):
 
+<!-- bench programs rows=trees,csvcheck,strings,lists,arrays,words,maps,fib,sha256,routes,results entrants=ayu,rust,go -->
+
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: |
 | `trees` | allocating and freeing | 75.2 | **61.5** | 89.0 |
@@ -150,6 +152,8 @@ laptop (less is faster, the fastest in bold; Rust with LTO and mimalloc):
 | `sha256` | bit operations | 14.6 | **9.6** |  |
 | `routes` | an HTTP router, 203 routes | 5.1 | **3.0** |  |
 | `results` | errors passed up with `?` | 2.4 | **1.2** | 3.5 |
+
+<!-- /bench -->
 
 Rust is the fastest in most of them, and Ayu is within about 1.5x of it in most: passing
 errors up takes twice as long, linked lists and the router 1.7 times. The milestone is every program within about 1.5x of Rust: [bench/ROADMAP.md](bench/ROADMAP.md)

@@ -224,7 +224,8 @@ fn totals(pool: db.Pool[db.Main]) -> Result[Array[(Int, Int)], db.Error] with Db
 
 Nothing tells two columns of one type apart in a tuple; a struct's names do. A column of
 a left join may be null, and is said to be: `(c.id, o.total.optional())` is an
-`(Int, Option[Int])`, and a struct takes it from a part that is `partial`.
+`(Int, Option[Int])`, and a struct takes it from a part that is `partial`. In a
+`right_join` those are the tables before it, and in a `full_join` both sides.
 
 A column that is not there, a field left out, a value of another type, and a table or a
 pool of another database do not compile.
@@ -234,7 +235,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 
 | | |
 | --- | --- |
-| `select`, `select_distinct`, `from`, `join`, `left_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
+| `select`, `select_distinct`, `from`, `join`, `left_join`, `right_join`, `full_join`, `cross_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |

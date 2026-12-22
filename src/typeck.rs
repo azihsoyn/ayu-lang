@@ -11072,6 +11072,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("'{callee}' waits for a server (it needs the capability Net), which the `main` of a page cannot do; start it in `opened` or an event, with `browser.run`"),
             );
         }
+        if fname == "main"
+            && needed.contains(Effect::Spawn)
+            && matches!(&self.decl.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App")
+        {
+            return self.err(
+                span,
+                format!("'{callee}' needs the capability Spawn, and the `main` of a page cannot wait for a task; do it in a job, with `browser.run`"),
+            );
+        }
         if missing.is_empty() {
             return Ok(());
         }

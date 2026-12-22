@@ -361,6 +361,21 @@ const HELPERS: [&str; 12] = [
     "ayu.free_slow",
     "ayu.give_back",
 ];
+/// The helper functions after those in a page ([`Options::page`]).
+const PAGE_HELPERS: [&str; 4] = [
+    "ayu.page_wait",
+    "ayu.page_idle",
+    "ayu.page_send",
+    "ayu.page_sleep",
+];
+const PAGE_WAIT: u32 = 0;
+const PAGE_IDLE: u32 = 1;
+const PAGE_SEND: u32 = 2;
+const PAGE_SLEEP: u32 = 3;
+/// The globals of the running task that a page exports beside `ayu_task`,
+/// for `ayu.js` to give their first values while the task waits.
+const PAGE_DEADLINE_EXPORT: &str = "ayu_task_deadline";
+const PAGE_LOG_EXPORT: &str = "ayu_task_log";
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
 const SCHOOL_PRUNE: u32 = 2;
@@ -495,6 +510,10 @@ pub struct Options {
     /// imports, so the host's deterministic scheduler decides who runs
     /// (SPEC §8.5). Used by `ayu test`.
     pub sched: bool,
+    /// For a web page: its tasks run one at a time in one instance, and
+    /// change places where one waits ([`page_wait_function`]). The page's
+    /// `ayu.js` runs them, through the `ayu:sched` imports.
+    pub page: bool,
     /// Report channel creation and every channel lock to `ayu:replay`
     /// imports, so a run with threads can be recorded and replayed
     /// (`crate::replay`). Used by `ayu run --record`.
@@ -535,6 +554,7 @@ impl Default for Options {
         Options {
             trace: true,
             sched: false,
+            page: false,
             record: false,
             why: false,
             compact: false,
@@ -794,6 +814,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // A readiness check runs in an instance of its own, on the host's
     // thread (SPEC §12.9), so its module shares its memory.
     let threaded = live_funcs().any(|f| f.ready || uses_threads(&f.body));
+    let paged = threaded && options.page;
     let thread_spawn = spawns.then(|| {
         // Bool is an i32, so this is the type (i32) -> i32.
         let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
@@ -801,14 +822,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         used_builtins.len() as u32
     });
     // The deterministic scheduler wakes every thread itself (`ayu.cancel`).
-    let wake_all = (spawns && !options.sched).then(|| {
+    let wake_all = (spawns && !options.sched && !paged).then(|| {
         let ty = add_type(&mut types, &[], Types::BOOL);
         imports.import(WAKE_MODULE, WAKE_ALL, EntityType::Function(ty));
         used_builtins.len() as u32 + 1
     });
     let mut import_count =
         used_builtins.len() as u32 + u32::from(spawns) + u32::from(wake_all.is_some());
-    let sched = (threaded && options.sched).then(|| {
+    let sched = (threaded && (options.sched || paged)).then(|| {
         let i32_ = Types::BOOL;
         let wait = add_type(
             &mut types,
@@ -819,19 +840,19 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let yield_ = add_type(&mut types, &[], Types::UNIT);
         imports.import(SCHED_MODULE, "wait", EntityType::Function(wait));
         imports.import(SCHED_MODULE, "notify", EntityType::Function(notify));
-        imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        if !paged {
+            imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        }
         imports.import(SCHED_MODULE, "idle", EntityType::Function(yield_));
         let first = import_count;
+        import_count += if paged { 3 } else { 4 };
         SchedImports {
             wait: first,
             notify: first + 1,
-            yield_: first + 2,
-            idle: first + 3,
+            yield_: (!paged).then_some(first + 2),
+            idle: import_count - 1,
         }
     });
-    if sched.is_some() {
-        import_count += 4;
-    }
     let replay = (threaded && options.record).then(|| {
         let hook = add_type(&mut types, &[Types::BOOL], Types::UNIT);
         for n in ["chan", "lock", "locked"] {
@@ -1042,7 +1063,23 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
     }
     let alloc_index = import_count + program.funcs.len() as u32;
-    let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
+    let helper_count = match (threaded, paged) {
+        (false, _) => 0,
+        (true, false) => HELPERS.len() as u32,
+        (true, true) => (HELPERS.len() + PAGE_HELPERS.len()) as u32,
+    };
+    // In a page a wait goes through a function that puts back what the task
+    // had in the globals.
+    let page_helper = |h: u32| alloc_index + 1 + HELPERS.len() as u32 + h;
+    let page_waits = sched.filter(|_| paged);
+    let sched = sched.map(|sc| match paged {
+        true => SchedImports {
+            wait: page_helper(PAGE_WAIT),
+            idle: page_helper(PAGE_IDLE),
+            ..sc
+        },
+        false => sc,
+    });
     let arith: HashMap<(SiteKind, u32, usize, usize), u32> = program
         .sites
         .iter()
@@ -1253,6 +1290,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         scratch: 0,
         ret: Types::UNIT,
         sched,
+        paged,
         replay,
         seal,
         bench,
@@ -1751,6 +1789,34 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             functions.function(ty);
             codes.function(body);
         }
+        if let Some(sc) = page_waits {
+            let trace = trace.is_some();
+            let import = |b: Builtin| used_builtins.iter().position(|u| *u == b);
+            let import = |b: Builtin| import(b).map(|i| i as u32);
+            for (params, ret, to) in [
+                (
+                    vec![
+                        ValType::I32,
+                        ValType::I64,
+                        ValType::I32,
+                        ValType::I32,
+                        ValType::I32,
+                    ],
+                    None,
+                    Some(sc.wait),
+                ),
+                (vec![], None, Some(sc.idle)),
+                (
+                    vec![ValType::I32],
+                    Some(ValType::I64),
+                    import(Builtin::HttpSend),
+                ),
+                (vec![ValType::I64], None, import(Builtin::ClockSleep)),
+            ] {
+                functions.function(types.func(params.clone(), ret.into_iter().collect()));
+                codes.function(&page_wait_function(&params, ret, to, trace, log_global));
+            }
+        }
         let ty = add_type(&mut types, &[], Types::UNIT);
         tags.tag(TagType {
             kind: TagKind::Exception,
@@ -1996,6 +2062,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         for h in HELPERS {
             name(h);
         }
+        if paged {
+            for h in PAGE_HELPERS {
+                name(h);
+            }
+        }
     }
     if strings.used {
         for h in STR_HELPERS {
@@ -2038,7 +2109,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // Enough pages for the static data: a program with many literals has
     // more than one page of it.
     let pages = (strings.heap_start as u64).div_ceil(1 << 16).max(1);
-    if threaded {
+    if threaded && !paged {
         // The last import: the functions' indices count only functions.
         imports.import(
             "env",
@@ -2169,6 +2240,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             &ConstExpr::i32_const(LOG_NONE),
         );
     }
+    if paged {
+        let deadline = deadline_global(trace.is_some());
+        exports.export(PAGE_DEADLINE_EXPORT, ExportKind::Global, deadline);
+        if let Some(g) = log_global {
+            exports.export(PAGE_LOG_EXPORT, ExportKind::Global, g);
+        }
+    }
     if let Some(g) = copies_global {
         globals.global(
             GlobalType {
@@ -2264,9 +2342,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         });
         module.section(&tables);
     }
-    if !threaded {
+    if !threaded || paged {
         module.section(&memories);
-    } else {
+    }
+    if threaded {
         module.section(&tags);
     }
     module.section(&globals);
@@ -2886,7 +2965,8 @@ enum WaitFor {
 struct SchedImports {
     wait: u32,
     notify: u32,
-    yield_: u32,
+    /// None in a page, whose tasks change places only where one waits.
+    yield_: Option<u32>,
     idle: u32,
 }
 
@@ -3012,9 +3092,51 @@ fn emit_notify(s: &mut InstructionSink<'_>, sched: Option<SchedImports>, offset:
 
 /// A point where the deterministic scheduler may switch threads.
 fn emit_yield(s: &mut InstructionSink<'_>, sched: Option<SchedImports>) {
-    if let Some(sc) = sched {
-        s.call(sc.yield_);
+    if let Some(yield_) = sched.and_then(|sc| sc.yield_) {
+        s.call(yield_);
     }
+}
+
+/// A wait of a page (`import`: `ayu:sched.wait`, `http_send`, `sleep`): while
+/// this task waits, others and the page's events run in the same instance.
+/// `ayu.js` gives the globals of the running task (its record, the deadline
+/// of the tasks it spawns, its log level) their first values as the wait
+/// starts, and here the task puts back its own before it goes on. Here and
+/// not in JavaScript: between a promise and the task it lets go on, another
+/// task's turn may come.
+fn page_wait_function(
+    params: &[ValType],
+    ret: Option<ValType>,
+    import: Option<u32>,
+    trace: bool,
+    log: Option<u32>,
+) -> Function {
+    let n = params.len() as u32;
+    let mut f = Function::new([(2, ValType::I32), (1, ValType::I64)]);
+    let mut s = f.instructions();
+    let Some(import) = import else {
+        // The module has no such wait.
+        s.unreachable().end();
+        return f;
+    };
+    let (task, level, deadline) = (n, n + 1, n + 2);
+    s.global_get(task_global(trace)).local_set(task);
+    s.global_get(deadline_global(trace)).local_set(deadline);
+    if let Some(g) = log {
+        s.global_get(g).local_set(level);
+    }
+    for i in 0..n {
+        s.local_get(i);
+    }
+    s.call(import);
+    s.local_get(task).global_set(task_global(trace));
+    s.local_get(deadline).global_set(deadline_global(trace));
+    if let Some(g) = log {
+        s.local_get(level).global_set(g);
+    }
+    let _ = ret; // (It is on the stack, as the import left it.)
+    s.end();
+    f
 }
 
 /// `ayu.fail(site)`: records `site` as the failure and throws.
@@ -5534,6 +5656,8 @@ struct Ctx<'a> {
     ret: Ty,
     /// The deterministic scheduler's imports, in test builds with threads.
     sched: Option<SchedImports>,
+    /// Whether the tasks are a page's ([`Options::page`]).
+    paged: bool,
     /// The record and replay hooks, in recording builds with threads.
     replay: Option<ReplayImports>,
     /// In a recording build that makes a `Secret` or a `PII`: the import
@@ -5688,7 +5812,10 @@ impl Ctx<'_> {
     }
 
     fn func_index(&self, callee: Callee) -> u32 {
+        let page = |h: u32| self.helper(HELPERS.len() as u32 + h);
         match callee {
+            Callee::Builtin(Builtin::HttpSend) if self.paged => page(PAGE_SEND),
+            Callee::Builtin(Builtin::ClockSleep) if self.paged => page(PAGE_SLEEP),
             Callee::Func(i) => self.import_count + i as u32,
             Callee::Pending(_) => unreachable!("unresolved call"),
             Callee::Builtin(b) => self.used_builtins.iter().position(|u| *u == b).unwrap() as u32,
@@ -6018,7 +6145,10 @@ impl Ctx<'_> {
         let head = 3;
         let [cell, object, size] = [4, 5, 6];
         s.local_get(task).global_set(self.me());
-        enter_cache(&mut s, self.alloc_index, cache, head);
+        // (A page's tasks are in one instance: its cache is theirs.)
+        if !self.paged {
+            enter_cache(&mut s, self.alloc_index, cache, head);
+        }
         if self.deadlines() {
             // The tasks it spawns are cancelled at its deadline too.
             s.local_get(task)
@@ -6069,8 +6199,12 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size, true);
-        leave_cache(&mut s, cache, head);
+        if self.paged {
+            self.leave_task(&mut s);
+        } else {
+            give_back(&mut s, cell, object, size, true);
+            leave_cache(&mut s, cache, head);
+        }
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -6095,10 +6229,25 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        give_back(&mut s, cell, object, size, true);
-        leave_cache(&mut s, cache, head);
+        if self.paged {
+            self.leave_task(&mut s);
+        } else {
+            give_back(&mut s, cell, object, size, true);
+            leave_cache(&mut s, cache, head);
+        }
         s.end();
         f
+    }
+
+    /// At the end of a page's task: the globals of the running task as they
+    /// are when none runs, for the event or the job that is next.
+    fn leave_task(&self, s: &mut InstructionSink<'_>) {
+        s.i32_const(0).global_set(self.me());
+        s.i32_const(0).global_set(FAIL_SITE);
+        s.i64_const(0).global_set(self.deadline_global());
+        if let Some(g) = self.log_global {
+            s.i32_const(LOG_NONE).global_set(g);
+        }
     }
 
     /// The thread running a task drops its reference when the task ends.
@@ -11377,7 +11526,7 @@ impl Ctx<'_> {
         {
             self.why_out(s, a, e.span);
         }
-        if self.threaded && matches!(callee, Callee::Builtin(b) if b.parks()) {
+        if self.threaded && !self.paged && matches!(callee, Callee::Builtin(b) if b.parks()) {
             s.call(self.helper(GIVE_BACK));
         }
         s.call(self.call_target(callee, args));

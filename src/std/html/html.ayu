@@ -712,7 +712,7 @@ pub enum Want {
   Send(String, String, Option[String])
   // A job (`run`). It gives what hands over its result (`dom_park`), whose
   // type only `answer` knows.
-  Job(fn() -> (fn() with Dom) with Net)
+  Job(fn() -> (fn() with Dom) with Net, Spawn, Clock)
   // So many milliseconds.
   Wait(Int)
 }

@@ -590,7 +590,7 @@ fn add_job(items: &mut Vec<Item>, imported: &mut [Item]) {
     if !runs {
         return;
     }
-    let src = "pub fn ayu_job(job: fn() -> (fn() with Dom) with Net) -> (fn() with Dom) with Net = run_job(job)\n";
+    let src = "pub fn ayu_job(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock = run_job(job)\n";
     let tokens = lexer::lex(src).expect("the job function lexes");
     let mut program = parser::parse(tokens, src).expect("the job function parses");
     let Some(Item::Fn(mut f)) = program.items.pop() else {

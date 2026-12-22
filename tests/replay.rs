@@ -814,34 +814,141 @@ fn a_value_the_program_makes_a_secret_is_sealed_in_its_recording() {
     let list = dir.ok(&["replay", "run.ayurec", "--list"]);
     assert!(list.contains("sealed"), "{list}");
 
-    // A recording build of a program that makes no `Secret` or `PII`
-    // imports nothing for it: it pays nothing.
-    let plain = |src: &str| {
-        let typed = ayu::check(src).unwrap();
-        let wasm = ayu::generate_with(
-            &typed,
-            ayu::codegen::Options {
-                record: true,
-                ..Default::default()
-            },
-        );
-        wasmparser::validate(&wasm).expect("a valid module");
-        wasmparser::Parser::new(0)
-            .parse_all(&wasm)
-            .filter_map(Result::ok)
-            .any(|p| match p {
-                wasmparser::Payload::ImportSection(s) => s
-                    .into_imports()
-                    .filter_map(Result::ok)
-                    .any(|i| i.name == "seal"),
-                _ => false,
-            })
-    };
-    assert!(plain(SECRET));
-    assert!(!plain(&SECRET.replace(
-        "Secret.new(env_var(\"API_KEY\").unwrap_or(\"\"))",
-        "Secret.new(\"fixed\")"
+    // A recording build of a program that makes no `Secret` or `PII` from
+    // a call with capabilities imports nothing for it: it pays nothing.
+    assert!(seals(SECRET));
+    assert!(!seals(&SECRET.replace(
+        "fn key() -> Secret[String] with Env = Secret.new(env_var(\"API_KEY\").unwrap_or(\"\"))",
+        "fn key() -> Secret[String] = Secret.new(\"fixed\")"
     )));
+}
+
+/// A read whose `Result` is matched, the value of an arm made a `Secret`,
+/// is sealed too, also where the read's body is expanded into the `match`.
+#[test]
+fn a_secret_read_through_a_match_is_sealed() {
+    let dir = Dir::new("sealed-match");
+    let program = dir.write(
+        "main.ayu",
+        r#"
+fn load() -> Int with Fs {
+  let text = match read_file("key.txt") {
+    Ok(t) => t.trim(),
+    Err(_) => "none",
+  }
+  let k = Secret.new(text)
+  k.expose().len()
+}
+
+pub fn main() with Fs, Stdio {
+  print(load())
+}
+"#,
+    );
+    dir.write("key.txt", "made-up-key-1234\n");
+    let (ok, out, err) = dir.ayu(&["run", &program, "--record=run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("16\n"), "{out}");
+    let recording = std::fs::read_to_string(dir.0.join("run.ayurec")).unwrap();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!recording.contains(&hex("made-up-key")), "{recording}");
+    assert!(recording.contains(&hex("ayu:sealed")), "{recording}");
+}
+
+/// Whether a recording build of `src` marks a call as sealed: it imports
+/// `ayu:replay.seal`.
+fn seals(src: &str) -> bool {
+    let typed = ayu::check(src).unwrap();
+    let wasm = ayu::generate_with(
+        &typed,
+        ayu::codegen::Options {
+            record: true,
+            ..Default::default()
+        },
+    );
+    wasmparser::validate(&wasm).expect("a valid module");
+    wasmparser::Parser::new(0)
+        .parse_all(&wasm)
+        .filter_map(Result::ok)
+        .any(|p| match p {
+            wasmparser::Payload::ImportSection(s) => s
+                .into_imports()
+                .filter_map(Result::ok)
+                .any(|i| i.name == "seal"),
+            _ => false,
+        })
+}
+
+/// A value a decoder makes a `Secret` (a field of the settings
+/// `std/config` reads, a column of a row `std/db` reads) is sealed too: the
+/// call whose result holds it is.
+#[test]
+fn a_secret_a_decoder_makes_is_sealed_in_the_recording() {
+    let dir = Dir::new("sealed-config");
+    let program = dir.write(
+        "main.ayu",
+        r#"
+import "std/config"
+import "std/json"
+
+struct Settings derives FromJson {
+  api_key: Secret[String]
+  region: String
+}
+
+pub fn main() with Env, Stdio {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Ok(s) => print("region ${s.region}, key of ${s.api_key.expose().len()} chars")
+    Err(why) => print("cannot start: ${why}")
+  }
+}
+"#,
+    );
+    let (ok, out, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("API_KEY", "made-up-key-1234"), ("REGION", "tokyo")],
+    );
+    assert!(ok, "{err}");
+    assert!(out.starts_with("region tokyo, key of 16 chars\n"), "{out}");
+    let recording = std::fs::read_to_string(dir.0.join("run.ayurec")).unwrap();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!recording.contains(&hex("made-up-key")), "{recording}");
+    let (ok, _, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(!ok);
+    assert!(
+        err.contains("env.list() in task 0 read a value that was sealed in the recording"),
+        "{err}"
+    );
+
+    let rows = |field: &str| {
+        format!(
+            r#"
+import "std/db"
+
+struct User derives Row {{
+  email: String
+  {field}
+}}
+
+pub fn main() with Db, Stdio {{
+  match db.open(Secret.new("postgres://db/shop")) {{
+    Ok(pool) => {{
+      let u: Result[User, db.Error] = pool.one(t"select email, token from users")
+      match u {{
+        Ok(u) => print(u.email)
+        Err(e) => print("failed: ${{e}}")
+      }}
+    }}
+    Err(e) => print("no database: ${{e}}")
+  }}
+}}
+"#
+        )
+    };
+    assert!(seals(&rows("token: Secret[String]")));
+    assert!(seals(&rows("token: Option[PII[String]]")));
+    assert!(!seals(&rows("token: String")));
 }
 
 /// With `AYU_RECORD_KEY_FILE`, a sealed answer is recorded encrypted as

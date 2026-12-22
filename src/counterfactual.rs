@@ -623,6 +623,10 @@ pub struct Report {
     /// those the faithful replay made: a new version that reads a file
     /// once where the old one read it twice makes one fewer.
     pub not_made: usize,
+    /// Of those, the calls that keep their order (writes, connections,
+    /// ...: [`crate::replay::Order::Kept`]): what the run did outside
+    /// changed, so it is not the same.
+    pub kept_not_made: usize,
 }
 
 /// Replays `recording` faithfully and with `changes`, and compares them.
@@ -650,12 +654,23 @@ pub fn run_against(
     changed
         .counterfactual(answers, record.map(|p| (p, &header)))
         .map_err(|e| format!("{}: {e}", record.map_or(recording, |p| p).display()))?;
+    // Another build may make its calls in another order: matched by content.
+    if against.is_some() {
+        changed.match_by_content();
+    }
     let (recorded, faithful) = replay(faithful, &header, &header.wasm);
     let module = against.map_or(header.wasm.as_slice(), |(_, m)| m);
     let (counterfactual, changed) = replay(changed, &header, module);
     changed.finish();
-    let not_made = changed.calls().len().saturating_sub(faithful.calls().len());
     let mut seen = changed.seen();
+    let kept = |calls: Vec<crate::replay::Call>| {
+        calls
+            .iter()
+            .filter(|c| crate::replay::order_of(&c.name) == crate::replay::Order::Kept)
+            .count()
+    };
+    let not_made = changed.calls().len().saturating_sub(faithful.calls().len()) + seen.passed_over;
+    let kept_not_made = kept(changed.calls()).saturating_sub(kept(faithful.calls()));
     // Once a thread left the recording, the others stop with `LEFT`; the
     // run's failure is the call where it left, if that is not what it says.
     let mut counterfactual = counterfactual;
@@ -674,6 +689,7 @@ pub fn run_against(
         warning,
         against: against.map(|(name, _)| name.to_string()),
         not_made,
+        kept_not_made,
     })
 }
 
@@ -720,7 +736,20 @@ impl Report {
     /// Whether the counterfactual run ended as the recorded one did, and
     /// wrote what it wrote.
     pub fn same(&self) -> bool {
-        self.recorded == self.counterfactual && self.seen.writes.is_empty()
+        self.recorded == self.counterfactual
+            && self.seen.writes.is_empty()
+            && self.kept_not_made() == 0
+    }
+
+    /// How many recorded writes, connections and other calls that keep
+    /// their order the run did not make, when that means something: it did
+    /// not leave the recording.
+    pub fn kept_not_made(&self) -> usize {
+        if self.seen.unmodeled.is_some() {
+            0
+        } else {
+            self.kept_not_made
+        }
     }
 
     /// How many recorded calls the counterfactual run did not make, when
@@ -785,11 +814,20 @@ impl Report {
     /// One line: the same outcome, or how it differs.
     pub fn summary(&self) -> String {
         if self.same() {
-            return match self.fewer_calls() {
-                0 => "the same outcome as recorded".to_string(),
-                n => {
-                    format!("the same outcome as recorded, with {n} of the recorded calls not made")
-                }
+            let mut how = Vec::new();
+            if self.fewer_calls() > 0 {
+                how.push(format!(
+                    "{} of the recorded calls not made",
+                    self.fewer_calls()
+                ));
+            }
+            if self.seen.reordered > 0 {
+                how.push(format!("{} made in another order", self.seen.reordered));
+            }
+            return if how.is_empty() {
+                "the same outcome as recorded".to_string()
+            } else {
+                format!("the same outcome as recorded, with {}", how.join(" and "))
             };
         }
         let (a, b) = (&self.recorded, &self.counterfactual);
@@ -813,6 +851,12 @@ impl Report {
         }
         if !self.seen.writes.is_empty() {
             parts.push(format!("{} write(s) differ", self.seen.writes.len()));
+        }
+        if self.kept_not_made() > 0 {
+            parts.push(format!(
+                "{} recorded write(s) or other call(s) that keep their order not made",
+                self.kept_not_made()
+            ));
         }
         parts.join("; ")
     }
@@ -847,7 +891,7 @@ impl Report {
             })
             .collect();
         format!(
-            "{{\"recording\":{},\"against\":{},\"changes\":[{}],\"recorded\":{},\"counterfactual\":{},\"unmodeled\":{},\"writes\":[{}],\"not_made\":{},\"same\":{}}}\n",
+            "{{\"recording\":{},\"against\":{},\"changes\":[{}],\"recorded\":{},\"counterfactual\":{},\"unmodeled\":{},\"writes\":[{}],\"not_made\":{},\"reordered\":{},\"kept_not_made\":{},\"same\":{}}}\n",
             quote(&self.recording),
             self.against
                 .as_ref()
@@ -861,6 +905,8 @@ impl Report {
                 .map_or("null".to_string(), |u| quote(u)),
             writes.join(","),
             self.fewer_calls(),
+            self.seen.reordered,
+            self.kept_not_made(),
             self.same()
         )
     }

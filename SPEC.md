@@ -8270,17 +8270,33 @@ recorded (a faithful replay):
 the same outcome as recorded
 ```
 
+- **Calls are matched by content**, per task, as another version may make them in
+  another order (a cache reads less, two queries swap):
+  - a read that changes nothing outside (`fs.read`, `fs.exists`, `fs.stat`, `fs.list`,
+    `fs.local_zone`, `env.*`, `db.query`) is answered by a recorded call of its name and
+    arguments not used yet, wherever it is before the next call that keeps its order,
+    but not past it: a write may change what a read reads, and an answer from before it
+    could hide a fault;
+  - a clock or a random number (`clock.*`, `random.*`) by the next recorded one of its
+    kind, so they come in their recorded order whatever else is made;
+  - every other call (writes, connections, transactions, log lines) keeps its order: it
+    is the next of those recorded, and the reads, clocks and random numbers recorded
+    before it and not made are passed over.
+
+  A faithful replay, and a counterfactual one of the recorded module, still match calls
+  in order: they reproduce the run exactly.
 - **What it says**, for each recording: `the same outcome as recorded` (the same output,
   ending and writes); `the same outcome as recorded, with N of the recorded calls not
-  made` (the new version stopped short of the recording's last calls: it read a file once
-  where the old one read it twice at its end); or how it differs, as a counterfactual
-  replay says it: another output from a line, another ending, writes that wrote something
-  else, or `the run left the recording` at the first call it has no answer for: another
-  call, or the same one asked something else (another query). That is a change of
-  behavior with its place, not necessarily a fault. Calls are matched in order, per task,
-  so a version that leaves out a call in the middle leaves the recording at the next one.
-  With several recordings, a line each and the count; `--json`, one object each, with
-  `against` and `not_made`. It exits with 1 if one recording ends otherwise.
+  made and M made in another order` (it read a file once where the old one read it
+  twice); or how it differs, as a counterfactual replay says it: another output from a
+  line, another ending, writes that wrote something else, recorded writes or other
+  calls that keep their order not made (what the run did outside changed), or `the run
+  left the recording` at the first call it has no answer for: another call, the same one
+  asked something else (another query), a read moved past a write, or a call more than
+  recorded. That is a change of behavior with its place, not necessarily a fault. With
+  several recordings, a line each and the count; `--json`, one object each, with
+  `against`, `not_made`, `reordered` and `kept_not_made`. It exits with 1 if one
+  recording ends otherwise.
 - **Nothing real is touched.** The new version gets only recorded answers: it reads no
   file, clock or variable, opens no connection and writes nothing, and a call it makes
   that the recording has no answer for is not made (above, "The replay never makes a

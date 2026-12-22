@@ -164,11 +164,11 @@
       "patterns": [
         {
           "name": "keyword.control.ayu",
-          "match": "\\b(if|else|match|while|for|return|break|continue)\\b|(?<!\\.|\\bfn )\\b(in)\\b"
+          "match": "\\b(if|match|while|for|return|break|continue)\\b|(?<!\\.|\\bfn )\\b(in|else)\\b"
         },
         {
           "name": "keyword.control.concurrency.ayu",
-          "comment": "`select`, `where`, `in` and `with` are names after a `.` or `fn` (SPEC §3)",
+          "comment": "`select`, `where`, `in`, `with` and `else` are names after a `.` or `fn` (SPEC §3)",
           "match": "(?<!\\.|\\bfn )\\b(spawn|school|select)\\b"
         },
         {

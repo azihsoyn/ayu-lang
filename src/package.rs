@@ -583,7 +583,8 @@ fn add_job(items: &mut Vec<Item>, imported: &mut [Item]) {
     for item in items.iter_mut().chain(imported) {
         if let Item::Fn(f) = item {
             f.body.walk_mut(&mut |e| {
-                runs |= matches!(&e.kind, crate::ast::ExprKind::Call(n, _) if n == "std/browser.run");
+                // Called, or held as a value (`let f = browser.run`).
+                runs |= matches!(&e.kind, crate::ast::ExprKind::Call(n, _) | crate::ast::ExprKind::Var(n) if n == "std/browser.run");
             });
         }
     }

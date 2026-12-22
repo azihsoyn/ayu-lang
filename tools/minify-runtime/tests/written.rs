@@ -2,9 +2,13 @@
 
 #[test]
 fn the_minified_runtimes_are_up_to_date() {
-    let (whole, lean) = ayu_minify_runtime::runtimes();
+    let kept = [
+        ayu::web::RUNTIME_MIN,
+        ayu::web::RUNTIME_NO_JOBS_MIN,
+        ayu::web::RUNTIME_LEAN_MIN,
+    ];
     assert!(
-        whole == ayu::web::RUNTIME_MIN && lean == ayu::web::RUNTIME_LEAN_MIN,
-        "src/web/ayu.min.js or ayu.lean.min.js is not what oxc makes of ayu.js: run `cargo run -p ayu-minify-runtime`"
+        ayu_minify_runtime::runtimes().map(|(_, text)| text) == kept,
+        "a src/web/ayu*.min.js is not what oxc makes of ayu.js: run `cargo run -p ayu-minify-runtime`"
     );
 }

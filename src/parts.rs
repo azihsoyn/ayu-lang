@@ -1760,9 +1760,9 @@ fn beside(f: &FnDecl, pages: &Pages) -> Res<Vec<FnDecl>> {
     Ok(out)
 }
 
-/// `browser.page_app(first, view)` in `e`.
+/// `browser.page_app(first, view, opened)` in `e`.
 fn find_app(e: &mut Expr) -> Option<&mut Expr> {
-    if matches!(&e.kind, ExprKind::Call(n, args) if n == "std/browser.page_app" && args.len() == 2)
+    if matches!(&e.kind, ExprKind::Call(n, args) if n == "std/browser.page_app" && args.len() == 3)
     {
         return Some(e);
     }
@@ -1808,8 +1808,9 @@ pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) -> bool {
             let [draw, fix, said] = ["create", "patch", "said"]
                 .map(|w| ex(ExprKind::Var(format!("{view}__{w}")), args[1].span));
             let _ = state;
+            let opened = args.pop().expect("opened");
             args.truncate(1);
-            args.extend([draw, fix, said]);
+            args.extend([draw, fix, said, opened]);
             eprintln!("updates: the page is updated by its parts' own code");
             true
         }

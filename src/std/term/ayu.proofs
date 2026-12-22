@@ -1,7 +1,7 @@
 # The checks of std/term that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a5242e135f8508e9"
+hash = "6d4107ef53ef0458"
 prelude = [
   "Array.eq",
   "Char.to_string",
@@ -67,6 +67,16 @@ proved = [
   { fn = "std/term:Screen.lines", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/term:Screen.lines", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/term:Screen.lines", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 0, check = "*" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 3, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 8, check = "+" },
+  { fn = "std/term:Screen.text", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/term:Screen.text", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/term:color", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/term:color", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/term:color", kind = "overflow", nth = 2, check = "+" },
@@ -84,6 +94,10 @@ proved = [
   { fn = "std/term:cube", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/term:invariant Screen", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/term:invariant Screen", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/term:invariant Screen", kind = "requires", nth = 0, check = "0 <= cols" },
+  { fn = "std/term:invariant Screen", kind = "requires", nth = 0, check = "0 <= rows" },
+  { fn = "std/term:invariant Screen", kind = "requires", nth = 0, check = "cols <= 65535" },
+  { fn = "std/term:invariant Screen", kind = "requires", nth = 0, check = "rows <= 65535" },
   { fn = "std/term:level", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/term:modifiers", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/term:modifiers", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

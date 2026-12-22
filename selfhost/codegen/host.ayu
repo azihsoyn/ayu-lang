@@ -129,6 +129,12 @@ fn host_call(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, xs: List[ir.Expr]) 
     },
     Cons(conn, _) if name == "Read" || name == "ReadBytes" => read_from(cx, expr(cx, c, conn), f, name),
     _ if name == "DomValue" => asked(cx, c, f, read_most),
+    // The host holds the value, with a reference of its own, until
+    // `dom_unpark` gives it back with that reference.
+    Cons(x, Nil) if name == "DomPark" => {
+      let given = given(cx, c, e, xs)
+      after_call(cx, dup(cx, given.0, x.ty).call(f), given.1)
+    },
     _ if name == "NetError" => asked(cx, c, f, error_room),
     _ => {
       let given = given(cx, c, e, xs)

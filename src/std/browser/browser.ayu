@@ -42,7 +42,7 @@ pub struct App[S, M] {
   from_js: fn(String) -> Result[M, String]
   // What the app waits for, a timer or an answer. An entry goes once it is
   // answered or cancelled.
-  waiting: Array[Awaited[M]]
+  waiting: Array[Awaited[S, M]]
   // The number of the next thing waited for.
   next_id: Int
   // What the app listens to in a state, and what it listens to now.
@@ -53,15 +53,28 @@ pub struct App[S, M] {
   keeper: Option[Keeper[S]]
   // The page as parts the compiler derived, when it did.
   derived: Option[Derived[S, M]]
+  // For an app whose events give its next value (`page_app`), where the
+  // message is the state: the state as a message, and what is called when
+  // the address changes.
+  own: Option[Own[S, M]]
+}
+
+// What an app whose message is its state has (see `App.own`).
+struct Own[S, M] {
+  value: fn(S) -> M
+  // From the address's text: parsed here, so that a page that does not
+  // hear its address carries no parser.
+  opened: Option[fn(M, String) -> Option[M] with Dom]
 }
 
 // A timer or an answer waited for: its number, which is never used again;
 // the name of its request, or ""; and what makes the message from
 // what comes back.
-struct Awaited[M] {
+struct Awaited[S, M] {
   id: Int
   name: String
-  make: fn(Int, Came) -> M
+  // The message, from the state there is when it comes; `None`, none.
+  make: fn(S, Int, Came) -> Option[M]
 }
 
 /// A state written as JSON, and read back if it still reads.
@@ -433,7 +446,7 @@ fn begin[S, M](state: S, first: Array[Cmd[M]], update: fn(S, M) -> (S, Array[Cmd
   let deaf = fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
   }
-  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first)
+  perform(App { state: state, page: page, update: update, view: view, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None, own: None }, first)
 }
 
 impl[S, M] App[S, M] {
@@ -448,7 +461,7 @@ impl[S, M] App[S, M] {
       }
       all
     }
-    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: both, listening: self.listening, keeper: self.keeper, derived: self.derived })
+    listen(App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: both, listening: self.listening, keeper: self.keeper, derived: self.derived, own: self.own })
   }
 
   /// The app, hearing the page's address as the message `at` makes of it
@@ -473,7 +486,7 @@ impl[S, M] App[S, M] {
         Err(e) => Err(e.to_string())
       }
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: self.derived }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: hears, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: self.derived, own: self.own }
   }
 }
 
@@ -495,7 +508,7 @@ impl[S: json.ToJson + json.FromJson, M] App[S, M] {
         }
       },
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper), derived: self.derived }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: Some(keeper), derived: self.derived, own: self.own }
   }
 }
 
@@ -519,7 +532,7 @@ fn listen[S, M](app: App[S, M]) -> App[S, M] with Dom {
       dom_emit("listen", heard(s))
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper, derived: app.derived }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: subs, listening: now, keeper: app.keeper, derived: app.derived, own: app.own }
 }
 
 // Carries out `cmds`, after the page is drawn.
@@ -538,14 +551,14 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
           dom_emit("cancel", "${w.id}")
         }
       }
-      waiting = waiting.filter(fn(w: Awaited[M]) -> Bool { w.name != name })
+      waiting = waiting.filter(fn(w: Awaited[S, M]) -> Bool { w.name != name })
     }
     match c {
       // The page's host runs the timer, or makes the call, and hands the
       // number back as handler -2 when it is done.
       After(ms, msg) => {
         dom_emit("after", "${next} ${ms}")
-        waiting = waiting.push(Awaited { id: next, name: name, make: fn(_: Int, _: Came) -> M { msg } })
+        waiting = waiting.push(Awaited { id: next, name: name, make: fn(_: S, _: Int, _: Came) -> Option[M] { Some(msg) } })
         next = next + 1
       }
       Call(c, reply) => {
@@ -554,7 +567,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
           None => ""
         }
         dom_emit("call", "${next} ${c.method} ${c.url}${body}")
-        waiting = waiting.push(Awaited { id: next, name: name, make: reply })
+        waiting = waiting.push(Awaited { id: next, name: name, make: fn(_: S, status: Int, came: Came) -> Option[M] { Some(reply(status, came)) } })
         next = next + 1
       }
       ToJs(text) => dom_emit("out", text)
@@ -572,7 +585,7 @@ fn perform[S, M](app: App[S, M], cmds: Array[Cmd[M]]) -> App[S, M] with Dom {
       Named(_, _) => {}
     }
   }
-  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived }
+  App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived, own: app.own }
 }
 
 /// `dispatch` for a derived page (see `program_derived`),
@@ -605,10 +618,13 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
       None => (said, if handler == -2 { Said("") } else if handler == -7 { AsBytes(Bytes.new()) } else { AsJson(Bytes.new()) })
     }
     return match number.to_int() {
-      Some(n) => match app.waiting.find(fn(w: Awaited[M]) -> Bool { w.id == n }) {
+      Some(n) => match app.waiting.find(fn(w: Awaited[S, M]) -> Bool { w.id == n }) {
         Some(w) => {
           let make = w.make
-          step(unwaited(app, n), make(status.to_int().unwrap_or(0), came))
+          match make(app.state, status.to_int().unwrap_or(0), came) {
+            Some(msg) => step(unwaited(app, n), msg)
+            None => unwaited(app, n)
+          }
         }
         None => app
       }
@@ -632,7 +648,7 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
                 None
               }
             }
-            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived })
+            listen(App { state: state, page: page, update: app.update, view: view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: derived, own: app.own })
           }
           None => app
         }
@@ -654,15 +670,19 @@ pub fn dispatch_derived[S, M](app: App[S, M], handler: Int) -> App[S, M] with Do
   // -6: an event of a derived page, `event\naddress`.
   if handler == -6 {
     return match app.derived {
-      Some(d) => match derived_event(d) {
-        Some(msg) => step(app, msg)
-        None => app
-      }
+      Some(d) => stepped(asking(app, fn() -> Option[M] with Dom { derived_event(d) }))
       None => app
     }
   }
   if handler == -3 {
     let said = dom_value()
+    match app.own {
+      Some(Own { value, opened: Some(opened) }) => return match said.split_once(" ") {
+        Some(("url", text)) => stepped(asking(app, fn() -> Option[M] with Dom { opened(value(app.state), text) }))
+        _ => app
+      }
+      _ => {}
+    }
     for s in app.listening {
       match hears(s, said) {
         Some(msg) => return step(app, msg)
@@ -705,7 +725,7 @@ pub fn dispatch_lean[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     Some(msg) => {
       // The app gives up its state, so that `update` holds its only
       // reference and changes its lists in place.
-      let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
+      let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived, own } = app
       match derived {
         Some(d) => {
           let ((state, _), (hints, given)) = updated(d, update, state, msg)
@@ -715,9 +735,9 @@ pub fn dispatch_lean[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
           dom_close()
           let (live, kept) = fix(state, changes(msg), hints, given, d.kept)
           dom_commit()
-          App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }) }
+          App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: Some(Derived { live: live, hinted: d.hinted, changes: d.changes, kept: kept }), own: own }
         }
-        None => App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: None }
+        None => App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: None, own: own }
       }
     }
     None => app
@@ -755,6 +775,7 @@ pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
     Ok(html.OnCheck(make)) => step(app, make(dom_value() == "true"))
     Ok(html.OnForm(make)) => step(app, make(dom_value()))
     Ok(html.OnKey(_, msg)) => step(app, msg)
+    Ok(html.Do(_, _, make)) => stepped(asking(app, fn() -> Option[M] with Dom { Some(make(dom_value())) }))
     // A file picked: how many bytes, `\n`, its type, `\n`, its name (last,
     // as it may hold anything); the host holds the bytes, which `dom_take`
     // takes.
@@ -781,14 +802,14 @@ pub fn page[S, M](app: App[S, M]) -> html.Html[M] = app.page
 // `app` no longer waiting for `n`, which came. (Taken apart, so that the
 // state keeps one holder.)
 fn unwaited[S, M](app: App[S, M], n: Int) -> App[S, M] {
-  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
-  App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting.filter(fn(w: Awaited[M]) -> Bool { w.id != n }), next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived }
+  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived, own } = app
+  App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting.filter(fn(w: Awaited[S, M]) -> Bool { w.id != n }), next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived, own: own }
 }
 
 fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
   // The app gives up its state, so that `update` holds its only reference
   // and changes its lists in place.
-  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived } = app
+  let App { state, page, update, view, from_js, waiting, next_id, listens_to, listening, keeper, derived, own } = app
   let ((state, cmds), (hints, given)) = match derived {
     Some(d) => updated(d, update, state, msg)
     None => {
@@ -813,7 +834,7 @@ fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
       (page, None)
     }
   }
-  listen(perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived }, cmds))
+  listen(perform(App { state: state, page: page, update: update, view: view, from_js: from_js, waiting: waiting, next_id: next_id, listens_to: listens_to, listening: listening, keeper: keeper, derived: derived, own: own }, cmds))
 }
 
 fn show[M](page: html.Html[M]) with Dom {
@@ -867,6 +888,10 @@ fn draw_attrs[M](attrs: Array[html.Attr[M]], next: Int) -> Int with Dom {
       // and hands over each one.
       html.OnFile(_) => {
         dom_on("change:files", after)
+        after = after + 1
+      }
+      html.Do(event, key, _) => {
+        dom_on(if event == "keydown" { "keydown:${key}" } else { event }, after)
         after = after + 1
       }
       // `ayu:key` is no attribute's name: ayu.js keeps it as the key.
@@ -925,13 +950,111 @@ fn find_child[M](children: Array[html.Html[M]], k: Int) -> Result[html.Attr[M], 
 
 /// An app of parts: its value starts at `first`, `view` draws it, and an
 /// event gives the next value (SPEC §10.4, "Parts with a value of their own").
-pub fn page_app[S](first: S, view: fn(S) -> html.Html[S]) -> App[S, S] with Dom =
-  program((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, view)
+pub fn page_app[S](first: S, view: fn(S) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom =
+  owned(program((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, view), opened)
+
+// `app`, whose message is its state, with `opened` heard when the address
+// changes, and once at the start (ayu.js hands over the address when the app
+// listens to it).
+fn owned[S](app: App[S, S], opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom {
+  let at = fn(s: S, text: String) -> Option[S] with Dom {
+    match url.parse(text) {
+      Ok(u) => Some(opened(s, u))
+      Err(_) => None
+    }
+  }
+  let own = Own { value: fn(s: S) -> S { s }, opened: Some(at) }
+  listen(App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: app.waiting, next_id: app.next_id, listens_to: fn(_: S) -> Array[Sub[S]] { [Address(fn(_: url.Url) -> S { app.state })] }, listening: app.listening, keeper: app.keeper, derived: app.derived, own: Some(own) })
+}
+
+/// Asks `endpoint` of the page's own server for `req`, once the event that
+/// calls it is over, and when the answer comes, `done` makes the next value
+/// from the value there is then (not the one there was when it was asked:
+/// what was typed in the meantime stays) and what came back. It is called
+/// by an event of an app made with `page_app`, or by its `opened`: the event
+/// runs when it happens, and the answer goes back to the part that asked,
+/// where it was placed; if that place has gone, the answer is dropped.
+///
+///   fn load(c: Counter) -> Counter with Dom {
+///     browser.fetch(api.count(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter {
+///       match r {
+///         Ok(n) => now.with_n(Loaded(n))
+///         Err(e) => now.with_n(Failed(e.message))
+///       }
+///     })
+///     c.with_n(Loading)
+///   }
+///
+/// A GET of an endpoint from the same place as one still waited for stands
+/// in for it: the older is cancelled, so its answer never comes last. Other
+/// methods are never cancelled: the server may have done them already.
+pub fn fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Res], req: Req, done: fn(S, Result[Res, http.Error]) -> S) with Dom {
+  let asked: Array[html.Asked[S]] = dom_unpark()
+  let c = endpoint.call(req)
+  let route = endpoint.route()
+  dom_park(asked.push(html.Asked {
+    method: c.method,
+    url: c.url,
+    body: c.body,
+    name: if c.method == "GET" { route } else { "" },
+    answer: fn(s: S, status: Int, body: Bytes, raw: Bool) -> Option[S] { Some(done(s, answer(status, if raw { AsBytes(body) } else { AsJson(body) }))) },
+  }))
+}
+
+// Runs `run`, an event of `app` or its `opened`, and sends what it asked of
+// the server (`fetch`), for an app whose message is its state; any other
+// app's event runs as it is.
+fn asking[S, M](app: App[S, M], run: fn() -> Option[M] with Dom) -> (Option[M], App[S, M]) with Dom {
+  let own = match app.own {
+    Some(o) => o
+    None => return (run(), app)
+  }
+  let none: Array[html.Asked[M]] = []
+  dom_park(none)
+  let m = run()
+  let asked: Array[html.Asked[M]] = dom_unpark()
+  let value = own.value
+  var waiting = app.waiting
+  var next = app.next_id
+  for a in asked {
+    if a.name != "" {
+      for w in waiting {
+        if w.name == a.name {
+          dom_emit("cancel", "${w.id}")
+        }
+      }
+      waiting = waiting.filter(fn(w: Awaited[S, M]) -> Bool { w.name != a.name })
+    }
+    let body = match a.body {
+      Some(b) => "\n" + b
+      None => ""
+    }
+    dom_emit("call", "${next} ${a.method} ${a.url}${body}")
+    let answer = a.answer
+    waiting = waiting.push(Awaited {
+      id: next, name: a.name, make: fn(s: S, status: Int, came: Came) -> Option[M] {
+        match came {
+          Said(text) => answer(value(s), status, text.to_bytes(), false)
+          AsJson(b) => answer(value(s), status, b, false)
+          AsBytes(b) => answer(value(s), status, b, true)
+        }
+      }
+    })
+    next = next + 1
+  }
+  (m, App { state: app.state, page: app.page, update: app.update, view: app.view, from_js: app.from_js, waiting: waiting, next_id: next, listens_to: app.listens_to, listening: app.listening, keeper: app.keeper, derived: app.derived, own: app.own })
+}
+
+// What `asking` gives, as the app after it.
+fn stepped[S, M](r: (Option[M], App[S, M])) -> App[S, M] with Dom = match r {
+  (Some(msg), app) => step(app, msg)
+  (None, app) => app
+}
 
 /// `page_app`, of a page with code of its own to draw it, to change what
 /// differs between two values, and to find what an element listens to
 /// (`src/parts.rs` writes them).
-pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S]) -> App[S, S] with Dom {
+pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S, S, String, String, String, Int) with Dom, heard: fn(S, Array[String]) -> html.Html[S], opened: fn(S, url.Url) -> S with Dom) -> App[S, S] with Dom {
   let whole: Part[S, S] = Part {
     reads: -1,
     site: "",
@@ -943,16 +1066,16 @@ pub fn page_app_of[S](first: S, draw: fn(S, String, String) with Dom, fix: fn(S,
       fix(s0, s1, at, "", "", 0)
       memo
     },
-    message: fn(s: S, _: String, segs: Array[String], event: String, said: String, _: Memo) -> Option[S] { sent_by(heard(s, segs), event, said) },
+    message: fn(s: S, _: String, segs: Array[String], event: String, said: String, _: Memo) -> Option[S] with Dom { sent_by(heard(s, segs), event, said) },
     template: "",
     values: fn(_: S) -> String { "" },
   }
-  program_derived((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) })
+  owned(program_derived((first, []), fn(_: S, next: S) -> (S, Array[Cmd[S]]) { (next, []) }, fn(app: App[S, S]) -> App[S, S] with Dom { app.derived(whole, fn(_: S) -> Int { -1 }) }), opened)
 }
 
 // What `event`, which says `said`, sends in a page that holds one element
 // that listens.
-fn sent_by[M](page: html.Html[M], event: String, said: String) -> Option[M] {
+fn sent_by[M](page: html.Html[M], event: String, said: String) -> Option[M] with Dom {
   match page {
     html.Text(_) => None
     html.Element(_, attrs, inner) => {
@@ -963,6 +1086,7 @@ fn sent_by[M](page: html.Html[M], event: String, said: String) -> Option[M] {
           html.OnCheck(f) if event == "change" => Some(f(said == "true"))
           html.OnForm(f) if event == "submit" => Some(f(said))
           html.OnKey(k, m) if event == "keydown" && k == said => Some(m)
+          html.Do(e, k, f) if e == event && (k == "" || k == said) => Some(f(said))
           _ => None
         }
         if sent.is_some() {
@@ -1042,6 +1166,7 @@ fn listens[M](a: html.Attr[M]) -> String = match a {
   html.OnInput(_) => "input"
   html.OnForm(_) => "submit"
   html.OnKey(_, _) => "keydown"
+  html.Do(e, _, _) => e
   _ => "change"
 }
 
@@ -1384,7 +1509,7 @@ pub struct Part[E, M] {
   patch: fn(E, E, Int, String, String, Memo) -> Memo with Dom
   // The message of `event` at the address `segs` (the rest of it, from
   // `at`), with what the event says (an input's value, a key's name).
-  message: fn(E, String, Array[String], String, String, Memo) -> Option[M]
+  message: fn(E, String, Array[String], String, String, Memo) -> Option[M] with Dom
   // When the part is an element whose shape does not change (fixed tags,
   // text and attributes that are values, no loops): its shape as HTML with
   // markers for what is worked out, and those values, each after a \u{0},
@@ -2409,7 +2534,7 @@ pub struct Live[S, M] {
   // The new state, what changed, what `update` did to the lists and gave
   // of the old ones (see `d_hinted`).
   patch: fn(S, Int, Array[Array[Int]], S, Memo) -> (Live[S, M], Memo) with Dom
-  message: fn(String, Array[String], String, String, Memo) -> Option[M]
+  message: fn(String, Array[String], String, String, Memo) -> Option[M] with Dom
 }
 
 // The page of `part`, shown from the environment `e`; `make` works one out
@@ -2427,7 +2552,7 @@ fn live_of[S, E, M](make: fn(S) -> E, part: Part[E, M], e: E) -> Live[S, M] {
       let e1 = make(s)
       (live_of(make, part, e1), unhint(fix(e, e1, changed, "", "", hint(kept, hints)), hints))
     },
-    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Memo) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Memo) -> Option[M] with Dom { ask(e, event, segs, said, extra, kept) },
   }
 }
 
@@ -2446,7 +2571,7 @@ fn live_inc[S, E, M](make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S)
       let e1 = step(e, s, changed, hints, given)
       (live_inc(make, step, part, e1), unhint(fix(e, e1, changed, "", "", hint(kept, hints)), hints))
     },
-    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Memo) -> Option[M] { ask(e, event, segs, said, extra, kept) },
+    message: fn(event: String, segs: Array[String], said: String, extra: String, kept: Memo) -> Option[M] with Dom { ask(e, event, segs, said, extra, kept) },
   }
 }
 
@@ -2501,7 +2626,7 @@ pub fn program_derived[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> (S, A
   let deaf = fn(_: String) -> Result[M, String] {
     Err("this app hears nothing from JavaScript: give it `.js(from_js)` to hear it")
   }
-  derive(perform(App { state: state, page: html.Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None }, first))
+  derive(perform(App { state: state, page: html.Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None, own: None }, first))
 }
 
 /// `program_derived` for an app that gives no commands
@@ -2510,7 +2635,7 @@ pub fn program_derived_lean[S, M](init: (S, Array[Cmd[M]]), update: fn(S, M) -> 
   let (state, _) = init
   let nothing = fn(_: S) -> html.Html[M] { html.Text("") }
   let deaf = fn(_: String) -> Result[M, String] { Err("") }
-  derive(App { state: state, page: html.Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None })
+  derive(App { state: state, page: html.Text(""), update: update, view: nothing, from_js: deaf, waiting: [], next_id: 0, listens_to: fn(_: S) -> Array[Sub[M]] { [] }, listening: [], keeper: None, derived: None, own: None })
 }
 
 impl[S, M] App[S, M] {
@@ -2524,7 +2649,7 @@ impl[S, M] App[S, M] {
   /// lets of `view` following a list by its changes).
   pub fn derived_inc[E](self, make: fn(S) -> E, step: fn(E, S, Int, Array[Array[Int]], S) -> E with Dom, hinted: Option[fn(S, M) -> ((S, Array[Cmd[M]]), (Array[Array[Int]], S))], root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
     let d = reset_with(Derived { live: live_inc(make, step, root, make(self.state)), hinted: hinted, changes: changes, kept: no_memo() }, self.state)
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d), own: self.own }
   }
 
   /// The app, with `update` also saying what each message did to the lists
@@ -2534,14 +2659,14 @@ impl[S, M] App[S, M] {
       Some(d) => Some(Derived { live: d.live, hinted: Some(hinted), changes: d.changes, kept: d.kept })
       None => None
     }
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: derived }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: derived, own: self.own }
   }
 
   /// The same, of a page drawn from an environment `make` works out from the
   /// state (with `view`'s lets), once for each state.
   pub fn derived_env[E](self, make: fn(S) -> E, root: Part[E, M], changes: fn(M) -> Int) -> App[S, M] with Dom {
     let d = reset_with(Derived { live: live_of(make, root, make(self.state)), hinted: None, changes: changes, kept: no_memo() }, self.state)
-    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d) }
+    App { state: self.state, page: self.page, update: self.update, view: self.view, from_js: self.from_js, waiting: self.waiting, next_id: self.next_id, listens_to: self.listens_to, listening: self.listening, keeper: self.keeper, derived: Some(d), own: self.own }
   }
 }
 

@@ -11,8 +11,10 @@
 //! function is compared for what its own body does.
 //!
 //! With `--from`, each is also compared on the arguments the tests of other
-//! programs call it with ([`record`]): each recorded call is a test of its
-//! own that the two versions give the same.
+//! programs call it with ([`record`]), or that a run's recording calls it
+//! with, replayed on the new version ([`record_replayed`]): each recorded
+//! call is a test of its own that the two versions give the same. The
+//! values of a call from a recording are never shown.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -75,9 +77,19 @@ impl Found {
     }
 }
 
-/// The arguments recorded for each function (as its package writes it):
-/// each call's, as a program writes them.
-pub type Recorded = HashMap<String, Vec<Vec<String>>>;
+/// One recorded call of a function: each argument as a program writes it,
+/// and, if it was recorded on a replay of a run's recording ([`record_replayed`]),
+/// which recording and which of the calls of the function recorded there
+/// (from 1). The values of such a call are never shown: a recording of a
+/// real run may hold personal data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Call {
+    pub args: Vec<String>,
+    pub from: Option<(String, usize)>,
+}
+
+/// The calls recorded for each function (as its package writes it).
+pub type Recorded = HashMap<String, Vec<Call>>;
 
 /// The most recorded calls of one function that are compared.
 pub const RECORDED_KEPT: usize = 50;
@@ -94,30 +106,26 @@ fn recordable(f: &FnDecl, own: &std::collections::HashSet<String>) -> bool {
         })
 }
 
-/// Records the arguments the tests of `program` call the functions `names`
-/// of `package` with, into `into`: at most [`RECORDED_KEPT`] calls of each,
-/// each once. `program` is loaded with the package's new version, and
-/// `files` are its source files. Each function is made to give its
-/// arguments' text to the host first (`gen_record`), which is how they are
-/// recorded; a run of `ayu test` or `ayu run` records nothing. A program
-/// that has none of the functions is not run.
-pub fn record(
+/// `program` with each of the functions `names` of `package` that can be
+/// recorded made to give its arguments' text to the host first
+/// (`gen_record`), and those functions, by the number each gives; `None` if
+/// it has none of them.
+fn with_recording(
     program: &Program,
-    files: &[PathBuf],
     package: &str,
     names: &[String],
-    into: &mut Recorded,
-) -> Result<(), String> {
+) -> Result<Option<(Program, Vec<String>)>, String> {
     let own = crate::arbitrary_types(program);
     let fns = functions(program, package);
-    let mut targets: Vec<&String> = names
+    let mut targets: Vec<String> = names
         .iter()
         .filter(|n| fns.get(n.as_str()).is_some_and(|f| recordable(f, &own)))
+        .cloned()
         .collect();
     targets.sort();
     targets.dedup();
     if targets.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let mut program = program.clone();
     for item in program.items.iter_mut() {
@@ -126,29 +134,100 @@ pub fn record(
             continue;
         }
         let name = short(package, &f.name).to_string();
-        if let Some(i) = targets.iter().position(|t| **t == name) {
+        if let Some(i) = targets.iter().position(|t| *t == name) {
             record_calls(f, i)?;
         }
     }
+    Ok(Some((program, targets)))
+}
+
+/// Keeps the calls a run recorded (each its function's number, then its
+/// arguments) in `into`: at most [`RECORDED_KEPT`] of each function, each
+/// once. `from` is the recording replayed, if it was one.
+fn keep(into: &mut Recorded, targets: &[String], calls: Vec<Vec<String>>, from: Option<&str>) {
+    let mut nth: HashMap<usize, usize> = HashMap::new();
+    for call in calls {
+        let Some((f, args)) = call.split_first() else {
+            continue;
+        };
+        let Some((i, t)) = f
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| Some((i, targets.get(i)?)))
+        else {
+            continue;
+        };
+        let n = nth.entry(i).or_insert(0);
+        *n += 1;
+        let kept = into.entry(t.to_string()).or_default();
+        if kept.len() < RECORDED_KEPT && !kept.iter().any(|k| k.args == args) {
+            kept.push(Call {
+                args: args.to_vec(),
+                from: from.map(|r| (r.to_string(), *n)),
+            });
+        }
+    }
+}
+
+/// Records the arguments the tests of `program` call the functions `names`
+/// of `package` with, into `into` (see [`keep`]). `program` is loaded with
+/// the package's new version, and `files` are its source files. Each
+/// function is made to give its arguments' text to the host first
+/// (`gen_record`), which is how they are recorded; a run of `ayu test` or
+/// `ayu run` records nothing. A program that has none of the functions is
+/// not run.
+pub fn record(
+    program: &Program,
+    files: &[PathBuf],
+    package: &str,
+    names: &[String],
+    into: &mut Recorded,
+) -> Result<(), String> {
+    let Some((program, targets)) = with_recording(program, package, names)? else {
+        return Ok(());
+    };
     let typed = crate::on_compiler_stack(|| {
         crate::check_program(program, crate::Mode::Test, files, Default::default())
     })
     .map_err(|e| crate::package::describe(files, &e))?;
     let wasm = crate::generate_tests(&typed);
     for r in crate::runtime::run_tests(&wasm, "") {
-        for call in r.recorded {
-            let Some((f, args)) = call.split_first() else {
-                continue;
-            };
-            let Some(t) = f.parse::<usize>().ok().and_then(|i| targets.get(i)) else {
-                continue;
-            };
-            let kept = into.entry(t.to_string()).or_default();
-            if kept.len() < RECORDED_KEPT && !kept.iter().any(|k| k == args) {
-                kept.push(args.to_vec());
-            }
-        }
+        keep(into, &targets, r.recorded, None);
     }
+    Ok(())
+}
+
+/// Records the arguments the functions `names` of `package` are called
+/// with when `recording`, a run's recording (`ayu run --record`), is
+/// replayed on `program`, the new version, as `ayu replay --against` replays
+/// it: with the recorded answers only, nothing real touched, up to the first
+/// call it has no answer for. The calls are kept as [`record`] keeps them,
+/// with the recording they came from, so that their values are never shown.
+pub fn record_replayed(
+    recording: &std::path::Path,
+    program: &Program,
+    files: &[PathBuf],
+    package: &str,
+    names: &[String],
+    into: &mut Recorded,
+) -> Result<(), String> {
+    let Some((program, targets)) = with_recording(program, package, names)? else {
+        return Ok(());
+    };
+    let typed = crate::on_compiler_stack(|| {
+        crate::check_program(program, crate::Mode::Build, files, Default::default())
+    })
+    .map_err(|e| crate::package::describe(files, &e))?;
+    // With the hooks a recording's module has, as `--against` builds it.
+    let options = crate::codegen::Options {
+        record: true,
+        trace: true,
+        ..crate::codegen::Options::default()
+    };
+    let module = crate::generate_with(&typed, options);
+    let host = crate::counterfactual::host_against(recording, &module)?;
+    let name = recording.display().to_string();
+    keep(into, &targets, host.inputs.recorded, Some(&name));
     Ok(())
 }
 
@@ -360,6 +439,10 @@ fn test_fn(name: String, body: Expr) -> Item {
     })
 }
 
+/// A recorded call's test, by its name: how its inputs are shown, and
+/// whether they came from a recording (and are not shown).
+type Made = (String, Vec<String>, bool);
+
 /// For each recorded call of the targets, a test that the two versions
 /// give the same for it: `assert(number_before(s, 0) == number(s, 0))`.
 /// Returns each target's calls that parse, as the tests name them.
@@ -369,7 +452,7 @@ fn add_recorded_tests(
     package: &str,
     targets: &[&str],
     recorded: &Recorded,
-) -> HashMap<String, Vec<(String, Vec<String>)>> {
+) -> HashMap<String, Vec<Made>> {
     let news = functions(new, package);
     let mut made = HashMap::new();
     for t in targets {
@@ -380,7 +463,7 @@ fn add_recorded_tests(
         let at = |kind| Expr { kind, span };
         let mut tests = Vec::new();
         for (k, call) in calls.iter().enumerate() {
-            let Some(args) = parsed_args(call, span) else {
+            let Some(args) = parsed_args(&call.args, span) else {
                 continue;
             };
             // A labelled parameter's argument is passed with its label.
@@ -402,13 +485,16 @@ fn add_recorded_tests(
                 name.clone(),
                 at(ExprKind::Call("assert".into(), vec![compared])),
             ));
-            let shown = f
-                .params
-                .iter()
-                .zip(call)
-                .map(|(p, a)| format!("{} = {a}", p.name))
-                .collect();
-            tests.push((name, shown));
+            let shown = match &call.from {
+                Some((rec, n)) => vec![format!("call {n} of {rec} (not shown)")],
+                None => f
+                    .params
+                    .iter()
+                    .zip(&call.args)
+                    .map(|(p, a)| format!("{} = {a}", p.name))
+                    .collect(),
+            };
+            tests.push((name, shown, call.from.is_some()));
         }
         made.insert(t.to_string(), tests);
     }
@@ -483,9 +569,16 @@ fn run(
         let outcome = if tests.is_empty() {
             Outcome::NotRun("their text does not parse".into())
         } else {
-            let failed = tests.iter().find_map(|(name, shown)| {
+            let failed = tests.iter().find_map(|(name, shown, hidden)| {
                 let r = results.iter().find(|r| &r.name == name)?;
-                Some((r.failure.clone()?, shown))
+                let failure = r.failure.clone()?;
+                // A failure may say the values (an index, a message).
+                let failure = match hidden {
+                    true => "the two versions differ on it (the failure is not shown either)"
+                        .to_string(),
+                    false => failure,
+                };
+                Some((failure, shown))
             });
             match failed {
                 Some((failure, shown)) => Outcome::Different {

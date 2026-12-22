@@ -1214,7 +1214,8 @@ fn real_main() -> Result<()> {
             let json = args[1..].iter().any(|a| a == "--json");
             let all = args[1..].iter().any(|a| a == "--all");
             let inputs = args[1..].iter().any(|a| a == "--inputs");
-            // Programs whose tests' calls are recorded, for `--inputs`.
+            // Programs whose tests' calls are recorded, and runs' recordings
+            // (`.ayurec`) replayed, for `--inputs`.
             let from: Vec<&str> = args[1..]
                 .iter()
                 .filter_map(|a| a.strip_prefix("--from="))
@@ -1337,15 +1338,27 @@ fn real_main() -> Result<()> {
                     };
                     let std_root = std.as_ref().map(|(_, dir)| at(dir));
                     for p in &from {
+                        // A run's recording is replayed on the program's
+                        // new version; another program's tests are run.
+                        let replayed = p.ends_with(".ayurec");
+                        let loaded_from = if replayed { at(program) } else { at(p) };
                         let mut files = Vec::new();
                         let loaded = ayu::on_compiler_stack(|| {
                             ayu::package::load_versioned_with(
-                                &at(p),
+                                &loaded_from,
                                 &mut files,
                                 std_root.as_deref(),
                             )
                         });
                         let done = match loaded {
+                            Ok((ast, _)) if replayed => ayu::diff_inputs::record_replayed(
+                                Path::new(p),
+                                &ast,
+                                &files,
+                                &package,
+                                &names,
+                                &mut recorded,
+                            ),
                             Ok((ast, _)) => ayu::diff_inputs::record(
                                 &ast,
                                 &files,

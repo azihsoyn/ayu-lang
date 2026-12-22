@@ -143,7 +143,9 @@ ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all] [--inputs [--from=<p
                                                those not compared whose text changed are run
                                                on generated inputs, old against new, and on
                                                the arguments the tests of each --from program
-                                               call them with)
+                                               call them with, or a --from recording's run
+                                               [.ayurec] replayed on the new version does,
+                                               which of its calls only, never the values)
 ```
 
 ## ayu compat
@@ -166,8 +168,8 @@ ayu certificate [<old-rev> [<new-rev>]] [<program>] [--json] [--strict] [--from=
                                               (the evidence of a change, as Markdown for a
                                                review: its API [compat], its functions'
                                                behavior [diff --all --inputs, with the
-                                               arguments its tests and each --from program's
-                                               pass], its tests' results and work before
+                                               arguments its tests, each --from program's
+                                               and its recordings' runs pass], its tests' results and work before
                                                and after, and the recordings beside it, in
                                                its recordings/ and each --replay replayed on
                                                the new version [replay --against]; never a

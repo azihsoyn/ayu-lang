@@ -46,9 +46,10 @@ fn a_change_is_certified_from_its_api_behavior_and_tests() {
     let v1 = r#"
 pub fn fee(x: Int) -> Int = x / 10
 fn twice(x: Int) -> Int = x + x
+fn last(b: Bytes) -> Int = b.fold(-1, fn(n: Int, x: Int) -> Int { x })
 pub fn main() with Stdio {
   print("token-out-1")
-  print(fee(100) + twice(1))
+  print(fee(100) + twice(1) + last(Bytes.new()))
 }
 test "fees" {
   assert_eq(fee(20), 2)
@@ -94,9 +95,10 @@ test "a secret in the output" with Stdio {
     let v2 = r#"
 pub fn fee(x: Int) -> Int = if x >= 1000 { x / 10 - 1 } else { x / 10 }
 fn twice(x: Int) -> Int = 2 * x
+fn last(b: Bytes) -> Int = if b.len() == 0 { -1 } else { b.at(b.len() - 1) }
 pub fn main() with Stdio {
   print("token-out-2")
-  print(fee(100) + twice(1))
+  print(fee(100) + twice(1) + last(Bytes.new()))
 }
 test "fees" {
   assert_eq(fee(20), 2)
@@ -121,6 +123,12 @@ test "a secret in the output" with Stdio {
     );
     // Never a test's output: a certificate goes in a pull request.
     assert!(!out.contains("token-"), "{out}");
+    // `last`, which the solver does not compare, on the call the recorded
+    // run makes, replayed on the new version.
+    assert!(
+        out.contains("inputs: 'last': the same on 1 recorded inputs"),
+        "{out}"
+    );
     assert!(
         out.contains("**Work** (the instructions the tests ran"),
         "{out}"

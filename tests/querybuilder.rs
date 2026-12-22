@@ -12,7 +12,12 @@ impl Program {
         let dir = std::env::temp_dir().join(format!("ayu-qb-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("pg")).unwrap();
-        for file in ["pg/statements.ayu", "pg/functions.ayu", "pg/window.ayu"] {
+        for file in [
+            "pg/statements.ayu",
+            "pg/functions.ayu",
+            "pg/window.ayu",
+            "pg/operators.ayu",
+        ] {
             std::fs::copy(format!("x/querybuilder/{file}"), dir.join(file)).unwrap();
         }
         std::fs::write(dir.join("ayu.toml"), "").unwrap();
@@ -231,6 +236,35 @@ fn mistakes_do_not_compile() {
             "SearchOrder",
         ),
         (
+            "a column between values of another type",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).where(o.total.between(\"a\", \"b\")).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Arg[Int]'",
+        ),
+        (
+            "text multiplied",
+            of(
+                "Array[String]",
+                "pg.select(c.plan * c.plan).from(c).rows(pool)",
+            ),
+            "pg.Number",
+        ),
+        (
+            "a number and a value that is no expression",
+            of("Array[Int]", "pg.select(o.total * 2).from(o).rows(pool)"),
+            "type mismatch",
+        ),
+        (
+            "what may be null read as if it could not",
+            of(
+                "Array[String]",
+                "pg.select(pg.coalesce(o.note, o.note)).from(o).rows(pool)",
+            ),
+            "Option[String]",
+        ),
+        (
             "queries of other rows put together",
             of(
                 "Array[Int]",
@@ -413,6 +447,12 @@ fn statements_run_by_postgres() {
             "customers by their sum [(1, 1), (2, 2)], not in a where true",
             "of all and over 10 [(1, 3, 2), (2, 1, 0)], over 10 so far none 20 60 60",
             "but this row 65 55 35 70, but its equals too 5 5 5 70, but its equals 15 25 45 75, no frame said 10 20 40 75, but none 75 75 75 75",
+            "between [1, 2], in any case [2], distinct [1, 3, 4], not distinct [1, 3, 4]",
+            "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
+            "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
+            "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
+            "values (true, 1.5, 2.50, x, 2026-12-31, 2026-12-31T23:30:00Z)",
+            "days 4, hour 2026-12-31T23:00:00Z",
             "under 1 [1, 2, 3, 4], under 2 [2, 3], names a b c d",
             "a loop [6, 7], with where it stopped 3 [false, false, true]",
             "depth first [1, 2, 3, 4], breadth first [1, 2, 4, 3], in a loop [6, 7, 6]",
@@ -534,6 +574,39 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("of all and over 10 ${counts}, over 10 so far ${so_far}")
   let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
   print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
+  Ok(())
+}
+
+fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let o = Order.as("o")
+  let int = fn(e: db.Expr[Int]) -> Result[String, db.Error] with Db { per_order(pool, e, fn(n) { "${n}" }) }
+  let off = pg.value("50% off").optional()
+  let nothing = pg.nullif(pg.value(""), "")
+  print("between ${ids(pool, fn(o) { o.total.between(10, 20) })?}, in any case ${ids(pool, fn(o) { o.note.ilike("%" + db.like_exact("% OFF")) })?}, distinct ${ids(pool, fn(o) { o.note.is_distinct_from(off) })?}, not distinct ${ids(pool, fn(o) { o.note.is_not_distinct_from(nothing) })?}")
+  let first = pg.select(o.total * pg.value(3000000000)).from(o).where(o.id.eq(1)).one(pool)?
+  let sum = pg.select(pg.sum(o.total) + pg.value(Decimal.from(1)).optional()).from(o).one(pool)?
+  print("computed ${int(o.total * pg.value(2) + o.id)?}, negated ${int(-o.total)?}, large ${first}, sum ${sum.unwrap_or(Decimal.from(0))}")
+  let notes = per_order(pool, pg.coalesce(o.note, "none"), fn(n) { n })?
+  let but_five = per_order(pool, pg.nullif(o.total, 5), fn(n) { n.map(fn(n: Int) -> String { "${n}" }).unwrap_or("none") })?
+  print("coalesce ${notes}, nullif ${but_five}, greatest ${int(pg.greatest((o.total, 15)))?}, least ${int(pg.least((o.total, 15)))?}")
+  let some = pg.select((o.id, o.note)).from(o)
+  let firsts = fn(rows: Array[(Int, Option[String])]) -> Array[Int] { rows.map(fn((id, _)) -> Int { id }) }
+  let last = firsts(some.order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).rows(pool)?)
+  let before = firsts(some.order_by(o.note.asc().nulls_first()).order_by(o.id.asc()).rows(pool)?)
+  let both = firsts(some.where(o.id.le(2)).union(some.where(o.id.gt(2))).order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).rows(pool)?)
+  print("nulls last ${last}, first ${before}, of two queries ${both}, customers ${pg.select(pg.count_distinct(o.customer_id)).from(o).one(pool)?}")
+  match (Date.parse("2026-12-31"), Time.parse_rfc3339("2026-12-31T23:30:00Z"), Decimal.parse("2.50")) {
+    (Ok(day), Ok(at), Some(d)) => {
+      let one = o.id.eq(1)
+      let (a, b, c, x, e, f) = pg.select((pg.value(true), pg.value(1.5), pg.value(d), pg.value("x"), pg.value(day), pg.value(at))).from(o).where(one).one(pool)?
+      print("values (${a}, ${b}, ${c}, ${x}, ${e}, ${f})")
+      let days = pg.select(pg.count()).from(o).where(pg.value(day).between(day, day.add_days(1))).one(pool)?
+      // Postgres has a `date_trunc` of each kind of time, and is told which this is.
+      let hour = pg.select(pg.date_trunc(("hour", at))).from(o).where(one).one(pool)?
+      print("days ${days}, hour ${hour}")
+    }
+    _ => print("not a time")
+  }
   Ok(())
 }
 
@@ -675,6 +748,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   let n = pg.select(pg.count()).from(both).one(pool)?
   print("spent ${inline}, the same with ${sums(before)? == inline}, over the mean ${busy.map(fn((id, _, _)) -> Int { id })}, dear ${top}, both ${n}")
   windows(pool)?
+  operators(pool)?
   trees(pool)?
   let gone = pg.delete(o).where(o.total.lt(10)).returning(Order.columns(o)).rows(pool)?
   print("deleted ${gone.map(fn(o: Order) -> Int { o.id })}, left ${ids(pool, fn(o) { o.id.gt(0) })?.len()}")

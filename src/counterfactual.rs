@@ -728,6 +728,32 @@ pub fn run_against(
     })
 }
 
+/// Replays `recording` on `module`, another build, as `--against` does:
+/// with the recorded answers only, matched by content, and nothing real
+/// touched. Gives the host as the run left it, however it ended (at a call
+/// the recording has no answer for, it stops): what
+/// [`crate::diff_inputs::record_replayed`] reads the arguments it recorded
+/// from. Nothing is printed.
+pub fn host_against(recording: &Path, module: &[u8]) -> Result<crate::runtime::Host, String> {
+    let (mut r, header) = Replay::load(recording)?;
+    r.counterfactual(HashMap::new(), None)
+        .map_err(|e| format!("{}: {e}", recording.display()))?;
+    r.match_by_content();
+    let options = crate::runtime::RunOptions {
+        replay: Some(std::sync::Arc::new(r)),
+        debug: header.debug,
+        hash_seed: header.hash_seed,
+        ..crate::runtime::RunOptions::default()
+    };
+    match crate::runtime::run_with(module, &header.entry, &header.args, options) {
+        Ok((_, host)) => Ok(host),
+        Err(e) => match e.downcast::<crate::runtime::Failure>() {
+            Ok(f) => Ok(f.host),
+            Err(e) => Err(e.to_string()),
+        },
+    }
+}
+
 /// Runs a replay of `module` without printing, and says how it ended.
 fn replay(r: Replay, header: &Header, module: &[u8]) -> (Ending, std::sync::Arc<Replay>) {
     let r = std::sync::Arc::new(r);

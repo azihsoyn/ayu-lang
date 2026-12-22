@@ -103,7 +103,9 @@ usage:
                                                  those not compared whose text changed are run
                                                  on generated inputs, old against new, and on
                                                  the arguments the tests of each --from program
-                                                 call them with)
+                                                 call them with, or a --from recording's run
+                                                 [.ayurec] replayed on the new version does,
+                                                 which of its calls only, never the values)
   ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
                                                 (whether the public API still serves callers
                                                  of the old version: each change compatible,
@@ -116,8 +118,8 @@ usage:
                                                 (the evidence of a change, as Markdown for a
                                                  review: its API [compat], its functions'
                                                  behavior [diff --all --inputs, with the
-                                                 arguments its tests and each --from program's
-                                                 pass], its tests' results and work before
+                                                 arguments its tests, each --from program's
+                                                 and its recordings' runs pass], its tests' results and work before
                                                  and after, and the recordings beside it, in
                                                  its recordings/ and each --replay replayed on
                                                  the new version [replay --against]; never a

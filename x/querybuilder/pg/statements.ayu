@@ -162,7 +162,8 @@ impl[D, T] Query[D, T] {
   fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
   /// A condition. Every one given must hold.
   pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))
-  /// A column to group by, after those given before.
+  /// A column to group by, after those given before, or any expression. One that has
+  /// values in it, as a `case` has, is one of those selected.
   pub fn group_by[V](self, column: db.Expr[V]) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(column.sql())))
   /// A condition on a group. Every one given must hold.
   pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
@@ -177,12 +178,14 @@ impl[D, T] Query[D, T] {
   fn unpaged(self) -> db.Sql {
     let p = self.parts
     let once: db.Sql = if p.distinct { t"distinct " } else { t"" }
-    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups, t", ")}${conditions(t" having ", p.havings)}"
+    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", placed_values(self.columns, p.groups), t", ")}${conditions(t" having ", p.havings)}"
   }
   // Without what is `with` it.
   fn body(self) -> db.Sql {
     let p = self.parts
-    t"${self.unpaged()}${listed(t" order by ", p.orders, t", ")}${paged(p.limit, p.offset)}"
+    // Where rows are put together, an order by what they are is by that alone.
+    let orders = if p.distinct || !p.groups.is_empty() { placed_values(self.columns, p.orders) } else { p.orders }
+    t"${self.unpaged()}${listed(t" order by ", orders, t", ")}${paged(p.limit, p.offset)}"
   }
   /// The statement `total` runs.
   pub fn total_sql(self) -> db.Sql = db.with_queries(self.parts.withs, t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}")
@@ -301,7 +304,7 @@ impl[D, T] Combined[D, T] {
   /// column's place, `order by 2 desc`, since SQL knows no table here. What the first
   /// query does not select is the database's error.
   pub fn order_by(self, order: db.Order) -> Combined[D, T] = Combined {
-    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders.push(placed(self.columns, order)), limit: self.limit, offset: self.offset,
+    columns: self.columns, withs: self.withs, queries: self.queries, orders: self.orders.push(placed(self.columns, order.sql())), limit: self.limit, offset: self.offset,
   }
   /// At most `n` rows of all.
   pub fn limit(self, n: Int where n >= 0) -> Combined[D, T] = Combined {
@@ -338,22 +341,47 @@ fn combined[D, T](columns: Array[db.Sql], withs: Array[db.Sql], first: db.Sql, h
   columns: columns, withs: withs, queries: t"(${first}) ${how} (${second})", orders: [], limit: None, offset: 0,
 }
 
-// An order by one of `columns` (each `<what> as "<name>"`), by its place among them. One
-// with a parameter is left as it is: its text does not say which value it has.
+// `what`, or an order by it, by its place among `columns` (each `<what> as "<name>"`) where
+// it is one of them, with the same values.
 //
 // The SQL made from text is a number counted here and a word: a template would make the
 // number a parameter, which `order by` takes as a value and not as a place.
 @allow(unsafe_sql)
-fn placed(columns: Array[db.Sql], order: db.Order) -> db.Sql {
-  let text = order.sql().text()
-  let how = [" desc nulls first", " desc nulls last", " nulls first", " nulls last", " desc"].find(fn(h: String) -> Bool { text.ends_with(h) }).unwrap_or("")
-  let what = text.drop_last(how.len())
-  if text.contains("$") { return order.sql() }
-  match columns.enumerate().find(fn((_, c)) -> Bool { c.text().starts_with(what + " as \"") }) {
+fn placed(columns: Array[db.Sql], what: db.Sql) -> db.Sql {
+  let of = spelled(what)
+  let how = [" desc nulls first", " desc nulls last", " nulls first", " nulls last", " desc"].find(fn(h: String) -> Bool { of.text.ends_with(h) }).unwrap_or("")
+  let named = of.text.drop_last(how.len()) + " as \""
+  let found = columns.enumerate().find(fn((_, c)) -> Bool {
+    let column = spelled(c)
+    column.text.starts_with(named) && same_values(column.params, of.params)
+  })
+  match found {
     Some((i, _)) => db.unsafe_sql("${i + 1}${how}")
-    None => order.sql()
+    None => what
   }
 }
+
+// `placed`, for what has values in it. Each value of a statement is a parameter of its own,
+// so Postgres does not see that the one here and the one in the `select` are the same.
+fn placed_values(columns: Array[db.Sql], what: Array[db.Sql]) -> Array[db.Sql] = what.map(fn(w: db.Sql) -> db.Sql {
+  if spelled(w).params.is_empty() { w } else { placed(columns, w) }
+})
+
+fn same_values(a: Array[db.Param], b: Array[db.Param]) -> Bool = a.len() == b.len() && a.zip(b).all(fn((x, y)) -> Bool { same_value(x, y) })
+
+fn same_value(a: db.Param, b: db.Param) -> Bool = match (a, b) {
+  (db.Null, db.Null) => true
+  (db.Bool(x), db.Bool(y)) => x == y
+  (db.Int(x), db.Int(y)) => x == y
+  (db.Float(x), db.Float(y)) => x == y
+  (db.Text(x), db.Text(y)) => x == y
+  (db.Bytes(x), db.Bytes(y)) => x == y
+  (db.Array(x), db.Array(y)) => same_values(x, y)
+  _ => false
+}
+
+// The text of `q` and its values.
+fn spelled(q: db.Sql) -> db.Statement = db.statement_as(q, fn(n: Int) -> String { "$${n}" }, fn(name: String) -> String { "\"${name}\"" })
 
 /// `in` the rows of queries of one column put together.
 impl[D, V] db.In[Combined[D, V]] for db.Expr[V] {

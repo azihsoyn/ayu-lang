@@ -116,8 +116,7 @@ pub struct Case {}
 
 /// `case`: the value of the first condition that holds, in the order they are written:
 /// `pg.case().when(o.total.ge(100), then: "big").else("small")`. Each is a value or another
-/// expression, all of one type. To group by one, name it in a query and group that one
-/// (`.as("sized")`): Postgres does not see that two with values in them are the same.
+/// expression, all of one type.
 pub fn case() -> Case = Case {}
 
 impl Case {

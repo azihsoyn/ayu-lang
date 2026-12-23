@@ -278,6 +278,8 @@ pub fn default_jobs() -> usize {
 
 /// Runs `work` on each item with `jobs` workers, and hands each result to
 /// `emit` in the items' order, as soon as it and those before it are done.
+/// A panic in `work` goes on here, once the items before it are emitted:
+/// its worker would otherwise end with no result, waited for forever.
 pub fn run_ordered<I: Sync, T: Send>(
     items: &[I],
     jobs: usize,
@@ -285,7 +287,8 @@ pub fn run_ordered<I: Sync, T: Send>(
     mut emit: impl FnMut(usize, T),
 ) {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let done: Mutex<Vec<Option<T>>> = Mutex::new((0..items.len()).map(|_| None).collect());
+    type Outcome<T> = std::thread::Result<T>;
+    let done: Mutex<Vec<Option<Outcome<T>>>> = Mutex::new((0..items.len()).map(|_| None).collect());
     let ready = Condvar::new();
     std::thread::scope(|scope| {
         for _ in 0..jobs.clamp(1, items.len().max(1)) {
@@ -293,7 +296,8 @@ pub fn run_ordered<I: Sync, T: Send>(
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(item) = items.get(i) else { break };
-                    let result = work(item);
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(item)));
                     done.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(result);
                     ready.notify_all();
                 }
@@ -305,7 +309,10 @@ pub fn run_ordered<I: Sync, T: Send>(
                 if let Some(r) = done_guard[i].take() {
                     // Printing waits for nothing the workers hold.
                     drop(done_guard);
-                    emit(i, r);
+                    match r {
+                        Ok(r) => emit(i, r),
+                        Err(panic) => std::panic::resume_unwind(panic),
+                    }
                     done_guard = done.lock().unwrap_or_else(|e| e.into_inner());
                     break;
                 }
@@ -318,6 +325,22 @@ pub fn run_ordered<I: Sync, T: Send>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panic_in_the_work_reaches_the_caller() {
+        let items = [1, 2, 3];
+        let mut seen = Vec::new();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_ordered(
+                &items,
+                2,
+                |&n| if n == 2 { panic!("item 2") } else { n },
+                |_, n| seen.push(n),
+            )
+        }));
+        assert!(caught.is_err());
+        assert_eq!(seen, [1]);
+    }
 
     #[test]
     fn a_walk_finds_the_packages_with_tests_and_skips_the_rest() {

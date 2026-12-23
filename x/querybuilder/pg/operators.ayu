@@ -33,6 +33,29 @@ impl[V] Distinct[V] for db.Expr[V] {
   fn is_not_distinct_from(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} is not distinct from ${other.sql()}")
 }
 
+/// Two expressions of one type, as `same` is `=` of them: what `lt` and the like are of an
+/// expression and a value. Where one may be null the other is said to be, by `optional()`.
+pub trait CompareExpr[V] {
+  /// `<>`. Not true where either is null: `is_distinct_from` is.
+  fn ne_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `<`: `c.updated_at.lt_expr(new.updated_at)`.
+  fn lt_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `<=`
+  fn le_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `>`
+  fn gt_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `>=`
+  fn ge_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+}
+
+impl[V] CompareExpr[V] for db.Expr[V] {
+  fn ne_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} <> ${other.sql()}")
+  fn lt_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} < ${other.sql()}")
+  fn le_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} <= ${other.sql()}")
+  fn gt_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} > ${other.sql()}")
+  fn ge_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} >= ${other.sql()}")
+}
+
 /// Text, which is searched in without regard to case.
 pub trait AnyCase {
   /// `ilike`: as `like`, where a small letter and its capital are the same. What a person

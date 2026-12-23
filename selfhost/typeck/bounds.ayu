@@ -24,7 +24,12 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
       (Cons(t, types_left), Cons(param, params_left)) => {
         for app in traits.filter(fn(b: TraitApp) -> Bool { b.args.is_empty() }) {
           let tr = fx.g.traits.at(app.trait_index).name
-          if holds_personal(fx, t, true, Nil) && (tr == "PIIFree" || asks_pii_free(fx, t, app, 0)) {
+          if tr == "PIIFree" {
+            match personal(fx, t) {
+              Some(held) => return personal_error(fx, callee, t, held, s),
+              None => {},
+            }
+          } else if holds_personal(fx, t, true, Nil) && asks_pii_free(fx, t, app, 0) {
             return todo("a PII or a Secret where none may be")
           }
           if tr != "PIIFree" && !implements(fx, t, app) {
@@ -140,4 +145,121 @@ fn unmet_hint(fx: Fx, ti: Int, tr: String, on: Ty) -> String {
     _ => if theirs && (t.prelude || from_outside(t.name)) { "" } else { "; add `impl ${tr} for ${n} { ... }`" },
   }
   if t.about == "" { how } else { "${how} ('${t.name}': ${t.about})" }
+}
+
+// What a type holds that may not leave: a `PII` or a `Secret`, or a type
+// parameter that may be one.
+enum What {
+  Hidden(String)
+  Open(Ty)
+}
+
+// The first such thing in a type, and where: `Customer.email`, or empty
+// where it is the type itself.
+struct Held {
+  at: String
+  what: What
+}
+
+// The first `PII` or `Secret` that `t` holds, at any depth (`personal` in
+// `src/typeck/personal.rs`). A type's declaration is walked with its
+// parameters left out, and its arguments where they are given.
+fn personal(fx: Fx, t: Ty) -> Option[Held] = personal_in(fx, t, "", true, Nil)
+
+fn personal_in(fx: Fx, t: Ty, at: String, outer: Bool, seen: List[Int]) -> Option[Held] = match t {
+  TyParam(j) if outer => if bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { fx.g.traits.at(b.trait_index).name == "PIIFree" }) {
+    None
+  } else {
+    Some(Held { at: at, what: Open(t) })
+  },
+  TyAdt(a, args) => {
+    let def = fx.g.adts.at(a)
+    if Some(a) == prelude_type(fx, "PII") {
+      return Some(Held { at: at, what: Hidden("PII") })
+    }
+    if Some(a) == prelude_type(fx, "Secret") {
+      return Some(Held { at: at, what: Hidden("Secret") })
+    }
+    // `json.exposed(x)`: meant to be written as it is.
+    if def.name == "std/json.Exposed" {
+      return None
+    }
+    for x in args {
+      match personal_in(fx, x, at, outer, seen) {
+        Some(h) => return Some(h),
+        None => {},
+      }
+    }
+    if has_int(seen, a) {
+      return None
+    }
+    let inside = Cons(a, seen)
+    let here = if at == "" { if def.name.starts_with(prefix()) { def.name.substring(prefix().len(), def.name.len()) } else { def.name } } else { at }
+    match def.kind {
+      KStruct(fields) => {
+        for f in fields {
+          match personal_in(fx, f.1, "${here}.${f.0}", false, inside) {
+            Some(h) => return Some(h),
+            None => {},
+          }
+        }
+        None
+      },
+      KEnum(variants) => {
+        for v in variants {
+          let names = v.names.to_array()
+          for (i, ft) in v.fields.enumerate() {
+            let place = match names.get(i) {
+              Some(Some(name)) => "${here}.${v.name}.${name}",
+              _ => "${here}.${v.name}",
+            }
+            match personal_in(fx, ft, place, false, inside) {
+              Some(h) => return Some(h),
+              None => {},
+            }
+          }
+        }
+        None
+      },
+      _ => None,
+    }
+  },
+  _ => None,
+}
+
+// The error for a type argument `t` of `callee` that is not `PIIFree`
+// (`personal_error` in `src/typeck/personal.rs`).
+fn personal_error[T](fx: Fx, callee: Int, t: Ty, held: Held, s: parser.Span) -> Result[T, Stop] {
+  let n = ty_named(fx, t)
+  let d = fx.g.sigs.at(callee).decl
+  let who = match d.owner {
+    Some(o) => "the method '${o.method}'",
+    None => "'${d.name}'",
+  }
+  let at = if held.at == "" { "" } else { " at ${held.at}" }
+  match held.what {
+    Hidden(what) => {
+      if d.name == "std/html.form_text" {
+        return wrong(s, "the text of a <textarea> or an <option> does not take a value of type ${n}: a form writes it into the URL; for a <textarea> without a `name`, give it as `value`")
+      }
+      // What makes text (or a `json.Value`) of it: `json.exposed` says
+      // that it is meant.
+      if ["std/json.", "std/csv.", "std/toml.", "std/yaml.", "std/auth."].any(fn(p: String) -> Bool { d.name.starts_with(p) }) {
+        let wrap = if d.name == "std/csv.write" { "rows.map(json.exposed)" } else { "json.exposed(...)" }
+        return wrong(s, "${who} does not take a value of type ${n}, which holds a ${what}${at}: its real value would be in what is written, which may go to a log; give `${wrap}` if it is meant to be there, or a type without it")
+      }
+      let url = match t {
+        TyAdt(a, _) => ["std/http.Query", "std/http.Path"].contains(fx.g.adts.at(a).name),
+        _ => false,
+      }
+      if url {
+        wrong(s, "${who} does not take a value of type ${n}, which holds a ${what}${at}: it is written into the URL, which logs keep; send it in an http.Body, to an endpoint that is not a GET, or take the value out with `.expose()` if it is meant to be in the URL")
+      } else if held.at == "" {
+        wrong(s, "${who} does not take a value of type ${n}, which holds a ${what}; take the value out with `.expose()` if it is meant to leave")
+      } else {
+        wrong(s, "${who} does not take a value of type ${n}, which holds a ${what} at ${held.at}; give it a type without that field, or one that has the value taken out with `.expose()` if it is meant to leave")
+      }
+    },
+    Open(p) => wrong(s, "${n} may hold a PII or a Secret, which ${who} does not take; add the bound to this function's type parameter: `[${ty_named(fx, p)}: PIIFree]`"),
+  }
 }

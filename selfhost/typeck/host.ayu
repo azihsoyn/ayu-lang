@@ -279,8 +279,21 @@ fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Re
       None => wrong(s, "type ${n} has no method '${name}'; it has ${methods_listed(fx, head, basic)}"),
     }
   }
-  if name == "shown" || name == "to_string" {
-    return todo("a value that cannot be text")
+  // A `Secret` has no `Show` on purpose: a derived `Show` that calls a
+  // field's `shown()` says why, as `"${secret}"` does.
+  if name == "shown" || name == "to_string" && secret_hint(fx, t).is_some() {
+    match t {
+      TyFn(_, _, _) => return wrong(s, "cannot turn a function (${n}) into text"),
+      _ => {},
+    }
+    match secret_hint(fx, t) {
+      Some(h) => return wrong(s, "cannot turn a ${n} into text: ${h}"),
+      None => {},
+    }
+    match t {
+      TyParam(_) => {},
+      _ => return wrong(s, "cannot turn a ${n} into text: it does not implement trait 'Show'; add `impl Show for ${n} { fn to_string(self) -> String = ... }`"),
+    }
   }
   let hint = match fx.g.traits.to_list().find(fn(d: TraitDef) -> Bool { d.methods.any(fn(m: (String, Int)) -> Bool { m.0 == name }) }) {
     Some(d) => {

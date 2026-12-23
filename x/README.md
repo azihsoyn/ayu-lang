@@ -236,6 +236,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | | |
 | --- | --- |
 | `select`, `select_distinct`, `from`, `join`, `left_join`, `right_join`, `full_join`, `cross_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
+| `.group_by(pg.rollup((c.plan, o.customer_id)))`, `pg.cube(...)`, `pg.grouping_sets(((a, b), a, ()))` | sums of several kinds in one query: here of each customer, of each plan, and of all. A column that a row is not of is null, so it is selected as `c.plan.optional()`; `pg.grouping(c.plan)` is 1 in such a row, and 0 where a null is the column's own |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
 | `ne_expr`, `lt_expr`, `le_expr`, `gt_expr`, `ge_expr` | `<>`, `<`... of two columns, as `same` is their `=`: `c.updated_at.lt_expr(new.updated_at)` |
@@ -523,7 +524,7 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `grouping sets`, `merge`, and other databases' packages. There is no `extract`:
+Not there yet: `merge`, and other databases' packages. There is no `extract`:
 `pg.date_part("year", o.at)` gives the same as a `Float`.
 
 ## pggen

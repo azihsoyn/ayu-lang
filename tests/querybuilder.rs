@@ -357,6 +357,22 @@ fn mistakes_do_not_compile() {
             "type Array[String] does not implement trait 'pg.OpContains[Array[Int], Bool]'",
         ),
         (
+            "a rollup of all rows",
+            of(
+                "Array[Int]",
+                "pg.select(pg.count()).from(o).group_by(pg.rollup((o.id, ()))).rows(pool)",
+            ),
+            "type () does not implement trait 'pg.GroupingSet[pg.ColumnSet]'",
+        ),
+        (
+            "a cube of a rollup",
+            of(
+                "Array[Int]",
+                "pg.select(pg.count()).from(o).group_by(pg.cube(pg.rollup(o.id))).rows(pool)",
+            ),
+            "type pg.Groupings does not implement trait 'pg.GroupingSets[pg.ColumnSet]'",
+        ),
+        (
             "a number between two texts",
             of(
                 "Array[Option[Float]]",
@@ -603,6 +619,8 @@ fn statements_run_by_postgres() {
             "json Some(\"2\") {\"n\":1} {\"of\":[{\"n\":1},{\"n\":2}],\"plan\":\"pro\"} {\"of\":[{\"n\":2}],\"plan\":\"pro\"} [\"new\", \"sale\", \"x\"], last Some(\"7\"), any [1, 2], all [1], in [1]",
             "time 2027-01-02T00:00:00 3 2026-12-30T09:00:00, text ab None",
             "median Some(15.0), of each [(1, Some(20.0)), (2, Some(5.0))], of decimals Some(3.0), one of theirs Some(40) Some(5) Some(\"50% off\"), most have Some(1) Some(\"50% off\"), of none None, beyond 1 true",
+            "rollup pro/1=70:0 pro/2=5:0 pro/all=75:1 all/all=75:3, by sets true, a cube pro/1=70:0 pro/2=5:0 pro/all=75:1 all/1=70:2 all/2=5:2 all/all=75:3, nested true, a tuple true",
+            "notes [(Some(\"50% off\"), 0, 1), (None, 0, 3), (None, 1, 4)], sizes [(Some(\"big\"), 2), (Some(\"small\"), 2), (None, 4)], not optional true, in all 4",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -766,6 +784,29 @@ fn within_groups(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio 
   let few = pg.select(median.filter(o.total.gt(1000))).from(o).one(pool)?
   let beyond = pg.select(pg.percentile_cont(1.5).within_group(o.total)).from(o).rows(pool).is_err()
   print("median ${one}, of each ${each}, of decimals ${decimal}, one of theirs ${most} ${low} ${high}, most have ${who} ${note}, of none ${few}, beyond 1 ${beyond}")
+  Ok(())
+}
+
+fn several_groupings(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let (plan, who) = (c.plan.optional(), o.customer_id.optional())
+  let of = pg.select((plan, who, pg.sum(o.total), pg.grouping((c.plan, o.customer_id)))).from(o).join(c, o.customer_id.same(c.id)).order_by(pg.grouping((c.plan, o.customer_id)).asc()).order_by(plan.asc()).order_by(who.asc())
+  let show = fn(q: pg.Query[db.Main, (Option[String], Option[Int], Option[Decimal], Int)]) -> Result[String, db.Error] with Db {
+    Ok(q.rows(pool)?.map(fn((p, w, sum, g)) -> String { "${p.unwrap_or("all")}/${w.map(fn(n: Int) -> String { "${n}" }).unwrap_or("all")}=${sum.unwrap_or(Decimal.from(0))}:${g}" }).join(" "))
+  }
+  let rolled = show(of.group_by(pg.rollup((c.plan, o.customer_id))))?
+  let same = show(of.group_by(pg.grouping_sets(((c.plan, o.customer_id), c.plan, ()))))? == rolled
+  let nested = show(of.group_by(pg.grouping_sets((pg.rollup((c.plan, o.customer_id)), o.customer_id))))? == show(of.group_by(pg.cube((c.plan, o.customer_id))))?
+  let once = show(of.group_by((c.plan, o.customer_id)))? == show(of.group_by(c.plan).group_by(o.customer_id))?
+  print("rollup ${rolled}, by sets ${same}, a cube ${show(of.group_by(pg.cube((c.plan, o.customer_id))))?}, nested ${nested}, a tuple ${once}")
+  // A null of the column is told from that of a sum, and what has values in it is grouped by.
+  let noted = pg.grouping(o.note)
+  let notes = pg.select((o.note, noted, pg.count())).from(o).group_by(pg.rollup(o.note)).order_by(noted.asc()).order_by(o.note.asc()).rows(pool)?
+  let size = pg.case().when(o.total.ge(15), then: "big").else("small")
+  let sizes = pg.select((size.optional(), pg.count())).from(o).group_by(pg.rollup(size)).order_by(pg.count().asc()).order_by(size.asc()).rows(pool)?
+  let unsaid = pg.select((o.customer_id, pg.count())).from(o).group_by(pg.rollup(o.customer_id)).rows(pool).is_err()
+  let total = of.group_by(pg.rollup((c.plan, o.customer_id))).total(pool)?
+  print("notes ${notes}, sizes ${sizes}, not optional ${unsaid}, in all ${total}")
   Ok(())
 }
 
@@ -1056,6 +1097,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   json_and_arrays(pool)?
   more_operators(pool)?
   within_groups(pool)?
+  several_groupings(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

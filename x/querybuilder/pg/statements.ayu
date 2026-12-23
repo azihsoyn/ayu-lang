@@ -520,8 +520,18 @@ pub opaque struct Inserting[D] {
 pub opaque struct Conflict[D] {
   head: Option[db.Sql]
   key: db.Sql
+  // The conditions of the index.
+  only: Array[db.Sql]
   table: db.Sql
   withs: Array[db.Sql]
+}
+
+/// An insert that updates the row that is there: it runs as it is, or only for some rows by
+/// `where`.
+pub opaque struct DoUpdate[D] {
+  change: Change[D]
+  // Whether it sets anything: `do nothing` has no `where`.
+  sets: Bool
 }
 
 /// An `update` that does not say what it sets yet.
@@ -651,7 +661,7 @@ impl[D] Inserting[D] {
   /// `on conflict`: what is done with a row whose key is there. The key is a
   /// column, or a tuple of two to four, which the database has a unique index of.
   pub fn on_conflict[K: Key](self, key: K) -> Conflict[D] = Conflict {
-    head: self.head, key: db.join(key.key(), between: t", "), table: self.table, withs: self.withs,
+    head: self.head, key: db.join(key.key(), between: t", "), only: [], table: self.table, withs: self.withs,
   }
   /// The statement, or `None` for one of no rows.
   pub fn sql(self) -> Option[db.Sql] = self.change().sql()
@@ -663,15 +673,24 @@ impl[D] Inserting[D] {
 }
 
 impl[D] Conflict[D] {
+  /// `on conflict (...) where`: the key is unique among the rows of a condition only, by an
+  /// index that has it: `create unique index on customers (email) where deleted_at is null`
+  /// is `on_conflict(c.email).where(c.deleted_at.is_null())`. Every one given must hold.
+  /// Without it, or with one the index does not follow from, the database refuses the insert.
+  pub fn where(self, condition: db.Expr[Bool]) -> Conflict[D] = Conflict {
+    head: self.head, key: self.key, only: self.only.push(condition.sql()), table: self.table, withs: self.withs,
+  }
   /// `do nothing`: the row that is there stays as it is.
   pub fn do_nothing(self) -> Change[D] = self.doing(t"do nothing")
   /// `do update set`: the row that is there is changed. What was to be inserted is
   /// the table `Customer.as("excluded")`: `c.plan.to_expr(new.plan)`. With
-  /// nothing set it is `do nothing`.
-  pub fn do_update(self, to: Array[db.Assignment]) -> Change[D] =
-    if to.is_empty() { self.do_nothing() } else { self.doing(t"do update set ${assigned(to)}") }
+  /// nothing set it is `do nothing`. A `where` after it says for which rows.
+  pub fn do_update(self, to: Array[db.Assignment]) -> DoUpdate[D] = DoUpdate {
+    change: if to.is_empty() { self.do_nothing() } else { self.doing(t"do update set ${assigned(to)}") },
+    sets: !to.is_empty(),
+  }
   fn doing(self, what: db.Sql) -> Change[D] = Change {
-    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict (${self.key}) ${what}" }),
+    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict (${self.key})${conditions(t" where ", self.only)} ${what}" }),
     wheres: [],
     table: self.table,
     withs: self.withs,
@@ -749,6 +768,24 @@ impl[D, Doing] Unbounded[D, Doing] {
     table: db.join([self.table].concat(self.others), between: t", "),
     withs: self.withs,
   }
+}
+
+impl[D] DoUpdate[D] {
+  /// `do update ... where`: the row that is there is changed only if this holds, of it and of
+  /// what was to be inserted: `where(c.updated_at.lt_expr(new.updated_at))`. Another stays as
+  /// it is, and is not among those counted or returned. Every one given must hold.
+  pub fn where(self, condition: db.Expr[Bool]) -> DoUpdate[D] = if self.sets {
+    let c = self.change
+    DoUpdate { change: Change { head: c.head, wheres: c.wheres.push(condition.sql()), table: c.table, withs: c.withs }, sets: true }
+  } else {
+    self
+  }
+  /// The statement, or `None` for one of no rows.
+  pub fn sql(self) -> Option[db.Sql] = self.change.sql()
+  /// Runs it, and says how many rows it inserted or changed.
+  pub fn run[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = self.change.run(on)
+  /// `returning`: the rows inserted or changed, as they are after it.
+  pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = self.change.returning(of)
 }
 
 impl[D] Change[D] {

@@ -277,6 +277,22 @@ test "an insert of a row that may be there" {
   assert_eq(maybe_written(pg.insert(c).values([row]).on_conflict(c.email).do_nothing().sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
   assert_eq(maybe_written(pg.insert(c).values([row]).on_conflict(c.email).do_update([]).sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
   assert_eq(maybe_written(pg.insert(c).values([]).on_conflict(c.email).do_nothing().sql()), "nothing")
+  // Only some rows: of the index, and of what is updated.
+  let some = pg.insert(c).values([row]).on_conflict(c.email).where(c.plan.is_not_null())
+  assert_eq(maybe_written(some.do_nothing().sql()), "${insert} (email) where ((c.plan is not null)) do nothing [1, 'a@example.com', 'pro']")
+  assert_eq(
+    maybe_written(some.do_update([c.plan.to_expr(new.plan)]).where(c.id.lt_expr(new.id)).where(c.plan.ne("max")).returning(c.id).sql())
+    "${insert} (email) where ((c.plan is not null)) do update set plan = excluded.plan where ((c.id < excluded.id) and (c.plan <> $4)) returning c.id as c0 [1, 'a@example.com', 'pro', 'max']"
+  )
+  // `do nothing` has no condition.
+  assert_eq(maybe_written(pg.insert(c).values([row]).on_conflict(c.email).do_update([]).where(c.id.gt(1)).sql()), "${insert} (email) do nothing [1, 'a@example.com', 'pro']")
+}
+
+test "two columns compared" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let (a, b) = (o.id, c.id)
+  let all = [a.ne_expr(b), a.lt_expr(b), a.le_expr(b), a.gt_expr(b), a.ge_expr(b)]
+  assert_eq(all.map(fn(e: db.Expr[Bool]) -> String { written(e.sql()) }).join(", "), "o.id <> c.id, o.id < c.id, o.id <= c.id, o.id > c.id, o.id >= c.id")
 }
 
 test "a query in a query" {

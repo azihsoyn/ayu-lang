@@ -29,21 +29,27 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
               Some(held) => return personal_error(fx, callee, t, held, s),
               None => {},
             }
-          } else if holds_personal(fx, t, true, Nil) && asks_pii_free(fx, t, app, 0) {
-            return todo("a PII or a Secret where none may be")
+          } else if personal(fx, t).is_some() {
+            // `Query[Customer]` has `Asked` by `impl[T: ToJson + PIIFree]
+            // Asked for Query[T]`: the error is at the program's call,
+            // not in the package of the impl.
+            match asked_by_impl(fx, t, app, 0) {
+              Some((by, held)) => return personal_error(fx, callee, by, held, s),
+              None => {},
+            }
           }
           if tr != "PIIFree" && !implements(fx, t, app) {
-            if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
-              return todo("a value that markup or a test's input cannot be")
-            }
-            match t {
-              TyAdt(a, _) if Some(a) == prelude_type(fx, "Secret") => return todo("a Secret shown"),
-              _ => {},
-            }
             let n = ty_named(fx, t)
             let who = match d.owner {
               Some(o) => "the method '${o.method}'",
               None => "'${d.name}'",
+            }
+            match secret_hint(fx, t) {
+              Some(h) => return wrong(s, "${n} does not implement trait '${tr}', which ${who} needs: ${h}"),
+              None => {},
+            }
+            if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
+              return todo("a value that markup or a test's input cannot be")
             }
             return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}${unmet_hint(fx, app.trait_index, tr, t)}")
           }
@@ -63,59 +69,60 @@ fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match (t, head_of(fx.g.adt
   _ => false,
 }
 
-// Whether the impl by which `t` has that trait may ask `PIIFree` of what is
-// in `t`: `impl[T: ToJson + PIIFree] Asked for Query[T]` does.
-fn asks_pii_free(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Bool {
-  let (head, args) = match (head_of(fx.g.adts, t), t) {
-    (Some(h), TyAdt(_, xs)) => (h, xs),
-    _ => return false,
+// Where the impl by which `t` has the trait of `app` asks `PIIFree` of a
+// type that is not: the type that impl is for, and what it holds
+// (`asked_by_impl` in `src/typeck/personal.rs`). Only where one impl fits.
+fn asked_by_impl(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Option[(Ty, Held)] {
+  let ti = app.trait_index
+  if depth > 8 || !fx.g.traits.at(ti).generics.is_empty() {
+    return None
   }
-  if args == Nil {
-    return false
+  let head = match head_of(fx.g.adts, t) {
+    Some(h) => h,
+    None => return None,
   }
-  if depth > 8 {
-    return true
+  let w = match fx.g.ways.get("${ti} ${head}") {
+    Some(ws) if ws.len() == 1 => ws.at(0),
+    _ => return None,
   }
-  match fx.g.traits.at(app.trait_index).methods.get(0) {
-    None => true,
-    Some(m) => match fx.g.methods.get("${head} ${m.0}") {
-      None => true,
-      Some(found) => found.any(fn(fi: Int) -> Bool {
-        fx.g.sigs.at(fi).bounds.any(fn(b: List[TraitApp]) -> Bool {
-          b.any(fn(asked: TraitApp) -> Bool { fx.g.traits.at(asked.trait_index).name == "PIIFree" || args.any(fn(x: Ty) -> Bool { asks_pii_free(fx, x, asked, depth + 1) }) })
-        })
-      }),
-    },
+  let got = match bind_params(w.self_ty, t, Map.new()) {
+    Some(m) => m,
+    None => return None,
   }
+  var i = 0
+  for traits in w.bounds {
+    match got.get(i) {
+      Some(x) => for b in traits {
+        let found = if fx.g.traits.at(b.trait_index).name == "PIIFree" {
+          personal(fx, x).map(fn(h: Held) -> (Ty, Held) { (t, h) })
+        } else {
+          asked_by_impl(fx, x, b, depth + 1)
+        }
+        if found.is_some() {
+          return found
+        }
+      },
+      None => {},
+    }
+    i = i + 1
+  }
+  None
 }
 
-// Whether `t` holds a `PII` or a `Secret`, at any depth. `seen` are the
-// types whose declarations are being looked at. A type parameter may hold one,
-// unless it is bounded by `PIIFree`: one of the function's, where `outer`.
-fn holds_personal(fx: Fx, t: Ty, outer: Bool, seen: List[Int]) -> Bool = match t {
-  TyParam(j) => outer && !bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { fx.g.traits.at(b.trait_index).name == "PIIFree" }),
-  TyAdt(a, args) => {
-    let def = fx.g.adts.at(a)
-    let hidden_type = Some(a) == prelude_type(fx, "PII") || Some(a) == prelude_type(fx, "Secret")
-    if hidden_type {
-      true
-    } else if def.name == "std/json.Exposed" {
-      false
-    } else if args.any(fn(x: Ty) -> Bool { holds_personal(fx, x, outer, seen) }) {
-      true
-    } else if has_int(seen, a) {
-      false
-    } else {
-      let inside = Cons(a, seen)
-      let held = fn(x: Ty) -> Bool { holds_personal(fx, x, false, inside) }
-      match def.kind {
-        KStruct(fields) => fields.any(fn(f: (String, Ty)) -> Bool { held(f.1) }),
-        KEnum(variants) => variants.any(fn(v: VariantDef) -> Bool { v.fields.any(held) }),
-        _ => false,
-      }
-    }
+// The type arguments of an impl for `pattern`, whose `TyParam(i)` are the
+// impl's, that make it `t`.
+fn bind_params(pattern: Ty, t: Ty, got: Map[Int, Ty]) -> Option[Map[Int, Ty]] = match (pattern, t) {
+  (TyParam(i), _) => match got.get(i) {
+    Some(x) => if x == t { Some(got) } else { None },
+    None => Some(got.insert(i, t)),
   },
-  _ => false,
+  (TyAdt(a, ps), TyAdt(b, ts)) if a == b && ps.len() == ts.len() => ps.zip(ts).fold(Some(got), fn(acc: Option[Map[Int, Ty]], pt: (Ty, Ty)) -> Option[Map[Int, Ty]] {
+    match acc {
+      Some(m) => bind_params(pt.0, pt.1, m),
+      None => None,
+    }
+  }),
+  _ => if pattern == t { Some(got) } else { None },
 }
 
 // Whether `name` is one of a standard package or of a dependency.

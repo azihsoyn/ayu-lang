@@ -799,3 +799,20 @@ test "the operators of Postgres" {
   let days: db.Expr[Int] = pg.value(Date.of(2026, 12, 31)).minus(Date.of(2026, 12, 24))
   assert(written(days.sql()).starts_with("(cast($1 as date) - cast($2 as date))"))
 }
+
+test "grouping sets" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let by = fn(q: pg.Query[db.Main, Int]) -> String { written(q.sql()).split(" group by ").get(1).unwrap_or("") }
+  let of = pg.select(pg.count()).from(o).join(c, o.customer_id.same(c.id))
+  assert_eq(by(of.group_by(pg.grouping_sets(((o.customer_id, c.plan), o.customer_id, ())))), "grouping sets ((o.customer_id, c.plan), o.customer_id, ())")
+  assert_eq(by(of.group_by(pg.rollup((c.plan, o.customer_id)))), "rollup (c.plan, o.customer_id)")
+  assert_eq(by(of.group_by(pg.rollup(((c.plan, c.id), o.id)))), "rollup ((c.plan, c.id), o.id)")
+  assert_eq(by(of.group_by(c.plan).group_by(pg.cube(o.id))), "c.plan, cube (o.id)")
+  assert_eq(by(of.group_by(pg.grouping_sets((pg.rollup((c.plan, c.id)), o.id)))), "grouping sets (rollup (c.plan, c.id), o.id)")
+  assert_eq(by(of.group_by((c.plan, c.id)).group_by(())), "(c.plan, c.id), ()")
+  assert_eq(written(pg.grouping((c.plan, c.id)).sql()), "grouping(c.plan, c.id)")
+  // What has values in it is the one that is selected, in a set too.
+  let size = pg.case().when(o.total.ge(10), then: "big").else("small")
+  let sized = pg.select((size.optional(), pg.count())).from(o).group_by(pg.rollup((size, o.note)))
+  assert(written(sized.sql()).contains(" group by rollup (1, o.note) ["))
+}

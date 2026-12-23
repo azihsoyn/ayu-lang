@@ -26,7 +26,7 @@ struct Parts derives With {
   withs: Array[db.Sql]
   distinct: Option[db.Sql]
   wheres: Array[db.Sql]
-  groups: Array[db.Sql]
+  groups: Array[Grouped]
   havings: Array[db.Sql]
   orders: Array[db.Sql]
   limit: Option[Int]
@@ -186,8 +186,9 @@ impl[D, T] Query[D, T] {
   /// A condition. Every one given must hold.
   pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))
   /// A column to group by, after those given before, or any expression. One that has
-  /// values in it, as a `case` has, is one of those selected.
-  pub fn group_by[V](self, column: db.Expr[V]) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(column.sql())))
+  /// values in it, as a `case` has, is one of those selected. For sums of several kinds in
+  /// one query it is `pg.rollup((c.plan, o.customer_id))`, `pg.cube` or `pg.grouping_sets`.
+  pub fn group_by[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(of.grouping_set(AnySet {}))))
   /// A condition on a group. Every one given must hold.
   pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
   /// What to order by, after what was given before.
@@ -201,7 +202,7 @@ impl[D, T] Query[D, T] {
   fn unpaged(self) -> db.Sql {
     let p = self.parts
     let once = p.distinct.unwrap_or(t"")
-    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", placed_values(self.columns, p.groups), t", ")}${conditions(t" having ", p.havings)}"
+    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups.map(fn(g: Grouped) -> db.Sql { grouped(self.columns, g) }), t", ")}${conditions(t" having ", p.havings)}"
   }
   // Without what is `with` it.
   fn body(self) -> db.Sql {
@@ -498,6 +499,124 @@ impl[D, T: db.Row] Locked[D, T] {
 /// It may run on a pool, as a statement is a transaction.
 impl[D, V] db.In[Locked[D, V]] for db.Expr[V] {
   fn in(self, of: Locked[D, V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} in (${of.sql()})")
+}
+
+// ------------------------------------------------------------- grouping sets
+
+// What a `group by` says between two commas.
+enum Grouped {
+  One(db.Sql)
+  // Several at once: `(a, b)`, and `()` for all rows.
+  Together(Array[db.Sql])
+  // `rollup`, `cube` or `grouping sets`, and what it is of.
+  Of(db.Sql, Array[Grouped])
+}
+
+fn grouped(columns: Array[db.Sql], by: Grouped) -> db.Sql = match by {
+  One(what) => db.join(placed_values(columns, [what]), between: t"")
+  Together(all) => t"(${db.join(placed_values(columns, all), between: t", ")})"
+  Of(word, all) => t"${word} (${db.join(all.map(fn(g: Grouped) -> db.Sql { grouped(columns, g) }), between: t", ")})"
+}
+
+/// Several groupings of one query, for its `group_by`: what `grouping_sets`, `rollup` and
+/// `cube` give.
+///
+/// In the rows of a set, a column that it has not is null. So such a column is selected as
+/// `o.customer_id.optional()`; one that is not is an error when such a row is read.
+pub opaque struct Groupings {
+  of: Grouped
+}
+
+/// `grouping sets`: the rows are put together by each of these, one after the other, as so
+/// many queries would. One is a column, a tuple of two to six, or `()`, which is all rows:
+/// `pg.grouping_sets(((o.customer_id, o.note), o.customer_id, ()))`. There are up to six.
+pub fn grouping_sets[S: GroupingSets[AnySet]](of: S) -> Groupings = Groupings { of: Of(t"grouping sets", of.grouping_sets(AnySet {})) }
+
+/// `rollup`: by all of these, then without the last, and so on until all rows are one:
+/// `pg.rollup((c.plan, o.customer_id))` is each customer of a plan, each plan, and all. A
+/// tuple among them is left out as one.
+pub fn rollup[S: GroupingSets[ColumnSet]](of: S) -> Groupings = Groupings { of: Of(t"rollup", of.grouping_sets(ColumnSet {})) }
+
+/// `cube`: by each choice of these, from all of them to none.
+pub fn cube[S: GroupingSets[ColumnSet]](of: S) -> Groupings = Groupings { of: Of(t"cube", of.grouping_sets(ColumnSet {})) }
+
+/// `grouping`: 1 in a row whose set has not this column, and 0 in the others, where a null is
+/// the column's own. Of a tuple of two to four, it is the number those digits are in binary.
+pub fn grouping[K: Key](of: K) -> db.Expr[Int] = db.expr(t"grouping(${db.join(of.exprs(), between: t", ")})")
+
+/// A set that has columns, as `rollup` and `cube` take it.
+pub struct ColumnSet {}
+
+/// Any set, as `group_by` and `grouping_sets` take it.
+pub struct AnySet {}
+
+/// A column, or a tuple of two to six. In `group_by` and `grouping_sets` also `()`,
+/// `rollup`, `cube` and `grouping_sets`.
+pub trait GroupingSet[K] {
+  /// It, as `group by` has it.
+  fn grouping_set(self, place: K) -> Grouped
+}
+
+impl[K, V] GroupingSet[K] for db.Expr[V] {
+  fn grouping_set(self, _: K) -> Grouped = One(self.sql())
+}
+
+impl GroupingSet[AnySet] for () {
+  fn grouping_set(self, _: AnySet) -> Grouped = Together([])
+}
+
+impl GroupingSet[AnySet] for Groupings {
+  fn grouping_set(self, _: AnySet) -> Grouped = self.of
+}
+
+impl[K, A, B] GroupingSet[K] for (db.Expr[A], db.Expr[B]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql()])
+}
+
+impl[K, A, B, C] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql()])
+}
+
+impl[K, A, B, C, D] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()])
+}
+
+impl[K, A, B, C, D, E] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql()])
+}
+
+impl[K, A, B, C, D, E, F] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E], db.Expr[F]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql(), self.5.sql()])
+}
+
+/// One set, or a tuple of two to six.
+pub trait GroupingSets[K] {
+  /// Each of them.
+  fn grouping_sets(self, place: K) -> Array[Grouped]
+}
+
+impl[K, V] GroupingSets[K] for db.Expr[V] {
+  fn grouping_sets(self, _: K) -> Array[Grouped] = [One(self.sql())]
+}
+
+impl[K, A: GroupingSet[K], B: GroupingSet[K]] GroupingSets[K] for (A, B) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place)]
+}
+
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K]] GroupingSets[K] for (A, B, C) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place)]
+}
+
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K]] GroupingSets[K] for (A, B, C, D) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place)]
+}
+
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place)]
+}
+
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K], F: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E, F) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place), self.5.grouping_set(place)]
 }
 
 // ----------------------------------------------------------------- changes

@@ -14,6 +14,7 @@
 15	area(cast(null as box))	float8
 15	area(cast(null as circle))	float8
 15	area(cast(null as path))	float8
+15	array_agg(cast(null as text))	text[]
 15	array_append(cast(null as text[]), cast(null as text))	text[]
 15	array_dims(cast(null as text[]))	text
 15	array_length(cast(null as text[]), cast(cast(null as int8) as integer))	int4
@@ -89,6 +90,8 @@
 15	circle(cast(null as polygon))	circle
 15	circle(cast(null as point), cast(null as float8))	circle
 15	clock_timestamp()	timestamptz
+15	concat(cast(null as text))	text
+15	concat_ws(cast(null as text), cast(null as text))	text
 15	convert(cast(null as bytea), cast(null as text), cast(null as text))	bytea
 15	convert_from(cast(null as bytea), cast(null as text))	text
 15	convert_to(cast(null as text), cast(null as text))	bytea
@@ -155,11 +158,20 @@
 15	first_value(cast(null as text)) over ()	text
 15	floor(cast(null as numeric))	numeric
 15	floor(cast(null as float8))	float8
-15	format(cast(null as text))	text
+15	format(cast(null as text), cast(null as text))	text
 18	gamma(cast(null as float8))	float8
 15	gcd(cast(null as numeric), cast(null as numeric))	numeric
 15	gcd(cast(null as int8), cast(null as int8))	int8
 15	gen_random_uuid()	uuid
+15	generate_series(cast(null as numeric), cast(null as numeric))	numeric
+15	generate_series(cast(null as int8), cast(null as int8))	int8
+15	generate_series(cast(null as timestamp), cast(null as timestamp), cast(null as interval))	timestamp
+15	generate_series(cast(null as numeric), cast(null as numeric), cast(null as numeric))	numeric
+15	generate_series(cast(null as int8), cast(null as int8), cast(null as int8))	int8
+15	generate_series(cast(null as timestamptz), cast(null as timestamptz), cast(null as interval))	timestamptz
+16	generate_series(cast(null as timestamptz), cast(null as timestamptz), cast(null as interval), cast(null as text))	timestamptz
+15	generate_subscripts(cast(null as text[]), cast(cast(null as int8) as integer))	int4
+15	generate_subscripts(cast(null as text[]), cast(cast(null as int8) as integer), cast(null as bool))	int4
 15	get_bit(cast(null as bit), cast(cast(null as int8) as integer))	int4
 15	get_bit(cast(null as bytea), cast(cast(null as int8) as integer))	int4
 15	get_byte(cast(null as bytea), cast(cast(null as int8) as integer))	int4
@@ -204,31 +216,55 @@
 15	isvertical(cast(null as point), cast(null as point))	bool
 15	json_agg(cast(null as text))	json
 16	json_agg_strict(cast(null as text))	json
+15	json_array_elements(cast(cast(null as jsonb) as json))	json
+15	json_array_elements_text(cast(cast(null as jsonb) as json))	text
 15	json_array_length(cast(cast(null as jsonb) as json))	int4
-15	json_build_array()	json
-15	json_build_object()	json
+15	json_build_array(cast(null as text))	json
+15	json_build_object(cast(null as text))	json
+15	(select r.key from json_each(cast(cast(null as jsonb) as json)) as r limit 0)	text
+15	(select r.value from json_each(cast(cast(null as jsonb) as json)) as r limit 0)	json
+15	(select r.key from json_each_text(cast(cast(null as jsonb) as json)) as r limit 0)	text
+15	(select r.value from json_each_text(cast(cast(null as jsonb) as json)) as r limit 0)	text
 15	json_object(cast(null as text[]))	json
 15	json_object(cast(null as text[]), cast(null as text[]))	json
+15	json_object_agg(cast(null as text), cast(null as text))	json
+16	json_object_agg_strict(cast(null as text), cast(null as text))	json
+16	json_object_agg_unique(cast(null as text), cast(null as text))	json
+16	json_object_agg_unique_strict(cast(null as text), cast(null as text))	json
+15	json_object_keys(cast(cast(null as jsonb) as json))	text
 18	json_strip_nulls(cast(cast(null as jsonb) as json), cast(null as bool))	json
 15	json_to_tsvector(cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
 15	json_to_tsvector(cast(null as regconfig), cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
 15	json_typeof(cast(cast(null as jsonb) as json))	text
 15	jsonb_agg(cast(null as text))	jsonb
 16	jsonb_agg_strict(cast(null as text))	jsonb
+15	jsonb_array_elements(cast(null as jsonb))	jsonb
+15	jsonb_array_elements_text(cast(null as jsonb))	text
 15	jsonb_array_length(cast(null as jsonb))	int4
-15	jsonb_build_array()	jsonb
-15	jsonb_build_object()	jsonb
+15	jsonb_build_array(cast(null as text))	jsonb
+15	jsonb_build_object(cast(null as text))	jsonb
+15	(select r.key from jsonb_each(cast(null as jsonb)) as r limit 0)	text
+15	(select r.value from jsonb_each(cast(null as jsonb)) as r limit 0)	jsonb
+15	(select r.key from jsonb_each_text(cast(null as jsonb)) as r limit 0)	text
+15	(select r.value from jsonb_each_text(cast(null as jsonb)) as r limit 0)	text
 15	jsonb_insert(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_object(cast(null as text[]))	jsonb
 15	jsonb_object(cast(null as text[]), cast(null as text[]))	jsonb
+15	jsonb_object_agg(cast(null as text), cast(null as text))	jsonb
+16	jsonb_object_agg_strict(cast(null as text), cast(null as text))	jsonb
+16	jsonb_object_agg_unique(cast(null as text), cast(null as text))	jsonb
+16	jsonb_object_agg_unique_strict(cast(null as text), cast(null as text))	jsonb
+15	jsonb_object_keys(cast(null as jsonb))	text
 15	jsonb_path_exists(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
 15	jsonb_path_exists_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
 15	jsonb_path_match(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
 15	jsonb_path_match_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	bool
+15	jsonb_path_query(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_path_query_array(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_path_query_array_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_path_query_first(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_path_query_first_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
+15	jsonb_path_query_tz(cast(null as jsonb), cast(null as jsonpath), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_pretty(cast(null as jsonb))	text
 15	jsonb_set(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool))	jsonb
 15	jsonb_set_lax(cast(null as jsonb), cast(null as text[]), cast(null as jsonb), cast(null as bool), cast(null as text))	jsonb
@@ -327,6 +363,8 @@
 15	npoints(cast(null as polygon))	int4
 15	nth_value(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
 15	ntile(cast(cast(null as int8) as integer)) over ()	int4
+15	num_nonnulls(cast(null as text))	int4
+15	num_nulls(cast(null as text))	int4
 15	numnode(cast(null as tsquery))	int4
 15	numrange_subdiff(cast(null as numeric), cast(null as numeric))	float8
 15	octet_length(cast(null as bit))	int4
@@ -403,12 +441,16 @@
 15	regexp_like(cast(null as text), cast(null as text), cast(null as text))	bool
 15	regexp_match(cast(null as text), cast(null as text))	text[]
 15	regexp_match(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	regexp_matches(cast(null as text), cast(null as text))	text[]
+15	regexp_matches(cast(null as text), cast(null as text), cast(null as text))	text[]
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text))	text
 15	regexp_split_to_array(cast(null as text), cast(null as text))	text[]
 15	regexp_split_to_array(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	regexp_split_to_table(cast(null as text), cast(null as text))	text
+15	regexp_split_to_table(cast(null as text), cast(null as text), cast(null as text))	text
 15	regexp_substr(cast(null as text), cast(null as text))	text
 15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
 15	regexp_substr(cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
@@ -479,6 +521,8 @@
 15	string_agg(cast(null as text), cast(null as text))	text
 15	string_to_array(cast(null as text), cast(null as text))	text[]
 15	string_to_array(cast(null as text), cast(null as text), cast(null as text))	text[]
+15	string_to_table(cast(null as text), cast(null as text))	text
+15	string_to_table(cast(null as text), cast(null as text), cast(null as text))	text
 15	strip(cast(null as tsvector))	tsvector
 15	strpos(cast(null as text), cast(null as text))	int4
 15	substr(cast(null as bytea), cast(cast(null as int8) as integer))	bytea
@@ -555,6 +599,8 @@
 15	ts_headline(cast(null as jsonb), cast(null as tsquery), cast(null as text))	jsonb
 15	ts_headline(cast(null as regconfig), cast(null as text), cast(null as tsquery), cast(null as text))	text
 15	ts_headline(cast(null as regconfig), cast(null as jsonb), cast(null as tsquery), cast(null as text))	jsonb
+15	(select r.tokid from ts_parse(cast(null as text), cast(null as text)) as r limit 0)	int4
+15	(select r.token from ts_parse(cast(null as text), cast(null as text)) as r limit 0)	text
 15	ts_rank(cast(null as tsvector), cast(null as tsquery))	float4
 15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery))	float4
 15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
@@ -572,6 +618,7 @@
 17	unicode_assigned(cast(null as text))	bool
 17	unicode_version()	text
 15	unistr(cast(null as text))	text
+15	unnest(cast(null as text[]))	text
 15	upper(cast(null as text))	text
 17	uuid_extract_timestamp(cast(null as uuid))	timestamptz
 17	uuid_extract_version(cast(null as uuid))	int2
@@ -649,6 +696,9 @@
 15	(cast(null as time) - cast(null as interval))	time
 15	(cast(null as timestamp) - cast(null as timestamp))	interval
 15	(cast(null as timestamp) - cast(null as interval))	timestamp
+15	(cast(null as float8) / cast(null as float8))	float8
+15	(cast(null as int8) / cast(null as int8))	int8
+15	(cast(null as numeric) / cast(null as numeric))	numeric
 15	(cast(null as text[]) || cast(null as text[]))	text[]
 15	(cast(null as text) || cast(null as text))	text
 15	(cast(null as bytea) || cast(null as bytea))	bytea

@@ -73,7 +73,7 @@ fn of_text(t: String) -> String = match t {
 // take what this package has no type for.
 fn by_hand(name: String) -> Option[String] = match name {
   "bit" | "current_user" | "extract" | "interval" | "normalize" | "position" | "session_user" | "system_user" | "time" | "timestamp" | "xmlexists" => Some("SQL has syntax of its own for it")
-  "json_populate_record" | "jsonb_populate_record" | "jsonb_populate_record_valid" => Some("takes the type of a row")
+  "json_populate_recordset" | "jsonb_populate_recordset" | "json_to_recordset" | "jsonb_to_recordset" | "json_populate_record" | "jsonb_populate_record" | "jsonb_populate_record_valid" => Some("takes the type of a row")
   _ => None
 }
 
@@ -82,8 +82,24 @@ fn by_hand(name: String) -> Option[String] = match name {
 fn may_be_null(name: String) -> Bool = match name {
   "area" | "array_dims" | "array_length" | "array_lower" | "array_ndims" | "array_upper" => true
   "jsonb_path_match" | "jsonb_path_match_tz" | "jsonb_path_query_first" | "jsonb_path_query_first_tz" => true
-  "regexp_match" | "regexp_substr" | "to_char" | "to_number" | "to_regtypemod" | "uuid_extract_timestamp" => true
+  "json_array_elements_text" | "jsonb_array_elements_text" | "regexp_match" | "regexp_substr" | "to_char" | "to_number" | "to_regtypemod" | "uuid_extract_timestamp" => true
   _ => false
+}
+
+// The columns that a function's rows have: `{jsonb,text,jsonb}` with the names
+// `{from_json,key,value}` and the ways `{i,o,o}`.
+fn columns_given(p: catalog.Row) -> Array[(String, String)] {
+  let list = fn(of: String) -> Array[String] { p.at(of).replace("{", "").replace("}", "").split(",") }
+  list("proargnames").zip(list("proallargtypes")).zip(list("proargmodes"))
+    .filter(fn(c: ((String, String), String)) -> Bool { c.1 != "i" })
+    .map(fn(c: ((String, String), String)) -> (String, String) { c.0 })
+}
+
+// Why a function whose rows have several columns is not written, if it is not.
+fn several_columns(p: catalog.Row) -> Option[String] {
+  let columns = columns_given(p)
+  let unknown = p.words("proargtypes").concat(columns.map(fn(c: (String, String)) -> String { c.1 })).find(fn(t: String) -> Bool { ayu_type(t).is_none() })
+  if columns.is_empty() || p.at("proargmodes") == "" { Some("gives rows of no known columns") } else if p.at("proname") == "unnest" { Some("gives rows of several columns, beside one of values") } else if p.at("proname") == "ts_stat" { Some("takes a query as a text") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
 }
 
 // Functions that serve the server, an index or a type, not a person's query.
@@ -119,6 +135,7 @@ fn named_operators() -> Array[Named] = [
   Named { name: "matches_query", sign: "@@", right: None, gives: Truth, more: ["`pg.to_tsvector(o.note).matches_query(pg.websearch_to_tsquery(typed))`."] }
   Named { name: "plus", sign: "+", right: None, gives: Value, more: ["Of a date or a time and an interval. Two numbers are `a + b`."] }
   Named { name: "minus", sign: "-", right: None, gives: Value, more: ["Of a date or a time and an interval, or of two of a kind: two dates give the days between,", "and two times an interval. Two numbers are `a - b`."] }
+  Named { name: "divided_by", sign: "/", right: None, gives: Value, more: ["Of two whole numbers it is a whole number, without the rest: `cast` one, and the other, for a", "fraction. Of a zero it is the database's error."] }
   Named { name: "concat", sign: "||", right: None, gives: Value, more: ["One after the other: texts, arrays, and JSON. Of two objects it is one with the fields of", "both, the second's where both have one."] }
   Named { name: "within", sign: "<<", right: None, gives: Truth, more: [] }
   Named { name: "within_or_same", sign: "<<=", right: None, gives: Truth, more: [] }
@@ -154,6 +171,7 @@ fn is_meant(name: String, o: Operator) -> Bool {
   match name {
     "contains" | "contained_by" | "overlaps" => o.result == "bool" && o.left == o.right && o.left != "tsquery"
     "plus" | "minus" => of_time.contains(o.left) && of_time.contains(o.right)
+    "divided_by" => o.left == o.right && ["int8", "float8", "numeric"].contains(o.left)
     "without" => o.left == "jsonb"
     "concat" => o.left == o.right
     "within" | "within_or_same" => o.left == "inet"
@@ -176,6 +194,10 @@ struct Function {
   direct: Option[Int]
   // Whether it is only for a window.
   window: Bool
+  // The columns of the rows it gives, where they are several.
+  columns: Array[(String, String)]
+  // Whether it takes any number of arguments of any type, after those listed.
+  many: Bool
   // Why it cannot be written, if it cannot.
   left: Option[String]
 }
@@ -211,7 +233,7 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
     let unknown = types.find(fn(t: String) -> Bool { ayu_type(t).is_none() })
     let left = match by_hand(name) {
       Some(why) => Some(why)
-      None => if p.at("prokind") == "a" && supposed.contains(name) { Some("asks where a row that is not there would be") } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if p.at("proretset") == "t" { Some("gives rows") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
+      None => if p.at("prokind") == "a" && supposed.contains(name) { Some("asks where a row that is not there would be") } else if p.at("provariadic") == "any" && name != "satisfies_hash_partition" { None } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if name == "array_agg" && p.at("proargtypes") == "anyarray" { Some("puts arrays together, beside one of values") } else if p.at("prokind") == "a" && p.at("proargtypes") == "any any" { None } else if p.at("proretset") == "t" && p.at("prorettype") == "record" { several_columns(p) } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
     }
     Function {
       name: name,
@@ -222,6 +244,8 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
       strict: p.at("proisstrict") != "f",
       direct: within.find(fn(w: (String, Int)) -> Bool { w.0 == name }).map(fn(w: (String, Int)) -> Int { w.1 }),
       window: p.at("prokind") == "w",
+      columns: if p.at("proretset") == "t" && p.at("prorettype") == "record" { columns_given(p) } else { [] },
+      many: p.at("provariadic") == "any",
       left: left,
     }
   })
@@ -452,7 +476,9 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
     "[${(0..count_of(of)).to_list().to_array().map(fn(i: Int) -> String { "\"${cast_at(of, i).unwrap_or("")}\"" }).join(", ")}]"
   })
   let names = places.map(fn(i: Int) -> String { letter(i) }).join(", ")
-  let parts = places.map(fn(i: Int) -> String { "${letter(i)}.part()" }).join(", ")
+  // Postgres has no first choice among the types of this one, so each value says its own.
+  let says = name == "generate_series"
+  let parts = places.map(fn(i: Int) -> String { if says { "${letter(i)}.part().map(fn(_) { ${letter(i)}.typed() })" } else { "${letter(i)}.part()" } }).join(", ")
   [
     takes(name, all, 1)
     "pub trait ${trait_name}[${others.push("R").join(", ")}] {}"
@@ -525,6 +551,95 @@ fn written_within(name: String, of: Array[Function], since: Int, oldest: Int) ->
     "  pub fn within_group[V: Nul[U, Never, N], U${if any { "" } else { ": Of${kind}[R]" }}, N${if any { "" } else { ", R" }}](self, column: db.Expr[V]) -> db.Expr[Option[${if any { "U" } else { "R" }}]] = db.expr(t\"${within_sql(name, hole("self.args"), hole("column.sql()"))}\")"
     "}"
   ]).join("\n")
+}
+
+// ---------------------------------------------------- rows, and any arguments
+
+// What is given where only the count and the place matter.
+fn nulls_of(f: Function) -> Array[String] = f.args.map(fn(t: String) -> String { if t == "any" { "cast(null as text)" } else { "cast(null as ${sent(t)})" } })
+
+// A function whose rows have several columns. It is a table by `as`, and no expression.
+fn written_columns(f: Function) -> String {
+  let kind = type_name(f.name)
+  let n = f.args.len()
+  let places = (0..n).to_list().to_array()
+  let bounds = f.shape().enumerate().map(fn(s: (Int, String)) -> String { "V${s.0 + 1}: Nul[${s.1}, Never, ${after(s.0)}]" })
+  let generics = given_types(n).concat(bounds).concat(places.map(after)).join(", ")
+  let takes = places.map(fn(i: Int) -> String { "${letter(i)}: ${letter(i).to_upper()}" }).join(", ")
+  let args = passed([f], places.map(fn(i: Int) -> String { hole("${letter(i)}.arg()") }))
+  let names = f.columns.map(fn(c: (String, String)) -> String { "`${c.0}`" }).join(", ")
+  let type_of = fn(c: (String, String)) -> String {
+    let t = ayu_type(c.1).unwrap_or("?")
+    // JSON's `null` is null as a text.
+    if f.name.ends_with("_each_text") && c.0 == "value" { "Option[${t}]" } else { t }
+  }
+  [
+    "/// `${f.name}`: ${f.about}. Its rows are a table by `as`, whose columns are ${names}."
+    "pub fn ${f.name}[${generics}](${takes}) -> ${kind} = ${kind} { call: t\"${call(f.name, args)}\" }"
+    ""
+    "/// A call of `${f.name}`."
+    "pub opaque struct ${kind} {"
+    "  call: db.Sql"
+    "}"
+    ""
+    "/// The rows of `${f.name}` in a statement."
+    "pub struct ${kind}Columns[D] {"
+    "  /// The call, and what the statement calls its rows."
+    "  called: db.Sql"
+    "  /// Which database it is asked of, and nothing else."
+    "  of: Array[D]"
+  ].concat(f.columns.map(fn(c: (String, String)) -> String { "  /// The column `${c.0}`.\n  ${c.0}: db.Expr[${type_of(c)}]" })).concat([
+    "}"
+    ""
+    "impl ${kind} {"
+    "  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it."
+    "  pub fn as[D](self, alias: String) -> ${kind}Columns[D] = ${kind}Columns {"
+    "    called: t\"${hole("self.call")} as ${hole("db.ident(alias)")}\","
+    "    of: [],"
+  ]).concat(f.columns.map(fn(c: (String, String)) -> String { "    ${c.0}: db.expr(t\"${hole("db.ident(alias)")}.${hole("db.ident(\"${c.0}\")")}\")," })).concat([
+    "  }"
+    "}"
+    ""
+    "impl[D] db.Source[D] for ${kind}Columns[D] {"
+    "  fn source(self) -> db.Sql = self.called"
+    "}"
+  ]).join("\n")
+}
+
+fn checked_columns(f: Function, since: Int) -> String = f.columns.map(fn(c: (String, String)) -> String {
+  "${since}\t(select r.${c.0} from ${call(f.name, passed([f], nulls_of(f)))} as r limit 0)\t${of_text(c.1)}"
+}).join("\n")
+
+// A function of any number of arguments: those it names, and then a tuple of the others.
+fn written_many(f: Function) -> String {
+  let own = f.args.filter(fn(t: String) -> Bool { t != "any" })
+  let n = own.len()
+  let last = letter(n)
+  let places = (0..n).to_list().to_array()
+  let bounds = own.enumerate().map(fn(t: (Int, String)) -> String { "V${t.0 + 1}: Nul[${ayu_type(t.1).unwrap_or("?")}, ${after(t.0 - 1)}, ${after(t.0)}]" })
+  let names = places.map(fn(i: Int) -> String { if i == n - 1 { "${after(i)}: Done[${f.gives()}, Out]" } else { after(i) } })
+  let generics = given_types(n).push("${last.to_upper()}: Many").concat(bounds).concat(names).concat(if n > 0 { ["Out"] } else { [] }).join(", ")
+  let takes = places.push(n).map(fn(i: Int) -> String { "${letter(i)}: ${letter(i).to_upper()}" }).join(", ")
+  let others = if n > 0 { "[t\"\"].concat(${last}.many())" } else { "${last}.many()" }
+  let args = places.map(fn(i: Int) -> String { hole("${letter(i)}.arg()") }).join(", ") + hole("db.join(${others}, between: t\", \")")
+  "/// `${f.name}`: ${f.about}. ${if n > 0 { "Its last argument" } else { "It" }} is one, or a tuple of several, of any types (`Many`).\npub fn ${f.name}[${generics}](${takes}) -> db.Expr[${if n > 0 { "Out" } else { f.gives() }}] = db.expr(t\"${f.name}(${args})\")"
+}
+
+fn checked_call(f: Function, since: Int) -> String = "${since}\t${call(f.name, nulls_of(f).join(", "))}\t${of_text(f.result)}"
+
+// An aggregate of a name and a value, each of any type.
+fn written_pairs(f: Function, since: Int, oldest: Int) -> String =
+  "/// `${f.name}`${if since > oldest { ", since Postgres ${since}" } else { "" }}: ${f.about}.\npub fn ${f.name}[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[${f.gives()}]] = db.aggregate(t\"${f.name}\", t\"${hole("a.typed()")}, ${hole("b.typed()")}\")"
+
+// The arguments of a function that takes any.
+fn many(sent: Array[String]) -> String {
+  let tuples = [2, 3, 4, 5, 6].map(fn(n: Int) -> String {
+    let places = (0..n).to_list().to_array()
+    "impl[${places.map(fn(i: Int) -> String { "${letter(i).to_upper()}: Many" }).join(", ")}] Many for (${places.map(fn(i: Int) -> String { letter(i).to_upper() }).join(", ")}) { fn many(self) -> Array[db.Sql] = ${places.map(fn(i: Int) -> String { if i == 0 { "self.0.many()" } else { ".concat(self.${i}.many())" } }).join("")} }"
+  })
+  ["/// One argument, or a tuple of two to six, of any types, or `()` for none. A tuple in it is as if its own", "/// were there, so names and values can be pairs: `((\"id\", o.id), (\"total\", o.total))`.", "pub trait Many {", "  /// Each, with its type.", "  fn many(self) -> Array[db.Sql]", "}", "impl Many for () { fn many(self) -> Array[db.Sql] = [] }", "impl[V] Many for db.Expr[V] { fn many(self) -> Array[db.Sql] = [self.sql()] }"]
+    .concat(sent.map(fn(t: String) -> String { "impl Many for ${t} { fn many(self) -> Array[db.Sql] = [self.typed()] }" }))
+    .concat(tuples).push("").join("\n")
 }
 
 // ----------------------------------------------------------- only for a window
@@ -811,7 +926,7 @@ fn base() -> String {
     "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}"
   })
   let never = all.map(fn(t: String) -> String { "impl[N] Nul[${t}, N, N] for ${t} {}" })
-  head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).push(operands(sent)).join("\n")
+  head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).push(operands(sent)).push(many(sent)).join("\n")
 }
 
 // `Args2`: what a function of one or two arguments takes, with the types of both.
@@ -899,7 +1014,10 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
     let all = by_name.get_or(name, [])
     let within = all.any(fn(f: Function) -> Bool { f.direct.is_some() })
     let window = all.any(fn(f: Function) -> Bool { f.window })
-    let (forms, left) = if window {
+    let whole = all.find(fn(f: Function) -> Bool { f.left.is_none() && (f.many || !f.columns.is_empty() || f.args == ["any", "any"]) })
+    let (forms, left) = if whole.is_some() {
+      ([], all.filter(fn(f: Function) -> Bool { f.left.is_some() }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("")) }))
+    } else if window {
       let others = all.filter(fn(f: Function) -> Bool { !f.window }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("is beside one of a window")) })
       ([all.filter(fn(f: Function) -> Bool { f.window })], others)
     } else if within {
@@ -912,6 +1030,22 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
       eprint("left out: ${l.0.signature()}: ${l.1}")
     }
     let of_version = fn(f: Function) -> Int { first.get_or(f.signature(), 0) }
+    match whole {
+      Some(f) => {
+        let v = of_version(f)
+        count = count + 1
+        parts = parts.push(if check {
+          if f.columns.is_empty() { checked_call(f, v) } else { checked_columns(f, v) }
+        } else if !f.columns.is_empty() {
+          written_columns(f) + "\n"
+        } else if f.many {
+          written_many(f) + "\n"
+        } else {
+          written_pairs(f, v, oldest) + "\n"
+        })
+      }
+      None => {}
+    }
     if check {
       parts = parts.concat(forms.map(fn(of: Array[Function]) -> String { if window { of.map(fn(f: Function) -> String { checked_window(f, of_version(f)) }).join("\n") } else if within { checked_within(name, of, of_version).join("\n") } else { checked(name, of, of_version) } }))
     } else if !forms.is_empty() {

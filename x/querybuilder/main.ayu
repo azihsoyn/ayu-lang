@@ -877,3 +877,19 @@ test "functions that give rows, and those of any arguments" {
   assert_eq(written(pg.array_agg(o.total).order_by(o.id.desc()).sql()), "array_agg(o.total order by o.id desc)")
   assert_eq(written(o.total.divided_by(2).sql()), "(o.total / cast($1 as bigint)) [2]")
 }
+
+test "ranges" {
+  let o = Order.as("o")
+  let (from, to) = (Date.of(2026, 1, 1), Date.of(2026, 2, 1))
+  let days = pg.daterange((from, to))
+  assert_eq(written(days.sql()), "daterange(cast($1 as date), cast($2 as date)) ['2026-01-01', '2026-02-01']")
+  let end: Option[Date] = None
+  assert_eq(written(pg.upper_inf(pg.daterange((from, end))).sql()), "upper_inf(daterange(cast($1 as date), cast($2 as date))) ['2026-01-01', null]")
+  let first: db.Expr[Option[Date]] = pg.lower(days)
+  // One `Option`, also of a range that may be null itself.
+  let last: db.Expr[Option[Date]] = pg.upper(pg.range_agg(days))
+  assert_eq(written(first.sql()).split("(").get(0), Some("lower"))
+  assert_eq(written(last.sql()).split("(").get(1), Some("range_agg"))
+  assert_eq(written(pg.int8range((o.id, 9)).contains(o.total).sql()), "int8range(o.id, $1) @> o.total [9]")
+  assert_eq(written(pg.int8range((o.id, 9)).overlaps(pg.int8range((1, 2, "[]"))).sql()), "int8range(o.id, $1) && int8range($2, $3, $4) [9, 1, 2, '[]']")
+}

@@ -536,6 +536,18 @@ others; `as_with_ordinality` adds which row each is, `tag.ordinality`. The rows 
 `pg.jsonb_each(p.data)` have a `key` and a `value`. A function of any number of arguments
 takes a tuple, whose pairs may be tuples: `pg.jsonb_build_object((("id", o.id), ("note", o.note)))`.
 
+**Ranges** are `pg.Range[Date]` for a `daterange`, and so for the others. They stay in the
+database: a table with such a column has no `Row`, and `pg.lower` and `pg.upper` read the ends,
+`None` where there is none. `Range[Int]` is an `int8range`; an `int4range` is not there.
+
+```ayu fragment
+pg.select(s.id).from(s).where(s.during.overlaps(pg.daterange((from, to))))
+```
+
+`contains`, `contained_by`, `left_of`, `right_of`, `not_left_of`, `not_right_of`, `adjacent_to`,
+`plus`, `minus` and `intersection` are their operators, and `pg.range_agg(s.during)` is a
+`pg.Multirange[Date]`.
+
 **Seldom needed**, and there as SQL has them: `group_by_distinct`, `limit_with_ties(n)`
 (`fetch first ... with ties`), `pg.with_materialized(spent)` and `with_not_materialized`,
 `from(pg.tablesample_bernoulli(o, 1.0))` and `tablesample_system`, and of an insert
@@ -561,7 +573,7 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: other databases' packages, and what is of Postgres's ranges. There is no `extract`:
+Not there yet: other databases' packages. There is no `extract`:
 `pg.date_part("year", o.at)` gives the same as a `Float`.
 
 ## pggen

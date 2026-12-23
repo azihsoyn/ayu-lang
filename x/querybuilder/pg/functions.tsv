@@ -10,34 +10,34 @@
 15	age(cast(null as timestamptz))	interval
 15	age(cast(null as timestamp), cast(null as timestamp))	interval
 15	age(cast(null as timestamptz), cast(null as timestamptz))	interval
-16	any_value(cast(null as text))	text
+16	any_value(cast(null as int8))	int8
 15	area(cast(null as box))	float8
 15	area(cast(null as circle))	float8
 15	area(cast(null as path))	float8
-15	array_agg(cast(null as text))	text[]
-15	array_append(cast(null as text[]), cast(null as text))	text[]
-15	array_dims(cast(null as text[]))	text
-15	array_length(cast(null as text[]), cast(cast(null as int8) as integer))	int4
-15	array_lower(cast(null as text[]), cast(cast(null as int8) as integer))	int4
-15	array_ndims(cast(null as text[]))	int4
-15	array_position(cast(null as text[]), cast(null as text))	int4
-15	array_position(cast(null as text[]), cast(null as text), cast(cast(null as int8) as integer))	int4
-15	array_positions(cast(null as text[]), cast(null as text))	int4[]
-15	array_prepend(cast(null as text), cast(null as text[]))	text[]
-15	array_remove(cast(null as text[]), cast(null as text))	text[]
-15	array_replace(cast(null as text[]), cast(null as text), cast(null as text))	text[]
-18	array_reverse(cast(null as text[]))	text[]
-16	array_sample(cast(null as text[]), cast(cast(null as int8) as integer))	text[]
-16	array_shuffle(cast(null as text[]))	text[]
-18	array_sort(cast(null as text[]))	text[]
-18	array_sort(cast(null as text[]), cast(null as bool))	text[]
-18	array_sort(cast(null as text[]), cast(null as bool), cast(null as bool))	text[]
-15	array_to_json(cast(null as text[]))	json
-15	array_to_json(cast(null as text[]), cast(null as bool))	json
-15	array_to_string(cast(null as text[]), cast(null as text))	text
-15	array_to_string(cast(null as text[]), cast(null as text), cast(null as text))	text
+15	array_agg(cast(null as int8))	int8[]
+15	array_append(cast(null as int8[]), cast(null as int8))	int8[]
+15	array_dims(cast(null as int8[]))	text
+15	array_length(cast(null as int8[]), cast(cast(null as int8) as integer))	int4
+15	array_lower(cast(null as int8[]), cast(cast(null as int8) as integer))	int4
+15	array_ndims(cast(null as int8[]))	int4
+15	array_position(cast(null as int8[]), cast(null as int8))	int4
+15	array_position(cast(null as int8[]), cast(null as int8), cast(cast(null as int8) as integer))	int4
+15	array_positions(cast(null as int8[]), cast(null as int8))	int4[]
+15	array_prepend(cast(null as int8), cast(null as int8[]))	int8[]
+15	array_remove(cast(null as int8[]), cast(null as int8))	int8[]
+15	array_replace(cast(null as int8[]), cast(null as int8), cast(null as int8))	int8[]
+18	array_reverse(cast(null as int8[]))	int8[]
+16	array_sample(cast(null as int8[]), cast(cast(null as int8) as integer))	int8[]
+16	array_shuffle(cast(null as int8[]))	int8[]
+18	array_sort(cast(null as int8[]))	int8[]
+18	array_sort(cast(null as int8[]), cast(null as bool))	int8[]
+18	array_sort(cast(null as int8[]), cast(null as bool), cast(null as bool))	int8[]
+15	array_to_json(cast(null as int8[]))	json
+15	array_to_json(cast(null as int8[]), cast(null as bool))	json
+15	array_to_string(cast(null as int8[]), cast(null as text))	text
+15	array_to_string(cast(null as int8[]), cast(null as text), cast(null as text))	text
 15	array_to_tsvector(cast(null as text[]))	tsvector
-15	array_upper(cast(null as text[]), cast(cast(null as int8) as integer))	int4
+15	array_upper(cast(null as int8[]), cast(cast(null as int8) as integer))	int4
 15	ascii(cast(null as text))	int4
 15	asin(cast(null as float8))	float8
 15	asind(cast(null as float8))	float8
@@ -72,7 +72,7 @@
 18	bytea(cast(null as int8))	bytea
 15	byteacmp(cast(null as bytea), cast(null as bytea))	int4
 15	byteasend(cast(null as bytea))	bytea
-15	cardinality(cast(null as text[]))	int4
+15	cardinality(cast(null as int8[]))	int4
 18	casefold(cast(null as text))	text
 15	cash_words(cast(null as money))	text
 15	cashlarger(cast(null as money), cast(null as money))	money
@@ -135,6 +135,10 @@
 15	date_trunc(cast(null as text), cast(null as interval))	interval
 15	date_trunc(cast(null as text), cast(null as timestamptz))	timestamptz
 15	date_trunc(cast(null as text), cast(null as timestamptz), cast(null as text))	timestamptz
+15	datemultirange(cast(null as daterange))	datemultirange
+15	daterange(cast(null as date), cast(null as date))	daterange
+15	daterange(cast(null as date), cast(null as date), '[)')	daterange
+15	daterange_canonical(cast(null as daterange))	daterange
 15	daterange_subdiff(cast(null as date), cast(null as date))	float8
 15	decode(cast(null as text), cast(null as text))	bytea
 15	degrees(cast(null as float8))	float8
@@ -155,7 +159,7 @@
 15	exp(cast(null as float8))	float8
 15	factorial(cast(null as int8))	numeric
 15	family(cast(null as inet))	int4
-15	first_value(cast(null as text)) over ()	text
+15	first_value(cast(null as int8)) over ()	int8
 15	floor(cast(null as numeric))	numeric
 15	floor(cast(null as float8))	float8
 15	format(cast(null as text), cast(null as text))	text
@@ -170,8 +174,8 @@
 15	generate_series(cast(null as int8), cast(null as int8), cast(null as int8))	int8
 15	generate_series(cast(null as timestamptz), cast(null as timestamptz), cast(null as interval))	timestamptz
 16	generate_series(cast(null as timestamptz), cast(null as timestamptz), cast(null as interval), cast(null as text))	timestamptz
-15	generate_subscripts(cast(null as text[]), cast(cast(null as int8) as integer))	int4
-15	generate_subscripts(cast(null as text[]), cast(cast(null as int8) as integer), cast(null as bool))	int4
+15	generate_subscripts(cast(null as int8[]), cast(cast(null as int8) as integer))	int4
+15	generate_subscripts(cast(null as int8[]), cast(cast(null as int8) as integer), cast(null as bool))	int4
 15	get_bit(cast(null as bit), cast(cast(null as int8) as integer))	int4
 15	get_bit(cast(null as bytea), cast(cast(null as int8) as integer))	int4
 15	get_byte(cast(null as bytea), cast(cast(null as int8) as integer))	int4
@@ -197,8 +201,13 @@
 15	inet_server_addr()	inet
 15	inet_server_port()	int4
 15	initcap(cast(null as text))	text
+15	int8multirange(cast(null as int8range))	int8multirange
+15	int8range(cast(null as int8), cast(null as int8))	int8range
+15	int8range(cast(null as int8), cast(null as int8), '[)')	int8range
 15	is_normalized(cast(null as text), cast(null as text))	bool
 15	isclosed(cast(null as path))	bool
+15	isempty(cast(null as int8multirange))	bool
+15	isempty(cast(null as int8range))	bool
 15	isfinite(cast(null as date))	bool
 15	isfinite(cast(null as timestamp))	bool
 15	isfinite(cast(null as interval))	bool
@@ -214,8 +223,8 @@
 15	isvertical(cast(null as line))	bool
 15	isvertical(cast(null as lseg))	bool
 15	isvertical(cast(null as point), cast(null as point))	bool
-15	json_agg(cast(null as text))	json
-16	json_agg_strict(cast(null as text))	json
+15	json_agg(cast(null as int8))	json
+16	json_agg_strict(cast(null as int8))	json
 15	json_array_elements(cast(cast(null as jsonb) as json))	json
 15	json_array_elements_text(cast(cast(null as jsonb) as json))	text
 15	json_array_length(cast(cast(null as jsonb) as json))	int4
@@ -236,8 +245,8 @@
 15	json_to_tsvector(cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
 15	json_to_tsvector(cast(null as regconfig), cast(cast(null as jsonb) as json), cast(null as jsonb))	tsvector
 15	json_typeof(cast(cast(null as jsonb) as json))	text
-15	jsonb_agg(cast(null as text))	jsonb
-16	jsonb_agg_strict(cast(null as text))	jsonb
+15	jsonb_agg(cast(null as int8))	jsonb
+16	jsonb_agg_strict(cast(null as int8))	jsonb
 15	jsonb_array_elements(cast(null as jsonb))	jsonb
 15	jsonb_array_elements_text(cast(null as jsonb))	text
 15	jsonb_array_length(cast(null as jsonb))	int4
@@ -275,16 +284,16 @@
 15	justify_days(cast(null as interval))	interval
 15	justify_hours(cast(null as interval))	interval
 15	justify_interval(cast(null as interval))	interval
-15	lag(cast(null as text)) over ()	text
-15	lag(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
-15	lag(cast(null as text), cast(cast(null as int8) as integer), cast(null as text)) over ()	text
-15	last_value(cast(null as text)) over ()	text
+15	lag(cast(null as int8)) over ()	int8
+15	lag(cast(null as int8), cast(cast(null as int8) as integer)) over ()	int8
+15	lag(cast(null as int8), cast(cast(null as int8) as integer), cast(null as int8)) over ()	int8
+15	last_value(cast(null as int8)) over ()	int8
 15	lastval()	int8
 15	lcm(cast(null as numeric), cast(null as numeric))	numeric
 15	lcm(cast(null as int8), cast(null as int8))	int8
-15	lead(cast(null as text)) over ()	text
-15	lead(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
-15	lead(cast(null as text), cast(cast(null as int8) as integer), cast(null as text)) over ()	text
+15	lead(cast(null as int8)) over ()	int8
+15	lead(cast(null as int8), cast(cast(null as int8) as integer)) over ()	int8
+15	lead(cast(null as int8), cast(cast(null as int8) as integer), cast(null as int8)) over ()	int8
 15	left(cast(null as text), cast(cast(null as int8) as integer))	text
 15	length(cast(null as bit))	int4
 15	length(cast(null as bytea))	int4
@@ -307,7 +316,13 @@
 15	log10(cast(null as numeric))	numeric
 15	log10(cast(null as float8))	float8
 15	loread(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	lower(cast(null as int8multirange))	int8
+15	lower(cast(null as int8range))	int8
 15	lower(cast(null as text))	text
+15	lower_inc(cast(null as int8multirange))	bool
+15	lower_inc(cast(null as int8range))	bool
+15	lower_inf(cast(null as int8multirange))	bool
+15	lower_inf(cast(null as int8range))	bool
 15	lowrite(cast(cast(null as int8) as integer), cast(null as bytea))	int4
 15	lpad(cast(null as text), cast(cast(null as int8) as integer))	text
 15	lpad(cast(null as text), cast(cast(null as int8) as integer), cast(null as text))	text
@@ -322,6 +337,7 @@
 15	make_timestamp(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	timestamp
 15	make_timestamptz(cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as float8))	timestamptz
 15	masklen(cast(null as inet))	int4
+15	max(cast(null as int8[]))	int8[]
 18	max(cast(null as bytea))	bytea
 15	max(cast(null as date))	date
 15	max(cast(null as timestamp))	timestamp
@@ -336,6 +352,7 @@
 15	max(cast(null as time))	time
 15	md5(cast(null as bytea))	text
 15	md5(cast(null as text))	text
+15	min(cast(null as int8[]))	int8[]
 18	min(cast(null as bytea))	bytea
 15	min(cast(null as date))	date
 15	min(cast(null as timestamp))	timestamp
@@ -351,9 +368,10 @@
 15	min_scale(cast(null as numeric))	int4
 15	mod(cast(null as numeric), cast(null as numeric))	numeric
 15	mod(cast(null as int8), cast(null as int8))	int8
-15	mode() within group (order by cast(null as text))	text
+15	mode() within group (order by cast(null as int8))	int8
 15	money(cast(null as numeric))	money
 15	money(cast(null as int8))	money
+15	multirange(cast(null as int8range))	int8multirange
 15	netmask(cast(null as inet))	inet
 15	network(cast(null as inet))	cidr
 15	notlike(cast(null as bytea), cast(null as bytea))	bool
@@ -361,11 +379,14 @@
 15	now()	timestamptz
 15	npoints(cast(null as path))	int4
 15	npoints(cast(null as polygon))	int4
-15	nth_value(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
+15	nth_value(cast(null as int8), cast(cast(null as int8) as integer)) over ()	int8
 15	ntile(cast(cast(null as int8) as integer)) over ()	int4
 15	num_nonnulls(cast(null as text))	int4
 15	num_nulls(cast(null as text))	int4
+15	nummultirange(cast(null as numrange))	nummultirange
 15	numnode(cast(null as tsquery))	int4
+15	numrange(cast(null as numeric), cast(null as numeric))	numrange
+15	numrange(cast(null as numeric), cast(null as numeric), '[)')	numrange
 15	numrange_subdiff(cast(null as numeric), cast(null as numeric))	float8
 15	octet_length(cast(null as bit))	int4
 15	octet_length(cast(null as bytea))	int4
@@ -396,7 +417,7 @@
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as int8))	float8
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as numeric))	float8
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as interval))	interval
-15	percentile_disc(cast(null as float8)) within group (order by cast(null as text))	text
+15	percentile_disc(cast(null as float8)) within group (order by cast(null as int8))	int8
 15	phraseto_tsquery(cast(null as text))	tsquery
 15	phraseto_tsquery(cast(null as regconfig), cast(null as text))	tsquery
 15	pi()	float8
@@ -427,6 +448,12 @@
 15	radius(cast(null as circle))	float8
 15	random()	float8
 16	random_normal(cast(null as float8), cast(null as float8))	float8
+15	range_agg(cast(null as int8multirange))	int8multirange
+15	range_agg(cast(null as int8range))	int8multirange
+15	range_intersect_agg(cast(null as int8multirange))	int8multirange
+15	range_intersect_agg(cast(null as int8range))	int8range
+15	range_merge(cast(null as int8multirange))	int8range
+15	range_merge(cast(null as int8range), cast(null as int8range))	int8range
 15	rank() over ()	int8
 15	regconfigsend(cast(null as regconfig))	bytea
 15	regexp_count(cast(null as text), cast(null as text))	int4
@@ -568,8 +595,8 @@
 15	to_char(cast(null as timestamptz), cast(null as text))	text
 15	to_date(cast(null as text), cast(null as text))	date
 15	to_hex(cast(null as int8))	text
-15	to_json(cast(null as text))	json
-15	to_jsonb(cast(null as text))	jsonb
+15	to_json(cast(null as int8))	json
+15	to_jsonb(cast(null as int8))	jsonb
 15	to_number(cast(null as text), cast(null as text))	numeric
 17	to_oct(cast(null as int8))	text
 17	to_regtypemod(cast(null as text))	int4
@@ -583,7 +610,7 @@
 15	to_tsvector(cast(null as regconfig), cast(null as jsonb))	tsvector
 15	transaction_timestamp()	timestamptz
 15	translate(cast(null as text), cast(null as text), cast(null as text))	text
-15	trim_array(cast(null as text[]), cast(cast(null as int8) as integer))	text[]
+15	trim_array(cast(null as int8[]), cast(cast(null as int8) as integer))	int8[]
 15	trim_scale(cast(null as numeric))	numeric
 15	trunc(cast(null as numeric))	numeric
 15	trunc(cast(null as float8))	float8
@@ -609,17 +636,30 @@
 15	ts_rank_cd(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
 15	ts_rewrite(cast(null as tsquery), cast(null as text))	tsquery
 15	ts_rewrite(cast(null as tsquery), cast(null as tsquery), cast(null as tsquery))	tsquery
+15	tsmultirange(cast(null as tsrange))	tsmultirange
 15	tsquery_phrase(cast(null as tsquery), cast(null as tsquery), cast(cast(null as int8) as integer))	tsquery
 15	tsquerysend(cast(null as tsquery))	bytea
+15	tsrange(cast(null as timestamp), cast(null as timestamp))	tsrange
+15	tsrange(cast(null as timestamp), cast(null as timestamp), '[)')	tsrange
 15	tsrange_subdiff(cast(null as timestamp), cast(null as timestamp))	float8
+15	tstzmultirange(cast(null as tstzrange))	tstzmultirange
+15	tstzrange(cast(null as timestamptz), cast(null as timestamptz))	tstzrange
+15	tstzrange(cast(null as timestamptz), cast(null as timestamptz), '[)')	tstzrange
 15	tstzrange_subdiff(cast(null as timestamptz), cast(null as timestamptz))	float8
 15	tsvector_to_array(cast(null as tsvector))	text[]
 15	tsvectorsend(cast(null as tsvector))	bytea
 17	unicode_assigned(cast(null as text))	bool
 17	unicode_version()	text
 15	unistr(cast(null as text))	text
-15	unnest(cast(null as text[]))	text
+15	unnest(cast(null as int8[]))	int8
+15	unnest(cast(null as int8multirange))	int8range
+15	upper(cast(null as int8multirange))	int8
+15	upper(cast(null as int8range))	int8
 15	upper(cast(null as text))	text
+15	upper_inc(cast(null as int8multirange))	bool
+15	upper_inc(cast(null as int8range))	bool
+15	upper_inf(cast(null as int8multirange))	bool
+15	upper_inf(cast(null as int8range))	bool
 17	uuid_extract_timestamp(cast(null as uuid))	timestamptz
 17	uuid_extract_version(cast(null as uuid))	int2
 18	uuidv4()	uuid
@@ -652,12 +692,53 @@
 15	xpath(cast(null as text), cast(null as xml), cast(null as text[]))	xml[]
 15	xpath_exists(cast(null as text), cast(null as xml))	bool
 15	xpath_exists(cast(null as text), cast(null as xml), cast(null as text[]))	bool
-15	cast(null as text[]) @> cast(null as text[])	bool
+15	cast(null as int8[]) @> cast(null as int8[])	bool
+15	cast(null as int8range) @> cast(null as int8)	bool
+15	cast(null as int8range) @> cast(null as int8range)	bool
 15	cast(null as jsonb) @> cast(null as jsonb)	bool
-15	cast(null as text[]) <@ cast(null as text[])	bool
+15	cast(null as int8multirange) @> cast(null as int8)	bool
+15	cast(null as int8multirange) @> cast(null as int8range)	bool
+15	cast(null as int8multirange) @> cast(null as int8multirange)	bool
+15	cast(null as int8range) @> cast(null as int8multirange)	bool
+15	cast(null as int8[]) <@ cast(null as int8[])	bool
+15	cast(null as int8) <@ cast(null as int8range)	bool
+15	cast(null as numeric) <@ cast(null as numrange)	bool
+15	cast(null as date) <@ cast(null as daterange)	bool
+15	cast(null as timestamp) <@ cast(null as tsrange)	bool
+15	cast(null as timestamptz) <@ cast(null as tstzrange)	bool
+15	cast(null as int8range) <@ cast(null as int8range)	bool
 15	cast(null as jsonb) <@ cast(null as jsonb)	bool
+15	cast(null as int8range) <@ cast(null as int8multirange)	bool
+15	cast(null as int8multirange) <@ cast(null as int8multirange)	bool
+15	cast(null as int8multirange) <@ cast(null as int8range)	bool
 15	cast(null as inet) && cast(null as inet)	bool
-15	cast(null as text[]) && cast(null as text[])	bool
+15	cast(null as int8[]) && cast(null as int8[])	bool
+15	cast(null as int8range) && cast(null as int8range)	bool
+15	cast(null as int8range) && cast(null as int8multirange)	bool
+15	cast(null as int8multirange) && cast(null as int8range)	bool
+15	cast(null as int8multirange) && cast(null as int8multirange)	bool
+15	cast(null as int8range) << cast(null as int8range)	bool
+15	cast(null as int8range) << cast(null as int8multirange)	bool
+15	cast(null as int8multirange) << cast(null as int8range)	bool
+15	cast(null as int8multirange) << cast(null as int8multirange)	bool
+15	cast(null as int8range) >> cast(null as int8range)	bool
+15	cast(null as int8range) >> cast(null as int8multirange)	bool
+15	cast(null as int8multirange) >> cast(null as int8range)	bool
+15	cast(null as int8multirange) >> cast(null as int8multirange)	bool
+15	cast(null as int8range) &< cast(null as int8range)	bool
+15	cast(null as int8range) &< cast(null as int8multirange)	bool
+15	cast(null as int8multirange) &< cast(null as int8range)	bool
+15	cast(null as int8multirange) &< cast(null as int8multirange)	bool
+15	cast(null as int8range) &> cast(null as int8range)	bool
+15	cast(null as int8range) &> cast(null as int8multirange)	bool
+15	cast(null as int8multirange) &> cast(null as int8range)	bool
+15	cast(null as int8multirange) &> cast(null as int8multirange)	bool
+15	cast(null as int8range) -|- cast(null as int8range)	bool
+15	cast(null as int8range) -|- cast(null as int8multirange)	bool
+15	cast(null as int8multirange) -|- cast(null as int8range)	bool
+15	cast(null as int8multirange) -|- cast(null as int8multirange)	bool
+15	(cast(null as int8range) * cast(null as int8range))	int8range
+15	(cast(null as int8multirange) * cast(null as int8multirange))	int8multirange
 15	(cast(null as jsonb) -> cast(null as text))	jsonb
 15	(cast(null as jsonb) -> cast(cast(null as int8) as integer))	jsonb
 15	(cast(null as jsonb) ->> cast(null as text))	text
@@ -687,6 +768,8 @@
 15	(cast(null as interval) + cast(null as date))	timestamp
 15	(cast(null as interval) + cast(null as timestamp))	timestamp
 15	(cast(null as interval) + cast(null as timestamptz))	timestamptz
+15	(cast(null as int8range) + cast(null as int8range))	int8range
+15	(cast(null as int8multirange) + cast(null as int8multirange))	int8multirange
 15	(cast(null as date) - cast(null as interval))	timestamp
 15	(cast(null as date) - cast(null as date))	int4
 15	(cast(null as timestamptz) - cast(null as timestamptz))	interval
@@ -696,10 +779,12 @@
 15	(cast(null as time) - cast(null as interval))	time
 15	(cast(null as timestamp) - cast(null as timestamp))	interval
 15	(cast(null as timestamp) - cast(null as interval))	timestamp
+15	(cast(null as int8range) - cast(null as int8range))	int8range
+15	(cast(null as int8multirange) - cast(null as int8multirange))	int8multirange
 15	(cast(null as float8) / cast(null as float8))	float8
 15	(cast(null as int8) / cast(null as int8))	int8
 15	(cast(null as numeric) / cast(null as numeric))	numeric
-15	(cast(null as text[]) || cast(null as text[]))	text[]
+15	(cast(null as int8[]) || cast(null as int8[]))	int8[]
 15	(cast(null as text) || cast(null as text))	text
 15	(cast(null as bytea) || cast(null as bytea))	bytea
 15	(cast(null as tsvector) || cast(null as tsvector))	tsvector

@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "4ec19922686d948c"
+hash = "6f5fca960ec50866"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -440,6 +440,8 @@ proved = [
   { fn = "std/json:name_hash", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:named", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:named", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:named_empty", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:named_empty", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:names_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:nested", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:nested", kind = "overflow", nth = 1, check = "+" },

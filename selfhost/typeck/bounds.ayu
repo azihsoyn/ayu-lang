@@ -48,8 +48,9 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
               Some(h) => return wrong(s, "${n} does not implement trait '${tr}', which ${who} needs: ${h}"),
               None => {},
             }
-            if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
-              return todo("a value that markup or a test's input cannot be")
+            match cannot_hold(d.name, n) {
+              Some(m) => return wrong(s, m),
+              None => {},
             }
             return wrong(s, "type ${n} does not implement trait '${tr}', which ${who} needs for ${param}${unmet_hint(fx, app.trait_index, tr, t)}")
           }

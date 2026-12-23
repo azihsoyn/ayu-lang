@@ -1490,6 +1490,10 @@ fn linked_programs_agree() {
             "fn leave[T: PIIFree](x: T) {}\nfn through[A](x: A) { leave([x]) }",
             "fn leave[T: PIIFree](x: T) {}\nfn through[A: PIIFree](x: A) { leave([x]) }\npub fn main() -> Int = 1",
             "import \"std/json\"\nstruct Exposed[T] derives Json { value: T }\npub fn main() { let _ = json.write(Exposed { value: PII.new(\"a\") }) }",
+            // Nor as JSON, and an impl may ask `PIIFree` of what it holds.
+            "import \"std/json\"\nstruct Login derives Json { password: Secret[String] }\npub fn main() {}",
+            "import \"std/http\"\nimport \"std/json\"\nstruct Find derives Json { email: PII[String] }\nfn f[T: json.ToJson](to: http.Endpoint[http.Query[T], Int], q: T) -> http.Call = to.call(http.Query(q))",
+            "import \"std/http\"\nimport \"std/json\"\nfn f[T: json.ToJson + PIIFree](to: http.Endpoint[http.Query[T], Int], q: T) -> http.Call = to.call(http.Query(q))\npub fn main() -> Int = 1",
             // A Secret is never text.
             "pub fn main() with Stdio {\n  print(\"${Secret.new(1)}\")\n}",
             "pub fn main() with Stdio {\n  print(\"${Secret.new(\"k\").to_bytes()}\")\n}",

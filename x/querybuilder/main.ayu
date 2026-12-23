@@ -816,3 +816,17 @@ test "grouping sets" {
   let sized = pg.select((size.optional(), pg.count())).from(o).group_by(pg.rollup((size, o.note)))
   assert(written(sized.sql()).contains(" group by rollup (1, o.note) ["))
 }
+
+test "merge" {
+  let (o, n) = (Order.as("o"), Order.as("n"))
+  let of = pg.merge(o).using(n, o.id.same(n.id))
+  let set = [o.total.to_expr(n.total), o.note.to(Some("x"))]
+  assert_eq(
+    written(of.when_matched().and(n.total.eq(0)).then_delete().when_matched().then_update(set).when_not_matched().then_insert(set).sql())
+    "merge into orders as o using orders as n on o.id = n.id when matched and ((n.total = $1)) then delete when matched then update set total = n.total, note = $2 when not matched then insert (total, note) values (n.total, $3) [0, 'x', 'x']"
+  )
+  let after = fn(m: pg.Merging[db.Main, pg.Said]) -> String { written(m.sql()).split(" n.id ").get(1).unwrap_or("") }
+  assert_eq(after(of.when_matched().then_update([])), "when matched then do nothing")
+  assert_eq(after(of.when_not_matched().then_insert([])), "when not matched then insert default values")
+  assert_eq(after(of.when_not_matched_by_source().and(o.total.gt(1).or(o.total.lt(0))).and(o.note.is_null()).then_delete()), "when not matched by source and (((o.total > $1 or o.total < $2)) and (o.note is null)) then delete [1, 0]")
+}

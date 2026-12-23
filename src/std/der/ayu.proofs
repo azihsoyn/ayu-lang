@@ -1,7 +1,7 @@
 # The checks of std/der that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "25fdb44041f97ed0"
+hash = "f27a37c3f2851b14"
 prelude = [
   "Array.eq",
   "Bool.to_string",
@@ -24,6 +24,7 @@ prelude = [
   "sort_runs",
   "string_chars",
   "string_split",
+  "string_to_int",
 ]
 proved = [
   { fn = "std/der.integer_unsigned", kind = "overflow", nth = 0, check = "+" },

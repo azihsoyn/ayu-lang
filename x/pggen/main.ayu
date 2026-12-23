@@ -95,6 +95,73 @@ fn is_inside(name: String) -> Bool {
 
 fn is_server_type(t: String) -> Bool = t.ends_with("_handler") || ["internal", "cstring", "trigger", "event_trigger", "pg_ddl_command", "void"].contains(t)
 
+// The operators that are written, by the names a person gave them: the catalog has only
+// their signs. A sign has several names where what is on its right is sent as another type.
+fn named_operators() -> Array[Named] = [
+  Named { name: "contains", sign: "@>", right: None, gives: Truth, more: ["Whether everything in `other` is in it: `p.tags.contains([\"new\", \"sale\"])`. Every array", "contains an empty one."] }
+  Named { name: "contained_by", sign: "<@", right: None, gives: Truth, more: ["Whether everything in it is in `other`. An empty array is in every one."] }
+  Named { name: "overlaps", sign: "&&", right: None, gives: Truth, more: ["Whether they have something in common."] }
+  Named { name: "field", sign: "->", right: Some("text"), gives: Lookup, more: ["Null where there is none. JSON's own `null` is read as `None` too; `has_key` tells the two", "apart. What it gives may be asked again: `e.data.field(\"plan\").field(\"name\")`."] }
+  Named { name: "item", sign: "->", right: Some("int4"), gives: Lookup, more: ["The item at that place, from 0, or from the end where it is negative. Null where there is", "none."] }
+  Named { name: "field_text", sign: "->>", right: Some("text"), gives: Lookup, more: ["A string without its quotes. Null where there is none, and where it is JSON's `null`."] }
+  Named { name: "item_text", sign: "->>", right: Some("int4"), gives: Lookup, more: ["As `item`, and as text."] }
+  Named { name: "at_path", sign: "#>", right: None, gives: Lookup, more: ["The names and places on the way, as texts: `e.data.at_path([\"items\", \"0\", \"name\"])`. Null", "where there is nothing."] }
+  Named { name: "at_path_text", sign: "#>>", right: None, gives: Lookup, more: ["As `at_path`, and as text."] }
+  Named { name: "has_key", sign: "?", right: None, gives: Truth, more: ["Whether it is an object with that field, or an array with that string."] }
+  Named { name: "has_any_key", sign: "?|", right: None, gives: Truth, more: ["As `has_key`, of at least one."] }
+  Named { name: "has_all_keys", sign: "?&", right: None, gives: Truth, more: ["As `has_key`, of each."] }
+  Named { name: "without", sign: "-", right: Some("text"), gives: Value, more: ["It without that field, or an array without that string."] }
+  Named { name: "without_path", sign: "#-", right: None, gives: Value, more: ["It without what is there, by the names and places on the way, as `at_path` takes them."] }
+  Named { name: "matches", sign: "~", right: Some("text"), gives: Truth, more: ["Anywhere in it, unless the expression says `^` and `$`."] }
+  Named { name: "imatches", sign: "~*", right: Some("text"), gives: Truth, more: [] }
+  Named { name: "not_matches", sign: "!~", right: Some("text"), gives: Truth, more: [] }
+  Named { name: "not_imatches", sign: "!~*", right: Some("text"), gives: Truth, more: [] }
+  Named { name: "matches_query", sign: "@@", right: None, gives: Truth, more: ["`pg.to_tsvector(o.note).matches_query(pg.websearch_to_tsquery(typed))`."] }
+  Named { name: "plus", sign: "+", right: None, gives: Value, more: ["Of a date or a time and an interval. Two numbers are `a + b`."] }
+  Named { name: "minus", sign: "-", right: None, gives: Value, more: ["Of a date or a time and an interval, or of two of a kind: two dates give the days between,", "and two times an interval. Two numbers are `a - b`."] }
+  Named { name: "concat", sign: "||", right: None, gives: Value, more: ["One after the other: texts, arrays, and JSON. Of two objects it is one with the fields of", "both, the second's where both have one."] }
+  Named { name: "within", sign: "<<", right: None, gives: Truth, more: [] }
+  Named { name: "within_or_same", sign: "<<=", right: None, gives: Truth, more: [] }
+]
+
+struct Named {
+  name: String
+  sign: String
+  // The type on its right, where the name is of one alone.
+  right: Option[String]
+  gives: Gives
+  more: Array[String]
+}
+
+// What an operator gives beside its type.
+enum Gives {
+  // Whether something holds: a condition, as `eq` gives.
+  Truth
+  // What is looked for, which may not be there.
+  Lookup
+  // Something made of both sides, null where one is.
+  Value
+}
+
+// Whether a sign means for these types what its name says. Shapes and numbers have the same
+// signs for other things.
+fn is_meant(name: String, o: Operator) -> Bool {
+  let shapes = ["point", "box", "circle", "path", "lseg", "line", "polygon", "money", "bit"]
+  let of_time = ["date", "timestamp", "timestamptz", "time", "interval"]
+  if shapes.contains(o.left) || shapes.contains(o.right) {
+    return false
+  }
+  match name {
+    "contains" | "contained_by" | "overlaps" => o.result == "bool" && o.left == o.right && o.left != "tsquery"
+    "plus" | "minus" => of_time.contains(o.left) && of_time.contains(o.right)
+    "without" => o.left == "jsonb"
+    "concat" => o.left == o.right
+    "within" | "within_or_same" => o.left == "inet"
+    "matches_query" => o.left == "tsvector" || o.right == "tsquery" || o.left == "jsonb"
+    _ => true
+  }
+}
+
 // ------------------------------------------------------------- the functions
 
 struct Function {
@@ -516,6 +583,125 @@ fn written_window(name: String, of: Array[Function]) -> String {
   doc.push(written).join("\n")
 }
 
+// ------------------------------------------------------------------ operators
+
+struct Operator {
+  sign: String
+  left: String
+  right: String
+  result: String
+  about: String
+}
+
+impl Operator {
+  fn signature(self) -> String = "${self.left} ${self.sign} ${self.right}"
+  fn shape(self) -> String = "${ayu_type(self.left).unwrap_or("?")} ${ayu_type(self.right).unwrap_or("?")}"
+  // Of two that Ayu sees as one, the one with the types Ayu sends is written.
+  fn is_sent(self) -> Bool = sent(self.left) == of_text(self.left) && (sent(self.right) == of_text(self.right) || narrowed(self.right).is_some())
+}
+
+fn operators_of(rows: Array[catalog.Row]) -> Array[Operator] = rows.map(fn(o: catalog.Row) -> Operator {
+  Operator { sign: o.at("oprname"), left: o.at("oprleft"), right: o.at("oprright"), result: o.at("oprresult"), about: o.at("descr").replace("`", "'").replace("$", "") }
+})
+
+fn operators_named(of: Named, all: Array[Operator]) -> Array[Operator] {
+  var seen: Map[String, Bool] = Map.new()
+  var found: Array[Operator] = []
+  for o in all {
+    let known = ayu_type(o.left).is_some() && ayu_type(o.right).is_some() && ayu_type(o.result).is_some()
+    if o.sign == of.sign && known && o.is_sent() && of.right.map(fn(r: String) -> Bool { r == o.right }).unwrap_or(true) && is_meant(of.name, o) && !seen.contains(o.shape()) {
+      seen = seen.insert(o.shape(), true)
+      found = found.push(o)
+    }
+  }
+  found
+}
+
+// What the right side is cast to: every form of a name agrees on it.
+fn right_cast(of: Array[Operator]) -> Option[String] = match of.get(0) {
+  Some(o) => if o.right == "_text" { Some("text[]") } else { narrowed(o.right) }
+  None => None
+}
+
+fn operator_sql(of: Named, left: String, right: String, cast: Option[String]) -> String {
+  let sql = "${left} ${of.sign} ${match cast {
+    Some(to) => "cast(${right} as ${to})"
+    None => right
+  }}"
+  // Postgres reads its operators from left to right: `a @> b -> 'c'` is `(a @> b) -> 'c'`.
+  match of.gives {
+    Truth => sql
+    _ => "(${sql})"
+  }
+}
+
+fn checked_operators(of: Named, forms: Array[Operator], since: fn(String) -> Int) -> String = forms.map(fn(o: Operator) -> String {
+  "${since(o.signature())}\t${operator_sql(of, "cast(null as ${sent(o.left)})", "cast(null as ${sent(o.right)})", right_cast(forms))}\t${of_text(o.result)}"
+}).join("\n")
+
+fn written_operators(of: Named, forms: Array[Operator]) -> String {
+  let kind = type_name(of.name)
+  let of_any = fn(o: Operator) -> Bool { ayu_type(o.left) == Some("Array[T]") }
+  let types = fn(o: Operator) -> (String, String, String) { (ayu_type(o.left).unwrap_or("?"), ayu_type(o.right).unwrap_or("?"), ayu_type(o.result).unwrap_or("?")) }
+  let said = forms.map(fn(o: Operator) -> String {
+    let (left, right, _) = types(o)
+    "`${left}` and `${right}`"
+  }).join(", ")
+  let about = forms.get(0).map(fn(o: Operator) -> String { o.about }).unwrap_or("")
+  let (out, done) = match of.gives {
+    Truth => ("R", "")
+    Lookup => ("Option[R]", "")
+    Value => ("Out", ": Done[R, Out]")
+  }
+  let cast = right_cast(forms)
+  let right = if cast.is_some() { hole("other.bare()") } else { hole("other.operand()") }
+  let result = if out == "Out" { "Out" } else { "R" }
+  [
+    "/// `${of.name}` is of these: ${said}."
+    "pub trait Op${kind}[U2, R] {}"
+  ].concat(forms.map(fn(o: Operator) -> String {
+    let (left, right, gives) = types(o)
+    "impl${if of_any(o) { "[T]" } else { "" }} Op${kind}[${right}, ${gives}] for ${left} {}"
+  })).concat([
+    ""
+    "/// What has the operator `${of.sign}`, called `${of.name}`."
+    "pub trait ${kind}[B, ${result}] {"
+    "  /// `${of.sign}`: ${about}."
+  ]).concat(of.more.map(fn(l: String) -> String { "  /// ${l}" })).concat([
+    "  fn ${of.name}(self, other: B) -> db.Expr[${out}]"
+    "}"
+    "impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: Op${kind}[U2, R], U2, N1, N2${done}, R${if out == "Out" { ", Out" } else { "" }}] ${kind}[B, ${result}] for db.Expr[V1] {"
+    "  fn ${of.name}(self, other: B) -> db.Expr[${out}] = db.expr(t\"${operator_sql(of, hole("self.sql()"), right, cast)}\")"
+    "}"
+  ]).join("\n")
+}
+
+// What is beside an operator: also JSON and an array, which are no argument of a function.
+fn operands(sent: Array[String]) -> String = [
+  "/// What is beside an operator: an expression, or a value of the program."
+  "///"
+  "/// It has JSON and arrays too. Postgres takes the type of an array from the other side, which"
+  "/// it could not in the argument of a function, so an array is no `Arg`."
+  "pub trait Operand[V] {"
+  "  /// Its SQL, with its type where the other side does not say it."
+  "  fn operand(self) -> db.Sql"
+  "  /// Its SQL alone, for one that is cast."
+  "  fn bare(self) -> db.Sql"
+  "}"
+  "impl[V] Operand[V] for db.Expr[V] {"
+  "  fn operand(self) -> db.Sql = self.sql()"
+  "  fn bare(self) -> db.Sql = self.sql()"
+  "}"
+  "impl Operand[json.Value] for json.Value {"
+  "  fn operand(self) -> db.Sql = t\"cast(${hole("json.write(self)")} as jsonb)\""
+  "  fn bare(self) -> db.Sql = self.operand()"
+  "}"
+  "impl[T: Hole[db.Part]] Operand[Array[T]] for Array[T] {"
+  "  fn operand(self) -> db.Sql = t\"${hole("self")}\""
+  "  fn bare(self) -> db.Sql = t\"${hole("self")}\""
+  "}"
+].concat(sent.map(fn(t: String) -> String { "impl Operand[${t}] for ${t} {\n  fn operand(self) -> db.Sql = self.typed()\n  fn bare(self) -> db.Sql = self.arg()\n}" })).push("").join("\n")
+
 // How a form is called, with the types of Postgres: `round((numeric, int4))`.
 fn example(of: Array[Function]) -> String = match of.get(0) {
   Some(f) => if f.args.len() == 1 { "`${f.args.join("")}`" } else { "`(${f.args.join(", ")})`" }
@@ -625,7 +811,7 @@ fn base() -> String {
     "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}"
   })
   let never = all.map(fn(t: String) -> String { "impl[N] Nul[${t}, N, N] for ${t} {}" })
-  head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).join("\n")
+  head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).push(operands(sent)).join("\n")
 }
 
 // `Args2`: what a function of one or two arguments takes, with the types of both.
@@ -694,6 +880,14 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
       }
     }
   }
+  for dir in dirs {
+    let version = version_of(dir)?
+    for o in operators_of(catalog_of(dir, "pg_operator")?) {
+      if !since.contains(o.signature()) {
+        since = since.insert(o.signature(), version)
+      }
+    }
+  }
   let first = since
   var by_name: Map[String, Array[Function]] = Map.new()
   for f in functions(catalog_of(newest, "pg_proc")?, catalog_of(newest, "pg_operator")?, catalog_of(newest, "pg_aggregate")?) {
@@ -727,6 +921,14 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
       parts = parts.push((if window { written_window(name, forms.get(0).unwrap_or([])) } else if within { written_within(name, forms.get(0).unwrap_or([]), from, oldest) } else { written(name, forms, from, oldest) }) + "\n")
       count = count + 1
     }
+  }
+  let operators = operators_of(catalog_of(newest, "pg_operator")?)
+  for of in named_operators() {
+    let forms = operators_named(of, operators)
+    if forms.is_empty() {
+      return Err("no operator is `${of.sign}`, for the name `${of.name}`")
+    }
+    parts = parts.push(if check { checked_operators(of, forms, fn(s: String) -> Int { first.get_or(s, 0) }) } else { written_operators(of, forms) + "\n" })
   }
   if !check {
     eprint("${count} functions written, of ${by_name.len()} names")

@@ -1610,17 +1610,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             locals.push((1, ValType::V128));
         }
         let lent = tail_cons::lent(f);
-        let cons = (ctx.rc.is_some()
-            && ctx.why.is_none()
-            && ctx.school.is_none()
-            && vector.is_none()
-            && !unboxed[i]
-            && tail_cons::builds_forward(tys, f, i, &lent, &called_at))
-        .then(|| {
-            let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
-            locals.push((tail_cons::CONS_LOCALS, ValType::I32));
-            tail_cons::ConsLoop::new(i, &lent, first)
-        });
+        // (Where nothing is freed, a cell has no field to leave open.)
+        let whole = unboxed[i] || ctx.rc.is_none();
+        let cons = (ctx.why.is_none() && ctx.school.is_none() && vector.is_none())
+            .then(|| tail_cons::goes_round(tys, f, i, &lent, &called_at, whole))
+            .flatten()
+            .map(|builds| {
+                let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+                if builds {
+                    locals.push((tail_cons::CONS_LOCALS, ValType::I32));
+                }
+                tail_cons::ConsLoop::new(i, &lent, builds, first)
+            });
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
@@ -1654,11 +1655,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                         sink.local_get(result);
                     }
                 }
+            } else if let Some(at) = cons {
+                ctx.cons_function(&mut sink, at, &f.body);
             } else if unboxed[i] {
                 // Every way through it ends in a `return`.
                 ctx.tail(&mut sink, &f.body);
-            } else if let Some(at) = cons {
-                ctx.cons_function(&mut sink, at, &f.body);
             } else if let (Some((closure, body)), true) = (vector, f.ensures.is_empty()) {
                 ctx.float_map(&mut sink, closure, body, vector_first);
             } else if f.ensures.is_empty() {

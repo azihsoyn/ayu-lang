@@ -216,8 +216,10 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   let forward = if vector.is_none() { forward_loop(cx, f, first) } else { None }
   let more = match vector {
     Some((c, of)) => frames.concat(vector_locals(c, of)),
-    None if forward.is_some() => frames.concat(forward_locals()),
-    None => frames,
+    None => match forward {
+      Some(at) => frames.concat(forward_locals(at)),
+      None => frames,
+    },
   }
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(way_in(cx, wasm.no_code()), held)

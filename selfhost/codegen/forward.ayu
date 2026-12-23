@@ -1,5 +1,13 @@
-// Functions that build a list front to back, as loops that do not take the
-// stack (src/codegen/tail_cons.rs says why that is the same).
+// Functions whose last act is their own call, as loops that take no stack
+// (src/codegen/tail_cons.rs says why that is the same).
+//
+//   fn sum(xs, acc) = match xs {
+//     Nil => acc
+//     Cons(x, rest) => sum(rest, acc + x)
+//   }
+//
+// The call is a jump to the start of the function. And so is one that a list
+// is built around, front to back:
 //
 //   fn map(xs, f) = match xs {
 //     Nil => Nil
@@ -11,6 +19,7 @@
 
 import "ir"
 import "perceus"
+import "range"
 import "typeck"
 import "wasm"
 
@@ -18,6 +27,9 @@ import "wasm"
 struct Forward {
   // Which locals the next round may be lent.
   lent: Array[Bool]
+  // Whether it builds a value around the call. If not, it has no locals of
+  // its own.
+  builds: Bool
   // The first of three locals: the first cell, which is what the function
   // returns; the address of the field to fill, 0 before there is a cell; and
   // what fills it.
@@ -26,14 +38,14 @@ struct Forward {
   depth: Int
 }
 
-fn forward_locals() -> Array[Int] = Array.filled(3, wasm.type_i32())
+fn forward_locals(at: Forward) -> Array[Int] = if at.builds { Array.filled(3, wasm.type_i32()) } else { [] }
 
 // The loop of the function of `cx`, with its locals from `first` on, if
-// somewhere the last thing that the function does is to build a value around
-// its own call.
+// somewhere the last thing that the function does is its own call, or to
+// build a value around it. (One that returns a pair has no cell to leave open.)
 fn forward_loop(cx: Cx, f: ir.Fn, first: Int) -> Option[Forward] {
   let enum_value = match f.ret {
-    typeck.TyAdt(_, _) => !ir.is_word(cx.w.drops.words, f.ret),
+    typeck.TyAdt(_, _) => !ir.is_word(cx.w.drops.words, f.ret) && !cx.ret,
     _ => false,
   }
   let calls = fn(e: ir.Expr) -> Bool {
@@ -42,31 +54,40 @@ fn forward_loop(cx: Cx, f: ir.Fn, first: Int) -> Option[Forward] {
       _ => false,
     }
   }
-  if !enum_value || f.closure || !f.needs.is_empty() || !f.promises.is_empty() || cx.ret || cx.school_list.is_some() || !ir.has(f.body, calls) {
+  if f.closure || !f.needs.is_empty() || !f.promises.is_empty() || cx.school_list.is_some() || !ir.has(f.body, calls) {
     return None
   }
-  let at = Forward { lent: lent_by_caller(f), first: first, depth: 0 }
-  let found = builds(cx, at, f.body) || ir.has(f.body, fn(e: ir.Expr) -> Bool {
-    match e.kind {
-      ir.EReturn(Some(v)) => builds(cx, at, v),
-      _ => false,
-    }
-  })
-  if found { Some(at) } else { None }
+  let plain = Forward { lent: lent_by_caller(f), builds: false, first: first, depth: 0 }
+  let around = Forward { lent: plain.lent, builds: true, first: first, depth: 0 }
+  let some = fn(at: Forward, way: fn(ir.Expr) -> Bool) -> Option[Forward] {
+    let found = ends(f.body, way) || ir.has(f.body, fn(e: ir.Expr) -> Bool {
+      match e.kind {
+        ir.EReturn(Some(v)) => ends(v, way),
+        _ => false,
+      }
+    })
+    if found { Some(at) } else { None }
+  }
+  let built = if enum_value { some(around, fn(e: ir.Expr) -> Bool { stays_open(cx, around, e) }) } else { None }
+  match built {
+    Some(at) => Some(at),
+    None => some(plain, fn(e: ir.Expr) -> Bool { jumps(cx, plain, e) }),
+  }
 }
 
 // Whether `f` holds of an expression whose value is that of `e`.
 fn ends(e: ir.Expr, f: fn(ir.Expr) -> Bool) -> Bool = match e.kind {
   ir.EBlock(_, Some(last)) => ends(last, f),
   ir.EIf(_, yes, Some(no)) => ends(yes, f) || ends(no, f),
+  // (Nothing comes after it, and it gives nothing.)
+  ir.EIf(_, yes, None) => ends(yes, f),
+  ir.EBinary(op, _, last) if op == "&&" || op == "||" => ends(last, f),
   ir.EMatch(_, _, arms, _) => arms.any(fn(a: ir.Arm) -> Bool { ends(a.body, f) }),
   _ => f(e),
 }
 
-fn builds(cx: Cx, at: Forward, e: ir.Expr) -> Bool = ends(e, fn(x: ir.Expr) -> Bool { stays_open(cx, at, x) })
-
 // Whether some way through `e` comes back to the start of the function.
-fn goes_on(cx: Cx, at: Forward, e: ir.Expr) -> Bool = ends(e, fn(x: ir.Expr) -> Bool { jumps(cx, at, x) || stays_open(cx, at, x) })
+fn goes_on(cx: Cx, at: Forward, e: ir.Expr) -> Bool = ends(e, fn(x: ir.Expr) -> Bool { jumps(cx, at, x) || (at.builds && stays_open(cx, at, x)) })
 
 // Which locals hold what the caller lent, or a part of it, whatever way they
 // were given it: that is there until the function returns. Not every
@@ -136,7 +157,12 @@ fn leaves_early(e: ir.Expr) -> Bool = match e.kind {
   _ => false,
 }
 
-fn with_forward(cx: Cx, at: Forward) -> Cx = Cx {
+fn with_forward(cx: Cx, at: Forward) -> Cx = going(cx, Some(at))
+
+// `cx` for an expression that goes round no more.
+fn goes_out(cx: Cx) -> Cx = going(cx, None)
+
+fn going(cx: Cx, at: Option[Forward]) -> Cx = Cx {
   w: cx.w,
   f: cx.f,
   ranges: cx.ranges,
@@ -159,14 +185,14 @@ fn with_forward(cx: Cx, at: Forward) -> Cx = Cx {
   loops: cx.loops,
   school_list: cx.school_list,
   bodies: cx.bodies,
-  forward: Some(at),
+  forward: at,
 }
 
 // The body of the function as that loop: every way through it ends in a
 // `return` or a jump to its start.
 fn round(cx: Cx, c: wasm.Code, at: Forward, body: ir.Expr) -> wasm.Code {
   let inside = deeper(cx, 1)
-  let here = with_forward(inside, Forward { lent: at.lent, first: at.first, depth: inside.depth })
+  let here = with_forward(inside, Forward { lent: at.lent, builds: at.builds, first: at.first, depth: inside.depth })
   onward(here, c.loop_(wasm.NoValue), body).end().unreachable()
 }
 
@@ -175,12 +201,20 @@ fn round(cx: Cx, c: wasm.Code, at: Forward, body: ir.Expr) -> wasm.Code {
 fn onward(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.forward {
   Some(at) => {
     let gone = match e.kind {
-      _ if !goes_on(cx, at, e) => finished(cx, c, at, e),
+      ir.EIf(_, yes, Some(no)) if cx.ret && range.decided(cx.ranges, cx.f, e).is_some() => onward(cx, c, if range.decided(cx.ranges, cx.f, e) == Some(true) { yes } else { no }),
+      // (One that returns a pair takes every way out apart.)
+      _ if !goes_on(cx, at, e) && !(cx.ret && branches(e)) => finished(cx, c, at, e),
       ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
       ir.EIf(cond, yes, Some(no)) => {
         let in_it = deeper(cx, 1)
         let first = onward(in_it, expr(cx, c, cond).if_(wasm.NoValue), yes).else_()
         onward(in_it, first, no).end()
+      },
+      ir.EIf(cond, yes, None) => returned(cx, onward(deeper(cx, 1), expr(cx, c, cond).if_(wasm.NoValue), yes).end()),
+      ir.EBinary(op, one, last) => {
+        let asks = expr(cx, c, one)
+        let on = onward(deeper(cx, 1), (if op == "||" { asks.i32_eqz() } else { asks }).if_(wasm.NoValue), last).end()
+        returned(cx, on.i32_const(if op == "||" { 1 } else { 0 }))
       },
       ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
       ir.ECall(_, xs) => next_round(cx, c, at, xs.to_array()),
@@ -197,12 +231,27 @@ fn onward(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.forward {
   None => c,
 }
 
-// The end of the list, which the function returns.
-fn finished(cx: Cx, c: wasm.Code, at: Forward, e: ir.Expr) -> wasm.Code = if has_value(e.ty) {
-  way_out(cx, drop_owners(cx, linked(expr(cx, c, e).local_set(at.first + 2), at))).local_get(at.first).return_()
-} else {
+// The end, which the function returns.
+fn finished(cx: Cx, c: wasm.Code, at: Forward, e: ir.Expr) -> wasm.Code = if e.ty == typeck.TyNever {
   // It does not come back: a `return`, a failure.
   expr(cx, c, e)
+} else if at.builds {
+  returned(cx, linked(expr(cx, c, e).local_set(at.first + 2), at).local_get(at.first))
+} else if cx.ret {
+  returned(cx, tail(goes_out(cx), c, e))
+} else {
+  returned(cx, expr(cx, c, e))
+}
+
+// Returns what is on the stack.
+fn returned(cx: Cx, c: wasm.Code) -> wasm.Code = way_out(cx, drop_owners(cx, c)).return_()
+
+// Whether `e` is one of several expressions, or a block's last.
+fn branches(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBlock(_, Some(_)) => true,
+  ir.EIf(_, _, Some(_)) => true,
+  ir.EMatch(_, _, _, _) => true,
+  _ => false,
 }
 
 // Puts the value in the empty field, or makes it the first.

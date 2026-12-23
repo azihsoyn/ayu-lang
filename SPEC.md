@@ -4625,7 +4625,19 @@ Ordinary builds do not include the shim and pay nothing for it.
     function or in a copy of it expanded into a caller. That was four or five checks
     on the way out for every `?`, `Ok` or not: `bench/`'s `results` takes 11% less
     time (`tests/unheld_locals.rs`).
-  - **A list built front to back** takes no stack. Where the last thing a function does
+  - **A function whose last act is its own call** takes no stack: `sum(rest, acc + x)`
+    at the end of `sum` is a jump to its start, however many times it goes round. The last
+    act is what the function's value is, through blocks, `if`, `match`, `&&` and `||`, or
+    what a `return` gives; in a function that gives nothing, the last thing it does. One
+    whose end is never reached goes on for ever, as a `while` does. The rounds are one
+    call in a failure's stack, and one span. It stays a recursion, which can exhaust the
+    stack, where
+    - something is done with the call's value, a `?` too
+    - a contract is checked at each call, or the function has tasks to wait for
+    - the call lends a value that the function itself owns
+    - the function calls itself by way of another (`even` calls `odd`, which calls `even`),
+      or for other types
+  - **A list built front to back** takes no stack either. Where the last thing a function does
     is a constructor (or a struct) whose last field is the function's own call, as in
     `Cons(x, rest) => Cons(f(x), each(rest, f))`, the function is a loop: the cell is
     made with that field empty, and the next round fills it ("tail recursion modulo
@@ -7942,7 +7954,7 @@ main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n 
   that something else may hold is copied only if it is held when the line runs, which the
   report does not say. *(later)*
 - A call of the function itself that became a loop is told on the line of the call. One
-  without that note takes stack each time, a plain tail call (`sum(n - 1, acc + n)`) too.
+  without that note takes stack each time.
 - A loop that is compiled twice, without its checks for when its bounds fit and as it is
   written otherwise, is told by the first.
 - Only the program's own lines are in it, not those of the standard library. An `assert`
@@ -10873,7 +10885,7 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **Debugging**: the call stack and locals at a failure, `dbg(x)` without a capability, a
   DAP debugger, and stepping back through a recording (§12.8).
 - **Performance**: benchmark history recorded in CI (the compiler's own, and `ayu bench`'s,
-  §12.11), Wasm tail calls, and inlining small functions.
+  §12.11), Wasm tail calls (for functions that call each other), and inlining small functions.
 - **Functions checked not to allocate** *(later, experimental first, §13.9)*: `alloc 0`,
   which replaced the planned `@budget(alloc: 0)`. A function
   marked so, and everything it calls, is checked by the compiler to allocate nothing on

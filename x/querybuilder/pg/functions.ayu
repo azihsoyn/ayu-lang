@@ -1295,6 +1295,20 @@ impl OfMod[Int, Int] for Int {}
 /// `mod`: modulus.
 pub fn mod[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfMod[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"mod(${a.arg()}, ${b.arg()})")
 
+/// `mode` before its `within_group`.
+pub opaque struct Mode {
+  args: db.Sql
+}
+
+/// `mode`: most common value. It is of the column that its `within_group` has.
+pub fn mode() -> Mode = Mode { args: t"" }
+
+impl Mode {
+  /// `within group (order by ...)`: of the column's values, from the smallest, without the
+  /// nulls. Of no rows it is null. `filter` may follow it, and `over` may not.
+  pub fn within_group[V: Nul[U, Never, N], U, N](self, column: db.Expr[V]) -> db.Expr[Option[U]] = db.expr(t"mode(${self.args}) within group (order by ${column.sql()})")
+}
+
 /// `pg.money` takes one argument: `Decimal` or `Int`.
 pub trait OfMoney[R] {}
 impl OfMoney[Money] for Decimal {}
@@ -1384,6 +1398,41 @@ pub fn path[A: Arg[V1], V1: Nul[Polygon, Never, N1], N1: Done[Path, Out], Out](a
 
 /// `pclose`: close path.
 pub fn pclose[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Path, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"pclose(${a.arg()})")
+
+/// `pg.percentile_cont` is of a column of one of these types: `Float`, `Int`, `Decimal`, `Interval`.
+pub trait OfPercentileCont[R] {}
+impl OfPercentileCont[Float] for Float {}
+impl OfPercentileCont[Float] for Int {}
+impl OfPercentileCont[Float] for Decimal {}
+impl OfPercentileCont[Interval] for Interval {}
+
+/// `percentile_cont` before its `within_group`.
+pub opaque struct PercentileCont {
+  args: db.Sql
+}
+
+/// `percentile_cont`: continuous distribution percentile. It is of the column that its `within_group` has.
+pub fn percentile_cont[A: Arg[V1], V1: Nul[Float, Never, N1], N1](a: A) -> PercentileCont = PercentileCont { args: t"${a.typed()}" }
+
+impl PercentileCont {
+  /// `within group (order by ...)`: of the column's values, from the smallest, without the
+  /// nulls. Of no rows it is null. `filter` may follow it, and `over` may not.
+  pub fn within_group[V: Nul[U, Never, N], U: OfPercentileCont[R], N, R](self, column: db.Expr[V]) -> db.Expr[Option[R]] = db.expr(t"percentile_cont(${self.args}) within group (order by ${column.sql()})")
+}
+
+/// `percentile_disc` before its `within_group`.
+pub opaque struct PercentileDisc {
+  args: db.Sql
+}
+
+/// `percentile_disc`: discrete percentile. It is of the column that its `within_group` has.
+pub fn percentile_disc[A: Arg[V1], V1: Nul[Float, Never, N1], N1](a: A) -> PercentileDisc = PercentileDisc { args: t"${a.typed()}" }
+
+impl PercentileDisc {
+  /// `within group (order by ...)`: of the column's values, from the smallest, without the
+  /// nulls. Of no rows it is null. `filter` may follow it, and `over` may not.
+  pub fn within_group[V: Nul[U, Never, N], U, N](self, column: db.Expr[V]) -> db.Expr[Option[U]] = db.expr(t"percentile_disc(${self.args}) within group (order by ${column.sql()})")
+}
 
 /// `pg.phraseto_tsquery` takes one argument: `String` or `(RegConfig, String)`.
 pub trait OfPhrasetoTsquery[U2, R] {}

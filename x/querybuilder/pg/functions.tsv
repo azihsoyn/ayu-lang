@@ -305,6 +305,7 @@
 15	min_scale(cast(null as numeric))	int4
 15	mod(cast(null as numeric), cast(null as numeric))	numeric
 15	mod(cast(null as int8), cast(null as int8))	int8
+15	mode() within group (order by cast(null as text))	text
 15	money(cast(null as numeric))	money
 15	money(cast(null as int8))	money
 15	netmask(cast(null as inet))	inet
@@ -340,6 +341,11 @@
 15	parse_ident(cast(null as text), cast(null as bool))	text[]
 15	path(cast(null as polygon))	path
 15	pclose(cast(null as path))	path
+15	percentile_cont(cast(null as float8)) within group (order by cast(null as float8))	float8
+15	percentile_cont(cast(null as float8)) within group (order by cast(null as int8))	float8
+15	percentile_cont(cast(null as float8)) within group (order by cast(null as numeric))	float8
+15	percentile_cont(cast(null as float8)) within group (order by cast(null as interval))	interval
+15	percentile_disc(cast(null as float8)) within group (order by cast(null as text))	text
 15	phraseto_tsquery(cast(null as text))	tsquery
 15	phraseto_tsquery(cast(null as regconfig), cast(null as text))	tsquery
 15	pi()	float8

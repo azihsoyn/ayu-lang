@@ -430,6 +430,14 @@ pg.string_agg(o.note, ", ").order_by(o.id.asc())
 // string_agg("o"."note", $1 order by "o"."id")
 ```
 
+**A median, or what most rows have**, is an aggregate `within_group` of a column:
+
+```ayu fragment
+pg.percentile_cont(0.5).within_group(o.total)     // an Option[Float], between two rows if it falls there
+pg.percentile_disc(0.9).within_group(o.total)     // the value of a row: an Option of the column's type
+pg.mode().within_group(c.plan)                    // what most have
+```
+
 **Rows that are locked** stay so until the transaction ends, so such a query runs on a
 `db.Tx`, and not on a pool:
 
@@ -509,8 +517,8 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `extract`, `within group`, `grouping
-sets`, `merge`, and other databases' packages.
+Not there yet: `grouping sets`, `merge`, and other databases' packages. There is no `extract`:
+`pg.date_part("year", o.at)` gives the same as a `Float`.
 
 ## pggen
 
@@ -530,6 +538,8 @@ pg.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
 - Ayu has no overloading, so a function that Postgres has with several numbers of arguments
   takes them as a tuple: `pg.round(o.total)`, and `pg.round((o.total, 2))`.
 - The error for an argument of another type says which the function takes.
+- An aggregate with a `within group` (`percentile_cont`, `mode`) gives a value that has only
+  that, so one without it does not compile.
 - A function newer than Postgres 15 says so in its comment.
 - A type Ayu has none for (`interval`, `tsvector`) is a type of the package: it goes from one
   function to another, and cannot be read by the program.

@@ -505,6 +505,21 @@ unique among some rows, and after `do_update` it says which rows are changed:
 
 A row that is not changed is not counted, nor in what `returning` gives.
 
+**Rows of a table or a query put into another**, by `merge`:
+
+```ayu fragment
+pg.merge(o).using(next, o.id.same(next.id))
+  .when_matched().and(next.total.eq(0)).then_delete()
+  .when_matched().then_update([o.total.to_expr(next.total)])
+  .when_not_matched().then_insert([o.customer_id.to_expr(next.customer_id), o.total.to_expr(next.total)])
+  .run(pool)
+```
+
+The first `when` that holds for a row is done, `then_do_nothing()` too. One that says none
+does not compile, nor does deleting a row that is not there. `when_not_matched_by_source()`,
+`returning` and `pg.merge_action()` are of Postgres 17 and later. Where others insert the
+same keys at the same time, `on_conflict` is the one to use.
+
 **Conditions a person chose** are added one by one, as each `where` gives a query:
 
 ```ayu fragment
@@ -524,7 +539,7 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `merge`, and other databases' packages. There is no `extract`:
+Not there yet: other databases' packages. There is no `extract`:
 `pg.date_part("year", o.at)` gives the same as a `Float`.
 
 ## pggen

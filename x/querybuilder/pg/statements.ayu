@@ -957,6 +957,127 @@ impl[D, T: db.Row] Returning[D, T] {
   }
 }
 
+// ------------------------------------------------------------------- merge
+
+/// A `merge` that does not say yet which rows it takes.
+pub opaque struct Merge[D] {
+  table: db.Sql
+  withs: Array[db.Sql]
+}
+
+/// A `merge` of a table and the rows beside it. It runs once it says what is done: `Doing`
+/// is `Unsaid` before the first `when`, and `Said` after.
+pub opaque struct Merging[D, Doing] {
+  // The statement so far, and the tables it names.
+  head: db.Sql
+  tables: db.Sql
+  withs: Array[db.Sql]
+}
+
+/// Nothing is said of what a `merge` does.
+pub struct Unsaid {}
+
+/// What a `merge` does is said.
+pub struct Said {}
+
+/// A `when` of a `merge`, before its `then`. `Row` is what there is to change: a row of the
+/// table (`Matched`), or none yet (`NotMatched`).
+pub opaque struct MergeWhen[D, Row] {
+  merge: Merging[D, Said]
+  word: db.Sql
+  only: Array[db.Sql]
+}
+
+/// There is a row of the table, which is updated or deleted.
+pub struct Matched {}
+
+/// There is no row of the table, and one is inserted.
+pub struct NotMatched {}
+
+/// `merge into`: the rows of another table, or of a query, put into this one: each is
+/// inserted, or updates or deletes the row that is there, as its `when`s say.
+///
+///   pg.merge(p).using(new, p.sku.same(new.sku))
+///     .when_matched().and(new.total.eq(0)).then_delete()
+///     .when_matched().then_update([p.total.to_expr(new.total)])
+///     .when_not_matched().then_insert([p.sku.to_expr(new.sku), p.total.to_expr(new.total)])
+///     .run(pool)?
+///
+/// Of the `when`s that hold for a row, the first is done, and where none does it is left. Two
+/// rows that change the same one are the database's error. While another transaction inserts
+/// the same key it may fail where `on_conflict` would not: for that, `on_conflict` is meant.
+pub fn merge[D, C: db.Source[D]](table: C) -> Merge[D] = With { tables: [] }.merge(table)
+
+/// `merge_action`: what a `merge` did with a row, `INSERT`, `UPDATE` or `DELETE`, for its
+/// `returning` alone. Since Postgres 17.
+pub fn merge_action() -> db.Expr[String] = db.expr(t"merge_action()")
+
+impl With {
+  /// `merge into`, as `merge`.
+  pub fn merge[D, C: db.Source[D]](self, table: C) -> Merge[D] = Merge { table: table.source(), withs: self.tables }
+}
+
+impl[D] Merge[D] {
+  /// `using`: the rows it takes, of a table or of a query as one, and which row of the table
+  /// each matches.
+  pub fn using[C: db.Source[D]](self, table: C, on: db.Expr[Bool]) -> Merging[D, Unsaid] = Merging {
+    head: t"merge into ${self.table} using ${table.source()} on ${on.sql()}",
+    tables: t"${self.table}, ${table.source()}",
+    withs: self.withs,
+  }
+}
+
+impl[D, Doing] Merging[D, Doing] {
+  /// `when matched`: a row that has one of the table.
+  pub fn when_matched(self) -> MergeWhen[D, Matched] = self.when(t"matched")
+  /// `when not matched`: a row that has none of the table, whose columns are not there to be
+  /// named.
+  pub fn when_not_matched(self) -> MergeWhen[D, NotMatched] = self.when(t"not matched")
+  /// `when not matched by source`: a row of the table that none of the others matches, whose
+  /// columns alone are there to be named. Since Postgres 17.
+  pub fn when_not_matched_by_source(self) -> MergeWhen[D, Matched] = self.when(t"not matched by source")
+  fn when[Row](self, word: db.Sql) -> MergeWhen[D, Row] = MergeWhen { merge: Merging { head: self.head, tables: self.tables, withs: self.withs }, word: word, only: [] }
+}
+
+impl[D, Row] MergeWhen[D, Row] {
+  /// Only where this holds too. Every one given must.
+  pub fn and(self, condition: db.Expr[Bool]) -> MergeWhen[D, Row] = MergeWhen { merge: self.merge, word: self.word, only: self.only.push(condition.sql()) }
+  /// `do nothing`: the row is left, and no later `when` is asked.
+  pub fn then_do_nothing(self) -> Merging[D, Said] = self.doing(t"do nothing")
+  fn doing(self, what: db.Sql) -> Merging[D, Said] = Merging {
+    head: t"${self.merge.head} when ${self.word}${conditions(t" and ", self.only)} then ${what}",
+    tables: self.merge.tables,
+    withs: self.merge.withs,
+  }
+}
+
+impl[D] MergeWhen[D, Matched] {
+  /// `update set`. With nothing to set, the row is left.
+  pub fn then_update(self, to: Array[db.Assignment]) -> Merging[D, Said] = if to.is_empty() { self.then_do_nothing() } else { self.doing(t"update set ${assigned(to)}") }
+  /// `delete`
+  pub fn then_delete(self) -> Merging[D, Said] = self.doing(t"delete")
+}
+
+impl[D] MergeWhen[D, NotMatched] {
+  /// `insert`: a row of these columns, the others being their defaults.
+  pub fn then_insert(self, row: Array[db.Assignment]) -> Merging[D, Said] = self.doing(match row {
+    [] => t"insert default values"
+    _ => t"insert (${db.join(row.map(fn(a: db.Assignment) -> db.Sql { a.column() }), between: t", ")}) values (${db.join(row.map(fn(a: db.Assignment) -> db.Sql { a.value() }), between: t", ")})"
+  })
+}
+
+impl[D] Merging[D, Said] {
+  fn change(self) -> Change[D] = Change { head: Some(self.head), wheres: [], table: self.tables, withs: self.withs }
+  /// The statement.
+  pub fn sql(self) -> db.Sql = db.with_queries(self.withs, self.head)
+  /// Runs it, and says how many rows it inserted, updated and deleted.
+  pub fn run[P: db.Connection[D]](self, on: P) -> Result[Int, db.Error] with Db = self.change().run(on)
+  /// `returning`: the rows it changed, as they are after it, or were before a delete, with
+  /// those they were matched with; `pg.merge_action()` is what was done with each. Since
+  /// Postgres 17.
+  pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = self.change().returning(of)
+}
+
 fn inserted(table: db.Sql, rows: Array[Array[db.Assignment]]) -> Option[db.Sql] {
   // The columns that any row sets: the others of a row are its defaults.
   var seen: Map[String, Bool] = Map.new()

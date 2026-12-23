@@ -373,6 +373,30 @@ fn mistakes_do_not_compile() {
             "type pg.Groupings does not implement trait 'pg.GroupingSets[pg.ColumnSet]'",
         ),
         (
+            "a merge that says nothing to do",
+            changes("pg.merge(o).using(Order.as(\"n\"), o.id.eq(1))"),
+            "found pg.Merging[std/db.Main, pg.Unsaid]",
+        ),
+        (
+            "a merge that deletes a row that is not there",
+            changes(
+                "pg.merge(o).using(Order.as(\"n\"), o.id.eq(1)).when_not_matched().then_delete()",
+            ),
+            "found pg.MergeWhen[std/db.Main, pg.NotMatched]",
+        ),
+        (
+            "a merge that inserts a row that is there",
+            changes(
+                "pg.merge(o).using(Order.as(\"n\"), o.id.eq(1)).when_matched().then_insert([])",
+            ),
+            "found pg.MergeWhen[std/db.Main, pg.Matched]",
+        ),
+        (
+            "a merge with a table of another database",
+            changes("pg.merge(o).using(i, o.id.eq(1)).when_matched().then_delete()"),
+            "type InvoiceColumns does not implement trait 'std/db.Source[std/db.Main]'",
+        ),
+        (
             "a number between two texts",
             of(
                 "Array[Option[Float]]",
@@ -621,6 +645,9 @@ fn statements_run_by_postgres() {
             "median Some(15.0), of each [(1, Some(20.0)), (2, Some(5.0))], of decimals Some(3.0), one of theirs Some(40) Some(5) Some(\"50% off\"), most have Some(1) Some(\"50% off\"), of none None, beyond 1 true",
             "rollup pro/1=70:0 pro/2=5:0 pro/all=75:1 all/all=75:3, by sets true, a cube pro/1=70:0 pro/2=5:0 pro/all=75:1 all/1=70:2 all/2=5:2 all/all=75:3, nested true, a tuple true",
             "notes [(Some(\"50% off\"), 0, 1), (None, 0, 3), (None, 1, 4)], sizes [(Some(\"big\"), 2), (Some(\"small\"), 2), (None, 4)], not optional true, in all 4",
+            "merged 3: [10, 10, 5, 7]",
+            "did [(1, \"UPDATE\", None), (7, \"INSERT\", Some(5)), (10, \"UPDATE\", Some(2)), (40, \"DELETE\", Some(3))]",
+            "undone true true, twice true, none 0, orders 4",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -807,6 +834,33 @@ fn several_groupings(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, St
   let unsaid = pg.select((o.customer_id, pg.count())).from(o).group_by(pg.rollup(o.customer_id)).rows(pool).is_err()
   let total = of.group_by(pg.rollup((c.plan, o.customer_id))).total(pool)?
   print("notes ${notes}, sizes ${sizes}, not optional ${unsaid}, in all ${total}")
+  Ok(())
+}
+
+struct Coming derives Row { id: Int, customer_id: Int, total: Int }
+
+fn merges(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, n) = (Order.as("o"), Order.as("n"))
+  // The four orders again, each with the id of the next: three are there, and one is not.
+  let next = pg.select(Coming.columns(id: n.id + pg.value(1), customer_id: n.customer_id, total: n.total)).from(n).as("next")
+  let of = pg.merge(o).using(next, o.id.same(next.id))
+  let row = [o.customer_id.to_expr(next.customer_id), o.total.to(7)]
+  let puts = of.when_matched().and(next.total.eq(20)).then_delete().when_matched().and(next.total.eq(40)).then_do_nothing().when_matched().then_update([o.total.to_expr(next.total)]).when_not_matched().then_insert(row)
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let n_changed = puts.run(tx)?
+    print("merged ${n_changed}: ${pg.select(o.total).from(o).order_by(o.id.asc()).rows(tx)?}")
+    tx.one(t"select id from ayu_qb_orders").map(fn(_: Int) -> () { () })
+  })
+  // What only Postgres 17 has.
+  let also: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let did = puts.when_not_matched_by_source().and(o.total.lt(100)).then_update([o.total.to(1)]).returning((o.total, pg.merge_action(), next.id.optional())).rows(tx)?
+    print("did ${did.sort_by(fn(a, b) { a.0 - b.0 })}")
+    tx.one(t"select id from ayu_qb_orders").map(fn(_: Int) -> () { () })
+  })
+  // Two rows for one that is there are refused.
+  let twice = pg.merge(o).using(n, o.customer_id.same(n.customer_id)).when_matched().then_update([o.note.to(None)]).run(pool).is_err()
+  let none = of.when_matched().and(o.id.eq(0)).then_delete().run(pool)?
+  print("undone ${undone.is_err()} ${also.is_err()}, twice ${twice}, none ${none}, orders ${pg.select(pg.count()).from(o).one(pool)?}")
   Ok(())
 }
 
@@ -1098,6 +1152,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   more_operators(pool)?
   within_groups(pool)?
   several_groupings(pool)?
+  merges(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

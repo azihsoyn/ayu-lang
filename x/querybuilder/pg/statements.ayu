@@ -223,6 +223,24 @@ impl[D, C, T: db.AsTable[D, C]] Query[D, T] {
   pub fn as(self, alias: String) -> C = T.as_table(None, db.queried(self.sql(), alias))
 }
 
+/// A query as a table that may name the tables before it, as `lateral` gives it.
+pub opaque struct Lateral[D] {
+  source: db.Sql
+}
+
+/// `lateral`: a query as a table, run for each row of the tables before it, whose columns
+/// it may have: the last three orders of each customer. `latest` is `pg.select(...).from(o)
+/// .where(o.customer_id.same(c.id)).order_by(o.id.desc()).limit(3).as("latest")`, and
+/// `.from(c).cross_join(pg.lateral(latest))` has it. A customer with none is kept by
+/// `.left_join(pg.lateral(latest), pg.value(true))`, whose columns are read as `Option`s.
+/// Without it, or in a `right_join` or a `full_join`, the database refuses a query that
+/// names the tables before it.
+pub fn lateral[D, C: db.Source[D]](table: C) -> Lateral[D] = Lateral { source: t"lateral ${table.source()}" }
+
+impl[D] db.Source[D] for Lateral[D] {
+  fn source(self) -> db.Sql = self.source
+}
+
 impl[D, T] Query[D, T] {
   /// The statement.
   pub fn sql(self) -> db.Sql = db.with_queries(self.parts.withs, self.body())

@@ -250,6 +250,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `o.note.desc().nulls_last()`, `nulls_first()` | where the nulls are in an order |
 | `pg.count()`, `pg.count_distinct(o.customer_id)`, `pg.sum(o.total)`, `pg.round((x, 2))` | Postgres's functions, with the types it gives: the `sum` of an `Int` is a `Decimal` ([pggen](#pggen)) |
 | `db.expr(t"...")` | anything else SQL has, in any of these places, such as an operator that is not here: `let coded: db.Expr[Bool] = db.expr(t"${o.note.sql()} ~ ${pattern}")`. Its type is what you say, and is not checked |
+| `.cross_join(pg.lateral(latest))`, `.left_join(pg.lateral(latest), pg.value(true))` | a query as a table, run for each row of those before it, whose columns it may have: the last three orders of each customer. The second keeps a customer without any |
 | `insert(c).values([[c.plan.to("pro")]])` | the rows, each the columns it sets; a column that is not set has its default. Many are `values(plans.map(fn(p) { [c.plan.to(p)] }))` |
 | `insert(a).columns((a.id, a.total)).select(q)` | the rows of a query, whose types are the columns', in their order: `q` gives `(Int, Int)` rows here, or it does not compile. A column, or a tuple of two to six |
 | `update(c).set([c.plan.to("pro")])`, `delete(c)` | do not run until they say their rows: without `.where(...)` or `.every_row()` there is no `.run` |
@@ -496,7 +497,7 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `lateral`, `where` of an `on conflict`, `extract`, `within group`, `grouping
+Not there yet: `where` of an `on conflict`, `extract`, `within group`, `grouping
 sets`, `merge`, and other databases' packages.
 
 ## pggen

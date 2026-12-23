@@ -5330,7 +5330,9 @@ pub fn main() with Stdio {
 - **Keys.** `$for t in xs key t.id { ... }` keys each element of the body by `t.id`, a
   `String` or an `Int` (`html.keyed`): the first as `7`, the next ones as `7#1`, `7#2`.
   `ayu.js` matches a list's children by key when the page changes (above). A key of
-  another type is an error at the key.
+  another type is an error at the key. An element that changes its place in a list is
+  moved without being taken out of the page, where the browser has `moveBefore`:
+  what is typed in keeps the focus, and a frame or a video in it goes on.
 - **Compiled updates.** A page (`ayu build --target web`, and `ayu dev`) does not run
   `view` for each event. For each function of the program that gives a page, the compiler
   writes three beside it: one that draws its page, one that changes the page drawn for one
@@ -5453,8 +5455,66 @@ impl Editor {
   does the calls, so what it does not let a page choose is an error, not left out: which
   certificates or addresses to trust, and headers such as `Cookie` and `Host`. A job
   waits by the browser's JavaScript Promise Integration (JSPI); in a browser without it
-  each call in a job is an `Err` that says so, and the rest of the page works. *(later)*
-  A job stopped before its end.
+  each call in a job is an `Err` that says so, and the rest of the page works.
+
+  **A job stopped before its end.** `browser.run` gives the job it started, a
+  `browser.Job`, and `job.cancel()` stops it: a cancel button, or a newer job in place of
+  an older one. The part keeps it in a field of its own, which also says that the job goes
+  on:
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct At derives Json { id: Int }
+
+fn report() -> http.Endpoint[http.Path[At], String] = http.get("/api/reports/:id")
+
+fn made(id: Int) -> Result[String, http.Error] with Net = browser.call(report(), http.Path(At { id: id }))
+
+struct Report derives With { said: String, making: Option[browser.Job] }
+
+impl Report {
+  fn start(self) -> Report with Dom {
+    let job = browser.run(fn() { made(7) }, Report.came)
+    self.with_making(Some(job))
+  }
+
+  fn came(self, r: Result[String, http.Error]) -> Report = match r {
+    Ok(text) => self.with_said(text).with_making(None)
+    Err(e) => self.with_said(e.message).with_making(None)
+  }
+
+  fn cancel(self) -> Report with Dom {
+    match self.making {
+      Some(job) => job.cancel()
+      None => {}
+    }
+    self.with_making(None)
+  }
+
+  fn view(self) -> html.Html[Report] =
+    <p>
+      ${self.said}
+      $if self.making.is_some() {
+        <button onclick=${self.cancel()}>cancel</button>
+      } else {
+        <button onclick=${self.start()}>make</button>
+      }
+    </p>
+}
+```
+
+  It is the `cancel` of a task (§8.2): the call the job waits for is given up, each later
+  wait is an `Err` that says `cancelled`, and the tasks the job started stop with it; what
+  computes without waiting goes on until it asks `cancelled()`. `done` is not called, even
+  where the job gives something after all, so the event that stops a job says what the page
+  shows next, and no answer of the old job lands on a new one. What the server was sent is
+  not taken back. A job that has ended stays as it is. A `Job` can only be cancelled: a
+  `Task`'s `join` waits, which an event cannot. It is not JSON, so an app with one in its
+  value has no `keep_on_reload`.
 
   **Calls at the same time.** A job is written with what any program has (§8): `spawn`
   starts a task, `http.join(task)` waits for one that asks a server and gives what it

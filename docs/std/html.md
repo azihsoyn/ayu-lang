@@ -232,9 +232,9 @@ std/browser and by what the compiler writes.)
 pub enum Want {
   // A request to the page's server: its method, its address and its body.
   Send(String, String, Option[String])
-  // A job (`run`). It gives what hands over its result (`dom_park`), whose
-  // type only `answer` knows.
-  Job(fn() -> (fn() with Dom) with Net, Spawn, Clock)
+  // A job (`run`), by its number. It gives what hands over its result
+  // (`dom_park`), whose type only `answer` knows.
+  Job(Int, fn() -> (fn() with Dom) with Net, Spawn, Clock)
   // So many milliseconds.
   Wait(Int)
 }

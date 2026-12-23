@@ -580,9 +580,15 @@ pub const JOB_ENTRY: &str = "ayu_job";
 /// page calls to run one, and which waits where the job does (`ayu.js`).
 fn add_job(items: &mut Vec<Item>, imported: &mut [Item]) {
     let mut runs = false;
+    // Whether it may stop one (`job.cancel()`; what is called `cancel` is
+    // not known to be a job's here): then each runs in a task of its own.
+    let mut stops = false;
     for item in items.iter_mut().chain(imported) {
         if let Item::Fn(f) = item {
+            let own = !f.package.starts_with("std/");
             f.body.walk_mut(&mut |e| {
+                stops |= own
+                    && matches!(&e.kind, crate::ast::ExprKind::Method(_, m, _) | crate::ast::ExprKind::Field(_, m) if m == "cancel");
                 // Called, or held as a value (`let f = browser.run`).
                 runs |= matches!(&e.kind, crate::ast::ExprKind::Call(n, _) | crate::ast::ExprKind::Var(n) if n == "std/browser.run");
             });
@@ -597,7 +603,12 @@ fn add_job(items: &mut Vec<Item>, imported: &mut [Item]) {
     let Some(Item::Fn(mut f)) = program.items.pop() else {
         unreachable!("one function")
     };
-    f.body = rename_call(f.body, "run_job", "std/browser.run_job");
+    let run = if stops {
+        "std/browser.run_job_apart"
+    } else {
+        "std/browser.run_job"
+    };
+    f.body = rename_call(f.body, "run_job", run);
     items.push(Item::Fn(f));
 }
 

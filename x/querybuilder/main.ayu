@@ -743,3 +743,13 @@ test "JSON and arrays" {
   assert_eq(written(p.tags.overlaps(p.tags).sql()), "p.tags && p.tags")
   assert_eq(written(p.sizes.contained_by([1]).and(p.id.eq(2)).sql()).starts_with("(p.sizes <@ $1 and p.id = $2)"), true)
 }
+
+test "a query for each row of another" {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let latest = pg.select(Moved.columns(id: o.id, total: o.total)).from(o).where(o.customer_id.same(c.id)).order_by(o.id.desc()).limit(3).as("latest")
+  let inner = "lateral (select o.id as id, o.total as total from orders as o where ((o.customer_id = c.id)) order by o.id desc limit $1) as latest"
+  let each = pg.select((c.id, latest.total)).from(c)
+  assert_eq(written(each.cross_join(pg.lateral(latest)).sql()), "select c.id as c0, latest.total as c1 from crm.customers as c cross join ${inner} [3]")
+  let all = pg.select((c.id, latest.total.optional())).from(c).left_join(pg.lateral(latest), pg.value(true))
+  assert_eq(written(all.sql()), "select c.id as c0, latest.total as c1 from crm.customers as c left join ${inner} on cast($2 as boolean) [3, true]")
+}

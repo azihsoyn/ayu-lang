@@ -246,7 +246,7 @@ fn select_expr(fx: Fx, st: St, arms: List[parser.SelectArm], otherwise: Option[p
     let t = settled(valued.vars, chan.ty)
     let is_chan = match t {
       TyAdt(i, _) => i == 1,
-      TyVar(_) => return todo("a type that nothing decides"),
+      TyVar(_) => return wrong(a.chan.span, "the type of this value must be known here${undecided(fx, valued, t)}; add a type annotation"),
       _ => false,
     }
     if !is_chan {

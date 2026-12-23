@@ -1548,6 +1548,8 @@ fn linked_programs_agree() {
             "import \"std/html\"\n\nfn f(s: Secret[String]) -> html.Html[()] = <p>${s}</p>",
             "fn g[T: Eq](x: T) -> Int = 1\nfn f(s: Array[Secret[String]]) -> Int = g(s)",
             "fn g[T: Eq](x: T) -> Int = 1\nfn f(s: Array[fn(Int) -> Int]) -> Int = g(s)",
+            // A `select` arm on a channel whose type nothing decides.
+            "fn any[T]() -> T = any()\nfn f() -> Int with Spawn = select {\n  let v = any().recv() => 1\n  cancelled() => 2\n}",
             // Only the prelude's impls see an error's provenance.
             "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];

@@ -1494,6 +1494,16 @@ fn linked_programs_agree() {
             "pub fn main() with Stdio {\n  print(\"${Secret.new(1)}\")\n}",
             "pub fn main() with Stdio {\n  print(\"${Secret.new(\"k\").to_bytes()}\")\n}",
             "struct Settings derives Show { password: Secret[String] }",
+            // A function is not text.
+            "struct Q derives Show { f: fn() -> Int }",
+            // A receiver whose type nothing decides.
+            "fn parse[T](s: String) -> Option[T] = None\nfn f() -> Int = match parse(\"1\") { Some(x) => x.len(), None => 0 }",
+            // `filled` without the prelude's function.
+            "trait Eq { fn f(self) -> Int }\nfn g() -> Array[Int] = Array.filled(2, 1)",
+            // A lambda's parameter without the capabilities it is given.
+            "fn g[e](h: fn(Int) -> Int with e) -> Int with e {\n  let w: fn(fn(Int) -> Int with e) -> Int = fn(next: fn(Int) -> Int) -> Int { 1 }\n  w(h)\n}",
+            "fn g(h: fn(Int) -> Int with Clock) -> Int with Clock {\n  let w: fn(fn(Int) -> Int with Clock) -> Int = fn(next: fn(Int) -> Int with Stdio) -> Int { 1 }\n  w(h)\n}",
+            "fn g(h: fn(Int) -> Int) -> Int {\n  let w: fn(fn(Int) -> Int) -> Int = fn(next: fn(Int) -> String) -> Int { 1 }\n  w(h)\n}",
             // Only the prelude's impls see an error's provenance.
             "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];

@@ -353,6 +353,31 @@ fn expr_with(fx: Fx, st: St, e: parser.Expr, expected: Option[Ty]) -> Result[(St
 
 // ---------------------------------------------------------------- closures
 
+// Why a lambda's parameter annotated with function type `have` does not
+// fit `want`, when only their capabilities differ: a function type written
+// without `with` is pure, here as everywhere (`purity_hint` in
+// `src/typeck.rs`).
+fn purity_hint(fx: Fx, vars: Array[Option[Ty]], want: Ty, have: Ty) -> String = match (want, have) {
+  (TyFn(wp, _, we), TyFn(hp, _, he)) => {
+    if we == he || wp.len() != hp.len() {
+      return ""
+    }
+    let plain = fn(e: List[Int]) -> List[Int] { Nil }
+    let (_, same) = unify(vars, with_effects(want, plain), with_effects(have, plain))
+    if !same {
+      ""
+    } else if is_open_set(we) {
+      // The rest is the callee's capability variable, which the call binds.
+      "; write at least `with ${effects_named(fx, we.filter(fn(x: Int) -> Bool { x < variables_from() }))}` in the annotation"
+    } else if he == Nil {
+      "; a function type without `with` is pure: write `with ${effects_named(fx, we)}` in the annotation"
+    } else {
+      "; write `with ${effects_named(fx, we)}` in the annotation"
+    }
+  },
+  _ => "",
+}
+
 fn written_type(fx: Fx, t: parser.TypeExpr) -> Result[Ty, Stop] {
   let d = fx.sig.decl
   match resolve_type(fx.g.adts, fx.g.type_names, d.package, d.generics, d.effect_params, t) {
@@ -387,10 +412,8 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
         let (vars, fits) = if same { (tried, true) } else { sub_type(tried, want, t) }
         now = with_vars(now, vars)
         if !fits {
-          if mentions(settled(vars, want), fn(e: List[Int]) -> Bool { e != Nil }) || mentions(settled(vars, t), fn(e: List[Int]) -> Bool { e != Nil }) {
-            return todo("the hint of a parameter's capabilities")
-          }
-          return wrong(p.span, "type mismatch: this parameter should have type ${ty_named(fx, settled(vars, want))}, not ${ty_named(fx, settled(vars, t))}")
+          let (w, h) = (settled(vars, want), settled(vars, t))
+          return wrong(p.span, "type mismatch: this parameter should have type ${ty_named(fx, w)}, not ${ty_named(fx, h)}${purity_hint(fx, vars, w, h)}")
         }
         left = rest
       },

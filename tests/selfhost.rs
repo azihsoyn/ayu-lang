@@ -1510,6 +1510,9 @@ fn linked_programs_agree() {
             "fn any[T]() -> T = any()\nfn f() -> Bool = any() == any()",
             "fn any[T]() -> T = any()\nfn f() {\n  assert_eq(any(), any())\n}",
             "fn any[T]() -> T = any()\nfn f() -> Int = match any() { [] => 0, _ => 1 }",
+            // A `return` without a value in a closure.
+            "fn f() -> Int {\n  let g = fn() { return }\n  g()\n  1\n}",
+            "fn f() -> Int {\n  let g = fn(x: Int) { if x > 0 { return }\n 5 }\n  1\n}",
             // A field given a value that is never made.
             "struct B[T] { x: T }\nfn f() -> Int {\n  let b = B { x: return 1 }\n  2\n}",
             "struct B[T] { x: T }\nfn f() -> Int {\n  let b: B[Int] = B { x: return 1 }\n  2\n}",

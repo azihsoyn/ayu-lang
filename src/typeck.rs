@@ -10735,6 +10735,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         Some(Box::new(tv))
                     }
                     None if self.cur.ret == Types::UNIT => None,
+                    // A closure whose result nothing has decided yet: a
+                    // `return` without a value decides it is `()`.
+                    None if matches!(
+                        self.types.kind(self.shallow(self.cur.ret)),
+                        TyKind::Var(_)
+                    ) && self.unify(Types::UNIT, self.cur.ret) =>
+                    {
+                        None
+                    }
                     None => {
                         let n = self.name(self.cur.ret);
                         return self.err(span, format!("expected a return value of type {n}"));

@@ -40,7 +40,7 @@ fn for_expr(fx: Fx, st: St, pat: parser.Pattern, over: parser.Expr, body: parser
   let (after, value) = expr(fx, st, over)?
   let ty = settled(after.vars, value.ty)
   match ty {
-    TyVar(_) => return todo("`for` over a type not known yet"),
+    TyVar(_) => return wrong(value.span, "the type of this value must be known here${undecided(fx, after, ty)}; add a type annotation"),
     TyAdt(a, _) if fx.g.adts.at(a).name == "Chan" => return chan_loop(fx, after, value, ty, pat, body, s),
     _ => {},
   }

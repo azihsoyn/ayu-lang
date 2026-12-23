@@ -84,7 +84,7 @@ fn equality(fx: Fx, st: St, op: String, lhs: TExpr, rhs: TExpr, s: parser.Span) 
     return Ok((after, TExpr { kind: XBinary(op, lhs, rhs), ty: TyBool, span: s }))
   }
   match t {
-    TyVar(_) => return todo("an operator on a type not known yet"),
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, t)}; add a type annotation"),
     TyFn(_, _, _) => return wrong(s, "functions cannot be compared (${ty_named(fx, t)})"),
     _ => {},
   }
@@ -113,7 +113,7 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
     Nil => TyUnit,
   }
   match t {
-    TyVar(_) => return todo("an operator on a type not known yet"),
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, valued, t)}; add a type annotation"),
     _ => {},
   }
   let (eq, show) = if is_primitive(t) {

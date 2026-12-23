@@ -1502,6 +1502,14 @@ fn linked_programs_agree() {
             "struct Q derives Show { f: fn() -> Int }",
             // A receiver whose type nothing decides.
             "fn parse[T](s: String) -> Option[T] = None\nfn f() -> Int = match parse(\"1\") { Some(x) => x.len(), None => 0 }",
+            // A value whose type nothing decides, where it must be known.
+            "fn any[T]() -> T = any()\nfn f() -> Int = any().n",
+            "fn any[T]() -> T = any()\nfn f() -> String = \"${any()}\"",
+            "fn any[T]() -> T = any()\nfn f() -> Option[Int] {\n  let x = any()?\n  Some(1)\n}",
+            "fn any[T]() -> T = any()\nfn f() {\n  for x in any() {}\n}",
+            "fn any[T]() -> T = any()\nfn f() -> Bool = any() == any()",
+            "fn any[T]() -> T = any()\nfn f() {\n  assert_eq(any(), any())\n}",
+            "fn any[T]() -> T = any()\nfn f() -> Int = match any() { [] => 0, _ => 1 }",
             // `filled` without the prelude's function.
             "trait Eq { fn f(self) -> Int }\nfn g() -> Array[Int] = Array.filled(2, 1)",
             // A lambda's parameter without the capabilities it is given.

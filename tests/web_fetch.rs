@@ -435,3 +435,90 @@ fn an_answer_with_no_way_back_does_not_compile() {
     let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
     assert!(ok, "{err}");
 }
+
+/// An operation of a row, called for the rows by what holds them, asks for the
+/// row, and there is no way back to one of many. It compiled once, and the
+/// answer was given to the page's whole value as if that were the row: it
+/// read and wrote memory of another type.
+#[test]
+fn what_a_function_asks_for_each_row_does_not_compile() {
+    let src = |rows: &str, more: &str| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+
+struct Row derives With {{ id: Int, name: String }}
+
+impl Row {{
+  fn save(self) -> Row with Dom {{
+    browser.after(3, Row.saved)
+    self
+  }}
+  fn saved(self) -> Row = self.with_name("saved")
+  // For one value, over and over, it does come back.
+  fn thrice(self) -> Row with Dom = [1, 2, 3].fold(self, fn(r: Row, _n: Int) -> Row with Dom {{ r.save() }})
+}}
+
+{more}
+struct Table derives With {{ count: Int, title: String, rows: Array[Row] }}
+
+impl Table {{
+  fn save(self) -> Table with Dom = {rows}
+  fn named(self) -> Table with Dom {{
+    browser.focus("title")
+    self.with_rows(self.rows.map(fn(r: Row) -> Row {{ r.with_name("x") }}))
+  }}
+  fn view(self) -> html.Html[Table] = <main><button onclick=${{self.save()}}>save</button><button onclick=${{self.named()}}>name</button></main>
+}}
+
+pub fn main() -> browser.App[Table] with Dom = browser.page_app(Table {{ count: 5, title: "", rows: [] }}, Table.view, fn(t: Table, _u) {{ t }})
+"#
+        )
+    };
+    let each =
+        "fn each[T](xs: Array[T], f: fn(T) -> T with Dom) -> Array[T] with Dom = xs.map(f)\n";
+    let made = "fn made[T](n: Int, f: fn(Int) -> T with Dom) -> Array[T] with Dom = [n].map(f)\n";
+    let dir = std::env::temp_dir().join(format!("ayu-asked-rows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    for (rows, more, refused) in [
+        ("self", "", None),
+        (
+            "self.with_rows(self.rows.map(fn(r: Row) -> Row with Dom { r.save() }))",
+            "",
+            Some("map"),
+        ),
+        ("self.with_rows(self.rows.map(Row.save))", "", Some("map")),
+        (
+            "self.with_rows([0].map(fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
+            "",
+            Some("map"),
+        ),
+        (
+            "self.with_rows(each(self.rows, Row.save))",
+            each,
+            Some("each"),
+        ),
+        (
+            "self.with_rows(made(0, fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
+            made,
+            Some("made"),
+        ),
+    ] {
+        std::fs::write(&app, src(rows, more)).unwrap();
+        let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        match refused {
+            None => assert!(ok, "{err}"),
+            Some(name) => assert!(
+                !ok && err.contains(&if name == "each" {
+                    "'each' comes back later to the Row it gives".to_string()
+                } else {
+                    format!("'{name}' is given a function that gives a Row")
+                }) && err.contains("it has no way back"),
+                "{rows}: {err}"
+            ),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

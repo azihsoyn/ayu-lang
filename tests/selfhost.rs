@@ -1859,6 +1859,12 @@ fn bodies_agree_on_edge_cases() {
         "fn f(n: Int) -> String = \"${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} ${n} \"",
         // an app is started only by a page's `main`
         "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"a\")\nfn main() with Stdio, Dom { let _ = browser.page_app(0, view, fn(n, _) { n }) }",
+        // what a function asks for each of many has no way back
+        "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(rows: Array[Row]) -> Array[Row] with Dom = rows.map(fn(r: Row) -> Row with Dom { r.save() })",
+        "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(rows: Array[Row]) -> Array[Row] with Dom = rows.map(Row.save)",
+        "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(row: Row) -> Row with Dom = [1, 2].fold(row, fn(r: Row, _n: Int) -> Row with Dom { r.save() })",
+        "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn each[T](xs: Array[T], f: fn(T) -> T with Dom) -> Array[T] with Dom = xs.map(f)\nfn f(rows: Array[Row]) -> Array[Row] with Dom = each(rows, Row.save)",
+        "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(rows: Array[Row]) -> Array[Row] with Dom {\n  browser.focus(\"a\")\n  rows.map(fn(r: Row) -> Row { r })\n}",
         // errors and `?`
         "fn f(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }\nfn g(n: Int) -> Result[Int, String] { let x = f(n)?\n Ok(x + f(x)?) }",
         "fn f(o: Option[Int]) -> Option[Int] = Some(o? + 1)",

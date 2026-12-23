@@ -1510,6 +1510,11 @@ fn linked_programs_agree() {
             "fn any[T]() -> T = any()\nfn f() -> Bool = any() == any()",
             "fn any[T]() -> T = any()\nfn f() {\n  assert_eq(any(), any())\n}",
             "fn any[T]() -> T = any()\nfn f() -> Int = match any() { [] => 0, _ => 1 }",
+            // A type without the function.
+            "struct P { x: Int }\nfn f() -> Int = P.nothing()",
+            "enum C { R, G }\nfn f() -> Int = C.nothing()",
+            "newtype U = Int\nfn f() -> Int = U.nothing()",
+            "enum Unit derives Show { Unit }\nfn f() -> String = Unit.to_string()\npub fn main() -> Int = 1",
             // `filled` without the prelude's function.
             "trait Eq { fn f(self) -> Int }\nfn g() -> Array[Int] = Array.filled(2, 1)",
             // A lambda's parameter without the capabilities it is given.

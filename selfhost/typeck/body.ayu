@@ -1052,6 +1052,11 @@ fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Opt
   Some(many) => Ok(through_trait(fx, many, name, with_self)),
 }
 
+fn ctor_has_fields(def: AdtDef, tag: Int) -> Bool = match def.kind {
+  KEnum(vs) => vs.get(tag).map(fn(v: VariantDef) -> Bool { !v.fields.is_empty() }).unwrap_or(false),
+  _ => false,
+}
+
 // `obj.name(args)`, and `Type.name(args)`.
 fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   match obj.kind {
@@ -1078,8 +1083,13 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
         },
         None => {},
       }
-      if named.is_some() {
-        return todo("a type that has no such function")
+      // Not a value to call a method on, unless it names a constructor of
+      // another type too, or its own without fields, which is a value (a
+      // newtype's has a field).
+      match (named, find(fx.g.ctors, fx.sig.decl.package, t)) {
+        (Some(_), None) => return wrong(s, "type ${t} has no function '${name}'"),
+        (Some(i), Some((a, tag))) if a == i && ctor_has_fields(fx.g.adts.at(a), tag) => return wrong(s, "type ${t} has no function '${name}'"),
+        _ => {},
       }
     },
     _ => {},

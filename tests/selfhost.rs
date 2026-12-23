@@ -1406,7 +1406,10 @@ fn compare_instances(
 #[test]
 fn bodies_agree_on_instances() {
     let check = || {
-        with_case_files("instances", &[&every_package()], |files| {
+        // A generic function calling itself with ever larger types is an
+        // error, not a checker that never ends.
+        let grows = "fn g[T](x: T) -> Int = g([x])\nfn f() -> Int = g(1)\n";
+        with_case_files("instances", &[&every_package(), grows], |files| {
             let all = [&repository_files()[..], files].concat();
             compare_instances(&all, "instances")
         })
@@ -1566,6 +1569,7 @@ fn bodies_agree_on_edge_cases() {
         // locals, shadowing and scopes
         "fn f(a: Int) -> Int {\n  let a = a + 1\n  { let a = a * 2\n a }\n  let b: Int = { let a = 3\n a }\n  a + b\n}",
         "fn f(a: Int, a: Int) = ()",
+        "pub opaque struct S {\n  private x: Int\n}\nfn f() = ()",
         "fn f() -> Int = x",
         "fn f() { x = 1 }",
         "fn f() { let x = 1\n x = 2 }",

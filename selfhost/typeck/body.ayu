@@ -1039,21 +1039,35 @@ fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Op
   Ok((done, TExpr { kind: call_of(fx, fi, targs, given), ty: gives, span: s }))
 }
 
+// A method that another package keeps to itself, called: an error. A
+// trait's methods are as public as the trait.
+fn method_visible(fx: Fx, fi: Int, name: String, s: parser.Span) -> Result[(), Stop] {
+  let d = fx.g.sigs.at(fi).decl
+  let open = match d.owner {
+    Some(o) => o.public || o.trait_name.is_some(),
+    None => d.public,
+  }
+  let theirs = fi >= fx.prelude_from
+  let hidden = if theirs || fx.in_prelude { theirs != fx.in_prelude } else { d.package != fx.sig.decl.package }
+  if open || !hidden {
+    return Ok(())
+  }
+  let whose = if theirs { "the prelude" } else if d.package == "" { "the main package" } else { "the package ${parser.quote(d.package)}" }
+  wrong(s, "'${name}' is not `pub` in ${whose}, so only its own code calls it")
+}
+
 // The one function `name` of the types with that head, with or without
-// `self`; `Todo` where an impl of a generic trait has several.
+// `self`; `Todo` where an impl of a generic trait has several. Whether the
+// caller may call it is [`method_visible`]'s.
 fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Option[Int], Stop] = match fx.g.methods.get("${head} ${name}") {
   None => Ok(None),
   Some(Cons(fi, Nil)) => {
-    let d = fx.g.sigs.at(fi).decl
-    // A trait's methods are as public as the trait.
-    let (has_self, open) = match d.owner {
-      Some(o) => (o.has_self, o.public || o.trait_name.is_some()),
-      None => (false, d.public),
+    let has_self = match fx.g.sigs.at(fi).decl.owner {
+      Some(o) => o.has_self,
+      None => false,
     }
     if has_self != with_self {
       Ok(None)
-    } else if !open && (if fi >= fx.prelude_from || fx.in_prelude { (fi >= fx.prelude_from) != fx.in_prelude } else { d.package != fx.sig.decl.package }) {
-      todo("a method that its package hides")
     } else {
       Ok(Some(fi))
     }
@@ -1085,6 +1099,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
       }
       match own_method(fx, head, name, false)? {
         Some(fi) => {
+          method_visible(fx, fi, name, s)?
           if makes_template(fx, fi) {
             return wrong(s, "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)")
           }
@@ -1123,7 +1138,10 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     _ => return todo("a method of a function"),
   }
   match own_method(fx, head, name, true)? {
-    Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, None, s),
+    Some(fi) => {
+      method_visible(fx, fi, name, s)?
+      return call_sig(fx, after, fi, name, Some(on), args, None, s)
+    },
     None => {},
   }
   match compiler_method(fx, after, on, have, head, name, args, s)? {

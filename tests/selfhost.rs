@@ -1554,6 +1554,50 @@ fn linked_programs_agree() {
     assert!(same >= 57500, "only {same} functions agree");
 }
 
+/// A method another package keeps to itself, called with `self` and
+/// without: both checkers stop at the call.
+#[test]
+fn hidden_methods_agree() {
+    let root = std::env::temp_dir().join(format!("ayu-selfhost-hidden-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    write("ayu.toml", "");
+    write(
+        "lib/lib.ayu",
+        "pub struct Box { n: Int }\nimpl Box {\n  pub fn new(n: Int) -> Box = Box { n: n }\n  pub fn get(self) -> Int = self.twice() / 2\n  fn twice(self) -> Int = self.n * 2\n  fn make() -> Box = Box { n: 0 }\n}\n",
+    );
+    let files = [
+        write(
+            "one.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.Box.make().get()\n",
+        ),
+        write(
+            "two.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.Box.new(3).twice()\n",
+        ),
+        write(
+            "three.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.Box.new(3).get()\n",
+        ),
+    ];
+    let check = move || compare_instances(&files, "linked");
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, _) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same > 0, "no function agrees");
+}
+
 /// The same without the checks of the standard packages that the verifier has
 /// proved (`src/std_proofs.rs` and `selfhost/typeck/proofs.ayu`). Each
 /// package's hash is worked out too: with another, its checks would stay.

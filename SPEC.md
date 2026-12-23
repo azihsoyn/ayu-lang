@@ -10736,10 +10736,11 @@ shows what makes the language different. The features are then deepened afterwar
        Float literal's text;
      - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
        impls a `derives` clause writes;
-     - done for programs without errors: the type checker (`selfhost/typeck`), which loads
-       the packages a program imports, its own and the standard ones (not yet modules
-       fetched with `ayu get`), and gives every function it comes to run, with the types
-       it is called with. Some of the errors in a program are still missing;
+     - done: the type checker (`selfhost/typeck`), which loads the packages a program
+       imports, its own and the standard ones (not yet modules fetched with `ayu get`),
+       and gives every function it comes to run, with the types it is called with, or
+       the error the Rust one gives, at the same place. What it still stops at with a
+       `todo` is what neither the parser nor the prelude makes;
      - done: reference counting before code generation (`selfhost/perceus`): what is
        borrowed, what moves and what is reused in place (§9);
      - done: which checks cannot fail, so that they are left out (`selfhost/range`, §4);
@@ -10749,7 +10750,7 @@ shows what makes the language different. The features are then deepened afterwar
      - done: the code of a program's functions (`selfhost/codegen`), with its tasks,
        secrets, tests and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;
-     - remaining: those errors, the code of a page's parts (`src/parts.rs`, §10.4), and being the compiler that `ayu` runs.
+     - remaining: the code of a page's parts (`src/parts.rs`, §10.4), and being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

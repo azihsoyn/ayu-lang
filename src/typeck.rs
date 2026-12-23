@@ -6822,6 +6822,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if t != Types::INT && t != Types::BOOL {
             // By `Show`.
             if let Some(fi) = self.find_method(t, "to_string") {
+                let n = self.g.sigs[fi].params.len();
+                if n != 1 {
+                    let t = self.name(t);
+                    return self.err(
+                        span,
+                        format!("cannot turn a {t} into text: its to_string takes {} argument(s) besides self; text uses `fn to_string(self) -> String`", n.saturating_sub(1)),
+                    );
+                }
                 let text = self.call_checked(fi, vec![e], span)?;
                 self.expect(Types::STRING, &text, span)?;
                 return Ok(text);
@@ -11425,7 +11433,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     format!("assert_eq needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`"),
                 );
             };
-            (Some(eq), self.find_method(t, "to_string"))
+            // Shown by a `to_string` of `self` alone.
+            let show = self
+                .find_method(t, "to_string")
+                .filter(|&fi| self.g.sigs[fi].params.len() == 1);
+            (Some(eq), show)
         };
         let ty_name = match (eq, show) {
             (None, _) => self.name(t),

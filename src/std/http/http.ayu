@@ -1444,12 +1444,7 @@ impl Response {
 
   /// The first header of that name, whatever its letters' case: what a
   /// client reads of a response.
-  pub fn header(self, name: String) -> Option[String] {
-    match self.headers.find(fn(h: (String, String)) -> Bool { same_name(h.0, name) }) {
-      Some((_, value)) => Some(value)
-      None => None
-    }
-  }
+  pub fn header(self, name: String) -> Option[String] = header_in(self.headers, name)
 
   /// The body read as JSON: what a test of an endpoint compares, and what a
   /// client reads of a response.
@@ -1581,12 +1576,7 @@ impl Request {
   pub fn param(self, name: String) -> String = self.route.param(name)
 
   /// The first header of that name, whatever its letters' case.
-  pub fn header(self, name: String) -> Option[String] {
-    match self.headers.find(fn(h: (String, String)) -> Bool { same_name(h.0, name) }) {
-      Some((_, value)) => Some(value)
-      None => None
-    }
-  }
+  pub fn header(self, name: String) -> Option[String] = header_in(self.headers, name)
 
   /// The first value of that name in the query, decoded: for `?q=a+b%21`,
   /// `req.query_value("q")` is `Some("a b!")`.
@@ -2526,6 +2516,21 @@ fn lower(s: String) -> String = s.to_lower()
 // Whether two header names are one, whatever their letters' case. Most are
 // of other lengths, or written the same: neither makes a string.
 fn same_name(a: String, b: String) -> Bool = a.len() == b.len() && (a == b || lower(a) == lower(b))
+
+// The first header of that name, whatever its letters' case. (A loop, not
+// `find` with a function: a function that holds `name` would be made at
+// every call, most often to find nothing.)
+fn header_in(headers: Array[(String, String)], name: String) -> Option[String] {
+  var i = 0
+  while i < headers.len() {
+    let (n, value) = headers.at(i)
+    if same_name(n, name) {
+      return Some(value)
+    }
+    i = i + 1
+  }
+  None
+}
 
 // ------------------------------------------------------------- middleware
 //

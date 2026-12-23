@@ -2771,3 +2771,14 @@ impl P {
     );
     assert!(compile(&tested).is_ok());
 }
+
+/// A method called on a function says a function is called, not where
+/// methods are defined: no `impl` is written for a function type.
+#[test]
+fn a_method_of_a_function_says_it_is_called() {
+    let err = compile_err("fn f(h: fn(Int) -> Int) -> Int = h.len()");
+    assert!(
+        err.ends_with("type fn(Int) -> Int has no method 'len'; a function has no methods: it is called, as `f(...)`"),
+        "{err}"
+    );
+}

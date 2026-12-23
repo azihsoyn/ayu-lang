@@ -712,6 +712,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .find(|t| t.methods.iter().any(|(m, _)| m == method))
             .map(|t| t.shown());
         let hint = match (self.types.kind(oty), has) {
+            // No `impl` is written for a function type.
+            (TyKind::Fn(..), _) => {
+                "; a function has no methods: it is called, as `f(...)`".to_string()
+            }
             (TyKind::Param(_), Some(t)) => {
                 format!("; to call it, bound the type parameter: `[{n}: {t}]`")
             }

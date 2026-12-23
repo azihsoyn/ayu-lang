@@ -1513,6 +1513,9 @@ fn linked_programs_agree() {
             "fn any[T]() -> T = any()\nfn f() -> Bool = any() == any()",
             "fn any[T]() -> T = any()\nfn f() {\n  assert_eq(any(), any())\n}",
             "fn any[T]() -> T = any()\nfn f() -> Int = match any() { [] => 0, _ => 1 }",
+            // A method of a function.
+            "fn g(x: Int) -> Int = x\nfn f() -> Int = g.len()",
+            "fn f(h: fn(Int) -> Int) -> Int = h.len()",
             // A `to_string` that takes more than `self`.
             "struct P { x: Int }\nimpl P {\n  pub fn to_string(self, n: Int) -> String = \"p${n}\"\n}\nfn f(p: P) -> String = \"${p}\"",
             "struct P { x: Int }\nimpl P {\n  pub fn to_string(self, n: Int) -> String = \"p${n}\"\n}\nimpl Eq for P {\n  fn eq(self, other: P) -> Bool = true\n}\ntest \"t\" {\n  assert_eq(P { x: 1 }, P { x: 2 })\n}",

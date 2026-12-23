@@ -333,16 +333,58 @@ fn expect(fx: Fx, st: St, expected: Ty, e: TExpr, s: parser.Span) -> Result[St, 
     return Ok(with_vars(st, vars))
   }
   let want = settled(vars, expected)
-  if ty_named(fx, want).starts_with("std/html.") {
-    return todo("the hint of a type mismatch")
+  // Markup of another message type: at the message that made it so.
+  match markup_message(fx, vars, want, "Html") {
+    Some(m) => match markup_culprit(fx, vars, e, ty_named(fx, m)) {
+      Some((at, other)) => {
+        let w = ty_named(fx, m)
+        return wrong(at, "a message of type ${other} in markup whose messages are ${w}: this markup is an Html[${w}]")
+      },
+      None => {},
+    },
+    None => {},
   }
   let found = settled(vars, have)
   let hint = match found {
     TyStr if makes_templates(fx, want) => "; a ${ty_named(fx, want)} is made by a t\"...\" literal, never from a String",
+    // Markup's `onkeydown=${...}`, given a message alone.
+    _ if ty_named(fx, want).starts_with("std/html.Pressed[") => "; onkeydown takes a key and its message: onkeydown=\${html.key(\"Enter\", msg)}",
     TyFn(ps, r, _) if ty_named(fx, r) == ty_named(fx, want) => "; this is a function that makes a ${ty_named(fx, want)}: give it its ${ps.len()} argument(s), as `Name(...)`",
     _ => "",
   }
   wrong(s, "type mismatch: expected ${ty_named(fx, want)}, found ${ty_named(fx, found)}${hint}")
+}
+
+// The `M` of `std/html.{what}[M]`, if `t` is one.
+fn markup_message(fx: Fx, vars: Array[Option[Ty]], t: Ty, what: String) -> Option[Ty] {
+  let known = settled(vars, t)
+  if !ty_named(fx, known).starts_with("std/html.${what}[") {
+    return None
+  }
+  match known {
+    TyAdt(_, Cons(m, _)) => Some(m),
+    _ => None,
+  }
+}
+
+// The innermost `Attr[M]` or `Html[M]` in `e` whose `M` is not named
+// `want`, first in the source: its span and its `M`.
+fn markup_culprit(fx: Fx, vars: Array[Option[Ty]], e: TExpr, want: String) -> Option[(parser.Span, String)] {
+  let inside = inside_of(e).to_array().sort_by(fn(a: TExpr, b: TExpr) -> Int { place_of(a.span).compare(place_of(b.span)) })
+  for c in inside {
+    match markup_culprit(fx, vars, c, want) {
+      Some(found) => return Some(found),
+      None => {},
+    }
+  }
+  let m = match markup_message(fx, vars, e.ty, "Attr") {
+    Some(m) => Some(m),
+    None => markup_message(fx, vars, e.ty, "Html"),
+  }
+  match m {
+    Some(m) if ty_named(fx, settled(vars, m)) != want && e.span.line > 0 => Some((e.span, ty_named(fx, settled(vars, m)))),
+    _ => None,
+  }
 }
 
 // The common type of two branches, where `Never` is the other's.

@@ -1550,6 +1550,13 @@ fn linked_programs_agree() {
             "fn g[T: Eq](x: T) -> Int = 1\nfn f(s: Array[fn(Int) -> Int]) -> Int = g(s)",
             // A `select` arm on a channel whose type nothing decides.
             "fn any[T]() -> T = any()\nfn f() -> Int with Spawn = select {\n  let v = any().recv() => 1\n  cancelled() => 2\n}",
+            // Markup of another message type, and `onkeydown` given a
+            // message alone.
+            "import \"std/html\"\n\nstruct S { a: Int }\nfn f(s: S) -> html.Html[()] = <div><button onclick=${s.a}>x</button></div>",
+            "import \"std/html\"\n\nfn f() -> html.Html[()] = <input oninput=${fn(t: String) -> Int { 1 }} />",
+            "import \"std/html\"\n\nenum M { A }\nfn f() -> html.Html[M] = <input onkeydown=${A} />",
+            "import \"std/html\"\n\nfn g() -> html.Html[Int] = html.text(\"x\")\nfn f() -> html.Html[()] = g()",
+            "import \"std/html\"\n\nfn f() -> html.Html[()] = 1",
             // Only the prelude's impls see an error's provenance.
             "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];

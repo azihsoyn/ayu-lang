@@ -1426,6 +1426,22 @@ fn bodies_agree_on_instances() {
     assert!(same >= 15000, "only {same} instances agree");
 }
 
+/// Types that hold a `PII` or a `Secret` in different places, and a function
+/// that takes none.
+macro_rules! personal_types {
+    () => {
+        "struct Customer { id: Int, email: PII[String] }
+struct Order { at: Int, by: Array[Option[Customer]] }
+enum Event { Opened(Int), Signed(who: Customer), Key(Secret[String]) }
+struct Plain { id: Int, names: Array[String], next: Option[Plain] }
+struct Tree[T] { value: T, below: Array[Tree[T]] }
+struct Grows[T] { value: T, more: Option[Grows[Array[T]]] }
+struct Late { next: Option[Late], email: PII[String] }
+fn leave[T: PIIFree](x: T) {}
+"
+    };
+}
+
 /// Every function of the repository's programs and of one that imports all
 /// the standard packages, as the stages after the type checker take them. The
 /// number only grows.
@@ -1455,6 +1471,29 @@ fn linked_programs_agree() {
             // A public struct with `where` is opaque.
             "pub struct P {\n  a: Int\n} where a > 0\n",
             "pub opaque struct P {\n  a: Int\n} where a > 0\npub fn main() -> Int = 1",
+            // A PII or a Secret where none may be, and where it is.
+            concat!(personal_types!(), "fn f(x: Secret[Int]) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Customer) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Order) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Event) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Tree[Customer]) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Grows[Customer]) { leave(x) }"),
+            concat!(personal_types!(), "fn f(x: Late) { leave(x) }"),
+            concat!(
+                personal_types!(),
+                "fn f(x: (Int, PII[String])) { leave(x) }"
+            ),
+            concat!(
+                personal_types!(),
+                "fn f(x: Plain, y: Tree[Int]) {\n  leave(x)\n  leave(y)\n}\npub fn main() -> Int = 1"
+            ),
+            "fn leave[T: PIIFree](x: T) {}\nfn through[A](x: A) { leave([x]) }",
+            "fn leave[T: PIIFree](x: T) {}\nfn through[A: PIIFree](x: A) { leave([x]) }\npub fn main() -> Int = 1",
+            "import \"std/json\"\nstruct Exposed[T] derives Json { value: T }\npub fn main() { let _ = json.write(Exposed { value: PII.new(\"a\") }) }",
+            // A Secret is never text.
+            "pub fn main() with Stdio {\n  print(\"${Secret.new(1)}\")\n}",
+            "pub fn main() with Stdio {\n  print(\"${Secret.new(\"k\").to_bytes()}\")\n}",
+            "struct Settings derives Show { password: Secret[String] }",
             // Only the prelude's impls see an error's provenance.
             "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];

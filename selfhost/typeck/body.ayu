@@ -1285,15 +1285,32 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
           Ok((done, made))
         },
         None => {
-          if head == "Secret" || head == "prelude:Secret" {
-            return todo("a Secret as text")
-          }
           let n = ty_named(fx, have)
+          match secret_hint(fx, have) {
+            Some(h) => return wrong(s, "cannot turn a ${n} into text: ${h}"),
+            None => {},
+          }
           wrong(s, "cannot turn a ${n} into text: it does not implement trait 'Show'; add `impl Show for ${n} { fn to_string(self) -> String = ... }`")
         },
       }
     },
   }
+}
+
+// Why a `Secret`, the prelude's, is not text: an error about showing one
+// says how to take the value out instead (`secret_hint` in
+// `src/typeck/methods.rs`).
+fn secret_hint(fx: Fx, t: Ty) -> Option[String] = match t {
+  TyAdt(a, _) => {
+    let name = fx.g.adts.at(a).name
+    let renamed = "${prefix()}Secret"
+    if name == renamed || (name == "Secret" && !fx.g.type_names.contains(renamed)) {
+      Some("a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed")
+    } else {
+      None
+    }
+  },
+  _ => None,
 }
 
 // --------------------------------------------------------------- functions

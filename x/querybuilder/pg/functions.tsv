@@ -63,12 +63,17 @@
 15	bit_xor(cast(null as bit))	bit
 15	bit_xor(cast(null as int8))	int8
 15	bitcmp(cast(null as bit), cast(null as bit))	int4
+15	bool_and(cast(null as bool))	bool
+15	bool_or(cast(null as bool))	bool
 15	bound_box(cast(null as box), cast(null as box))	box
 15	box(cast(null as circle))	box
 15	box(cast(null as point))	box
 15	box(cast(null as polygon))	box
 15	box(cast(null as point), cast(null as point))	box
 15	broadcast(cast(null as inet))	inet
+15	btrim(cast(null as text))	text
+15	btrim(cast(null as bytea), cast(null as bytea))	bytea
+15	btrim(cast(null as text), cast(null as text))	text
 18	bytea(cast(null as int8))	bytea
 15	byteacmp(cast(null as bytea), cast(null as bytea))	int4
 15	byteasend(cast(null as bytea))	bytea
@@ -84,6 +89,8 @@
 15	ceiling(cast(null as float8))	float8
 15	center(cast(null as box))	point
 15	center(cast(null as circle))	point
+15	char_length(cast(null as text))	int4
+15	character_length(cast(null as text))	int4
 15	chr(cast(cast(null as int8) as integer))	text
 15	cidr(cast(null as inet))	cidr
 15	circle(cast(null as box))	circle
@@ -92,9 +99,9 @@
 15	clock_timestamp()	timestamptz
 15	concat(cast(null as text))	text
 15	concat_ws(cast(null as text), cast(null as text))	text
-15	convert(cast(null as bytea), cast(null as text), cast(null as text))	bytea
-15	convert_from(cast(null as bytea), cast(null as text))	text
-15	convert_to(cast(null as text), cast(null as text))	bytea
+15	convert(cast(null as bytea), cast(cast(null as text) as name), cast(cast(null as text) as name))	bytea
+15	convert_from(cast(null as bytea), cast(cast(null as text) as name))	text
+15	convert_to(cast(null as text), cast(cast(null as text) as name))	bytea
 15	corr(cast(null as float8), cast(null as float8))	float8
 15	cos(cast(null as float8))	float8
 15	cosd(cast(null as float8))	float8
@@ -177,11 +184,13 @@
 15	generate_subscripts(cast(null as int8[]), cast(cast(null as int8) as integer))	int4
 15	generate_subscripts(cast(null as int8[]), cast(cast(null as int8) as integer), cast(null as bool))	int4
 15	get_bit(cast(null as bit), cast(cast(null as int8) as integer))	int4
-15	get_bit(cast(null as bytea), cast(cast(null as int8) as integer))	int4
+15	get_bit(cast(null as bytea), cast(null as int8))	int4
 15	get_byte(cast(null as bytea), cast(cast(null as int8) as integer))	int4
 15	get_current_ts_config()	regconfig
 15	getdatabaseencoding()	name
 15	getpgusername()	name
+15	hashtext(cast(null as text))	int4
+15	hashtextextended(cast(null as text), cast(null as int8))	int8
 15	height(cast(null as box))	float8
 15	host(cast(null as inet))	text
 15	hostmask(cast(null as inet))	inet
@@ -301,7 +310,7 @@
 15	length(cast(null as path))	float8
 15	length(cast(null as text))	int4
 15	length(cast(null as tsvector))	int4
-15	length(cast(null as bytea), cast(null as text))	int4
+15	length(cast(null as bytea), cast(cast(null as text) as name))	int4
 18	lgamma(cast(null as float8))	float8
 15	like(cast(null as bytea), cast(null as bytea))	bool
 15	like(cast(null as text), cast(null as text))	bool
@@ -472,6 +481,7 @@
 15	regexp_matches(cast(null as text), cast(null as text), cast(null as text))	text[]
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	text
+15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(null as text))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
 15	regexp_replace(cast(null as text), cast(null as text), cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer), cast(null as text))	text
 15	regexp_split_to_array(cast(null as text), cast(null as text))	text[]
@@ -508,15 +518,17 @@
 15	rtrim(cast(null as bytea), cast(null as bytea))	bytea
 15	rtrim(cast(null as text), cast(null as text))	text
 15	scale(cast(null as numeric))	int4
-15	schema_to_xml(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
-15	schema_to_xml_and_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
-15	schema_to_xmlschema(cast(null as text), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	schema_to_xml(cast(cast(null as text) as name), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	schema_to_xml_and_xmlschema(cast(cast(null as text) as name), cast(null as bool), cast(null as bool), cast(null as text))	xml
+15	schema_to_xmlschema(cast(cast(null as text) as name), cast(null as bool), cast(null as bool), cast(null as text))	xml
 15	set_bit(cast(null as bit), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bit
-15	set_bit(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
+15	set_bit(cast(null as bytea), cast(null as int8), cast(cast(null as int8) as integer))	bytea
 15	set_byte(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
 15	set_config(cast(null as text), cast(null as text), cast(null as bool))	text
 15	set_masklen(cast(null as cidr), cast(cast(null as int8) as integer))	cidr
 15	set_masklen(cast(null as inet), cast(cast(null as int8) as integer))	inet
+15	setweight(cast(null as tsvector), cast(cast(null as text) as pg_catalog.char))	tsvector
+15	setweight(cast(null as tsvector), cast(cast(null as text) as pg_catalog.char), cast(null as text[]))	tsvector
 15	sha224(cast(null as bytea))	bytea
 15	sha256(cast(null as bytea))	bytea
 15	sha384(cast(null as bytea))	bytea
@@ -559,9 +571,11 @@
 15	substring(cast(null as bit), cast(cast(null as int8) as integer))	bit
 15	substring(cast(null as bytea), cast(cast(null as int8) as integer))	bytea
 15	substring(cast(null as text), cast(cast(null as int8) as integer))	text
+15	substring(cast(null as text), cast(null as text))	text
 15	substring(cast(null as bit), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bit
 15	substring(cast(null as bytea), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	bytea
 15	substring(cast(null as text), cast(cast(null as int8) as integer), cast(cast(null as int8) as integer))	text
+15	substring(cast(null as text), cast(null as text), cast(null as text))	text
 15	sum(cast(null as numeric))	numeric
 15	sum(cast(null as float8))	float8
 15	sum(cast(null as int8))	numeric
@@ -576,6 +590,7 @@
 15	timestamptz(cast(null as date))	timestamptz
 15	timestamptz(cast(null as timestamp))	timestamptz
 15	timestamptz(cast(null as date), cast(null as time))	timestamptz
+15	timestamptz(cast(null as timestamptz), cast(cast(null as int8) as integer))	timestamptz
 15	timestamptz_cmp_date(cast(null as timestamptz), cast(null as date))	int4
 15	timestamptz_cmp_timestamp(cast(null as timestamptz), cast(null as timestamp))	int4
 17	timezone(cast(null as timestamp))	timestamptz
@@ -586,6 +601,7 @@
 15	timezone(cast(null as text), cast(null as timestamptz))	timestamp
 15	to_ascii(cast(null as text))	text
 15	to_ascii(cast(null as text), cast(cast(null as int8) as integer))	text
+15	to_ascii(cast(null as text), cast(cast(null as text) as name))	text
 17	to_bin(cast(null as int8))	text
 15	to_char(cast(null as timestamp), cast(null as text))	text
 15	to_char(cast(null as numeric), cast(null as text))	text
@@ -618,6 +634,7 @@
 15	trunc(cast(null as numeric), cast(cast(null as int8) as integer))	numeric
 15	ts_delete(cast(null as tsvector), cast(null as text[]))	tsvector
 15	ts_delete(cast(null as tsvector), cast(null as text))	tsvector
+15	ts_filter(cast(null as tsvector), cast(cast(null as text[]) as pg_catalog.char[]))	tsvector
 15	ts_headline(cast(null as text), cast(null as tsquery))	text
 15	ts_headline(cast(null as jsonb), cast(null as tsquery))	jsonb
 15	ts_headline(cast(null as regconfig), cast(null as text), cast(null as tsquery))	text
@@ -630,9 +647,11 @@
 15	(select r.token from ts_parse(cast(null as text), cast(null as text)) as r limit 0)	text
 15	ts_rank(cast(null as tsvector), cast(null as tsquery))	float4
 15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank(cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
 15	ts_rank(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
 15	ts_rank_cd(cast(null as tsvector), cast(null as tsquery))	float4
 15	ts_rank_cd(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery))	float4
+15	ts_rank_cd(cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
 15	ts_rank_cd(cast(cast(null as float8[]) as real[]), cast(null as tsvector), cast(null as tsquery), cast(cast(null as int8) as integer))	float4
 15	ts_rewrite(cast(null as tsquery), cast(null as text))	tsquery
 15	ts_rewrite(cast(null as tsquery), cast(null as tsquery), cast(null as tsquery))	tsquery

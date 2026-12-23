@@ -277,3 +277,20 @@ impl[V: db.Textual] Collated[V] for db.Expr[V] {
 
 /// `count(distinct ...)`: how many different values there are, without null.
 pub fn count_distinct[V](of: db.Expr[V]) -> db.Expr[Int] = db.expr(t"count(distinct ${of.sql()})")
+
+// ----------------------------------------------------- words without arguments
+
+/// `current_date`: the day at the start of the transaction, in the session's time zone.
+pub fn current_date() -> db.Expr[Date] = db.expr(t"current_date")
+
+/// `current_timestamp`: the start of the transaction, as `pg.now()`.
+pub fn current_timestamp() -> db.Expr[Time] = db.expr(t"current_timestamp")
+
+/// `localtimestamp`: the start of the transaction, in the session's time zone.
+pub fn localtimestamp() -> db.Expr[DateTime] = db.expr(t"localtimestamp")
+
+/// `current_user`: the role that the statement runs as.
+pub fn current_user() -> db.Expr[String] = db.expr(t"cast(current_user as text)")
+
+/// `session_user`: the role that connected.
+pub fn session_user() -> db.Expr[String] = db.expr(t"cast(session_user as text)")

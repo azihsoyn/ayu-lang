@@ -689,6 +689,7 @@ fn statements_run_by_postgres() {
             "ranges [(Some(2026-12-01), Some(2026-12-05), false, false), (Some(2026-12-05), Some(2026-12-10), false, false)], on [2] [1], over [1, 2]",
             "open None Some(2026-12-03) true Some(2026-12-03) None, all Some(2026-12-10) Some(false) true Some(2026-12-10), parts [Some(2026-12-01)], false true false Some(9)",
             "refused by the exclusion",
+            "forms (\"a-b-\", \"a1b-\", \"a-b22\", \"22\", \"1b\"), rank true true, Some(false) Some(true) Some(\"pro\") Some(3), words (true, true, true), next 2027-01-01",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -962,6 +963,18 @@ fn ranges(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
     Ok(_) => print("both are there")
     Err(_) => print("refused by the exclusion")
   }
+  Ok(())
+}
+
+fn forms(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, c) = (Order.as("o"), Customer.as("c"))
+  let said = pg.select((pg.regexp_replace(("a1b22", "[0-9]+", "-", "g")), pg.regexp_replace(("a1b22", "[0-9]+", "-", 3)), pg.regexp_replace(("a1b22", "[0-9]", "-")), pg.substring(("a1b22", "[0-9]{2}")), pg.substring(("a1b22", 2, 2)))).from(o).where(o.id.eq(1)).one(pool)?
+  let day = pg.setweight((pg.to_tsvector("one two"), "A"))
+  let (rank, kept) = pg.select((pg.ts_rank((day, pg.to_tsquery("one"), 0)), pg.ts_rank((day, pg.to_tsquery("one"))))).from(o).where(o.id.eq(1)).one(pool)?
+  let (every, some, trimmed, count) = pg.select((pg.bool_and(o.id.gt(1)), pg.bool_or(o.id.gt(1)), pg.max(pg.btrim((c.plan, "x"))), pg.max(pg.char_length(c.plan)))).from(o).join(c, o.customer_id.same(c.id)).one(pool)?
+  let same = pg.select((pg.current_timestamp().same(pg.now()), pg.current_date().same(pg.date(pg.localtimestamp())), pg.current_user().same(pg.session_user()))).from(o).where(o.id.eq(1)).one(pool)?
+  let next = pg.select(pg.date(pg.value(Date.of(2026, 12, 31)).plus(pg.value("1 day").cast(as: pg.interval_type())))).from(o).where(o.id.eq(1)).one(pool)?
+  print("forms ${said}, rank ${rank == kept} ${rank > 0.0}, ${every} ${some} ${trimmed} ${count}, words ${same}, next ${next}")
   Ok(())
 }
 
@@ -1284,6 +1297,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   seldom(pool)?
   rows_of_functions(pool)?
   ranges(pool)?
+  forms(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

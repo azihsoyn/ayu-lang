@@ -22,7 +22,7 @@ fn ayu_type(of: String) -> Option[String] = match of {
   "int2" | "int4" | "int8" => Some("Int")
   "float4" | "float8" => Some("Float")
   "numeric" => Some("Decimal")
-  "text" | "varchar" | "bpchar" | "name" => Some("String")
+  "text" | "varchar" | "bpchar" | "name" | "char" => Some("String")
   "bytea" => Some("Bytes")
   "uuid" => Some("uuid.Uuid")
   "date" => Some("Date")
@@ -61,6 +61,10 @@ fn narrowed(to: String) -> Option[String] = match to {
   "int2" | "int4" => Some("integer")
   "_int2" | "_int4" => Some("integer[]")
   "_float4" => Some("real[]")
+  // Not `char`, which is `character(1)`.
+  "char" => Some("pg_catalog.char")
+  "_char" => Some("pg_catalog.char[]")
+  "name" => Some("name")
   "json" => Some("json")
   _ => None
 }
@@ -69,7 +73,7 @@ fn narrowed(to: String) -> Option[String] = match to {
 fn sent(to: String) -> String = match to {
   "int2" | "int4" => "int8"
   "float4" => "float8"
-  "varchar" | "bpchar" | "name" => "text"
+  "varchar" | "bpchar" | "name" | "char" => "text"
   "json" => "jsonb"
   _ => if to.starts_with("_") { sent(to.substring(1, to.len())) + "[]" } else { of_text(to) }
 }
@@ -120,7 +124,8 @@ fn several_columns(p: catalog.Row) -> Option[String] {
 fn is_inside(name: String) -> Bool {
   let starts = ["pg_", "binary_upgrade", "has_", "RI_", "bt", "hash", "gin", "gist", "brin", "spg", "txid", "lo_", "ts_token", "int2", "int4", "int8", "float4", "float8", "numeric", "text", "bpchar", "varchar", "name", "char", "bool", "oid"]
   let ends = ["_recv", "_send", "_in", "_out", "_transfn", "_accum", "_support", "sel", "_larger", "_smaller", "_cmp", "_hash", "_hash_extended"]
-  if name == "int8range" || name == "int8multirange" {
+  let asked = ["int8range", "int8multirange", "btrim", "bool_and", "bool_or", "char_length", "character_length", "hashtext", "hashtextextended"]
+  if asked.contains(name) {
     return false
   }
   starts.any(fn(s: String) -> Bool { name.starts_with(s) }) || ends.any(fn(s: String) -> Bool { name.ends_with(s) })
@@ -324,7 +329,7 @@ fn chosen(all: Array[Function]) -> (Array[Array[Function]], Array[(Function, Str
       // A tuple has at most six.
       left = left.concat(of.map(fn(f: Function) -> (Function, String) { (f, "has more arguments than a tuple, beside one with fewer") }))
     } else {
-      let (agree, others) = together(of)
+      let (agree, others) = together(of, counts.len() == 1)
       left = left.concat(others)
       if !agree.is_empty() {
         forms = forms.push(agree)
@@ -335,7 +340,7 @@ fn chosen(all: Array[Function]) -> (Array[Array[Function]], Array[(Function, Str
 }
 
 // Those of one number of arguments that one declaration can be.
-fn together(of: Array[Function]) -> (Array[Function], Array[(Function, String)]) {
+fn together(of: Array[Function], alone: Bool) -> (Array[Function], Array[(Function, String)]) {
   let any = of.filter(fn(f: Function) -> Bool { f.is_open(of) })
   if any.len() > 1 && any.len() == of.len() {
     return ([], any.map(fn(f: Function) -> (Function, String) { (f, "has several of any type") }))
@@ -343,8 +348,10 @@ fn together(of: Array[Function]) -> (Array[Function], Array[(Function, String)])
   let typed = if of.len() > 1 { of.filter(fn(f: Function) -> Bool { !f.is_open(of) }) } else { of }
   let beside = if of.len() > 1 { any.map(fn(f: Function) -> (Function, String) { (f, "takes any type, beside others of its name") }) } else { [] }
   // An argument is cast for all of them, so they must agree on what it is.
+  // Where the arguments are a tuple, each form says its own casts.
   match typed.get(0) {
     None => ([], beside)
+    Some(_) if !alone => (typed, beside)
     Some(first) => {
       let others = typed.filter(fn(f: Function) -> Bool { !cast_like(f, first) })
       (typed.filter(fn(f: Function) -> Bool { cast_like(f, first) }), beside.concat(others.map(fn(f: Function) -> (Function, String) { (f, "needs a cast its other forms do not") })))
@@ -364,6 +371,11 @@ fn cast_at(of: Array[Function], i: Int) -> Option[String] = match of.map(fn(f: F
   None => None
 }
 
+fn casts_of(f: Function) -> Array[String] = f.args.map(fn(t: String) -> String { narrowed(t).unwrap_or("") })
+
+// Whether the forms of one number of arguments are cast in different ways.
+fn cast_apart(of: Array[Function]) -> Bool = of.any(fn(f: Function) -> Bool { !cast_like(f, of.get(0).unwrap_or(f)) || of.any(fn(g: Function) -> Bool { casts_of(g) != casts_of(f) && f.args.zip(g.args).any(fn(p: (String, String)) -> Bool { ayu_type(p.0) == ayu_type(p.1) && narrowed(p.0) != narrowed(p.1) || narrowed(p.0).is_some() != narrowed(p.1).is_some() }) }) })
+
 // The arguments of a call, as SQL.
 fn passed(of: Array[Function], args: Array[String]) -> String = args.enumerate().map(fn(a: (Int, String)) -> String {
   match cast_at(of, a.0) {
@@ -376,7 +388,7 @@ fn call(name: String, args: String) -> String = if name == "count" && args == ""
 
 // The lines of `--check` for a function: one for each of its forms.
 fn checked(name: String, of: Array[Function], since: fn(Function) -> Int) -> String = of.map(fn(f: Function) -> String {
-  let sql = call(name, passed(of, f.args.map(fn(t: String) -> String { if makes_range(name) && t == "text" { "'[)'" } else { "cast(null as ${sent(t)})" } })))
+  let sql = call(name, passed(if cast_apart(of) { [f] } else { of }, f.args.map(fn(t: String) -> String { if makes_range(name) && t == "text" { "'[)'" } else { "cast(null as ${sent(t)})" } })))
   "${since(f)}\t${sql}\t${of_text(f.result)}"
 }).join("\n")
 
@@ -510,11 +522,12 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   let strict = !may_be_null(name) && all.all(fn(f: Function) -> Bool { f.strict && !f.aggregate })
   let trait_name = "Of" + type_name(name)
   let others = places.filter(fn(i: Int) -> Bool { i > 0 }).map(fn(i: Int) -> String { "U${i + 1}" })
+  let apart = forms.any(cast_apart)
   let impls = all.map(fn(f: Function) -> String {
     let types = f.shape()
     let rest = places.filter(fn(i: Int) -> Bool { i > 0 }).map(fn(i: Int) -> String { types.get(i).unwrap_or("Absent") })
     let gives = f.gives()
-    "impl${if f.of_any_type() { "[T]" } else { "" }} ${trait_name}[${rest.push(gives).join(", ")}] for ${types.get(0).unwrap_or("?")} {}"
+    "impl${if f.of_any_type() { "[T]" } else { "" }} ${trait_name}[${rest.push(gives).join(", ")}] for ${types.get(0).unwrap_or("?")} ${if apart { "{ fn ${name}_casts() -> Array[String] = [${casts_of(f).map(fn(c: String) -> String { "\"${c}\"" }).join(", ")}] }" } else { "{}" }}"
   })
   let letters = places.map(fn(i: Int) -> String { letter(i).to_upper() }).join(", ")
   let params = ["X: Args${most}[${letters}]"]
@@ -534,13 +547,17 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   let parts = places.map(fn(i: Int) -> String { if says { "${letter(i)}.part().map(fn(_) { ${letter(i)}.typed() })" } else { "${letter(i)}.part()" } }).join(", ")
   [
     takes(name, all, 1)
-    "pub trait ${trait_name}[${others.push("R").join(", ")}] {}"
+    if apart {
+      "pub trait ${trait_name}[${others.push("R").join(", ")}] {\n  /// What Postgres needs each argument cast to, or an empty text.\n  fn ${name}_casts() -> Array[String]\n}"
+    } else {
+      "pub trait ${trait_name}[${others.push("R").join(", ")}] {}"
+    }
   ].concat(impls).concat([
     ""
     doc
     "pub fn ${name}[${params.join(", ")}](args: X) -> db.Expr[${if strict { "Out" } else if makes_range(name) { "R" } else { "Option[R]" }}] {"
     "  let (${names}) = args.args${most}()"
-    "  db.expr(called(\"${name}\", [${parts}], [${casts.join(", ")}]))"
+    "  db.expr(called(\"${name}\", [${parts}], ${if apart { "[U1.${name}_casts()]" } else { "[${casts.join(", ")}]" }}))"
     "}"
   ]).join("\n")
 }

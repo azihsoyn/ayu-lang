@@ -1537,6 +1537,17 @@ fn linked_programs_agree() {
             "fn g[e](h: fn(Int) -> Int with e) -> Int with e {\n  let w: fn(fn(Int) -> Int with e) -> Int = fn(next: fn(Int) -> Int) -> Int { 1 }\n  w(h)\n}",
             "fn g(h: fn(Int) -> Int with Clock) -> Int with Clock {\n  let w: fn(fn(Int) -> Int with Clock) -> Int = fn(next: fn(Int) -> Int with Stdio) -> Int { 1 }\n  w(h)\n}",
             "fn g(h: fn(Int) -> Int) -> Int {\n  let w: fn(fn(Int) -> Int) -> Int = fn(next: fn(Int) -> String) -> Int { 1 }\n  w(h)\n}",
+            // What markup or a `for` test's input cannot hold, also inside
+            // another type, and a Secret inside one.
+            "struct P { a: Int }\ntest \"t\" for p: P {\n  assert(p.a > 0)\n}",
+            "struct P { a: Int }\ntest \"t\" for p: Array[P] {\n  assert(p.len() >= 0)\n}",
+            "import \"std/html\"\nstruct S { a: Int }\n\nfn f(s: S) -> html.Html[()] = <p>${s}</p>",
+            "import \"std/html\"\nstruct S { a: Int }\n\nfn f(s: S) -> html.Html[()] = <p>${[s]}</p>",
+            "import \"std/html\"\n\nfn f() -> html.Html[()] = <p class=${1.5}>x</p>",
+            "import \"std/html\"\n\nfn f(xs: Array[Float]) -> html.Html[()] =\n  <ul>$for x in xs key x { <li>a</li> }</ul>",
+            "import \"std/html\"\n\nfn f(s: Secret[String]) -> html.Html[()] = <p>${s}</p>",
+            "fn g[T: Eq](x: T) -> Int = 1\nfn f(s: Array[Secret[String]]) -> Int = g(s)",
+            "fn g[T: Eq](x: T) -> Int = 1\nfn f(s: Array[fn(Int) -> Int]) -> Int = g(s)",
             // Only the prelude's impls see an error's provenance.
             "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];

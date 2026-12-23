@@ -196,6 +196,28 @@ fn unmet_inside(fx: Fx, vars: Array[Option[Ty]], t: Ty, app: TraitApp, depth: In
   None
 }
 
+// The error for a value of type `n` that markup (SPEC §10.4) cannot hold,
+// where `callee` is what the parser read the markup's `${...}` into, or for
+// an input of a `for` test whose type has no `Arbitrary` (`gen_input` is
+// called for each): it speaks of what the program says.
+fn cannot_hold(callee: String, n: String) -> Option[String] = match callee {
+  "std/html.nodes" => Some("markup cannot show a value of type ${n}: `\${...}` in content is a String, an Int, an Html or an Array of Html"),
+  "std/html.attr_of" if n.starts_with("PII[") => Some(attribute_pii()),
+  "std/html.address_of" if n.starts_with("PII[") => Some(attribute_pii()),
+  "std/html.on_typed" => Some("oninput takes a function of the input's text, a String or a PII[String], not of a ${n}"),
+  "std/html.on_form" => Some("ayu:onform reads the form as a type that derives Json, and ${n} does not"),
+  "std/html.attr_of" => Some(attribute_kinds(n)),
+  "std/html.address_of" => Some(attribute_kinds(n)),
+  "std/html.value_of" => Some(attribute_kinds(n)),
+  "std/html.keyed" => Some("a key cannot be a value of type ${n}: `\$for ... key k` takes a String or an Int"),
+  _ if callee == "gen_input" || callee == prefix() + "gen_input" => Some("a `for` test's inputs are made from their types, and ${n} does not implement 'Arbitrary', which says how; add `impl Arbitrary for ${n} { ... }`"),
+  _ => None,
+}
+
+fn attribute_pii() -> String = "an attribute does not take personal data: a PII is shown as text, or as the `value` of an element without a `name` (a form writes a named one into the URL); take the value out with `.expose()` if it is meant to be here"
+
+fn attribute_kinds(n: String) -> String = "an attribute cannot be a value of type ${n}: its `\${...}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
+
 // Whether what `unmet_inside` looks for is in a type argument of a call.
 fn check_inside(fx: Fx, vars: Array[Option[Ty]], c: Bounded, targs: List[Ty]) -> Result[(), Stop] {
   let d = fx.g.sigs.at(c.callee).decl
@@ -204,12 +226,9 @@ fn check_inside(fx: Fx, vars: Array[Option[Ty]], c: Bounded, targs: List[Ty]) ->
       let app = TraitApp { trait_index: b.trait_index, args: b.args.map(fn(a: Ty) -> Ty { subst(a, targs) }) }
       match unmet_inside(fx, vars, on, app, 0) {
         Some((lacks, asked)) => {
-          if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
-            return todo("a value that markup or a test's input cannot be")
-          }
-          match lacks {
-            TyAdt(a, _) if Some(a) == prelude_type(fx, "Secret") => return todo("a Secret shown"),
-            _ => {},
+          match cannot_hold(d.name, ty_named(fx, lacks)) {
+            Some(m) => return wrong(c.span, m),
+            None => {},
           }
           let who = match d.owner {
             Some(o) => "the method '${o.method}'",
@@ -217,7 +236,11 @@ fn check_inside(fx: Fx, vars: Array[Option[Ty]], c: Bounded, targs: List[Ty]) ->
           }
           let shown = fn(x: TraitApp) -> String { show_app(fx.g.adts, fx.g.caps, fx.g.traits, fx.sig.decl.generics, x) }
           let n = ty_named(fx, lacks)
-          return wrong(c.span, "type ${n} does not implement trait '${shown(asked)}', so ${ty_named(fx, on)} does not implement '${shown(app)}', which ${who} needs for ${param}${unmet_hint(fx, asked.trait_index, shown(asked), lacks)}")
+          let hint = match secret_hint(fx, lacks) {
+            Some(h) => ": ${h}",
+            None => unmet_hint(fx, asked.trait_index, shown(asked), lacks),
+          }
+          return wrong(c.span, "type ${n} does not implement trait '${shown(asked)}', so ${ty_named(fx, on)} does not implement '${shown(app)}', which ${who} needs for ${param}${hint}")
         },
         None => {},
       }
@@ -248,8 +271,9 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
       wrong(c.span, "${what} is ambiguous: type ${n} implements trait '${fx.g.traits.at(u.app.trait_index).name}' more than one way (${listed}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: ${first}]`")
     },
     _ => {
-      if d.name.starts_with("std/html.") || d.name == "gen_input" || d.name == prefix() + "gen_input" {
-        return todo("a value that markup or a test's input cannot be")
+      match cannot_hold(d.name, n) {
+        Some(m) => return wrong(c.span, m),
+        None => {},
       }
       let who = match d.owner {
         Some(o) => "the method '${o.method}'",

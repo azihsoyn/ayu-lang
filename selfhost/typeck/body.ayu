@@ -807,7 +807,7 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
   let shown = ty_named(fx, have)
   let (adt, args) = match have {
     TyAdt(a, xs) => (a, xs),
-    TyVar(_) => return todo("a field of a type not known yet"),
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
     _ => return wrong(s, "type ${shown} has no fields"),
   }
   let def = fx.g.adts.at(adt)
@@ -1276,7 +1276,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
     TyFloat => by_prelude("float_to_string"),
     TyFloat32 => by_prelude("float32_to_string"),
     TyFn(_, _, _) => wrong(s, "cannot turn a function (${ty_named(fx, have)}) into text"),
-    TyVar(_) => todo("a value not known yet, as text"),
+    TyVar(_) => wrong(t.span, "the type of this value must be known here${undecided(fx, st, have)}; add a type annotation"),
     _ => {
       match method_on(fx, have, "to_string", true)? {
         Some(fi) => {

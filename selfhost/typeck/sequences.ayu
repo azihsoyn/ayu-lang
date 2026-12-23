@@ -130,7 +130,7 @@ fn seq_match(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], on_param: B
   let slice = slice_name(fx)
   let name = match ty {
     TyAdt(a, _) => fx.g.adts.at(a).name,
-    TyVar(_) => return todo("a type that nothing decides"),
+    TyVar(_) => return wrong(value.span, "the type of this value must be known here${undecided(fx, valued, ty)}; add a type annotation"),
     _ => "",
   }
   let is_array = name == "Array"

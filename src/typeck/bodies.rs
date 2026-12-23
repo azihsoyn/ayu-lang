@@ -130,6 +130,7 @@ pub fn instances(program: &Program) -> Result<String, CompileError> {
         }
     }
     let mut seen: std::collections::HashSet<Instance> = queue.iter().cloned().collect();
+    let roots = queue.len();
     let mut out = String::new();
     let mut next = 0;
     while let Some((i, args)) = queue.get(next).cloned() {
@@ -144,8 +145,10 @@ pub fn instances(program: &Program) -> Result<String, CompileError> {
         out += "\n";
         for key in checked.2 {
             if seen.insert(key.clone()) {
-                queue.push(key);
+                queue.push(key.clone());
             }
+            // The same limits as a build's ([`check_versioned`]).
+            grows_too_much(&types, queue.len() - roots, &key.1, g.sigs[i].decl.span)?;
         }
     }
     Ok(out)

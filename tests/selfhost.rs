@@ -1510,6 +1510,10 @@ fn linked_programs_agree() {
             "fn any[T]() -> T = any()\nfn f() -> Bool = any() == any()",
             "fn any[T]() -> T = any()\nfn f() {\n  assert_eq(any(), any())\n}",
             "fn any[T]() -> T = any()\nfn f() -> Int = match any() { [] => 0, _ => 1 }",
+            // A field given a value that is never made.
+            "struct B[T] { x: T }\nfn f() -> Int {\n  let b = B { x: return 1 }\n  2\n}",
+            "struct B[T] { x: T }\nfn f() -> Int {\n  let b: B[Int] = B { x: return 1 }\n  2\n}",
+            "struct B[T] { x: T, y: T }\nfn f() -> Int {\n  let b = B { x: return 1, y: 3 }\n  2\n}",
             // A type without the function.
             "struct P { x: Int }\nfn f() -> Int = P.nothing()",
             "enum C { R, G }\nfn f() -> Int = C.nothing()",

@@ -710,9 +710,6 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
         }
         let (after, v) = expr(fx, now, init.value)?
         let (ready, to) = field_wanted(after, want, targs, v.ty, init.value.span)
-        if has_vars(to) && settled(after.vars, v.ty) == TyNever {
-          return todo("a field whose value is never made")
-        }
         let (tried, fits) = sub_type(ready.vars, v.ty, to)
         now = if fits { with_vars(ready, tried) } else { expect(fx, ready, to, v, init.value.span)? }
         values = values.set(i, Some(v))

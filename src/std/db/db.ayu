@@ -418,6 +418,8 @@ enum Kind {
   Changing(Sql, String)
   // `with`, or `with recursive`; the queries before the statement, joined; the statement.
   With(Sql, Sql, Sql)
+  // A table for `with_queries`, and the word before its query. It is written as the table.
+  Kept(Sql, Sql)
 }
 
 /// A parameter's value, as a driver is given it.
@@ -730,6 +732,12 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
           Changing(_, alias) => {
             text = text.push(name(alias))
           }
+          Kept(table, _) => {
+            let d = written(table, Draft { text: text, params: params, count: count }, placeholder, name)
+            text = d.text
+            params = d.params
+            count = d.count
+          }
           With(word, heads, body) => {
             let d = written(t"${word} ${heads} ${body}", Draft { text: text, params: params, count: count }, placeholder, name)
             text = d.text
@@ -792,6 +800,7 @@ fn changes(q: Sql, so_far: Array[Changed]) -> Array[Changed] {
       Piece(inner) => changes(inner, found)
       Queried(inner, _) => changes(inner, found)
       Recursive(_, inner, _) => changes(inner, found)
+      Kept(table, _) => changes(table, found)
       With(_, heads, body) => changes(body, changes(heads, found))
       Changing(inner, alias) => {
         let key = called(inner, alias)
@@ -1248,10 +1257,13 @@ pub opaque struct Expr[V] {
   call: Option[Call]
 }
 
-// A call of an aggregate, without its last `)`, and whether it says an order already.
+// A call of an aggregate, and whether it says an order already, and `distinct`.
 struct Call {
-  open: Sql
+  name: Sql
+  // With their order.
+  args: Sql
   ordered: Bool
+  distinct: Bool
 }
 
 // A column: its table, and its name there.
@@ -1275,17 +1287,28 @@ pub fn expr[V](sql: Sql) -> Expr[V] = Expr { sql: sql, column: None, call: None 
 /// A call of the aggregate `name`, `string_agg(...)`, whose value is a `V`: as
 /// `expr(t"${name}(${args})")`, and `ordered` can say the order of its rows. (For a library
 /// that writes statements.)
-pub fn aggregate[V](name: Sql, args: Sql) -> Expr[V] = called_as(Call { open: t"${name}(${args}", ordered: false })
+pub fn aggregate[V](name: Sql, args: Sql) -> Expr[V] = called_as(Call { name: name, args: args, ordered: false, distinct: false })
 
-fn called_as[V](call: Call) -> Expr[V] = Expr { sql: t"${call.open})", column: None, call: Some(call) }
+fn called_as[V](call: Call) -> Expr[V] {
+  let word: Sql = if call.distinct { t"distinct " } else { t"" }
+  Expr { sql: t"${call.name}(${word}${call.args})", column: None, call: Some(call) }
+}
 
 /// The aggregate `of` with its rows in an order, `string_agg("o"."note", $1 order by
 /// "o"."id")`, after what was said before. What is not made by `aggregate`, or has
 /// something after it, has the order after it too, which the database refuses. (For a
 /// library that writes statements.)
 pub fn ordered[V](of: Expr[V], by: Order) -> Expr[V] = match of.call {
-  Some(c) => called_as(Call { open: if c.ordered { t"${c.open}, ${by.sql}" } else { t"${c.open} order by ${by.sql}" }, ordered: true })
+  Some(c) => called_as(Call { name: c.name, args: if c.ordered { t"${c.args}, ${by.sql}" } else { t"${c.args} order by ${by.sql}" }, ordered: true, distinct: c.distinct })
   None => expr(t"${of.sql} order by ${by.sql}")
+}
+
+/// The aggregate `of` of values that are different, `sum(distinct "o"."total")`. What is not
+/// made by `aggregate`, or has something after it, has the word before it, which the
+/// database refuses. (For a library that writes statements.)
+pub fn distinct_in[V](of: Expr[V]) -> Expr[V] = match of.call {
+  Some(c) => called_as(Call { name: c.name, args: c.args, ordered: c.ordered, distinct: true })
+  None => expr(t"distinct ${of.sql}")
 }
 
 impl[V] Expr[V] {
@@ -1405,6 +1428,15 @@ pub fn named(alias: String) -> Alias = Alias { name: ident(alias), source: t"${i
 /// them all.)
 pub fn recursive(table: Sql, q: Sql, after: Sql) -> Sql = Sql { pieces: ["", ""], parts: [Part { kind: Recursive(table, q, after) }] }
 
+/// A table for `with_queries` whose query is written after `materialized` (its rows are
+/// kept, and read as often as the statement has it) or after `not materialized` (it is made
+/// one with the statement). Without it the database chooses. (For a library that writes
+/// statements.)
+pub fn materialized(table: Sql, kept: Bool) -> Sql = Sql {
+  pieces: ["", ""]
+  parts: [Part { kind: Kept(table, if kept { t"materialized " } else { t"not materialized " }) }]
+}
+
 /// The column `name` of the table that `beside` is of, which the struct of its columns
 /// does not have: what Postgres's `cycle ... set "is_cycle"` adds to a query. An
 /// expression that is no table's column gives `name` alone.
@@ -1425,10 +1457,14 @@ pub fn with_queries(tables: Array[Sql], q: Sql) -> Sql {
   var named: Map[String, Bool] = Map.new()
   var heads: Array[Sql] = []
   var recursive = false
-  for table in tables {
+  for given in tables {
+    let (table, how) = match given.parts {
+      [Part { kind: Kept(of, word) }] => (of, word)
+      _ => (given, t"")
+    }
     match table.parts {
       [Part { kind: Queried(inner, alias) }] => if named.get(called(inner, alias)).is_none() {
-        heads = heads.push(t"${ident(alias)} as (${by_name(inner, named)})")
+        heads = heads.push(t"${ident(alias)} as ${how}(${by_name(inner, named)})")
         named = named.insert(called(inner, alias), true)
       }
       [Part { kind: Recursive(own, inner, after) }] => {

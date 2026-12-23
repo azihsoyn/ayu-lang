@@ -599,7 +599,12 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
       None => match settled(st.vars, fx.ret) {
         TyUnit => just(XReturn(None), TyNever),
-        TyVar(_) => todo("a `return` of a closure with a result not known yet"),
+        // A closure whose result nothing has decided yet: a `return`
+        // without a value decides it is `()`.
+        TyVar(_) => {
+          let (vars, _) = unify(st.vars, fx.ret, TyUnit)
+          Ok((with_vars(st, vars), TExpr { kind: XReturn(None), ty: TyNever, span: s }))
+        },
         ret => wrong(s, "expected a return value of type ${ty_named(fx, ret)}"),
       },
     },

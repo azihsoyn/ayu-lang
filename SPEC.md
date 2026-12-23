@@ -2012,6 +2012,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     out: `fn(x: Int) -> Int with Clock { ... }`, `fn(x: Int) with Stdio { ... }`,
     `fn(x) { ... }`. Without `with`, its capabilities come from the function type it is
     used as, or else from what its body calls; with `with`, its body may use only those.
+    Without `->`, its result comes from the function type it is used as, or else from its
+    body: a `return` without a value makes it `()`.
   - A function type is written `fn(A, B) -> R with E`; `-> ()` and an empty `with` may be
     left out. The capabilities are part of the type: calling a closure needs them, and a
     closure body may use only the ones its type allows. A closure needing fewer

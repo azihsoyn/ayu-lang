@@ -252,6 +252,10 @@ export async function start(source, mount, options = {}) {
         reach(kind, text);
         continue;
       }
+      if (kind === "twice") {
+        console.error(`$for: two elements of the list have the key ${JSON.stringify(text)}, so an event of either changes nothing`);
+        continue;
+      }
       if (kind === "kept") {
         view.kept = text;
         continue;
@@ -1533,14 +1537,17 @@ function shapeOf(html, doc, parent) {
 function addressed(view, a) {
   const n = view.at?.get(a);
   if (n !== undefined || !view.rowParents) return n;
-  const cut = a.lastIndexOf("\t");
-  const row = view.rows?.get(a.slice(0, cut));
-  if (!row) return undefined;
-  const path = row.__ayuTpl.sites.get(a.slice(cut + 1));
-  if (!path) return undefined;
-  let x = row;
-  for (const i of path) x = x.childNodes[i];
-  return x;
+  // (Its site in the shape is one step, or more in the page of a part there.)
+  for (let cut = a.lastIndexOf("\t"); cut > 0; cut = a.lastIndexOf("\t", cut - 1)) {
+    const row = view.rows?.get(a.slice(0, cut));
+    if (!row) continue;
+    const path = row.__ayuTpl.sites.get(a.slice(cut + 1));
+    if (!path) return undefined;
+    let x = row;
+    for (const i of path) x = x.childNodes[i];
+    return x;
+  }
+  return undefined;
 }
 
 /**

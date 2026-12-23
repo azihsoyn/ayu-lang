@@ -655,6 +655,36 @@ impl KeyValue for Int {
   fn key_text(self) -> String = "${self}"
 }
 
+/// The element of `xs` whose key is `k`, for a part in a `$for`'s body: none
+/// where two have it, as either might be meant. (Called by what the compiler
+/// writes.)
+pub fn row_at[T, K: KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K) -> Option[T] = row_place(xs, key, k).map(fn(i: Int) -> T { xs.at(i) })
+
+/// `xs` with what `put` makes of the element whose key is `k` in its place,
+/// or as it is where `row_at` finds none. (Called by what the compiler
+/// writes.)
+pub fn row_put[T, K: KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K, put: fn(T) -> T) -> Array[T] = match row_place(xs, key, k) {
+  Some(i) => xs.set(i, put(xs.at(i)))
+  None => xs
+}
+
+/// Where the one element of `xs` whose key is `k` is.
+pub fn row_place[T, K: KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K) -> Option[Int] {
+  var found = None
+  for (i, x) in xs.enumerate() {
+    if key(x) == k {
+      if found.is_some() {
+        return None
+      }
+      found = Some(i)
+    }
+  }
+  found
+}
+
+/// A key as text. (Called by what the compiler writes.)
+pub fn key_text_of[K: KeyValue](k: K) -> String = k.key_text()
+
 /// `$for x in xs key k { ... }`: the body for one element, its elements keyed
 /// by `k` (and, after the first, by their place in the body as well).
 pub fn keyed[M, K: KeyValue](k: K, nodes: Array[Html[M]]) -> Array[Html[M]] {

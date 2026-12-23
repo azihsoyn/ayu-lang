@@ -782,17 +782,26 @@ What the element at `segs` in `h` listens to.
 ### g_rows
 
 ```ayu fragment
-fn browser.g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape: String, values: fn(T) -> String) with Dom
+fn browser.g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape_of: fn(T) -> String, values: fn(T) -> String) with Dom
 ```
 
 Needs `Dom`.
 
 Draws a loop's elements.
 
+### g_shaped
+
+```ayu fragment
+fn browser.g_shaped(pieces: Array[String]) -> String
+```
+
+A shape put together from `pieces`: none where one of them is empty, a
+part's page that has no one shape.
+
 ### g_rows_patch
 
 ```ayu fragment
-fn browser.g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape: String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom
+fn browser.g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape_of: fn(T) -> String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom
 ```
 
 Needs `Dom`.
@@ -820,6 +829,19 @@ fn browser.g_row_of[T](xs: Array[T], key: fn(T, Int) -> String, segs: Array[Stri
 ```
 
 The element of a loop that `segs` goes through: its key is the second.
+
+### g_row_in
+
+```ayu fragment
+fn browser.g_row_in[T, K: html.KeyValue + Eq](xs: Array[T], key: fn(T, Int) -> String, segs: Array[String], all: Array[T], k: fn(T) -> K) -> Option[T] with Dom
+```
+
+Needs `Dom`.
+
+`g_row_of`, of a loop whose elements are parts: `all` is the list that
+holds them, and `k` gives an element's key there. Where two elements of
+it have the key, an event of either changes nothing, and the console says
+so.
 
 ### trial
 

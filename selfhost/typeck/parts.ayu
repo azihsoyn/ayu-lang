@@ -11,6 +11,9 @@ enum PlaceStep {
   StepField(String)
   // A variant's field: which, and of how many.
   StepCase(String, Int, Int)
+  // The element of an array with the key that the variable `?k{n}` holds: the
+  // element's name in its loop, its key there, and `n`.
+  StepRow(String, parser.Expr, Int)
 }
 
 // A name that a `match` took out of a value: the value, the constructor, and
@@ -153,7 +156,12 @@ fn way_to(fx: Fx, st: St, e: parser.Expr, elems: List[Ty]) -> (St, Option[(Int, 
     let (after, found) = way_to(fx, st, base, elems)
     (after, found.map(fn(p: (Int, Array[PlaceStep])) -> (Int, Array[PlaceStep]) { (p.0, p.1.push(StepField(field))) }))
   },
+  // (What `src/parts.rs` writes, to find what a row listens to: the list that
+  // holds the row, and its key.)
+  parser.ECall("std/browser.g_row_in", Cons(_, Cons(_, Cons(_, Cons(list, Cons(of, Nil)))))) => way_to_row(fx, st, list, of, elems),
+  parser.ECall("?row", Cons(list, Cons(of, Nil))) => way_to_row(fx, st, list, of, elems),
   parser.EVar(name) => match fx.taken.find(fn(t: Taken) -> Bool { t.name == name }) {
+    Some(Taken { name: _, from, ctor: _, index: _, count: _ }) if is_call(alone(from)) => way_to(fx, st, alone(from), elems),
     Some(t) => {
       let (after, found) = way_to(fx, st, t.from, elems)
       (after, found.map(fn(p: (Int, Array[PlaceStep])) -> (Int, Array[PlaceStep]) { (p.0, p.1.push(StepCase(t.ctor, t.index, t.count))) }))
@@ -165,6 +173,78 @@ fn way_to(fx: Fx, st: St, e: parser.Expr, elems: List[Ty]) -> (St, Option[(Int, 
     },
   },
   _ => (st, None),
+}
+
+// `e` without the blocks that hold it and nothing else.
+fn alone(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+    Some(x) => alone(x),
+    None => e,
+  },
+  _ => e,
+}
+
+// (A value that a call gives has no place, but for a loop's element.)
+fn is_call(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall(_, _) => true,
+  _ => false,
+}
+
+// The way to an element of `list`, whose key is what the function `of` gives.
+fn way_to_row(fx: Fx, st: St, list: parser.Expr, of: parser.Expr, elems: List[Ty]) -> (St, Option[(Int, Array[PlaceStep])]) {
+  let (name, key) = match of.kind {
+    parser.ELambda(Cons(p, _), _, _, key) => (p.name, key),
+    _ => return (st, None),
+  }
+  let after = match expr(fx, st, list) {
+    Ok((after, x)) => match settled(after.vars, x.ty) {
+      TyAdt(a, _) if a == array_index() => after,
+      _ => return (after, None),
+    },
+    Err(_) => return (st, None),
+  }
+  match way_to(fx, after, list, elems) {
+    // (A list that is no part of the page's value has no way to it.)
+    (now, Some((i, steps))) if !steps.is_empty() => (now, Some((i, steps.push(StepRow(name, key, steps.len()))))),
+    (now, _) => (now, None),
+  }
+}
+
+// `fn(r) { key }`, which gives an element's key, and `?k0`, the key a step to
+// an element is by.
+fn row_key(name: String, key: parser.Expr, n: Int, s: parser.Span) -> (parser.Expr, parser.Expr) = (lambda_at(s, [name], key), var_at(s, "?k${n}"))
+
+// Says why a part in a row, `arg`, cannot be put back, where it is one: its
+// page gives the part's own next value, and `obj` is the row or in it.
+fn row_without_way(fx: Fx, st: St, obj: parser.Expr, arg: parser.Expr, elems: List[Ty], s: parser.Span) -> Result[St, Stop] {
+  let name = match root_of(obj).kind {
+    parser.EVar(name) => name,
+    _ => return Ok(st),
+  }
+  let keyed = match fx.taken.find(fn(t: Taken) -> Bool { t.name == name }) {
+    Some(t) => match t.from.kind {
+      parser.ECall("?row", xs) => !xs.is_empty(),
+      _ => return Ok(st),
+    },
+    None => return Ok(st),
+  }
+  let (with_obj, part) = expr(fx, st, obj)?
+  let (after, page) = expr(fx, with_obj, arg)?
+  let of = settled(after.vars, part.ty)
+  let gives = match html_message(after, fx, page.ty) {
+    Some(m) => elements_of(fx, after, m).get(0),
+    None => return Ok(after),
+  }
+  if gives != Some(of) || elems.contains(of) {
+    return Ok(after)
+  }
+  let t = ty_named(fx, of)
+  wrong(s, if keyed { "this part gives the next ${t}, and the list of this `$for` does not say where that is put back: loop over a list in the page's value (`self.rows`), or what `filter`, `sort_by`, `sort`, `reverse`, `take`, `skip` and `window` give of one" } else { "this part gives the next ${t}, which is put back by its key: write one, as in `$for ${name} in ... key ${name}.id`" })
+}
+
+fn root_of(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EField(of, _) => root_of(of),
+  _ => e,
 }
 
 fn made_each[T](n: Int, f: fn(Int) -> T) -> List[T] {
@@ -196,6 +276,10 @@ fn put_at(from: parser.Expr, steps: List[PlaceStep], new: parser.Expr, s: parser
     let arms = [case_arm(s, parser.PCtor(ctor, pats), at(parser.ECtor(ctor, fields), s)), case_arm(s, parser.PBind("?other"), var_at(s, "?other"))]
     at(parser.EMatch(from, arms.to_list()), s)
   },
+  Cons(StepRow(name, key, n), rest) => {
+    let (of, k) = row_key(name, key, n, s)
+    call_at(s, "std/html.row_put", [from, of, k, lambda_at(s, ["?r${n}"], put_at(var_at(s, "?r${n}"), rest, new, s))])
+  },
 }
 
 // What is at the end of `steps` in `from`, as an `Option`: `None` where a
@@ -209,16 +293,42 @@ fn get_at(from: parser.Expr, steps: List[PlaceStep], s: parser.Span) -> parser.E
     let arms = [case_arm(s, parser.PCtor(ctor, pats), get_at(var_at(s, "?f${rest.len()}_${i}"), rest, s)), case_arm(s, parser.PWild, ctor_at(s, "None", []))]
     at(parser.EMatch(from, arms.to_list()), s)
   },
+  Cons(StepRow(name, key, n), rest) => {
+    let (of, k) = row_key(name, key, n, s)
+    let there = parser.PCtor("Some", Cons(parser.Pattern { kind: parser.PBind("?r${n}"), span: s }, Nil))
+    let arms = [case_arm(s, there, get_at(var_at(s, "?r${n}"), rest, s)), case_arm(s, parser.PWild, ctor_at(s, "None", []))]
+    at(parser.EMatch(call_at(s, "std/html.row_at", [from, of, k]), arms.to_list()), s)
+  },
 }
 
-// A place's name, which tells it from the others of its page.
-fn place_name(steps: Array[PlaceStep]) -> String =
-  steps.map(fn(p: PlaceStep) -> String {
-    match p {
-      StepField(f) => f,
-      StepCase(c, i, _) => "${c}.${i}",
+// A place's name, which tells it from the others of its page: its fields,
+// variants and keys, `rows/7/Draft.0`.
+fn place_name(steps: Array[PlaceStep], s: parser.Span) -> parser.Expr {
+  let add = fn(a: parser.Expr, b: parser.Expr) -> parser.Expr { at(parser.EBinary("+", a, b), s) }
+  let put = fn(out: Option[parser.Expr], text: String) -> parser.Expr {
+    let last = at(parser.EStr(text), s)
+    match out {
+      Some(o) => add(o, last),
+      None => last,
     }
-  }).join("/")
+  }
+  var out: Option[parser.Expr] = None
+  var text = ""
+  for (i, p) in steps.enumerate() {
+    if i > 0 {
+      text = text + "/"
+    }
+    match p {
+      StepField(f) => text = text + f,
+      StepCase(c, j, _) => text = text + "${c}.${j}",
+      StepRow(_, _, n) => {
+        out = Some(add(put(out, text), call_at(s, "std/html.key_text_of", [var_at(s, "?k${n}")])))
+        text = ""
+      },
+    }
+  }
+  put(out, text)
+}
 
 // Whether `e` says what the page hears besides its elements' events. (An
 // event's operation, or a list's row, has holes of its own.)
@@ -270,7 +380,8 @@ fn placed_part(fx: Fx, st: St, callee: String, arg: parser.Expr, s: parser.Span)
   let (looked, place) = way_to(fx, st, obj, elems)
   let (root, steps) = match place {
     Some((root, steps)) if !steps.is_empty() => (root, steps),
-    _ => return Ok((looked, None)),
+    Some(_) => return Ok((looked, None)),
+    None => return Ok((row_without_way(fx, looked, obj, arg, elems, s)?, None)),
   }
   let (with_obj, part) = expr(fx, looked, obj)?
   let part_ty = settled(with_obj.vars, part.ty)
@@ -323,11 +434,21 @@ fn placed_part(fx: Fx, st: St, callee: String, arg: parser.Expr, s: parser.Span)
   // given has no way back yet (SPEC §10.4).
   let put = if places.len() == 1 {
     let get = lambda_at(s, ["?s"], get_at(nth_of("?s", root, elems.len(), s), steps.to_list(), s))
-    call_at(s, "std/html.placed_at", [whole, var_at(s, "?part"), get, set, at(parser.EStr(place_name(steps)), s)])
+    call_at(s, "std/html.placed_at", [whole, var_at(s, "?part"), get, set, place_name(steps, s)])
   } else {
     call_at(s, "std/html.placed", [whole, var_at(s, "?part"), set])
   }
-  Ok(some(with_part(fx, held, value, hole(put))?))
+  // The keys of the rows on the way, as they are now.
+  let keys = places.fold([], fn(all: Array[parser.Stmt], p: (Int, Array[PlaceStep])) -> Array[parser.Stmt] {
+    p.1.fold(all, fn(ks: Array[parser.Stmt], step: PlaceStep) -> Array[parser.Stmt] {
+      match step {
+        StepRow(_, key, n) => ks.push(let_at(s, "?k${n}", key)),
+        _ => ks,
+      }
+    })
+  })
+  let shown = if keys.is_empty() { hole(put) } else { at(parser.EBlock(parser.Block { stmts: keys.to_list(), tail: Some(hole(put)), span: s }), s) }
+  Ok(some(with_part(fx, held, value, shown)?))
 }
 
 // The `i`th of the `n` values that the variable `name` holds.

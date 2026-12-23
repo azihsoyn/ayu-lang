@@ -152,7 +152,7 @@ fn array_function(fx: Fx, st: St, of: String, name: String, args: List[parser.Ex
     let own = if of == "Bytes" { "filled_bytes" } else { "filled_array" }
     return match prelude_fn(fx, own) {
       Some(fi) => call_sig(fx, st, fi, own, None, args, None, s),
-      None => todo("`filled` without the prelude's function"),
+      None => wrong(s, "`${of}.filled` needs the prelude's '${own}', which is left out because this program defines a trait that the prelude's uses (`Ord` or `Eq`); give that trait another name"),
     }
   }
   if name != "new" && name != "with_capacity" {

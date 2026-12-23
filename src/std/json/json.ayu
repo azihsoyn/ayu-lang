@@ -1342,9 +1342,29 @@ fn name_hash(s: String) -> Int {
 
 // Whether one of the fields has the name.
 fn named(fields: Array[(String, Value)], name: String) -> Bool {
+  // (Most names differ from the others in their length or first byte, which
+  // are compared here before a call compares the rest.)
+  let n = name.len()
+  if n == 0 {
+    return named_empty(fields)
+  }
+  let first = name.byte_at(0)
   var j = 0
   while j < fields.len() {
-    if fields.at(j).0 == name {
+    let other = fields.at(j).0
+    if other.len() == n && other.byte_at(0) == first && other == name {
+      return true
+    }
+    j = j + 1
+  }
+  false
+}
+
+// Whether one of the fields has the empty name.
+fn named_empty(fields: Array[(String, Value)]) -> Bool {
+  var j = 0
+  while j < fields.len() {
+    if fields.at(j).0.len() == 0 {
       return true
     }
     j = j + 1

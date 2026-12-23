@@ -66,12 +66,19 @@ test "names that spread over the table" {
 test "names that collide in it" {
   assert(all_sizes(colliding))
 }
+
+// The empty name, which has no first byte to compare.
+fn empty_or_plain(i: Int) -> String = if i == 0 { "" } else { plain(i) }
+
+test "the empty name" {
+  assert(all_sizes(empty_or_plain))
+}
 "#;
 
 #[test]
 fn a_name_twice_is_refused_at_every_size_of_the_table() {
     let results = tests(PROGRAM);
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

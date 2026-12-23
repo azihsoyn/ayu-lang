@@ -1292,8 +1292,9 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
     _ => {
       match method_on(fx, have, "to_string", true)? {
         Some(fi) => {
-          if fx.g.sigs.at(fi).params.len() != 1 {
-            return todo("a `to_string` with parameters")
+          let n = fx.g.sigs.at(fi).params.len()
+          if n != 1 {
+            return wrong(s, "cannot turn a ${ty_named(fx, have)} into text: its to_string takes ${n - 1} argument(s) besides self; text uses `fn to_string(self) -> String`")
           }
           let (after, made) = call_sig(fx, st, fi, "to_string", Some(t), Nil, None, s)?
           let done = expect(fx, after, TyStr, made, s)?

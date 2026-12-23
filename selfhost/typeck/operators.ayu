@@ -120,7 +120,8 @@ fn assert_eq_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Re
     (None, None)
   } else {
     match operator_method(fx, t, "eq")? {
-      Some(fi) => (Some(fi), operator_method(fx, t, "to_string")?),
+      // Shown by a `to_string` of `self` alone.
+      Some(fi) => (Some(fi), operator_method(fx, t, "to_string")?.and_then(fn(f: Int) -> Option[Int] { if fx.g.sigs.at(f).params.len() == 1 { Some(f) } else { None } })),
       None => {
         let n = ty_named(fx, t)
         return wrong(s, "assert_eq needs type ${n} to implement trait 'Eq'; add `impl Eq for ${n} { fn eq(self, other: ${n}) -> Bool = ... }`")

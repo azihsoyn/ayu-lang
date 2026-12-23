@@ -769,3 +769,15 @@ test "a query for each row of another" {
   let all = pg.select((c.id, latest.total.optional())).from(c).left_join(pg.lateral(latest), pg.value(true))
   assert_eq(written(all.sql()), "select c.id as c0, latest.total as c1 from crm.customers as c left join ${inner} on cast($2 as boolean) [3, true]")
 }
+
+test "an aggregate within a group" {
+  let o = Order.as("o")
+  assert_eq(written(pg.percentile_cont(0.5).within_group(o.total).sql()), "percentile_cont(cast($1 as double precision)) within group (order by o.total) [?]")
+  assert_eq(
+    written(pg.percentile_disc(0.9).within_group(o.total).filter(o.total.gt(1)).sql())
+    "percentile_disc(cast($1 as double precision)) within group (order by o.total) filter (where o.total > $2) [?, 1]"
+  )
+  // A column that may be null gives one `Option`, not two.
+  let most: db.Expr[Option[String]] = pg.mode().within_group(o.note)
+  assert_eq(written(most.sql()), "mode() within group (order by o.note)")
+}

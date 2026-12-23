@@ -325,6 +325,22 @@ fn mistakes_do_not_compile() {
             "found Result[Array[Option[String]], std/db.Error]",
         ),
         (
+            "a percentile that does not say of what",
+            of(
+                "Array[Float]",
+                "pg.select(pg.percentile_cont(0.5)).from(o).rows(pool)",
+            ),
+            "type pg.PercentileCont does not implement trait 'std/db.Choice[Float]'",
+        ),
+        (
+            "a number between two texts",
+            of(
+                "Array[Option[Float]]",
+                "pg.select(pg.percentile_cont(0.5).within_group(c.plan)).from(c).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.OfPercentileCont[Float]'",
+        ),
+        (
             "a condition of an insert that does nothing",
             changes(
                 "pg.insert(o).values([[o.total.to(1)]]).on_conflict(o.id).do_nothing().where(o.id.eq(1))",
@@ -559,6 +575,7 @@ fn statements_run_by_postgres() {
             "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
             "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
             "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
+            "median Some(15.0), of each [(1, Some(20.0)), (2, Some(5.0))], of decimals Some(3.0), one of theirs Some(40) Some(5) Some(\"50% off\"), most have Some(1) Some(\"50% off\"), of none None, beyond 1 true",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -686,6 +703,20 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("of all and over 10 ${counts}, over 10 so far ${so_far}")
   let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
   print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
+  Ok(())
+}
+
+fn within_groups(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let o = Order.as("o")
+  let median = pg.percentile_cont(0.5).within_group(o.total)
+  let one = pg.select(median).from(o).one(pool)?
+  let each = pg.select((o.customer_id, median)).from(o).group_by(o.customer_id).order_by(o.customer_id.asc()).rows(pool)?
+  let decimal = pg.select(pg.percentile_cont(0.5).within_group(pg.value(Decimal.from(3)))).from(o).one(pool)?
+  let (most, low, high) = pg.select((pg.percentile_disc(0.9).within_group(o.total), pg.percentile_disc(0.0).within_group(o.total), pg.percentile_disc(0.5).within_group(o.note))).from(o).one(pool)?
+  let (who, note) = pg.select((pg.mode().within_group(o.customer_id), pg.mode().within_group(o.note))).from(o).one(pool)?
+  let few = pg.select(median.filter(o.total.gt(1000))).from(o).one(pool)?
+  let beyond = pg.select(pg.percentile_cont(1.5).within_group(o.total)).from(o).rows(pool).is_err()
+  print("median ${one}, of each ${each}, of decimals ${decimal}, one of theirs ${most} ${low} ${high}, most have ${who} ${note}, of none ${few}, beyond 1 ${beyond}")
   Ok(())
 }
 
@@ -974,6 +1005,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   windows(pool)?
   operators(pool)?
   json_and_arrays(pool)?
+  within_groups(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

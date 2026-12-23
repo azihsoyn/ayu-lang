@@ -104,6 +104,9 @@ struct Function {
   about: String
   aggregate: Bool
   strict: Bool
+  // How many arguments are before its `within group`, for an aggregate that has one: the
+  // other is the column it is of.
+  direct: Option[Int]
   // Why it cannot be written, if it cannot.
   left: Option[String]
 }
@@ -125,7 +128,9 @@ impl Function {
 
 fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates: Array[catalog.Row]) -> Array[Function] {
   let of_operators = operators.fold(Map.new(), fn(m: Map[String, Bool], o: catalog.Row) -> Map[String, Bool] { m.insert(before_paren(o.at("oprcode")), true) })
-  let within = aggregates.filter(fn(a: catalog.Row) -> Bool { a.at("aggkind") == "o" || a.at("aggkind") == "h" }).map(fn(a: catalog.Row) -> String { before_paren(a.at("aggfnoid")) })
+  let of_kind = fn(kind: String) -> Array[catalog.Row] { aggregates.filter(fn(a: catalog.Row) -> Bool { a.at("aggkind") == kind }) }
+  let supposed = of_kind("h").map(fn(a: catalog.Row) -> String { before_paren(a.at("aggfnoid")) })
+  let within = of_kind("o").map(fn(a: catalog.Row) -> (String, Int) { (before_paren(a.at("aggfnoid")), a.at("aggnumdirectargs").to_int().unwrap_or(0)) })
   proc.filter(fn(p: catalog.Row) -> Bool {
     let name = p.at("proname")
     let about = p.at("descr")
@@ -137,7 +142,7 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
     let unknown = types.find(fn(t: String) -> Bool { ayu_type(t).is_none() })
     let left = match by_hand(name) {
       Some(why) => Some(why)
-      None => if within.contains(name) { Some("needs `within group`") } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if p.at("proretset") == "t" { Some("gives rows") } else if p.at("prokind") == "w" { Some("is of a window") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
+      None => if supposed.contains(name) { Some("is of a window, or asks where a row that is not there would be") } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if p.at("proretset") == "t" { Some("gives rows") } else if p.at("prokind") == "w" { Some("is of a window") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
     }
     Function {
       name: name,
@@ -146,6 +151,7 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
       about: p.at("descr").replace("`", "'").replace("$", ""),
       aggregate: p.at("prokind") == "a",
       strict: p.at("proisstrict") != "f",
+      direct: within.find(fn(w: (String, Int)) -> Bool { w.0 == name }).map(fn(w: (String, Int)) -> Int { w.1 }),
       left: left,
     }
   })
@@ -390,6 +396,67 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   ]).join("\n")
 }
 
+// ------------------------------------------------------------- `within group`
+
+// The forms of an aggregate with a `within group` that are written, and the others with why.
+fn chosen_within(all: Array[Function]) -> (Array[Function], Array[(Function, String)]) {
+  let several = fn(f: Function) -> Bool { f.args.get(0).map(fn(t: String) -> Bool { t.starts_with("_") }).unwrap_or(false) }
+  (all.filter(fn(f: Function) -> Bool { !several(f) }), all.filter(several).map(fn(f: Function) -> (Function, String) { (f, "asks several at once, beside one that asks one") }))
+}
+
+// The types of the column a form is of. The catalog has the numbers as `float8` alone, which
+// Postgres makes of the others by itself.
+fn columns_of(f: Function) -> Array[String] = match f.args.last() {
+  Some("float8") => ["float8", "int8", "numeric"]
+  Some(t) => [t]
+  None => []
+}
+
+fn within_sql(name: String, args: String, column: String) -> String = "${name}(${args}) within group (order by ${column})"
+
+fn checked_within(name: String, of: Array[Function], since: fn(Function) -> Int) -> Array[String] = of.fold([], fn(all: Array[String], f: Function) -> Array[String] {
+  let null = fn(t: String) -> String { "cast(null as ${sent(t)})" }
+  let args = f.args.slice(0, f.direct.unwrap_or(0)).to_array().map(null).join(", ")
+  all.concat(columns_of(f).map(fn(t: String) -> String { "${since(f)}\t${within_sql(name, args, null(t))}\t${of_text(f.result)}" }))
+})
+
+// A function that gives a value of a type of its own, whose `within_group` is the aggregate:
+// without one there is no expression.
+fn written_within(name: String, of: Array[Function], since: Int, oldest: Int) -> String {
+  let kind = type_name(name)
+  let about = of.get(0).map(fn(f: Function) -> String { f.about }).unwrap_or("")
+  let direct = of.get(0).map(fn(f: Function) -> Array[String] { f.shape().slice(0, f.direct.unwrap_or(0)).to_array() }).unwrap_or([])
+  let any = of.any(fn(f: Function) -> Bool { f.of_any_type() })
+  let columns = of.fold([], fn(all: Array[(String, String)], f: Function) -> Array[(String, String)] { all.concat(columns_of(f).map(fn(t: String) -> (String, String) { (ayu_type(t).unwrap_or("?"), f.gives()) })) })
+  let places = direct.enumerate().map(fn(d: (Int, String)) -> Int { d.0 })
+  let params = given_types(direct.len())
+    .concat(direct.enumerate().map(fn(d: (Int, String)) -> String { "V${d.0 + 1}: Nul[${d.1}, ${after(d.0 - 1)}, ${after(d.0)}]" }))
+    .concat(places.map(after))
+  let takes = if any {
+    []
+  } else {
+    [
+      "/// `pg.${name}` is of a column of one of these types: ${columns.map(fn(c: (String, String)) -> String { "`${c.0}`" }).join(", ")}."
+      "pub trait Of${kind}[R] {}"
+    ].concat(columns.map(fn(c: (String, String)) -> String { "impl Of${kind}[${c.1}] for ${c.0} {}" })).push("")
+  }
+  takes.concat([
+    "/// `${name}` before its `within_group`."
+    "pub opaque struct ${kind} {"
+    "  args: db.Sql"
+    "}"
+    ""
+    "/// `${name}`${if since > oldest { ", since Postgres ${since}" } else { "" }}: ${about}. It is of the column that its `within_group` has."
+    "pub fn ${name}${if params.is_empty() { "" } else { "[${params.join(", ")}]" }}(${places.map(fn(i: Int) -> String { "${letter(i)}: ${letter(i).to_upper()}" }).join(", ")}) -> ${kind} = ${kind} { args: t\"${places.map(fn(i: Int) -> String { hole("${letter(i)}.typed()") }).join(", ")}\" }"
+    ""
+    "impl ${kind} {"
+    "  /// `within group (order by ...)`: of the column's values, from the smallest, without the"
+    "  /// nulls. Of no rows it is null. `filter` may follow it, and `over` may not."
+    "  pub fn within_group[V: Nul[U, Never, N], U${if any { "" } else { ": Of${kind}[R]" }}, N${if any { "" } else { ", R" }}](self, column: db.Expr[V]) -> db.Expr[Option[${if any { "U" } else { "R" }}]] = db.expr(t\"${within_sql(name, hole("self.args"), hole("column.sql()"))}\")"
+    "}"
+  ]).join("\n")
+}
+
 // How a form is called, with the types of Postgres: `round((numeric, int4))`.
 fn example(of: Array[Function]) -> String = match of.get(0) {
   Some(f) => if f.args.len() == 1 { "`${f.args.join("")}`" } else { "`(${f.args.join(", ")})`" }
@@ -576,18 +643,25 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
   var parts = if check { [] } else { [base()] }
   var count = 0
   for name in by_name.keys().sort() {
-    let (forms, left) = chosen(by_name.get_or(name, []))
+    let all = by_name.get_or(name, [])
+    let within = all.any(fn(f: Function) -> Bool { f.direct.is_some() })
+    let (forms, left) = if within {
+      let (of, others) = chosen_within(all)
+      ([of], others)
+    } else {
+      chosen(all)
+    }
     for l in left {
       eprint("left out: ${l.0.signature()}: ${l.1}")
     }
     let of_version = fn(f: Function) -> Int { first.get_or(f.signature(), 0) }
     if check {
-      parts = parts.concat(forms.map(fn(of: Array[Function]) -> String { checked(name, of, of_version) }))
+      parts = parts.concat(forms.map(fn(of: Array[Function]) -> String { if within { checked_within(name, of, of_version).join("\n") } else { checked(name, of, of_version) } }))
     } else if !forms.is_empty() {
       let from = forms.fold(0, fn(v: Int, of: Array[Function]) -> Int {
         of.fold(v, fn(v: Int, f: Function) -> Int { if v == 0 || of_version(f) < v { of_version(f) } else { v } })
       })
-      parts = parts.push(written(name, forms, from, oldest) + "\n")
+      parts = parts.push((if within { written_within(name, forms.get(0).unwrap_or([]), from, oldest) } else { written(name, forms, from, oldest) }) + "\n")
       count = count + 1
     }
   }

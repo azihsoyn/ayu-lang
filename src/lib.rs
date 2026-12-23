@@ -78,6 +78,7 @@ pub mod record_key;
 pub mod region;
 #[cfg(feature = "run")]
 pub mod replay;
+mod rows;
 #[cfg(feature = "run")]
 pub mod runtime;
 #[cfg(feature = "run")]

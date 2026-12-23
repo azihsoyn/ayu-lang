@@ -875,6 +875,14 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   // Which operation is waited for: called again, it starts again.
   match args {
     Cons(_, Cons(op, Nil)) if name == "std/browser.debounce" => return expr(fx, st, at(parser.ECall("std/browser.debounce_as", cat(args, Cons(at(parser.EStr(waited_for(op, fx.sig.decl.package)), s), Nil))), s)),
+    // The variable of a `$for`, for a part in its body.
+    Cons(list, Cons(each, Nil)) if name == "std/html.each" => match each.kind {
+      parser.ELambda(Cons(p, _), _, _, _) => {
+        let row = Taken { name: p.name, from: row_from(list, each, fx.sig.decl.body, s), ctor: "Some", index: 0, count: 1 }
+        return named_call(taking(fx, Cons(row, fx.taken)), st, name, args, expected, s)
+      },
+      _ => {},
+    },
     // (See `place_tails`.)
     Cons(arg, Nil) if name == "?placed" => return match placed_part(fx, st, "", arg, s)? {
       (after, Some(done)) => Ok((after, done)),

@@ -128,6 +128,44 @@ fn returned(e: &Expr) -> Option<(Expr, Block)> {
     Some(((**c).clone(), then))
 }
 
+/// A shape as it is written: the text so far, and the pieces before it. A
+/// part's page in it gives a piece, which is empty where it has no one shape.
+#[derive(Default)]
+struct Shape {
+    text: String,
+    pieces: Vec<Expr>,
+}
+
+impl Shape {
+    fn push(&mut self, e: Expr) {
+        let text = std::mem::take(&mut self.text);
+        if !text.is_empty() {
+            self.pieces.push(ex(ExprKind::Str(text), e.span));
+        }
+        self.pieces.push(e);
+    }
+
+    fn done(self, span: Span) -> Expr {
+        let last = ex(ExprKind::Str(self.text.clone()), span);
+        if self.pieces.is_empty() {
+            return last;
+        }
+        let mut all = self.pieces;
+        if !self.text.is_empty() {
+            all.push(last);
+        }
+        let all = ex(ExprKind::List(all), span);
+        q("browser.g_shaped(ayu_hole(0))", &[&all])
+    }
+}
+
+fn values_of(steps: Vec<Expr>, span: Span) -> Expr {
+    q(
+        "var ayu_acc = \"\"\nayu_hole(0)\nayu_acc",
+        &[&block(steps, span)],
+    )
+}
+
 fn block(stmts: Vec<Expr>, span: Span) -> Expr {
     let stmts = stmts.into_iter().map(Stmt::Expr).collect();
     ex(
@@ -295,6 +333,8 @@ struct Gen<'a> {
     /// Whether a part other than the page's own keeps lets: those of the
     /// elements a loop loses are dropped.
     drops: bool,
+    /// The function's body, for what its `let`s are.
+    body: Expr,
 }
 
 /// A page's expression, read once and written three ways.
@@ -659,7 +699,7 @@ impl Gen<'_> {
         let Some(row) = self.part(body)? else {
             return Ok(None);
         };
-        if !matches!(row, Node::Element { .. }) {
+        if !matches!(row, Node::Element { .. } | Node::Call { .. }) {
             return Ok(None);
         }
         Ok(Some(Kids::Loop {
@@ -1216,6 +1256,8 @@ impl Gen<'_> {
     /// out, and a function that gives an element's values, in the marks'
     /// order (`browser.Part`'s `template` and `values`): elements of one
     /// shape are sent as it and their values. An empty shape for others.
+    /// (The shape is a function of an element too, whose type says which
+    /// part's page is in it.)
     fn row_values(&self, kids: &Kids, row: &Node, new: bool) -> (Expr, Expr) {
         let Kids::Loop {
             name, taken, span, ..
@@ -1224,27 +1266,71 @@ impl Gen<'_> {
             unreachable!("a loop")
         };
         let mut steps = Vec::new();
-        let shape = self.shape(row, true, new, &mut steps).unwrap_or_default();
-        let mut body = ex(ExprKind::Str(String::new()), *span);
-        if !shape.is_empty() {
-            body = q(
-                "var ayu_acc = \"\"\nayu_hole(0)\nayu_acc",
-                &[&block(steps, *span)],
-            );
+        let mut shape = Shape::default();
+        let text = |t: &str| ex(ExprKind::Str(t.into()), *span);
+        let (mut one, mut body) = (text(""), text(""));
+        if self
+            .shape(row, true, new, None, &mut shape, &mut steps)
+            .is_some()
+        {
+            one = shape.done(*span);
+            body = values_of(steps, *span);
         }
         let n = if new { new_name(name) } else { name.clone() };
-        let mut values = self.lambda(
-            vec![(n, None, *span)],
-            self.taken(taken, name, new, body),
-            false,
-        );
-        if let ExprKind::Lambda { ret, .. } = &mut values.kind {
-            *ret = Some(named("String", *span));
-        }
-        (ex(ExprKind::Str(shape), *span), values)
+        let of = |body: Expr| {
+            let mut f = self.lambda(
+                vec![(n.clone(), None, *span)],
+                self.taken(taken, name, new, body),
+                false,
+            );
+            if let ExprKind::Lambda { ret, .. } = &mut f.kind {
+                *ret = Some(named("String", *span));
+            }
+            f
+        };
+        (of(one), of(body))
     }
 
-    fn shape(&self, n: &Node, row: bool, new: bool, steps: &mut Vec<Expr>) -> Option<String> {
+    /// Adds `n`'s shape to `out`, and what works out its values to `steps`.
+    /// `row`: it is a loop's element, or a part's page that is one. `pre`:
+    /// what goes before its sites, in a part's page.
+    fn shape(
+        &self,
+        n: &Node,
+        row: bool,
+        new: bool,
+        pre: Option<&Expr>,
+        out: &mut Shape,
+        steps: &mut Vec<Expr>,
+    ) -> Option<()> {
+        if let Node::Call {
+            site, call, args, ..
+        } = n
+        {
+            if matches!(&call.kind, ExprKind::Call(n, _) if self.slots.contains(n)) {
+                return None;
+            }
+            let mut given = Vec::new();
+            for a in args {
+                let Given::Value(e) = a else {
+                    return None;
+                };
+                given.push(self.new_if(e, new));
+            }
+            let v = self.beside(call, "values", given.clone(), new);
+            steps.push(q(
+                "let ayu_v = ayu_hole(0)\nif ayu_v == \"\\u{2}\" {\nreturn ayu_v\n}\nayu_acc = ayu_acc + ayu_v",
+                &[&v],
+            ));
+            let at = ex(ExprKind::Str(format!("{site}\t")), call.span);
+            given.push(match pre {
+                Some(p) => q("ayu_hole(0) + ayu_hole(1)", &[p, &at]),
+                None => at,
+            });
+            given.push(ex(ExprKind::Bool(row), call.span));
+            out.push(self.beside(call, "shape", given, new));
+            return Some(());
+        }
         let Node::Element {
             site,
             tag,
@@ -1259,30 +1345,35 @@ impl Gen<'_> {
         if VOID.contains(&tag.as_str()) {
             return None;
         }
-        let mut t = format!("<{tag}");
+        out.text += &format!("<{tag}");
         if row || names_itself(n) {
-            t += &format!(" ayu-at=\"{site}\"");
+            out.text += " ayu-at=\"";
+            // (Never empty: it ends in a tab.)
+            if let Some(p) = pre {
+                out.push(p.clone());
+            }
+            out.text += &format!("{site}\"");
         }
         if !events.is_empty() {
             let kinds: Vec<&str> = events.iter().map(|(e, _)| e.as_str()).collect();
-            t += &format!(" ayu-on=\"{}\"", kinds.join(" "));
+            out.text += &format!(" ayu-on=\"{}\"", kinds.join(" "));
         }
         for (n, v) in statics {
-            t += &format!(" {n}=\"{}\"", escape_html(v));
+            out.text += &format!(" {n}=\"{}\"", escape_html(v));
         }
         for (k, a) in attrs.iter().enumerate() {
-            t += &format!(" ayu-a{k}");
+            out.text += &format!(" ayu-a{k}");
             steps.push(q(
                 "ayu_acc = ayu_acc + browser.g_prop_value(ayu_hole(0))",
                 &[&self.new_if(a, new)],
             ));
         }
-        t.push('>');
+        out.text.push('>');
         for k in kids {
             match k {
-                Node::Text(x) => t += &escape_html(x),
+                Node::Text(x) => out.text += &escape_html(x),
                 Node::Hole(_, e, text) => {
-                    t += "<!--t-->";
+                    out.text += "<!--t-->";
                     let e = self.new_if(e, new);
                     steps.push(if *text {
                         q(
@@ -1296,11 +1387,14 @@ impl Gen<'_> {
                         )
                     });
                 }
-                Node::Element { .. } => t += &self.shape(k, false, new, steps)?,
+                Node::Element { .. } | Node::Call { .. } => {
+                    self.shape(k, false, new, pre, out, steps)?
+                }
                 _ => return None,
             }
         }
-        Some(t + &format!("</{tag}>"))
+        out.text += &format!("</{tag}>");
+        Some(())
     }
 
     /// Where all a loop's elements read beside themselves is one value, and
@@ -1791,6 +1885,7 @@ impl Gen<'_> {
                         list,
                         name,
                         taken,
+                        key,
                         row,
                         ..
                     } => {
@@ -1800,11 +1895,31 @@ impl Gen<'_> {
                             let row_at = ex(ExprKind::Var(format!("ayu_at{d}")), segs.span);
                             let body =
                                 self.taken(taken, name, false, self.said(row, &rest, &row_at));
+                            let mut row = q(
+                                "browser.g_row_of(ayu_hole(0), ayu_hole(1), ayu_hole(2))",
+                                &[list, &self.key_fn(kids, false), segs],
+                            );
+                            // A part in it is put back in the list that holds it.
+                            if taken.is_none()
+                                && has_part(row_of(kids))
+                                && let Some(k) = key
+                                && let Some(all) = crate::rows::source(list, &self.body)
+                            {
+                                let k = self.lambda(
+                                    vec![(name.clone(), None, segs.span)],
+                                    k.clone(),
+                                    false,
+                                );
+                                row = q(
+                                    "browser.g_row_in(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3), ayu_hole(4))",
+                                    &[list, &self.key_fn(kids, false), segs, &all, &k],
+                                );
+                            }
                             let mut body = q(
                                 &format!(
-                                    "match browser.g_row_of(ayu_hole(0), ayu_hole(1), ayu_hole(2)) {{\nSome(ayu_x) => {{\nlet ayu_segs{d} = browser.g_rest(ayu_hole(2), 2)\nlet ayu_at{d} = browser.g_join(browser.g_join(ayu_hole(4), \"{site}\"), ayu_hole(2).get(1).unwrap_or(\"\"))\nayu_hole(3)\n}}\nNone => html.Text(\"\")\n}}"
+                                    "match ayu_hole(0) {{\nSome(ayu_x) => {{\nlet ayu_segs{d} = browser.g_rest(ayu_hole(1), 2)\nlet ayu_at{d} = browser.g_join(browser.g_join(ayu_hole(3), \"{site}\"), ayu_hole(1).get(1).unwrap_or(\"\"))\nayu_hole(2)\n}}\nNone => html.Text(\"\")\n}}"
                                 ),
-                                &[list, &self.key_fn(kids, false), segs, &body, at],
+                                &[&row, segs, &body, at],
                             );
                             // (The loop's own name for its element.)
                             body.walk_mut(&mut |x| {
@@ -1938,6 +2053,29 @@ fn names_itself(n: &Node) -> bool {
                 .any(|k| !matches!(k, Node::Element { .. } | Node::Text(_) | Node::Nothing)),
             Kids::Loop { .. } => true,
         }
+}
+
+/// The page of an element of a loop.
+fn row_of(kids: &Kids) -> &Node {
+    let Kids::Loop { row, .. } = kids else {
+        unreachable!("a loop")
+    };
+    row
+}
+
+/// Whether a part may be placed in `n`, a loop's element.
+fn has_part(n: &Node) -> bool {
+    match n {
+        Node::Call { .. } => true,
+        Node::Element { kids, .. } => match kids {
+            Kids::Some(ks) => ks.iter().any(has_part),
+            Kids::Loop { row, .. } => has_part(row),
+        },
+        Node::Match(_, arms, _) => arms.iter().any(|(_, _, n)| has_part(n)),
+        Node::If(_, a, b, _) => has_part(a) || has_part(b),
+        Node::Lets(_, n, _) => has_part(n),
+        _ => false,
+    }
 }
 
 /// The values drawn in `n`, where it is elements, text and values alone.
@@ -2080,6 +2218,7 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
         sites: 0,
         depth: 0,
         drops,
+        body: f.body.clone(),
     };
     if let Some(k) = kept {
         g.names.extend(k.lets.names.iter().cloned());
@@ -2094,6 +2233,50 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
     let text = || named("String", span);
     let place = g.given_place(0, span);
     let mut out = Vec::new();
+    // What draws many of it at once, as a loop's elements.
+    if !is_slot.contains(&true) {
+        let pre = ex(ExprKind::Var("ayu_pre".into()), span);
+        let one = |row: bool| {
+            let (mut shape, mut steps) = (Shape::default(), Vec::new());
+            (kept.is_none() && f.effects.is_empty())
+                .then(|| g.shape(&node, row, false, Some(&pre), &mut shape, &mut steps))
+                .flatten()
+                .map(|()| (shape.done(span), values_of(steps, span)))
+        };
+        let none = ex(ExprKind::Str(String::new()), span);
+        let (shape, values) = match (one(true), one(false)) {
+            (Some((a, values)), Some((b, _))) => (
+                q(
+                    "if ayu_row {\nayu_hole(0)\n} else {\nayu_hole(1)\n}",
+                    &[&a, &b],
+                ),
+                values,
+            ),
+            _ => (none.clone(), none),
+        };
+        for (what, body) in [("shape", shape), ("values", values)] {
+            let mut d = f.clone();
+            d.name = format!("{}__{what}", f.name);
+            if let Some(o) = &mut d.owner {
+                o.method = format!("{}__{what}", o.method);
+            }
+            d.contracts = Vec::new();
+            d.attrs = Vec::new();
+            d.effects = Vec::new();
+            d.params.iter_mut().for_each(|p| p.labelled = false);
+            if what == "shape" {
+                d.params.push(param("ayu_pre", text()));
+                d.params.push(param("ayu_row", named("Bool", span)));
+            }
+            let mut k = f.generics.iter().map(|g| !gone.contains(g));
+            d.generics.retain(|_| k.next().expect("one each"));
+            let mut k = f.generics.iter().map(|g| !gone.contains(g));
+            d.bounds.retain(|_| k.next().unwrap_or(true));
+            d.ret = Some(text());
+            d.body = ex(ExprKind::Block(as_block(body)), span);
+            out.push(d);
+        }
+    }
     for what in ["create", "patch", "said"] {
         let mut d = f.clone();
         d.name = format!("{}__{what}", f.name);

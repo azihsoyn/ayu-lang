@@ -5408,9 +5408,64 @@ pub fn main() with Stdio {
   cancelled, and the app keeps it from being sent twice (`disabled=${self.saving}`).
   Nothing is kept as a cache, and nothing is fetched again on its own. *(later)* A way
   back for a part that also gives back what it was given (what it asks is dropped
-  now), a part in a list's row, and a request that is not a `GET` cancelled when its
+  now), and a request that is not a `GET` cancelled when its
   place is replaced by another part of the same type (a detail page of another
   customer).
+
+  **A part in a list's row** is placed the same way, in a `$for` with a `key`:
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct Named derives Json { id: Int, name: String }
+
+fn save_name() -> http.Endpoint[http.Body[Named], String] = http.post("/api/name")
+
+struct Row derives With { id: Int, name: String, said: String }
+
+impl Row {
+  fn save(self) -> Row with Dom {
+    browser.fetch(save_name(), http.Body(Named { id: self.id, name: self.name }), Row.saved)
+    self.with_said("saving")
+  }
+
+  fn saved(self, r: Result[String, http.Error]) -> Row = match r {
+    Ok(_) => self.with_said("saved")
+    Err(e) => self.with_said(e.message)
+  }
+
+  fn view(self) -> html.Html[Row] = <span>${self.name} <button onclick=${self.save()}>Save</button> ${self.said}</span>
+}
+
+struct Table derives With { rows: Array[Row], only: String }
+
+impl Table {
+  fn remove(self, id: Int) -> Table = self.with_rows(self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
+
+  fn view(self) -> html.Html[Table] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.name.contains(self.only) })
+    <ul>
+      $for r in shown key r.id {
+        <li>${r.view()} <button onclick=${self.remove(r.id)}>Remove</button></li>
+      }
+    </ul>
+  }
+}
+```
+
+  What a row's events give, and the answers to what it asked, are put back in the row
+  with the same key, wherever it is by then: the rows may be sorted, or loaded again,
+  while a request waits. Where no row has the key any more, the answer goes nowhere and a
+  `GET` is cancelled. A row's requests and its `debounce` are its own, and cancel nothing
+  of another row's. The list may be a field of the page's value, or what `filter`,
+  `sort`, `sort_by`, `reverse`, `take`, `skip` and `window` give of one, as `shown` is
+  above: the row is put back in the field. Of another list, or without a `key`, a part
+  in a row does not compile. Two rows with one key are not told apart: neither is
+  changed, and the browser's console says so. What concerns the list itself (removing a
+  row, one request that saves them all) is an operation of the part that holds it.
 
   **Calls that follow one another.** Where each call uses what the one before gave,
   `browser.run(job, done)` starts a job: a function `with Net`, written straight down,

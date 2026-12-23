@@ -573,8 +573,25 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: other databases' packages. There is no `extract`:
-`pg.date_part("year", o.at)` gives the same as a `Float`.
+Not there yet: other databases' packages. Of Postgres itself, what is left out, and what to
+write for it:
+
+- `extract`, `position` and `interval '1 day'`: `pg.date_part("year", o.at)` (a `Float`),
+  `pg.strpos(o.note, "a")`, and `pg.make_interval(...)` or `pg.value("1 day").cast(as: pg.interval_type())`.
+- Several fractions in one `percentile_cont` or `percentile_disc`: a call for each.
+- `rank`, `dense_rank`, `percent_rank` and `cume_dist` of a row that is not there
+  (`within group`): they are there as functions of a window.
+- `random(1, 6)` and `uuidv7(interval)`, beside `pg.random()` and `pg.uuidv7()`.
+- `make_timestamptz` and `regexp_instr` with seven arguments, which are more than a tuple has.
+- What takes or gives a whole row (`row_to_json`, `jsonb_to_recordset`, `jsonb_populate_record`):
+  `pg.jsonb_build_object` names the columns, and `pg.jsonb_array_elements` gives the rows.
+- `array_agg` of arrays, `array_fill`, `width_bucket` by an array, and a multirange of several
+  ranges at once, which `pg.range_agg` makes.
+- What takes an enum, an `oid`, a `timetz`, an `int4range`, a `macaddr8` or a `varbit`, and the
+  functions of the server itself (`pg_...`, `has_...`, `txid_...`, `lo_...`).
+
+Any of them can be written by hand: `db.expr(t"random(1, 6)")` is a `db.Expr` of the type it is
+given, which the compiler takes at its word.
 
 ## pggen
 

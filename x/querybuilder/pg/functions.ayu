@@ -674,6 +674,12 @@ pub fn bit_xor[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfBitXor[R], N1, R](a: A)
 /// `bitcmp`: less-equal-greater.
 pub fn bitcmp[A: Arg[V1], B: Arg[V2], V1: Nul[Bit, Never, N1], V2: Nul[Bit, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"bitcmp(${a.arg()}, ${b.arg()})")
 
+/// `bool_and`: boolean-and aggregate.
+pub fn bool_and[A: Arg[V1], V1: Nul[Bool, Never, N1], N1](a: A) -> db.Expr[Option[Bool]] = db.aggregate(t"bool_and", t"${a.arg()}")
+
+/// `bool_or`: boolean-or aggregate.
+pub fn bool_or[A: Arg[V1], V1: Nul[Bool, Never, N1], N1](a: A) -> db.Expr[Option[Bool]] = db.aggregate(t"bool_or", t"${a.arg()}")
+
 /// `bound_box`: bounding box of two boxes.
 pub fn bound_box[A: Arg[V1], B: Arg[V2], V1: Nul[Box, Never, N1], V2: Nul[Box, N1, N2], N1, N2: Done[Box, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"bound_box(${a.arg()}, ${b.arg()})")
 
@@ -692,6 +698,18 @@ pub fn box[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: N
 
 /// `broadcast`: broadcast address of network.
 pub fn broadcast[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Inet, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"broadcast(${a.arg()})")
+
+/// `pg.btrim` takes one argument: `String`, `(Bytes, Bytes)` or `(String, String)`.
+pub trait OfBtrim[U2, R] {}
+impl OfBtrim[Absent, String] for String {}
+impl OfBtrim[Bytes, Bytes] for Bytes {}
+impl OfBtrim[String, String] for String {}
+
+/// `btrim`: trim spaces from both ends of string. It takes `text` or `(bytea, bytea)`; several arguments are a tuple.
+pub fn btrim[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfBtrim[U2, R], U2, N1, N2: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b) = args.args2()
+  db.expr(called("btrim", [a.part(), b.part()], []))
+}
 
 /// `bytea`, since Postgres 18: convert int8 to bytea.
 pub fn bytea[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"bytea(${a.arg()})")
@@ -744,6 +762,12 @@ impl OfCenter[Point] for Circle {}
 /// `center`: center of.
 pub fn center[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfCenter[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"center(${a.arg()})")
 
+/// `char_length`: character length.
+pub fn char_length[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"char_length(${a.arg()})")
+
+/// `character_length`: character length.
+pub fn character_length[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"character_length(${a.arg()})")
+
 /// `chr`: convert int4 to char.
 pub fn chr[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"chr(cast(${a.arg()} as integer))")
 
@@ -772,13 +796,13 @@ pub fn concat[A: Many](a: A) -> db.Expr[String] = db.expr(t"concat(${db.join(a.m
 pub fn concat_ws[A: Arg[V1], B: Many, V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"concat_ws(${a.arg()}${db.join([t""].concat(b.many()), between: t", ")})")
 
 /// `convert`: convert string with specified encoding names.
-pub fn convert[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[Bytes, Never, N1], V2: Nul[String, N1, N2], V3: Nul[String, N2, N3], N1, N2, N3: Done[Bytes, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"convert(${a.arg()}, ${b.arg()}, ${c.arg()})")
+pub fn convert[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[Bytes, Never, N1], V2: Nul[String, N1, N2], V3: Nul[String, N2, N3], N1, N2, N3: Done[Bytes, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"convert(${a.arg()}, cast(${b.arg()} as name), cast(${c.arg()} as name))")
 
 /// `convert_from`: convert string with specified source encoding name.
-pub fn convert_from[A: Arg[V1], B: Arg[V2], V1: Nul[Bytes, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"convert_from(${a.arg()}, ${b.arg()})")
+pub fn convert_from[A: Arg[V1], B: Arg[V2], V1: Nul[Bytes, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"convert_from(${a.arg()}, cast(${b.arg()} as name))")
 
 /// `convert_to`: convert string with specified destination encoding name.
-pub fn convert_to[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Bytes, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"convert_to(${a.arg()}, ${b.arg()})")
+pub fn convert_to[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Bytes, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"convert_to(${a.arg()}, cast(${b.arg()} as name))")
 
 /// `corr`: correlation coefficient.
 pub fn corr[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Float]] = db.aggregate(t"corr", t"${a.arg()}, ${b.arg()}")
@@ -1073,6 +1097,12 @@ pub fn getdatabaseencoding() -> db.Expr[String] = db.expr(t"getdatabaseencoding(
 
 /// `getpgusername`: deprecated, use current_user instead.
 pub fn getpgusername() -> db.Expr[String] = db.expr(t"getpgusername()")
+
+/// `hashtext`: hash.
+pub fn hashtext[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"hashtext(${a.arg()})")
+
+/// `hashtextextended`: hash.
+pub fn hashtextextended[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"hashtextextended(${a.arg()}, ${b.arg()})")
 
 /// `height`: box height.
 pub fn height[A: Arg[V1], V1: Nul[Box, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"height(${a.arg()})")
@@ -1561,7 +1591,7 @@ impl OfLength[String, Int] for Bytes {}
 /// `length`: bitstring length. It takes `bit` or `(bytea, name)`; several arguments are a tuple.
 pub fn length[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfLength[U2, R], U2, N1, N2: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b) = args.args2()
-  db.expr(called("length", [a.part(), b.part()], []))
+  db.expr(called("length", [a.part(), b.part()], [["", "name"]]))
 }
 
 /// `lgamma`, since Postgres 18: natural logarithm of absolute value of gamma function.
@@ -2126,17 +2156,21 @@ pub fn regexp_matches[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1:
   db.expr(called("regexp_matches", [a.part(), b.part(), c.part()], []))
 }
 
-/// `pg.regexp_replace` takes one argument: `(String, String, String)`, `(String, String, String, Int)`, `(String, String, String, Int, Int)` or `(String, String, String, Int, Int, String)`.
-pub trait OfRegexpReplace[U2, U3, U4, U5, U6, R] {}
-impl OfRegexpReplace[String, String, Absent, Absent, Absent, String] for String {}
-impl OfRegexpReplace[String, String, Int, Absent, Absent, String] for String {}
-impl OfRegexpReplace[String, String, Int, Int, Absent, String] for String {}
-impl OfRegexpReplace[String, String, Int, Int, String, String] for String {}
+/// `pg.regexp_replace` takes one argument: `(String, String, String)`, `(String, String, String, Int)`, `(String, String, String, String)`, `(String, String, String, Int, Int)` or `(String, String, String, Int, Int, String)`.
+pub trait OfRegexpReplace[U2, U3, U4, U5, U6, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn regexp_replace_casts() -> Array[String]
+}
+impl OfRegexpReplace[String, String, Absent, Absent, Absent, String] for String { fn regexp_replace_casts() -> Array[String] = ["", "", ""] }
+impl OfRegexpReplace[String, String, Int, Absent, Absent, String] for String { fn regexp_replace_casts() -> Array[String] = ["", "", "", "integer"] }
+impl OfRegexpReplace[String, String, String, Absent, Absent, String] for String { fn regexp_replace_casts() -> Array[String] = ["", "", "", ""] }
+impl OfRegexpReplace[String, String, Int, Int, Absent, String] for String { fn regexp_replace_casts() -> Array[String] = ["", "", "", "integer", "integer"] }
+impl OfRegexpReplace[String, String, Int, Int, String, String] for String { fn regexp_replace_casts() -> Array[String] = ["", "", "", "integer", "integer", ""] }
 
 /// `regexp_replace`: replace text using regexp. It takes `(text, text, text)` or `(text, text, text, int4)` or `(text, text, text, int4, int4)` or `(text, text, text, int4, int4, text)`; several arguments are a tuple.
 pub fn regexp_replace[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5], F: Arg[V6], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], V5: Nul[U5, N4, N5], V6: Nul[U6, N5, N6], U1: OfRegexpReplace[U2, U3, U4, U5, U6, R], U2, U3, U4, U5, U6, N1, N2, N3, N4, N5, N6: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c, d, e, f) = args.args6()
-  db.expr(called("regexp_replace", [a.part(), b.part(), c.part(), d.part(), e.part(), f.part()], [["", "", "", "integer"], ["", "", "", "integer", "integer"], ["", "", "", "integer", "integer", ""]]))
+  db.expr(called("regexp_replace", [a.part(), b.part(), c.part(), d.part(), e.part(), f.part()], [U1.regexp_replace_casts()]))
 }
 
 /// `pg.regexp_split_to_array` takes one argument: `(String, String)` or `(String, String, String)`.
@@ -2265,13 +2299,13 @@ pub fn rtrim[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2:
 pub fn scale[A: Arg[V1], V1: Nul[Decimal, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"scale(${a.arg()})")
 
 /// `schema_to_xml`: map schema contents to XML.
-pub fn schema_to_xml[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xml(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn schema_to_xml[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xml(cast(${a.arg()} as name), ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `schema_to_xml_and_xmlschema`: map schema contents and structure to XML and XML Schema.
-pub fn schema_to_xml_and_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xml_and_xmlschema(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn schema_to_xml_and_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xml_and_xmlschema(cast(${a.arg()} as name), ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `schema_to_xmlschema`: map schema structure to XML Schema.
-pub fn schema_to_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xmlschema(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn schema_to_xmlschema[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[String, Never, N1], V2: Nul[Bool, N1, N2], V3: Nul[Bool, N2, N3], V4: Nul[String, N3, N4], N1, N2, N3, N4: Done[Xml, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"schema_to_xmlschema(cast(${a.arg()} as name), ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `pg.set_bit` takes 3 arguments: `Bit, Int, Int` or `Bytes, Int, Int`.
 pub trait OfSetBit[U2, U3, R] {}
@@ -2294,6 +2328,17 @@ impl OfSetMasklen[Int, Inet] for Inet {}
 
 /// `set_masklen`: change netmask of cidr.
 pub fn set_masklen[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfSetMasklen[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"set_masklen(${a.arg()}, cast(${b.arg()} as integer))")
+
+/// `pg.setweight` takes one argument: `(TsVector, String)` or `(TsVector, String, Array[String])`.
+pub trait OfSetweight[U2, U3, R] {}
+impl OfSetweight[String, Absent, TsVector] for TsVector {}
+impl OfSetweight[String, Array[String], TsVector] for TsVector {}
+
+/// `setweight`: set given weight for whole tsvector. It takes `(tsvector, char)` or `(tsvector, char, _text)`; several arguments are a tuple.
+pub fn setweight[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfSetweight[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b, c) = args.args3()
+  db.expr(called("setweight", [a.part(), b.part(), c.part()], [["", "pg_catalog.char"], ["", "pg_catalog.char", ""]]))
+}
 
 /// `sha224`: SHA-224 hash.
 pub fn sha224[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"sha224(${a.arg()})")
@@ -2434,19 +2479,24 @@ pub fn substr[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1,
   db.expr(called("substr", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", "integer"]]))
 }
 
-/// `pg.substring` takes one argument: `(Bit, Int)`, `(Bytes, Int)`, `(String, Int)`, `(Bit, Int, Int)`, `(Bytes, Int, Int)` or `(String, Int, Int)`.
-pub trait OfSubstring[U2, U3, R] {}
-impl OfSubstring[Int, Absent, Bit] for Bit {}
-impl OfSubstring[Int, Absent, Bytes] for Bytes {}
-impl OfSubstring[Int, Absent, String] for String {}
-impl OfSubstring[Int, Int, Bit] for Bit {}
-impl OfSubstring[Int, Int, Bytes] for Bytes {}
-impl OfSubstring[Int, Int, String] for String {}
+/// `pg.substring` takes one argument: `(Bit, Int)`, `(Bytes, Int)`, `(String, Int)`, `(String, String)`, `(Bit, Int, Int)`, `(Bytes, Int, Int)`, `(String, Int, Int)` or `(String, String, String)`.
+pub trait OfSubstring[U2, U3, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn substring_casts() -> Array[String]
+}
+impl OfSubstring[Int, Absent, Bit] for Bit { fn substring_casts() -> Array[String] = ["", "integer"] }
+impl OfSubstring[Int, Absent, Bytes] for Bytes { fn substring_casts() -> Array[String] = ["", "integer"] }
+impl OfSubstring[Int, Absent, String] for String { fn substring_casts() -> Array[String] = ["", "integer"] }
+impl OfSubstring[String, Absent, String] for String { fn substring_casts() -> Array[String] = ["", ""] }
+impl OfSubstring[Int, Int, Bit] for Bit { fn substring_casts() -> Array[String] = ["", "integer", "integer"] }
+impl OfSubstring[Int, Int, Bytes] for Bytes { fn substring_casts() -> Array[String] = ["", "integer", "integer"] }
+impl OfSubstring[Int, Int, String] for String { fn substring_casts() -> Array[String] = ["", "integer", "integer"] }
+impl OfSubstring[String, String, String] for String { fn substring_casts() -> Array[String] = ["", "", ""] }
 
 /// `substring`: extract portion of bitstring. It takes `(bit, int4)` or `(bit, int4, int4)`; several arguments are a tuple.
 pub fn substring[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfSubstring[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c) = args.args3()
-  db.expr(called("substring", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", "integer"]]))
+  db.expr(called("substring", [a.part(), b.part(), c.part()], [U1.substring_casts()]))
 }
 
 /// `pg.sum` takes one argument: `Decimal`, `Float`, `Int`, `Interval` or `Money`.
@@ -2478,16 +2528,20 @@ pub fn timestamp_cmp_date[A: Arg[V1], B: Arg[V2], V1: Nul[DateTime, Never, N1], 
 /// `timestamp_cmp_timestamptz`: less-equal-greater.
 pub fn timestamp_cmp_timestamptz[A: Arg[V1], B: Arg[V2], V1: Nul[DateTime, Never, N1], V2: Nul[Time, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"timestamp_cmp_timestamptz(${a.arg()}, ${b.arg()})")
 
-/// `pg.timestamptz` takes one argument: `Date`, `DateTime` or `(Date, TimeOfDay)`.
-pub trait OfTimestamptz[U2, R] {}
-impl OfTimestamptz[Absent, Time] for Date {}
-impl OfTimestamptz[Absent, Time] for DateTime {}
-impl OfTimestamptz[TimeOfDay, Time] for Date {}
+/// `pg.timestamptz` takes one argument: `Date`, `DateTime`, `(Date, TimeOfDay)` or `(Time, Int)`.
+pub trait OfTimestamptz[U2, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn timestamptz_casts() -> Array[String]
+}
+impl OfTimestamptz[Absent, Time] for Date { fn timestamptz_casts() -> Array[String] = [""] }
+impl OfTimestamptz[Absent, Time] for DateTime { fn timestamptz_casts() -> Array[String] = [""] }
+impl OfTimestamptz[TimeOfDay, Time] for Date { fn timestamptz_casts() -> Array[String] = ["", ""] }
+impl OfTimestamptz[Int, Time] for Time { fn timestamptz_casts() -> Array[String] = ["", "integer"] }
 
 /// `timestamptz`: convert date to timestamp with time zone. It takes `date` or `(date, time)`; several arguments are a tuple.
 pub fn timestamptz[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfTimestamptz[U2, R], U2, N1, N2: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b) = args.args2()
-  db.expr(called("timestamptz", [a.part(), b.part()], []))
+  db.expr(called("timestamptz", [a.part(), b.part()], [U1.timestamptz_casts()]))
 }
 
 /// `timestamptz_cmp_date`: less-equal-greater.
@@ -2511,15 +2565,19 @@ pub fn timezone[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], 
   db.expr(called("timezone", [a.part(), b.part()], []))
 }
 
-/// `pg.to_ascii` takes one argument: `String` or `(String, Int)`.
-pub trait OfToAscii[U2, R] {}
-impl OfToAscii[Absent, String] for String {}
-impl OfToAscii[Int, String] for String {}
+/// `pg.to_ascii` takes one argument: `String`, `(String, Int)` or `(String, String)`.
+pub trait OfToAscii[U2, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn to_ascii_casts() -> Array[String]
+}
+impl OfToAscii[Absent, String] for String { fn to_ascii_casts() -> Array[String] = [""] }
+impl OfToAscii[Int, String] for String { fn to_ascii_casts() -> Array[String] = ["", "integer"] }
+impl OfToAscii[String, String] for String { fn to_ascii_casts() -> Array[String] = ["", "name"] }
 
 /// `to_ascii`: encode text from DB encoding to ASCII text. It takes `text` or `(text, int4)`; several arguments are a tuple.
 pub fn to_ascii[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfToAscii[U2, R], U2, N1, N2: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b) = args.args2()
-  db.expr(called("to_ascii", [a.part(), b.part()], [["", "integer"]]))
+  db.expr(called("to_ascii", [a.part(), b.part()], [U1.to_ascii_casts()]))
 }
 
 /// `to_bin`, since Postgres 17: convert int8 number to binary.
@@ -2626,6 +2684,9 @@ impl OfTsDelete[String, TsVector] for TsVector {}
 /// `ts_delete`: delete given lexemes.
 pub fn ts_delete[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfTsDelete[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"ts_delete(${a.arg()}, ${b.arg()})")
 
+/// `ts_filter`: delete lexemes that do not have one of the given weights.
+pub fn ts_filter[A: Arg[V1], B: Arg[V2], V1: Nul[TsVector, Never, N1], V2: Nul[Array[String], N1, N2], N1, N2: Done[TsVector, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"ts_filter(${a.arg()}, cast(${b.arg()} as pg_catalog.char[]))")
+
 /// `pg.ts_headline` takes one argument: `(String, TsQuery)`, `(json.Value, TsQuery)`, `(RegConfig, String, TsQuery)`, `(RegConfig, json.Value, TsQuery)`, `(String, TsQuery, String)`, `(json.Value, TsQuery, String)`, `(RegConfig, String, TsQuery, String)` or `(RegConfig, json.Value, TsQuery, String)`.
 pub trait OfTsHeadline[U2, U3, U4, R] {}
 impl OfTsHeadline[TsQuery, Absent, Absent, String] for String {}
@@ -2677,28 +2738,36 @@ impl[D] db.Source[D] for TsParseColumns[D] {
   fn source(self) -> db.Sql = self.called
 }
 
-/// `pg.ts_rank` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)` or `(Array[Float], TsVector, TsQuery, Int)`.
-pub trait OfTsRank[U2, U3, U4, R] {}
-impl OfTsRank[TsQuery, Absent, Absent, Float] for TsVector {}
-impl OfTsRank[TsVector, TsQuery, Absent, Float] for Array[Float] {}
-impl OfTsRank[TsVector, TsQuery, Int, Float] for Array[Float] {}
+/// `pg.ts_rank` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)`, `(TsVector, TsQuery, Int)` or `(Array[Float], TsVector, TsQuery, Int)`.
+pub trait OfTsRank[U2, U3, U4, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn ts_rank_casts() -> Array[String]
+}
+impl OfTsRank[TsQuery, Absent, Absent, Float] for TsVector { fn ts_rank_casts() -> Array[String] = ["", ""] }
+impl OfTsRank[TsVector, TsQuery, Absent, Float] for Array[Float] { fn ts_rank_casts() -> Array[String] = ["real[]", "", ""] }
+impl OfTsRank[TsQuery, Int, Absent, Float] for TsVector { fn ts_rank_casts() -> Array[String] = ["", "", "integer"] }
+impl OfTsRank[TsVector, TsQuery, Int, Float] for Array[Float] { fn ts_rank_casts() -> Array[String] = ["real[]", "", "", "integer"] }
 
 /// `ts_rank`: relevance. It takes `(tsvector, tsquery)` or `(_float4, tsvector, tsquery)` or `(_float4, tsvector, tsquery, int4)`; several arguments are a tuple.
 pub fn ts_rank[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], U1: OfTsRank[U2, U3, U4, R], U2, U3, U4, N1, N2, N3, N4: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c, d) = args.args4()
-  db.expr(called("ts_rank", [a.part(), b.part(), c.part(), d.part()], [["real[]", "", ""], ["real[]", "", "", "integer"]]))
+  db.expr(called("ts_rank", [a.part(), b.part(), c.part(), d.part()], [U1.ts_rank_casts()]))
 }
 
-/// `pg.ts_rank_cd` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)` or `(Array[Float], TsVector, TsQuery, Int)`.
-pub trait OfTsRankCd[U2, U3, U4, R] {}
-impl OfTsRankCd[TsQuery, Absent, Absent, Float] for TsVector {}
-impl OfTsRankCd[TsVector, TsQuery, Absent, Float] for Array[Float] {}
-impl OfTsRankCd[TsVector, TsQuery, Int, Float] for Array[Float] {}
+/// `pg.ts_rank_cd` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)`, `(TsVector, TsQuery, Int)` or `(Array[Float], TsVector, TsQuery, Int)`.
+pub trait OfTsRankCd[U2, U3, U4, R] {
+  /// What Postgres needs each argument cast to, or an empty text.
+  fn ts_rank_cd_casts() -> Array[String]
+}
+impl OfTsRankCd[TsQuery, Absent, Absent, Float] for TsVector { fn ts_rank_cd_casts() -> Array[String] = ["", ""] }
+impl OfTsRankCd[TsVector, TsQuery, Absent, Float] for Array[Float] { fn ts_rank_cd_casts() -> Array[String] = ["real[]", "", ""] }
+impl OfTsRankCd[TsQuery, Int, Absent, Float] for TsVector { fn ts_rank_cd_casts() -> Array[String] = ["", "", "integer"] }
+impl OfTsRankCd[TsVector, TsQuery, Int, Float] for Array[Float] { fn ts_rank_cd_casts() -> Array[String] = ["real[]", "", "", "integer"] }
 
 /// `ts_rank_cd`: relevance. It takes `(tsvector, tsquery)` or `(_float4, tsvector, tsquery)` or `(_float4, tsvector, tsquery, int4)`; several arguments are a tuple.
 pub fn ts_rank_cd[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], U1: OfTsRankCd[U2, U3, U4, R], U2, U3, U4, N1, N2, N3, N4: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c, d) = args.args4()
-  db.expr(called("ts_rank_cd", [a.part(), b.part(), c.part(), d.part()], [["real[]", "", ""], ["real[]", "", "", "integer"]]))
+  db.expr(called("ts_rank_cd", [a.part(), b.part(), c.part(), d.part()], [U1.ts_rank_cd_casts()]))
 }
 
 /// `pg.ts_rewrite` takes one argument: `(TsQuery, String)` or `(TsQuery, TsQuery, TsQuery)`.

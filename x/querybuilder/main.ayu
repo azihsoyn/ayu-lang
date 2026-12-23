@@ -781,3 +781,21 @@ test "an aggregate within a group" {
   let most: db.Expr[Option[String]] = pg.mode().within_group(o.note)
   assert_eq(written(most.sql()), "mode() within group (order by o.note)")
 }
+
+test "the operators of Postgres" {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  assert_eq(written(o.note.matches("^a").sql()), "o.note ~ cast($1 as text) ['^a']")
+  assert_eq(written(p.data.at_path(["of", "0"]).at_path_text(["n"]).sql()).starts_with("((p.data #> cast($1 as text[])) #>> cast($2 as text[]))"), true)
+  assert_eq(written(p.data.has_any_key(["a"]).sql()).starts_with("p.data ?| cast($1 as text[])"), true)
+  assert_eq(written(p.data.without("a").without_path(["b", "c"]).sql()).starts_with("((p.data - cast($1 as text)) #- cast($2 as text[]))"), true)
+  assert_eq(written(p.tags.concat(["a"]).contains(p.tags).sql()).starts_with("(p.tags || $1) @> p.tags"), true)
+  // Null where a side may be.
+  let said: db.Expr[Option[String]] = o.note.concat("!")
+  let known: db.Expr[String] = pg.lower("A").concat("!")
+  assert_eq(written(said.sql()) + " " + written(known.sql()), "(o.note || cast($1 as text)) ['!'] (lower($1) || cast($2 as text)) ['A', '!']")
+  let seconds: Float = 0.0
+  let later: db.Expr[Time] = pg.now().plus(pg.make_interval(0, 0, 0, 3, 0, 0, seconds))
+  assert(written(later.sql()).starts_with("(now() + make_interval("))
+  let days: db.Expr[Int] = pg.value(Date.of(2026, 12, 31)).minus(Date.of(2026, 12, 24))
+  assert(written(days.sql()).starts_with("(cast($1 as date) - cast($2 as date))"))
+}

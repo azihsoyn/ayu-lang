@@ -306,6 +306,69 @@ fn called(name: String, parts: Array[Option[db.Sql]], casts: Array[Array[String]
   t"${db.unsafe_sql(name)}(${db.join(each, between: t", ")})"
 }
 
+/// What is beside an operator: an expression, or a value of the program.
+///
+/// It has JSON and arrays too. Postgres takes the type of an array from the other side, which
+/// it could not in the argument of a function, so an array is no `Arg`.
+pub trait Operand[V] {
+  /// Its SQL, with its type where the other side does not say it.
+  fn operand(self) -> db.Sql
+  /// Its SQL alone, for one that is cast.
+  fn bare(self) -> db.Sql
+}
+impl[V] Operand[V] for db.Expr[V] {
+  fn operand(self) -> db.Sql = self.sql()
+  fn bare(self) -> db.Sql = self.sql()
+}
+impl Operand[json.Value] for json.Value {
+  fn operand(self) -> db.Sql = t"cast(${json.write(self)} as jsonb)"
+  fn bare(self) -> db.Sql = self.operand()
+}
+impl[T: Hole[db.Part]] Operand[Array[T]] for Array[T] {
+  fn operand(self) -> db.Sql = t"${self}"
+  fn bare(self) -> db.Sql = t"${self}"
+}
+impl Operand[Bool] for Bool {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Int] for Int {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Float] for Float {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Decimal] for Decimal {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[String] for String {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Bytes] for Bytes {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[uuid.Uuid] for uuid.Uuid {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Date] for Date {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[DateTime] for DateTime {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+impl Operand[Time] for Time {
+  fn operand(self) -> db.Sql = self.typed()
+  fn bare(self) -> db.Sql = self.arg()
+}
+
 /// `pg.abbrev` takes one argument: `Cidr` or `Inet`.
 pub trait OfAbbrev[R] {}
 impl OfAbbrev[String] for Cidr {}
@@ -2306,4 +2369,369 @@ impl OfXpathExists[Xml, Array[String], Bool] for String {}
 pub fn xpath_exists[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfXpathExists[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c) = args.args3()
   db.expr(called("xpath_exists", [a.part(), b.part(), c.part()], []))
+}
+
+/// `contains` is of these: `Array[T]` and `Array[T]`, `json.Value` and `json.Value`.
+pub trait OpContains[U2, R] {}
+impl[T] OpContains[Array[T], Bool] for Array[T] {}
+impl OpContains[json.Value, Bool] for json.Value {}
+
+/// What has the operator `@>`, called `contains`.
+pub trait Contains[B, R] {
+  /// `@>`: contains.
+  /// Whether everything in `other` is in it: `p.tags.contains(["new", "sale"])`. Every array
+  /// contains an empty one.
+  fn contains(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpContains[U2, R], U2, N1, N2, R] Contains[B, R] for db.Expr[V1] {
+  fn contains(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} @> ${other.operand()}")
+}
+
+/// `contained_by` is of these: `Array[T]` and `Array[T]`, `json.Value` and `json.Value`.
+pub trait OpContainedBy[U2, R] {}
+impl[T] OpContainedBy[Array[T], Bool] for Array[T] {}
+impl OpContainedBy[json.Value, Bool] for json.Value {}
+
+/// What has the operator `<@`, called `contained_by`.
+pub trait ContainedBy[B, R] {
+  /// `<@`: is contained by.
+  /// Whether everything in it is in `other`. An empty array is in every one.
+  fn contained_by(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpContainedBy[U2, R], U2, N1, N2, R] ContainedBy[B, R] for db.Expr[V1] {
+  fn contained_by(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} <@ ${other.operand()}")
+}
+
+/// `overlaps` is of these: `Inet` and `Inet`, `Array[T]` and `Array[T]`.
+pub trait OpOverlaps[U2, R] {}
+impl OpOverlaps[Inet, Bool] for Inet {}
+impl[T] OpOverlaps[Array[T], Bool] for Array[T] {}
+
+/// What has the operator `&&`, called `overlaps`.
+pub trait Overlaps[B, R] {
+  /// `&&`: overlaps (is subnet or supernet).
+  /// Whether they have something in common.
+  fn overlaps(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpOverlaps[U2, R], U2, N1, N2, R] Overlaps[B, R] for db.Expr[V1] {
+  fn overlaps(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} && ${other.operand()}")
+}
+
+/// `field` is of these: `json.Value` and `String`.
+pub trait OpField[U2, R] {}
+impl OpField[String, json.Value] for json.Value {}
+
+/// What has the operator `->`, called `field`.
+pub trait Field[B, R] {
+  /// `->`: get jsonb object field.
+  /// Null where there is none. JSON's own `null` is read as `None` too; `has_key` tells the two
+  /// apart. What it gives may be asked again: `e.data.field("plan").field("name")`.
+  fn field(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpField[U2, R], U2, N1, N2, R] Field[B, R] for db.Expr[V1] {
+  fn field(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} -> ${other.operand()})")
+}
+
+/// `item` is of these: `json.Value` and `Int`.
+pub trait OpItem[U2, R] {}
+impl OpItem[Int, json.Value] for json.Value {}
+
+/// What has the operator `->`, called `item`.
+pub trait Item[B, R] {
+  /// `->`: get jsonb array element.
+  /// The item at that place, from 0, or from the end where it is negative. Null where there is
+  /// none.
+  fn item(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpItem[U2, R], U2, N1, N2, R] Item[B, R] for db.Expr[V1] {
+  fn item(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} -> cast(${other.bare()} as integer))")
+}
+
+/// `field_text` is of these: `json.Value` and `String`.
+pub trait OpFieldText[U2, R] {}
+impl OpFieldText[String, String] for json.Value {}
+
+/// What has the operator `->>`, called `field_text`.
+pub trait FieldText[B, R] {
+  /// `->>`: get jsonb object field as text.
+  /// A string without its quotes. Null where there is none, and where it is JSON's `null`.
+  fn field_text(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpFieldText[U2, R], U2, N1, N2, R] FieldText[B, R] for db.Expr[V1] {
+  fn field_text(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} ->> ${other.operand()})")
+}
+
+/// `item_text` is of these: `json.Value` and `Int`.
+pub trait OpItemText[U2, R] {}
+impl OpItemText[Int, String] for json.Value {}
+
+/// What has the operator `->>`, called `item_text`.
+pub trait ItemText[B, R] {
+  /// `->>`: get jsonb array element as text.
+  /// As `item`, and as text.
+  fn item_text(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpItemText[U2, R], U2, N1, N2, R] ItemText[B, R] for db.Expr[V1] {
+  fn item_text(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} ->> cast(${other.bare()} as integer))")
+}
+
+/// `at_path` is of these: `json.Value` and `Array[String]`.
+pub trait OpAtPath[U2, R] {}
+impl OpAtPath[Array[String], json.Value] for json.Value {}
+
+/// What has the operator `#>`, called `at_path`.
+pub trait AtPath[B, R] {
+  /// `#>`: get value from jsonb with path elements.
+  /// The names and places on the way, as texts: `e.data.at_path(["items", "0", "name"])`. Null
+  /// where there is nothing.
+  fn at_path(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpAtPath[U2, R], U2, N1, N2, R] AtPath[B, R] for db.Expr[V1] {
+  fn at_path(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} #> cast(${other.bare()} as text[]))")
+}
+
+/// `at_path_text` is of these: `json.Value` and `Array[String]`.
+pub trait OpAtPathText[U2, R] {}
+impl OpAtPathText[Array[String], String] for json.Value {}
+
+/// What has the operator `#>>`, called `at_path_text`.
+pub trait AtPathText[B, R] {
+  /// `#>>`: get value from jsonb as text with path elements.
+  /// As `at_path`, and as text.
+  fn at_path_text(self, other: B) -> db.Expr[Option[R]]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpAtPathText[U2, R], U2, N1, N2, R] AtPathText[B, R] for db.Expr[V1] {
+  fn at_path_text(self, other: B) -> db.Expr[Option[R]] = db.expr(t"(${self.sql()} #>> cast(${other.bare()} as text[]))")
+}
+
+/// `has_key` is of these: `json.Value` and `String`.
+pub trait OpHasKey[U2, R] {}
+impl OpHasKey[String, Bool] for json.Value {}
+
+/// What has the operator `?`, called `has_key`.
+pub trait HasKey[B, R] {
+  /// `?`: key exists.
+  /// Whether it is an object with that field, or an array with that string.
+  fn has_key(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpHasKey[U2, R], U2, N1, N2, R] HasKey[B, R] for db.Expr[V1] {
+  fn has_key(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} ? ${other.operand()}")
+}
+
+/// `has_any_key` is of these: `json.Value` and `Array[String]`.
+pub trait OpHasAnyKey[U2, R] {}
+impl OpHasAnyKey[Array[String], Bool] for json.Value {}
+
+/// What has the operator `?|`, called `has_any_key`.
+pub trait HasAnyKey[B, R] {
+  /// `?|`: any key exists.
+  /// As `has_key`, of at least one.
+  fn has_any_key(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpHasAnyKey[U2, R], U2, N1, N2, R] HasAnyKey[B, R] for db.Expr[V1] {
+  fn has_any_key(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} ?| cast(${other.bare()} as text[])")
+}
+
+/// `has_all_keys` is of these: `json.Value` and `Array[String]`.
+pub trait OpHasAllKeys[U2, R] {}
+impl OpHasAllKeys[Array[String], Bool] for json.Value {}
+
+/// What has the operator `?&`, called `has_all_keys`.
+pub trait HasAllKeys[B, R] {
+  /// `?&`: all keys exist.
+  /// As `has_key`, of each.
+  fn has_all_keys(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpHasAllKeys[U2, R], U2, N1, N2, R] HasAllKeys[B, R] for db.Expr[V1] {
+  fn has_all_keys(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} ?& cast(${other.bare()} as text[])")
+}
+
+/// `without` is of these: `json.Value` and `String`.
+pub trait OpWithout[U2, R] {}
+impl OpWithout[String, json.Value] for json.Value {}
+
+/// What has the operator `-`, called `without`.
+pub trait Without[B, Out] {
+  /// `-`: delete object field.
+  /// It without that field, or an array without that string.
+  fn without(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpWithout[U2, R], U2, N1, N2: Done[R, Out], R, Out] Without[B, Out] for db.Expr[V1] {
+  fn without(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} - ${other.operand()})")
+}
+
+/// `without_path` is of these: `json.Value` and `Array[String]`.
+pub trait OpWithoutPath[U2, R] {}
+impl OpWithoutPath[Array[String], json.Value] for json.Value {}
+
+/// What has the operator `#-`, called `without_path`.
+pub trait WithoutPath[B, Out] {
+  /// `#-`: delete path.
+  /// It without what is there, by the names and places on the way, as `at_path` takes them.
+  fn without_path(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpWithoutPath[U2, R], U2, N1, N2: Done[R, Out], R, Out] WithoutPath[B, Out] for db.Expr[V1] {
+  fn without_path(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} #- cast(${other.bare()} as text[]))")
+}
+
+/// `matches` is of these: `String` and `String`.
+pub trait OpMatches[U2, R] {}
+impl OpMatches[String, Bool] for String {}
+
+/// What has the operator `~`, called `matches`.
+pub trait Matches[B, R] {
+  /// `~`: matches regular expression, case-sensitive.
+  /// Anywhere in it, unless the expression says `^` and `$`.
+  fn matches(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMatches[U2, R], U2, N1, N2, R] Matches[B, R] for db.Expr[V1] {
+  fn matches(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} ~ ${other.operand()}")
+}
+
+/// `imatches` is of these: `String` and `String`.
+pub trait OpImatches[U2, R] {}
+impl OpImatches[String, Bool] for String {}
+
+/// What has the operator `~*`, called `imatches`.
+pub trait Imatches[B, R] {
+  /// `~*`: matches regular expression, case-insensitive.
+  fn imatches(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpImatches[U2, R], U2, N1, N2, R] Imatches[B, R] for db.Expr[V1] {
+  fn imatches(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} ~* ${other.operand()}")
+}
+
+/// `not_matches` is of these: `String` and `String`.
+pub trait OpNotMatches[U2, R] {}
+impl OpNotMatches[String, Bool] for String {}
+
+/// What has the operator `!~`, called `not_matches`.
+pub trait NotMatches[B, R] {
+  /// `!~`: does not match regular expression, case-sensitive.
+  fn not_matches(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpNotMatches[U2, R], U2, N1, N2, R] NotMatches[B, R] for db.Expr[V1] {
+  fn not_matches(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} !~ ${other.operand()}")
+}
+
+/// `not_imatches` is of these: `String` and `String`.
+pub trait OpNotImatches[U2, R] {}
+impl OpNotImatches[String, Bool] for String {}
+
+/// What has the operator `!~*`, called `not_imatches`.
+pub trait NotImatches[B, R] {
+  /// `!~*`: does not match regular expression, case-insensitive.
+  fn not_imatches(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpNotImatches[U2, R], U2, N1, N2, R] NotImatches[B, R] for db.Expr[V1] {
+  fn not_imatches(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} !~* ${other.operand()}")
+}
+
+/// `matches_query` is of these: `TsVector` and `TsQuery`, `String` and `TsQuery`, `json.Value` and `JsonPath`.
+pub trait OpMatchesQuery[U2, R] {}
+impl OpMatchesQuery[TsQuery, Bool] for TsVector {}
+impl OpMatchesQuery[TsQuery, Bool] for String {}
+impl OpMatchesQuery[JsonPath, Bool] for json.Value {}
+
+/// What has the operator `@@`, called `matches_query`.
+pub trait MatchesQuery[B, R] {
+  /// `@@`: text search match.
+  /// `pg.to_tsvector(o.note).matches_query(pg.websearch_to_tsquery(typed))`.
+  fn matches_query(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMatchesQuery[U2, R], U2, N1, N2, R] MatchesQuery[B, R] for db.Expr[V1] {
+  fn matches_query(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} @@ ${other.operand()}")
+}
+
+/// `plus` is of these: `Date` and `Interval`, `Time` and `Interval`, `Interval` and `Interval`, `Date` and `TimeOfDay`, `TimeOfDay` and `Date`, `TimeOfDay` and `Interval`, `Interval` and `TimeOfDay`, `DateTime` and `Interval`, `Interval` and `Date`, `Interval` and `DateTime`, `Interval` and `Time`.
+pub trait OpPlus[U2, R] {}
+impl OpPlus[Interval, DateTime] for Date {}
+impl OpPlus[Interval, Time] for Time {}
+impl OpPlus[Interval, Interval] for Interval {}
+impl OpPlus[TimeOfDay, DateTime] for Date {}
+impl OpPlus[Date, DateTime] for TimeOfDay {}
+impl OpPlus[Interval, TimeOfDay] for TimeOfDay {}
+impl OpPlus[TimeOfDay, TimeOfDay] for Interval {}
+impl OpPlus[Interval, DateTime] for DateTime {}
+impl OpPlus[Date, DateTime] for Interval {}
+impl OpPlus[DateTime, DateTime] for Interval {}
+impl OpPlus[Time, Time] for Interval {}
+
+/// What has the operator `+`, called `plus`.
+pub trait Plus[B, Out] {
+  /// `+`: add.
+  /// Of a date or a time and an interval. Two numbers are `a + b`.
+  fn plus(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpPlus[U2, R], U2, N1, N2: Done[R, Out], R, Out] Plus[B, Out] for db.Expr[V1] {
+  fn plus(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} + ${other.operand()})")
+}
+
+/// `minus` is of these: `Date` and `Interval`, `Date` and `Date`, `Time` and `Time`, `Time` and `Interval`, `Interval` and `Interval`, `TimeOfDay` and `TimeOfDay`, `TimeOfDay` and `Interval`, `DateTime` and `DateTime`, `DateTime` and `Interval`.
+pub trait OpMinus[U2, R] {}
+impl OpMinus[Interval, DateTime] for Date {}
+impl OpMinus[Date, Int] for Date {}
+impl OpMinus[Time, Interval] for Time {}
+impl OpMinus[Interval, Time] for Time {}
+impl OpMinus[Interval, Interval] for Interval {}
+impl OpMinus[TimeOfDay, Interval] for TimeOfDay {}
+impl OpMinus[Interval, TimeOfDay] for TimeOfDay {}
+impl OpMinus[DateTime, Interval] for DateTime {}
+impl OpMinus[Interval, DateTime] for DateTime {}
+
+/// What has the operator `-`, called `minus`.
+pub trait Minus[B, Out] {
+  /// `-`: subtract.
+  /// Of a date or a time and an interval, or of two of a kind: two dates give the days between,
+  /// and two times an interval. Two numbers are `a - b`.
+  fn minus(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMinus[U2, R], U2, N1, N2: Done[R, Out], R, Out] Minus[B, Out] for db.Expr[V1] {
+  fn minus(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} - ${other.operand()})")
+}
+
+/// `concat` is of these: `Array[T]` and `Array[T]`, `String` and `String`, `Bytes` and `Bytes`, `TsVector` and `TsVector`, `TsQuery` and `TsQuery`, `json.Value` and `json.Value`.
+pub trait OpConcat[U2, R] {}
+impl[T] OpConcat[Array[T], Array[T]] for Array[T] {}
+impl OpConcat[String, String] for String {}
+impl OpConcat[Bytes, Bytes] for Bytes {}
+impl OpConcat[TsVector, TsVector] for TsVector {}
+impl OpConcat[TsQuery, TsQuery] for TsQuery {}
+impl OpConcat[json.Value, json.Value] for json.Value {}
+
+/// What has the operator `||`, called `concat`.
+pub trait Concat[B, Out] {
+  /// `||`: concatenate.
+  /// One after the other: texts, arrays, and JSON. Of two objects it is one with the fields of
+  /// both, the second's where both have one.
+  fn concat(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpConcat[U2, R], U2, N1, N2: Done[R, Out], R, Out] Concat[B, Out] for db.Expr[V1] {
+  fn concat(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} || ${other.operand()})")
+}
+
+/// `within` is of these: `Inet` and `Inet`.
+pub trait OpWithin[U2, R] {}
+impl OpWithin[Inet, Bool] for Inet {}
+
+/// What has the operator `<<`, called `within`.
+pub trait Within[B, R] {
+  /// `<<`: is subnet.
+  fn within(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpWithin[U2, R], U2, N1, N2, R] Within[B, R] for db.Expr[V1] {
+  fn within(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} << ${other.operand()}")
+}
+
+/// `within_or_same` is of these: `Inet` and `Inet`.
+pub trait OpWithinOrSame[U2, R] {}
+impl OpWithinOrSame[Inet, Bool] for Inet {}
+
+/// What has the operator `<<=`, called `within_or_same`.
+pub trait WithinOrSame[B, R] {
+  /// `<<=`: is subnet or equal.
+  fn within_or_same(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpWithinOrSame[U2, R], U2, N1, N2, R] WithinOrSame[B, R] for db.Expr[V1] {
+  fn within_or_same(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} <<= ${other.operand()}")
 }

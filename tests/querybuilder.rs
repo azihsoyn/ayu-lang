@@ -298,7 +298,7 @@ fn mistakes_do_not_compile() {
                 "Array[Int]",
                 "pg.select(c.id).from(c).where(c.plan.contains(\"pro\")).rows(pool)",
             ),
-            "type String does not implement trait 'pg.Operand[_]'",
+            "type String does not implement trait 'pg.OpContains[String, Bool]'",
         ),
         (
             "an array of texts beside one of numbers",
@@ -306,7 +306,7 @@ fn mistakes_do_not_compile() {
                 "Array[Int]",
                 "pg.select(p.id).from(p).where(p.tags.overlaps([1, 2])).rows(pool)",
             ),
-            "type Array[Int] does not implement trait 'pg.Nul[Array[String], pg.Never, _]'",
+            "type Array[String] does not implement trait 'pg.OpOverlaps[Array[Int], Bool]'",
         ),
         (
             "a field of what is not JSON",
@@ -314,7 +314,7 @@ fn mistakes_do_not_compile() {
                 "Array[Option[String]]",
                 "pg.select(p.tags.field_text(\"plan\")).from(p).rows(pool)",
             ),
-            "type Array[String] does not implement trait 'pg.Nul[std/json.Value, pg.Never, _]'",
+            "type Array[String] does not implement trait 'pg.OpFieldText[String, String]'",
         ),
         (
             "a field of JSON read as if it were always there",
@@ -331,6 +331,30 @@ fn mistakes_do_not_compile() {
                 "pg.select(pg.percentile_cont(0.5)).from(o).rows(pool)",
             ),
             "type pg.PercentileCont does not implement trait 'std/db.Choice[Float]'",
+        ),
+        (
+            "a pattern of a number",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).where(o.total.matches(\"1\")).rows(pool)",
+            ),
+            "type Int does not implement trait 'pg.OpMatches[String, Bool]'",
+        ),
+        (
+            "a date and a number of days",
+            of(
+                "Array[Time]",
+                "pg.select(pg.now().plus(3)).from(o).rows(pool)",
+            ),
+            "type Time does not implement trait 'pg.OpPlus[Int, _]'",
+        ),
+        (
+            "an array and one of another type",
+            of(
+                "Array[Int]",
+                "pg.select(p.id).from(p).where(p.tags.contains([1])).rows(pool)",
+            ),
+            "type Array[String] does not implement trait 'pg.OpContains[Array[Int], Bool]'",
         ),
         (
             "a number between two texts",
@@ -575,6 +599,9 @@ fn statements_run_by_postgres() {
             "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
             "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
             "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
+            "patterns [] [2] [2] [], a search [2]",
+            "json Some(\"2\") {\"n\":1} {\"of\":[{\"n\":1},{\"n\":2}],\"plan\":\"pro\"} {\"of\":[{\"n\":2}],\"plan\":\"pro\"} [\"new\", \"sale\", \"x\"], last Some(\"7\"), any [1, 2], all [1], in [1]",
+            "time 2027-01-02T00:00:00 3 2026-12-30T09:00:00, text ab None",
             "median Some(15.0), of each [(1, Some(20.0)), (2, Some(5.0))], of decimals Some(3.0), one of theirs Some(40) Some(5) Some(\"50% off\"), most have Some(1) Some(\"50% off\"), of none None, beyond 1 true",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
@@ -703,6 +730,28 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("of all and over 10 ${counts}, over 10 so far ${so_far}")
   let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
   print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
+  Ok(())
+}
+
+fn more_operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let off = fn(e: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db { ids(pool, fn(_) { e }) }
+  print("patterns ${off(o.note.matches("^[0-9]+% OFF"))?} ${off(o.note.imatches("^[0-9]+% OFF"))?} ${off(o.note.not_matches("x"))?} ${off(o.note.not_imatches("OFF"))?}, a search ${off(pg.to_tsvector(o.note).matches_query(pg.plainto_tsquery("50")))?}")
+  let which = fn(e: db.Expr[Bool]) -> Result[Array[Int], db.Error] with Db { pg.select(p.id).from(p).where(e).order_by(p.id.asc()).rows(pool) }
+  let first = pg.select((p.data.at_path_text(["of", "1", "n"]), p.data.at_path(["of", "0"]), p.more.concat(p.data.without("plan")), p.data.without_path(["of", "0"]), p.tags.concat(["x"]))).from(p).where(p.id.eq(1)).one(pool)?
+  let (n, at, both, less, tags) = first
+  let show = fn(j: Option[json.Value]) -> String { j.map(fn(v: json.Value) -> String { json.write(v) }).unwrap_or("none") }
+  print("json ${n} ${show(at)} ${show(both)} ${json.write(less)} ${tags}, last ${pg.select(p.data.item_text(-1)).from(p).where(p.id.eq(3)).one(pool)?}, any ${which(p.data.has_any_key(["of", "0"]))?}, all ${which(p.data.has_all_keys(["of", "plan"]))?}, in ${which(p.more.contained_by(p.data))?}")
+  let seconds: Float = 0.0
+  let three = pg.make_interval(0, 0, 0, 3, 0, 0, seconds)
+  let (then, days, before, joined, none) = pg.select((
+    pg.value(Date.of(2026, 12, 30)).plus(three)
+    pg.value(Date.of(2027, 1, 2)).minus(Date.of(2026, 12, 30))
+    pg.value(Date.of(2027, 1, 2).at(9, 0)).minus(three)
+    pg.lower("A").concat("b")
+    pg.nullif("a", "a").concat("b")
+  )).from(p).limit(1).one(pool)?
+  print("time ${then} ${days} ${before}, text ${joined} ${none}")
   Ok(())
 }
 
@@ -1005,6 +1054,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   windows(pool)?
   operators(pool)?
   json_and_arrays(pool)?
+  more_operators(pool)?
   within_groups(pool)?
   some_conflicts(pool)?
   for_each(pool)?

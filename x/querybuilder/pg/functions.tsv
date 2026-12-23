@@ -605,3 +605,55 @@
 15	xpath(cast(null as text), cast(null as xml), cast(null as text[]))	xml[]
 15	xpath_exists(cast(null as text), cast(null as xml))	bool
 15	xpath_exists(cast(null as text), cast(null as xml), cast(null as text[]))	bool
+15	cast(null as text[]) @> cast(null as text[])	bool
+15	cast(null as jsonb) @> cast(null as jsonb)	bool
+15	cast(null as text[]) <@ cast(null as text[])	bool
+15	cast(null as jsonb) <@ cast(null as jsonb)	bool
+15	cast(null as inet) && cast(null as inet)	bool
+15	cast(null as text[]) && cast(null as text[])	bool
+15	(cast(null as jsonb) -> cast(null as text))	jsonb
+15	(cast(null as jsonb) -> cast(cast(null as int8) as integer))	jsonb
+15	(cast(null as jsonb) ->> cast(null as text))	text
+15	(cast(null as jsonb) ->> cast(cast(null as int8) as integer))	text
+15	(cast(null as jsonb) #> cast(cast(null as text[]) as text[]))	jsonb
+15	(cast(null as jsonb) #>> cast(cast(null as text[]) as text[]))	text
+15	cast(null as jsonb) ? cast(null as text)	bool
+15	cast(null as jsonb) ?| cast(cast(null as text[]) as text[])	bool
+15	cast(null as jsonb) ?& cast(cast(null as text[]) as text[])	bool
+15	(cast(null as jsonb) - cast(null as text))	jsonb
+15	(cast(null as jsonb) #- cast(cast(null as text[]) as text[]))	jsonb
+15	cast(null as text) ~ cast(null as text)	bool
+15	cast(null as text) ~* cast(null as text)	bool
+15	cast(null as text) !~ cast(null as text)	bool
+15	cast(null as text) !~* cast(null as text)	bool
+15	cast(null as tsvector) @@ cast(null as tsquery)	bool
+15	cast(null as text) @@ cast(null as tsquery)	bool
+15	cast(null as jsonb) @@ cast(null as jsonpath)	bool
+15	(cast(null as date) + cast(null as interval))	timestamp
+15	(cast(null as timestamptz) + cast(null as interval))	timestamptz
+15	(cast(null as interval) + cast(null as interval))	interval
+15	(cast(null as date) + cast(null as time))	timestamp
+15	(cast(null as time) + cast(null as date))	timestamp
+15	(cast(null as time) + cast(null as interval))	time
+15	(cast(null as interval) + cast(null as time))	time
+15	(cast(null as timestamp) + cast(null as interval))	timestamp
+15	(cast(null as interval) + cast(null as date))	timestamp
+15	(cast(null as interval) + cast(null as timestamp))	timestamp
+15	(cast(null as interval) + cast(null as timestamptz))	timestamptz
+15	(cast(null as date) - cast(null as interval))	timestamp
+15	(cast(null as date) - cast(null as date))	int4
+15	(cast(null as timestamptz) - cast(null as timestamptz))	interval
+15	(cast(null as timestamptz) - cast(null as interval))	timestamptz
+15	(cast(null as interval) - cast(null as interval))	interval
+15	(cast(null as time) - cast(null as time))	interval
+15	(cast(null as time) - cast(null as interval))	time
+15	(cast(null as timestamp) - cast(null as timestamp))	interval
+15	(cast(null as timestamp) - cast(null as interval))	timestamp
+15	(cast(null as text[]) || cast(null as text[]))	text[]
+15	(cast(null as text) || cast(null as text))	text
+15	(cast(null as bytea) || cast(null as bytea))	bytea
+15	(cast(null as tsvector) || cast(null as tsvector))	tsvector
+15	(cast(null as tsquery) || cast(null as tsquery))	tsquery
+15	(cast(null as jsonb) || cast(null as jsonb))	jsonb
+15	cast(null as inet) << cast(null as inet)	bool
+15	cast(null as inet) <<= cast(null as inet)	bool

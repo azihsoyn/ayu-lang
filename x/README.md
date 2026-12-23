@@ -242,8 +242,14 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |
 | `like`, `starts_with`, `lower` | text, also a `PII`. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
 | `between`, `ilike`, `is_distinct_from`, `is_not_distinct_from` | `o.total.between(10, 20)`, of numbers, texts, dates and times; `ilike` is `like` in any case; to be distinct is `<>` where a null is a value like the others |
-| `p.data.field("plan")`, `.item(0)`, `.field_text("plan")`, `.has_key("plan")` | `->`, `->` a place, `->>` and `?` of a `jsonb`: a column whose type is `json.Value`. What is taken from it is an `Option`, and may be asked again: `p.data.field("of").item(0)` |
-| `p.tags.contains(["new"])`, `.contained_by(...)`, `.overlaps(...)` | `@>`, `<@` and `&&` of an array, with another of the same type, a value or an expression; `contains` is of a `jsonb` too. They are operators, not functions, so that a GIN index of the column can serve them |
+| `p.data.field("plan")`, `.item(0)`, `.at_path(["of", "0"])`, and `.field_text`, `.item_text`, `.at_path_text` | `->`, `#>`, and as text `->>`, `#>>`, of a `jsonb`: a column whose type is `json.Value`. What is taken from it is an `Option`, and may be asked again: `p.data.field("of").item(0)` |
+| `p.data.has_key("plan")`, `.has_any_key([...])`, `.has_all_keys([...])`, `.without("plan")`, `.without_path([...])` | `?`, `?\|`, `?&`, `-` and `#-` of a `jsonb` |
+| `p.tags.contains(["new"])`, `.contained_by(...)`, `.overlaps(...)` | `@>`, `<@` and `&&` of an array, with another of the same type, a value or an expression; the first two are of a `jsonb` too. They are operators, not functions, so that a GIN index of the column can serve them |
+| `p.tags.concat(["new"])` | `\|\|`: two arrays, texts or `jsonb`, one after the other |
+| `o.note.matches("^[0-9]+")`, `.imatches`, `.not_matches`, `.not_imatches` | `~`, `~*`, `!~` and `!~*`: a regular expression of Postgres. What a person typed is not one: search for it with `like` |
+| `pg.to_tsvector(o.note).matches_query(pg.plainto_tsquery(typed))` | `@@`: a search in a text |
+| `o.at.plus(interval)`, `.minus(interval)`, `a.minus(b)` | `+` and `-` of dates, times and intervals, whose two sides are of different types |
+| `a.within(net)`, `.within_or_same(net)` | `<<` and `<<=` of an `inet` |
 | `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `pg.div` and `pg.mod` |
 | `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
 | `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id))` | `select distinct on`: the first row of each customer, in the order of the query, which begins with the same: `.order_by(o.customer_id.asc()).order_by(o.id.desc())` |
@@ -540,6 +546,8 @@ pg.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
 - The error for an argument of another type says which the function takes.
 - An aggregate with a `within group` (`percentile_cont`, `mode`) gives a value that has only
   that, so one without it does not compile.
+- Its operators (`->`, `@>`, `~`) are methods. The catalog has only their signs, so their names
+  are a list in `pggen/main.ayu`; what each is of, and what it gives, is the catalog's.
 - A function newer than Postgres 15 says so in its comment.
 - A type Ayu has none for (`interval`, `tsvector`) is a type of the package: it goes from one
   function to another, and cannot be read by the program.

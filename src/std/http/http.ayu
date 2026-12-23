@@ -3408,10 +3408,15 @@ fn slot_of(key: Int, size: Int) -> Int = key.wrapping_mul(-7046029254386353131).
 // starts, and past its end there are no more. Only what a `:name` stands for
 // is made a string of its own.
 
-// Where the first part after a `/` starts.
-fn first_part(path: String) -> Int where result >= 0 = match path.find("/") {
-  Some(i) => i + 1
-  None => path.len() + 1
+// Where the first part after a `/` starts. (A path most often starts with
+// one, which is looked at before the search.)
+fn first_part(path: String) -> Int where result >= 0 = if path.byte_at(0) == 47 {
+  1
+} else {
+  match path.find("/") {
+    Some(i) => i + 1
+    None => path.len() + 1
+  }
 }
 
 // The eight bytes of `path` from `i`, the first the lowest, with zeros for

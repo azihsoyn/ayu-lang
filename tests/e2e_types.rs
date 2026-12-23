@@ -159,6 +159,31 @@ fn example_closures() {
     );
 }
 
+/// A `return` without a value, in a closure whose result nothing else
+/// decides, decides it is `()`; a closure that also ends in a value of
+/// another type is then a mismatch.
+#[test]
+fn a_bare_return_makes_a_closure_give_unit() {
+    let src = "pub fn main() with Stdio {
+  let g = fn(x: Int) with Stdio {
+    if x > 0 {
+      return
+    }
+    print(\"small\")
+  }
+  g(1)
+  g(0)
+}";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["small"]);
+    let err =
+        compile_err("fn f() -> Int {\n  let g = fn(x: Int) { if x > 0 { return }\n 5 }\n  1\n}");
+    assert!(
+        err.ends_with("type mismatch: expected (), found Int"),
+        "{err}"
+    );
+}
+
 #[test]
 fn closure_errors() {
     assert!(

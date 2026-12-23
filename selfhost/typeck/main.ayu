@@ -12,7 +12,10 @@
 //   types it is called with (`instances.ayu`);
 // - `linked`: those functions as code generation takes them (`linked.ayu`),
 //   and `built` the same without the checks of the standard packages that
-//   the verifier has proved (`proofs.ayu`).
+//   the verifier has proved (`proofs.ayu`);
+// - `page`: the program as it is loaded for a page built for the web, where
+//   its page is updated by code of its own (`pages.ayu`), and what the build
+//   says of that page.
 //
 // `ayu run selfhost/typeck -- <stage> file.ayu...`, from the repository root
 // (it reads `src/prelude/*.ayu`), prints for each file what that stage makes
@@ -34,6 +37,8 @@ pub fn main() with Stdio, Fs, Env {
     print("== ${path}")
     if stage == "declare" {
       print(declarations_at(path, prelude))
+    } else if stage == "page" {
+      print(page_at(path))
     } else if stage == "bodies" || stage == "all_bodies" || stage == "instances" || stage == "linked" || stage == "built" {
       let t = bodies_at(path, prelude, stage)
       if t != "" {
@@ -72,6 +77,18 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
     Ok(p) => declared(p, prelude),
     Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
+
+// The program at `path` loaded for a page, and the report of its updates.
+fn page_at(path: String) -> String with Fs = match load_page(path) {
+  Ok((p, report)) => {
+    let said = match report {
+      Some(r) => report_json(r),
+      None => "no page\n",
+    }
+    parser.dump_program(p) + "\n" + said
+  },
+  Err(e) => if e.message.starts_with("todo: ") { "todo ${e.message.substring(6, e.message.len())}" } else { "error ${e.span.line}:${e.span.col}: ${e.message}" },
+}
 
 // The bodies of the program at `path`: in the stage `all_bodies` those of the
 // packages it imports and the prelude's too, and in `instances` the generic

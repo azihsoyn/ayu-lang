@@ -1,7 +1,7 @@
 # The checks of std/browser that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "e35017db1d1e0869"
+hash = "336eae58b29c46d5"
 prelude = [
   "Int.compare",
   "Int.hash",
@@ -79,6 +79,7 @@ prelude = [
   "result_is_ok",
   "string_split",
   "string_split_once",
+  "string_to_int",
 ]
 proved = [
   { fn = "std/browser.g_from", kind = "overflow", nth = 0, check = "+" },

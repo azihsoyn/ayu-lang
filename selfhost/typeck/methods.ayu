@@ -103,7 +103,7 @@ fn new_locals(st: St, types: List[Ty]) -> (St, List[Int]) {
 // `on.name(args)` where the compiler has that method; `t` is the type of
 // `on`, and `head` its name.
 fn compiler_method(fx: Fx, st: St, on: TExpr, t: Ty, head: String, name: String, args: List[parser.Expr], s: parser.Span) -> Result[Option[(St, TExpr)], Stop] {
-  if head == "String" && (name == "find" || name == "contains" || name == "to_int") {
+  if head == "String" && (name == "find" || name == "contains") {
     return Ok(Some(string_method(fx, st, on, name, args, s)?))
   }
   let o = match (operation(head, name, t), own_operation(fx, head, name, t)) {
@@ -126,22 +126,12 @@ fn compiler_method(fx: Fx, st: St, on: TExpr, t: Ty, head: String, name: String,
   Ok(Some((done, TExpr { kind: XOp(o.name, tmps, Cons(on, given)), ty: o.ret, span: s })))
 }
 
-// `find`, `contains` and `to_int`, which are made of other operations.
+// `find` and `contains`, which are made of other operations.
 fn string_method(fx: Fx, st: St, on: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
   let zero = e(XInt(0), TyInt)
-  let (after, given) = arguments(fx, st, name, if name == "to_int" { Nil } else { one(TyStr) }, args, s)?
+  let (after, given) = arguments(fx, st, name, one(TyStr), args, s)?
   let maybe = TyAdt(option_index(), one(TyInt))
-  if name == "to_int" {
-    // { let t = s; if is_int(t) { Some(parse_int(t)) } else { None } }
-    let (a, t) = new_local(after, TyStr)
-    let (b, some) = new_local(a, maybe)
-    let (done, none) = new_local(b, maybe)
-    let text = Cons(e(XLocal(t), TyStr), Nil)
-    let made = e(XCtor(1, some, Cons(e(XOp("StrParseInt", Nil, text), TyInt), Nil)), maybe)
-    let pick = e(XIf(e(XOp("StrIsInt", Nil, text), TyBool), made, Some(e(XCtor(0, none, Nil), maybe))), maybe)
-    return Ok((done, e(XBlock(Cons(e(XSet(t, on), TyUnit), Nil), Some(pick)), maybe)))
-  }
   let at = e(XOp("StrFind", Nil, Cons(on, given)), TyInt)
   if name == "contains" {
     return Ok((after, e(XBinary(">=", at, zero), TyBool)))

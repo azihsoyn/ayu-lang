@@ -9181,22 +9181,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.args(method, &[], args, span)?;
                 op(StrOp::Trim, vec![obj], Types::STRING)
             }
-            "to_int" => {
-                self.args(method, &[], args, span)?;
-                // { let t = s; if is_int(t) { Some(parse_int(t)) } else { None } }
-                let t = self.new_local(Types::STRING, None, span);
-                let set = e(TExprKind::SetLocal(t, Box::new(obj)), Types::UNIT);
-                let ok = op(StrOp::IsInt, vec![local(t, Types::STRING)], Types::BOOL);
-                let value = op(StrOp::ParseInt, vec![local(t, Types::STRING)], Types::INT);
-                let some = self.option(Types::INT, Some(value), span);
-                let none = self.option(Types::INT, None, span);
-                let ty = none.ty;
-                let pick = e(
-                    TExprKind::If(Box::new(ok), Box::new(some), Some(Box::new(none))),
-                    ty,
-                );
-                e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
-            }
             _ => unreachable!("not a string helper method: {method}"),
         })
     }

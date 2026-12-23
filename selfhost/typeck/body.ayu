@@ -1274,7 +1274,6 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
     TyFn(_, _, _) => wrong(s, "cannot turn a function (${ty_named(fx, have)}) into text"),
     TyVar(_) => todo("a value not known yet, as text"),
     _ => {
-      let head = head_of(fx.g.adts, have).unwrap_or("")
       match method_on(fx, have, "to_string", true)? {
         Some(fi) => {
           if fx.g.sigs.at(fi).params.len() != 1 {

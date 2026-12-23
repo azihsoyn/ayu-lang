@@ -207,8 +207,9 @@ fn personal_in(fx: Fx, t: Ty, at: String, outer: Bool, seen: List[Int]) -> Optio
       },
       KEnum(variants) => {
         for v in variants {
+          let names = v.names.to_array()
           for (i, ft) in v.fields.enumerate() {
-            let place = match v.names.get(i) {
+            let place = match names.get(i) {
               Some(Some(name)) => "${here}.${v.name}.${name}",
               _ => "${here}.${v.name}",
             }

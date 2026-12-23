@@ -246,6 +246,10 @@ fn declare_whole(p: parser.Program, prelude: parser.Program) -> Result[Globals, 
     None => {},
   }
   let g = declare_all(p, prelude)?
+  match check_health(g).and_then(fn(u: ()) -> Result[(), TypeError] { check_newtypes(g, p.items) }) {
+    Ok(_) => {},
+    Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
+  }
   match pii_free_by_hand(g, p.items) {
     Some(s) => Err("error ${s.line}:${s.col}: PIIFree is not implemented by hand: a type that holds no PII and no Secret has it"),
     None => Ok(g),

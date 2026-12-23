@@ -1439,6 +1439,24 @@ fn linked_programs_agree() {
             "trait PIIFree {}\npub fn main() -> Int = 1",
             "capability PIIFree\npub fn main() -> Int = 1",
             "struct A { x: Int }\nimpl PIIFree for A {}\npub fn main() -> Int = 1",
+            // A newtype that contains itself would have no end.
+            "newtype N = Option[N]\n",
+            "newtype W[T] = W[Option[T]]\n",
+            "newtype W[T] = Option[T]\nnewtype N = W[N]\n",
+            "newtype H = fn(H) -> Int\n",
+            "enum N { N(Option[N]) }\nnewtype W[T] = Option[T]\nnewtype M = W[Int]\npub fn main() -> Int = 1",
+            // One readiness check, `fn() -> Result[(), String]`, of the
+            // main package.
+            "@health(ready)\nfn ready(n: Int) -> Result[(), String] = Ok(())",
+            "@health(ready)\nfn ready() -> Result[Int, String] = Ok(1)",
+            "@health(ready)\nfn a() -> Result[(), String] = Ok(())\n@health(ready)\nfn b() -> Result[(), String] = Ok(())",
+            "struct P {}\nimpl P {\n  @health(ready)\n  fn f() -> Result[(), String] = Ok(())\n}",
+            "@health(ready)\nfn ready() -> Result[(), String] with Clock = Ok(())\npub fn main() -> Int = 1",
+            // A public struct with `where` is opaque.
+            "pub struct P {\n  a: Int\n} where a > 0\n",
+            "pub opaque struct P {\n  a: Int\n} where a > 0\npub fn main() -> Int = 1",
+            // Only the prelude's impls see an error's provenance.
+            "struct Seen { n: Int }\nimpl Template[String] for Seen {\n  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }\n  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =\n    Seen { n: errors.len() }\n}\npub fn main() -> Int = 0",
         ];
         with_case_files("linked", &cases, |files| {
             let all = [&repository_files()[..], files].concat();

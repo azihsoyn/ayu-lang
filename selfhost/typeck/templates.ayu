@@ -357,6 +357,32 @@ fn gives_provenance(fx: Fx, ti: Int) -> Bool = fx.g.ways.entries().any(fn(e: (St
   })
 })
 
+// Only the prelude's impls define `from_template_errors`, which sees a
+// provenance (for a log line, SPEC §12.7): one of the program's own would
+// read it as a value (`check_template_impls` in `src/typeck/provenance.rs`).
+fn check_template_impls(g: Globals, prelude_from: Int) -> Result[(), Stop] {
+  for ti in 0..g.traits.len() {
+    let impls = g.ways.entries().filter(fn(e: (String, Array[ImplDef])) -> Bool { e.0.starts_with("${ti} ") })
+    let gives = impls.any(fn(e: (String, Array[ImplDef])) -> Bool {
+      e.1.any(fn(w: ImplDef) -> Bool { w.methods.any(fn(m: (String, Int)) -> Bool { m.0 == "from_template_errors" && m.1 >= prelude_from }) })
+    })
+    if !gives {
+      continue
+    }
+    let defaults = g.traits.at(ti).methods
+    for e in impls {
+      for w in e.1 {
+        match w.methods.find(fn(m: (String, Int)) -> Bool { m.0 == "from_template_errors" }) {
+          Some((_, fi)) if fi < prelude_from && !defaults.any(fn(d: (String, Int)) -> Bool { d.1 == fi }) =>
+            return wrong(g.sigs.at(fi).decl.span, "'from_template_errors' is the prelude's: it passes an error's provenance to a log line, and provenance is visible only in logs; define `from_template_named` instead"),
+          _ => {},
+        }
+      }
+    }
+  }
+  Ok(())
+}
+
 // `x` in `${x}` and `x.y` in `${x.y}`, as an attribute's name.
 fn hole_name(e: parser.Expr) -> Option[String] = match e.kind {
   parser.EVar(name) => Some(name),

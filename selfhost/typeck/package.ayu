@@ -384,7 +384,7 @@ fn add_app_dispatch(items: List[parser.Item], imported: Array[parser.Item]) -> L
     span: f.span,
   }
   let with_it = items.append(parser.FnItem(dispatch))
-  if items.to_array().concat(imported).any(runs_jobs) { job_entry().fold(with_it, fn(all: List[parser.Item], it: parser.Item) -> List[parser.Item] { all.append(it) }) } else { with_it }
+  if items.to_array().concat(imported).any(runs_jobs) { job_entry(items.to_array().concat(imported).any(stops_jobs)).fold(with_it, fn(all: List[parser.Item], it: parser.Item) -> List[parser.Item] { all.append(it) }) } else { with_it }
 }
 
 // Whether `it` starts a job (`browser.run`).
@@ -398,9 +398,23 @@ fn runs_jobs(it: parser.Item) -> Bool = match it {
   _ => false,
 }
 
-// The function a page calls to run a job, which waits where the job does.
-fn job_entry() -> List[parser.Item] {
-  let src = "import \"std/browser\"\npub fn ayu_job(job: fn() -> (fn() with Dom) with Net) -> (fn() with Dom) with Net = browser.run_job(job)\n"
+// Whether `it`, of the program, may stop a job (`job.cancel()`).
+fn stops_jobs(it: parser.Item) -> Bool = match it {
+  parser.FnItem(f) => !f.package.starts_with("std/") && anywhere(f.body, fn(e: parser.Expr) -> Bool {
+    match e.kind {
+      parser.EMethod(_, "cancel", _) => true,
+      parser.EField(_, "cancel") => true,
+      _ => false,
+    }
+  }),
+  _ => false,
+}
+
+// The function a page calls to run a job, which waits where the job does: in
+// a task of its own where the program `stops` jobs.
+fn job_entry(stops: Bool) -> List[parser.Item] {
+  let run = if stops { "run_job_apart" } else { "run_job" }
+  let src = "import \"std/browser\"\npub fn ayu_job(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock = browser." + run + "(job)\n"
   match parser.parse(src) {
     Ok(p) => p.items,
     Err(_) => Nil,

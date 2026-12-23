@@ -454,10 +454,15 @@ pub fn fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req
 /// way. A job goes on to its end when its place has gone; only `done` is not
 /// called then. In a browser that cannot wait inside a page's module (no
 /// JSPI), each call in it is an `Err`.
-pub fn run[S, T](job: fn() -> T with Net, Spawn, Clock, done: fn(S, T) -> S with Dom) with Dom {
+///
+/// What it gives is the job, to stop it before its end (`Job`'s `cancel`).
+pub fn run[S, T](job: fn() -> T with Net, Spawn, Clock, done: fn(S, T) -> S with Dom) -> Job with Dom {
   let asked: Array[html.Asked[S]] = dom_unpark()
+  // The host numbers the jobs, and says the number once.
+  dom_emit("job", "")
+  let number = dom_value().to_int().unwrap_or(0)
   dom_park(asked.push(html.Asked {
-    what: html.Job(fn() -> (fn() with Dom) with Net, Spawn, Clock {
+    what: html.Job(number, fn() -> (fn() with Dom) with Net, Spawn, Clock {
       let result = [job()]
       fn() with Dom { dom_park(result) }
     }),
@@ -479,6 +484,35 @@ pub fn run[S, T](job: fn() -> T with Net, Spawn, Clock, done: fn(S, T) -> S with
       }
     },
   }))
+  Job { number: number }
+}
+
+/// A job that `run` started. The part that started it keeps it, to stop it:
+///
+///   fn picked(self, file: html.File) -> Editor with Dom {
+///     let job = browser.run(fn() { upload(file) }, Editor.uploaded)
+///     self.with_sending(Some(job))
+///   }
+///
+///   fn cancel(self) -> Editor with Dom {
+///     match self.sending {
+///       Some(job) => job.cancel()
+///       None => {}
+///     }
+///     self.with_sending(None)
+///   }
+pub opaque struct Job derives Eq {
+  number: Int
+}
+
+impl Job {
+  /// Stops the job, as `cancel` of a task does (SPEC §8.2): the call it waits
+  /// for is given up, every later wait in it is an `Err` that says
+  /// `cancelled`, and so in the tasks it started. Its `done` is not called,
+  /// even if the job gives something: what the page shows next is what the
+  /// event that stops it says. What the server was sent already is not taken
+  /// back. A job that has ended stays as it is.
+  pub fn cancel(self) with Dom { dom_emit("stop", "${self.number}") }
 }
 
 /// Asks `endpoint` of the page's own server for `req`, in a job (`run`), and
@@ -499,6 +533,17 @@ pub fn call[Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req, Re
 /// Runs a job for the page, which holds what it gives until the app takes
 /// it. (Called by what the compiler writes, `ayu_job`.)
 pub fn run_job(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock = job()
+
+/// `run_job`, in a task of its own, which the page can cancel: for an app
+/// that stops jobs (`Job`'s `cancel`).
+pub fn run_job_apart(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock {
+  let task = spawn run_job(job)
+  match task.join() {
+    Ok(give) => give
+    // (Only the task is cancelled, never what waits for it here.)
+    Err(_) => run_job(job)
+  }
+}
 
 // ------------------------------------------------------------ events
 
@@ -523,7 +568,8 @@ pub fn dispatch[S](app: App[S], handler: Int) -> App[S] with Dom {
 /// body came as bytes: its number, `\n`, its status, `\n`, and how many bytes
 /// the host holds, which `dom_take` takes. -8 is the same for a body of JSON,
 /// handed over as its bytes so that it is not made a string first. -9 is a job
-/// (`run`) that ended: its number.
+/// (`run`) that ended: its number. -10 is one that was stopped (`cancel`) and
+/// has ended: what it gave goes nowhere.
 pub fn dispatch_derived[S](app: App[S], handler: Int) -> App[S] with Dom {
   match handler {
     -1 => {
@@ -555,6 +601,11 @@ pub fn dispatch_derived[S](app: App[S], handler: Int) -> App[S] with Dom {
     -9 => {
       let give: fn() with Dom = dom_unpark()
       answered(app, dom_value(), 0, Ended(give))
+    }
+    -10 => {
+      let _: fn() with Dom = dom_unpark()
+      let n = dom_value().to_int().unwrap_or(-1)
+      waiting_for(app, app.waiting.filter(fn(w: Awaited[S]) -> Bool { w.id != n }), app.next_id)
     }
     -4 => match app.keeper {
       Some(k) => {
@@ -674,9 +725,9 @@ fn sent[S](app: App[S], asked: Array[html.Asked[S]]) -> App[S] with Dom {
       waiting = waiting.filter(fn(w: Awaited[S]) -> Bool { w.name != a.name })
     }
     match a.what {
-      html.Job(job) => {
+      html.Job(number, job) => {
         dom_park(job)
-        dom_emit("run", "${next}")
+        dom_emit("run", "${next} ${number}")
       }
       html.Send(method, to, sent) => {
         let body = match sent {
@@ -1220,6 +1271,8 @@ struct Pending[S] {
   due: Option[Int]
   // A request, as `GET /search?q=milk`.
   request: String
+  // A job's number, or 0.
+  job: Int
   answer: fn(S, html.Reply) -> Option[S] with Dom
 }
 
@@ -1454,24 +1507,32 @@ impl[S] Trial[S] {
       if a.name != "" {
         waiting = waiting.filter(fn(p: Pending[S]) -> Bool { p.name != a.name })
       }
+      let job = match a.what {
+        html.Job(number, _) => number
+        _ => 0
+      }
       let (due, request) = match a.what {
         html.Wait(ms) => (Some(self.now + ms), "")
         html.Send(method, to, None) => (None, "${method} ${to}")
         html.Send(method, to, Some(body)) => (None, "${method} ${to} ${body}")
         // A job needs a server to talk to: it does not end in a trial.
-        html.Job(_) => (None, "")
+        html.Job(_, _) => (None, "")
       }
-      waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, answer: a.answer })
+      waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, job: job, answer: a.answer })
       id = id + 1
     }
     let state = next.unwrap_or(self.state)
     let view = self.view
     let clocks = clocks_of(view(state), self.clocks, self.now)
-    let done = dom_value()
-    let did = if done == "" { self.did } else { self.did.concat(done.split("\0")) }
+    let said = dom_value()
+    let all = if said == "" { [] } else { said.split("\0") }
+    let stopped = all.filter(fn(d: String) -> Bool { d.starts_with("stop ") })
+    let done = all.filter(fn(d: String) -> Bool { !d.starts_with("stop ") })
+    waiting = waiting.filter(fn(p: Pending[S]) -> Bool { p.job == 0 || !stopped.contains("stop ${p.job}") })
+    let did = self.did.concat(done)
     let t = Trial { state: state, view: self.view, opened: self.opened, now: self.now, next: id, waiting: waiting, clocks: clocks, typed: self.typed, did: did }
     // Where the app went, it is.
-    match done.split("\0").filter(fn(d: String) -> Bool { d.starts_with("go ") || d.starts_with("replace ") }).last() {
+    match done.filter(fn(d: String) -> Bool { d.starts_with("go ") || d.starts_with("replace ") }).last() {
       Some(to) => t.visit(to.split_once(" ").unwrap_or(("", "/")).1)
       None => t
     }

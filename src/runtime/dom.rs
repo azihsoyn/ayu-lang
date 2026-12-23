@@ -27,11 +27,19 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "value",
             |mut caller: Caller<'_, T>, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let did = DID.with_borrow(|d| d.join("\0"));
+                // The number of the job just started, said once.
+                let job = JOB.replace(None);
+                let did = match job {
+                    Some(n) => n.to_string(),
+                    None => DID.with_borrow(|d| d.join("\0")),
+                };
                 if did.len() > cap as usize {
+                    JOB.set(job);
                     return Ok(did.len() as i32);
                 }
-                DID.with_borrow_mut(Vec::clear);
+                if job.is_none() {
+                    DID.with_borrow_mut(Vec::clear);
+                }
                 if !did.is_empty() {
                     let memory = caller.get_export("memory");
                     write_bytes(&mut caller, memory, buf as u32 as usize, did.as_bytes())?;
@@ -55,6 +63,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 };
                 // By the name of the function of std/browser that asks for it.
                 let kind = match read(kind) {
+                    k if k == "job" => {
+                        let n = JOBS.get() + 1;
+                        JOBS.set(n);
+                        JOB.set(Some(n));
+                        return;
+                    }
                     k if k == "out" => "to_js".to_string(),
                     k if k == "scroll" => "scroll_to".to_string(),
                     k => k,
@@ -96,5 +110,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
 
 thread_local! {
     static DID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static JOBS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static JOB: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static PARKED: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }

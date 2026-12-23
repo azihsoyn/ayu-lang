@@ -62,6 +62,13 @@ pub struct Money {}
 /// A value of Postgres's type `bit`, which stays in the database.
 pub struct Bit {}
 
+/// A range of Postgres, such as a `daterange`, a `Range[Date]`. It stays in the database:
+/// `pg.lower` and `pg.upper` read its ends.
+pub struct Range[T] {}
+
+/// Several ranges of Postgres as one value, such as a `datemultirange`.
+pub struct Multirange[T] {}
+
 /// An argument that is not given, to a function that takes fewer too.
 pub struct Absent {}
 
@@ -78,6 +85,8 @@ pub struct Maybe {}
 pub trait Nul[V, Before, After] {}
 impl[V, N] Nul[V, N, Maybe] for Option[V] {}
 impl[V, N] Nul[Array[V], N, N] for Array[V] {}
+impl[V, N] Nul[Range[V], N, N] for Range[V] {}
+impl[V, N] Nul[Multirange[V], N, N] for Multirange[V] {}
 impl[N] Nul[Absent, N, N] for Absent {}
 impl[N] Nul[Bool, N, N] for Bool {}
 impl[N] Nul[Int, N, N] for Int {}
@@ -139,9 +148,19 @@ impl Arg[Bool] for Bool {
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
   fn typed(self) -> db.Sql = t"cast(${self} as boolean)"
 }
+impl Arg[Option[Bool]] for Option[Bool] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
+  fn typed(self) -> db.Sql = t"cast(${self} as boolean)"
+}
 impl Arg[Int] for Int {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bigint)"
+}
+impl Arg[Option[Int]] for Option[Int] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
   fn typed(self) -> db.Sql = t"cast(${self} as bigint)"
 }
 impl Arg[Float] for Float {
@@ -149,9 +168,19 @@ impl Arg[Float] for Float {
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
   fn typed(self) -> db.Sql = t"cast(${self} as double precision)"
 }
+impl Arg[Option[Float]] for Option[Float] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
+  fn typed(self) -> db.Sql = t"cast(${self} as double precision)"
+}
 impl Arg[Decimal] for Decimal {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as numeric)"
+}
+impl Arg[Option[Decimal]] for Option[Decimal] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
   fn typed(self) -> db.Sql = t"cast(${self} as numeric)"
 }
 impl Arg[String] for String {
@@ -159,9 +188,19 @@ impl Arg[String] for String {
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
   fn typed(self) -> db.Sql = t"cast(${self} as text)"
 }
+impl Arg[Option[String]] for Option[String] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
+  fn typed(self) -> db.Sql = t"cast(${self} as text)"
+}
 impl Arg[Bytes] for Bytes {
   fn arg(self) -> db.Sql = t"${self}"
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
+  fn typed(self) -> db.Sql = t"cast(${self} as bytea)"
+}
+impl Arg[Option[Bytes]] for Option[Bytes] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
   fn typed(self) -> db.Sql = t"cast(${self} as bytea)"
 }
 impl Arg[uuid.Uuid] for uuid.Uuid {
@@ -169,9 +208,19 @@ impl Arg[uuid.Uuid] for uuid.Uuid {
   fn part(self) -> Option[db.Sql] = Some(t"${self}")
   fn typed(self) -> db.Sql = t"cast(${self} as uuid)"
 }
+impl Arg[Option[uuid.Uuid]] for Option[uuid.Uuid] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
+  fn typed(self) -> db.Sql = t"cast(${self} as uuid)"
+}
 impl Arg[Date] for Date {
   fn arg(self) -> db.Sql = t"cast(${self} as date)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as date)")
+  fn typed(self) -> db.Sql = t"cast(${self} as date)"
+}
+impl Arg[Option[Date]] for Option[Date] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
   fn typed(self) -> db.Sql = t"cast(${self} as date)"
 }
 impl Arg[DateTime] for DateTime {
@@ -179,9 +228,19 @@ impl Arg[DateTime] for DateTime {
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamp)")
   fn typed(self) -> db.Sql = t"cast(${self} as timestamp)"
 }
+impl Arg[Option[DateTime]] for Option[DateTime] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamp)"
+}
 impl Arg[Time] for Time {
   fn arg(self) -> db.Sql = t"cast(${self} as timestamptz)"
   fn part(self) -> Option[db.Sql] = Some(t"cast(${self} as timestamptz)")
+  fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)"
+}
+impl Arg[Option[Time]] for Option[Time] {
+  fn arg(self) -> db.Sql = self.typed()
+  fn part(self) -> Option[db.Sql] = Some(self.typed())
   fn typed(self) -> db.Sql = t"cast(${self} as timestamptz)"
 }
 
@@ -437,12 +496,12 @@ pub fn any_value[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Opti
 
 /// `pg.area` takes one argument: `Box`, `Circle` or `Path`.
 pub trait OfArea[R] {}
-impl OfArea[Option[Float]] for Box {}
-impl OfArea[Option[Float]] for Circle {}
-impl OfArea[Option[Float]] for Path {}
+impl OfArea[Float] for Box {}
+impl OfArea[Float] for Circle {}
+impl OfArea[Float] for Path {}
 
 /// `area`: box area.
-pub fn area[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfArea[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"area(${a.arg()})")
+pub fn area[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfArea[R], N1, R](a: A) -> db.Expr[Option[R]] = db.expr(t"area(${a.arg()})")
 
 /// `array_agg`: concatenate aggregate input into an array.
 pub fn array_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[Array[T]]] = db.aggregate(t"array_agg", t"${a.arg()}")
@@ -451,16 +510,16 @@ pub fn array_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Opti
 pub fn array_append[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[T, N1, N2], N1, N2, T](a: A, b: B) -> db.Expr[Option[Array[T]]] = db.expr(t"array_append(${a.arg()}, ${b.arg()})")
 
 /// `array_dims`: array dimensions.
-pub fn array_dims[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[Option[String], Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"array_dims(${a.arg()})")
+pub fn array_dims[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1, T](a: A) -> db.Expr[Option[String]] = db.expr(t"array_dims(${a.arg()})")
 
 /// `array_length`: array length.
-pub fn array_length[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[Option[Int], Out], T, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"array_length(${a.arg()}, cast(${b.arg()} as integer))")
+pub fn array_length[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2, T](a: A, b: B) -> db.Expr[Option[Int]] = db.expr(t"array_length(${a.arg()}, cast(${b.arg()} as integer))")
 
 /// `array_lower`: array lower dimension.
-pub fn array_lower[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[Option[Int], Out], T, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"array_lower(${a.arg()}, cast(${b.arg()} as integer))")
+pub fn array_lower[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2, T](a: A, b: B) -> db.Expr[Option[Int]] = db.expr(t"array_lower(${a.arg()}, cast(${b.arg()} as integer))")
 
 /// `array_ndims`: number of array dimensions.
-pub fn array_ndims[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[Option[Int], Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"array_ndims(${a.arg()})")
+pub fn array_ndims[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1, T](a: A) -> db.Expr[Option[Int]] = db.expr(t"array_ndims(${a.arg()})")
 
 /// `pg.array_position` takes one argument: `(Array[T], any type)` or `(Array[T], any type, Int)`.
 pub trait OfArrayPosition[U2, U3, R] {}
@@ -532,7 +591,7 @@ pub fn array_to_string[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1
 pub fn array_to_tsvector[A: Arg[V1], V1: Nul[Array[String], Never, N1], N1: Done[TsVector, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"array_to_tsvector(${a.arg()})")
 
 /// `array_upper`: array upper dimension.
-pub fn array_upper[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[Option[Int], Out], T, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"array_upper(${a.arg()}, cast(${b.arg()} as integer))")
+pub fn array_upper[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[Int, N1, N2], N1, N2, T](a: A, b: B) -> db.Expr[Option[Int]] = db.expr(t"array_upper(${a.arg()}, cast(${b.arg()} as integer))")
 
 /// `ascii`: convert first char to int4.
 pub fn ascii[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"ascii(${a.arg()})")
@@ -858,6 +917,23 @@ pub fn date_trunc[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul
   db.expr(called("date_trunc", [a.part(), b.part(), c.part()], []))
 }
 
+/// `datemultirange`: datemultirange constructor.
+pub fn datemultirange[A: Arg[V1], V1: Nul[Range[Date], Never, N1], N1: Done[Multirange[Date], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"datemultirange(${a.arg()})")
+
+/// `pg.daterange` takes one argument: `(Date, Date)` or `(Date, Date, String)`.
+pub trait OfDaterange[U2, U3, R] {}
+impl OfDaterange[Date, Absent, Range[Date]] for Date {}
+impl OfDaterange[Date, String, Range[Date]] for Date {}
+
+/// `daterange`: daterange constructor. It takes `(date, date)` or `(date, date, text)`; several arguments are a tuple.
+pub fn daterange[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfDaterange[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[R] {
+  let (a, b, c) = args.args3()
+  db.expr(called("daterange", [a.part(), b.part(), c.part()], []))
+}
+
+/// `daterange_canonical`: convert a date range to canonical form.
+pub fn daterange_canonical[A: Arg[V1], V1: Nul[Range[Date], Never, N1], N1: Done[Range[Date], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"daterange_canonical(${a.arg()})")
+
 /// `daterange_subdiff`: float8 difference of two date values.
 pub fn daterange_subdiff[A: Arg[V1], B: Arg[V2], V1: Nul[Date, Never, N1], V2: Nul[Date, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"daterange_subdiff(${a.arg()}, ${b.arg()})")
 
@@ -1045,11 +1121,33 @@ pub fn inet_server_port() -> db.Expr[Int] = db.expr(t"inet_server_port()")
 /// `initcap`: capitalize each word.
 pub fn initcap[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"initcap(${a.arg()})")
 
+/// `int8multirange`: int8multirange constructor.
+pub fn int8multirange[A: Arg[V1], V1: Nul[Range[Int], Never, N1], N1: Done[Multirange[Int], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"int8multirange(${a.arg()})")
+
+/// `pg.int8range` takes one argument: `(Int, Int)` or `(Int, Int, String)`.
+pub trait OfInt8range[U2, U3, R] {}
+impl OfInt8range[Int, Absent, Range[Int]] for Int {}
+impl OfInt8range[Int, String, Range[Int]] for Int {}
+
+/// `int8range`: int8range constructor. It takes `(int8, int8)` or `(int8, int8, text)`; several arguments are a tuple.
+pub fn int8range[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfInt8range[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[R] {
+  let (a, b, c) = args.args3()
+  db.expr(called("int8range", [a.part(), b.part(), c.part()], []))
+}
+
 /// `is_normalized`: check Unicode normalization.
 pub fn is_normalized[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Bool, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"is_normalized(${a.arg()}, ${b.arg()})")
 
 /// `isclosed`: path closed?.
 pub fn isclosed[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"isclosed(${a.arg()})")
+
+/// `pg.isempty` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfIsempty[R] {}
+impl[T] OfIsempty[Bool] for Multirange[T] {}
+impl[T] OfIsempty[Bool] for Range[T] {}
+
+/// `isempty`: is the multirange empty?.
+pub fn isempty[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfIsempty[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"isempty(${a.arg()})")
 
 /// `pg.isfinite` takes one argument: `Date`, `DateTime`, `Interval` or `Time`.
 pub trait OfIsfinite[R] {}
@@ -1114,7 +1212,7 @@ pub fn json_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Exp
 pub fn json_array_elements[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[json.Value, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_elements(cast(${a.arg()} as json))")
 
 /// `json_array_elements_text`: elements of json array.
-pub fn json_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Option[String], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_elements_text(cast(${a.arg()} as json))")
+pub fn json_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> db.Expr[Option[String]] = db.expr(t"json_array_elements_text(cast(${a.arg()} as json))")
 
 /// `json_array_length`: length of json array.
 pub fn json_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_length(cast(${a.arg()} as json))")
@@ -1246,7 +1344,7 @@ pub fn jsonb_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Ex
 pub fn jsonb_array_elements[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[json.Value, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_elements(${a.arg()})")
 
 /// `jsonb_array_elements_text`: elements of jsonb array.
-pub fn jsonb_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Option[String], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_elements_text(${a.arg()})")
+pub fn jsonb_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> db.Expr[Option[String]] = db.expr(t"jsonb_array_elements_text(${a.arg()})")
 
 /// `jsonb_array_length`: length of jsonb array.
 pub fn jsonb_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_length(${a.arg()})")
@@ -1361,10 +1459,10 @@ pub fn jsonb_path_exists[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul
 pub fn jsonb_path_exists_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Bool, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_exists_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_match`: jsonpath match.
-pub fn jsonb_path_match[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[Bool], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_match(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn jsonb_path_match[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4](a: A, b: B, c: C, d: D) -> db.Expr[Option[Bool]] = db.expr(t"jsonb_path_match(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_match_tz`: jsonpath match with timezone.
-pub fn jsonb_path_match_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[Bool], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_match_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn jsonb_path_match_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4](a: A, b: B, c: C, d: D) -> db.Expr[Option[Bool]] = db.expr(t"jsonb_path_match_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_query`: jsonpath query.
 pub fn jsonb_path_query[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
@@ -1376,10 +1474,10 @@ pub fn jsonb_path_query_array[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1
 pub fn jsonb_path_query_array_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_array_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_query_first`: jsonpath query first item.
-pub fn jsonb_path_query_first[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[json.Value], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_first(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn jsonb_path_query_first[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4](a: A, b: B, c: C, d: D) -> db.Expr[Option[json.Value]] = db.expr(t"jsonb_path_query_first(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_query_first_tz`: jsonpath query first item with timezone.
-pub fn jsonb_path_query_first_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[json.Value], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_first_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+pub fn jsonb_path_query_first_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4](a: A, b: B, c: C, d: D) -> db.Expr[Option[json.Value]] = db.expr(t"jsonb_path_query_first_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_path_query_tz`: jsonpath query with timezone.
 pub fn jsonb_path_query_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
@@ -1519,8 +1617,31 @@ pub fn log10[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfLog10[R], N1: Done[R, Out
 /// `loread`: large object read.
 pub fn loread[A: Arg[V1], B: Arg[V2], V1: Nul[Int, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[Bytes, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"loread(cast(${a.arg()} as integer), cast(${b.arg()} as integer))")
 
-/// `lower`: lowercase.
-pub fn lower[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"lower(${a.arg()})")
+/// `pg.lower` takes one argument: `Multirange[T]`, `Range[T]` or `String`.
+pub trait OfLower[N, Out] {}
+impl[T, N] OfLower[N, Option[T]] for Multirange[T] {}
+impl[T, N] OfLower[N, Option[T]] for Range[T] {}
+impl OfLower[Never, String] for String {}
+impl OfLower[Maybe, Option[String]] for String {}
+
+/// `lower`: lower bound of multirange.
+pub fn lower[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfLower[N1, Out], N1, Out](a: A) -> db.Expr[Out] = db.expr(t"lower(${a.arg()})")
+
+/// `pg.lower_inc` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfLowerInc[R] {}
+impl[T] OfLowerInc[Bool] for Multirange[T] {}
+impl[T] OfLowerInc[Bool] for Range[T] {}
+
+/// `lower_inc`: is the multirange's lower bound inclusive?.
+pub fn lower_inc[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfLowerInc[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"lower_inc(${a.arg()})")
+
+/// `pg.lower_inf` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfLowerInf[R] {}
+impl[T] OfLowerInf[Bool] for Multirange[T] {}
+impl[T] OfLowerInf[Bool] for Range[T] {}
+
+/// `lower_inf`: is the multirange's lower bound infinite?.
+pub fn lower_inf[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfLowerInf[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"lower_inf(${a.arg()})")
 
 /// `lowrite`: large object write.
 pub fn lowrite[A: Arg[V1], B: Arg[V2], V1: Nul[Int, Never, N1], V2: Nul[Bytes, N1, N2], N1, N2: Done[Int, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"lowrite(cast(${a.arg()} as integer), ${b.arg()})")
@@ -1577,8 +1698,9 @@ pub fn make_timestamptz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V
 /// `masklen`: netmask length.
 pub fn masklen[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"masklen(${a.arg()})")
 
-/// `pg.max` takes one argument: `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
+/// `pg.max` takes one argument: `Array[T]`, `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
 pub trait OfMax[R] {}
+impl[T] OfMax[Array[T]] for Array[T] {}
 impl OfMax[Bytes] for Bytes {}
 impl OfMax[Date] for Date {}
 impl OfMax[DateTime] for DateTime {}
@@ -1592,7 +1714,7 @@ impl OfMax[String] for String {}
 impl OfMax[Time] for Time {}
 impl OfMax[TimeOfDay] for TimeOfDay {}
 
-/// `max`: maximum value of all bytea input values.
+/// `max`: maximum value of all anyarray input values.
 pub fn max[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMax[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"max", t"${a.arg()}")
 
 /// `pg.md5` takes one argument: `Bytes` or `String`.
@@ -1603,8 +1725,9 @@ impl OfMd5[String] for String {}
 /// `md5`: MD5 hash.
 pub fn md5[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMd5[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"md5(${a.arg()})")
 
-/// `pg.min` takes one argument: `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
+/// `pg.min` takes one argument: `Array[T]`, `Bytes`, `Date`, `DateTime`, `Decimal`, `Float`, `Inet`, `Int`, `Interval`, `Money`, `String`, `Time` or `TimeOfDay`.
 pub trait OfMin[R] {}
+impl[T] OfMin[Array[T]] for Array[T] {}
 impl OfMin[Bytes] for Bytes {}
 impl OfMin[Date] for Date {}
 impl OfMin[DateTime] for DateTime {}
@@ -1618,7 +1741,7 @@ impl OfMin[String] for String {}
 impl OfMin[Time] for Time {}
 impl OfMin[TimeOfDay] for TimeOfDay {}
 
-/// `min`: minimum value of all bytea input values.
+/// `min`: minimum value of all anyarray input values.
 pub fn min[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMin[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"min", t"${a.arg()}")
 
 /// `min_scale`: minimum scale needed to represent the value.
@@ -1653,6 +1776,9 @@ impl OfMoney[Money] for Int {}
 
 /// `money`: convert numeric to money.
 pub fn money[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfMoney[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"money(${a.arg()})")
+
+/// `multirange`: anymultirange cast.
+pub fn multirange[A: Arg[V1], V1: Nul[Range[T], Never, N1], N1: Done[Multirange[T], Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"multirange(${a.arg()})")
 
 /// `netmask`: netmask of address.
 pub fn netmask[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Inet, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"netmask(${a.arg()})")
@@ -1693,8 +1819,22 @@ pub fn num_nonnulls[A: Many](a: A) -> db.Expr[Int] = db.expr(t"num_nonnulls(${db
 /// `num_nulls`: count the number of NULL arguments. It is one, or a tuple of several, of any types (`Many`).
 pub fn num_nulls[A: Many](a: A) -> db.Expr[Int] = db.expr(t"num_nulls(${db.join(a.many(), between: t", ")})")
 
+/// `nummultirange`: nummultirange constructor.
+pub fn nummultirange[A: Arg[V1], V1: Nul[Range[Decimal], Never, N1], N1: Done[Multirange[Decimal], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"nummultirange(${a.arg()})")
+
 /// `numnode`: number of nodes.
 pub fn numnode[A: Arg[V1], V1: Nul[TsQuery, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"numnode(${a.arg()})")
+
+/// `pg.numrange` takes one argument: `(Decimal, Decimal)` or `(Decimal, Decimal, String)`.
+pub trait OfNumrange[U2, U3, R] {}
+impl OfNumrange[Decimal, Absent, Range[Decimal]] for Decimal {}
+impl OfNumrange[Decimal, String, Range[Decimal]] for Decimal {}
+
+/// `numrange`: numrange constructor. It takes `(numeric, numeric)` or `(numeric, numeric, text)`; several arguments are a tuple.
+pub fn numrange[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfNumrange[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[R] {
+  let (a, b, c) = args.args3()
+  db.expr(called("numrange", [a.part(), b.part(), c.part()], []))
+}
 
 /// `numrange_subdiff`: float8 difference of two numeric values.
 pub fn numrange_subdiff[A: Arg[V1], B: Arg[V2], V1: Nul[Decimal, Never, N1], V2: Nul[Decimal, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"numrange_subdiff(${a.arg()}, ${b.arg()})")
@@ -1893,6 +2033,33 @@ pub fn random() -> db.Expr[Float] = db.expr(t"random()")
 /// `random_normal`, since Postgres 16: random value from normal distribution.
 pub fn random_normal[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"random_normal(${a.arg()}, ${b.arg()})")
 
+/// `pg.range_agg` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfRangeAgg[R] {}
+impl[T] OfRangeAgg[Multirange[T]] for Multirange[T] {}
+impl[T] OfRangeAgg[Multirange[T]] for Range[T] {}
+
+/// `range_agg`: combine aggregate input into a multirange.
+pub fn range_agg[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfRangeAgg[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"range_agg", t"${a.arg()}")
+
+/// `pg.range_intersect_agg` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfRangeIntersectAgg[R] {}
+impl[T] OfRangeIntersectAgg[Multirange[T]] for Multirange[T] {}
+impl[T] OfRangeIntersectAgg[Range[T]] for Range[T] {}
+
+/// `range_intersect_agg`: range aggregate by intersecting.
+pub fn range_intersect_agg[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfRangeIntersectAgg[R], N1, R](a: A) -> db.Expr[Option[R]] = db.aggregate(t"range_intersect_agg", t"${a.arg()}")
+
+/// `pg.range_merge` takes one argument: `Multirange[T]` or `(Range[T], Range[T])`.
+pub trait OfRangeMerge[U2, R] {}
+impl[T] OfRangeMerge[Absent, Range[T]] for Multirange[T] {}
+impl[T] OfRangeMerge[Range[T], Range[T]] for Range[T] {}
+
+/// `range_merge`: the smallest range which includes the whole multirange. It takes `anymultirange` or `(anyrange, anyrange)`; several arguments are a tuple.
+pub fn range_merge[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfRangeMerge[U2, R], U2, N1, N2: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b) = args.args2()
+  db.expr(called("range_merge", [a.part(), b.part()], []))
+}
+
 /// `rank`: integer rank with gaps.
 /// The same for equal rows, with gaps after them: 1, 1, 3.
 pub fn rank() -> Windowed[Int] = Windowed { sql: t"rank()" }
@@ -1939,11 +2106,11 @@ pub fn regexp_like[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nu
 
 /// `pg.regexp_match` takes one argument: `(String, String)` or `(String, String, String)`.
 pub trait OfRegexpMatch[U2, U3, R] {}
-impl OfRegexpMatch[String, Absent, Option[Array[String]]] for String {}
-impl OfRegexpMatch[String, String, Option[Array[String]]] for String {}
+impl OfRegexpMatch[String, Absent, Array[String]] for String {}
+impl OfRegexpMatch[String, String, Array[String]] for String {}
 
 /// `regexp_match`: find first match for regexp. It takes `(text, text)` or `(text, text, text)`; several arguments are a tuple.
-pub fn regexp_match[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfRegexpMatch[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+pub fn regexp_match[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfRegexpMatch[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[Option[R]] {
   let (a, b, c) = args.args3()
   db.expr(called("regexp_match", [a.part(), b.part(), c.part()], []))
 }
@@ -1996,14 +2163,14 @@ pub fn regexp_split_to_table[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V
 
 /// `pg.regexp_substr` takes one argument: `(String, String)`, `(String, String, Int)`, `(String, String, Int, Int)`, `(String, String, Int, Int, String)` or `(String, String, Int, Int, String, Int)`.
 pub trait OfRegexpSubstr[U2, U3, U4, U5, U6, R] {}
-impl OfRegexpSubstr[String, Absent, Absent, Absent, Absent, Option[String]] for String {}
-impl OfRegexpSubstr[String, Int, Absent, Absent, Absent, Option[String]] for String {}
-impl OfRegexpSubstr[String, Int, Int, Absent, Absent, Option[String]] for String {}
-impl OfRegexpSubstr[String, Int, Int, String, Absent, Option[String]] for String {}
-impl OfRegexpSubstr[String, Int, Int, String, Int, Option[String]] for String {}
+impl OfRegexpSubstr[String, Absent, Absent, Absent, Absent, String] for String {}
+impl OfRegexpSubstr[String, Int, Absent, Absent, Absent, String] for String {}
+impl OfRegexpSubstr[String, Int, Int, Absent, Absent, String] for String {}
+impl OfRegexpSubstr[String, Int, Int, String, Absent, String] for String {}
+impl OfRegexpSubstr[String, Int, Int, String, Int, String] for String {}
 
 /// `regexp_substr`: extract substring that matches regexp. It takes `(text, text)` or `(text, text, int4)` or `(text, text, int4, int4)` or `(text, text, int4, int4, text)` or `(text, text, int4, int4, text, int4)`; several arguments are a tuple.
-pub fn regexp_substr[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5], F: Arg[V6], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], V5: Nul[U5, N4, N5], V6: Nul[U6, N5, N6], U1: OfRegexpSubstr[U2, U3, U4, U5, U6, R], U2, U3, U4, U5, U6, N1, N2, N3, N4, N5, N6: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+pub fn regexp_substr[X: Args6[A, B, C, D, E, F], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5], F: Arg[V6], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], V5: Nul[U5, N4, N5], V6: Nul[U6, N5, N6], U1: OfRegexpSubstr[U2, U3, U4, U5, U6, R], U2, U3, U4, U5, U6, N1, N2, N3, N4, N5, N6, R](args: X) -> db.Expr[Option[R]] {
   let (a, b, c, d, e, f) = args.args6()
   db.expr(called("regexp_substr", [a.part(), b.part(), c.part(), d.part(), e.part(), f.part()], [["", "", "integer"], ["", "", "integer", "integer"], ["", "", "integer", "integer", ""], ["", "", "integer", "integer", "", "integer"]]))
 }
@@ -2360,15 +2527,15 @@ pub fn to_bin[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a
 
 /// `pg.to_char` takes 2 arguments: `DateTime, String`, `Decimal, String`, `Float, String`, `Int, String`, `Interval, String` or `Time, String`.
 pub trait OfToChar[U2, R] {}
-impl OfToChar[String, Option[String]] for DateTime {}
-impl OfToChar[String, Option[String]] for Decimal {}
-impl OfToChar[String, Option[String]] for Float {}
-impl OfToChar[String, Option[String]] for Int {}
-impl OfToChar[String, Option[String]] for Interval {}
-impl OfToChar[String, Option[String]] for Time {}
+impl OfToChar[String, String] for DateTime {}
+impl OfToChar[String, String] for Decimal {}
+impl OfToChar[String, String] for Float {}
+impl OfToChar[String, String] for Int {}
+impl OfToChar[String, String] for Interval {}
+impl OfToChar[String, String] for Time {}
 
 /// `to_char`: format timestamp to text.
-pub fn to_char[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfToChar[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"to_char(${a.arg()}, ${b.arg()})")
+pub fn to_char[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfToChar[U2, R], U2, N1, N2, R](a: A, b: B) -> db.Expr[Option[R]] = db.expr(t"to_char(${a.arg()}, ${b.arg()})")
 
 /// `to_date`: convert text to date.
 pub fn to_date[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Date, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"to_date(${a.arg()}, ${b.arg()})")
@@ -2383,13 +2550,13 @@ pub fn to_json[A: Arg[V1], V1: Nul[T, Never, N1], N1: Done[json.Value, Out], T, 
 pub fn to_jsonb[A: Arg[V1], V1: Nul[T, Never, N1], N1: Done[json.Value, Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"to_jsonb(${a.arg()})")
 
 /// `to_number`: convert text to numeric.
-pub fn to_number[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2: Done[Option[Decimal], Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"to_number(${a.arg()}, ${b.arg()})")
+pub fn to_number[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, N1, N2], N1, N2](a: A, b: B) -> db.Expr[Option[Decimal]] = db.expr(t"to_number(${a.arg()}, ${b.arg()})")
 
 /// `to_oct`, since Postgres 17: convert int8 number to oct.
 pub fn to_oct[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"to_oct(${a.arg()})")
 
 /// `to_regtypemod`, since Postgres 17: convert type name to type modifier.
-pub fn to_regtypemod[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Option[Int], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"to_regtypemod(${a.arg()})")
+pub fn to_regtypemod[A: Arg[V1], V1: Nul[String, Never, N1], N1](a: A) -> db.Expr[Option[Int]] = db.expr(t"to_regtypemod(${a.arg()})")
 
 /// `pg.to_timestamp` takes one argument: `Float` or `(String, String)`.
 pub trait OfToTimestamp[U2, R] {}
@@ -2545,14 +2712,42 @@ pub fn ts_rewrite[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul
   db.expr(called("ts_rewrite", [a.part(), b.part(), c.part()], []))
 }
 
+/// `tsmultirange`: tsmultirange constructor.
+pub fn tsmultirange[A: Arg[V1], V1: Nul[Range[DateTime], Never, N1], N1: Done[Multirange[DateTime], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"tsmultirange(${a.arg()})")
+
 /// `tsquery_phrase`: phrase-concatenate with distance.
 pub fn tsquery_phrase[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[TsQuery, Never, N1], V2: Nul[TsQuery, N1, N2], V3: Nul[Int, N2, N3], N1, N2, N3: Done[TsQuery, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"tsquery_phrase(${a.arg()}, ${b.arg()}, cast(${c.arg()} as integer))")
 
 /// `tsquerysend`: I/O.
 pub fn tsquerysend[A: Arg[V1], V1: Nul[TsQuery, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"tsquerysend(${a.arg()})")
 
+/// `pg.tsrange` takes one argument: `(DateTime, DateTime)` or `(DateTime, DateTime, String)`.
+pub trait OfTsrange[U2, U3, R] {}
+impl OfTsrange[DateTime, Absent, Range[DateTime]] for DateTime {}
+impl OfTsrange[DateTime, String, Range[DateTime]] for DateTime {}
+
+/// `tsrange`: tsrange constructor. It takes `(timestamp, timestamp)` or `(timestamp, timestamp, text)`; several arguments are a tuple.
+pub fn tsrange[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfTsrange[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[R] {
+  let (a, b, c) = args.args3()
+  db.expr(called("tsrange", [a.part(), b.part(), c.part()], []))
+}
+
 /// `tsrange_subdiff`: float8 difference of two timestamp values.
 pub fn tsrange_subdiff[A: Arg[V1], B: Arg[V2], V1: Nul[DateTime, Never, N1], V2: Nul[DateTime, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"tsrange_subdiff(${a.arg()}, ${b.arg()})")
+
+/// `tstzmultirange`: tstzmultirange constructor.
+pub fn tstzmultirange[A: Arg[V1], V1: Nul[Range[Time], Never, N1], N1: Done[Multirange[Time], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"tstzmultirange(${a.arg()})")
+
+/// `pg.tstzrange` takes one argument: `(Time, Time)` or `(Time, Time, String)`.
+pub trait OfTstzrange[U2, U3, R] {}
+impl OfTstzrange[Time, Absent, Range[Time]] for Time {}
+impl OfTstzrange[Time, String, Range[Time]] for Time {}
+
+/// `tstzrange`: tstzrange constructor. It takes `(timestamptz, timestamptz)` or `(timestamptz, timestamptz, text)`; several arguments are a tuple.
+pub fn tstzrange[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfTstzrange[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[R] {
+  let (a, b, c) = args.args3()
+  db.expr(called("tstzrange", [a.part(), b.part(), c.part()], []))
+}
 
 /// `tstzrange_subdiff`: float8 difference of two timestamp with time zone values.
 pub fn tstzrange_subdiff[A: Arg[V1], B: Arg[V2], V1: Nul[Time, Never, N1], V2: Nul[Time, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"tstzrange_subdiff(${a.arg()}, ${b.arg()})")
@@ -2572,14 +2767,42 @@ pub fn unicode_version() -> db.Expr[String] = db.expr(t"unicode_version()")
 /// `unistr`: unescape Unicode characters.
 pub fn unistr[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"unistr(${a.arg()})")
 
-/// `unnest`: expand array to set of rows.
-pub fn unnest[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[T, Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"unnest(${a.arg()})")
+/// `pg.unnest` takes one argument: `Array[T]` or `Multirange[T]`.
+pub trait OfUnnest[R] {}
+impl[T] OfUnnest[T] for Array[T] {}
+impl[T] OfUnnest[Range[T]] for Multirange[T] {}
 
-/// `upper`: uppercase.
-pub fn upper[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"upper(${a.arg()})")
+/// `unnest`: expand array to set of rows.
+pub fn unnest[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfUnnest[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"unnest(${a.arg()})")
+
+/// `pg.upper` takes one argument: `Multirange[T]`, `Range[T]` or `String`.
+pub trait OfUpper[N, Out] {}
+impl[T, N] OfUpper[N, Option[T]] for Multirange[T] {}
+impl[T, N] OfUpper[N, Option[T]] for Range[T] {}
+impl OfUpper[Never, String] for String {}
+impl OfUpper[Maybe, Option[String]] for String {}
+
+/// `upper`: upper bound of multirange.
+pub fn upper[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfUpper[N1, Out], N1, Out](a: A) -> db.Expr[Out] = db.expr(t"upper(${a.arg()})")
+
+/// `pg.upper_inc` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfUpperInc[R] {}
+impl[T] OfUpperInc[Bool] for Multirange[T] {}
+impl[T] OfUpperInc[Bool] for Range[T] {}
+
+/// `upper_inc`: is the multirange's upper bound inclusive?.
+pub fn upper_inc[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfUpperInc[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"upper_inc(${a.arg()})")
+
+/// `pg.upper_inf` takes one argument: `Multirange[T]` or `Range[T]`.
+pub trait OfUpperInf[R] {}
+impl[T] OfUpperInf[Bool] for Multirange[T] {}
+impl[T] OfUpperInf[Bool] for Range[T] {}
+
+/// `upper_inf`: is the multirange's upper bound infinite?.
+pub fn upper_inf[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfUpperInf[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"upper_inf(${a.arg()})")
 
 /// `uuid_extract_timestamp`, since Postgres 17: extract timestamp from UUID.
-pub fn uuid_extract_timestamp[A: Arg[V1], V1: Nul[uuid.Uuid, Never, N1], N1: Done[Option[Time], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"uuid_extract_timestamp(${a.arg()})")
+pub fn uuid_extract_timestamp[A: Arg[V1], V1: Nul[uuid.Uuid, Never, N1], N1](a: A) -> db.Expr[Option[Time]] = db.expr(t"uuid_extract_timestamp(${a.arg()})")
 
 /// `uuid_extract_version`, since Postgres 17: extract version from RFC 9562 UUID.
 pub fn uuid_extract_version[A: Arg[V1], V1: Nul[uuid.Uuid, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"uuid_extract_version(${a.arg()})")
@@ -2691,10 +2914,16 @@ pub fn xpath_exists[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: N
   db.expr(called("xpath_exists", [a.part(), b.part(), c.part()], []))
 }
 
-/// `contains` is of these: `Array[T]` and `Array[T]`, `json.Value` and `json.Value`.
+/// `contains` is of these: `Array[T]` and `Array[T]`, `Range[T]` and `T`, `Range[T]` and `Range[T]`, `json.Value` and `json.Value`, `Multirange[T]` and `T`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`, `Range[T]` and `Multirange[T]`.
 pub trait OpContains[U2, R] {}
 impl[T] OpContains[Array[T], Bool] for Array[T] {}
+impl[T] OpContains[T, Bool] for Range[T] {}
+impl[T] OpContains[Range[T], Bool] for Range[T] {}
 impl OpContains[json.Value, Bool] for json.Value {}
+impl[T] OpContains[T, Bool] for Multirange[T] {}
+impl[T] OpContains[Range[T], Bool] for Multirange[T] {}
+impl[T] OpContains[Multirange[T], Bool] for Multirange[T] {}
+impl[T] OpContains[Multirange[T], Bool] for Range[T] {}
 
 /// What has the operator `@>`, called `contains`.
 pub trait Contains[B, R] {
@@ -2707,10 +2936,19 @@ impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpContains
   fn contains(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} @> ${other.operand()}")
 }
 
-/// `contained_by` is of these: `Array[T]` and `Array[T]`, `json.Value` and `json.Value`.
+/// `contained_by` is of these: `Array[T]` and `Array[T]`, `Int` and `Range[Int]`, `Decimal` and `Range[Decimal]`, `Date` and `Range[Date]`, `DateTime` and `Range[DateTime]`, `Time` and `Range[Time]`, `Range[T]` and `Range[T]`, `json.Value` and `json.Value`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`.
 pub trait OpContainedBy[U2, R] {}
 impl[T] OpContainedBy[Array[T], Bool] for Array[T] {}
+impl OpContainedBy[Range[Int], Bool] for Int {}
+impl OpContainedBy[Range[Decimal], Bool] for Decimal {}
+impl OpContainedBy[Range[Date], Bool] for Date {}
+impl OpContainedBy[Range[DateTime], Bool] for DateTime {}
+impl OpContainedBy[Range[Time], Bool] for Time {}
+impl[T] OpContainedBy[Range[T], Bool] for Range[T] {}
 impl OpContainedBy[json.Value, Bool] for json.Value {}
+impl[T] OpContainedBy[Multirange[T], Bool] for Range[T] {}
+impl[T] OpContainedBy[Multirange[T], Bool] for Multirange[T] {}
+impl[T] OpContainedBy[Range[T], Bool] for Multirange[T] {}
 
 /// What has the operator `<@`, called `contained_by`.
 pub trait ContainedBy[B, R] {
@@ -2722,10 +2960,14 @@ impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpContaine
   fn contained_by(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} <@ ${other.operand()}")
 }
 
-/// `overlaps` is of these: `Inet` and `Inet`, `Array[T]` and `Array[T]`.
+/// `overlaps` is of these: `Inet` and `Inet`, `Array[T]` and `Array[T]`, `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
 pub trait OpOverlaps[U2, R] {}
 impl OpOverlaps[Inet, Bool] for Inet {}
 impl[T] OpOverlaps[Array[T], Bool] for Array[T] {}
+impl[T] OpOverlaps[Range[T], Bool] for Range[T] {}
+impl[T] OpOverlaps[Multirange[T], Bool] for Range[T] {}
+impl[T] OpOverlaps[Range[T], Bool] for Multirange[T] {}
+impl[T] OpOverlaps[Multirange[T], Bool] for Multirange[T] {}
 
 /// What has the operator `&&`, called `overlaps`.
 pub trait Overlaps[B, R] {
@@ -2735,6 +2977,106 @@ pub trait Overlaps[B, R] {
 }
 impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpOverlaps[U2, R], U2, N1, N2, R] Overlaps[B, R] for db.Expr[V1] {
   fn overlaps(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} && ${other.operand()}")
+}
+
+/// `left_of` is of these: `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpLeftOf[U2, R] {}
+impl[T] OpLeftOf[Range[T], Bool] for Range[T] {}
+impl[T] OpLeftOf[Multirange[T], Bool] for Range[T] {}
+impl[T] OpLeftOf[Range[T], Bool] for Multirange[T] {}
+impl[T] OpLeftOf[Multirange[T], Bool] for Multirange[T] {}
+
+/// What has the operator `<<`, called `left_of`.
+pub trait LeftOf[B, R] {
+  /// `<<`: is left of.
+  /// Whether the whole range is before the other.
+  fn left_of(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpLeftOf[U2, R], U2, N1, N2, R] LeftOf[B, R] for db.Expr[V1] {
+  fn left_of(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} << ${other.operand()}")
+}
+
+/// `right_of` is of these: `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpRightOf[U2, R] {}
+impl[T] OpRightOf[Range[T], Bool] for Range[T] {}
+impl[T] OpRightOf[Multirange[T], Bool] for Range[T] {}
+impl[T] OpRightOf[Range[T], Bool] for Multirange[T] {}
+impl[T] OpRightOf[Multirange[T], Bool] for Multirange[T] {}
+
+/// What has the operator `>>`, called `right_of`.
+pub trait RightOf[B, R] {
+  /// `>>`: is right of.
+  /// Whether the whole range is after the other.
+  fn right_of(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpRightOf[U2, R], U2, N1, N2, R] RightOf[B, R] for db.Expr[V1] {
+  fn right_of(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} >> ${other.operand()}")
+}
+
+/// `not_right_of` is of these: `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpNotRightOf[U2, R] {}
+impl[T] OpNotRightOf[Range[T], Bool] for Range[T] {}
+impl[T] OpNotRightOf[Multirange[T], Bool] for Range[T] {}
+impl[T] OpNotRightOf[Range[T], Bool] for Multirange[T] {}
+impl[T] OpNotRightOf[Multirange[T], Bool] for Multirange[T] {}
+
+/// What has the operator `&<`, called `not_right_of`.
+pub trait NotRightOf[B, R] {
+  /// `&<`: overlaps or is left of.
+  /// Whether it ends no later than the other.
+  fn not_right_of(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpNotRightOf[U2, R], U2, N1, N2, R] NotRightOf[B, R] for db.Expr[V1] {
+  fn not_right_of(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} &< ${other.operand()}")
+}
+
+/// `not_left_of` is of these: `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpNotLeftOf[U2, R] {}
+impl[T] OpNotLeftOf[Range[T], Bool] for Range[T] {}
+impl[T] OpNotLeftOf[Multirange[T], Bool] for Range[T] {}
+impl[T] OpNotLeftOf[Range[T], Bool] for Multirange[T] {}
+impl[T] OpNotLeftOf[Multirange[T], Bool] for Multirange[T] {}
+
+/// What has the operator `&>`, called `not_left_of`.
+pub trait NotLeftOf[B, R] {
+  /// `&>`: overlaps or is right of.
+  /// Whether it begins no earlier than the other.
+  fn not_left_of(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpNotLeftOf[U2, R], U2, N1, N2, R] NotLeftOf[B, R] for db.Expr[V1] {
+  fn not_left_of(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} &> ${other.operand()}")
+}
+
+/// `adjacent_to` is of these: `Range[T]` and `Range[T]`, `Range[T]` and `Multirange[T]`, `Multirange[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpAdjacentTo[U2, R] {}
+impl[T] OpAdjacentTo[Range[T], Bool] for Range[T] {}
+impl[T] OpAdjacentTo[Multirange[T], Bool] for Range[T] {}
+impl[T] OpAdjacentTo[Range[T], Bool] for Multirange[T] {}
+impl[T] OpAdjacentTo[Multirange[T], Bool] for Multirange[T] {}
+
+/// What has the operator `-|-`, called `adjacent_to`.
+pub trait AdjacentTo[B, R] {
+  /// `-|-`: is adjacent to.
+  /// Whether nothing is between them, and they share nothing.
+  fn adjacent_to(self, other: B) -> db.Expr[R]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpAdjacentTo[U2, R], U2, N1, N2, R] AdjacentTo[B, R] for db.Expr[V1] {
+  fn adjacent_to(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} -|- ${other.operand()}")
+}
+
+/// `intersection` is of these: `Range[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
+pub trait OpIntersection[U2, R] {}
+impl[T] OpIntersection[Range[T], Range[T]] for Range[T] {}
+impl[T] OpIntersection[Multirange[T], Multirange[T]] for Multirange[T] {}
+
+/// What has the operator `*`, called `intersection`.
+pub trait Intersection[B, Out] {
+  /// `*`: range intersection.
+  /// What is in both ranges.
+  fn intersection(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpIntersection[U2, R], U2, N1, N2: Done[R, Out], R, Out] Intersection[B, Out] for db.Expr[V1] {
+  fn intersection(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} * ${other.operand()})")
 }
 
 /// `field` is of these: `json.Value` and `String`.
@@ -2963,7 +3305,7 @@ impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMatchesQ
   fn matches_query(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} @@ ${other.operand()}")
 }
 
-/// `plus` is of these: `Date` and `Interval`, `Time` and `Interval`, `Interval` and `Interval`, `Date` and `TimeOfDay`, `TimeOfDay` and `Date`, `TimeOfDay` and `Interval`, `Interval` and `TimeOfDay`, `DateTime` and `Interval`, `Interval` and `Date`, `Interval` and `DateTime`, `Interval` and `Time`.
+/// `plus` is of these: `Date` and `Interval`, `Time` and `Interval`, `Interval` and `Interval`, `Date` and `TimeOfDay`, `TimeOfDay` and `Date`, `TimeOfDay` and `Interval`, `Interval` and `TimeOfDay`, `DateTime` and `Interval`, `Interval` and `Date`, `Interval` and `DateTime`, `Interval` and `Time`, `Range[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
 pub trait OpPlus[U2, R] {}
 impl OpPlus[Interval, DateTime] for Date {}
 impl OpPlus[Interval, Time] for Time {}
@@ -2976,18 +3318,21 @@ impl OpPlus[Interval, DateTime] for DateTime {}
 impl OpPlus[Date, DateTime] for Interval {}
 impl OpPlus[DateTime, DateTime] for Interval {}
 impl OpPlus[Time, Time] for Interval {}
+impl[T] OpPlus[Range[T], Range[T]] for Range[T] {}
+impl[T] OpPlus[Multirange[T], Multirange[T]] for Multirange[T] {}
 
 /// What has the operator `+`, called `plus`.
 pub trait Plus[B, Out] {
   /// `+`: add.
-  /// Of a date or a time and an interval. Two numbers are `a + b`.
+  /// Of a date or a time and an interval, or of two ranges, which must meet. Two numbers are
+  /// `a + b`.
   fn plus(self, other: B) -> db.Expr[Out]
 }
 impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpPlus[U2, R], U2, N1, N2: Done[R, Out], R, Out] Plus[B, Out] for db.Expr[V1] {
   fn plus(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} + ${other.operand()})")
 }
 
-/// `minus` is of these: `Date` and `Interval`, `Date` and `Date`, `Time` and `Time`, `Time` and `Interval`, `Interval` and `Interval`, `TimeOfDay` and `TimeOfDay`, `TimeOfDay` and `Interval`, `DateTime` and `DateTime`, `DateTime` and `Interval`.
+/// `minus` is of these: `Date` and `Interval`, `Date` and `Date`, `Time` and `Time`, `Time` and `Interval`, `Interval` and `Interval`, `TimeOfDay` and `TimeOfDay`, `TimeOfDay` and `Interval`, `DateTime` and `DateTime`, `DateTime` and `Interval`, `Range[T]` and `Range[T]`, `Multirange[T]` and `Multirange[T]`.
 pub trait OpMinus[U2, R] {}
 impl OpMinus[Interval, DateTime] for Date {}
 impl OpMinus[Date, Int] for Date {}
@@ -2998,12 +3343,15 @@ impl OpMinus[TimeOfDay, Interval] for TimeOfDay {}
 impl OpMinus[Interval, TimeOfDay] for TimeOfDay {}
 impl OpMinus[DateTime, Interval] for DateTime {}
 impl OpMinus[Interval, DateTime] for DateTime {}
+impl[T] OpMinus[Range[T], Range[T]] for Range[T] {}
+impl[T] OpMinus[Multirange[T], Multirange[T]] for Multirange[T] {}
 
 /// What has the operator `-`, called `minus`.
 pub trait Minus[B, Out] {
   /// `-`: subtract.
   /// Of a date or a time and an interval, or of two of a kind: two dates give the days between,
-  /// and two times an interval. Two numbers are `a - b`.
+  /// and two times an interval. Of two ranges it is the first without the second, which must be
+  /// one range. Two numbers are `a - b`.
   fn minus(self, other: B) -> db.Expr[Out]
 }
 impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMinus[U2, R], U2, N1, N2: Done[R, Out], R, Out] Minus[B, Out] for db.Expr[V1] {

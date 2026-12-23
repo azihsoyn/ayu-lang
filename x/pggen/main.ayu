@@ -31,6 +31,18 @@ fn ayu_type(of: String) -> Option[String] = match of {
   "json" | "jsonb" => Some("json.Value")
   "anyelement" | "anycompatible" | "anynonarray" => Some("T")
   "anyarray" | "anycompatiblearray" => Some("Array[T]")
+  "anyrange" | "anycompatiblerange" => Some("Range[T]")
+  "anymultirange" | "anycompatiblemultirange" => Some("Multirange[T]")
+  "int8range" => Some("Range[Int]")
+  "numrange" => Some("Range[Decimal]")
+  "daterange" => Some("Range[Date]")
+  "tsrange" => Some("Range[DateTime]")
+  "tstzrange" => Some("Range[Time]")
+  "int8multirange" => Some("Multirange[Int]")
+  "nummultirange" => Some("Multirange[Decimal]")
+  "datemultirange" => Some("Multirange[Date]")
+  "tsmultirange" => Some("Multirange[DateTime]")
+  "tstzmultirange" => Some("Multirange[Time]")
   _ => if of.starts_with("_") { ayu_type(of.substring(1, of.len())).map(fn(t: String) -> String { "Array[${t}]" }) } else { kept_type(of) }
 }
 
@@ -62,10 +74,12 @@ fn sent(to: String) -> String = match to {
   _ => if to.starts_with("_") { sent(to.substring(1, to.len())) + "[]" } else { of_text(to) }
 }
 
-// A type for any type: text.
+// A type for any type: a whole number, which a range may be of too.
 fn of_text(t: String) -> String = match t {
-  "anyelement" | "anycompatible" | "anynonarray" => "text"
-  "anyarray" | "anycompatiblearray" => "text[]"
+  "anyelement" | "anycompatible" | "anynonarray" => "int8"
+  "anyarray" | "anycompatiblearray" => "int8[]"
+  "anyrange" | "anycompatiblerange" => "int8range"
+  "anymultirange" | "anycompatiblemultirange" => "int8multirange"
   _ => if t.starts_with("_") { t.substring(1, t.len()) + "[]" } else { t }
 }
 
@@ -106,6 +120,9 @@ fn several_columns(p: catalog.Row) -> Option[String] {
 fn is_inside(name: String) -> Bool {
   let starts = ["pg_", "binary_upgrade", "has_", "RI_", "bt", "hash", "gin", "gist", "brin", "spg", "txid", "lo_", "ts_token", "int2", "int4", "int8", "float4", "float8", "numeric", "text", "bpchar", "varchar", "name", "char", "bool", "oid"]
   let ends = ["_recv", "_send", "_in", "_out", "_transfn", "_accum", "_support", "sel", "_larger", "_smaller", "_cmp", "_hash", "_hash_extended"]
+  if name == "int8range" || name == "int8multirange" {
+    return false
+  }
   starts.any(fn(s: String) -> Bool { name.starts_with(s) }) || ends.any(fn(s: String) -> Bool { name.ends_with(s) })
 }
 
@@ -117,6 +134,12 @@ fn named_operators() -> Array[Named] = [
   Named { name: "contains", sign: "@>", right: None, gives: Truth, more: ["Whether everything in `other` is in it: `p.tags.contains([\"new\", \"sale\"])`. Every array", "contains an empty one."] }
   Named { name: "contained_by", sign: "<@", right: None, gives: Truth, more: ["Whether everything in it is in `other`. An empty array is in every one."] }
   Named { name: "overlaps", sign: "&&", right: None, gives: Truth, more: ["Whether they have something in common."] }
+  Named { name: "left_of", sign: "<<", right: None, gives: Truth, more: ["Whether the whole range is before the other."] }
+  Named { name: "right_of", sign: ">>", right: None, gives: Truth, more: ["Whether the whole range is after the other."] }
+  Named { name: "not_right_of", sign: "&<", right: None, gives: Truth, more: ["Whether it ends no later than the other."] }
+  Named { name: "not_left_of", sign: "&>", right: None, gives: Truth, more: ["Whether it begins no earlier than the other."] }
+  Named { name: "adjacent_to", sign: "-|-", right: None, gives: Truth, more: ["Whether nothing is between them, and they share nothing."] }
+  Named { name: "intersection", sign: "*", right: None, gives: Value, more: ["What is in both ranges."] }
   Named { name: "field", sign: "->", right: Some("text"), gives: Lookup, more: ["Null where there is none. JSON's own `null` is read as `None` too; `has_key` tells the two", "apart. What it gives may be asked again: `e.data.field(\"plan\").field(\"name\")`."] }
   Named { name: "item", sign: "->", right: Some("int4"), gives: Lookup, more: ["The item at that place, from 0, or from the end where it is negative. Null where there is", "none."] }
   Named { name: "field_text", sign: "->>", right: Some("text"), gives: Lookup, more: ["A string without its quotes. Null where there is none, and where it is JSON's `null`."] }
@@ -133,8 +156,8 @@ fn named_operators() -> Array[Named] = [
   Named { name: "not_matches", sign: "!~", right: Some("text"), gives: Truth, more: [] }
   Named { name: "not_imatches", sign: "!~*", right: Some("text"), gives: Truth, more: [] }
   Named { name: "matches_query", sign: "@@", right: None, gives: Truth, more: ["`pg.to_tsvector(o.note).matches_query(pg.websearch_to_tsquery(typed))`."] }
-  Named { name: "plus", sign: "+", right: None, gives: Value, more: ["Of a date or a time and an interval. Two numbers are `a + b`."] }
-  Named { name: "minus", sign: "-", right: None, gives: Value, more: ["Of a date or a time and an interval, or of two of a kind: two dates give the days between,", "and two times an interval. Two numbers are `a - b`."] }
+  Named { name: "plus", sign: "+", right: None, gives: Value, more: ["Of a date or a time and an interval, or of two ranges, which must meet. Two numbers are", "`a + b`."] }
+  Named { name: "minus", sign: "-", right: None, gives: Value, more: ["Of a date or a time and an interval, or of two of a kind: two dates give the days between,", "and two times an interval. Of two ranges it is the first without the second, which must be", "one range. Two numbers are `a - b`."] }
   Named { name: "divided_by", sign: "/", right: None, gives: Value, more: ["Of two whole numbers it is a whole number, without the rest: `cast` one, and the other, for a", "fraction. Of a zero it is the database's error."] }
   Named { name: "concat", sign: "||", right: None, gives: Value, more: ["One after the other: texts, arrays, and JSON. Of two objects it is one with the fields of", "both, the second's where both have one."] }
   Named { name: "within", sign: "<<", right: None, gives: Truth, more: [] }
@@ -160,6 +183,11 @@ enum Gives {
   Value
 }
 
+fn is_range(t: String) -> Bool = ["anyrange", "anymultirange", "int8range", "numrange", "daterange", "tsrange", "tstzrange"].contains(t)
+
+// `daterange(from, to)`: a bound that is null is none, and the range is never null.
+fn makes_range(name: String) -> Bool = name != "multirange" && name.ends_with("range") && !name.contains("_")
+
 // Whether a sign means for these types what its name says. Shapes and numbers have the same
 // signs for other things.
 fn is_meant(name: String, o: Operator) -> Bool {
@@ -169,8 +197,9 @@ fn is_meant(name: String, o: Operator) -> Bool {
     return false
   }
   match name {
-    "contains" | "contained_by" | "overlaps" => o.result == "bool" && o.left == o.right && o.left != "tsquery"
-    "plus" | "minus" => of_time.contains(o.left) && of_time.contains(o.right)
+    "contains" | "contained_by" | "overlaps" => o.result == "bool" && (o.left == o.right || is_range(o.left) || is_range(o.right)) && o.left != "tsquery"
+    "intersection" | "left_of" | "right_of" | "not_right_of" | "not_left_of" | "adjacent_to" => is_range(o.left)
+    "plus" | "minus" => is_range(o.left) || of_time.contains(o.left) && of_time.contains(o.right)
     "divided_by" => o.left == o.right && ["int8", "float8", "numeric"].contains(o.left)
     "without" => o.left == "jsonb"
     "concat" => o.left == o.right
@@ -205,8 +234,15 @@ struct Function {
 impl Function {
   fn shape(self) -> Array[String] = self.args.map(fn(t: String) -> String { ayu_type(t).unwrap_or("?") })
   fn gives(self) -> String = ayu_type(self.result).unwrap_or("?")
+  // The end of a range is null where it has none, or nothing is in it.
+  fn has_no_end(self) -> Bool = (self.name == "lower" || self.name == "upper") && self.args.any(is_range)
   fn signature(self) -> String = "${self.name}(${self.args.join(", ")})"
-  fn of_any_type(self) -> Bool = self.shape().push(self.gives()).any(fn(t: String) -> Bool { t == "T" || t == "Array[T]" })
+  fn of_any_type(self) -> Bool = self.shape().push(self.gives()).any(fn(t: String) -> Bool { t == "T" || t.ends_with("[T]") })
+  // Whether one of its arguments may be anything, so that no other form can be beside it.
+  fn is_open(self, beside: Array[Function]) -> Bool {
+    let arrays = beside.filter(fn(f: Function) -> Bool { f.shape().get(0).unwrap_or("").starts_with("Array[") }).len()
+    self.shape().any(fn(t: String) -> Bool { t == "T" || t == "Array[T]" && arrays > 1 })
+  }
   // Of two that Ayu sees as one, the one with the wider types is written.
   fn width(self) -> Int = self.args.fold(0, fn(n: Int, t: String) -> Int {
     n + (match t {
@@ -230,10 +266,11 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
   }).map(fn(p: catalog.Row) -> Function {
     let name = p.at("proname")
     let types = p.words("proargtypes").push(p.at("prorettype"))
+    let empty = name.ends_with("multirange") && p.words("proargtypes").is_empty()
     let unknown = types.find(fn(t: String) -> Bool { ayu_type(t).is_none() })
     let left = match by_hand(name) {
       Some(why) => Some(why)
-      None => if p.at("prokind") == "a" && supposed.contains(name) { Some("asks where a row that is not there would be") } else if p.at("provariadic") == "any" && name != "satisfies_hash_partition" { None } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if name == "array_agg" && p.at("proargtypes") == "anyarray" { Some("puts arrays together, beside one of values") } else if p.at("prokind") == "a" && p.at("proargtypes") == "any any" { None } else if p.at("proretset") == "t" && p.at("prorettype") == "record" { several_columns(p) } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
+      None => if empty { Some("is of nothing, beside one of a range") } else if p.at("prokind") == "a" && supposed.contains(name) { Some("asks where a row that is not there would be") } else if p.at("provariadic") == "any" && name != "satisfies_hash_partition" { None } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if name == "array_agg" && p.at("proargtypes") == "anyarray" { Some("puts arrays together, beside one of values") } else if p.at("prokind") == "a" && p.at("proargtypes") == "any any" { None } else if p.at("proretset") == "t" && p.at("prorettype") == "record" { several_columns(p) } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
     }
     Function {
       name: name,
@@ -299,11 +336,11 @@ fn chosen(all: Array[Function]) -> (Array[Array[Function]], Array[(Function, Str
 
 // Those of one number of arguments that one declaration can be.
 fn together(of: Array[Function]) -> (Array[Function], Array[(Function, String)]) {
-  let any = of.filter(fn(f: Function) -> Bool { f.of_any_type() })
+  let any = of.filter(fn(f: Function) -> Bool { f.is_open(of) })
   if any.len() > 1 && any.len() == of.len() {
     return ([], any.map(fn(f: Function) -> (Function, String) { (f, "has several of any type") }))
   }
-  let typed = if of.len() > 1 { of.filter(fn(f: Function) -> Bool { !f.of_any_type() }) } else { of }
+  let typed = if of.len() > 1 { of.filter(fn(f: Function) -> Bool { !f.is_open(of) }) } else { of }
   let beside = if of.len() > 1 { any.map(fn(f: Function) -> (Function, String) { (f, "takes any type, beside others of its name") }) } else { [] }
   // An argument is cast for all of them, so they must agree on what it is.
   match typed.get(0) {
@@ -339,7 +376,7 @@ fn call(name: String, args: String) -> String = if name == "count" && args == ""
 
 // The lines of `--check` for a function: one for each of its forms.
 fn checked(name: String, of: Array[Function], since: fn(Function) -> Int) -> String = of.map(fn(f: Function) -> String {
-  let sql = call(name, passed(of, f.args.map(fn(t: String) -> String { "cast(null as ${sent(t)})" })))
+  let sql = call(name, passed(of, f.args.map(fn(t: String) -> String { if makes_range(name) && t == "text" { "'[)'" } else { "cast(null as ${sent(t)})" } })))
   "${since(f)}\t${sql}\t${of_text(f.result)}"
 }).join("\n")
 
@@ -380,8 +417,12 @@ fn form(name: String, trait_name: String, of: Array[Function]) -> Form {
   let one = of.len() == 1
   let n = of.get(0).map(fn(f: Function) -> Int { f.args.len() }).unwrap_or(0)
   let aggregate = of.any(fn(f: Function) -> Bool { f.aggregate })
-  let strict = n > 0 && !aggregate && of.all(fn(f: Function) -> Bool { f.strict })
-  let gives = fn(f: Function) -> String { if may_be_null(name) { "Option[${f.gives()}]" } else { f.gives() } }
+  // Of a function that may give null for what is not, the result is one `Option`, whatever
+  // its arguments are.
+  let strict = n > 0 && !aggregate && !may_be_null(name) && of.all(fn(f: Function) -> Bool { f.strict })
+  let gives = fn(f: Function) -> String { f.gives() }
+  // Of `lower`, only a range's: each form says what it gives, for an argument that may be null and for one that may not.
+  let ends = of.any(fn(f: Function) -> Bool { f.has_no_end() })
   let shape = of.get(0).map(fn(f: Function) -> Array[String] { f.shape() }).unwrap_or([])
   let result = if one { of.get(0).map(gives).unwrap_or("?") } else { "R" }
   let places = (0..n).to_list().to_array()
@@ -389,14 +430,26 @@ fn form(name: String, trait_name: String, of: Array[Function]) -> Form {
   var lines: Array[String] = []
   if !one {
     lines = lines.push(takes(name, of, n))
-    lines = lines.push("pub trait ${trait_name}[${others.push("R").join(", ")}] {}")
+    lines = lines.push("pub trait ${trait_name}[${if ends { "N, Out" } else { others.push("R").join(", ") }}] {}")
     for f in of {
       let types = f.shape()
-      lines = lines.push("impl ${trait_name}[${types.slice(1, types.len()).to_array().push(gives(f)).join(", ")}] for ${types.get(0).unwrap_or("?")} {}")
+      if ends {
+        let self_type = types.get(0).unwrap_or("?")
+        lines = lines.concat(if f.has_no_end() {
+          ["impl[T, N] ${trait_name}[N, Option[T]] for ${self_type} {}"]
+        } else {
+          ["impl ${trait_name}[Never, ${f.gives()}] for ${self_type} {}", "impl ${trait_name}[Maybe, Option[${f.gives()}]] for ${self_type} {}"]
+        })
+        continue
+      }
+      lines = lines.push("impl${if f.of_any_type() { "[T]" } else { "" }} ${trait_name}[${types.slice(1, types.len()).to_array().push(gives(f)).join(", ")}] for ${types.get(0).unwrap_or("?")} {}")
     }
     lines = lines.push("")
   }
   var params = places.map(fn(i: Int) -> String { "V${i + 1}: Nul[${if one { shape.get(i).unwrap_or("?") } else { "U${i + 1}" }}, ${after(i - 1)}, ${after(i)}]" })
+  if ends {
+    return Form { lines: lines, params: params.concat(["U1: ${trait_name}[N1, Out]", "N1", "Out"]), out: "Out", count: n }
+  }
   if !one {
     params = params.push("U1: ${trait_name}[${others.push("R").join(", ")}]").concat(others)
   }
@@ -412,7 +465,7 @@ fn form(name: String, trait_name: String, of: Array[Function]) -> Form {
   Form {
     lines: lines,
     params: params,
-    out: if strict { "Out" } else if n == 0 || name == "count" { result } else { "Option[${result}]" },
+    out: if strict { "Out" } else if n == 0 || name == "count" || makes_range(name) { result } else { "Option[${result}]" },
     count: n,
   }
 }
@@ -454,13 +507,13 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   let all = forms.fold([], fn(all: Array[Function], of: Array[Function]) -> Array[Function] { all.concat(of) })
   let most = forms.fold(0, fn(n: Int, of: Array[Function]) -> Int { if count_of(of) > n { count_of(of) } else { n } })
   let places = (0..most).to_list().to_array()
-  let strict = all.all(fn(f: Function) -> Bool { f.strict && !f.aggregate })
+  let strict = !may_be_null(name) && all.all(fn(f: Function) -> Bool { f.strict && !f.aggregate })
   let trait_name = "Of" + type_name(name)
   let others = places.filter(fn(i: Int) -> Bool { i > 0 }).map(fn(i: Int) -> String { "U${i + 1}" })
   let impls = all.map(fn(f: Function) -> String {
     let types = f.shape()
     let rest = places.filter(fn(i: Int) -> Bool { i > 0 }).map(fn(i: Int) -> String { types.get(i).unwrap_or("Absent") })
-    let gives = if may_be_null(name) { "Option[${f.gives()}]" } else { f.gives() }
+    let gives = f.gives()
     "impl${if f.of_any_type() { "[T]" } else { "" }} ${trait_name}[${rest.push(gives).join(", ")}] for ${types.get(0).unwrap_or("?")} {}"
   })
   let letters = places.map(fn(i: Int) -> String { letter(i).to_upper() }).join(", ")
@@ -485,7 +538,7 @@ fn several(name: String, forms: Array[Array[Function]], doc: String) -> String {
   ].concat(impls).concat([
     ""
     doc
-    "pub fn ${name}[${params.join(", ")}](args: X) -> db.Expr[${if strict { "Out" } else { "Option[R]" }}] {"
+    "pub fn ${name}[${params.join(", ")}](args: X) -> db.Expr[${if strict { "Out" } else if makes_range(name) { "R" } else { "Option[R]" }}] {"
     "  let (${names}) = args.args${most}()"
     "  db.expr(called(\"${name}\", [${parts}], [${casts.join(", ")}]))"
     "}"
@@ -715,8 +768,15 @@ impl Operator {
   fn is_sent(self) -> Bool = sent(self.left) == of_text(self.left) && (sent(self.right) == of_text(self.right) || narrowed(self.right).is_some())
 }
 
-fn operators_of(rows: Array[catalog.Row]) -> Array[Operator] = rows.map(fn(o: catalog.Row) -> Operator {
-  Operator { sign: o.at("oprname"), left: o.at("oprleft"), right: o.at("oprright"), result: o.at("oprresult"), about: o.at("descr").replace("`", "'").replace("$", "") }
+fn operators_of(rows: Array[catalog.Row]) -> Array[Operator] = rows.fold([], fn(all: Array[Operator], o: catalog.Row) -> Array[Operator] {
+  let one = Operator { sign: o.at("oprname"), left: o.at("oprleft"), right: o.at("oprright"), result: o.at("oprresult"), about: o.at("descr").replace("`", "'").replace("$", "") }
+  // An `impl` cannot be for any type, so a value in a range is of each type that has one.
+  let spans = [("int8", "int8"), ("numeric", "num"), ("date", "date"), ("timestamp", "ts"), ("timestamptz", "tstz")]
+  if one.left == "anyelement" && (one.right == "anyrange" || one.right == "anymultirange") {
+    all.concat(spans.map(fn(s: (String, String)) -> Operator { Operator { sign: one.sign, left: s.0, right: one.right.replace("any", s.1), result: one.result, about: one.about } }))
+  } else {
+    all.push(one)
+  }
 })
 
 fn operators_named(of: Named, all: Array[Operator]) -> Array[Operator] {
@@ -756,7 +816,7 @@ fn checked_operators(of: Named, forms: Array[Operator], since: fn(String) -> Int
 
 fn written_operators(of: Named, forms: Array[Operator]) -> String {
   let kind = type_name(of.name)
-  let of_any = fn(o: Operator) -> Bool { ayu_type(o.left) == Some("Array[T]") }
+  let of_any = fn(o: Operator) -> Bool { ayu_type(o.left).unwrap_or("").ends_with("[T]") }
   let types = fn(o: Operator) -> (String, String, String) { (ayu_type(o.left).unwrap_or("?"), ayu_type(o.right).unwrap_or("?"), ayu_type(o.result).unwrap_or("?")) }
   let said = forms.map(fn(o: Operator) -> String {
     let (left, right, _) = types(o)
@@ -836,7 +896,10 @@ fn base() -> String {
     "import \"std/uuid\""
     ""
   ]
-  let kept = kept_types().map(fn(t: (String, String)) -> String { "/// A value of Postgres's type `${t.0}`, which stays in the database.\npub struct ${t.1} {}\n" })
+  let kept = kept_types().map(fn(t: (String, String)) -> String { "/// A value of Postgres's type `${t.0}`, which stays in the database.\npub struct ${t.1} {}\n" }).concat([
+    "/// A range of Postgres, such as a `daterange`, a `Range[Date]`. It stays in the database:\n/// `pg.lower` and `pg.upper` read its ends.\npub struct Range[T] {}\n"
+    "/// Several ranges of Postgres as one value, such as a `datemultirange`.\npub struct Multirange[T] {}\n"
+  ])
   let nulls = [
     "/// An argument that is not given, to a function that takes fewer too."
     "pub struct Absent {}"
@@ -854,6 +917,8 @@ fn base() -> String {
     "pub trait Nul[V, Before, After] {}"
     "impl[V, N] Nul[V, N, Maybe] for Option[V] {}"
     "impl[V, N] Nul[Array[V], N, N] for Array[V] {}"
+    "impl[V, N] Nul[Range[V], N, N] for Range[V] {}"
+    "impl[V, N] Nul[Multirange[V], N, N] for Multirange[V] {}"
     "impl[N] Nul[Absent, N, N] for Absent {}"
   ]
   let done = [
@@ -923,7 +988,7 @@ fn base() -> String {
     let typed = "cast(${hole("self")} as ${name})"
     // Many functions take each of the three, so the database is told which it is.
     let as_sql = if ["Date", "DateTime", "Time"].contains(t) { typed } else { hole("self") }
-    "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}"
+    "impl Arg[${t}] for ${t} {\n  fn arg(self) -> db.Sql = t\"${as_sql}\"\n  fn part(self) -> Option[db.Sql] = Some(t\"${as_sql}\")\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}\nimpl Arg[Option[${t}]] for Option[${t}] {\n  fn arg(self) -> db.Sql = self.typed()\n  fn part(self) -> Option[db.Sql] = Some(self.typed())\n  fn typed(self) -> db.Sql = t\"${typed}\"\n}"
   })
   let never = all.map(fn(t: String) -> String { "impl[N] Nul[${t}, N, N] for ${t} {}" })
   head.concat(kept).concat(nulls).concat(never).concat(done).concat(values).push("").concat(args).concat(called).push(operands(sent)).push(many(sent)).join("\n")

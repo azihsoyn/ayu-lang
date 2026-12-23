@@ -402,7 +402,15 @@ fn mistakes_do_not_compile() {
                 "Array[String]",
                 "pg.select(pg.unnest(c.plan)).from(c).rows(pool)",
             ),
-            "type String does not implement trait 'pg.Nul[Array[_], pg.Never, _]'",
+            "type String does not implement trait 'pg.OfUnnest[_]'",
+        ),
+        (
+            "a number in a range of dates",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).where(pg.daterange((Date.of(2026, 1, 1), Date.of(2026, 1, 2))).contains(o.id)).rows(pool)",
+            ),
+            "type pg.Range[Date] does not implement trait 'pg.OpContains[Int, Bool]'",
         ),
         (
             "a whole number divided by a text",
@@ -678,6 +686,9 @@ fn statements_run_by_postgres() {
             "rows [1, 2, 3, 4, 5], [(1, 1), (2, 1), (3, 1), (4, 1), (5, 0)], [2026-12-30, 2026-12-31, 2027-01-01], tags [(1, \"new\", 1), (1, \"sale\", 2), (2, \"old\", 1)], in a select 3",
             "each [\"of=[{\\\"n\\\":1},{\\\"n\\\":2}]\", \"plan=\\\"pro\\\"\"] [(\"of\", Some(\"[{\\\"n\\\": 1}, {\\\"n\\\": 2}]\")), (\"plan\", Some(\"pro\"))], [None, Some(\"b\")]",
             "made {\"id\":1,\"in\":[1,\"a\",true],\"note\":null} 10 of x 1 1-z, all Some([5, 40, 20, 10]) Some(\"{\\\"1\\\":10,\\\"2\\\":20,\\\"3\\\":40,\\\"4\\\":5}\"), divided Some(13) Some(10.0)",
+            "ranges [(Some(2026-12-01), Some(2026-12-05), false, false), (Some(2026-12-05), Some(2026-12-10), false, false)], on [2] [1], over [1, 2]",
+            "open None Some(2026-12-03) true Some(2026-12-03) None, all Some(2026-12-10) Some(false) true Some(2026-12-10), parts [Some(2026-12-01)], false true false Some(9)",
+            "refused by the exclusion",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -920,6 +931,37 @@ fn rows_of_functions(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, St
   let (made, said, none, joined) = pg.select((pg.jsonb_build_object((("id", o.id), ("note", o.note), ("in", pg.jsonb_build_array((1, "a", true))))), pg.format("%s of %s", (o.total, "x")), pg.num_nulls((o.note, o.id)), pg.concat_ws("-", (o.id, o.note, "z")))).from(o).where(o.id.eq(1)).one(pool)?
   let (all, by, half, part) = pg.select((pg.array_agg(o.total).order_by(o.id.desc()), pg.jsonb_object_agg(o.id, o.total), pg.max(o.total.divided_by(3)), pg.max(o.total.cast(as: pg.double_precision_type()).divided_by(pg.value(4).cast(as: pg.double_precision_type()))))).from(o).one(pool)?
   print("made ${json.write(made)} ${said} ${none} ${joined}, all ${all} ${by.map(json.write)}, divided ${half} ${part}")
+  Ok(())
+}
+
+// A range stays in the database, so the table is no `Row`.
+@table("ayu_qb_stays")
+struct Stay derives Table { id: Int, during: pg.Range[Date] }
+
+fn ranges(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let _ = tx.run(t"create table ayu_qb_stays (id bigint, during daterange not null, exclude using gist (during with &&))")?
+    let (s, day) = (Stay.as("s"), fn(d: Int) -> Date { Date.of(2026, 12, d) })
+    let _ = pg.insert(s).values([[s.id.to(1), s.during.to_expr(pg.daterange((day(1), day(5))))], [s.id.to(2), s.during.to_expr(pg.daterange((day(5), day(9), "[]")))]]).run(tx)?
+    let ends = pg.select((pg.lower(s.during), pg.upper(s.during), pg.isempty(s.during), pg.upper_inc(s.during))).from(s).order_by(s.id.asc()).rows(tx)?
+    let on = pg.select(s.id).from(s).where(s.during.contains(day(9))).rows(tx)?
+    let by = pg.select(s.id).from(s).where(pg.value(day(4)).contained_by(s.during)).rows(tx)?
+    let over = pg.select(s.id).from(s).where(s.during.overlaps(pg.daterange((day(4), day(6))))).order_by(s.id.asc()).rows(tx)?
+    print("ranges ${ends}, on ${on} ${by}, over ${over}")
+    let from: Option[Date] = None
+    let open = pg.daterange((from, day(3)))
+    let (low, high, inf, both, none) = pg.select((pg.lower(open), pg.upper(open), pg.lower_inf(open), pg.upper(open.intersection(s.during)), pg.lower(open.intersection(pg.daterange((day(8), day(9))))))).from(s).where(s.id.eq(1)).one(tx)?
+    let (all, free, held, next) = pg.select((pg.upper(pg.range_merge(pg.range_agg(s.during))), pg.isempty(pg.datemultirange(pg.daterange((day(1), day(31)))).minus(pg.range_agg(s.during))), pg.range_agg(s.during).contains(day(7)), pg.max(pg.upper(s.during)))).from(s).one(tx)?
+    let part = pg.unnest(pg.multirange(pg.daterange((day(1), day(3))))).as("part")
+    let parts = pg.select(pg.lower(part.value)).from(part).rows(tx)?
+    let (left, near, int, num) = pg.select((pg.daterange((day(1), day(2))).left_of(s.during), pg.daterange((day(5), day(6))).adjacent_to(s.during), pg.int8range((1, 10)).contains(10), pg.upper(pg.int8range((1, 5)).plus(pg.int8range((5, 9)))))).from(s).where(s.id.eq(1)).one(tx)?
+    print("open ${low} ${high} ${inf} ${both} ${none}, all ${all} ${free} ${held} ${next}, parts ${parts}, ${left} ${near} ${int} ${num}")
+    pg.insert(s).values([[s.id.to(3), s.during.to_expr(pg.daterange((day(9), day(10))))]]).run(tx).map(fn(_: Int) -> () { () })
+  })
+  match undone {
+    Ok(_) => print("both are there")
+    Err(_) => print("refused by the exclusion")
+  }
   Ok(())
 }
 
@@ -1241,6 +1283,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   merges(pool)?
   seldom(pool)?
   rows_of_functions(pool)?
+  ranges(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

@@ -658,6 +658,10 @@ pub fn crc32[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Int, Out], Out](a: 
 /// `crc32c`, since Postgres 18: CRC-32C value.
 pub fn crc32c[A: Arg[V1], V1: Nul[Bytes, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"crc32c(${a.arg()})")
 
+/// `cume_dist`: fractional row number within partition.
+/// Which part of the partition's rows are up to this one and its equals.
+pub fn cume_dist() -> Windowed[Float] = Windowed { sql: t"cume_dist()" }
+
 /// `current_database`: name of the current database.
 pub fn current_database() -> db.Expr[String] = db.expr(t"current_database()")
 
@@ -767,6 +771,10 @@ pub fn decode[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String
 /// `degrees`: radians to degrees.
 pub fn degrees[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"degrees(${a.arg()})")
 
+/// `dense_rank`: integer rank without gaps.
+/// The same for equal rows, without gaps: 1, 1, 2.
+pub fn dense_rank() -> Windowed[Int] = Windowed { sql: t"dense_rank()" }
+
 /// `dexp`: natural exponential (e^x).
 pub fn dexp[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"dexp(${a.arg()})")
 
@@ -816,6 +824,11 @@ pub fn factorial[A: Arg[V1], V1: Nul[Int, Never, N1], N1: Done[Decimal, Out], Ou
 
 /// `family`: address family (4 for IPv4, 6 for IPv6).
 pub fn family[A: Arg[V1], V1: Nul[Inet, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"family(${a.arg()})")
+
+/// `first_value`: fetch the first row value.
+/// Of the frame. Where that may have no row, as `rows_between` two bounds before this one, it
+/// may be null: say so with `o.total.optional()`.
+pub fn first_value[V](a: db.Expr[V]) -> Windowed[V] = Windowed { sql: t"first_value(${a.sql()})" }
 
 /// `pg.floor` takes one argument: `Decimal` or `Float`.
 pub trait OfFloor[R] {}
@@ -1099,6 +1112,17 @@ pub fn justify_hours[A: Arg[V1], V1: Nul[Interval, Never, N1], N1: Done[Interval
 /// `justify_interval`: promote groups of 24 hours to numbers of days and promote groups of 30 days to numbers of months.
 pub fn justify_interval[A: Arg[V1], V1: Nul[Interval, Never, N1], N1: Done[Interval, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"justify_interval(${a.arg()})")
 
+/// `lag`: fetch the preceding row value.
+/// `pg.lag(o.total)` is of the row beside this one, `pg.lag((o.total, 2))` of the second that way,
+/// and `pg.lag((o.total, 2, 0))` says what it is where there is no such row. Without that it
+/// is an `Option`.
+pub fn lag[R, A: Beside[R]](a: A) -> Windowed[R] = Windowed { sql: t"lag(${a.beside()})" }
+
+/// `last_value`: fetch the last row value.
+/// Of the frame, as `first_value`. A window that has an order and no frame ends at this row and
+/// its equals, not at the partition's last.
+pub fn last_value[V](a: db.Expr[V]) -> Windowed[V] = Windowed { sql: t"last_value(${a.sql()})" }
+
 /// `lastval`: current value from last used sequence.
 pub fn lastval() -> db.Expr[Int] = db.expr(t"lastval()")
 
@@ -1109,6 +1133,12 @@ impl OfLcm[Int, Int] for Int {}
 
 /// `lcm`: least common multiple.
 pub fn lcm[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], U1: OfLcm[U2, R], U2, N1, N2: Done[R, Out], R, Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"lcm(${a.arg()}, ${b.arg()})")
+
+/// `lead`: fetch the following row value.
+/// `pg.lead(o.total)` is of the row beside this one, `pg.lead((o.total, 2))` of the second that way,
+/// and `pg.lead((o.total, 2, 0))` says what it is where there is no such row. Without that it
+/// is an `Option`.
+pub fn lead[R, A: Beside[R]](a: A) -> Windowed[R] = Windowed { sql: t"lead(${a.beside()})" }
 
 /// `left`: extract the first n characters.
 pub fn left[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[Int, N1, N2], N1, N2: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"left(${a.arg()}, cast(${b.arg()} as integer))")
@@ -1342,6 +1372,14 @@ impl OfNpoints[Int] for Polygon {}
 /// `npoints`: number of points.
 pub fn npoints[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfNpoints[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"npoints(${a.arg()})")
 
+/// `nth_value`: fetch the Nth row value.
+/// Of the frame, from 1, if it has so many.
+pub fn nth_value[V: Nul[U, Never, N], U, N](a: db.Expr[V], b: Int where b > 0) -> Windowed[Option[U]] = Windowed { sql: t"nth_value(${a.sql()}, cast(${b} as integer))" }
+
+/// `ntile`: split rows into N groups.
+/// Which of so many parts, as equal as can be, the row is in, from 1.
+pub fn ntile(a: Int where a > 0) -> Windowed[Int] = Windowed { sql: t"ntile(cast(${a} as integer))" }
+
 /// `numnode`: number of nodes.
 pub fn numnode[A: Arg[V1], V1: Nul[TsQuery, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"numnode(${a.arg()})")
 
@@ -1398,6 +1436,10 @@ pub fn path[A: Arg[V1], V1: Nul[Polygon, Never, N1], N1: Done[Path, Out], Out](a
 
 /// `pclose`: close path.
 pub fn pclose[A: Arg[V1], V1: Nul[Path, Never, N1], N1: Done[Path, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"pclose(${a.arg()})")
+
+/// `percent_rank`: fractional rank within partition.
+/// From 0 to 1.
+pub fn percent_rank() -> Windowed[Float] = Windowed { sql: t"percent_rank()" }
 
 /// `pg.percentile_cont` is of a column of one of these types: `Float`, `Int`, `Decimal`, `Interval`.
 pub trait OfPercentileCont[R] {}
@@ -1537,6 +1579,10 @@ pub fn random() -> db.Expr[Float] = db.expr(t"random()")
 
 /// `random_normal`, since Postgres 16: random value from normal distribution.
 pub fn random_normal[A: Arg[V1], B: Arg[V2], V1: Nul[Float, Never, N1], V2: Nul[Float, N1, N2], N1, N2: Done[Float, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"random_normal(${a.arg()}, ${b.arg()})")
+
+/// `rank`: integer rank with gaps.
+/// The same for equal rows, with gaps after them: 1, 1, 3.
+pub fn rank() -> Windowed[Int] = Windowed { sql: t"rank()" }
 
 /// `regconfigsend`: I/O.
 pub fn regconfigsend[A: Arg[V1], V1: Nul[RegConfig, Never, N1], N1: Done[Bytes, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"regconfigsend(${a.arg()})")
@@ -1682,6 +1728,10 @@ pub fn round[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2:
   let (a, b) = args.args2()
   db.expr(called("round", [a.part(), b.part()], [["", "integer"]]))
 }
+
+/// `row_number`: row number within partition.
+/// From 1, in the order of the window.
+pub fn row_number() -> Windowed[Int] = Windowed { sql: t"row_number()" }
 
 /// `row_security_active`: row security for current context active on table by table name.
 pub fn row_security_active[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[Bool, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"row_security_active(${a.arg()})")

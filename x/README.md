@@ -554,8 +554,7 @@ ayu fmt x/querybuilder
 ```
 
 The first says on its error output what it leaves out, and why: a function of any number of
-arguments, one that gives rows, one of a window (those are written by hand, in
-`querybuilder/pg/window.ayu`), and one with a type the package does not know, above all. The second is
+arguments, one that gives rows, and one with a type the package does not know, above all. The second is
 what CI asks a Postgres of each function: that it is there, for the types Ayu sends, and
 gives the type that is written. That a function may give null for arguments that are not is
 not in the catalogs: the list of those is in `pggen/main.ayu`, found by calling each.

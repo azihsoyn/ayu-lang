@@ -128,7 +128,12 @@ fn a_database_as_ayu() {
     std::fs::create_dir_all(dir.0.join("tables")).unwrap();
     std::fs::create_dir_all(dir.0.join("app/plan")).unwrap();
     std::fs::write(dir.0.join("app/plan/plan.ayu"), PLAN).unwrap();
-    for file in ["pg/statements.ayu", "pg/functions.ayu"] {
+    for file in [
+        "pg/statements.ayu",
+        "pg/functions.ayu",
+        "pg/window.ayu",
+        "pg/operators.ayu",
+    ] {
         std::fs::copy(format!("x/querybuilder/{file}"), dir.0.join(file)).unwrap();
     }
     std::fs::write(

@@ -9827,6 +9827,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             {
                 return self.array_assoc(adt, method, args, span);
             }
+            // `Type.name(...)` of a type without that function: not a value
+            // to call a method on, unless it names a constructor of another
+            // type too, or its own without fields, which is a value (a
+            // newtype's has a field).
+            ExprKind::Method(obj, method, _)
+                if let ExprKind::Ctor(type_name, none) = &obj.kind
+                    && none.is_empty()
+                    && let Some(&adt) = find(&self.g.type_names, &self.decl.package, type_name)
+                    && find(&self.g.ctors, &self.decl.package, type_name).is_none_or(
+                        |&(a, _)| a == adt && self.ctor_arity(type_name).is_some_and(|n| n > 0),
+                    )
+                    && self.assoc_fn(type_name, method).is_none() =>
+            {
+                return self.err(span, format!("type {type_name} has no function '{method}'"));
+            }
             ExprKind::Method(obj, method, args)
                 if let ExprKind::Ctor(type_name, none) = &obj.kind
                     && none.is_empty()

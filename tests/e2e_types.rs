@@ -2698,3 +2698,30 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+/// `Type.name(...)` where the type has no such function says so, of a
+/// struct, an enum or a newtype alike; a constructor without fields
+/// named as its enum is a value.
+#[test]
+fn a_type_without_the_function_says_so() {
+    for (src, want) in [
+        (
+            "struct P { x: Int }\nfn f() -> Int = P.nothing()",
+            "type P has no function 'nothing'",
+        ),
+        (
+            "enum C { R, G }\nfn f() -> Int = C.nothing()",
+            "type C has no function 'nothing'",
+        ),
+        (
+            "newtype U = Int\nfn f() -> Int = U.nothing()",
+            "type U has no function 'nothing'",
+        ),
+    ] {
+        let err = compile_err(src);
+        assert!(err.ends_with(want), "{err}");
+    }
+    let unit =
+        "enum Unit derives Show { Unit }\npub fn main() with Stdio { print(Unit.to_string()) }";
+    assert!(compile(unit).is_ok());
+}

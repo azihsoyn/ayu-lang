@@ -168,6 +168,7 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
       seen = seen.insert("${i}", true)
     }
   }
+  check_template_impls(g, prelude_from)?
   let roots = queue.len()
   var out: Array[((Int, List[Ty]), Checked)] = []
   var k = 0

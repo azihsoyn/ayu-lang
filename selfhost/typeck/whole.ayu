@@ -1,0 +1,84 @@
+// Rules of the program as a whole, checked once its declarations are known
+// and before any body is (`check_health` and `check_newtypes` in
+// `src/typeck.rs`).
+
+import "parser"
+
+// The rules of `@health(ready)` (SPEC §12.9): one function of the main
+// package, `fn() -> Result[(), String]`, with any capabilities, which the
+// host calls for `/readyz`.
+fn check_health(g: Globals) -> Result[(), TypeError] {
+  let want = TyAdt(result_index(), [TyUnit, TyStr].to_list())
+  var first: Option[String] = None
+  for sig in g.sigs {
+    let d = sig.decl
+    let attr = match d.attrs.find(fn(a: parser.Attribute) -> Bool { a.name == "health" }) {
+      Some(a) => a,
+      None => continue,
+    }
+    if d.owner.is_some() || d.package != "" || d.test_name.is_some() {
+      return err(attr.span, "`@health(ready)` goes before a function of the program's main package, not a method or a package's function")
+    }
+    if !d.generics.is_empty() || !d.params.is_empty() || sig.ret != want {
+      return err(attr.span, "the readiness check '${d.name}' must be `fn ${d.name}() -> Result[(), String]`: the host calls it with no arguments, and `Err` says why the program is not ready")
+    }
+    match first {
+      Some(f) => return err(attr.span, "a program has one readiness check, and '${f}' is one already"),
+      None => {},
+    }
+    first = Some(d.name)
+  }
+  Ok(())
+}
+
+// A newtype may not contain itself (`newtype N = Option[N]`): once each
+// newtype is the type it wraps, that type would have no end. An enum can
+// (`enum N { N(Option[N]) }`), since it stays on the heap.
+fn check_newtypes(g: Globals, items: List[parser.Item]) -> Result[(), TypeError] {
+  for it in items {
+    match it {
+      parser.EnumItem(e) if has_attr(e.attrs, " newtype") => {
+        let adt = g.type_names.get_or(e.name, 0)
+        if wraps_itself(g, newtype_wraps(g, adt), adt, [adt].to_list()) {
+          let wraps = show(g.adts, g.caps, e.generics, newtype_wraps(g, adt))
+          let params = if e.generics.is_empty() { "" } else { "[${e.generics.join(", ")}]" }
+          return err(e.span, "newtype '${e.name}' contains itself: as the ${wraps} it wraps, it would have no end; make it an enum, `enum ${e.name}${params} { ${e.name}(${wraps}) }`")
+        }
+      },
+      _ => {},
+    }
+  }
+  Ok(())
+}
+
+// What the newtype `adt` wraps, with its own type parameters in it.
+fn newtype_wraps(g: Globals, adt: Int) -> Ty = match g.adts.get(adt).map(fn(a: AdtDef) -> AdtKind { a.kind }) {
+  Some(KEnum(Cons(v, _))) => v.fields.get(0).unwrap_or(TyUnit),
+  _ => TyUnit,
+}
+
+fn is_newtype(g: Globals, adt: Int) -> Bool = match g.adts.get(adt) {
+  Some(a) => g.facts.get(a.name).map(fn(f: TypeFacts) -> Bool { f.newtype_of }).unwrap_or(false),
+  None => false,
+}
+
+// Whether `t` has `target` in it. Another newtype is what it wraps, with its
+// arguments in their places; one met again on the way (`path`) is reported
+// for itself.
+fn wraps_itself(g: Globals, t: Ty, target: Int, path: List[Int]) -> Bool = match t {
+  TyAdt(a, xs) => {
+    if a == target {
+      true
+    } else if is_newtype(g, a) {
+      if path.contains(a) {
+        false
+      } else {
+        wraps_itself(g, subst(newtype_wraps(g, a), xs), target, path.append(a))
+      }
+    } else {
+      xs.any(fn(x: Ty) -> Bool { wraps_itself(g, x, target, path) })
+    }
+  },
+  TyFn(ps, r, _) => ps.append(r).any(fn(x: Ty) -> Bool { wraps_itself(g, x, target, path) }),
+  _ => false,
+}

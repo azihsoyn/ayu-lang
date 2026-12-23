@@ -770,6 +770,11 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
         }
         let idx = type_names.get_or(d.name, 0)
         adts = adts.set(idx, AdtDef { name: d.name, params: concat_names(d.generics, d.effect_params), kind: KStruct(fields.to_list()) })
+        // Built only where its `where` clause is checked: in its package.
+        match d.invariants {
+          Cons(c, _) if d.public && !has_attr(d.attrs, " opaque") => return err(c.span, "'${d.name}' is public, so other packages build it, where its `where` clause is not checked; make it `pub opaque struct`, or not public"),
+          _ => {},
+        }
       },
       parser.EnumItem(d) => {
         let idx = type_names.get_or(d.name, 0)

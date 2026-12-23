@@ -100,11 +100,11 @@ fn each_line_says_what_it_still_costs() {
             .collect()
     };
     assert_eq!(of("fn up("), ["loop"]);
-    // Of two calls of itself, only the last is a jump; a tail call is none.
+    // Of two calls of itself, only the last is a jump. A tail call is one too.
     assert!(!of("both(if deep").contains(&"loop"));
     assert!(of("both(n - 1, false)").contains(&"loop"));
     assert!(!of("fn both(").contains(&"loop"));
-    assert!(!of("fn total(").contains(&"loop"));
+    assert!(of("fn total(").contains(&"loop"));
     assert_eq!(of("xs.set(i, 1)"), ["check 0 <= index < len()", "copy"]);
     assert!(of("let ys = xs.push(1)").is_empty());
     assert_eq!(of("n: b.n + 1"), ["check +"]);

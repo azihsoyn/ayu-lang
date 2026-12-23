@@ -1,4 +1,14 @@
-//! Functions that build a list front to back, without the stack.
+//! Functions whose last act is their own call, as loops that take no stack.
+//!
+//! ```text
+//! fn sum(xs, acc) = match xs {
+//!   Nil => acc
+//!   Cons(x, rest) => sum(rest, acc + x)
+//! }
+//! ```
+//!
+//! The call is a jump to the start of the function: nothing is left to do
+//! after it. And so is one that a list is built around, front to back:
 //!
 //! ```text
 //! fn map(xs, f) = match xs {
@@ -36,6 +46,9 @@ pub(super) struct ConsLoop<'a> {
     me: usize,
     /// Which locals the next round may be lent (see [`lent`]).
     lent: &'a [bool],
+    /// Whether it builds a value around the call; if not, `head`, `hole` and
+    /// `value` are not used.
+    builds: bool,
     /// The value to return: the first cell.
     head: u32,
     /// The address of the field to fill, or 0 before the first cell.
@@ -50,10 +63,11 @@ pub(super) struct ConsLoop<'a> {
 pub(super) const CONS_LOCALS: u32 = 3;
 
 impl<'a> ConsLoop<'a> {
-    pub(super) fn new(me: usize, lent: &'a [bool], first: u32) -> Self {
+    pub(super) fn new(me: usize, lent: &'a [bool], builds: bool, first: u32) -> Self {
         ConsLoop {
             me,
             lent,
+            builds,
             head: first,
             hole: first + 1,
             value: first + 2,
@@ -63,36 +77,41 @@ impl<'a> ConsLoop<'a> {
 }
 
 /// Whether function `me` is to become a loop: somewhere the last thing it
-/// does is to build a value around its own call. `lent` is what [`lent`]
-/// gives, and `called` are the closures it is compiled for.
-pub(super) fn builds_forward(
+/// does is its own call (`Some(false)`), or to build a value around it
+/// (`Some(true)`). `lent` is what [`lent`] gives, `called` are the closures it
+/// is compiled for, and `unboxed` says that it returns its value without the
+/// cell, in which nothing can be left open.
+pub(super) fn goes_round(
     types: &Types,
     f: &TFunc,
     me: usize,
     lent: &[bool],
     called: &[(u32, u32, usize)],
-) -> bool {
+    unboxed: bool,
+) -> Option<bool> {
     if !f.requires.is_empty()
         || !f.ensures.is_empty()
         || f.closure
         || f.test.is_some()
         || f.import.is_some()
-        || types.is_word(f.ret)
     {
-        return false;
+        return None;
     }
-    let mut found = false;
+    let cells = !unboxed && !types.is_word(f.ret);
     let is_jump = |e: &TExpr| jumps(f, me, lent, called, e);
-    tails(&f.body, &mut |e| found |= opens(e, &is_jump));
-    if !found {
-        // `return Cons(x, f(rest))`.
-        each(&f.body, &mut |e| {
-            if let TExprKind::Return(Some(v)) = &e.kind {
-                tails(v, &mut |e| found |= opens(e, &is_jump));
-            }
-        });
-    }
-    found
+    let (mut round, mut builds) = (false, false);
+    let mut look = |e: &TExpr| {
+        round |= is_jump(e);
+        builds |= cells && opens(e, &is_jump);
+    };
+    tails(&f.body, &mut look);
+    // `return Cons(x, f(rest))`.
+    each(&f.body, &mut |e| {
+        if let TExprKind::Return(Some(v)) = &e.kind {
+            tails(v, &mut look);
+        }
+    });
+    (round || builds).then_some(builds)
 }
 
 fn each<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
@@ -108,6 +127,9 @@ fn tails<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
             tails(then, f);
             tails(els, f);
         }
+        // (Nothing comes after it, and it gives nothing.)
+        TExprKind::If(_, then, None) => tails(then, f),
+        TExprKind::Binary(BinOp::And | BinOp::Or, _, last) => tails(last, f),
         TExprKind::Match { arms, .. } => {
             for a in arms {
                 tails(&a.body, f);
@@ -115,6 +137,14 @@ fn tails<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         }
         _ => f(e),
     }
+}
+
+/// Whether `e` is one of several expressions, or a block's last.
+fn branches(e: &TExpr) -> bool {
+    matches!(
+        e.kind,
+        TExprKind::Block(_, Some(_)) | TExprKind::If(_, _, Some(_)) | TExprKind::Match { .. }
+    )
 }
 
 /// Which locals hold what the caller lent, or a part of it, whatever way
@@ -215,7 +245,7 @@ fn opens(e: &TExpr, is_jump: &dyn Fn(&TExpr) -> bool) -> bool {
 }
 
 impl Ctx<'_> {
-    /// The body of a function that [`builds_forward`]: every way through it
+    /// The body of a function that [`goes_round`]: every way through it
     /// ends in a `return` or a jump to its start.
     pub(super) fn cons_function(
         &self,
@@ -249,8 +279,22 @@ impl Ctx<'_> {
         let f = &self.funcs[at.me];
         let is_jump = |e: &TExpr| jumps(f, at.me, at.lent, self.called, e);
         let mut goes_on = false;
-        tails(e, &mut |t| goes_on |= is_jump(t) || opens(t, &is_jump));
+        tails(e, &mut |t| {
+            goes_on |= is_jump(t) || at.builds && opens(t, &is_jump);
+        });
+        // One that returns without the cell takes every way out apart.
+        let goes_on = goes_on || self.ret_unboxed && branches(e);
         match &e.kind {
+            TExprKind::If(_, then, Some(els)) if goes_on && self.decided(e).is_some() => {
+                self.cons_tail(
+                    s,
+                    if self.decided(e) == Some(true) {
+                        then
+                    } else {
+                        els
+                    },
+                );
+            }
             TExprKind::Block(stmts, Some(t)) if goes_on => self.block(s, stmts, Some(t), true),
             TExprKind::If(cond, then, Some(els)) if goes_on => {
                 self.expr(s, cond);
@@ -261,6 +305,28 @@ impl Ctx<'_> {
                 self.cons_tail(s, els);
                 s.end();
                 self.labels.close(1);
+            }
+            TExprKind::If(cond, then, None) if goes_on => {
+                self.expr(s, cond);
+                s.if_(BlockType::Empty);
+                self.labels.open(1);
+                self.cons_tail(s, then);
+                s.end();
+                self.labels.close(1);
+                self.leave(s);
+            }
+            TExprKind::Binary(op @ (BinOp::And | BinOp::Or), first, last) if goes_on => {
+                self.expr(s, first);
+                if *op == BinOp::Or {
+                    s.i32_eqz();
+                }
+                s.if_(BlockType::Empty);
+                self.labels.open(1);
+                self.cons_tail(s, last);
+                s.end();
+                self.labels.close(1);
+                s.i32_const(i32::from(*op == BinOp::Or));
+                self.leave(s);
             }
             TExprKind::Match { .. } if goes_on => self.match_expr(s, e, None, true),
             TExprKind::Call(_, args) if goes_on => self.cons_jump(s, at, args),
@@ -282,18 +348,35 @@ impl Ctx<'_> {
                 self.cons_tail(s, fields.last().expect("a field"));
             }
             // It does not come back: a `return`, a failure.
-            _ if self.vt(e.ty).is_none() => self.expr(s, e),
-            _ => {
+            _ if e.ty == Types::NEVER => self.expr(s, e),
+            _ if at.builds => {
                 self.expr(s, e);
                 s.local_set(at.value);
                 self.cons_fill(s, at);
-                self.drop_owners(s);
-                self.log_leave(s);
-                self.trace_point(s, false);
-                s.local_get(at.head).return_();
+                s.local_get(at.head);
+                self.leave(s);
+            }
+            _ if self.ret_unboxed => {
+                let out = Ctx {
+                    cons: None,
+                    ..*self
+                };
+                out.tail(s, e);
+            }
+            _ => {
+                self.expr(s, e);
+                self.leave(s);
             }
         }
         s.unreachable();
+    }
+
+    /// Returns what is on the stack.
+    fn leave(&self, s: &mut InstructionSink<'_>) {
+        self.drop_owners(s);
+        self.log_leave(s);
+        self.trace_point(s, false);
+        s.return_();
     }
 
     /// Puts the value in the empty field, or makes it the first.

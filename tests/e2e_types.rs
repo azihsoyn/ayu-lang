@@ -2750,3 +2750,24 @@ fn a_type_without_the_function_says_so() {
         "enum Unit derives Show { Unit }\npub fn main() with Stdio { print(Unit.to_string()) }";
     assert!(compile(unit).is_ok());
 }
+
+/// A `to_string` that takes more than `self` is not what text uses: text
+/// says so, and `assert_eq` shows no values by it. Both had called it
+/// with `self` alone, and the compiler crashed.
+#[test]
+fn a_to_string_with_arguments_is_not_shown() {
+    let p = "struct P { x: Int }
+impl P {
+  pub fn to_string(self, n: Int) -> String = \"p${n}\"
+}
+";
+    let err = compile_err(&format!("{p}fn f(p: P) -> String = \"${{p}}\""));
+    assert!(
+        err.ends_with("cannot turn a P into text: its to_string takes 1 argument(s) besides self; text uses `fn to_string(self) -> String`"),
+        "{err}"
+    );
+    let tested = format!(
+        "{p}impl Eq for P {{\n  fn eq(self, other: P) -> Bool = true\n}}\ntest \"t\" {{\n  assert_eq(P {{ x: 1 }}, P {{ x: 2 }})\n}}"
+    );
+    assert!(compile(&tested).is_ok());
+}

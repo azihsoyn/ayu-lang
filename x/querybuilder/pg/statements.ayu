@@ -320,6 +320,59 @@ impl[D] db.Source[D] for Sample[D] {
   fn source(self) -> db.Sql = self.source
 }
 
+/// The rows of a function as a table: `pg.unnest(p.tags).as("tag")`, whose one column is
+/// `tag.value`.
+pub struct RowsOf[D, V] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// What each row is.
+  value: db.Expr[V]
+}
+
+/// The rows of a function as a table, with the place of each.
+pub struct Numbered[D, V] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// What each row is.
+  value: db.Expr[V]
+  /// Which row it is, from 1.
+  ordinality: db.Expr[Int]
+}
+
+/// A function that gives rows, such as `generate_series` and `unnest`. In a `select` each
+/// row is a row of the query, and by `as` they are a table, as in SQL.
+pub trait GivesRows[D, V] {
+  /// Its rows as a table, which a statement calls `alias`. In a `join` it may name the tables
+  /// before it: `from(p).cross_join(pg.unnest(p.tags).as("tag"))` is each tag of each product.
+  fn as(self, alias: String) -> RowsOf[D, V]
+  /// `with ordinality`: as `as`, with which row each is.
+  fn as_with_ordinality(self, alias: String) -> Numbered[D, V]
+}
+
+impl[D, V] GivesRows[D, V] for db.Expr[V] {
+  fn as(self, alias: String) -> RowsOf[D, V] = RowsOf {
+    called: t"${self.sql()} as ${db.ident(alias)} (${db.ident("value")})", of: [], value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+  }
+  fn as_with_ordinality(self, alias: String) -> Numbered[D, V] = Numbered {
+    called: t"${self.sql()} with ordinality as ${db.ident(alias)} (${db.ident("value")}, ${db.ident("ordinality")})",
+    of: [],
+    value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+    ordinality: db.expr(t"${db.ident(alias)}.${db.ident("ordinality")}"),
+  }
+}
+
+impl[D, V] db.Source[D] for RowsOf[D, V] {
+  fn source(self) -> db.Sql = self.called
+}
+
+impl[D, V] db.Source[D] for Numbered[D, V] {
+  fn source(self) -> db.Sql = self.called
+}
+
 /// `exists`: the query has a row. Its conditions may name the tables of the
 /// query it is in: `o.customer_id.same(c.id)`.
 pub fn exists[D, T](of: Query[D, T]) -> db.Expr[Bool] = db.expr(t"exists (${of.sql()})")

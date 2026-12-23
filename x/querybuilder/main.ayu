@@ -858,3 +858,22 @@ test "words that are seldom needed" {
   assert_eq(written(p.tags.element(1).sql()), "(p.tags)[cast($1 as integer)] [1]")
   assert_eq(written(o.note.collate("C").sql()), "(o.note collate C)")
 }
+
+test "functions that give rows, and those of any arguments" {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let tag = pg.unnest(p.tags).as("tag")
+  let tags: pg.Query[db.Main, (Int, String)] = pg.select((p.id, tag.value)).from(p).cross_join(tag)
+  assert_eq(written(tags.sql()).split(" from ").get(1), Some("products as p cross join unnest(p.tags) as tag (value)"))
+  let nth = pg.unnest(p.tags).as_with_ordinality("nth")
+  let first: pg.Query[db.Main, String] = pg.select(nth.value).from(p).join(nth, nth.ordinality.eq(1))
+  assert_eq(written(first.sql()).split(" from ").get(1), Some("products as p join unnest(p.tags) with ordinality as nth (value, ordinality) on nth.ordinality = $1 [1]"))
+  let each = pg.jsonb_each_text(p.data).as("each")
+  let fields: pg.Query[db.Main, (String, Option[String])] = pg.select((each.key, each.value)).from(p).cross_join(each)
+  assert_eq(written(fields.sql()), "select each.key as c0, each.value as c1 from products as p cross join jsonb_each_text(p.data) as each")
+  let made = pg.jsonb_build_object((("id", o.id), ("note", o.note)))
+  assert_eq(written(made.sql()), "jsonb_build_object(cast($1 as text), o.id, cast($2 as text), o.note) ['id', 'note']")
+  assert_eq(written(pg.jsonb_build_object(()).sql()) + " " + written(pg.format("a", ()).sql()) + " " + written(pg.format("%s", o.id).sql()), "jsonb_build_object() format($1) ['a'] format($1, o.id) ['%s']")
+  assert_eq(written(pg.jsonb_object_agg(o.id, o.note).sql()), "jsonb_object_agg(o.id, o.note)")
+  assert_eq(written(pg.array_agg(o.total).order_by(o.id.desc()).sql()), "array_agg(o.total order by o.id desc)")
+  assert_eq(written(o.total.divided_by(2).sql()), "(o.total / cast($1 as bigint)) [2]")
+}

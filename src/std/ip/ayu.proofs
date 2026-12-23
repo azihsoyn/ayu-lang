@@ -1,7 +1,7 @@
 # The checks of std/ip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "78ecd966bb7ae521"
+hash = "0681c317b120e1d5"
 prelude = [
   "Array.eq",
   "Bool.hash",
@@ -21,6 +21,7 @@ prelude = [
   "option_is_some",
   "option_unwrap_or",
   "result_map",
+  "string_to_int",
 ]
 proved = [
   { fn = "std/ip.prefix", kind = "overflow", nth = 0, check = "+" },

@@ -1110,7 +1110,8 @@ fn keys_by[T](xs: Array[T], key: fn(T, Int) -> String) -> Array[String] {
 }
 
 /// Draws a loop's elements.
-pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape: String, values: fn(T) -> String) with Dom {
+pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, at: String, shape_of: fn(T) -> String, values: fn(T) -> String) with Dom {
+  let shape = shape_in(xs, shape_of)
   var batch: Array[String] = []
   var i = 0
   for x in xs {
@@ -1120,6 +1121,16 @@ pub fn g_rows[T](xs: Array[T], key: fn(T, Int) -> String, draw: fn(T, String, St
   }
   g_flush(batch, shape)
 }
+
+// The shape of a loop's elements, which is one for all of them.
+fn shape_in[T](xs: Array[T], shape_of: fn(T) -> String) -> String = match xs.get(0) {
+  Some(x) => shape_of(x)
+  None => ""
+}
+
+/// A shape put together from `pieces`: none where one of them is empty, a
+/// part's page that has no one shape.
+pub fn g_shaped(pieces: Array[String]) -> String = if pieces.contains("") { "" } else { pieces.join("") }
 
 // Draws a loop's element at `at`, or adds its values to `batch`, where the
 // elements have one shape and its values are texts (see `Part.template`).
@@ -1141,7 +1152,7 @@ fn one_row[T](batch: Array[String], x: T, k: String, draw: fn(T, String, String)
 /// element is as it was; `alone`, that a key reads its element alone;
 /// `touched`, whether an element is drawn otherwise where they are not;
 /// `gone` drops what the parts in the elements lost kept.
-pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape: String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom {
+pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) -> String, key1: fn(T, Int) -> String, draw: fn(T, String, String) with Dom, fix: fn(T, T, String, String, String, Int) with Dom, at: String, parent: String, alone: Bool, touched: fn(T) -> Bool, shape_of: fn(T) -> String, values: fn(T) -> String, gone: fn(String, Array[Int], Array[String]) with Dom) with Dom {
   if g_same(a, b) && (same || alone) {
     if !same {
       var i = 0
@@ -1171,6 +1182,7 @@ pub fn g_rows_patch[T](a: Array[T], b: Array[T], same: Bool, key0: fn(T, Int) ->
   }
   if g_moved(from, k0.len()) && g_order(parent, from, k0.len(), k1) {
     gone(at, from, k0)
+    let shape = shape_in(b, shape_of)
     var batch: Array[String] = []
     j = 0
     for o in from {
@@ -1226,6 +1238,19 @@ pub fn g_row_of[T](xs: Array[T], key: fn(T, Int) -> String, segs: Array[String])
     i = i + 1
   }
   None
+}
+
+/// `g_row_of`, of a loop whose elements are parts: `all` is the list that
+/// holds them, and `k` gives an element's key there. Where two elements of
+/// it have the key, an event of either changes nothing, and the console says
+/// so.
+pub fn g_row_in[T, K: html.KeyValue + Eq](xs: Array[T], key: fn(T, Int) -> String, segs: Array[String], all: Array[T], k: fn(T) -> K) -> Option[T] with Dom {
+  let found = g_row_of(xs, key, segs)?
+  if html.row_place(all, k, k(found)).is_none() {
+    dom_emit("twice", key_of(k(found)))
+    return None
+  }
+  Some(found)
 }
 
 // ------------------------------------------------------------ trials

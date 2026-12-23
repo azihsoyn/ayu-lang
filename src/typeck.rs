@@ -4833,6 +4833,50 @@ enum PlaceStep {
     Field(String),
     /// A variant's field: which, and of how many.
     Case(String, usize, usize),
+    /// The element of an array with the key that the variable `?k{n}` holds:
+    /// the element's name in its loop, its key there, and `n`.
+    Row(String, Expr, usize),
+}
+
+/// What the variable of a `$for` over a page's elements is taken from, for
+/// [`FnChecker::place_of`]: the list that holds the elements, where it can be
+/// told ([`crate::rows::source`]), and the function that gives one's key.
+fn row_of(list: &Expr, body: &Expr, whole: &Expr, span: Span) -> Expr {
+    let mut xs = Vec::new();
+    if let ExprKind::Lambda {
+        params, body: page, ..
+    } = &body.kind
+        && let ExprKind::Call(k, given) = &page.kind
+        && k == "std/html.keyed"
+    {
+        xs.extend(crate::rows::source(list, whole));
+        xs.push(Expr {
+            kind: ExprKind::Lambda {
+                params: params.clone(),
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(given[0].clone()),
+            },
+            span,
+        });
+    }
+    Expr {
+        kind: ExprKind::Call("?row".into(), xs),
+        span,
+    }
+}
+
+/// `?k0`, the key a step to an element is by, and the function that gives an
+/// element's.
+fn row_key(name: &str, key: &Expr, n: usize, span: Span) -> (Expr, Expr) {
+    let ex = |kind| Expr { kind, span };
+    let of = ex(ExprKind::Lambda {
+        params: vec![(name.to_string(), None, span)],
+        ret: None,
+        effects: Vec::new(),
+        body: Box::new(key.clone()),
+    });
+    (of, ex(ExprKind::Var(format!("?k{n}"))))
 }
 
 /// A variant's fields by names of their own, as a pattern and as values.
@@ -4848,6 +4892,21 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
         return new;
     };
     match step {
+        PlaceStep::Row(name, key, n) => {
+            let (of, k) = row_key(name, key, *n, span);
+            let row = format!("?r{n}");
+            let put = put_at(ex(ExprKind::Var(row.clone())), rest, new, span);
+            let put = ex(ExprKind::Lambda {
+                params: vec![(row, None, span)],
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(put),
+            });
+            ex(ExprKind::Call(
+                "std/html.row_put".into(),
+                vec![from, of, k, put],
+            ))
+        }
         PlaceStep::Field(f) => {
             let inner = ex(ExprKind::Field(Box::new(from.clone()), f.clone()));
             let inner = put_at(inner, rest, new, span);
@@ -4903,6 +4962,29 @@ fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
         return ex(ExprKind::Ctor("Some".into(), vec![from]));
     };
     match step {
+        PlaceStep::Row(name, key, n) => {
+            let (of, k) = row_key(name, key, *n, span);
+            let row = format!("?r{n}");
+            let arm = |pat: Pattern, body: Expr| Arm {
+                pat,
+                guard: None,
+                body,
+                span,
+            };
+            let there = pat(PatternKind::Bind(row.clone()));
+            let arms = vec![
+                arm(
+                    pat(PatternKind::Ctor("Some".into(), vec![there])),
+                    get_at(ex(ExprKind::Var(row)), rest, span),
+                ),
+                arm(
+                    pat(PatternKind::Wild),
+                    ex(ExprKind::Ctor("None".into(), Vec::new())),
+                ),
+            ];
+            let found = ex(ExprKind::Call("std/html.row_at".into(), vec![from, of, k]));
+            ex(ExprKind::Match(Box::new(found), arms))
+        }
         PlaceStep::Field(f) => get_at(ex(ExprKind::Field(Box::new(from), f.clone())), rest, span),
         PlaceStep::Case(ctor, i, n) => {
             let names = case_names(*n, rest.len());
@@ -4939,16 +5021,42 @@ fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
 }
 
 /// The name of the place at the end of `steps`, as an answer's way back
-/// is told apart by: its fields and variants, `rows/Draft`.
-fn place_name(steps: &[PlaceStep]) -> String {
-    steps
-        .iter()
-        .map(|s| match s {
-            PlaceStep::Field(f) => f.clone(),
-            PlaceStep::Case(c, i, _) => format!("{c}.{i}"),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+/// is told apart by: its fields, variants and keys, `rows/7/Draft.0`.
+fn place_name(steps: &[PlaceStep], span: Span) -> Expr {
+    let ex = |kind| Expr { kind, span };
+    let add = |a: Expr, b: Expr| {
+        ex(ExprKind::Binary(
+            crate::ast::BinOp::Add,
+            Box::new(a),
+            Box::new(b),
+        ))
+    };
+    let mut out: Option<Expr> = None;
+    let mut text = String::new();
+    for (i, s) in steps.iter().enumerate() {
+        if i > 0 {
+            text.push('/');
+        }
+        match s {
+            PlaceStep::Field(f) => text.push_str(f),
+            PlaceStep::Case(c, i, _) => text.push_str(&format!("{c}.{i}")),
+            PlaceStep::Row(_, _, n) => {
+                let before = ex(ExprKind::Str(std::mem::take(&mut text)));
+                let before = match out {
+                    Some(o) => add(o, before),
+                    None => before,
+                };
+                let key = ex(ExprKind::Var(format!("?k{n}")));
+                let key = ex(ExprKind::Call("std/html.key_text_of".into(), vec![key]));
+                out = Some(add(before, key));
+            }
+        }
+    }
+    let last = ex(ExprKind::Str(text));
+    match out {
+        Some(o) => add(o, last),
+        None => last,
+    }
 }
 
 struct FnChecker<'g, 'a> {
@@ -6187,9 +6295,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 steps.push(PlaceStep::Field(field.clone()));
                 Some((i, steps))
             }
+            // (What `src/parts.rs` writes, to find what a row listens to: the
+            // list that holds the row, and its key.)
+            ExprKind::Call(f, xs) if f == "std/browser.g_row_in" && xs.len() == 5 => {
+                let ExprKind::Lambda { params, body, .. } = &xs[4].kind else {
+                    return None;
+                };
+                self.place_of_row(&params[0].0, &xs[3], body, elems)
+            }
+            ExprKind::Call(f, xs) if f == "?row" => {
+                let [list, of] = xs.as_slice() else {
+                    return None;
+                };
+                let ExprKind::Lambda { params, body, .. } = &of.kind else {
+                    return None;
+                };
+                self.place_of_row(&params[0].0, list, body, elems)
+            }
             ExprKind::Var(name) => {
                 let from = self.taken_from.iter().rev().find(|(n, _)| n == name);
-                if let Some((_, (of, ctor, i, n))) = from.cloned() {
+                if let Some((_, (mut of, ctor, i, n))) = from.cloned() {
+                    while let ExprKind::Block(b) = &mut of.kind
+                        && b.stmts.is_empty()
+                        && let Some(tail) = b.tail.take()
+                    {
+                        of = *tail;
+                    }
+                    if matches!(&of.kind, ExprKind::Call(..)) {
+                        return self.place_of(&of, elems);
+                    }
                     let (at, mut steps) = self.place_of(&of, elems)?;
                     steps.push(PlaceStep::Case(ctor, i, n));
                     return Some((at, steps));
@@ -6203,6 +6337,69 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The way to the element `name` of `list`, whose key is `key`.
+    fn place_of_row(
+        &mut self,
+        name: &str,
+        list: &Expr,
+        key: &Expr,
+        elems: &[Ty],
+    ) -> Option<(usize, Vec<PlaceStep>)> {
+        let ty = self.expr(list).ok()?.ty;
+        let ty = self.zonk(ty);
+        if !matches!(self.types.kind(ty), TyKind::Adt(ARRAY, _)) {
+            return None;
+        }
+        let (i, mut steps) = self.place_of(list, elems)?;
+        // (A list that is no part of the page's value has no way to it.)
+        if steps.is_empty() {
+            return None;
+        }
+        steps.push(PlaceStep::Row(name.to_string(), key.clone(), steps.len()));
+        Some((i, steps))
+    }
+
+    /// Says why a part in a row, `arg`, cannot be put back, where it is one:
+    /// its page gives the part's own next value, and `obj` is the row or in it.
+    fn row_without_way(
+        &mut self,
+        obj: &Expr,
+        arg: &Expr,
+        elems: &[Ty],
+        span: Span,
+    ) -> Result<(), CompileError> {
+        let mut root = obj;
+        while let ExprKind::Field(of, _) = &root.kind {
+            root = of;
+        }
+        let ExprKind::Var(name) = &root.kind else {
+            return Ok(());
+        };
+        let from = self.taken_from.iter().rev().find(|(n, _)| n == name);
+        let keyed = match from.map(|(_, (of, ..))| &of.kind) {
+            Some(ExprKind::Call(f, xs)) if f == "?row" => !xs.is_empty(),
+            _ => return Ok(()),
+        };
+        let part = self.expr(obj)?.ty;
+        let part = self.zonk(part);
+        let page = self.expr(arg)?.ty;
+        let Some(m) = self.html_message(page, "Html") else {
+            return Ok(());
+        };
+        if self.elements_of(m)[0] != part || elems.contains(&part) {
+            return Ok(());
+        }
+        let t = self.name(part);
+        self.err(
+            span,
+            if keyed {
+                format!("this part gives the next {t}, and the list of this `$for` does not say where that is put back: loop over a list in the page's value (`self.rows`), or what `filter`, `sort_by`, `sort`, `reverse`, `take`, `skip` and `window` give of one")
+            } else {
+                format!("this part gives the next {t}, which is put back by its key: write one, as in `$for {name} in ... key {name}.id`")
+            },
+        )
     }
 
     /// Markup's `${p.confirm.view(...)}` in a page of `p`, where `confirm` is
@@ -6275,6 +6472,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return Ok(None);
         };
         let Some((root, steps)) = self.place_of(obj, &elems) else {
+            self.row_without_way(obj, arg, &elems, span)?;
             return Ok(None);
         };
         if steps.is_empty() {
@@ -6376,7 +6574,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let placed = if places.len() == 1 {
             let (at, steps) = &places[0];
             let get = lambda(&["?s"], get_at(elem("?s", *at), steps, span));
-            let at = ex(ExprKind::Str(place_name(steps)));
+            let at = place_name(steps, span);
             call(
                 "std/html.placed_at",
                 vec![whole, var("?part"), get, set(0), at],
@@ -6384,7 +6582,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         } else {
             call("std/html.placed", vec![whole, var("?part"), set(0)])
         };
-        Ok(Some(self.with_part(value, &hole(placed))?))
+        // The keys of the rows on the way, as they are now.
+        let keys: Vec<Stmt> = places
+            .iter()
+            .flat_map(|(_, steps)| steps)
+            .filter_map(|s| match s {
+                PlaceStep::Row(_, key, n) => Some(Stmt::Let {
+                    name: format!("?k{n}"),
+                    mutable: false,
+                    ty: None,
+                    value: key.clone(),
+                    span,
+                }),
+                _ => None,
+            })
+            .collect();
+        let mut put = hole(placed);
+        if !keys.is_empty() {
+            put = ex(ExprKind::Block(Block {
+                stmts: keys,
+                tail: Some(Box::new(put)),
+                span,
+            }));
+        }
+        Ok(Some(self.with_part(value, &put)?))
     }
 
     /// `${browser.every(1000, Clock.tick)}` in a page: what it hears makes the
@@ -9950,6 +10171,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     kind: ExprKind::Call("std/browser.debounce_as".into(), args),
                     span,
                 });
+            }
+            // The variable of a `$for`, for a part in its body.
+            ExprKind::Call(name, args)
+                if name == "std/html.each"
+                    && let [list, body] = args.as_slice()
+                    && let ExprKind::Lambda { params, .. } = &body.kind
+                    && self.taken_from.last().is_none_or(|(_, (of, ..))| {
+                        !matches!(&of.kind, ExprKind::Call(f, _) if f == "?row") || of.span != span
+                    }) =>
+            {
+                let row = row_of(list, body, &self.decl.body, span);
+                let from = (row, "Some".to_string(), 0, 1);
+                self.taken_from.push((params[0].0.clone(), from));
+                let each = self.expr(e);
+                self.taken_from.pop();
+                return each;
             }
             // (See `place_tails`.)
             ExprKind::Call(name, args) if name == "?placed" => {

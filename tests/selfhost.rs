@@ -1285,26 +1285,29 @@ fn declarations_agree_with_packages() {
 /// The bodies of the main package's functions as the Rust type checker
 /// checks them (`typeck::bodies`), or the error that comes before them.
 fn rust_bodies(path: &Path, stage: &str) -> String {
-    let mut program = match ayu::package::load(path, &mut Vec::new()) {
-        Ok(program) => program,
-        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
-    };
-    let typed = ayu::prepare(&mut program).and_then(|()| {
-        ayu::lower_cases(&mut program)?;
-        ayu::lower_for_tests(&mut program);
-        match stage {
-            "instances" => ayu::typeck::instances(&program),
-            "linked" => ayu::typeck::linked(&program),
-            "built" => ayu::typeck::built(&program),
-            "counted" => ayu::typeck::counted(&program),
-            "ranges" => ayu::typeck::ranges(&program),
-            _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
+    // (On the stack the `ayu` command gives it.)
+    ayu::on_compiler_stack(|| {
+        let mut program = match ayu::package::load(path, &mut Vec::new()) {
+            Ok(program) => program,
+            Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+        };
+        let typed = ayu::prepare(&mut program).and_then(|()| {
+            ayu::lower_cases(&mut program)?;
+            ayu::lower_for_tests(&mut program);
+            match stage {
+                "instances" => ayu::typeck::instances(&program),
+                "linked" => ayu::typeck::linked(&program),
+                "built" => ayu::typeck::built(&program),
+                "counted" => ayu::typeck::counted(&program),
+                "ranges" => ayu::typeck::ranges(&program),
+                _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
+            }
+        });
+        match typed {
+            Ok(text) => text,
+            Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
         }
-    });
-    match typed {
-        Ok(text) => text,
-        Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
-    }
+    })
 }
 
 /// Compares the bodies of every function that `selfhost/typeck` checks, and
@@ -1877,6 +1880,95 @@ fn bodies_agree_on_edge_cases() {
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(row: Row) -> Row with Dom = [1, 2].fold(row, fn(r: Row, _n: Int) -> Row with Dom { r.save() })",
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn each[T](xs: Array[T], f: fn(T) -> T with Dom) -> Array[T] with Dom = xs.map(f)\nfn f(rows: Array[Row]) -> Array[Row] with Dom = each(rows, Row.save)",
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(rows: Array[Row]) -> Array[Row] with Dom {\n  browser.focus(\"a\")\n  rows.map(fn(r: Row) -> Row { r })\n}",
+        // a part in a list's row is put back by its key
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { ${r.view()} }</ul>"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { <li>${r.mark.view()}${match r.mode { Marked(m) => m.view(), Shown => html.text("") }}</li> }</ul>"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] {
+  let hits = t.rows.filter(fn(r: Row) -> Bool { r.id > 1 })
+  let shown = hits.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }).take(3)
+  <ul>$for r in shown key r.id { <li>${r.view()}</li> }</ul>
+}"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { groups: Array[Group] }
+fn view(t: Table) -> html.Html[Table] = <div>$for g in t.groups key g.id { <ul>$for r in g.rows key r.id { <li>${r.view()}</li> }</ul> }</div>"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows { ${r.view()} }</ul>"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows.map(fn(r: Row) -> Row { r }) key r.id { ${r.view()} }</ul>"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: Array[Row] }
+fn view(t: Table) -> html.Html[Table] {
+  var shown = t.rows
+  shown = shown.take(1)
+  <ul>$for r in shown key r.id { ${r.view()} }</ul>
+}"##,
+        r##"import "std/browser"
+import "std/html"
+struct Mark derives With { on: Bool }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+enum Mode { Shown, Marked(Mark) }
+struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+struct Group derives With { id: String, rows: Array[Row] }
+struct Table derives With { rows: List[Row] }
+fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { ${r.view()} }</ul>"##,
         // errors and `?`
         "fn f(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }\nfn g(n: Int) -> Result[Int, String] { let x = f(n)?\n Ok(x + f(x)?) }",
         "fn f(o: Option[Int]) -> Option[Int] = Some(o? + 1)",

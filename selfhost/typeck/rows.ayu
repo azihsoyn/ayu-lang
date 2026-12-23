@@ -1,0 +1,69 @@
+// Where the elements a page's `$for` goes over come from (src/rows.rs): a part
+// in a row is put back in the list that holds it, which may not be the one
+// that is shown.
+
+import "parser"
+
+// The methods of an array whose elements are the array's own.
+fn keeps(method: String) -> Bool = ["filter", "reverse", "skip", "sort", "sort_by", "take", "window"].contains(method)
+
+// The list that holds the elements of `list`, as a way from a variable
+// through fields (`self.rows`), seen through the `let`s of `body` and the
+// methods that only choose or order elements. `None` where it is worked out
+// in another way.
+fn row_source(list: parser.Expr, body: parser.Expr) -> Option[parser.Expr] = held_by(list, lets_in(body, Nil), 0)
+
+// Each `let` of a function, and its value; none for a `var`.
+fn lets_in(e: parser.Expr, found: List[(String, Option[parser.Expr])]) -> List[(String, Option[parser.Expr])] {
+  let of_block = fn(b: parser.Block) -> List[(String, Option[parser.Expr])] {
+    b.stmts.fold(found, fn(all: List[(String, Option[parser.Expr])], s: parser.Stmt) -> List[(String, Option[parser.Expr])] {
+      match s {
+        parser.SLet(l) => Cons((l.name, if l.mutable { None } else { Some(l.value) }), all),
+        _ => all,
+      }
+    })
+  }
+  let here = match e.kind {
+    parser.EBlock(b) => of_block(b),
+    parser.EIf(_, b, _) => of_block(b),
+    parser.EWhile(_, _, b) => of_block(b),
+    parser.EFor(_, _, b) => of_block(b),
+    _ => found,
+  }
+  children(e).fold(here, fn(all: List[(String, Option[parser.Expr])], c: parser.Expr) -> List[(String, Option[parser.Expr])] { lets_in(c, all) })
+}
+
+fn held_by(e: parser.Expr, lets: List[(String, Option[parser.Expr])], depth: Int) -> Option[parser.Expr] {
+  // (`let xs = xs.filter(...)`, of a parameter `xs`, would go round.)
+  if depth > 32 {
+    return None
+  }
+  match e.kind {
+    parser.EVar(n) => match lets.filter(fn(l: (String, Option[parser.Expr])) -> Bool { l.0 == n }) {
+      Nil => Some(e),
+      Cons((_, Some(value)), Nil) => held_by(value, lets, depth + 1),
+      _ => None,
+    },
+    parser.EField(of, name) => held_by(of, lets, depth + 1).map(fn(x: parser.Expr) -> parser.Expr { at(parser.EField(x, name), e.span) }),
+    parser.EMethod(of, m, _) if keeps(m) => held_by(of, lets, depth + 1),
+    parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+      Some(x) => held_by(x, lets, depth + 1),
+      None => None,
+    },
+    _ => None,
+  }
+}
+
+// What the variable of a `$for` is taken from, for `way_to`: the list that
+// holds the elements, where it can be told, and the function that gives one's
+// key.
+fn row_from(list: parser.Expr, each: parser.Expr, whole: parser.Expr, s: parser.Span) -> parser.Expr {
+  let known = match each.kind {
+    parser.ELambda(params, _, _, page) => match page.kind {
+      parser.ECall("std/html.keyed", Cons(key, _)) => cat(opt_list(row_source(list, whole)), Cons(at(parser.ELambda(params, None, Nil, key), s), Nil)),
+      _ => Nil,
+    },
+    _ => Nil,
+  }
+  at(parser.ECall("?row", known), s)
+}

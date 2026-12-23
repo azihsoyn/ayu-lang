@@ -325,6 +325,21 @@ fn mistakes_do_not_compile() {
             "found Result[Array[Option[String]], std/db.Error]",
         ),
         (
+            "a condition of an insert that does nothing",
+            changes(
+                "pg.insert(o).values([[o.total.to(1)]]).on_conflict(o.id).do_nothing().where(o.id.eq(1))",
+            ),
+            "has no method 'where'",
+        ),
+        (
+            "a text compared with a number's column",
+            of(
+                "Array[Int]",
+                "pg.select(o.id).from(o).join(c, c.plan.lt_expr(o.total)).rows(pool)",
+            ),
+            "type mismatch: expected std/db.Expr[String], found std/db.Expr[Int]",
+        ),
+        (
             "a table of another database for each row",
             of(
                 "Array[Int]",
@@ -544,6 +559,8 @@ fn statements_run_by_postgres() {
             "json \"pro\" none none, text pro none none, last 2 none none, named 0 none \"zero\" none, at 0 none none \"plan\"",
             "pro [1] [1] [1], a key [1, 2, 3], from the other [1]",
             "tags all [1] [] [1, 2, 3], within [2, 3], any [1, 2] [], sizes [1]",
+            "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
+            "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
             "by others: noted [(3, Some(\"pro\"), 1)], counted 4 [(1, 3), (2, 3), (3, 3), (4, 1)], nothing [], deleted 1 and 3",
             "undone true, orders 4",
@@ -669,6 +686,30 @@ fn windows(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("of all and over 10 ${counts}, over 10 so far ${so_far}")
   let every = by_one.rows_between(pg.unbounded_preceding(), pg.unbounded_following())
   print("but this row ${sum(every.exclude_current_row())?}, but its equals too ${sum(every.exclude_group())?}, but its equals ${sum(every.exclude_ties())?}, no frame said ${sum(by_one.exclude_ties())?}, but none ${sum(every.exclude_no_others())?}")
+  Ok(())
+}
+
+fn some_conflicts(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  // `sizes` is null for the rows in use, among which `tags` is one row's.
+  let (p, new) = (Product.as("p"), Product.as("excluded"))
+  let _ = pool.run(t"create unique index on ayu_qb_products (id, tags) where sizes is null")?
+  let put = fn(id: Int, more: String) -> pg.Inserting[db.Main] { pg.insert(p).columns((p.id, p.data, p.tags)).select(pg.select((pg.value(id), pg.to_jsonb(pg.value(more)), p.tags)).from(p).where(p.id.eq(2))) }
+  let text = p.data.to_expr(new.data)
+  // By the primary key: a change only where the new one comes after.
+  let older = put(2, "a").on_conflict(p.id).do_update([text]).where(new.id.gt_expr(p.id)).returning(p.id).rows(pool)?
+  let same = put(2, "b").on_conflict(p.id).do_update([text]).where(new.id.ge_expr(p.id)).returning((p.id, p.data)).rows(pool)?
+  let none = put(2, "c").on_conflict(p.id).do_update([text]).where(p.id.ne(2)).run(pool)?
+  print("some conflicts: ${older}, ${same.map(fn((id, data)) -> String { "${id}=${json.write(data)}" })}, ${none}")
+  // By the index of some rows.
+  let of = put(2, "d").on_conflict((p.id, p.tags))
+  let refused = of.do_nothing().run(pool).is_err()
+  let kept = of.where(p.sizes.is_null()).do_nothing().run(pool)?
+  let changed = of.where(p.sizes.is_null()).do_update([text]).run(pool)?
+  // The condition of this one has a value, which is a parameter here.
+  let _ = pool.run(t"create unique index on ayu_qb_products (tags) where id = 2")?
+  let valued = put(2, "e").on_conflict(p.tags).where(p.id.eq(2)).do_nothing().run(pool)
+  let another = put(2, "e").on_conflict(p.tags).where(p.id.eq(3)).do_nothing().run(pool).is_err()
+  print("by an index of some: refused ${refused}, nothing ${kept}, changed ${changed}, with a value ${valued}, another ${another}")
   Ok(())
 }
 
@@ -933,6 +974,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   windows(pool)?
   operators(pool)?
   json_and_arrays(pool)?
+  some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?
   trees(pool)?

@@ -238,6 +238,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `select`, `select_distinct`, `from`, `join`, `left_join`, `right_join`, `full_join`, `cross_join`, `where`, `group_by`, `having`, `order_by`, `limit`, `offset` | as in SQL. `where` and `having` add a condition, `order_by` and `group_by` a column |
 | `.rows(pool)`, `.one(pool)`, `.maybe(pool)`, `.total(pool)` | run it, on a `db.Pool` or in a transaction on a `db.Tx`; `total` is how many rows there are without the page. `.sql()` is the statement, a `db.Sql` |
 | `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `in` | a column and a value, always a parameter. `eq(None)` is `is null`; `in([])` is no row |
+| `ne_expr`, `lt_expr`, `le_expr`, `gt_expr`, `ge_expr` | `<>`, `<`... of two columns, as `same` is their `=`: `c.updated_at.lt_expr(new.updated_at)` |
 | `same`, `is_null`, `is_not_null`, `and`, `or`, `db.not(...)` | a column and a column; conditions |
 | `like`, `starts_with`, `lower` | text, also a `PII`. What a person typed stands for itself in a pattern by `db.like_exact`: `c.email.like("%" + db.like_exact(typed) + "%")`; `starts_with` does so by itself |
 | `between`, `ilike`, `is_distinct_from`, `is_not_distinct_from` | `o.total.between(10, 20)`, of numbers, texts, dates and times; `ilike` is `like` in any case; to be distinct is `<>` where a null is a value like the others |
@@ -478,6 +479,17 @@ pg.insert(c)
 The key is a column or a tuple of them, `on_conflict((c.tenant_id, c.email))`. That the
 database has a unique index of it is the database's to say.
 
+A condition stands where SQL has it. After the key it is the index's, for a key that is
+unique among some rows, and after `do_update` it says which rows are changed:
+
+```ayu fragment
+.on_conflict(c.email).where(c.deleted_at.is_null())     // the index is `where deleted_at is null`
+.do_update([c.plan.to_expr(new.plan), c.updated_at.to_expr(new.updated_at)])
+.where(c.updated_at.lt_expr(new.updated_at))            // what is there is older
+```
+
+A row that is not changed is not counted, nor in what `returning` gives.
+
 **Conditions a person chose** are added one by one, as each `where` gives a query:
 
 ```ayu fragment
@@ -497,7 +509,7 @@ after its `union`, and a lock `of` a table the query does not have. A null of a 
 an error when the row is read. `ayu check --db` compares the tables with the database's,
 but not the statements built here, which are not written out in the program.
 
-Not there yet: `where` of an `on conflict`, `extract`, `within group`, `grouping
+Not there yet: `extract`, `within group`, `grouping
 sets`, `merge`, and other databases' packages.
 
 ## pggen

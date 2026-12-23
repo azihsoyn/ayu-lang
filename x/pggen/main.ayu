@@ -107,6 +107,8 @@ struct Function {
   // How many arguments are before its `within group`, for an aggregate that has one: the
   // other is the column it is of.
   direct: Option[Int]
+  // Whether it is only for a window.
+  window: Bool
   // Why it cannot be written, if it cannot.
   left: Option[String]
 }
@@ -142,7 +144,7 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
     let unknown = types.find(fn(t: String) -> Bool { ayu_type(t).is_none() })
     let left = match by_hand(name) {
       Some(why) => Some(why)
-      None => if supposed.contains(name) { Some("is of a window, or asks where a row that is not there would be") } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if p.at("proretset") == "t" { Some("gives rows") } else if p.at("prokind") == "w" { Some("is of a window") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
+      None => if p.at("prokind") == "a" && supposed.contains(name) { Some("asks where a row that is not there would be") } else if p.at("provariadic") != "" { Some("takes any number of arguments") } else if p.at("proretset") == "t" { Some("gives rows") } else { unknown.map(fn(t: String) -> String { "has the type `${t}`" }) }
     }
     Function {
       name: name,
@@ -152,6 +154,7 @@ fn functions(proc: Array[catalog.Row], operators: Array[catalog.Row], aggregates
       aggregate: p.at("prokind") == "a",
       strict: p.at("proisstrict") != "f",
       direct: within.find(fn(w: (String, Int)) -> Bool { w.0 == name }).map(fn(w: (String, Int)) -> Int { w.1 }),
+      window: p.at("prokind") == "w",
       left: left,
     }
   })
@@ -457,6 +460,62 @@ fn written_within(name: String, of: Array[Function], since: Int, oldest: Int) ->
   ]).join("\n")
 }
 
+// ----------------------------------------------------------- only for a window
+
+// What the catalog does not say of these: that a number is from 1, that there may be no such
+// row, and what is worth knowing before a call.
+fn is_from_one(name: String) -> Bool = name == "ntile" || name == "nth_value"
+
+fn may_have_no_row(name: String) -> Bool = name == "nth_value"
+
+fn more(name: String) -> Array[String] = match name {
+  "row_number" => ["From 1, in the order of the window."]
+  "rank" => ["The same for equal rows, with gaps after them: 1, 1, 3."]
+  "dense_rank" => ["The same for equal rows, without gaps: 1, 1, 2."]
+  "percent_rank" => ["From 0 to 1."]
+  "cume_dist" => ["Which part of the partition's rows are up to this one and its equals."]
+  "ntile" => ["Which of so many parts, as equal as can be, the row is in, from 1."]
+  "lag" | "lead" => [
+    "`pg.${name}(o.total)` is of the row beside this one, `pg.${name}((o.total, 2))` of the second that way,"
+    "and `pg.${name}((o.total, 2, 0))` says what it is where there is no such row. Without that it"
+    "is an `Option`."
+  ]
+  "first_value" => [
+    "Of the frame. Where that may have no row, as `rows_between` two bounds before this one, it"
+    "may be null: say so with `o.total.optional()`."
+  ]
+  "last_value" => ["Of the frame, as `first_value`. A window that has an order and no frame ends at this row and", "its equals, not at the partition's last."]
+  "nth_value" => ["Of the frame, from 1, if it has so many."]
+  _ => []
+}
+
+// Its SQL, with what is passed at each place.
+fn window_sql(f: Function, args: Array[String]) -> String = call(f.name, passed([f], args))
+
+fn checked_window(f: Function, since: Int) -> String =
+  "${since}\t${window_sql(f, f.args.map(fn(t: String) -> String { "cast(null as ${sent(t)})" }))} over ()\t${of_text(f.result)}"
+
+// Of several numbers of arguments, `window.ayu` says how they are given: `lag` and `lead`.
+fn written_window(name: String, of: Array[Function]) -> String {
+  let about = of.get(0).map(fn(f: Function) -> String { f.about }).unwrap_or("")
+  let doc = ["/// `${name}`: ${about}."].concat(more(name).map(fn(l: String) -> String { "/// ${l}" }))
+  let written = match of {
+    [f] => {
+      let any = f.of_any_type()
+      let null = may_have_no_row(name)
+      let gives = if null { "Option[${if any { "U" } else { f.gives() }}]" } else if any { "V" } else { f.gives() }
+      let params = if !any { "" } else if null { "[V: Nul[U, Never, N], U, N]" } else { "[V]" }
+      let takes = f.shape().enumerate().map(fn(a: (Int, String)) -> String {
+        "${letter(a.0)}: ${if a.1 == "T" { "db.Expr[V]" } else { a.1 + (if is_from_one(name) { " where ${letter(a.0)} > 0" } else { "" }) }}"
+      })
+      let args = f.shape().enumerate().map(fn(a: (Int, String)) -> String { hole(letter(a.0) + (if a.1 == "T" { ".sql()" } else { "" })) })
+      "pub fn ${name}${params}(${takes.join(", ")}) -> Windowed[${gives}] = Windowed { sql: t\"${window_sql(f, args)}\" }"
+    }
+    _ => "pub fn ${name}[R, A: Beside[R]](a: A) -> Windowed[R] = Windowed { sql: t\"${name}(${hole("a.beside()")})\" }"
+  }
+  doc.push(written).join("\n")
+}
+
 // How a form is called, with the types of Postgres: `round((numeric, int4))`.
 fn example(of: Array[Function]) -> String = match of.get(0) {
   Some(f) => if f.args.len() == 1 { "`${f.args.join("")}`" } else { "`(${f.args.join(", ")})`" }
@@ -645,7 +704,11 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
   for name in by_name.keys().sort() {
     let all = by_name.get_or(name, [])
     let within = all.any(fn(f: Function) -> Bool { f.direct.is_some() })
-    let (forms, left) = if within {
+    let window = all.any(fn(f: Function) -> Bool { f.window })
+    let (forms, left) = if window {
+      let others = all.filter(fn(f: Function) -> Bool { !f.window }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("is beside one of a window")) })
+      ([all.filter(fn(f: Function) -> Bool { f.window })], others)
+    } else if within {
       let (of, others) = chosen_within(all)
       ([of], others)
     } else {
@@ -656,12 +719,12 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
     }
     let of_version = fn(f: Function) -> Int { first.get_or(f.signature(), 0) }
     if check {
-      parts = parts.concat(forms.map(fn(of: Array[Function]) -> String { if within { checked_within(name, of, of_version).join("\n") } else { checked(name, of, of_version) } }))
+      parts = parts.concat(forms.map(fn(of: Array[Function]) -> String { if window { of.map(fn(f: Function) -> String { checked_window(f, of_version(f)) }).join("\n") } else if within { checked_within(name, of, of_version).join("\n") } else { checked(name, of, of_version) } }))
     } else if !forms.is_empty() {
       let from = forms.fold(0, fn(v: Int, of: Array[Function]) -> Int {
         of.fold(v, fn(v: Int, f: Function) -> Int { if v == 0 || of_version(f) < v { of_version(f) } else { v } })
       })
-      parts = parts.push((if within { written_within(name, forms.get(0).unwrap_or([]), from, oldest) } else { written(name, forms, from, oldest) }) + "\n")
+      parts = parts.push((if window { written_window(name, forms.get(0).unwrap_or([])) } else if within { written_within(name, forms.get(0).unwrap_or([]), from, oldest) } else { written(name, forms, from, oldest) }) + "\n")
       count = count + 1
     }
   }

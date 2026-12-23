@@ -103,6 +103,7 @@
 15	covar_samp(cast(null as float8), cast(null as float8))	float8
 18	crc32(cast(null as bytea))	int8
 18	crc32c(cast(null as bytea))	int8
+15	cume_dist() over ()	float8
 15	current_database()	name
 15	current_query()	text
 15	current_schema()	name
@@ -134,6 +135,7 @@
 15	daterange_subdiff(cast(null as date), cast(null as date))	float8
 15	decode(cast(null as text), cast(null as text))	bytea
 15	degrees(cast(null as float8))	float8
+15	dense_rank() over ()	int8
 15	dexp(cast(null as float8))	float8
 15	diagonal(cast(null as box))	lseg
 15	diameter(cast(null as circle))	float8
@@ -150,6 +152,7 @@
 15	exp(cast(null as float8))	float8
 15	factorial(cast(null as int8))	numeric
 15	family(cast(null as inet))	int4
+15	first_value(cast(null as text)) over ()	text
 15	floor(cast(null as numeric))	numeric
 15	floor(cast(null as float8))	float8
 15	format(cast(null as text))	text
@@ -236,9 +239,16 @@
 15	justify_days(cast(null as interval))	interval
 15	justify_hours(cast(null as interval))	interval
 15	justify_interval(cast(null as interval))	interval
+15	lag(cast(null as text)) over ()	text
+15	lag(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
+15	lag(cast(null as text), cast(cast(null as int8) as integer), cast(null as text)) over ()	text
+15	last_value(cast(null as text)) over ()	text
 15	lastval()	int8
 15	lcm(cast(null as numeric), cast(null as numeric))	numeric
 15	lcm(cast(null as int8), cast(null as int8))	int8
+15	lead(cast(null as text)) over ()	text
+15	lead(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
+15	lead(cast(null as text), cast(cast(null as int8) as integer), cast(null as text)) over ()	text
 15	left(cast(null as text), cast(cast(null as int8) as integer))	text
 15	length(cast(null as bit))	int4
 15	length(cast(null as bytea))	int4
@@ -315,6 +325,8 @@
 15	now()	timestamptz
 15	npoints(cast(null as path))	int4
 15	npoints(cast(null as polygon))	int4
+15	nth_value(cast(null as text), cast(cast(null as int8) as integer)) over ()	text
+15	ntile(cast(cast(null as int8) as integer)) over ()	int4
 15	numnode(cast(null as tsquery))	int4
 15	numrange_subdiff(cast(null as numeric), cast(null as numeric))	float8
 15	octet_length(cast(null as bit))	int4
@@ -341,6 +353,7 @@
 15	parse_ident(cast(null as text), cast(null as bool))	text[]
 15	path(cast(null as polygon))	path
 15	pclose(cast(null as path))	path
+15	percent_rank() over ()	float8
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as float8))	float8
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as int8))	float8
 15	percentile_cont(cast(null as float8)) within group (order by cast(null as numeric))	float8
@@ -376,6 +389,7 @@
 15	radius(cast(null as circle))	float8
 15	random()	float8
 16	random_normal(cast(null as float8), cast(null as float8))	float8
+15	rank() over ()	int8
 15	regconfigsend(cast(null as regconfig))	bytea
 15	regexp_count(cast(null as text), cast(null as text))	int4
 15	regexp_count(cast(null as text), cast(null as text), cast(cast(null as int8) as integer))	int4
@@ -417,6 +431,7 @@
 15	round(cast(null as numeric))	numeric
 15	round(cast(null as float8))	float8
 15	round(cast(null as numeric), cast(cast(null as int8) as integer))	numeric
+15	row_number() over ()	int8
 15	row_security_active(cast(null as text))	bool
 15	rpad(cast(null as text), cast(cast(null as int8) as integer))	text
 15	rpad(cast(null as text), cast(cast(null as int8) as integer), cast(null as text))	text

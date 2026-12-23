@@ -1313,6 +1313,16 @@ The aggregate `of` with its rows in an order, `string_agg("o"."note", $1 order b
 something after it, has the order after it too, which the database refuses. (For a
 library that writes statements.)
 
+### distinct_in
+
+```ayu fragment
+fn db.distinct_in[V](of: db.Expr[V]) -> db.Expr[V]
+```
+
+The aggregate `of` of values that are different, `sum(distinct "o"."total")`. What is not
+made by `aggregate`, or has something after it, has the word before it, which the
+database refuses. (For a library that writes statements.)
+
 ### Expr.sql
 
 ```ayu fragment
@@ -1436,6 +1446,17 @@ The query `q` as the table `table`, which `q` may have as a table itself:
 or nothing). `table` is what `source()` gives for the columns `db.named` made. (For a
 library that writes statements: `with_queries` writes it, and `recursive` before
 them all.)
+
+### materialized
+
+```ayu fragment
+fn db.materialized(table: db.Sql, kept: Bool) -> db.Sql
+```
+
+A table for `with_queries` whose query is written after `materialized` (its rows are
+kept, and read as often as the statement has it) or after `not materialized` (it is made
+one with the statement). Without it the database chooses. (For a library that writes
+statements.)
 
 ### next_to
 

@@ -397,6 +397,30 @@ fn mistakes_do_not_compile() {
             "type InvoiceColumns does not implement trait 'std/db.Source[std/db.Main]'",
         ),
         (
+            "the rows of what is no array",
+            of(
+                "Array[String]",
+                "pg.select(pg.unnest(c.plan)).from(c).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Nul[Array[_], pg.Never, _]'",
+        ),
+        (
+            "a whole number divided by a text",
+            of(
+                "Array[Int]",
+                "pg.select(o.total.divided_by(\"2\")).from(o).rows(pool)",
+            ),
+            "type Int does not implement trait 'pg.OpDividedBy[String, _]'",
+        ),
+        (
+            "a cast read as another type",
+            of(
+                "Array[Int]",
+                "pg.select(o.total.cast(as: pg.text_type())).from(o).rows(pool)",
+            ),
+            "found Result[Array[String], std/db.Error]",
+        ),
+        (
             "a number between two texts",
             of(
                 "Array[Option[Float]]",
@@ -648,6 +672,12 @@ fn statements_run_by_postgres() {
             "merged 3: [10, 10, 5, 7]",
             "did [(1, \"UPDATE\", None), (7, \"INSERT\", Some(5)), (10, \"UPDATE\", Some(2)), (40, \"DELETE\", Some(3))]",
             "undone true true, twice true, none 0, orders 4",
+            "seldom: twice 7, once [(Some(2), 1), (Some(1), 3), (None, 4)], ties 3, sampled 4 [], kept [1, 3] true",
+            "over: [70] [true], there 0, changed [2]",
+            "undone true, distinct Some(3) Some(\"[2,1]\"), cast 10.0 10.00 None true, any [1], all [3], first (Some(\"new\"), None), collated 4",
+            "rows [1, 2, 3, 4, 5], [(1, 1), (2, 1), (3, 1), (4, 1), (5, 0)], [2026-12-30, 2026-12-31, 2027-01-01], tags [(1, \"new\", 1), (1, \"sale\", 2), (2, \"old\", 1)], in a select 3",
+            "each [\"of=[{\\\"n\\\":1},{\\\"n\\\":2}]\", \"plan=\\\"pro\\\"\"] [(\"of\", Some(\"[{\\\"n\\\": 1}, {\\\"n\\\": 2}]\")), (\"plan\", Some(\"pro\"))], [None, Some(\"b\")]",
+            "made {\"id\":1,\"in\":[1,\"a\",true],\"note\":null} 10 of x 1 1-z, all Some([5, 40, 20, 10]) Some(\"{\\\"1\\\":10,\\\"2\\\":20,\\\"3\\\":40,\\\"4\\\":5}\"), divided Some(13) Some(10.0)",
             "some conflicts: [], [\"2=\\\"b\\\"\"], 0",
             "by an index of some: refused true, nothing 0, changed 1, with a value Ok(0), another true",
             "for each [(1, 3), (1, 2), (2, 4)], kept [(1, Some(40)), (1, Some(20)), (2, Some(5)), (3, None)], dear [(1, 3)], without lateral true, on the right true",
@@ -834,6 +864,62 @@ fn several_groupings(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, St
   let unsaid = pg.select((o.customer_id, pg.count())).from(o).group_by(pg.rollup(o.customer_id)).rows(pool).is_err()
   let total = of.group_by(pg.rollup((c.plan, o.customer_id))).total(pool)?
   print("notes ${notes}, sizes ${sizes}, not optional ${unsaid}, in all ${total}")
+  Ok(())
+}
+
+fn seldom(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let both = pg.select((o.customer_id.optional(), pg.count())).from(o).order_by(pg.count().asc()).order_by(o.customer_id.asc())
+  let twice = both.group_by(pg.rollup(o.customer_id)).group_by(pg.rollup(o.customer_id)).total(pool)?
+  let once = both.group_by_distinct(pg.rollup(o.customer_id)).group_by(pg.rollup(o.customer_id)).rows(pool)?
+  let ties = pg.select(o.id).from(o).order_by(o.customer_id.asc()).limit_with_ties(1).rows(pool)?.len()
+  let sampled = pg.select(o.id).from(pg.tablesample_bernoulli(o, 100.0)).rows(pool)?.len()
+  let none = pg.select(o.id).from(pg.tablesample_system(o, 0.0).repeatable(1.0)).rows(pool)?
+  let spent = pg.select(Spent.columns(customer_id: o.customer_id, orders: pg.count(), most: pg.max(o.total))).from(o).group_by(o.customer_id).as("spent")
+  let kept = pg.with_materialized(spent).select(spent.orders).from(spent).order_by(spent.orders.asc()).rows(pool)?
+  let same = pg.with_not_materialized(spent).select(spent.orders).from(spent).order_by(spent.orders.asc()).rows(pool)? == kept
+  print("seldom: twice ${twice}, once ${once}, ties ${ties}, sampled ${sampled} ${none}, kept ${kept} ${same}")
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let row = [o.id.to(70), o.customer_id.to(1), o.total.to(1)]
+    let own = pg.insert(o).overriding_system_value().values([row]).returning(o.id).rows(tx)?
+    let next = pg.insert(o).overriding_user_value().values([row]).returning(o.id.ne(70)).rows(tx)?
+    let there = pg.insert(o).overriding_system_value().values([row]).on_conflict_do_nothing().run(tx)?
+    let changed = pg.insert(o).overriding_system_value().values([row]).on_conflict_on_constraint("ayu_qb_orders_pkey").do_update([o.total.to(2)]).returning(o.total).rows(tx)?
+    print("over: ${own} ${next}, there ${there}, changed ${changed}")
+    tx.one(t"select id from ayu_qb_orders").map(fn(_: Int) -> () { () })
+  })
+  let distinct = pg.select((pg.sum(o.customer_id).distinct(), pg.jsonb_agg(o.customer_id).distinct().order_by(o.customer_id.desc()))).from(o).one(pool)?
+  let (real, low, no) = pg.select((o.total.cast(as: pg.double_precision_type()), o.total.cast(as: pg.numeric_type_of(5, 2)), o.note.cast(as: pg.bigint_type()))).from(o).where(o.id.eq(1)).one(pool)?
+  let bad = pg.select(o.note.cast(as: pg.bigint_type())).from(o).rows(pool).is_err()
+  let news = pg.select(p.id).from(p).where(pg.value("new").same(pg.any(p.tags))).order_by(p.id.asc()).rows(pool)?
+  let every = pg.select(p.id).from(p).where(pg.value("new").same(pg.all(p.tags))).order_by(p.id.asc()).rows(pool)?
+  let first = pg.select((p.tags.element(1), p.tags.element(9))).from(p).where(p.id.eq(1)).one(pool)?
+  let words = pg.select(o.id).from(o).order_by(o.note.collate("C").asc()).rows(pool)?.len()
+  print("undone ${undone.is_err()}, distinct ${distinct.0} ${distinct.1.map(json.write)}, cast ${real} ${low} ${no} ${bad}, any ${news}, all ${every}, first ${first}, collated ${words}")
+  Ok(())
+}
+
+fn rows_of_functions(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let n = pg.generate_series((1, 5)).as("n")
+  let numbers = pg.select(n.value).from(n).order_by(n.value.asc()).rows(pool)?
+  // Every number, also where no order is of it.
+  let count = pg.select((n.value, pg.count().filter(o.id.optional().is_not_null()))).from(n).left_join(o, o.id.same(n.value)).group_by(n.value).order_by(n.value.asc()).rows(pool)?
+  let day: Float = 0.0
+  let days = pg.generate_series((DateTime.parse("2026-12-30T00:00:00").unwrap_or(Date.of(2026, 1, 1).at(0, 0)), Date.of(2027, 1, 1).at(0, 0), pg.make_interval(0, 0, 0, 1, 0, 0, day))).as("day")
+  let dates = pg.select(pg.date(days.value)).from(days).order_by(days.value.asc()).rows(pool)?
+  let tag = pg.unnest(p.tags).as_with_ordinality("tag")
+  let tags = pg.select((p.id, tag.value, tag.ordinality)).from(p).cross_join(tag).order_by(p.id.asc()).order_by(tag.ordinality.asc()).rows(pool)?
+  print("rows ${numbers}, ${count}, ${dates}, tags ${tags}, in a select ${pg.select(pg.unnest(p.tags)).from(p).total(pool)?}")
+  let each = pg.jsonb_each(p.data).as("each")
+  let text = pg.jsonb_each_text(p.data).as("text")
+  let keys = pg.select((each.key, each.value)).from(p).cross_join(each).where(p.id.eq(1)).order_by(each.key.asc()).rows(pool)?.map(fn((k, v)) -> String { "${k}=${json.write(v)}" })
+  let texts = pg.select((text.key, text.value)).from(p).cross_join(text).where(p.id.eq(1)).order_by(text.key.asc()).rows(pool)?
+  let nulls = pg.select(pg.jsonb_array_elements_text(pg.jsonb_build_array((pg.nullif("a", "a"), "b")))).from(o).where(o.id.eq(1)).rows(pool)?
+  print("each ${keys} ${texts}, ${nulls}")
+  let (made, said, none, joined) = pg.select((pg.jsonb_build_object((("id", o.id), ("note", o.note), ("in", pg.jsonb_build_array((1, "a", true))))), pg.format("%s of %s", (o.total, "x")), pg.num_nulls((o.note, o.id)), pg.concat_ws("-", (o.id, o.note, "z")))).from(o).where(o.id.eq(1)).one(pool)?
+  let (all, by, half, part) = pg.select((pg.array_agg(o.total).order_by(o.id.desc()), pg.jsonb_object_agg(o.id, o.total), pg.max(o.total.divided_by(3)), pg.max(o.total.cast(as: pg.double_precision_type()).divided_by(pg.value(4).cast(as: pg.double_precision_type()))))).from(o).one(pool)?
+  print("made ${json.write(made)} ${said} ${none} ${joined}, all ${all} ${by.map(json.write)}, divided ${half} ${part}")
   Ok(())
 }
 
@@ -1153,6 +1239,8 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   within_groups(pool)?
   several_groupings(pool)?
   merges(pool)?
+  seldom(pool)?
+  rows_of_functions(pool)?
   some_conflicts(pool)?
   for_each(pool)?
   by_others(pool)?

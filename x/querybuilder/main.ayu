@@ -830,3 +830,50 @@ test "merge" {
   assert_eq(after(of.when_not_matched().then_insert([])), "when not matched then insert default values")
   assert_eq(after(of.when_not_matched_by_source().and(o.total.gt(1).or(o.total.lt(0))).and(o.note.is_null()).then_delete()), "when not matched by source and (((o.total > $1 or o.total < $2)) and (o.note is null)) then delete [1, 0]")
 }
+
+test "words that are seldom needed" {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let of = pg.select(o.id).from(o)
+  let after = fn(q: pg.Query[db.Main, Int]) -> String { written(q.sql()).split(" from ").get(1).unwrap_or("") }
+  assert_eq(after(of.group_by_distinct(pg.rollup((o.id, o.total))).group_by(pg.rollup((o.id, o.note)))), "orders as o group by distinct rollup (o.id, o.total), rollup (o.id, o.note)")
+  assert_eq(after(of.order_by(o.total.asc()).offset(1).limit_with_ties(2)), "orders as o order by o.total offset $1 fetch first $2 rows with ties [1, 2]")
+  assert_eq(after(of.limit_with_ties(2).limit(3)), "orders as o limit $1 [3]")
+  assert_eq(after(pg.select(o.id).from(pg.tablesample_system(o, 10.0).repeatable(1.0))).starts_with("orders as o tablesample system ($1) repeatable ($2)"), true)
+  let spent = Spent.columns(customer_id: o.customer_id, orders: pg.count())
+  let of_each = pg.select(spent).from(o).group_by(o.customer_id).as("spent")
+  assert(written(pg.with_materialized(of_each).select(of_each.orders).from(of_each).sql()).starts_with("with spent as materialized (select "))
+  assert(written(pg.with_not_materialized(of_each).select(of_each.orders).from(of_each).sql()).starts_with("with spent as not materialized (select "))
+  let row = [o.id.to(7), o.total.to(1)]
+  let said = fn(q: Option[db.Sql]) -> String { q.map(written).unwrap_or("nothing") }
+  assert_eq(said(pg.insert(o).overriding_system_value().values([row]).sql()), "insert into orders as o (id, total) overriding system value values ($1, $2) [7, 1]")
+  assert_eq(said(pg.insert(o).overriding_user_value().columns(o.id).select(of).sql()), "insert into orders as o (id) overriding user value select o.id as c0 from orders as o")
+  assert_eq(said(pg.insert(o).values([row]).on_conflict_do_nothing().sql()), "insert into orders as o (id, total) values ($1, $2) on conflict do nothing [7, 1]")
+  assert_eq(said(pg.insert(o).values([row]).on_conflict_on_constraint("one").do_update([o.total.to(2)]).sql()), "insert into orders as o (id, total) values ($1, $2) on conflict on constraint one do update set total = $3 [7, 1, 2]")
+  assert_eq(written(pg.sum(o.total).distinct().sql()), "sum(distinct o.total)")
+  assert_eq(written(pg.jsonb_agg(o.total).order_by(o.total.asc()).distinct().sql()), "jsonb_agg(distinct o.total order by o.total)")
+  let real: db.Expr[Float] = o.total.cast(as: pg.double_precision_type())
+  let maybe: db.Expr[Option[Int]] = o.note.cast(as: pg.bigint_type())
+  assert_eq(written(real.sql()) + " " + written(maybe.sql()), "cast(o.total as double precision) cast(o.note as bigint)")
+  assert_eq(written(pg.value("new").same(pg.any(p.tags)).sql()), "cast($1 as text) = any(p.tags) ['new']")
+  assert_eq(written(p.tags.element(1).sql()), "(p.tags)[cast($1 as integer)] [1]")
+  assert_eq(written(o.note.collate("C").sql()), "(o.note collate C)")
+}
+
+test "functions that give rows, and those of any arguments" {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let tag = pg.unnest(p.tags).as("tag")
+  let tags: pg.Query[db.Main, (Int, String)] = pg.select((p.id, tag.value)).from(p).cross_join(tag)
+  assert_eq(written(tags.sql()).split(" from ").get(1), Some("products as p cross join unnest(p.tags) as tag (value)"))
+  let nth = pg.unnest(p.tags).as_with_ordinality("nth")
+  let first: pg.Query[db.Main, String] = pg.select(nth.value).from(p).join(nth, nth.ordinality.eq(1))
+  assert_eq(written(first.sql()).split(" from ").get(1), Some("products as p join unnest(p.tags) with ordinality as nth (value, ordinality) on nth.ordinality = $1 [1]"))
+  let each = pg.jsonb_each_text(p.data).as("each")
+  let fields: pg.Query[db.Main, (String, Option[String])] = pg.select((each.key, each.value)).from(p).cross_join(each)
+  assert_eq(written(fields.sql()), "select each.key as c0, each.value as c1 from products as p cross join jsonb_each_text(p.data) as each")
+  let made = pg.jsonb_build_object((("id", o.id), ("note", o.note)))
+  assert_eq(written(made.sql()), "jsonb_build_object(cast($1 as text), o.id, cast($2 as text), o.note) ['id', 'note']")
+  assert_eq(written(pg.jsonb_build_object(()).sql()) + " " + written(pg.format("a", ()).sql()) + " " + written(pg.format("%s", o.id).sql()), "jsonb_build_object() format($1) ['a'] format($1, o.id) ['%s']")
+  assert_eq(written(pg.jsonb_object_agg(o.id, o.note).sql()), "jsonb_object_agg(o.id, o.note)")
+  assert_eq(written(pg.array_agg(o.total).order_by(o.id.desc()).sql()), "array_agg(o.total order by o.id desc)")
+  assert_eq(written(o.total.divided_by(2).sql()), "(o.total / cast($1 as bigint)) [2]")
+}

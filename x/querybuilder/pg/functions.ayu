@@ -369,6 +369,30 @@ impl Operand[Time] for Time {
   fn bare(self) -> db.Sql = self.arg()
 }
 
+/// One argument, or a tuple of two to six, of any types, or `()` for none. A tuple in it is as if its own
+/// were there, so names and values can be pairs: `(("id", o.id), ("total", o.total))`.
+pub trait Many {
+  /// Each, with its type.
+  fn many(self) -> Array[db.Sql]
+}
+impl Many for () { fn many(self) -> Array[db.Sql] = [] }
+impl[V] Many for db.Expr[V] { fn many(self) -> Array[db.Sql] = [self.sql()] }
+impl Many for Bool { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Int { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Float { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Decimal { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for String { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Bytes { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for uuid.Uuid { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Date { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for DateTime { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl Many for Time { fn many(self) -> Array[db.Sql] = [self.typed()] }
+impl[A: Many, B: Many] Many for (A, B) { fn many(self) -> Array[db.Sql] = self.0.many().concat(self.1.many()) }
+impl[A: Many, B: Many, C: Many] Many for (A, B, C) { fn many(self) -> Array[db.Sql] = self.0.many().concat(self.1.many()).concat(self.2.many()) }
+impl[A: Many, B: Many, C: Many, D: Many] Many for (A, B, C, D) { fn many(self) -> Array[db.Sql] = self.0.many().concat(self.1.many()).concat(self.2.many()).concat(self.3.many()) }
+impl[A: Many, B: Many, C: Many, D: Many, E: Many] Many for (A, B, C, D, E) { fn many(self) -> Array[db.Sql] = self.0.many().concat(self.1.many()).concat(self.2.many()).concat(self.3.many()).concat(self.4.many()) }
+impl[A: Many, B: Many, C: Many, D: Many, E: Many, F: Many] Many for (A, B, C, D, E, F) { fn many(self) -> Array[db.Sql] = self.0.many().concat(self.1.many()).concat(self.2.many()).concat(self.3.many()).concat(self.4.many()).concat(self.5.many()) }
+
 /// `pg.abbrev` takes one argument: `Cidr` or `Inet`.
 pub trait OfAbbrev[R] {}
 impl OfAbbrev[String] for Cidr {}
@@ -419,6 +443,9 @@ impl OfArea[Option[Float]] for Path {}
 
 /// `area`: box area.
 pub fn area[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfArea[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"area(${a.arg()})")
+
+/// `array_agg`: concatenate aggregate input into an array.
+pub fn array_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[Array[T]]] = db.aggregate(t"array_agg", t"${a.arg()}")
 
 /// `array_append`: append element onto end of array.
 pub fn array_append[A: Arg[V1], B: Arg[V2], V1: Nul[Array[T], Never, N1], V2: Nul[T, N1, N2], N1, N2, T](a: A, b: B) -> db.Expr[Option[Array[T]]] = db.expr(t"array_append(${a.arg()}, ${b.arg()})")
@@ -679,6 +706,12 @@ pub fn circle[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2
 /// `clock_timestamp`: current clock time.
 pub fn clock_timestamp() -> db.Expr[Time] = db.expr(t"clock_timestamp()")
 
+/// `concat`: concatenate values. It is one, or a tuple of several, of any types (`Many`).
+pub fn concat[A: Many](a: A) -> db.Expr[String] = db.expr(t"concat(${db.join(a.many(), between: t", ")})")
+
+/// `concat_ws`: concatenate values with separators. Its last argument is one, or a tuple of several, of any types (`Many`).
+pub fn concat_ws[A: Arg[V1], B: Many, V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"concat_ws(${a.arg()}${db.join([t""].concat(b.many()), between: t", ")})")
+
 /// `convert`: convert string with specified encoding names.
 pub fn convert[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[Bytes, Never, N1], V2: Nul[String, N1, N2], V3: Nul[String, N2, N3], N1, N2, N3: Done[Bytes, Out], Out](a: A, b: B, c: C) -> db.Expr[Out] = db.expr(t"convert(${a.arg()}, ${b.arg()}, ${c.arg()})")
 
@@ -901,8 +934,8 @@ impl OfFloor[Float] for Float {}
 /// `floor`: nearest integer <= value.
 pub fn floor[A: Arg[V1], V1: Nul[U1, Never, N1], U1: OfFloor[R], N1: Done[R, Out], R, Out](a: A) -> db.Expr[Out] = db.expr(t"floor(${a.arg()})")
 
-/// `format`: format text message.
-pub fn format[A: Arg[V1], V1: Nul[String, Never, N1], N1](a: A) -> db.Expr[Option[String]] = db.expr(t"format(${a.arg()})")
+/// `format`: format text message. Its last argument is one, or a tuple of several, of any types (`Many`).
+pub fn format[A: Arg[V1], B: Many, V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"format(${a.arg()}${db.join([t""].concat(b.many()), between: t", ")})")
 
 /// `gamma`, since Postgres 18: gamma function.
 pub fn gamma[A: Arg[V1], V1: Nul[Float, Never, N1], N1: Done[Float, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"gamma(${a.arg()})")
@@ -917,6 +950,33 @@ pub fn gcd[A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], 
 
 /// `gen_random_uuid`: generate random UUID.
 pub fn gen_random_uuid() -> db.Expr[uuid.Uuid] = db.expr(t"gen_random_uuid()")
+
+/// `pg.generate_series` takes one argument: `(Decimal, Decimal)`, `(Int, Int)`, `(DateTime, DateTime, Interval)`, `(Decimal, Decimal, Decimal)`, `(Int, Int, Int)`, `(Time, Time, Interval)` or `(Time, Time, Interval, String)`.
+pub trait OfGenerateSeries[U2, U3, U4, R] {}
+impl OfGenerateSeries[Decimal, Absent, Absent, Decimal] for Decimal {}
+impl OfGenerateSeries[Int, Absent, Absent, Int] for Int {}
+impl OfGenerateSeries[DateTime, Interval, Absent, DateTime] for DateTime {}
+impl OfGenerateSeries[Decimal, Decimal, Absent, Decimal] for Decimal {}
+impl OfGenerateSeries[Int, Int, Absent, Int] for Int {}
+impl OfGenerateSeries[Time, Interval, Absent, Time] for Time {}
+impl OfGenerateSeries[Time, Interval, String, Time] for Time {}
+
+/// `generate_series`: non-persistent series generator. It takes `(numeric, numeric)` or `(timestamp, timestamp, interval)` or `(timestamptz, timestamptz, interval, text)`; several arguments are a tuple.
+pub fn generate_series[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], V4: Nul[U4, N3, N4], U1: OfGenerateSeries[U2, U3, U4, R], U2, U3, U4, N1, N2, N3, N4: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b, c, d) = args.args4()
+  db.expr(called("generate_series", [a.part().map(fn(_) { a.typed() }), b.part().map(fn(_) { b.typed() }), c.part().map(fn(_) { c.typed() }), d.part().map(fn(_) { d.typed() })], []))
+}
+
+/// `pg.generate_subscripts` takes one argument: `(Array[T], Int)` or `(Array[T], Int, Bool)`.
+pub trait OfGenerateSubscripts[U2, U3, R] {}
+impl[T] OfGenerateSubscripts[Int, Absent, Int] for Array[T] {}
+impl[T] OfGenerateSubscripts[Int, Bool, Int] for Array[T] {}
+
+/// `generate_subscripts`: array subscripts generator. It takes `(anyarray, int4)` or `(anyarray, int4, bool)`; several arguments are a tuple.
+pub fn generate_subscripts[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfGenerateSubscripts[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b, c) = args.args3()
+  db.expr(called("generate_subscripts", [a.part(), b.part(), c.part()], [["", "integer"], ["", "integer", ""]]))
+}
 
 /// `pg.get_bit` takes 2 arguments: `Bit, Int` or `Bytes, Int`.
 pub trait OfGetBit[U2, R] {}
@@ -1050,14 +1110,88 @@ pub fn json_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Optio
 /// `json_agg_strict`, since Postgres 16: aggregate input into json.
 pub fn json_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_agg_strict", t"${a.arg()}")
 
+/// `json_array_elements`: key value pairs of a json object.
+pub fn json_array_elements[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[json.Value, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_elements(cast(${a.arg()} as json))")
+
+/// `json_array_elements_text`: elements of json array.
+pub fn json_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Option[String], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_elements_text(cast(${a.arg()} as json))")
+
 /// `json_array_length`: length of json array.
 pub fn json_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_array_length(cast(${a.arg()} as json))")
 
-/// `json_build_array`: build an empty json array.
-pub fn json_build_array() -> db.Expr[json.Value] = db.expr(t"json_build_array()")
+/// `json_build_array`: build a json array from any inputs. It is one, or a tuple of several, of any types (`Many`).
+pub fn json_build_array[A: Many](a: A) -> db.Expr[json.Value] = db.expr(t"json_build_array(${db.join(a.many(), between: t", ")})")
 
-/// `json_build_object`: build an empty json object.
-pub fn json_build_object() -> db.Expr[json.Value] = db.expr(t"json_build_object()")
+/// `json_build_object`: build a json object from pairwise key/value inputs. It is one, or a tuple of several, of any types (`Many`).
+pub fn json_build_object[A: Many](a: A) -> db.Expr[json.Value] = db.expr(t"json_build_object(${db.join(a.many(), between: t", ")})")
+
+/// `json_each`: key value pairs of a json object. Its rows are a table by `as`, whose columns are `key`, `value`.
+pub fn json_each[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> JsonEach = JsonEach { call: t"json_each(cast(${a.arg()} as json))" }
+
+/// A call of `json_each`.
+pub opaque struct JsonEach {
+  call: db.Sql
+}
+
+/// The rows of `json_each` in a statement.
+pub struct JsonEachColumns[D] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// The column `key`.
+  key: db.Expr[String]
+  /// The column `value`.
+  value: db.Expr[json.Value]
+}
+
+impl JsonEach {
+  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it.
+  pub fn as[D](self, alias: String) -> JsonEachColumns[D] = JsonEachColumns {
+    called: t"${self.call} as ${db.ident(alias)}",
+    of: [],
+    key: db.expr(t"${db.ident(alias)}.${db.ident("key")}"),
+    value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+  }
+}
+
+impl[D] db.Source[D] for JsonEachColumns[D] {
+  fn source(self) -> db.Sql = self.called
+}
+
+/// `json_each_text`: key value pairs of a json object. Its rows are a table by `as`, whose columns are `key`, `value`.
+pub fn json_each_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> JsonEachText = JsonEachText { call: t"json_each_text(cast(${a.arg()} as json))" }
+
+/// A call of `json_each_text`.
+pub opaque struct JsonEachText {
+  call: db.Sql
+}
+
+/// The rows of `json_each_text` in a statement.
+pub struct JsonEachTextColumns[D] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// The column `key`.
+  key: db.Expr[String]
+  /// The column `value`.
+  value: db.Expr[Option[String]]
+}
+
+impl JsonEachText {
+  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it.
+  pub fn as[D](self, alias: String) -> JsonEachTextColumns[D] = JsonEachTextColumns {
+    called: t"${self.call} as ${db.ident(alias)}",
+    of: [],
+    key: db.expr(t"${db.ident(alias)}.${db.ident("key")}"),
+    value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+  }
+}
+
+impl[D] db.Source[D] for JsonEachTextColumns[D] {
+  fn source(self) -> db.Sql = self.called
+}
 
 /// `pg.json_object` takes one argument: `Array[String]` or `(Array[String], Array[String])`.
 pub trait OfJsonObject[U2, R] {}
@@ -1069,6 +1203,21 @@ pub fn json_object[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N1
   let (a, b) = args.args2()
   db.expr(called("json_object", [a.part(), b.part()], []))
 }
+
+/// `json_object_agg`: aggregate input into a json object.
+pub fn json_object_agg[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_object_agg", t"${a.typed()}, ${b.typed()}")
+
+/// `json_object_agg_strict`, since Postgres 16: aggregate non-NULL input into a json object.
+pub fn json_object_agg_strict[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_object_agg_strict", t"${a.typed()}, ${b.typed()}")
+
+/// `json_object_agg_unique`, since Postgres 16: aggregate input into a json object with unique keys.
+pub fn json_object_agg_unique[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_object_agg_unique", t"${a.typed()}, ${b.typed()}")
+
+/// `json_object_agg_unique_strict`, since Postgres 16: aggregate non-NULL input into a json object with unique keys.
+pub fn json_object_agg_unique_strict[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"json_object_agg_unique_strict", t"${a.typed()}, ${b.typed()}")
+
+/// `json_object_keys`: get json object keys.
+pub fn json_object_keys[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"json_object_keys(cast(${a.arg()} as json))")
 
 /// `json_strip_nulls`, since Postgres 18: remove object fields with null values from json.
 pub fn json_strip_nulls[A: Arg[V1], B: Arg[V2], V1: Nul[json.Value, Never, N1], V2: Nul[Bool, N1, N2], N1, N2: Done[json.Value, Out], Out](a: A, b: B) -> db.Expr[Out] = db.expr(t"json_strip_nulls(cast(${a.arg()} as json), ${b.arg()})")
@@ -1093,14 +1242,88 @@ pub fn jsonb_agg[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Opti
 /// `jsonb_agg_strict`, since Postgres 16: aggregate input into jsonb skipping nulls.
 pub fn jsonb_agg_strict[A: Arg[V1], V1: Nul[T, Never, N1], N1, T](a: A) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_agg_strict", t"${a.arg()}")
 
+/// `jsonb_array_elements`: elements of a jsonb array.
+pub fn jsonb_array_elements[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[json.Value, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_elements(${a.arg()})")
+
+/// `jsonb_array_elements_text`: elements of jsonb array.
+pub fn jsonb_array_elements_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Option[String], Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_elements_text(${a.arg()})")
+
 /// `jsonb_array_length`: length of jsonb array.
 pub fn jsonb_array_length[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_array_length(${a.arg()})")
 
-/// `jsonb_build_array`: build an empty jsonb array.
-pub fn jsonb_build_array() -> db.Expr[json.Value] = db.expr(t"jsonb_build_array()")
+/// `jsonb_build_array`: build a jsonb array from any inputs. It is one, or a tuple of several, of any types (`Many`).
+pub fn jsonb_build_array[A: Many](a: A) -> db.Expr[json.Value] = db.expr(t"jsonb_build_array(${db.join(a.many(), between: t", ")})")
 
-/// `jsonb_build_object`: build an empty jsonb object.
-pub fn jsonb_build_object() -> db.Expr[json.Value] = db.expr(t"jsonb_build_object()")
+/// `jsonb_build_object`: build a jsonb object from pairwise key/value inputs. It is one, or a tuple of several, of any types (`Many`).
+pub fn jsonb_build_object[A: Many](a: A) -> db.Expr[json.Value] = db.expr(t"jsonb_build_object(${db.join(a.many(), between: t", ")})")
+
+/// `jsonb_each`: key value pairs of a jsonb object. Its rows are a table by `as`, whose columns are `key`, `value`.
+pub fn jsonb_each[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> JsonbEach = JsonbEach { call: t"jsonb_each(${a.arg()})" }
+
+/// A call of `jsonb_each`.
+pub opaque struct JsonbEach {
+  call: db.Sql
+}
+
+/// The rows of `jsonb_each` in a statement.
+pub struct JsonbEachColumns[D] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// The column `key`.
+  key: db.Expr[String]
+  /// The column `value`.
+  value: db.Expr[json.Value]
+}
+
+impl JsonbEach {
+  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it.
+  pub fn as[D](self, alias: String) -> JsonbEachColumns[D] = JsonbEachColumns {
+    called: t"${self.call} as ${db.ident(alias)}",
+    of: [],
+    key: db.expr(t"${db.ident(alias)}.${db.ident("key")}"),
+    value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+  }
+}
+
+impl[D] db.Source[D] for JsonbEachColumns[D] {
+  fn source(self) -> db.Sql = self.called
+}
+
+/// `jsonb_each_text`: key value pairs of a jsonb object. Its rows are a table by `as`, whose columns are `key`, `value`.
+pub fn jsonb_each_text[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1](a: A) -> JsonbEachText = JsonbEachText { call: t"jsonb_each_text(${a.arg()})" }
+
+/// A call of `jsonb_each_text`.
+pub opaque struct JsonbEachText {
+  call: db.Sql
+}
+
+/// The rows of `jsonb_each_text` in a statement.
+pub struct JsonbEachTextColumns[D] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// The column `key`.
+  key: db.Expr[String]
+  /// The column `value`.
+  value: db.Expr[Option[String]]
+}
+
+impl JsonbEachText {
+  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it.
+  pub fn as[D](self, alias: String) -> JsonbEachTextColumns[D] = JsonbEachTextColumns {
+    called: t"${self.call} as ${db.ident(alias)}",
+    of: [],
+    key: db.expr(t"${db.ident(alias)}.${db.ident("key")}"),
+    value: db.expr(t"${db.ident(alias)}.${db.ident("value")}"),
+  }
+}
+
+impl[D] db.Source[D] for JsonbEachTextColumns[D] {
+  fn source(self) -> db.Sql = self.called
+}
 
 /// `jsonb_insert`: Insert value into a jsonb.
 pub fn jsonb_insert[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[Array[String], N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_insert(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
@@ -1116,6 +1339,21 @@ pub fn jsonb_object[X: Args2[A, B], A: Arg[V1], B: Arg[V2], V1: Nul[U1, Never, N
   db.expr(called("jsonb_object", [a.part(), b.part()], []))
 }
 
+/// `jsonb_object_agg`: aggregate inputs into jsonb object.
+pub fn jsonb_object_agg[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_object_agg", t"${a.typed()}, ${b.typed()}")
+
+/// `jsonb_object_agg_strict`, since Postgres 16: aggregate non-NULL inputs into jsonb object.
+pub fn jsonb_object_agg_strict[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_object_agg_strict", t"${a.typed()}, ${b.typed()}")
+
+/// `jsonb_object_agg_unique`, since Postgres 16: aggregate inputs into jsonb object checking key uniqueness.
+pub fn jsonb_object_agg_unique[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_object_agg_unique", t"${a.typed()}, ${b.typed()}")
+
+/// `jsonb_object_agg_unique_strict`, since Postgres 16: aggregate non-NULL inputs into jsonb object checking key uniqueness.
+pub fn jsonb_object_agg_unique_strict[A: Arg[V1], B: Arg[V2], V1, V2](a: A, b: B) -> db.Expr[Option[json.Value]] = db.aggregate(t"jsonb_object_agg_unique_strict", t"${a.typed()}, ${b.typed()}")
+
+/// `jsonb_object_keys`: get jsonb object keys.
+pub fn jsonb_object_keys[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_object_keys(${a.arg()})")
+
 /// `jsonb_path_exists`: jsonpath exists test.
 pub fn jsonb_path_exists[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Bool, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_exists(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
@@ -1128,6 +1366,9 @@ pub fn jsonb_path_match[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[
 /// `jsonb_path_match_tz`: jsonpath match with timezone.
 pub fn jsonb_path_match_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[Bool], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_match_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
+/// `jsonb_path_query`: jsonpath query.
+pub fn jsonb_path_query[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+
 /// `jsonb_path_query_array`: jsonpath query wrapped into array.
 pub fn jsonb_path_query_array[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_array(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
@@ -1139,6 +1380,9 @@ pub fn jsonb_path_query_first[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1
 
 /// `jsonb_path_query_first_tz`: jsonpath query first item with timezone.
 pub fn jsonb_path_query_first_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[Option[json.Value], Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_first_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
+
+/// `jsonb_path_query_tz`: jsonpath query with timezone.
+pub fn jsonb_path_query_tz[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[json.Value, Never, N1], V2: Nul[JsonPath, N1, N2], V3: Nul[json.Value, N2, N3], V4: Nul[Bool, N3, N4], N1, N2, N3, N4: Done[json.Value, Out], Out](a: A, b: B, c: C, d: D) -> db.Expr[Out] = db.expr(t"jsonb_path_query_tz(${a.arg()}, ${b.arg()}, ${c.arg()}, ${d.arg()})")
 
 /// `jsonb_pretty`: Indented text from jsonb.
 pub fn jsonb_pretty[A: Arg[V1], V1: Nul[json.Value, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"jsonb_pretty(${a.arg()})")
@@ -1443,6 +1687,12 @@ pub fn nth_value[V: Nul[U, Never, N], U, N](a: db.Expr[V], b: Int where b > 0) -
 /// Which of so many parts, as equal as can be, the row is in, from 1.
 pub fn ntile(a: Int where a > 0) -> Windowed[Int] = Windowed { sql: t"ntile(cast(${a} as integer))" }
 
+/// `num_nonnulls`: count the number of non-NULL arguments. It is one, or a tuple of several, of any types (`Many`).
+pub fn num_nonnulls[A: Many](a: A) -> db.Expr[Int] = db.expr(t"num_nonnulls(${db.join(a.many(), between: t", ")})")
+
+/// `num_nulls`: count the number of NULL arguments. It is one, or a tuple of several, of any types (`Many`).
+pub fn num_nulls[A: Many](a: A) -> db.Expr[Int] = db.expr(t"num_nulls(${db.join(a.many(), between: t", ")})")
+
 /// `numnode`: number of nodes.
 pub fn numnode[A: Arg[V1], V1: Nul[TsQuery, Never, N1], N1: Done[Int, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"numnode(${a.arg()})")
 
@@ -1698,6 +1948,17 @@ pub fn regexp_match[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: N
   db.expr(called("regexp_match", [a.part(), b.part(), c.part()], []))
 }
 
+/// `pg.regexp_matches` takes one argument: `(String, String)` or `(String, String, String)`.
+pub trait OfRegexpMatches[U2, U3, R] {}
+impl OfRegexpMatches[String, Absent, Array[String]] for String {}
+impl OfRegexpMatches[String, String, Array[String]] for String {}
+
+/// `regexp_matches`: find match(es) for regexp. It takes `(text, text)` or `(text, text, text)`; several arguments are a tuple.
+pub fn regexp_matches[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfRegexpMatches[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b, c) = args.args3()
+  db.expr(called("regexp_matches", [a.part(), b.part(), c.part()], []))
+}
+
 /// `pg.regexp_replace` takes one argument: `(String, String, String)`, `(String, String, String, Int)`, `(String, String, String, Int, Int)` or `(String, String, String, Int, Int, String)`.
 pub trait OfRegexpReplace[U2, U3, U4, U5, U6, R] {}
 impl OfRegexpReplace[String, String, Absent, Absent, Absent, String] for String {}
@@ -1720,6 +1981,17 @@ impl OfRegexpSplitToArray[String, String, Array[String]] for String {}
 pub fn regexp_split_to_array[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfRegexpSplitToArray[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
   let (a, b, c) = args.args3()
   db.expr(called("regexp_split_to_array", [a.part(), b.part(), c.part()], []))
+}
+
+/// `pg.regexp_split_to_table` takes one argument: `(String, String)` or `(String, String, String)`.
+pub trait OfRegexpSplitToTable[U2, U3, R] {}
+impl OfRegexpSplitToTable[String, Absent, String] for String {}
+impl OfRegexpSplitToTable[String, String, String] for String {}
+
+/// `regexp_split_to_table`: split string by pattern. It takes `(text, text)` or `(text, text, text)`; several arguments are a tuple.
+pub fn regexp_split_to_table[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfRegexpSplitToTable[U2, U3, R], U2, U3, N1, N2, N3: Done[R, Out], R, Out](args: X) -> db.Expr[Out] {
+  let (a, b, c) = args.args3()
+  db.expr(called("regexp_split_to_table", [a.part(), b.part(), c.part()], []))
 }
 
 /// `pg.regexp_substr` takes one argument: `(String, String)`, `(String, String, Int)`, `(String, String, Int, Int)`, `(String, String, Int, Int, String)` or `(String, String, Int, Int, String, Int)`.
@@ -1965,6 +2237,17 @@ pub fn string_to_array[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1
   db.expr(called("string_to_array", [a.part(), b.part(), c.part()], []))
 }
 
+/// `pg.string_to_table` takes one argument: `(String, String)` or `(String, String, String)`.
+pub trait OfStringToTable[U2, U3, R] {}
+impl OfStringToTable[String, Absent, String] for String {}
+impl OfStringToTable[String, String, String] for String {}
+
+/// `string_to_table`: split delimited text. It takes `(text, text)` or `(text, text, text)`; several arguments are a tuple.
+pub fn string_to_table[X: Args3[A, B, C], A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U1, Never, N1], V2: Nul[U2, N1, N2], V3: Nul[U3, N2, N3], U1: OfStringToTable[U2, U3, R], U2, U3, N1, N2, N3, R](args: X) -> db.Expr[Option[R]] {
+  let (a, b, c) = args.args3()
+  db.expr(called("string_to_table", [a.part(), b.part(), c.part()], []))
+}
+
 /// `strip`: strip position information.
 pub fn strip[A: Arg[V1], V1: Nul[TsVector, Never, N1], N1: Done[TsVector, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"strip(${a.arg()})")
 
@@ -2193,6 +2476,40 @@ pub fn ts_headline[X: Args4[A, B, C, D], A: Arg[V1], B: Arg[V2], C: Arg[V3], D: 
   db.expr(called("ts_headline", [a.part(), b.part(), c.part(), d.part()], []))
 }
 
+/// `ts_parse`: parse text to tokens. Its rows are a table by `as`, whose columns are `tokid`, `token`.
+pub fn ts_parse[A: Arg[V1], B: Arg[V2], V1: Nul[String, Never, N1], V2: Nul[String, Never, N2], N1, N2](a: A, b: B) -> TsParse = TsParse { call: t"ts_parse(${a.arg()}, ${b.arg()})" }
+
+/// A call of `ts_parse`.
+pub opaque struct TsParse {
+  call: db.Sql
+}
+
+/// The rows of `ts_parse` in a statement.
+pub struct TsParseColumns[D] {
+  /// The call, and what the statement calls its rows.
+  called: db.Sql
+  /// Which database it is asked of, and nothing else.
+  of: Array[D]
+  /// The column `tokid`.
+  tokid: db.Expr[Int]
+  /// The column `token`.
+  token: db.Expr[String]
+}
+
+impl TsParse {
+  /// Its rows, which a statement calls `alias`. In a `join` it may name the tables before it.
+  pub fn as[D](self, alias: String) -> TsParseColumns[D] = TsParseColumns {
+    called: t"${self.call} as ${db.ident(alias)}",
+    of: [],
+    tokid: db.expr(t"${db.ident(alias)}.${db.ident("tokid")}"),
+    token: db.expr(t"${db.ident(alias)}.${db.ident("token")}"),
+  }
+}
+
+impl[D] db.Source[D] for TsParseColumns[D] {
+  fn source(self) -> db.Sql = self.called
+}
+
 /// `pg.ts_rank` takes one argument: `(TsVector, TsQuery)`, `(Array[Float], TsVector, TsQuery)` or `(Array[Float], TsVector, TsQuery, Int)`.
 pub trait OfTsRank[U2, U3, U4, R] {}
 impl OfTsRank[TsQuery, Absent, Absent, Float] for TsVector {}
@@ -2254,6 +2571,9 @@ pub fn unicode_version() -> db.Expr[String] = db.expr(t"unicode_version()")
 
 /// `unistr`: unescape Unicode characters.
 pub fn unistr[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"unistr(${a.arg()})")
+
+/// `unnest`: expand array to set of rows.
+pub fn unnest[A: Arg[V1], V1: Nul[Array[T], Never, N1], N1: Done[T, Out], T, Out](a: A) -> db.Expr[Out] = db.expr(t"unnest(${a.arg()})")
 
 /// `upper`: uppercase.
 pub fn upper[A: Arg[V1], V1: Nul[String, Never, N1], N1: Done[String, Out], Out](a: A) -> db.Expr[Out] = db.expr(t"upper(${a.arg()})")
@@ -2688,6 +3008,23 @@ pub trait Minus[B, Out] {
 }
 impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpMinus[U2, R], U2, N1, N2: Done[R, Out], R, Out] Minus[B, Out] for db.Expr[V1] {
   fn minus(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} - ${other.operand()})")
+}
+
+/// `divided_by` is of these: `Float` and `Float`, `Int` and `Int`, `Decimal` and `Decimal`.
+pub trait OpDividedBy[U2, R] {}
+impl OpDividedBy[Float, Float] for Float {}
+impl OpDividedBy[Int, Int] for Int {}
+impl OpDividedBy[Decimal, Decimal] for Decimal {}
+
+/// What has the operator `/`, called `divided_by`.
+pub trait DividedBy[B, Out] {
+  /// `/`: divide.
+  /// Of two whole numbers it is a whole number, without the rest: `cast` one, and the other, for a
+  /// fraction. Of a zero it is the database's error.
+  fn divided_by(self, other: B) -> db.Expr[Out]
+}
+impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpDividedBy[U2, R], U2, N1, N2: Done[R, Out], R, Out] DividedBy[B, Out] for db.Expr[V1] {
+  fn divided_by(self, other: B) -> db.Expr[Out] = db.expr(t"(${self.sql()} / ${other.operand()})")
 }
 
 /// `concat` is of these: `Array[T]` and `Array[T]`, `String` and `String`, `Bytes` and `Bytes`, `TsVector` and `TsVector`, `TsQuery` and `TsQuery`, `json.Value` and `json.Value`.

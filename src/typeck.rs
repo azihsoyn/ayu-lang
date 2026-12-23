@@ -4664,10 +4664,11 @@ struct Frame {
     companions: HashMap<u32, u32>,
     /// What the body asks of the server while an event runs
     /// (std/browser's `fetch`, and the functions that call it): the type
-    /// each answer comes back to, the call, and its name. Each must be the
-    /// body's own type, where the answer finds its way back (see
+    /// each answer comes back to, the call, its name, and whether what asks
+    /// is a function that the call is given, and may call for many. Each must be the body's own
+    /// type, where the answer finds its way back (see
     /// `FnChecker::sends_checked`).
-    sends: Vec<(Ty, Span, String)>,
+    sends: Vec<(Ty, Span, String, bool)>,
 }
 
 #[derive(Default)]
@@ -10953,22 +10954,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             Some(d) if d.name == "std/html.asked_on" => params[0],
-            Some(d) if d.package.starts_with("std/") || d.prelude => return,
-            // What it asks for with an operation it is given (`later(Part.load)`)
-            // comes back to the operation's part.
+            Some(d) if matches!(d.package.as_str(), "std/browser" | "std/html") => return,
+            // What it asks for with an operation it is given (`later(Part.load)`,
+            // `rows.map(fn(r) { r.save() })`) comes back to the operation's part.
             _ => {
+                let library = decl.is_some_and(|d| d.package.starts_with("std/") || d.prelude);
                 for p in params {
-                    let TyKind::Fn(ps, r, _) = self.types.kind(self.shallow(*p)).clone() else {
+                    let TyKind::Fn(ps, r, may) = self.types.kind(self.shallow(*p)).clone() else {
                         continue;
                     };
-                    if ps.first().is_some_and(|p| self.zonk(*p) == self.zonk(r)) {
-                        self.cur.sends.push((r, span, name.to_string()));
+                    let asks = may.contains(Effect::Dom) || may.has_vars();
+                    let steps = ps.first().is_some_and(|p| self.zonk(*p) == self.zonk(r));
+                    if asks || steps && !library {
+                        let of_one = steps && !library;
+                        self.cur.sends.push((r, span, name.to_string(), !of_one));
                     }
+                }
+                if library {
+                    return;
                 }
                 ret
             }
         };
-        self.cur.sends.push((to, span, name.to_string()));
+        self.cur.sends.push((to, span, name.to_string(), false));
     }
 
     /// Checks that what this body asks of the server comes back to `ret`,
@@ -10982,16 +10990,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if self.concrete && !self.decl.generics.is_empty() {
             return Ok(());
         }
-        for (to, span, name) in sends {
+        for (to, span, name, given) in sends {
             let to = self.zonk(to);
             // A part is a struct of the program: a type of a standard package
             // (an `App` that `main` gives) is none.
             let part = match self.types.kind(to) {
                 // `fn later[S](op: fn(S) -> S with Dom)`: a call of it is one
                 // that asks for what `op` is of.
-                TyKind::Param(..) => !self.params.iter().any(|p| {
-                    matches!(self.types.kind(*p), TyKind::Fn(ps, r, _) if *r == to && ps.first() == Some(&to))
-                }),
+                TyKind::Param(..) => !self
+                    .params
+                    .iter()
+                    .any(|p| matches!(self.types.kind(*p), TyKind::Fn(_, r, _) if *r == to)),
                 TyKind::Adt(i, _) => {
                     let adt = &self.g.adts[*i];
                     matches!(adt.kind, AdtKind::Struct { .. }) && !adt.name.starts_with("std/")
@@ -11004,6 +11013,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             if to != ret || to == Types::UNIT {
                 let name = name.trim_start_matches("std/");
                 let (t, r) = (self.name(to), self.name(ret));
+                if given {
+                    return self.err(
+                        span,
+                        format!("'{name}' is given a function that gives a {t}, and what it asks of the server comes back later to that {t}: here, where a {r} is given, it has no way back. Ask in an operation of the type that holds the {t}, whose answer gives its next value"),
+                    );
+                }
                 return self.err(
                     span,
                     format!("'{name}' comes back later to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with_field(x.field.load())`, or call it where a {t} is given"),

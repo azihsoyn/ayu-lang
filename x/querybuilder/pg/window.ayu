@@ -51,6 +51,18 @@ impl[V] Ordered[V] for db.Expr[V] {
   fn order_by(self, order: db.Order) -> db.Expr[V] = db.ordered(self, order)
 }
 
+/// An aggregate of values that are different.
+pub trait Distinctly[V] {
+  /// `distinct`, in the brackets of the aggregate: `pg.sum(o.total).distinct()` takes each
+  /// total once, and `pg.string_agg(o.note, ", ").distinct()` each note. An `order_by` with it
+  /// is by what the aggregate is of. What is not an aggregate is refused by the database.
+  fn distinct(self) -> db.Expr[V]
+}
+
+impl[V] Distinctly[V] for db.Expr[V] {
+  fn distinct(self) -> db.Expr[V] = db.distinct_in(self)
+}
+
 // ------------------------------------------------------------------- windows
 
 /// The rows that a function sees for each row: `pg.partition_by(o.customer_id)

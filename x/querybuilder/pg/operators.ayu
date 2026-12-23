@@ -2,6 +2,8 @@
 // as functions and are in no catalog (`coalesce`, `greatest`). What every database has and
 // needs no more than a column and a value (`eq`, `in`, `and`) is in `std/db`.
 import "std/db"
+import "std/json"
+import "std/uuid"
 
 // -------------------------------------------------------------- comparisons
 
@@ -178,6 +180,97 @@ impl Nulls for db.Order {
 fn ordered(by: db.Sql) -> db.Order {
   let as_it_is: db.Expr[Int] = db.expr(by)
   as_it_is.asc()
+}
+
+// ------------------------------------------------------------ types and arrays
+
+/// A type of the database, for `cast`: `pg.bigint_type()`. `V` is what Ayu reads it as.
+pub opaque struct Type[V] {
+  sql: db.Sql
+}
+
+/// `boolean`
+pub fn boolean_type() -> Type[Bool] = Type { sql: t"boolean" }
+
+/// `integer`: a whole number of 32 bits.
+pub fn integer_type() -> Type[Int] = Type { sql: t"integer" }
+
+/// `bigint`: a whole number of 64 bits, as an `Int` is.
+pub fn bigint_type() -> Type[Int] = Type { sql: t"bigint" }
+
+/// `double precision`
+pub fn double_precision_type() -> Type[Float] = Type { sql: t"double precision" }
+
+/// `numeric`
+pub fn numeric_type() -> Type[Decimal] = Type { sql: t"numeric" }
+
+// The digits of a type cannot be parameters. Both are an `Int`, so no text gets in.
+/// `numeric(precision, scale)`: so many digits, and so many of them after the point.
+@allow(unsafe_sql)
+pub fn numeric_type_of(precision: Int where precision > 0 && precision <= 1000, scale: Int where scale >= 0 && scale <= 1000) -> Type[Decimal] = Type { sql: db.unsafe_sql("numeric(${precision}, ${scale})") }
+
+/// `text`
+pub fn text_type() -> Type[String] = Type { sql: t"text" }
+
+/// `uuid`
+pub fn uuid_type() -> Type[uuid.Uuid] = Type { sql: t"uuid" }
+
+/// `timestamp`: a date and a time in no zone.
+pub fn timestamp_type() -> Type[DateTime] = Type { sql: t"timestamp" }
+
+/// `timestamptz`: a moment.
+pub fn timestamptz_type() -> Type[Time] = Type { sql: t"timestamptz" }
+
+/// `jsonb`
+pub fn jsonb_type() -> Type[json.Value] = Type { sql: t"jsonb" }
+
+/// `interval`
+pub fn interval_type() -> Type[Interval] = Type { sql: t"interval" }
+
+/// `date`
+pub fn date_type() -> Type[Date] = Type { sql: t"date" }
+
+/// `bytea`
+pub fn bytea_type() -> Type[Bytes] = Type { sql: t"bytea" }
+
+/// An expression that can be read as another type.
+pub trait Castable[To, Out] {
+  /// `cast(... as ...)`: `o.total.cast(as: pg.double_precision_type())`. What is not one of the
+  /// type, as the text `a` is no number, is the database's error, and so is a type that this
+  /// one has no cast to. Null is null.
+  fn cast(self, *, as: Type[To]) -> db.Expr[Out]
+}
+
+impl[V: Nul[U, Never, N], N: Done[To, Out], U, To, Out] Castable[To, Out] for db.Expr[V] {
+  fn cast(self, *, as: Type[To]) -> db.Expr[Out] = db.expr(t"cast(${self.sql()} as ${as.sql})")
+}
+
+/// `any`: one of an array's values, beside an operator: `pg.value("new").same(pg.any(p.tags))`
+/// is whether an array has it. In no other place is it a value.
+pub fn any[V](of: db.Expr[Array[V]]) -> db.Expr[V] = db.expr(t"any(${of.sql()})")
+
+/// `all`: each of an array's values, as `any`: `o.total.ge_expr(pg.all(p.least))`.
+pub fn all[V](of: db.Expr[Array[V]]) -> db.Expr[V] = db.expr(t"all(${of.sql()})")
+
+/// An array, of which one value is taken.
+pub trait Element[V] {
+  /// `tags[1]`: the value at a place, from 1 as Postgres counts, or null where there is none.
+  fn element(self, at: Int) -> db.Expr[Option[V]]
+}
+
+impl[V] Element[V] for db.Expr[Array[V]] {
+  fn element(self, at: Int) -> db.Expr[Option[V]] = db.expr(t"(${self.sql()})[cast(${at} as integer)]")
+}
+
+/// Text, whose order is that of a language.
+pub trait Collated[V] {
+  /// `collate`: compared and ordered as `name` says, a collation the database has, such as
+  /// `"C"` (by the bytes) or `"ja-x-icu"`: `order_by(c.plan.collate("C").asc())`.
+  fn collate(self, name: String) -> db.Expr[V]
+}
+
+impl[V: db.Textual] Collated[V] for db.Expr[V] {
+  fn collate(self, name: String) -> db.Expr[V] = db.expr(t"(${self.sql()} collate ${db.ident(name)})")
 }
 
 // --------------------------------------------------------------- aggregates

@@ -1112,7 +1112,8 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     // A function has no `Show`: a derived `Show` of a struct with one
     // calls its `shown()`.
     (TyFn(_, _, _), _) if name == "shown" => return wrong(s, "cannot turn a function (${ty_named(fx, have)}) into text"),
-    _ => return todo("a method of a function"),
+    // No `impl` is written for a function type.
+    _ => return wrong(s, "type ${ty_named(fx, have)} has no method '${name}'; a function has no methods: it is called, as `f(...)`"),
   }
   match own_method(fx, head, name, true)? {
     Some(fi) => return call_sig(fx, after, fi, name, Some(on), args, None, s),

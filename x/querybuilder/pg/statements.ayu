@@ -27,6 +27,9 @@ struct Parts derives With {
   distinct: Option[db.Sql]
   wheres: Array[db.Sql]
   groups: Array[Grouped]
+  // `group by distinct`, and `with ties` after the limit.
+  once: Bool
+  ties: Bool
   havings: Array[db.Sql]
   orders: Array[db.Sql]
   limit: Option[Int]
@@ -62,9 +65,22 @@ pub opaque struct With {
 /// statement has too. A table's own columns, which are no query, change nothing.
 pub fn with[D, C: db.Source[D]](table: C) -> With = With { tables: [table.source()] }
 
+/// `with ... as materialized`: as `with`, and the rows of the query are made once and kept,
+/// also where Postgres would make it one with the statement: for one that takes long, or to
+/// keep a condition of the statement out of it.
+pub fn with_materialized[D, C: db.Source[D]](table: C) -> With = With { tables: [] }.with_materialized(table)
+
+/// `with ... as not materialized`: as `with`, and the query is made one with the statement
+/// wherever that has it, so that its conditions reach the query's tables.
+pub fn with_not_materialized[D, C: db.Source[D]](table: C) -> With = With { tables: [] }.with_not_materialized(table)
+
 impl With {
   /// Another one, which may have those before it as tables.
   pub fn with[D, C: db.Source[D]](self, table: C) -> With = With { tables: self.tables.push(table.source()) }
+  /// Another one, as `pg.with_materialized`.
+  pub fn with_materialized[D, C: db.Source[D]](self, table: C) -> With = With { tables: self.tables.push(db.materialized(table.source(), true)) }
+  /// Another one, as `pg.with_not_materialized`.
+  pub fn with_not_materialized[D, C: db.Source[D]](self, table: C) -> With = With { tables: self.tables.push(db.materialized(table.source(), false)) }
   /// The `select` after them, as `pg.select`.
   pub fn select[T, C: db.Choice[T]](self, of: C) -> Select[T] = Select { columns: of.selected().columns(), distinct: None, withs: self.tables }
   /// The `select distinct` after them, as `pg.select_distinct`.
@@ -161,7 +177,7 @@ impl[T] Select[T] {
   pub fn from[D, C: db.Source[D]](self, table: C) -> Query[D, T] = Query {
     columns: self.columns,
     source: table.source(),
-    parts: Parts { withs: self.withs, distinct: self.distinct, wheres: [], groups: [], havings: [], orders: [], limit: None, offset: 0 },
+    parts: Parts { withs: self.withs, distinct: self.distinct, wheres: [], groups: [], once: false, ties: false, havings: [], orders: [], limit: None, offset: 0 },
   }
 }
 
@@ -189,12 +205,18 @@ impl[D, T] Query[D, T] {
   /// values in it, as a `case` has, is one of those selected. For sums of several kinds in
   /// one query it is `pg.rollup((c.plan, o.customer_id))`, `pg.cube` or `pg.grouping_sets`.
   pub fn group_by[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(of.grouping_set(AnySet {}))))
+  /// `group by distinct`: as `group_by`, and where several `rollup`s or `cube`s make the same
+  /// set of columns, it is there once.
+  pub fn group_by_distinct[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with_once(true)).group_by(of)
   /// A condition on a group. Every one given must hold.
   pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
   /// What to order by, after what was given before.
   pub fn order_by(self, order: db.Order) -> Query[D, T] = self.but(self.parts.with_orders(self.parts.orders.push(order.sql())))
   /// At most `n` rows.
-  pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)))
+  pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)).with_ties(false))
+  /// `fetch first ... rows with ties`: at most `n` rows, and those after them that are equal
+  /// to the last in the order of the query, which it must have.
+  pub fn limit_with_ties(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)).with_ties(true))
   /// Without the first `n` rows.
   pub fn offset(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_offset(n))
   fn but(self, p: Parts) -> Query[D, T] = Query { columns: self.columns, source: self.source, parts: p }
@@ -202,14 +224,14 @@ impl[D, T] Query[D, T] {
   fn unpaged(self) -> db.Sql {
     let p = self.parts
     let once = p.distinct.unwrap_or(t"")
-    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(t" group by ", p.groups.map(fn(g: Grouped) -> db.Sql { grouped(self.columns, g) }), t", ")}${conditions(t" having ", p.havings)}"
+    t"select ${once}${db.join(self.columns, between: t", ")} from ${self.source}${conditions(t" where ", p.wheres)}${listed(if p.once { t" group by distinct " } else { t" group by " }, p.groups.map(fn(g: Grouped) -> db.Sql { grouped(self.columns, g) }), t", ")}${conditions(t" having ", p.havings)}"
   }
   // Without what is `with` it.
   fn body(self) -> db.Sql {
     let p = self.parts
     // Where rows are put together, an order by what they are is by that alone.
     let orders = if p.distinct.is_some() || !p.groups.is_empty() { placed_values(self.columns, p.orders) } else { p.orders }
-    t"${self.unpaged()}${listed(t" order by ", orders, t", ")}${paged(p.limit, p.offset)}"
+    t"${self.unpaged()}${listed(t" order by ", orders, t", ")}${paged(p.limit, p.offset, p.ties)}"
   }
   /// The statement `total` runs.
   pub fn total_sql(self) -> db.Sql = db.with_queries(self.parts.withs, t"select count(*) from (${self.unpaged()}) ${db.ident("rows")}")
@@ -260,18 +282,43 @@ impl[D, T: db.Row] Query[D, T] {
   pub fn maybe[P: db.Connection[D]](self, on: P) -> Result[Option[T], db.Error] with Db = on.on().maybe(self.sql())
 }
 
-fn paged(limit: Option[Int], offset: Int) -> db.Sql {
+fn paged(limit: Option[Int], offset: Int, ties: Bool) -> db.Sql {
   let most: db.Sql = match limit {
     Some(n) => t" limit ${n}"
     None => t""
   }
   let from: db.Sql = if offset > 0 { t" offset ${offset}" } else { t"" }
-  t"${most}${from}"
+  match limit {
+    Some(n) if ties => t"${from} fetch first ${n} rows with ties"
+    _ => t"${most}${from}"
+  }
 }
 
 fn listed(before: db.Sql, parts: Array[db.Sql], between: db.Sql) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.join(parts, between: between)}" }
 
 fn conditions(before: db.Sql, parts: Array[db.Sql]) -> db.Sql = if parts.is_empty() { t"" } else { t"${before}${db.all_of(parts)}" }
+
+/// Some of a table's rows, by chance, as a table: `from(pg.tablesample_bernoulli(o, 1.0))` is
+/// about one row in a hundred, and its columns are those of `o`.
+pub opaque struct Sample[D] {
+  source: db.Sql
+}
+
+/// `tablesample bernoulli`: each row with this chance, in percent. It reads the whole table.
+pub fn tablesample_bernoulli[D, C: db.Source[D]](table: C, percent: Float) -> Sample[D] = Sample { source: t"${table.source()} tablesample bernoulli (${percent})" }
+
+/// `tablesample system`: each page of the table with this chance, in percent, and all its
+/// rows. It reads only those, and rows that were put in together come together.
+pub fn tablesample_system[D, C: db.Source[D]](table: C, percent: Float) -> Sample[D] = Sample { source: t"${table.source()} tablesample system (${percent})" }
+
+impl[D] Sample[D] {
+  /// `repeatable`: the same `seed` gives the same rows, as long as the table is not changed.
+  pub fn repeatable(self, seed: Float) -> Sample[D] = Sample { source: t"${self.source} repeatable (${seed})" }
+}
+
+impl[D] db.Source[D] for Sample[D] {
+  fn source(self) -> db.Sql = self.source
+}
 
 /// `exists`: the query has a row. Its conditions may name the tables of the
 /// query it is in: `o.customer_id.same(c.id)`.
@@ -358,7 +405,7 @@ impl[D, T] Combined[D, T] {
   }
   /// The statement.
   pub fn sql(self) -> db.Sql = db.with_queries(self.withs, self.body())
-  fn body(self) -> db.Sql = t"${self.queries}${listed(t" order by ", self.orders, t", ")}${paged(self.limit, self.offset)}"
+  fn body(self) -> db.Sql = t"${self.queries}${listed(t" order by ", self.orders, t", ")}${paged(self.limit, self.offset, false)}"
   /// The statement `total` runs.
   pub fn total_sql(self) -> db.Sql = db.with_queries(self.withs, t"select count(*) from (${self.queries}) ${db.ident("rows")}")
   /// How many rows there are without `limit` and `offset`, for a list with pages.
@@ -624,6 +671,8 @@ impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[
 /// An `insert` that does not say its rows yet.
 pub opaque struct Insert[D] {
   table: db.Sql
+  // `overriding ... value `, or nothing.
+  over: db.Sql
   withs: Array[db.Sql]
 }
 
@@ -705,7 +754,7 @@ pub fn delete[D, C: db.Source[D]](table: C) -> Unbounded[D, Deleting] = With { t
 
 impl With {
   /// `with ... insert into`: an `insert` that may have the queries before it as tables.
-  pub fn insert[D, C: db.Source[D]](self, table: C) -> Insert[D] = Insert { table: table.source(), withs: self.tables }
+  pub fn insert[D, C: db.Source[D]](self, table: C) -> Insert[D] = Insert { table: table.source(), over: t"", withs: self.tables }
   /// `with ... update`
   pub fn update[D, C: db.Source[D]](self, table: C) -> Update[D] = Update { table: table.source(), withs: self.tables }
   /// `with ... delete from`
@@ -715,22 +764,30 @@ impl With {
 }
 
 impl[D] Insert[D] {
+  /// `overriding system value`: a column that is `generated always as identity` takes the
+  /// value a row has for it, as when rows are brought from another database. Postgres refuses
+  /// such a value without this. The numbers it gives itself do not go on from it.
+  pub fn overriding_system_value(self) -> Insert[D] = Insert { table: self.table, over: t"overriding system value ", withs: self.withs }
+  /// `overriding user value`: a value for a column that is an identity is not taken, and the
+  /// column has the next number.
+  pub fn overriding_user_value(self) -> Insert[D] = Insert { table: self.table, over: t"overriding user value ", withs: self.withs }
   /// The rows, each the columns it sets: `values([[c.plan.to("pro")]])` is one.
   /// A column that a row does not set has its default; one that has none and may
   /// not be null is the database's error. With no rows nothing is sent.
   pub fn values(self, rows: Array[Array[db.Assignment]]) -> Inserting[D] = Inserting {
-    head: inserted(self.table, rows), table: self.table, withs: self.withs,
+    head: inserted(self.table, self.over, rows), table: self.table, withs: self.withs,
   }
   /// The columns that the rows of a query set: `insert(a).columns((a.id, a.total))`,
   /// and then `.select(q)`. A column, or a tuple of two to six, of the table.
   pub fn columns[T, K: Targets[T]](self, of: K) -> InsertColumns[D, T] = InsertColumns {
-    table: self.table, columns: db.join(of.targets(), between: t", "), withs: self.withs,
+    table: self.table, over: self.over, columns: db.join(of.targets(), between: t", "), withs: self.withs,
   }
 }
 
 /// An `insert` that says the columns it sets, and not yet the query whose rows they are.
 pub opaque struct InsertColumns[D, T] {
   table: db.Sql
+  over: db.Sql
   columns: db.Sql
   withs: Array[db.Sql]
 }
@@ -741,7 +798,7 @@ impl[D, T] InsertColumns[D, T] {
   /// query of other types, or of another number of columns, does not compile. A
   /// column of the table that may be null takes an `Option`, which `optional()` makes.
   pub fn select[Q: Part[D, T]](self, query: Q) -> Inserting[D] = Inserting {
-    head: Some(t"insert into ${self.table} (${self.columns}) ${query.part()}"), table: self.table, withs: self.withs,
+    head: Some(t"insert into ${self.table} (${self.columns}) ${self.over}${query.part()}"), table: self.table, withs: self.withs,
   }
 }
 
@@ -780,7 +837,16 @@ impl[D] Inserting[D] {
   /// `on conflict`: what is done with a row whose key is there. The key is a
   /// column, or a tuple of two to four, which the database has a unique index of.
   pub fn on_conflict[K: Key](self, key: K) -> Conflict[D] = Conflict {
-    head: self.head, key: db.join(key.key(), between: t", "), only: [], table: self.table, withs: self.withs,
+    head: self.head, key: t"(${db.join(key.key(), between: t", ")})", only: [], table: self.table, withs: self.withs,
+  }
+  /// `on conflict on constraint`: as `on_conflict`, by the name of the constraint, such as an
+  /// `exclude` one, which no columns stand for. It has no `where` before its `do`.
+  pub fn on_conflict_on_constraint(self, name: String) -> Conflict[D] = Conflict {
+    head: self.head, key: t"on constraint ${db.ident(name)}", only: [], table: self.table, withs: self.withs,
+  }
+  /// `on conflict do nothing`: a row that any unique index or constraint is against is left out.
+  pub fn on_conflict_do_nothing(self) -> Change[D] = Change {
+    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict do nothing" }), wheres: [], table: self.table, withs: self.withs,
   }
   /// The statement, or `None` for one of no rows.
   pub fn sql(self) -> Option[db.Sql] = self.change().sql()
@@ -809,7 +875,7 @@ impl[D] Conflict[D] {
     sets: !to.is_empty(),
   }
   fn doing(self, what: db.Sql) -> Change[D] = Change {
-    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict (${self.key})${conditions(t" where ", self.only)} ${what}" }),
+    head: self.head.map(fn(head: db.Sql) -> db.Sql { t"${head} on conflict ${self.key}${conditions(t" where ", self.only)} ${what}" }),
     wheres: [],
     table: self.table,
     withs: self.withs,
@@ -1078,7 +1144,7 @@ impl[D] Merging[D, Said] {
   pub fn returning[T, C: db.Choice[T]](self, of: C) -> Returning[D, T] = self.change().returning(of)
 }
 
-fn inserted(table: db.Sql, rows: Array[Array[db.Assignment]]) -> Option[db.Sql] {
+fn inserted(table: db.Sql, over: db.Sql, rows: Array[Array[db.Assignment]]) -> Option[db.Sql] {
   // The columns that any row sets: the others of a row are its defaults.
   var seen: Map[String, Bool] = Map.new()
   var names: Array[String] = []
@@ -1098,7 +1164,7 @@ fn inserted(table: db.Sql, rows: Array[Array[db.Assignment]]) -> Option[db.Sql] 
   }
   let all = names
   let values = rows.map(fn(row: Array[db.Assignment]) -> db.Sql { t"(${db.join(all.map(fn(n: String) -> db.Sql { set_to(row, n) }), between: t", ")})" })
-  Some(t"insert into ${table} (${db.join(columns, between: t", ")}) values ${db.join(values, between: t", ")}")
+  Some(t"insert into ${table} (${db.join(columns, between: t", ")}) ${over}values ${db.join(values, between: t", ")}")
 }
 
 // What a row sets a column to: the last one said.

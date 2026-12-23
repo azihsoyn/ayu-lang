@@ -251,6 +251,10 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `pg.to_tsvector(o.note).matches_query(pg.plainto_tsquery(typed))` | `@@`: a search in a text |
 | `o.at.plus(interval)`, `.minus(interval)`, `a.minus(b)` | `+` and `-` of dates, times and intervals, whose two sides are of different types |
 | `a.within(net)`, `.within_or_same(net)` | `<<` and `<<=` of an `inet` |
+| `o.total.cast(as: pg.double_precision_type())` | `cast(... as double precision)`. The types are `pg.bigint_type()`, `pg.numeric_type()`, `pg.text_type()` and so on |
+| `pg.value("new").same(pg.any(p.tags))`, `pg.all(...)`, `p.tags.element(1)` | `any` and `all` of an array, and the value at a place of it, from 1, as an `Option` |
+| `c.plan.collate("C")` | `collate`: in the order of a language, or of the bytes |
+| `pg.sum(o.total).distinct()` | `sum(distinct ...)`: an aggregate of values that are different |
 | `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `pg.div` and `pg.mod` |
 | `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
 | `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id))` | `select distinct on`: the first row of each customer, in the order of the query, which begins with the same: `.order_by(o.customer_id.asc()).order_by(o.id.desc())` |
@@ -519,6 +523,12 @@ The first `when` that holds for a row is done, `then_do_nothing()` too. One that
 does not compile, nor does deleting a row that is not there. `when_not_matched_by_source()`,
 `returning` and `pg.merge_action()` are of Postgres 17 and later. Where others insert the
 same keys at the same time, `on_conflict` is the one to use.
+
+**Seldom needed**, and there as SQL has them: `group_by_distinct`, `limit_with_ties(n)`
+(`fetch first ... with ties`), `pg.with_materialized(spent)` and `with_not_materialized`,
+`from(pg.tablesample_bernoulli(o, 1.0))` and `tablesample_system`, and of an insert
+`overriding_system_value()`, `overriding_user_value()`, `on_conflict_do_nothing()` and
+`on_conflict_on_constraint("name")`.
 
 **Conditions a person chose** are added one by one, as each `where` gives a query:
 

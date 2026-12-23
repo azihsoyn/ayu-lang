@@ -751,6 +751,42 @@ fn html.each[T, M](xs: Array[T], body: fn(T) -> Array[html.Html[M]]) -> Array[ht
 
 `$for x in xs { ... }`: the body for each element, one after another.
 
+### row_at
+
+```ayu fragment
+fn html.row_at[T, K: html.KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K) -> Option[T]
+```
+
+The element of `xs` whose key is `k`, for a part in a `$for`'s body: none
+where two have it, as either might be meant. (Called by what the compiler
+writes.)
+
+### row_put
+
+```ayu fragment
+fn html.row_put[T, K: html.KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K, put: fn(T) -> T) -> Array[T]
+```
+
+`xs` with what `put` makes of the element whose key is `k` in its place,
+or as it is where `row_at` finds none. (Called by what the compiler
+writes.)
+
+### row_place
+
+```ayu fragment
+fn html.row_place[T, K: html.KeyValue + Eq](xs: Array[T], key: fn(T) -> K, k: K) -> Option[Int]
+```
+
+Where the one element of `xs` whose key is `k` is.
+
+### key_text_of
+
+```ayu fragment
+fn html.key_text_of[K: html.KeyValue](k: K) -> String
+```
+
+A key as text. (Called by what the compiler writes.)
+
 ### keyed
 
 ```ayu fragment

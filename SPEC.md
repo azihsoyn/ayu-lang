@@ -10752,7 +10752,10 @@ shows what makes the language different. The features are then deepened afterwar
      - done: the code of a program's functions (`selfhost/codegen`), with its tasks,
        secrets, tests and benchmarks. The compiler compiles itself, and the
        compiler it makes so makes the same bytes again;
-     - remaining: the code of a page's parts (`src/parts.rs`, §10.4), and being the compiler that `ayu` runs.
+     - done: the code of a page's parts (`selfhost/typeck/pages.ayu`, §10.4), where they
+       work out their lets anew at every change, as `src/parts.rs` writes it;
+     - remaining: a page whose lets are kept from one value to the next
+       (`src/updates.rs`), or that may show a `PII`, and being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

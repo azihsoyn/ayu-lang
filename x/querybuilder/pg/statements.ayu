@@ -47,7 +47,7 @@ pub fn select[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.sele
 pub fn select_distinct[T, C: db.Choice[T]](of: C) -> Select[T] = With { tables: [] }.select_distinct(of)
 
 /// `select distinct on (...)`: of the rows that have the same `on`, a column or a tuple of
-/// two to four, the first in the order of the query. The newest order of each customer is
+/// two to six, the first in the order of the query. The newest order of each customer is
 /// `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id)).from(o)
 /// .order_by(o.customer_id.asc()).order_by(o.id.desc())`. The order begins with what `on`
 /// has, or Postgres refuses the query. Without an order, which row it is is not known.
@@ -641,7 +641,7 @@ pub fn rollup[S: GroupingSets[ColumnSet]](of: S) -> Groupings = Groupings { of: 
 pub fn cube[S: GroupingSets[ColumnSet]](of: S) -> Groupings = Groupings { of: Of(t"cube", of.grouping_sets(ColumnSet {})) }
 
 /// `grouping`: 1 in a row whose set has not this column, and 0 in the others, where a null is
-/// the column's own. Of a tuple of two to four, it is the number those digits are in binary.
+/// the column's own. Of a tuple of two to six, it is the number those digits are in binary.
 pub fn grouping[K: Key](of: K) -> db.Expr[Int] = db.expr(t"grouping(${db.join(of.exprs(), between: t", ")})")
 
 /// A set that has columns, as `rollup` and `cube` take it.
@@ -669,26 +669,6 @@ impl GroupingSet[AnySet] for Groupings {
   fn grouping_set(self, _: AnySet) -> Grouped = self.of
 }
 
-impl[K, A, B] GroupingSet[K] for (db.Expr[A], db.Expr[B]) {
-  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql()])
-}
-
-impl[K, A, B, C] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
-  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql()])
-}
-
-impl[K, A, B, C, D] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D]) {
-  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()])
-}
-
-impl[K, A, B, C, D, E] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E]) {
-  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql()])
-}
-
-impl[K, A, B, C, D, E, F] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E], db.Expr[F]) {
-  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql(), self.5.sql()])
-}
-
 /// One set, or a tuple of two to six.
 pub trait GroupingSets[K] {
   /// Each of them.
@@ -697,26 +677,6 @@ pub trait GroupingSets[K] {
 
 impl[K, V] GroupingSets[K] for db.Expr[V] {
   fn grouping_sets(self, _: K) -> Array[Grouped] = [One(self.sql())]
-}
-
-impl[K, A: GroupingSet[K], B: GroupingSet[K]] GroupingSets[K] for (A, B) {
-  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place)]
-}
-
-impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K]] GroupingSets[K] for (A, B, C) {
-  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place)]
-}
-
-impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K]] GroupingSets[K] for (A, B, C, D) {
-  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place)]
-}
-
-impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E) {
-  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place)]
-}
-
-impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K], F: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E, F) {
-  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place), self.5.grouping_set(place)]
 }
 
 // ----------------------------------------------------------------- changes
@@ -866,29 +826,9 @@ impl[A] Targets[A] for db.Expr[A] {
   fn targets(self) -> Array[db.Sql] = [db.bare(self)]
 }
 
-impl[A, B] Targets[(A, B)] for (db.Expr[A], db.Expr[B]) {
-  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
-}
-
-impl[A, B, C] Targets[(A, B, C)] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
-  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
-}
-
-impl[A, B, C, E] Targets[(A, B, C, E)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E]) {
-  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
-}
-
-impl[A, B, C, E, F] Targets[(A, B, C, E, F)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E], db.Expr[F]) {
-  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4)]
-}
-
-impl[A, B, C, E, F, G] Targets[(A, B, C, E, F, G)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E], db.Expr[F], db.Expr[G]) {
-  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4), db.bare(self.5)]
-}
-
 impl[D] Inserting[D] {
   /// `on conflict`: what is done with a row whose key is there. The key is a
-  /// column, or a tuple of two to four, which the database has a unique index of.
+  /// column, or a tuple of two to six, which the database has a unique index of.
   pub fn on_conflict[K: Key](self, key: K) -> Conflict[D] = Conflict {
     head: self.head, key: t"(${db.join(key.key(), between: t", ")})", only: [], table: self.table, withs: self.withs,
   }
@@ -936,7 +876,7 @@ impl[D] Conflict[D] {
 }
 
 /// What rows are told apart by, in `on_conflict` and `select_distinct_on`: a column, or a
-/// tuple of two to four.
+/// tuple of two to six.
 pub trait Key {
   /// Each column's name, without its table's.
   fn key(self) -> Array[db.Sql]
@@ -947,21 +887,6 @@ pub trait Key {
 impl[A] Key for db.Expr[A] {
   fn key(self) -> Array[db.Sql] = [db.bare(self)]
   fn exprs(self) -> Array[db.Sql] = [self.sql()]
-}
-
-impl[A, B] Key for (db.Expr[A], db.Expr[B]) {
-  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
-  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql()]
-}
-
-impl[A, B, C] Key for (db.Expr[A], db.Expr[B], db.Expr[C]) {
-  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
-  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql()]
-}
-
-impl[A, B, C, E] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[E]) {
-  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
-  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()]
 }
 
 // What a `set` says.

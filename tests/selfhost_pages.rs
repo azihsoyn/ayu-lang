@@ -499,6 +499,450 @@ fn opened(p: Page, _: url.Url) -> Page with Dom = p
 
 pub fn main() -> browser.App[Page] with Dom =
   browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view, opened)"#,
+        // Parts placed by tags, and `self`'s names; then what is refused.
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Nope />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} marc="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" mark="a" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(title: String) { with_title(title) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn with_n(a: Int) -> Int = a
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let saving = 1 > 0
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, other: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
+}
+
+struct Row derives With { id: Int, name: String }
+
+impl Row {
+  fn view(self, mark: String) -> html.Html[Row] =
+    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+}
+
+struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
+    <main>
+      <button onclick=${with_n(n + 1)}>+1</button>
+      <i>${n}</i>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      $if saving { <b>Saving</b> }
+      <Counter />
+      <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
+      <ol>$for r in rows key r.id { <li><Row ${r} mark=${title} /></li> }</ol>
+    </main>
+  }
+}
+
+fn loose() -> html.Html[Counter] = <p><Counter /></p>
+fn first() -> Page = Page {
+  n: 0, title: "t", saving: true, counter: Counter { n: 5 }
+  rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
     ];
     let dir = std::env::temp_dir().join(format!("ayu-selfhost-pages-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

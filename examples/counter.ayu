@@ -18,10 +18,10 @@ impl Counter {
 
   fn view(self) -> html.Html[Counter] =
     <div class="counter">
-      <button onclick=${self.add(-1)}>-</button>
-      <span>${self.n}</span>
-      <button onclick=${self.add(1)}>+</button>
-      <button onclick=${self.reset()}>reset</button>
+      <button onclick=${add(-1)}>-</button>
+      <span>${n}</span>
+      <button onclick=${add(1)}>+</button>
+      <button onclick=${reset()}>reset</button>
     </div>
 }
 

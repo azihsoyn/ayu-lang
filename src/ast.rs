@@ -9,6 +9,8 @@ pub struct Program {
     pub experimental: Vec<(String, Span)>,
     pub imports: Vec<Import>,
     pub items: Vec<Item>,
+    /// Names in markup that hide `self`'s, for `ayu lint` (`crate::tags`).
+    pub hides: Vec<crate::tags::Hide>,
 }
 
 /// `import "path"` or `import "path" as name`, at the top of a file.

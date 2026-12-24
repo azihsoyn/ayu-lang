@@ -78,7 +78,7 @@ fn walk_map(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr {
 
 // The tail of a block, through blocks without statements.
 fn plain_of(e: parser.Expr) -> parser.Expr = match e.kind {
-  parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+  parser.EBlock(b) if only_says_types(b.stmts) => match b.tail {
     Some(t) => plain_of(t),
     None => e,
   },

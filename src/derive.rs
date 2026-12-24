@@ -2298,6 +2298,7 @@ pub fn yielded(program: &Program) -> Option<(Program, Vec<GaveWay>)> {
             experimental: program.experimental.clone(),
             imports: program.imports.clone(),
             items,
+            hides: Vec::new(),
         },
         other_types,
     ))

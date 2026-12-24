@@ -77,8 +77,8 @@ CI runs these three, with warnings as errors.
   `src/package.rs` changes `selfhost/typeck/package.ayu`. One to `FnChecker` in
   `src/typeck.rs` changes `selfhost/typeck/body.ayu`, where that checks the same thing
   already: a body it does not do all of is a `todo`, which the test counts. One to
-  `src/perceus.rs` changes `selfhost/perceus`, and one to `src/range.rs`
-  `selfhost/range`. (`src/parts.rs` and `src/updates.rs`, the code of a page's parts, are not
+  `src/perceus.rs` changes `selfhost/perceus`, one to `src/range.rs`
+  `selfhost/range`, and one to `src/tags.rs` `selfhost/typeck/tags.ayu`. (`src/parts.rs` and `src/updates.rs`, the code of a page's parts, are not
   written in Ayu yet.)
 - Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
   those the compiler implements, and the rule that finds the prelude's (`string_split` is

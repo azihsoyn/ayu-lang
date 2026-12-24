@@ -9661,6 +9661,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         }
                         None => value.ty,
                     };
+                    if crate::tags::says_type(s) {
+                        continue;
+                    }
                     let shallow = self.shallow(ty);
                     if shallow == Types::UNIT || shallow == Types::NEVER {
                         let n = self.name(ty);

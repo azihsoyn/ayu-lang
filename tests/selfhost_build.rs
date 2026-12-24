@@ -1,0 +1,136 @@
+//! `ayu build --selfhost` (SPEC §14, step 15): a module built by the
+//! compiler written in Ayu runs as the one this compiler builds does, and
+//! the host holds it to the same limits.
+
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A project in a directory of its own, removed when dropped.
+struct Project(PathBuf);
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Where the Ayu compiler is built, once for these tests.
+fn home() -> PathBuf {
+    // (Kept between runs: its directories are by what they hold.)
+    std::env::temp_dir().join("ayu-selfhost-home")
+}
+
+impl Project {
+    fn new(name: &str, toml: &str, main: &str) -> Project {
+        let dir =
+            std::env::temp_dir().join(format!("ayu-selfhost-build-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::write(dir.join("data/a.txt"), "a").unwrap();
+        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+        std::fs::write(dir.join("ayu.toml"), toml).unwrap();
+        std::fs::write(dir.join("main.ayu"), main).unwrap();
+        Project(dir)
+    }
+
+    /// Runs `ayu <args>` here: (success, stdout, stderr).
+    fn ayu(&self, args: &[&str]) -> (bool, String, String) {
+        // (The first build builds the compiler: one at a time.)
+        static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("AYU_HOME", home())
+            .env("AYU_NO_CACHE", "1")
+            .env_remove("AYU_ADMIN_PORT")
+            .env_remove("AYU_RUNTIME")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// Builds `main.ayu` with `flags` and runs the module: what the run
+    /// gives.
+    fn built_and_run(&self, flags: &[&str], wasm: &str) -> (bool, String, String) {
+        let mut build = vec!["build", "main.ayu", "-o", wasm];
+        build.extend(flags);
+        let (ok, _, err) = self.ayu(&build);
+        assert!(ok, "ayu {build:?}: {err}");
+        self.ayu(&["run", &format!("--built={wasm}"), "main.ayu"])
+    }
+}
+
+const MANIFEST: &str = "[package]\nname = \"selfhosted\"\nayu = \"0.1\"\n";
+
+/// What a run gives: whether it ended well, and what it printed.
+fn said(r: (bool, String, String)) -> (bool, String) {
+    (r.0, r.1)
+}
+
+/// The two modules print the same, and end with the same status.
+#[test]
+fn runs_as_this_compilers_module_does() {
+    let p = Project::new(
+        "runs",
+        MANIFEST,
+        "fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }\n\npub fn main() -> Int with Stdio {\n  let xs = [3, 1, 2].sort_by(fn(a: Int, b: Int) -> Int { a - b })\n  print(\"${fib(20)} ${xs}\")\n  print(\"${\"a,b\".split(\",\").len()}\")\n  7\n}\n",
+    );
+    let ours = p.built_and_run(&["--selfhost"], "self.wasm");
+    let rust = p.built_and_run(&[], "rust.wasm");
+    assert_eq!(said(ours.clone()), said(rust), "{}", ours.2);
+    assert!(ours.1.contains("6765 [1, 2, 3]"), "{}", ours.1);
+}
+
+/// A `main` that returns an `Int` that is not a status fails as it does
+/// with this compiler's module: how `main` ends is in the module.
+#[test]
+fn says_how_main_ends() {
+    let p = Project::new("ends", MANIFEST, "pub fn main() -> Int = 300\n");
+    let (ok, _, err) = p.built_and_run(&["--selfhost"], "self.wasm");
+    assert!(!ok);
+    assert!(
+        err.contains("main returned 300, which is not an exit status"),
+        "{err}"
+    );
+}
+
+/// The host holds the module to the `[fs]` of the program's `ayu.toml`.
+#[test]
+fn is_held_to_the_programs_limits() {
+    let toml = format!("{MANIFEST}\n[fs]\nread = [\"data\"]\n");
+    let main = "fn show(r: Result[String, String]) -> String = match r {\n  Ok(s) => \"ok ${s}\",\n  Err(e) => e,\n}\n\npub fn main() with Stdio, Fs {\n  print(show(read_file(\"data/a.txt\")))\n  print(show(read_file(\"secret.txt\")))\n}\n";
+    let p = Project::new("limits", &toml, main);
+    let (ok, out, err) = p.built_and_run(&["--selfhost"], "self.wasm");
+    assert!(ok, "{err}");
+    assert_eq!(out, "ok a\nsecret.txt is outside [fs] read (data)\n");
+}
+
+/// What it does not build: a page, an executable, a verified build.
+#[test]
+fn builds_a_module_for_wasi_only() {
+    let p = Project::new("flags", MANIFEST, "pub fn main() {}\n");
+    for flags in [&["--target", "web"][..], &["--exe"][..], &["--verify"][..]] {
+        let mut args = vec!["build", "main.ayu", "--selfhost"];
+        args.extend(flags);
+        let (ok, _, err) = p.ayu(&args);
+        assert!(!ok, "{flags:?}");
+        assert!(err.contains("--selfhost builds a module for WASI"), "{err}");
+    }
+}
+
+/// An error in the program is the Ayu compiler's to report.
+#[test]
+fn reports_the_programs_error() {
+    let p = Project::new("error", MANIFEST, "pub fn main() -> Int = \"no\"\n");
+    let (ok, _, err) = p.ayu(&["build", "main.ayu", "--selfhost", "-o", "x.wasm"]);
+    assert!(!ok);
+    assert!(
+        err.contains("main.ayu:1:24: type mismatch: expected Int, found String"),
+        "{err}"
+    );
+}

@@ -1,0 +1,150 @@
+//! `ayu build --selfhost` (SPEC §14, step 15): a program built by the
+//! compiler written in Ayu (`selfhost/`) and not by this one.
+//!
+//! The Ayu compiler reads the prelude, the standard packages and the time
+//! zones from `src/`, as it does in the repository. So `ayu` writes them,
+//! with the compiler's own sources, into a directory of its home
+//! (`$AYU_HOME/selfhost/<hash>`), builds the compiler there once with this
+//! compiler, and runs it there for each program. The hash is of all of it
+//! and of this `ayu`, so a directory is never used by another.
+
+use std::path::{Path, PathBuf};
+
+mod sources {
+    include!(concat!(env!("OUT_DIR"), "/selfhost.rs"));
+}
+
+/// The program, from the directory, that builds a module.
+pub const COMPILER: &str = "selfhost/codegen";
+
+/// The compiler built, in the directory.
+pub const BUILT: &str = "codegen.wasm";
+
+/// What the Ayu compiler reads, by its path from the directory it runs in.
+fn files() -> Vec<(String, &'static [u8])> {
+    let mut all: Vec<(String, &'static [u8])> = sources::SOURCES
+        .iter()
+        .map(|(p, b)| (p.to_string(), *b))
+        .collect();
+    // One file: the prelude is the files of `src/prelude` one after another,
+    // as the compiler has it.
+    all.push(("src/prelude/prelude.ayu".into(), crate::PRELUDE.as_bytes()));
+    for p in crate::package::std_packages() {
+        let dir = format!("src/{}", p.path);
+        for (name, text) in p.files {
+            all.push((format!("{dir}/{name}"), text.as_bytes()));
+        }
+        all.push((format!("{dir}/ayu.proofs"), p.proofs.as_bytes()));
+    }
+    all.push(("src/tzdata/zones.bin".into(), crate::tzdata::zones_bin()));
+    all
+}
+
+/// FNV-1a over `bytes`, from `h`.
+fn fnv(bytes: &[u8], mut h: u64) -> u64 {
+    for b in bytes {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// What tells this `ayu` from another: its version, and the size and time of
+/// its executable (a development build keeps its version).
+fn this_ayu() -> String {
+    let exe = std::env::current_exe()
+        .and_then(std::fs::metadata)
+        .map(|m| {
+            let at = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            format!("{} {at}", m.len())
+        })
+        .unwrap_or_default();
+    format!("{} {exe}", env!("AYU_VERSION"))
+}
+
+/// The directory of `home` that holds the Ayu compiler's files, written if
+/// it is not there: whether the compiler is built in it yet, too.
+pub fn directory(home: &Path) -> Result<(PathBuf, bool), String> {
+    let files = files();
+    let mut h = fnv(this_ayu().as_bytes(), 0xcbf2_9ce4_8422_2325);
+    for (path, bytes) in &files {
+        h = fnv(bytes, fnv(path.as_bytes(), h));
+    }
+    let parent = home.join("selfhost");
+    let dir = parent.join(format!("{h:016x}"));
+    if dir.is_dir() {
+        return Ok((dir.clone(), dir.join(BUILT).is_file()));
+    }
+    // Written beside it, then moved, so that a directory is whole or not
+    // there.
+    let tmp = parent.join(format!("{h:016x}.{}", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        for (path, bytes) in &files {
+            let at = tmp.join(path);
+            if let Some(d) = at.parent() {
+                std::fs::create_dir_all(d)?;
+            }
+            std::fs::write(at, bytes)?;
+        }
+        Ok(())
+    };
+    let wrote = write().map_err(|e| format!("writing {}: {e}", tmp.display()));
+    if let Err(e) = wrote {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    if std::fs::rename(&tmp, &dir).is_err() {
+        // Another `ayu` wrote it first.
+        let _ = std::fs::remove_dir_all(&tmp);
+        if !dir.is_dir() {
+            return Err(format!("could not write {}", dir.display()));
+        }
+    }
+    Ok((dir.clone(), dir.join(BUILT).is_file()))
+}
+
+/// The module that the Ayu compiler printed, as the numbers of its bytes;
+/// or why there is none.
+pub fn module_of(printed: &str) -> Result<Vec<u8>, String> {
+    let text = printed.trim();
+    if let Some(e) = text.strip_prefix("error: ") {
+        return Err(e.to_string());
+    }
+    text.split_ascii_whitespace()
+        .map(|n| {
+            n.parse::<u8>()
+                .map_err(|_| format!("the Ayu compiler printed {n:?} where a byte was"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_module_or_an_error() {
+        assert_eq!(module_of("0 97 115 109\n"), Ok(vec![0, 97, 115, 109]));
+        assert_eq!(module_of("error: 3:4: no"), Err("3:4: no".into()));
+        assert!(module_of("0 300").is_err());
+    }
+
+    #[test]
+    fn has_what_the_compiler_reads() {
+        let all = files();
+        for want in [
+            "selfhost/ayu.toml",
+            "selfhost/codegen/main.ayu",
+            "src/prelude/prelude.ayu",
+            "src/std/json/json.ayu",
+            "src/std/json/ayu.proofs",
+            "src/tzdata/zones.bin",
+        ] {
+            assert!(all.iter().any(|(p, _)| p == want), "{want}");
+        }
+    }
+}

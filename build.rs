@@ -4,6 +4,7 @@
 
 fn main() {
     prelude();
+    selfhost();
     version();
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-changed=build.rs");
@@ -68,4 +69,40 @@ fn prelude() {
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out.join("prelude.ayu"), text).expect("writing the prelude");
     std::fs::write(out.join("prelude.starts"), starts).expect("writing the prelude");
+}
+
+/// `$OUT_DIR/selfhost.rs`: the files of `selfhost/`, the compiler written in
+/// Ayu, so that `ayu build --selfhost` has them wherever `ayu` is.
+fn selfhost() {
+    println!("cargo:rerun-if-changed=selfhost");
+    let root =
+        std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    let mut dirs = vec![root.join("selfhost")];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).expect("selfhost") {
+            let path = e.expect("selfhost").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|x| x == "ayu" || x == "toml") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut text = String::from("pub const SOURCES: &[(&str, &[u8])] = &[\n");
+    for f in files {
+        let rel = f
+            .strip_prefix(&root)
+            .expect("under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        text += &format!(
+            "    ({rel:?}, include_bytes!({:?})),\n",
+            f.display().to_string()
+        );
+    }
+    text += "];\n";
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
+    std::fs::write(out.join("selfhost.rs"), text).expect("writing the selfhost sources");
 }

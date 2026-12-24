@@ -15,6 +15,9 @@ use tree::dump_program;
 /// `ayu run selfhost/typeck -- page`: the program, then what the build says
 /// of its page; or the error.
 fn rust_page(path: &Path) -> String {
+    // (The report is the process's: one load at a time.)
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     ayu::updates::derive_pages(true);
     let _ = ayu::updates::last_report();
     match ayu::package::load(path, &mut Vec::new()) {
@@ -124,6 +127,166 @@ fn pages_agree_on_edge_cases() {
         "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int, m: Int) -> html.Html[Int] = <p>${n}</p>\npub fn main() -> browser.App = browser.page_app(0, view, fn(a, b) { a })",
         // A type's operation, of a type that takes arguments.
         "import \"std/browser\"\nimport \"std/html\"\nstruct M[T] { n: T }\nimpl M[T] { fn view(self) -> html.Html[M[T]] = <p>x</p> }\npub fn main() -> browser.App = browser.page_app(M { n: 0 }, M.view, fn(a, b) { a })",
+        // A loop with a key.
+        r#"import "std/browser"
+import "std/html"
+
+struct Row derives Eq { id: Int }
+struct Page derives With { rows: Array[Row] }
+
+fn of(ids: Array[Int]) -> Array[Row] = ids.map(fn(i: Int) -> Row { Row { id: i } })
+
+fn view(p: Page) -> html.Html[Page] =
+  <main>
+    <button id="turned" onclick=${p.with_rows(of([5, 4, 3, 2, 1]))}>a</button>
+    <button id="swapped" onclick=${p.with_rows(p.rows.set(1, p.rows.at(3)).set(3, p.rows.at(1)))}>b</button>
+    <button id="mixed" onclick=${p.with_rows(of([1, 7, 5, 2, 8]))}>c</button>
+    <button id="sorted" onclick=${p.with_rows(p.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }))}>d</button>
+    <ul>$for r in p.rows key r.id { <li>${r.id}</li> }</ul>
+  </main>
+
+pub fn main() -> browser.App[Page] with Dom =
+  browser.page_app(Page { rows: of([1, 2, 3, 4, 5]) }, view, fn(p, _) { p })"#,
+        // `$if`, events that ask the browser to act, and an `opened` that reads its address.
+        r#"import "std/browser"
+import "std/html"
+import "std/url"
+
+struct Model derives Eq, Show, With {
+  editing: Bool
+  lines: Array[Int]
+}
+
+impl Model {
+  fn edit(self) -> Model with Dom {
+    browser.focus("title")
+    self.with_editing(true)
+  }
+
+  fn add(self) -> Model with Dom {
+    let n = self.lines.len() + 1
+    browser.scroll_to("line \"${n}\"")
+    self.with_lines(self.lines.push(n))
+  }
+
+  fn lost(self) -> Model with Dom {
+    browser.focus("outside")
+    browser.scroll_to("outside")
+    browser.focus("")
+    self
+  }
+
+  fn title(self) -> Model with Dom {
+    browser.focus("heading")
+    self
+  }
+}
+
+fn opened(m: Model, _: url.Url) -> Model with Dom = m.title()
+
+fn view(m: Model) -> html.Html[Model] =
+  <div>
+    <h1 id="heading">Lines</h1>
+    <button onclick=${m.edit()}>edit</button>
+    <button onclick=${m.add()}>add</button>
+    <button onclick=${m.lost()}>lost</button>
+    <button onclick=${m.title()}>title</button>
+    $if m.editing { <input id="title" value="a"/> }
+    <ul>$for n in m.lines key n {<li id=${"line \"${n}\""}>${n}</li>}</ul>
+  </div>
+
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { editing: false, lines: [] }, view, opened)"#,
+        // Parts with their own pages, a `match`, and a page given a function that gives a page.
+        r#"import "std/browser"
+import "std/html"
+import "std/url"
+
+struct Dialog derives With { is_open: Bool }
+
+impl Dialog {
+  fn new() -> Dialog = Dialog { is_open: false }
+
+  fn open(self) -> Dialog = self.with_is_open(true)
+
+  fn close(self) -> Dialog = self.with_is_open(false)
+
+  fn view(self, title: String) -> html.Html[Dialog] =
+    <div>
+      $if self.is_open {
+        <section aria-label=${title}>
+          <p>${title}</p>
+          <button onclick=${self.close()}>close</button>
+        </section>
+      }
+      <button onclick=${self.open()}>open ${title}</button>
+    </div>
+}
+
+struct Row derives With { id: Int, label: String, done: Bool }
+
+// A value that may be here yet, drawn by the page that is given it.
+enum Here[T] { Yet, Got(T) }
+
+impl[T] Here[T] {
+  fn view[M](self, show: fn(T) -> html.Html[M]) -> html.Html[M] = match self {
+    Got(x) => show(x)
+    Yet => <p>loading</p>
+  }
+}
+
+fn even(n: Int) -> Here[Int] = if n % 2 == 0 { Got(n) } else { Yet }
+
+enum Tab { Rows, Draft(String), Empty }
+
+struct Page derives With {
+  rows: Array[Row]
+  next: Int
+  tab: Tab
+  confirm: Dialog
+}
+
+fn added(p: Page) -> Page =
+  p.with_rows(p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }])).with_next(p.next + 1)
+
+fn dropped(p: Page, id: Int) -> Page = p.with_rows(p.rows.filter(fn(r: Row) { r.id != id }))
+
+fn flipped(p: Page, id: Int) -> Page =
+  p.with_rows(p.rows.map(fn(r: Row) { if r.id == id { r.with_done(!r.done) } else { r } }))
+
+fn row(p: Page, r: Row) -> html.Html[Page] =
+  <li>
+    <span>${r.label}</span>
+    $if r.done { <b>done</b> }
+    <button onclick=${flipped(p, r.id)}>flip</button>
+    <button onclick=${dropped(p, r.id)}>drop</button>
+  </li>
+
+fn tab(p: Page) -> html.Html[Page] = match p.tab {
+  Rows => <ul>$for r in p.rows key r.id {${row(p, r)}}</ul>
+  Draft(text) =>
+    <p>
+      <input value=${text} oninput=${fn(s: String) -> Page { p.with_tab(Draft(s)) }}/>
+      <span>${text.len()}</span>
+    </p>
+  Empty => <p>nothing</p>
+}
+
+fn view(p: Page) -> html.Html[Page] =
+  <div>
+    <button onclick=${added(p)}>add</button>
+    <button onclick=${p.with_tab(Rows)}>rows</button>
+    <button onclick=${p.with_tab(Draft(""))}>draft</button>
+    <button onclick=${p.with_tab(Empty)}>empty</button>
+    <p>${p.rows.len()} rows, next ${p.next}</p>
+    ${p.confirm.view("Throw away?")}
+    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with_next(n + 1)}>${n} is even</button> })}
+    ${tab(p)}
+  </div>
+
+fn opened(p: Page, _: url.Url) -> Page with Dom = p
+
+pub fn main() -> browser.App[Page] with Dom =
+  browser.page_app(Page { rows: [], next: 1, tab: Rows, confirm: Dialog.new() }, view, opened)"#,
     ];
     let dir = std::env::temp_dir().join(format!("ayu-selfhost-pages-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

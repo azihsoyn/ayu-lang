@@ -330,6 +330,9 @@ struct Gen<'a> {
     ret: TypeExpr,
     sites: usize,
     depth: usize,
+    /// The `match`es and `if`s read so far: each one's code names its own
+    /// choice by its number (`ayu_arm{n}`), as one may be inside another.
+    choices: usize,
     /// Whether a part other than the page's own keeps lets: those of the
     /// elements a loop loses are dropped.
     drops: bool,
@@ -351,8 +354,9 @@ enum Node {
     },
     /// Nothing: an empty text holds its place.
     Nothing,
-    Match(Expr, Vec<(Pattern, Option<Expr>, Node)>, Span),
-    If(Expr, Box<Node>, Box<Node>, Span),
+    /// The last is the number of the choice it makes (see `Gen::choices`).
+    Match(Expr, Vec<(Pattern, Option<Expr>, Node)>, Span, usize),
+    If(Expr, Box<Node>, Box<Node>, Span, usize),
     Lets(Vec<Stmt>, Box<Node>, Span),
     /// A call of a page's function: what it is called on, its arguments.
     Call {
@@ -411,6 +415,11 @@ impl Gen<'_> {
         self.sites - 1
     }
 
+    fn choice(&mut self) -> usize {
+        self.choices += 1;
+        self.choices - 1
+    }
+
     /// For a call of a page's function, which of its arguments are pages:
     /// those written `fn(...) { ... }`, or a parameter that is one, where a
     /// function of the name takes one there.
@@ -462,16 +471,24 @@ impl Gen<'_> {
         }
         match &e.kind {
             ExprKind::Match(on, arms) => {
+                let id = self.choice();
                 let arms = arms
                     .iter()
                     .map(|a| Ok((a.pat.clone(), a.guard.clone(), self.read(&a.body, false)?)))
                     .collect::<Res<_>>()?;
-                return Ok(Node::Match((**on).clone(), arms, e.span));
+                return Ok(Node::Match((**on).clone(), arms, e.span, id));
             }
             ExprKind::If(c, then, Some(other)) => {
+                let id = self.choice();
                 let then = ex(ExprKind::Block(then.clone()), e.span);
                 let (a, b) = (self.read(&then, false)?, self.read(other, false)?);
-                return Ok(Node::If((**c).clone(), Box::new(a), Box::new(b), e.span));
+                return Ok(Node::If(
+                    (**c).clone(),
+                    Box::new(a),
+                    Box::new(b),
+                    e.span,
+                    id,
+                ));
             }
             ExprKind::Block(b)
                 if b.tail.is_some()
@@ -654,6 +671,7 @@ impl Gen<'_> {
                 }
             }
             ExprKind::Match(on, arms) => {
+                let id = self.choice();
                 let mut out = Vec::new();
                 for a in arms {
                     let Some(n) = self.part(&a.body)? else {
@@ -661,14 +679,15 @@ impl Gen<'_> {
                     };
                     out.push((a.pat.clone(), a.guard.clone(), n));
                 }
-                Node::Match((**on).clone(), out, p.span)
+                Node::Match((**on).clone(), out, p.span, id)
             }
             ExprKind::If(c, then, Some(other)) => {
+                let id = self.choice();
                 let then = ex(ExprKind::Block(then.clone()), p.span);
                 let (Some(a), Some(b)) = (self.part(&then)?, self.part(other)?) else {
                     return Ok(None);
                 };
-                Node::If((**c).clone(), Box::new(a), Box::new(b), p.span)
+                Node::If((**c).clone(), Box::new(a), Box::new(b), p.span, id)
             }
             _ => return Ok(None),
         }))
@@ -834,7 +853,7 @@ impl Gen<'_> {
                 }
             }
             Node::Nothing | Node::Text(_) => {}
-            Node::Match(on, arms, _) => {
+            Node::Match(on, arms, _, _) => {
                 self.paths(on, inner, out);
                 for (p, g, n) in arms {
                     let mut inner = inner.clone();
@@ -843,7 +862,7 @@ impl Gen<'_> {
                     self.node_paths(n, &inner, out);
                 }
             }
-            Node::If(c, a, b, _) => {
+            Node::If(c, a, b, _, _) => {
                 self.paths(c, inner, out);
                 self.node_paths(a, inner, out);
                 self.node_paths(b, inner, out);
@@ -1028,7 +1047,7 @@ impl Gen<'_> {
                 ),
                 &[&self.typed(&self.new_if(e, new)), &p.at, &p.key],
             ),
-            Node::Match(on, arms, span) => {
+            Node::Match(on, arms, span, _) => {
                 let arms = arms
                     .iter()
                     .map(|(pat, guard, n)| {
@@ -1046,7 +1065,7 @@ impl Gen<'_> {
                     .collect();
                 ex(ExprKind::Match(Box::new(self.new_if(on, new)), arms), *span)
             }
-            Node::If(c, a, b, span) => ex(
+            Node::If(c, a, b, span, _) => ex(
                 ExprKind::If(
                     Box::new(self.new_if(c, new)),
                     as_block(self.create(a, p, new)),
@@ -1476,7 +1495,10 @@ impl Gen<'_> {
     fn patch(&self, n: &Node, p: &Place) -> Expr {
         let span = p.at.span;
         // (A name of its own for each, as they may be one inside another.)
-        let arm = format!("ayu_arm{}", n as *const Node as usize);
+        let arm = match n {
+            Node::Match(.., id) | Node::If(.., id) => format!("ayu_arm{id}"),
+            _ => String::new(),
+        };
         match n {
             Node::Nothing | Node::Text(_) => q("()", &[]),
             Node::Hole(_, e, true) => q(
@@ -1664,7 +1686,7 @@ impl Gen<'_> {
                 }
                 block(out, span)
             }
-            Node::Match(on, arms, span) => {
+            Node::Match(on, arms, span, _) => {
                 let which = |new: bool| {
                     let arms = arms
                         .iter()
@@ -1735,7 +1757,7 @@ impl Gen<'_> {
                     ],
                 )
             }
-            Node::If(c, a, b, _) => q(
+            Node::If(c, a, b, _, _) => q(
                 &format!(
                     "let {arm} = ayu_hole(0)\nif {arm} != (ayu_hole(1)) {{\nayu_hole(2)\n}} else if {arm} {{\nayu_hole(3)\n}} else {{\nayu_hole(4)\n}}"
                 ),
@@ -1846,10 +1868,10 @@ impl Gen<'_> {
             Node::Nothing | Node::Text(_) | Node::Hole(_, _, true) => None,
             Node::Hole(s, ..) | Node::Tree(s, _) => Some((*s, s + 1)),
             Node::Call { site, .. } => Some((*site, site + 1)),
-            Node::Match(_, arms, _) => arms
+            Node::Match(_, arms, _, _) => arms
                 .iter()
                 .fold(None, |a, (_, _, n)| join(a, self.range(n))),
-            Node::If(_, a, b, _) => join(self.range(a), self.range(b)),
+            Node::If(_, a, b, _, _) => join(self.range(a), self.range(b)),
             Node::Lets(_, n, _) => self.range(n),
         }
     }
@@ -1969,7 +1991,7 @@ impl Gen<'_> {
                 "browser.g_tree_at(ayu_hole(0), browser.g_rest(ayu_hole(1), 1))",
                 &[e, segs],
             ),
-            Node::Match(on, arms, span) => {
+            Node::Match(on, arms, span, _) => {
                 let arms = arms
                     .iter()
                     .map(|(pat, guard, n)| Arm {
@@ -1981,7 +2003,7 @@ impl Gen<'_> {
                     .collect();
                 ex(ExprKind::Match(Box::new(on.clone()), arms), *span)
             }
-            Node::If(c, a, b, _) => q(
+            Node::If(c, a, b, _, _) => q(
                 "if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}",
                 &[c, &self.said(a, segs, at), &self.said(b, segs, at)],
             ),
@@ -2071,8 +2093,8 @@ fn has_part(n: &Node) -> bool {
             Kids::Some(ks) => ks.iter().any(has_part),
             Kids::Loop { row, .. } => has_part(row),
         },
-        Node::Match(_, arms, _) => arms.iter().any(|(_, _, n)| has_part(n)),
-        Node::If(_, a, b, _) => has_part(a) || has_part(b),
+        Node::Match(_, arms, _, _) => arms.iter().any(|(_, _, n)| has_part(n)),
+        Node::If(_, a, b, _, _) => has_part(a) || has_part(b),
         Node::Lets(_, n, _) => has_part(n),
         _ => false,
     }
@@ -2217,6 +2239,7 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
         ret: without(&ret, &gone),
         sites: 0,
         depth: 0,
+        choices: 0,
         drops,
         body: f.body.clone(),
     };

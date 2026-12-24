@@ -8,8 +8,10 @@
 // `browser.page_app_of` with them; otherwise the page is drawn by its `view`
 // for every change, and the report says why.
 //
-// Not yet: writing those functions. A page that has them stops here with a
-// `NotYet`, which `tests/selfhost_pages.rs` leaves out.
+// Not yet: a page whose functions keep their lets from one value to the
+// next (`updates::keep_lets`), and the elements that may show a `PII`
+// (`pii_mark::mark_page`). Those stop with a `NotYet`, which
+// `tests/selfhost_pages.rs` leaves out.
 
 import "parser"
 
@@ -93,10 +95,118 @@ fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
     },
     _ => return by_view(items, loaded, "its `view` is not given as a function's name, as in `view` or `App.view`"),
   }
-  match page_written(all, loaded, view) {
-    Ok(_) => NotYet("the functions of a page"),
-    Err(why) => by_view(all, loaded, why),
+  let opened = match app.kind {
+    parser.ECall(_, Cons(_, Cons(_, Cons(o, _)))) => o,
+    _ => return NotYet("an app that is not a call"),
   }
+  let does = if !ignores_address(all, opened) { Hears } else if asks(all, loaded) { Asks } else { Still }
+  match page_written(all, loaded, view) {
+    Written(mine, theirs) => {
+      let made = all.to_array().concat(mine.to_array()).map(fn(it: parser.Item) -> parser.Item {
+        match it {
+          parser.FnItem(f) if f.name == "main" && f.owner.is_none() => parser.FnItem(with_body(f, app_of(f.body, view, does))),
+          _ => it,
+        }
+      })
+      // (Read by `add_app_dispatch`.)
+      let mark = if is_still(does) { "fn ayu_derived_lean() -> Int = 0\n" } else { "fn ayu_derived_parts() -> Int = 0\n" }
+      let marked = match parser.parse(mark) {
+        Ok(p) => made.concat(p.items.to_array()),
+        Err(_) => made,
+      }
+      PagedAs(marked.to_list(), loaded.concat(theirs.to_array()), Some(PageReport { lets: Nil, why: None }))
+    },
+    NotWritten(why) => by_view(all, loaded, why),
+    NotYetWritten(what) => NotYet(what),
+  }
+}
+
+// What a page does beside changing by its own events.
+enum Does {
+  Still
+  // It asks a server, waits, or has the browser do something.
+  Asks
+  // Its `opened` hears its address, too.
+  Hears
+}
+
+// Whether `opened` gives back the app it is given: `fn opened(a, _) = a`.
+fn ignores_address(items: List[parser.Item], opened: parser.Expr) -> Bool = match plain_of(opened).kind {
+  parser.EVar(n) => items.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => f.name == n && f.owner.is_none() && f.params.len() == 2 && gives_param(f.params.get(0).map(fn(p: parser.Param) -> String { p.name }).unwrap_or(""), f.body),
+      _ => false,
+    }
+  }),
+  parser.ELambda(params, _, _, body) => params.len() == 2 && gives_param(params.get(0).map(fn(p: parser.LambdaParam) -> String { p.name }).unwrap_or(""), body),
+  _ => false,
+}
+
+// (A parameter written `_` is a `match` of one arm around the body.)
+fn gives_param(param: String, body: parser.Expr) -> Bool = match plain_of(body).kind {
+  parser.EVar(v) => v == param,
+  parser.EMatch(_, Cons(arm, Nil)) => gives_param(param, arm.body),
+  _ => false,
+}
+
+// Whether the program does something beside changing its page: calls
+// `browser.fetch`, `browser.go` or their like, hears the page's JavaScript or
+// keeps its value over a reload (`updates::asks`).
+fn asks(items: List[parser.Item], loaded: Array[parser.Item]) -> Bool {
+  let fns = ["std/browser.fetch", "std/browser.run", "std/browser.after", "std/browser.debounce", "std/browser.go", "std/browser.replace", "std/browser.focus", "std/browser.scroll_to", "std/browser.reset", "std/browser.download", "std/browser.to_js", "std/browser.every", "std/browser.page_key", "std/browser.window_size", "std/browser.events"]
+  let methods = ["js", "keep_on_reload"]
+  items.to_array().concat(loaded).any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => !f.name.starts_with("std/") && uses_any(f.body, fns, methods),
+      _ => false,
+    }
+  })
+}
+
+// Whether `e` calls one of `fns`, or one of the methods `methods`.
+fn uses_any(e: parser.Expr, fns: Array[String], methods: Array[String]) -> Bool {
+  let hit = match e.kind {
+    parser.ECall(n, _) => fns.contains(n),
+    parser.EVar(n) => fns.contains(n),
+    parser.EMethod(_, m, _) => methods.contains(m),
+    _ => false,
+  }
+  hit || page_children(e).any(fn(c: parser.Expr) -> Bool { uses_any(c, fns, methods) })
+}
+
+// `e` with its `browser.page_app(first, view, opened)` calling the
+// functions written for the page instead: `page_app_of(first, create, patch,
+// said, opened)`, or without `opened` where the page never hears its address
+// (`page_app_here`), and where it asks nothing either (`page_app_still`).
+fn app_of(e: parser.Expr, view: String, does: Does) -> parser.Expr {
+  let (_, made) = replaced_app(e, false, fn(app: parser.Expr) -> parser.Expr {
+    match app.kind {
+      parser.ECall(_, Cons(first, Cons(v, Cons(opened, _)))) => {
+        let made = ["create", "patch", "said"].to_list().map(fn(w: String) -> parser.Expr { var_named("${view}__${w}", v.span) })
+        let (name, args) = match does {
+          Still => ("std/browser.page_app_still", Cons(first, made)),
+          Asks => ("std/browser.page_app_here", Cons(first, made)),
+          Hears => ("std/browser.page_app_of", Cons(first, cat(made, [opened].to_list()))),
+        }
+        at(parser.ECall(name, args), app.span)
+      },
+      _ => app,
+    }
+  })
+  made
+}
+
+// `e` with the first `browser.page_app(...)` in it (as `find_app` finds it)
+// through `f`; and whether one was found before it.
+fn replaced_app(e: parser.Expr, found: Bool, f: fn(parser.Expr) -> parser.Expr) -> (Bool, parser.Expr) {
+  if found {
+    return (true, e)
+  }
+  match e.kind {
+    parser.ECall(n, args) if n == "std/browser.page_app" && args.len() == 3 => return (true, f(e)),
+    _ => {},
+  }
+  over_children(e, false, fn(done: Bool, c: parser.Expr) -> (Bool, parser.Expr) { replaced_app(c, done, f) })
 }
 
 // `Html[M]`.
@@ -112,7 +222,7 @@ fn page_fns(items: Array[parser.Item]) -> Array[parser.FnDecl] {
   for it in items {
     match it {
       parser.FnItem(f) if f.ret.map(is_page_type).unwrap_or(false) && f.test_name == None && !f.package.starts_with("std/") => {
-        out = out.push(f)
+        out = out.push(with_body(f, without_returns(f.body, f.ret.unwrap_or(parser.TUnit(f.span)))))
       },
       _ => {},
     }
@@ -120,13 +230,138 @@ fn page_fns(items: Array[parser.Item]) -> Array[parser.FnDecl] {
   out
 }
 
-fn page_written(items: List[parser.Item], _loaded: Array[parser.Item], view: String) -> Result[Int, String] {
+// What `written` gives: the functions written for the program and for its
+// packages; or why the page is drawn by `view`, or what is not done here.
+enum Writing {
+  Written(List[parser.Item], List[parser.Item])
+  NotWritten(String)
+  NotYetWritten(String)
+}
+
+fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: String) -> Writing {
   let mine = page_fns(items.to_array())
+  let theirs = page_fns(loaded)
   match mine.find(fn(f: parser.FnDecl) -> Bool { f.name == view && f.params.len() == 1 }) {
     Some(_) => {},
-    None => return Err("`view` is not a function of the program"),
+    None => return NotWritten("`view` is not a function of the program"),
   }
-  Ok(0)
+  for f in mine {
+    if keeps_lets(items, f) {
+      return NotYetWritten("the lets of a page")
+    }
+  }
+  var ours: Array[parser.Item] = []
+  for f in mine {
+    match beside(f, pages_named(mine.concat(theirs), f.package), false) {
+      Ok(fns) => {
+        ours = ours.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
+      },
+      Err(why) => return NotWritten(why),
+    }
+  }
+  var out: Array[parser.Item] = []
+  for f in theirs {
+    match beside(f, pages_named(mine.concat(theirs), f.package), false) {
+      Ok(fns) => {
+        out = out.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
+      },
+      Err(why) => return NotWritten(why),
+    }
+  }
+  Written(ours.to_list(), out.to_list())
+}
+
+// Which parameters of `f` are functions that give pages, after `self`.
+fn slots_of(f: parser.FnDecl) -> List[Bool] {
+  let skip = match f.owner {
+    Some(o) => o.has_self,
+    None => false,
+  }
+  let all = f.params.map(fn(p: parser.Param) -> Bool { is_slot(p.ty) })
+  match (skip, all) {
+    (true, Cons(_, rest)) => rest,
+    _ => all,
+  }
+}
+
+// The functions that give a page, as the package `pkg` names them.
+fn pages_named(all: Array[parser.FnDecl], pkg: String) -> Map[String, List[List[Bool]]] {
+  var fns: Map[String, List[List[Bool]]] = Map.new()
+  for f in all {
+    let key = match f.owner {
+      Some(o) if o.has_self => Some(".${o.method}"),
+      Some(_) => None,
+      None => Some(f.name),
+    }
+    match key {
+      Some(k) => {
+        let s = slots_of(f)
+        if f.owner.is_none() && f.package == pkg && pkg != "" {
+          let short = f.name.split(".").last().unwrap_or(f.name).split(":").last().unwrap_or(f.name)
+          fns = fns.insert(short, Cons(s, fns.get(short).unwrap_or(Nil)))
+        }
+        fns = fns.insert(k, Cons(s, fns.get(k).unwrap_or(Nil)))
+      },
+      None => {},
+    }
+  }
+  fns
+}
+
+// Whether `updates::keep_lets` may keep `f`'s lets: it is of one struct, and
+// works out lets before its page.
+fn keeps_lets(items: List[parser.Item], f: parser.FnDecl) -> Bool {
+  let state = match f.params {
+    Cons(p, Nil) => p,
+    _ => return false,
+  }
+  let b = match plain_of(f.body).kind {
+    parser.EBlock(b) => b,
+    _ => return false,
+  }
+  let state_type = match type_text(state.ty) {
+    Some(t) => t,
+    None => return false,
+  }
+  let fields = items.to_array().find(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.StructItem(d) => d.name == state_type && d.generics.is_empty(),
+      _ => false,
+    }
+  })
+  match fields {
+    Some(parser.StructItem(d)) => !d.fields.is_empty() && d.fields.len() <= 20 && !b.stmts.is_empty(),
+    _ => false,
+  }
+}
+
+// A type as `updates::type_text` writes it: a standard package's types by
+// their last name, and none of another package.
+fn type_text(t: parser.TypeExpr) -> Option[String] = match t {
+  parser.TNamed(n, args, _) if !n.contains(":") => {
+    let short = if n.starts_with("std/") {
+      let rest = n.substring(4, n.len())
+      rest.split("/").last().unwrap_or(rest)
+    } else if n.contains("/") {
+      return None
+    } else {
+      n
+    }
+    if args.is_empty() {
+      return Some(short)
+    }
+    var texts: Array[String] = []
+    for a in args {
+      match type_text(a) {
+        Some(x) => {
+          texts = texts.push(x)
+        },
+        None => return None,
+      }
+    }
+    Some("${short}[${texts.join(", ")}]")
+  },
+  _ => None,
 }
 
 fn is_main(it: parser.Item) -> Bool = match it {
@@ -221,4 +456,9 @@ fn page_children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EWhile(c, _, b) => Cons(c, block_exprs(b)),
   parser.ETemplateLit(_, xs) => xs,
   _ => children(e),
+}
+
+fn is_still(d: Does) -> Bool = match d {
+  Still => true,
+  _ => false,
 }

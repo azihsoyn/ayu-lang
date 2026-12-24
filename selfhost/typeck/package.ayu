@@ -385,9 +385,17 @@ fn add_app_dispatch(items: List[parser.Item], imported: Array[parser.Item]) -> L
     },
     Err(_) => return items,
   }
+  // A page with code of its own (`pages.ayu`) has its own dispatch.
+  let marked = fn(name: String) -> Bool { items.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(g) => g.name == name,
+      _ => false,
+    }
+  }) }
+  let to = if marked("ayu_derived_lean") { "std/browser.dispatch_lean" } else if marked("ayu_derived_parts") { "std/browser.dispatch_derived" } else { "std/browser.dispatch" }
   let body = match f.body.kind {
     parser.ECall(callee, args) => if callee == "dispatch" {
-      parser.Expr { kind: parser.ECall("std/browser.dispatch", args), span: f.body.span }
+      parser.Expr { kind: parser.ECall(to, args), span: f.body.span }
     } else {
       f.body
     },
@@ -421,9 +429,11 @@ fn add_app_dispatch(items: List[parser.Item], imported: Array[parser.Item]) -> L
 
 // Whether `it` starts a job (`browser.run`).
 fn runs_jobs(it: parser.Item) -> Bool = match it {
-  parser.FnItem(f) => anywhere(f.body, fn(e: parser.Expr) -> Bool {
+  // Called, or held as a value (`let f = browser.run`).
+  parser.FnItem(f) => walked_any(f.body, fn(e: parser.Expr) -> Bool {
     match e.kind {
       parser.ECall("std/browser.run", _) => true,
+      parser.EVar("std/browser.run") => true,
       _ => false,
     }
   }),
@@ -432,7 +442,7 @@ fn runs_jobs(it: parser.Item) -> Bool = match it {
 
 // Whether `it`, of the program, may stop a job (`job.cancel()`).
 fn stops_jobs(it: parser.Item) -> Bool = match it {
-  parser.FnItem(f) => !f.package.starts_with("std/") && anywhere(f.body, fn(e: parser.Expr) -> Bool {
+  parser.FnItem(f) => !f.package.starts_with("std/") && walked_any(f.body, fn(e: parser.Expr) -> Bool {
     match e.kind {
       parser.EMethod(_, "cancel", _) => true,
       parser.EField(_, "cancel") => true,
@@ -445,10 +455,18 @@ fn stops_jobs(it: parser.Item) -> Bool = match it {
 // The function a page calls to run a job, which waits where the job does: in
 // a task of its own where the program `stops` jobs.
 fn job_entry(stops: Bool) -> List[parser.Item] {
-  let run = if stops { "run_job_apart" } else { "run_job" }
-  let src = "import \"std/browser\"\npub fn ayu_job(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock = browser." + run + "(job)\n"
+  let run = if stops { "std/browser.run_job_apart" } else { "std/browser.run_job" }
+  let src = "pub fn ayu_job(job: fn() -> (fn() with Dom) with Net, Spawn, Clock) -> (fn() with Dom) with Net, Spawn, Clock = run_job(job)\n"
   match parser.parse(src) {
-    Ok(p) => p.items,
+    Ok(p) => p.items.map(fn(it: parser.Item) -> parser.Item {
+      match it {
+        parser.FnItem(f) => parser.FnItem(with_body(f, match f.body.kind {
+          parser.ECall("run_job", args) => at(parser.ECall(run, args), f.body.span),
+          _ => f.body,
+        })),
+        _ => it,
+      }
+    }),
     Err(_) => Nil,
   }
 }

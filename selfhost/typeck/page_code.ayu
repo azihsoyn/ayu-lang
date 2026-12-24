@@ -1,0 +1,1346 @@
+// The code written for a page's nodes (`page_nodes.ayu`), as `Gen` in
+// src/parts.rs writes it: `create` draws a page, `patch` changes what differs
+// between two values of it, `said` gives the part of it that holds only what
+// the element at an address listens to, and `shape` the HTML a loop's
+// elements are sent as. Code is written as text with holes (`q`), and parsed
+// as the Rust compiler parses it, so the two give the same tree.
+
+import "parser"
+
+// ---------------------------------------------------------------- text
+
+// An expression written as text, with `holes` where it says `ayu_hole(n)`.
+fn q(text: String, holes: Array[parser.Expr]) -> parser.Expr {
+  let src = "import \"std/browser\"\nimport \"std/html\"\nfn f() = {\n" + text + "\n}\n"
+  let body = match parser.parse(src) {
+    Ok(p) => match p.items {
+      Cons(parser.FnItem(f), _) => f.body,
+      _ => at(parser.EStr("not one function: " + src), no_span()),
+    },
+    Err(e) => at(parser.EStr("${e.line}:${e.col}: ${e.message} in " + src), no_span()),
+  }
+  fill(body, holes)
+}
+
+// Puts the holes in place of `ayu_hole(n)`.
+fn fill(e: parser.Expr, holes: Array[parser.Expr]) -> parser.Expr = match e.kind {
+  parser.ECall("ayu_hole", Cons(i, Nil)) => match i.kind {
+    parser.EInt(n) => holes.get(n).unwrap_or(e),
+    _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { fill(c, holes) }),
+  },
+  _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { fill(c, holes) }),
+}
+
+// `s` as Rust's `{:?}` writes it, as code is written with it.
+fn debug_str(s: String) -> String {
+  var out = "\""
+  for c in s.chars() {
+    let code = c.to_int()
+    out = out + (if c == '"' { "\\\"" } else if c == '\\' { "\\\\" } else if c == '\n' { "\\n" } else if c == '\t' { "\\t" } else if c == '\r' { "\\r" } else if code == 0 { "\\0" } else if code < 32 || code == 127 { "\\u{" + short_hex(code) + "}" } else { c.to_string() })
+  }
+  out + "\""
+}
+
+// `n` in hex, without leading zeros.
+fn short_hex(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  if n < 16 {
+    return digits.substring(n, n + 1)
+  }
+  short_hex(n / 16) + digits.substring(n % 16, n % 16 + 1)
+}
+
+// HTML's escaping of text and attribute values, as `std/html` does it.
+fn escape_html(s: String) -> String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+fn void_tags() -> Array[String] = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+
+// ---------------------------------------------------------------- walking
+
+// `e` with `f` applied to it and then to everything in what it gives, as
+// `walk_mut` goes: a `while`'s contracts too.
+fn walk_map(e: parser.Expr, f: fn(parser.Expr) -> parser.Expr) -> parser.Expr {
+  let y = f(e)
+  match y.kind {
+    parser.EWhile(c, contracts, b) => {
+      let ks = contracts.map(fn(k: parser.Contract) -> parser.Contract {
+        parser.Contract { kind: k.kind, expr: walk_map(k.expr, f), text: k.text, span: k.span, visible: k.visible }
+      })
+      let made = map_children(at(parser.EWhile(c, Nil, b), y.span), fn(x: parser.Expr) -> parser.Expr { walk_map(x, f) })
+      match made.kind {
+        parser.EWhile(c2, _, b2) => at(parser.EWhile(c2, ks, b2), y.span),
+        _ => made,
+      }
+    },
+    _ => map_children(y, fn(x: parser.Expr) -> parser.Expr { walk_map(x, f) }),
+  }
+}
+
+// The tail of a block, through blocks without statements.
+fn plain_of(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+    Some(t) => plain_of(t),
+    None => e,
+  },
+  _ => e,
+}
+
+fn str_at(t: String, s: parser.Span) -> parser.Expr = at(parser.EStr(t), s)
+
+fn var_named(n: String, s: parser.Span) -> parser.Expr = at(parser.EVar(n), s)
+
+fn bool_at(b: Bool, s: parser.Span) -> parser.Expr = at(parser.EBool(b), s)
+
+fn named_type(n: String, s: parser.Span) -> parser.TypeExpr = parser.TNamed(n, Nil, s)
+
+fn strings_type(s: parser.Span) -> parser.TypeExpr = parser.TNamed("Array", [named_type("String", s)].to_list(), s)
+
+fn dom_effects(s: parser.Span) -> List[parser.Name] = [parser.Name { text: "Dom", span: s }].to_list()
+
+fn stmts_block(stmts: List[parser.Expr], s: parser.Span) -> parser.Expr = at(parser.EBlock(parser.Block { stmts: stmts.map(fn(x: parser.Expr) -> parser.Stmt { parser.SExpr(x) }), tail: None, span: s }), s)
+
+fn as_block(e: parser.Expr) -> parser.Block = parser.Block { stmts: Nil, tail: Some(e), span: e.span }
+
+fn values_of(steps: List[parser.Expr], s: parser.Span) -> parser.Expr = q("var ayu_acc = \"\"\nayu_hole(0)\nayu_acc", [stmts_block(steps, s)])
+
+// `e`, said to be of the type `t`.
+fn of_type(e: parser.Expr, t: parser.TypeExpr) -> parser.Expr {
+  let made = q("let ayu_v = ayu_hole(0)\nayu_v", [e])
+  walk_map(parser.Expr { kind: made.kind, span: e.span }, fn(x: parser.Expr) -> parser.Expr {
+    match x.kind {
+      parser.EBlock(b) => at(parser.EBlock(parser.Block {
+        stmts: b.stmts.map(fn(st: parser.Stmt) -> parser.Stmt {
+          match st {
+            parser.SLet(l) if l.name == "ayu_v" && l.ty.is_none() => parser.SLet(parser.LetStmt { name: l.name, mutable: l.mutable, ty: Some(t), value: l.value, span: l.span }),
+            _ => st,
+          }
+        }),
+        tail: b.tail,
+        span: b.span,
+      }), x.span),
+      _ => x,
+    }
+  })
+}
+
+// A parameter that takes a function that gives a page.
+fn is_slot(t: parser.TypeExpr) -> Bool = match t {
+  parser.TFn(_, Some(r), _, _) => is_page_type(r),
+  _ => false,
+}
+
+// ---------------------------------------------------------------- names
+
+// The names `p` binds, added to `out`.
+fn bound_in(p: parser.Pattern, out: Map[String, Bool]) -> Map[String, Bool] = match p.kind {
+  parser.PBind(n) => out.insert(n, true),
+  parser.PCtor(_, ps) => ps.fold(out, fn(o: Map[String, Bool], x: parser.Pattern) -> Map[String, Bool] { bound_in(x, o) }),
+  parser.PStruct(_, fs) => fs.fold(out, fn(o: Map[String, Bool], f: parser.FieldPat) -> Map[String, Bool] { bound_in(f.pat, o) }),
+  parser.PSeq(front, rest, back) => {
+    let all = cat(front, back).fold(out, fn(o: Map[String, Bool], x: parser.Pattern) -> Map[String, Bool] { bound_in(x, o) })
+    match rest {
+      Some(Some(n)) => all.insert(n, true),
+      _ => all,
+    }
+  },
+  parser.PLabelled(_, x) => bound_in(x, out),
+  _ => out,
+}
+
+fn always_matches(p: parser.Pattern) -> Bool = match p.kind {
+  parser.PWild => true,
+  parser.PBind(_) => true,
+  parser.PCtor(c, ps) => c.starts_with("Tuple") && ps.all(always_matches),
+  parser.PStruct(_, fs) => fs.all(fn(f: parser.FieldPat) -> Bool { always_matches(f.pat) }),
+  _ => false,
+}
+
+// Every name bound inside `e`, added to `out`.
+fn locals_in(e: parser.Expr, out: Map[String, Bool]) -> Map[String, Bool] {
+  let here = match e.kind {
+    parser.ELambda(params, _, _, _) => params.fold(out, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }),
+    parser.EMatch(_, arms) => arms.fold(out, fn(o: Map[String, Bool], a: parser.Arm) -> Map[String, Bool] { bound_in(a.pat, o) }),
+    parser.EBlock(b) => lets_named(b, out),
+    parser.EIf(_, b, _) => lets_named(b, out),
+    parser.EWhile(_, _, b) => lets_named(b, out),
+    parser.EFor(p, _, b) => lets_named(b, bound_in(p, out)),
+    _ => out,
+  }
+  walk_children(e).fold(here, fn(o: Map[String, Bool], c: parser.Expr) -> Map[String, Bool] { locals_in(c, o) })
+}
+
+fn lets_named(b: parser.Block, out: Map[String, Bool]) -> Map[String, Bool] = b.stmts.fold(out, fn(o: Map[String, Bool], s: parser.Stmt) -> Map[String, Bool] {
+  match s {
+    parser.SLet(l) => o.insert(l.name, true),
+    _ => o,
+  }
+})
+
+// The name of `n`'s value in the new page, where `n` is the old page's.
+fn new_name(n: String) -> String = n + "~new"
+
+fn renamed_pattern(p: parser.Pattern) -> parser.Pattern = parser.Pattern {
+  kind: match p.kind {
+    parser.PBind(n) => parser.PBind(new_name(n)),
+    parser.PCtor(c, ps) => parser.PCtor(c, ps.map(renamed_pattern)),
+    parser.PStruct(c, fs) => parser.PStruct(c, fs.map(fn(f: parser.FieldPat) -> parser.FieldPat { parser.FieldPat { name: f.name, pat: renamed_pattern(f.pat), span: f.span } })),
+    parser.PSeq(front, rest, back) => parser.PSeq(front.map(renamed_pattern), match rest {
+      Some(Some(n)) => Some(Some(new_name(n))),
+      other => other,
+    }, back.map(renamed_pattern)),
+    parser.PLabelled(l, x) => parser.PLabelled(l, renamed_pattern(x)),
+    other => other,
+  },
+  span: p.span,
+}
+
+fn renamed_block(b: parser.Block) -> parser.Block = parser.Block {
+  stmts: b.stmts.map(fn(s: parser.Stmt) -> parser.Stmt {
+    match s {
+      parser.SLet(l) => parser.SLet(parser.LetStmt { name: new_name(l.name), mutable: l.mutable, ty: l.ty, value: l.value, span: l.span }),
+      _ => s,
+    }
+  }),
+  tail: b.tail,
+  span: b.span,
+}
+
+fn renamed_params(ps: List[parser.LambdaParam]) -> List[parser.LambdaParam] = ps.map(fn(p: parser.LambdaParam) -> parser.LambdaParam { parser.LambdaParam { name: new_name(p.name), ty: p.ty, span: p.span } })
+
+// `e` with the names of the function renamed for the new page.
+fn renewed(g: Gen, e: parser.Expr) -> parser.Expr = walk_map(e, fn(x: parser.Expr) -> parser.Expr {
+  let kind = match x.kind {
+    parser.EVar(n) if g.names.contains(n) => parser.EVar(new_name(n)),
+    parser.ECall(n, args) if g.names.contains(n) => parser.ECall(new_name(n), args),
+    parser.EAssign(n, v) if g.names.contains(n) => parser.EAssign(new_name(n), v),
+    parser.ELambda(params, ret, effects, body) => parser.ELambda(renamed_params(params), ret, effects, body),
+    parser.EMatch(on, arms) => parser.EMatch(on, arms.map(fn(a: parser.Arm) -> parser.Arm { parser.Arm { pat: renamed_pattern(a.pat), guard: a.guard, body: a.body, span: a.span } })),
+    parser.EBlock(b) => parser.EBlock(renamed_block(b)),
+    parser.EIf(c, b, other) => parser.EIf(c, renamed_block(b), other),
+    parser.EWhile(c, ks, b) => parser.EWhile(c, ks, renamed_block(b)),
+    parser.EFor(p, xs, b) => parser.EFor(renamed_pattern(p), xs, renamed_block(b)),
+    other => other,
+  }
+  at(kind, x.span)
+})
+
+fn new_if(g: Gen, e: parser.Expr, new: Bool) -> parser.Expr = if new { renewed(g, e) } else { e }
+
+// ---------------------------------------------------------------- reads
+
+// The values read in `e`, as variables and fields of them, by their text.
+fn paths_of(g: Gen, e: parser.Expr, inner: Map[String, Bool], out: Map[String, parser.Expr]) -> Map[String, parser.Expr] {
+  var root = e
+  var text = ""
+  var going = true
+  while going {
+    match root.kind {
+      parser.EField(x, f) => {
+        text = ".${f}${text}"
+        root = x
+      },
+      _ => {
+        going = false
+      },
+    }
+  }
+  match root.kind {
+    parser.EVar(v) => return if g.names.contains(v) && !inner.contains(v) && !g.slots.contains(v) { out.insert(v + text, e) } else { out },
+    _ => {},
+  }
+  let here = match e.kind {
+    parser.ECall(v, _) if g.names.contains(v) && !inner.contains(v) && !g.slots.contains(v) => out.insert(v, var_named(v, e.span)),
+    _ => out,
+  }
+  // (What a closure, an arm or a block binds is its own.)
+  match e.kind {
+    parser.ELambda(params, _, _, body) => paths_of(g, body, params.fold(inner, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }), here),
+    parser.EMatch(on, arms) => arms.fold(paths_of(g, on, inner, here), fn(acc: Map[String, parser.Expr], a: parser.Arm) -> Map[String, parser.Expr] {
+      let mine = bound_in(a.pat, inner)
+      let guarded = match a.guard {
+        Some(gd) => paths_of(g, gd, mine, acc),
+        None => acc,
+      }
+      paths_of(g, a.body, mine, guarded)
+    }),
+    parser.EBlock(b) => paths_in_block(g, b, inner, here),
+    parser.EFor(p, list, b) => paths_of(g, at(parser.EBlock(b), e.span), bound_in(p, inner), paths_of(g, list, inner, here)),
+    _ => page_children(e).fold(here, fn(acc: Map[String, parser.Expr], c: parser.Expr) -> Map[String, parser.Expr] { paths_of(g, c, inner, acc) }),
+  }
+}
+
+fn paths_in_block(g: Gen, b: parser.Block, inner0: Map[String, Bool], out0: Map[String, parser.Expr]) -> Map[String, parser.Expr] {
+  var inner = inner0
+  var out = out0
+  for st in b.stmts {
+    match st {
+      parser.SLet(l) => {
+        out = paths_of(g, l.value, inner, out)
+        inner = inner.insert(l.name, true)
+      },
+      parser.SExpr(x) => {
+        out = paths_of(g, x, inner, out)
+      },
+    }
+  }
+  match b.tail {
+    Some(t) => paths_of(g, t, inner, out),
+    None => out,
+  }
+}
+
+fn node_paths(g: Gen, n: Node, inner: Map[String, Bool], out: Map[String, parser.Expr]) -> Map[String, parser.Expr] = match n {
+  NElement(el) => {
+    let with_attrs = el.attrs.fold(out, fn(acc: Map[String, parser.Expr], a: parser.Expr) -> Map[String, parser.Expr] { paths_of(g, a, inner, acc) })
+    match el.kids {
+      KSome(ks) => ks.fold(with_attrs, fn(acc: Map[String, parser.Expr], k: Node) -> Map[String, parser.Expr] { node_paths(g, k, inner, acc) }),
+      KLoop(r) => {
+        let listed = paths_of(g, r.list, inner, with_attrs)
+        let mine = match r.taken {
+          Some(p) => bound_in(p, inner.insert(r.name, true)),
+          None => inner.insert(r.name, true),
+        }
+        let keyed = match r.key {
+          Some(k) => paths_of(g, k, mine, listed),
+          None => listed,
+        }
+        node_paths(g, r.row, mine, keyed)
+      },
+    }
+  },
+  NNothing => out,
+  NText(_) => out,
+  NMatch(on, arms, _, _) => arms.fold(paths_of(g, on, inner, out), fn(acc: Map[String, parser.Expr], a: NodeArm) -> Map[String, parser.Expr] {
+    let mine = bound_in(a.pat, inner)
+    let guarded = match a.guard {
+      Some(gd) => paths_of(g, gd, mine, acc),
+      None => acc,
+    }
+    node_paths(g, a.node, mine, guarded)
+  }),
+  NIf(c, a, b, _, _) => node_paths(g, b, inner, node_paths(g, a, inner, paths_of(g, c, inner, out))),
+  NLets(lets, inner_node, _) => {
+    var mine = inner
+    var acc = out
+    for s in lets {
+      match s {
+        parser.SLet(l) => {
+          acc = paths_of(g, l.value, mine, acc)
+          mine = mine.insert(l.name, true)
+        },
+        _ => {},
+      }
+    }
+    node_paths(g, inner_node, mine, acc)
+  },
+  NCall(_, call, args, _) => {
+    let objs = match call.kind {
+      parser.EMethod(obj, _, _) => paths_of(g, obj, inner, out),
+      _ => out,
+    }
+    args.fold(objs, fn(acc: Map[String, parser.Expr], a: Given) -> Map[String, parser.Expr] {
+      match a {
+        GValue(e) => paths_of(g, e, inner, acc),
+        GPage(params, pn, _, _) => node_paths(g, pn, params.fold(inner, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }), acc),
+        GSlot(_, _) => acc,
+      }
+    })
+  },
+  NTree(_, e) => paths_of(g, e, inner, out),
+  NHole(_, e, _) => paths_of(g, e, inner, out),
+}
+
+fn no_names() -> Map[String, Bool] = Map.new()
+
+fn no_paths() -> Map[String, parser.Expr] = Map.new()
+
+// Whether what `paths` names is the same in both pages.
+fn same_in(g: Gen, paths: Map[String, parser.Expr], s: parser.Span) -> parser.Expr {
+  var all = bool_at(true, s)
+  var i = 0
+  for e in paths.values() {
+    let one = at(parser.ECall("std/browser.g_same", [e, renewed(g, e)].to_list()), s)
+    all = if i == 0 { one } else { at(parser.EBinary("&&", all, one), s) }
+    i = i + 1
+  }
+  all
+}
+
+// ---------------------------------------------------------------- create
+
+// The value of `e`, a page, where its type is said.
+fn typed(g: Gen, e: parser.Expr) -> parser.Expr = match e.kind {
+  // (A listener's is the type checker's to say: see `listening`.)
+  parser.ECall(n, _) if n == listener_name() => e,
+  _ => of_type(e, g.ret),
+}
+
+// The nodes of a hole, of any kind, where their type is said.
+fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {
+  let t = match g.ret {
+    parser.TNamed(n, args, s) => parser.TNamed("Array", [parser.TNamed(n, args, s)].to_list(), s),
+    other => other,
+  }
+  of_type(at(parser.ECall("std/html.nodes", [e].to_list()), e.span), t)
+}
+
+// A call of the function beside a page's, `name`, with `args`.
+fn beside_call(g: Gen, call: parser.Expr, name: String, args: List[parser.Expr], new: Bool) -> parser.Expr {
+  let kind = match call.kind {
+    parser.EMethod(obj, m, _) => parser.EMethod(new_if(g, obj, new), "${m}__${name}", args),
+    // (The slot's own function for the new page draws it.)
+    parser.ECall(n, _) if g.slots.contains(n) => parser.ECall(if name == "create" && new { new_name(n) } else { n }, args),
+    parser.ECall(n, _) => parser.ECall("${n}__${name}", args),
+    other => other,
+  }
+  at(kind, call.span)
+}
+
+// Where a page is drawn: its address so far, its key, and what it is child
+// `index` of.
+struct Place {
+  at: parser.Expr
+  key: parser.Expr
+  parent: parser.Expr
+  index: parser.Expr
+}
+
+fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
+  NElement(el) => {
+    let named = needs_address(n, p)
+    var out: Array[parser.Expr] = [q("let _ = browser.g_open(${debug_str(el.tag)}, ayu_hole(0), \"${el.site}\", ${named}, ayu_hole(1))\n()", [p.at, p.key])]
+    for sv in el.statics {
+      out = out.push(q("dom_attr(${debug_str(sv.0)}, ayu_hole(0))", [str_at(sv.1, p.at.span)]))
+    }
+    for ev in el.events {
+      out = out.push(q("dom_attr(\"ayu:on:${ev.0}\", \"\")", []))
+    }
+    for a in el.attrs {
+      out = out.push(q("browser.g_prop(ayu_hole(0))", [new_if(g, a, new)]))
+    }
+    match el.kids {
+      KSome(kids) => {
+        for k in kids {
+          out = out.push(create(g, k, child_place(p, el.site, 0), new))
+        }
+      },
+      KLoop(r) => {
+        let key = key_fn(g, r, new)
+        let draw = row_create(g, r, new)
+        let (shape, values) = row_values(g, r, new)
+        out = out.push(q("browser.g_rows(ayu_hole(0), ayu_hole(1), ayu_hole(2), browser.g_join(ayu_hole(3), \"${r.site}\"), ayu_hole(4), ayu_hole(5))", [new_if(g, r.list, new), key, draw, p.at, shape, values]))
+      },
+    }
+    out = out.push(q("dom_close()", []))
+    stmts_block(out.to_list(), p.at.span)
+  },
+  NNothing => q("dom_text(\"\")", []),
+  NText(t) => q("dom_text(ayu_hole(0))", [str_at(t, p.at.span)]),
+  NHole(site, e, text) => if text {
+    q("dom_text(browser.g_str(ayu_hole(0)))", [new_if(g, e, new)])
+  } else {
+    let x = new_if(g, e, new)
+    q("match html.text_of(ayu_hole(0)) {\nSome(ayu_x) => dom_text(ayu_x)\nNone => browser.g_trees(ayu_hole(1), browser.g_join(ayu_hole(2), \"${site}\"))\n}", [nodes_of(g, x), nodes_of(g, x), p.at])
+  },
+  NTree(site, e) => q("browser.g_tree(ayu_hole(0), browser.g_join(ayu_hole(1), \"${site}\"), ayu_hole(2))", [typed(g, new_if(g, e, new)), p.at, p.key]),
+  NMatch(on, arms, s, _) => at(parser.EMatch(new_if(g, on, new), arms.map(fn(a: NodeArm) -> parser.Arm {
+    parser.Arm { pat: if new { renamed_pattern(a.pat) } else { a.pat }, guard: a.guard.map(fn(x: parser.Expr) -> parser.Expr { new_if(g, x, new) }), body: create(g, a.node, p, new), span: s }
+  })), s),
+  NIf(c, a, b, s, _) => at(parser.EIf(new_if(g, c, new), as_block(create(g, a, p, new)), Some(at(parser.EBlock(as_block(create(g, b, p, new))), s))), s),
+  NLets(lets, inner, s) => at(parser.EBlock(parser.Block { stmts: lets_for(g, lets, new), tail: Some(create(g, inner, p, new)), span: s }), s),
+  NCall(site, call, args, _) => {
+    let given = args.map(fn(a: Given) -> parser.Expr {
+      match a {
+        GValue(e) => new_if(g, e, new),
+        GPage(params, pn, d, s) => page_create(g, params, pn, d, s, new),
+        GSlot(name, s) => var_named(if new { new_name(name) } else { name }, s),
+      }
+    })
+    beside_call(g, call, "create", cat(given, [under(p.at, site), p.key].to_list()), new)
+  },
+}
+
+fn lets_for(g: Gen, lets: List[parser.Stmt], new: Bool) -> List[parser.Stmt] = lets.map(fn(s: parser.Stmt) -> parser.Stmt {
+  match s {
+    parser.SLet(l) if new => parser.SLet(parser.LetStmt { name: new_name(l.name), mutable: l.mutable, ty: l.ty, value: renewed(g, l.value), span: l.span }),
+    _ => s,
+  }
+})
+
+fn under(place: parser.Expr, site: Int) -> parser.Expr = q("browser.g_join(ayu_hole(0), \"${site}\")", [place])
+
+// The place of child `i` of the element `site` drawn at `p`.
+fn child_place(p: Place, site: Int, i: Int) -> Place = Place {
+  at: p.at,
+  key: str_at("", p.at.span),
+  parent: under(p.at, site),
+  index: at(parser.EInt(i), p.at.span),
+}
+
+fn given_place(d: Int, s: parser.Span) -> Place = Place {
+  at: var_named("ayu_at${d}", s),
+  key: var_named("ayu_key${d}", s),
+  parent: var_named("ayu_parent${d}", s),
+  index: var_named("ayu_index${d}", s),
+}
+
+fn lambda_of(params: List[parser.LambdaParam], body: parser.Expr, dom_too: Bool) -> parser.Expr {
+  let s = body.span
+  at(parser.ELambda(params, None, if dom_too { dom_effects(s) } else { Nil }, at(parser.EBlock(as_block(body)), s)), s)
+}
+
+fn lparam(name: String, ty: Option[parser.TypeExpr], s: parser.Span) -> parser.LambdaParam = parser.LambdaParam { name: name, ty: ty, span: s }
+
+fn page_create(g: Gen, params: List[parser.LambdaParam], n: Node, d: Int, s: parser.Span, new: Bool) -> parser.Expr {
+  let own = if new { renamed_params(params) } else { params }
+  let all = cat(own, ["ayu_at", "ayu_key"].to_list().map(fn(x: String) -> parser.LambdaParam { lparam("${x}${d}", Some(named_type("String", s)), s) }))
+  lambda_of(all, create(g, n, given_place(d, s), new), true)
+}
+
+// ---------------------------------------------------------------- loops
+
+// `body` where the loop takes its element apart.
+fn taken_in(taken: Option[parser.Pattern], name: String, new: Bool, body: parser.Expr) -> parser.Expr = match taken {
+  None => body,
+  Some(pat) => {
+    let s = body.span
+    let (p, on) = if new { (renamed_pattern(pat), new_name(name)) } else { (pat, name) }
+    at(parser.EMatch(var_named(on, s), [parser.Arm { pat: p, guard: None, body: body, span: s }].to_list()), s)
+  },
+}
+
+fn key_fn(g: Gen, r: Rows, new: Bool) -> parser.Expr {
+  let body = match r.key {
+    Some(k) => taken_in(r.taken, r.name, new, q("browser.key_of(ayu_hole(0))", [new_if(g, k, new)])),
+    None => q("\"\${ayu_n}\"", []),
+  }
+  let n = if new { new_name(r.name) } else { r.name }
+  lambda_of([lparam(n, None, r.span), lparam("ayu_n", Some(named_type("Int", r.span)), r.span)].to_list(), body, false)
+}
+
+fn row_create(g: Gen, r: Rows, new: Bool) -> parser.Expr {
+  let d = 1000 + r.site
+  let n = if new { new_name(r.name) } else { r.name }
+  let params = [lparam(n, None, r.span), lparam("ayu_at${d}", Some(named_type("String", r.span)), r.span), lparam("ayu_key${d}", Some(named_type("String", r.span)), r.span)].to_list()
+  let body = create(g, r.row, given_place(d, r.span), new)
+  lambda_of(params, taken_in(r.taken, r.name, new, body), true)
+}
+
+// Whether an element drawn at `p` needs its address: a loop's (it has a
+// key), one that listens, and one an operation may name.
+fn needs_address(n: Node, p: Place) -> Bool {
+  let keyless = match p.key.kind {
+    parser.EStr(k) => k == "",
+    _ => false,
+  }
+  !keyless || names_itself(n)
+}
+
+// Whether an operation may name the element: it listens, has an attribute
+// worked out, or holds what is not text written there or an element.
+fn names_itself(n: Node) -> Bool = match n {
+  NElement(el) => !el.events.is_empty() || !el.attrs.is_empty() || match el.kids {
+    KSome(ks) => ks.any(fn(k: Node) -> Bool {
+      match k {
+        NElement(_) => false,
+        NText(_) => false,
+        NNothing => false,
+        _ => true,
+      }
+    }),
+    KLoop(_) => true,
+  },
+  _ => true,
+}
+
+// Whether a part may be placed in `n`, a loop's element.
+fn has_part(n: Node) -> Bool = match n {
+  NCall(_, _, _, _) => true,
+  NElement(el) => match el.kids {
+    KSome(ks) => ks.any(has_part),
+    KLoop(r) => has_part(r.row),
+  },
+  NMatch(_, arms, _, _) => arms.any(fn(a: NodeArm) -> Bool { has_part(a.node) }),
+  NIf(_, a, b, _, _) => has_part(a) || has_part(b),
+  NLets(_, inner, _) => has_part(inner),
+  _ => false,
+}
+
+// The values drawn in `n`, where it is elements, text and values alone.
+fn values_in(n: Node) -> Option[List[parser.Expr]] = match n {
+  NElement(el) => match el.kids {
+    KSome(ks) => ks.fold(Some(el.attrs), fn(acc: Option[List[parser.Expr]], k: Node) -> Option[List[parser.Expr]] {
+      match acc {
+        Some(xs) => values_in(k).map(fn(more: List[parser.Expr]) -> List[parser.Expr] { cat(xs, more) }),
+        None => None,
+      }
+    }),
+    _ => None,
+  },
+  NHole(_, e, _) => Some([e].to_list()),
+  NText(_) => Some(Nil),
+  NNothing => Some(Nil),
+  _ => None,
+}
+
+// A shape as it is written: the text so far, and the pieces before it. A
+// part's page in it gives a piece, which is empty where it has no one shape.
+struct PageShape {
+  text: String
+  pieces: Array[parser.Expr]
+}
+
+fn no_shape() -> PageShape = PageShape { text: "", pieces: [] }
+
+fn shape_text(sh: PageShape, t: String) -> PageShape = PageShape { text: sh.text + t, pieces: sh.pieces }
+
+fn shape_push(sh: PageShape, e: parser.Expr) -> PageShape {
+  let before = if sh.text != "" { sh.pieces.push(str_at(sh.text, e.span)) } else { sh.pieces }
+  PageShape { text: "", pieces: before.push(e) }
+}
+
+fn shape_done(sh: PageShape, s: parser.Span) -> parser.Expr {
+  let last = str_at(sh.text, s)
+  if sh.pieces.is_empty() {
+    return last
+  }
+  let all = if sh.text != "" { sh.pieces.push(last) } else { sh.pieces }
+  q("browser.g_shaped(ayu_hole(0))", [at(parser.EList(all.to_list()), s)])
+}
+
+// The shape of a loop's elements, as HTML with marks for what is worked
+// out, and a function that gives an element's values, in the marks' order
+// (`browser.Part`'s `template` and `values`): elements of one shape are sent
+// as it and their values. An empty shape for others. (The shape is a
+// function of an element too, whose type says which part's page is in it.)
+fn row_values(g: Gen, r: Rows, new: Bool) -> (parser.Expr, parser.Expr) {
+  let (one, body) = match shape_of(g, r.row, true, new, None, no_shape(), Nil) {
+    Some((sh, steps)) => (shape_done(sh, r.span), values_of(steps, r.span)),
+    None => (str_at("", r.span), str_at("", r.span)),
+  }
+  let n = if new { new_name(r.name) } else { r.name }
+  let of = fn(b: parser.Expr) -> parser.Expr {
+    let f = lambda_of([lparam(n, None, r.span)].to_list(), taken_in(r.taken, r.name, new, b), false)
+    match f.kind {
+      parser.ELambda(ps, _, es, x) => at(parser.ELambda(ps, Some(named_type("String", r.span)), es, x), f.span),
+      _ => f,
+    }
+  }
+  (of(one), of(body))
+}
+
+// `n`'s shape added to `out`, and what works out its values added to
+// `steps`. `row`: it is a loop's element, or a part's page that is one.
+// `pre`: what goes before its sites, in a part's page. `None` where it has
+// no one shape.
+fn shape_of(g: Gen, n: Node, row: Bool, new: Bool, pre: Option[parser.Expr], out: PageShape, steps: List[parser.Expr]) -> Option[(PageShape, List[parser.Expr])] {
+  match n {
+    NCall(site, call, args, _) => {
+      match call.kind {
+        parser.ECall(c, _) if g.slots.contains(c) => return None,
+        _ => {},
+      }
+      var given: Array[parser.Expr] = []
+      for a in args {
+        match a {
+          GValue(e) => {
+            given = given.push(new_if(g, e, new))
+          },
+          _ => return None,
+        }
+      }
+      let v = beside_call(g, call, "values", given.to_list(), new)
+      let step = q("let ayu_v = ayu_hole(0)\nif ayu_v == \"\\u{2}\" {\nreturn ayu_v\n}\nayu_acc = ayu_acc + ayu_v", [v])
+      let here = str_at("${site}\t", call.span)
+      let placed = match pre {
+        Some(p) => q("ayu_hole(0) + ayu_hole(1)", [p, here]),
+        None => here,
+      }
+      let all = given.push(placed).push(bool_at(row, call.span))
+      return Some((shape_push(out, beside_call(g, call, "shape", all.to_list(), new)), cat(steps, [step].to_list())))
+    },
+    _ => {},
+  }
+  let el = match n {
+    NElement(el) => el,
+    _ => return None,
+  }
+  let kids = match el.kids {
+    KSome(ks) => ks,
+    _ => return None,
+  }
+  if void_tags().contains(el.tag) {
+    return None
+  }
+  var sh = shape_text(out, "<${el.tag}")
+  var more = steps
+  if row || names_itself(n) {
+    sh = shape_text(sh, " ayu-at=\"")
+    // (Never empty: it ends in a tab.)
+    match pre {
+      Some(p) => {
+        sh = shape_push(sh, p)
+      },
+      None => {},
+    }
+    sh = shape_text(sh, "${el.site}\"")
+  }
+  if !el.events.is_empty() {
+    sh = shape_text(sh, " ayu-on=\"${el.events.map(fn(e: (String, parser.Expr)) -> String { e.0 }).to_array().join(" ")}\"")
+  }
+  for sv in el.statics {
+    sh = shape_text(sh, " ${sv.0}=\"${escape_html(sv.1)}\"")
+  }
+  var k = 0
+  for a in el.attrs {
+    sh = shape_text(sh, " ayu-a${k}")
+    more = cat(more, [q("ayu_acc = ayu_acc + browser.g_prop_value(ayu_hole(0))", [new_if(g, a, new)])].to_list())
+    k = k + 1
+  }
+  sh = shape_text(sh, ">")
+  for kid in kids {
+    match kid {
+      NText(x) => {
+        sh = shape_text(sh, escape_html(x))
+      },
+      NHole(_, e, text) => {
+        sh = shape_text(sh, "<!--t-->")
+        let x = new_if(g, e, new)
+        let step = if text {
+          q("ayu_acc = ayu_acc + \"\\u{0}\" + browser.g_str(ayu_hole(0))", [x])
+        } else {
+          q("match browser.g_text_value(html.text_of(ayu_hole(0))) {\nSome(ayu_v) => {\nayu_acc = ayu_acc + ayu_v\n}\nNone => return \"\\u{2}\"\n}", [nodes_of(g, x)])
+        }
+        more = cat(more, [step].to_list())
+      },
+      NElement(_) => match shape_of(g, kid, false, new, pre, sh, more) {
+        Some((sh2, more2)) => {
+          sh = sh2
+          more = more2
+        },
+        None => return None,
+      },
+      NCall(_, _, _, _) => match shape_of(g, kid, false, new, pre, sh, more) {
+        Some((sh2, more2)) => {
+          sh = sh2
+          more = more2
+        },
+        None => return None,
+      },
+      _ => return None,
+    }
+  }
+  Some((shape_text(sh, "</${el.tag}>"), more))
+}
+
+// Where all a loop's elements read beside themselves is one value, and that
+// only as `x == value` with `x` of the element (the one selected): whether
+// an element's `x` is the value before or after. Only those are drawn
+// otherwise when it changes.
+fn touched(g: Gen, row: Node, inner: Map[String, Bool], paths: Map[String, parser.Expr]) -> Option[parser.Expr] {
+  if paths.len() != 1 {
+    return None
+  }
+  let (path, value) = match paths.entries().get(0) {
+    Some(pv) => pv,
+    None => return None,
+  }
+  let read = match values_in(row) {
+    Some(xs) => xs,
+    None => return None,
+  }
+  let outer = fn(e: parser.Expr) -> Map[String, parser.Expr] { paths_of(g, e, inner, no_paths()) }
+  var found: Array[parser.Expr] = []
+  for e in read {
+    if inner.keys().any(fn(n: String) -> Bool { rebinds(e, n) }) {
+      return None
+    }
+    let (owns, rest) = equal_own(g, e, inner, path, outer)
+    found = found.concat(owns)
+    if !outer(rest).is_empty() {
+      return None
+    }
+  }
+  var tests: Option[parser.Expr] = None
+  for x in found {
+    let one = q("ayu_hole(0) == ayu_hole(1) || ayu_hole(0) == ayu_hole(2)", [x, value, renewed(g, value)])
+    tests = Some(match tests {
+      Some(t) => q("ayu_hole(0) || ayu_hole(1)", [t, one]),
+      None => one,
+    })
+  }
+  tests
+}
+
+// The `own == value` (or `value == own`) in `e`, where `own` reads only
+// `inner` and `value` is `path`, in `walk_mut`'s order, and `e` with each of
+// them `true`.
+fn equal_own(g: Gen, e: parser.Expr, inner: Map[String, Bool], path: String, outer: fn(parser.Expr) -> Map[String, parser.Expr]) -> (Array[parser.Expr], parser.Expr) {
+  let is_value = fn(other: parser.Expr) -> Bool {
+    let shaped = match plain_of(other).kind {
+      parser.EVar(_) => true,
+      parser.EField(_, _) => true,
+      _ => false,
+    }
+    shaped && outer(other).keys().to_list() == [path].to_list()
+  }
+  let (here, x) = match e.kind {
+    parser.EBinary("==", a, b) => if is_value(b) && only_reads(a, inner) {
+      ([a], bool_at(true, e.span))
+    } else if is_value(a) && only_reads(b, inner) {
+      ([b], bool_at(true, e.span))
+    } else {
+      ([], e)
+    },
+    _ => ([], e),
+  }
+  var found = here
+  let made = match x.kind {
+    parser.EWhile(c, contracts, b) => {
+      let (fc, c2) = equal_own(g, c, inner, path, outer)
+      found = found.concat(fc)
+      var ks: Array[parser.Contract] = []
+      for k in contracts {
+        let (fk, k2) = equal_own(g, k.expr, inner, path, outer)
+        found = found.concat(fk)
+        ks = ks.push(parser.Contract { kind: k.kind, expr: k2, text: k.text, span: k.span, visible: k.visible })
+      }
+      let (fb, b2) = over_block(b, found, fn(acc: Array[parser.Expr], y: parser.Expr) -> (Array[parser.Expr], parser.Expr) {
+        let (fy, y2) = equal_own(g, y, inner, path, outer)
+        (acc.concat(fy), y2)
+      })
+      found = fb
+      at(parser.EWhile(c2, ks.to_list(), b2), x.span)
+    },
+    _ => {
+      let (all, y) = over_children(x, found, fn(acc: Array[parser.Expr], c: parser.Expr) -> (Array[parser.Expr], parser.Expr) {
+        let (fc, c2) = equal_own(g, c, inner, path, outer)
+        (acc.concat(fc), c2)
+      })
+      found = all
+      y
+    },
+  }
+  (found, made)
+}
+
+// Whether `e` is a field of one of `inner`, or one of them.
+fn only_reads(e: parser.Expr, inner: Map[String, Bool]) -> Bool = match plain_of(e).kind {
+  parser.EVar(v) => inner.contains(v),
+  parser.EField(of, _) => only_reads(of, inner),
+  _ => false,
+}
+
+// Whether `e` binds `name` anew somewhere: a closure's parameter, a let of a
+// block, a loop's or an arm's pattern (`updates::rebinds`).
+fn rebinds(e: parser.Expr, name: String) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
+  let lets = fn(b: parser.Block) -> Bool {
+    b.stmts.any(fn(s: parser.Stmt) -> Bool {
+      match s {
+        parser.SLet(l) => l.name == name,
+        _ => false,
+      }
+    })
+  }
+  match x.kind {
+    parser.ELambda(params, _, _, _) => params.any(fn(p: parser.LambdaParam) -> Bool { p.name == name }),
+    parser.EBlock(b) => lets(b),
+    parser.EIf(_, b, _) => lets(b),
+    parser.EWhile(_, _, b) => lets(b),
+    parser.EFor(p, _, b) => lets(b) || binds_name(p, name),
+    parser.EMatch(_, arms) => arms.any(fn(a: parser.Arm) -> Bool { binds_name(a.pat, name) }),
+    _ => false,
+  }
+})
+
+// Whether `p` has `name` as a `Bind` anywhere in it.
+fn binds_name(p: parser.Pattern, name: String) -> Bool = match p.kind {
+  parser.PBind(n) => n == name,
+  parser.PCtor(_, ps) => ps.any(fn(x: parser.Pattern) -> Bool { binds_name(x, name) }),
+  parser.PStruct(_, fs) => fs.any(fn(f: parser.FieldPat) -> Bool { binds_name(f.pat, name) }),
+  parser.PSeq(front, _, back) => cat(front, back).any(fn(x: parser.Pattern) -> Bool { binds_name(x, name) }),
+  parser.PLabelled(_, x) => binds_name(x, name),
+  _ => false,
+}
+
+// ---------------------------------------------------------------- patch
+
+// The page drawn anew in its place.
+fn again(g: Gen, n: Node, p: Place) -> parser.Expr = q("browser.g_child(ayu_hole(0), ayu_hole(1))\nayu_hole(2)\ndom_close()", [p.parent, p.index, create(g, n, p, true)])
+
+fn wild_arm(body: parser.Expr, s: parser.Span) -> parser.Arm = parser.Arm { pat: parser.Pattern { kind: parser.PWild, span: s }, guard: None, body: body, span: s }
+
+fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
+  let s = p.at.span
+  match n {
+    NNothing => q("()", []),
+    NText(_) => q("()", []),
+    NHole(_, e, true) => q("browser.g_text(browser.g_str(ayu_hole(0)), browser.g_str(ayu_hole(1)), ayu_hole(2), ayu_hole(3))", [e, renewed(g, e), p.parent, p.index]),
+    // (Its element sees to one that is not text.)
+    NHole(_, e, false) => q("let _ = browser.g_text_patch(html.text_of(ayu_hole(0)), html.text_of(ayu_hole(1)), ayu_hole(2), ayu_hole(3))\n()", [nodes_of(g, e), nodes_of(g, renewed(g, e)), p.parent, p.index]),
+    NTree(site, e) => {
+      let paths = paths_of(g, e, no_names(), no_paths())
+      q("if !(ayu_hole(0)) {\nbrowser.g_tree_patch(ayu_hole(1), ayu_hole(2), browser.g_join(ayu_hole(3), \"${site}\"), ayu_hole(4), ayu_hole(5), ayu_hole(6))\n}", [same_in(g, paths, s), typed(g, e), typed(g, renewed(g, e)), p.at, p.key, p.parent, p.index])
+    },
+    NElement(el) => patch_element(g, n, el, p),
+    NMatch(on, arms, ms, id) => {
+      let arm = "ayu_arm${id}"
+      let which = fn(new: Bool) -> parser.Expr {
+        at(parser.EMatch(new_if(g, on, new), arms.enumerate().map(fn(ia: (Int, NodeArm)) -> parser.Arm {
+          let (i, a) = ia
+          parser.Arm { pat: if new { renamed_pattern(a.pat) } else { a.pat }, guard: a.guard.map(fn(x: parser.Expr) -> parser.Expr { new_if(g, x, new) }), body: at(parser.EInt(i), ms), span: ms }
+        })), ms)
+      }
+      // The same arm for both: each taken apart by it.
+      var steps: Array[parser.Expr] = []
+      var i = 0
+      for a in arms {
+        let tail = if always_matches(a.pat) { Nil } else { [wild_arm(q("()", []), ms)].to_list() }
+        let inner = at(parser.EMatch(renewed(g, on), Cons(parser.Arm { pat: renamed_pattern(a.pat), guard: None, body: patch(g, a.node, p), span: ms }, tail)), ms)
+        let outer = at(parser.EMatch(on, Cons(parser.Arm { pat: a.pat, guard: None, body: inner, span: ms }, tail)), ms)
+        steps = steps.push(q("if ${arm} == ${i} {\nayu_hole(0)\n}", [outer]))
+        i = i + 1
+      }
+      q("let ${arm} = ayu_hole(0)\nif ${arm} != (ayu_hole(1)) {\nayu_hole(2)\n} else {\nayu_hole(3)\n}", [which(false), which(true), again(g, n, p), stmts_block(steps.to_list(), ms)])
+    },
+    NIf(c, a, b, _, id) => {
+      let arm = "ayu_arm${id}"
+      q("let ${arm} = ayu_hole(0)\nif ${arm} != (ayu_hole(1)) {\nayu_hole(2)\n} else if ${arm} {\nayu_hole(3)\n} else {\nayu_hole(4)\n}", [c, renewed(g, c), again(g, n, p), patch(g, a, p), patch(g, b, p)])
+    },
+    NLets(lets, inner, ls) => at(parser.EBlock(parser.Block { stmts: cat(lets_for(g, lets, false), lets_for(g, lets, true)), tail: Some(patch(g, inner, p)), span: ls }), ls),
+    NCall(site, call, args, _) => {
+      let paths = node_paths(g, n, no_names(), no_paths())
+      var old: Array[parser.Expr] = []
+      var made: Array[parser.Expr] = []
+      for a in args {
+        match a {
+          GValue(e) => {
+            old = old.push(e)
+            made = made.push(renewed(g, e))
+          },
+          GPage(params, pn, d, ps) => {
+            old = old.push(page_patch(g, params, pn, d, ps))
+            made = made.push(page_create(g, params, pn, d, ps, true))
+          },
+          GSlot(name, ps) => {
+            old = old.push(var_named(name, ps))
+            made = made.push(var_named(new_name(name), ps))
+          },
+        }
+      }
+      match call.kind {
+        parser.EMethod(obj, _, _) => {
+          old = old.push(renewed(g, obj))
+        },
+        _ => {},
+      }
+      let all = old.concat(made).concat([under(p.at, site), p.key, p.parent, p.index])
+      let patched = beside_call(g, call, "patch", all.to_list(), false)
+      // (What a slot draws may read what this does not see.)
+      let slots = match call.kind {
+        parser.ECall(c, _) => g.slots.contains(c),
+        _ => false,
+      } || args.any(fn(a: Given) -> Bool {
+        match a {
+          GSlot(_, _) => true,
+          _ => false,
+        }
+      })
+      if slots {
+        return patched
+      }
+      q("if !(ayu_hole(0)) {\nayu_hole(1)\n}", [same_in(g, paths, s), patched])
+    },
+  }
+}
+
+fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
+  let s = p.at.span
+  var out: Array[parser.Expr] = []
+  for a in el.attrs {
+    out = out.push(q("browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"${el.site}\"))", [a, renewed(g, a), p.at]))
+  }
+  match el.kids {
+    KSome(kids) => {
+      // (The texts of a hole that may be a page, before and after, worked
+      // out once: `ayu_ta0`, `ayu_tb0`.)
+      var i = 0
+      for k in kids {
+        let place = child_place(p, el.site, i)
+        out = out.push(match k {
+          NHole(hs, _, false) => q("let _ = browser.g_text_patch(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3))\n()", [var_named("ayu_ta${hs}", s), var_named("ayu_tb${hs}", s), place.parent, place.index]),
+          _ => patch(g, k, place),
+        })
+        i = i + 1
+      }
+      // A hole that is a page or several of them: the element is drawn
+      // again when what is in it changed.
+      var tested: Option[parser.Expr] = None
+      var worked: Array[parser.Stmt] = []
+      for k in kids {
+        match k {
+          NHole(hs, e, false) => {
+            for pair in [("ayu_ta${hs}", e), ("ayu_tb${hs}", renewed(g, e))] {
+              worked = worked.push(parser.SLet(parser.LetStmt { name: pair.0, mutable: false, ty: None, value: q("html.text_of(ayu_hole(0))", [nodes_of(g, pair.1)]), span: s }))
+            }
+            let one = q("ayu_hole(0).is_none() || ayu_hole(1).is_none()", [var_named("ayu_ta${hs}", s), var_named("ayu_tb${hs}", s)])
+            tested = Some(match tested {
+              None => one,
+              Some(t) => q("(ayu_hole(0)) || (ayu_hole(1))", [t, one]),
+            })
+          },
+          _ => {},
+        }
+      }
+      match tested {
+        Some(t) => {
+          let paths = node_paths(g, n, no_names(), no_paths())
+          let body = q("if ayu_hole(0) {\nif !(ayu_hole(1)) {\nayu_hole(2)\n}\n} else {\nayu_hole(3)\n}", [t, same_in(g, paths, s), again(g, n, p), stmts_block(out.to_list(), s)])
+          return at(parser.EBlock(parser.Block { stmts: worked.to_list(), tail: Some(body), span: s }), s)
+        },
+        None => {},
+      }
+    },
+    KLoop(r) => {
+      let inner = match r.taken {
+        Some(t) => bound_in(t, no_names().insert(r.name, true)),
+        None => no_names().insert(r.name, true),
+      }
+      let keyed = match r.key {
+        Some(k) => paths_of(g, k, inner, no_paths()),
+        None => no_paths(),
+      }
+      // Whether an element's key is its own to say.
+      let alone = bool_at(keyed.is_empty(), r.span)
+      let paths = node_paths(g, r.row, inner, keyed)
+      let touch = touched(g, r.row, inner, paths).unwrap_or(bool_at(true, r.span))
+      let touch_fn = lambda_of([lparam(r.name, None, r.span)].to_list(), taken_in(r.taken, r.name, false, touch), false)
+      let (shape, values) = row_values(g, r, true)
+      let lost = if g.drops { q("browser.g_lost", []) } else { q("fn(_: String, _: Array[Int], _: Array[String]) with Dom { () }", []) }
+      let d = 1000 + r.site
+      let place = given_place(d, r.span)
+      let body = taken_in(r.taken, r.name, false, taken_in(r.taken, r.name, true, patch(g, r.row, place)))
+      let text = Some(named_type("String", r.span))
+      let fix = lambda_of([lparam(r.name, None, r.span), lparam(new_name(r.name), None, r.span), lparam("ayu_at${d}", text, r.span), lparam("ayu_key${d}", text, r.span), lparam("ayu_parent${d}", text, r.span), lparam("ayu_index${d}", Some(named_type("Int", r.span)), r.span)].to_list(), body, true)
+      out = out.push(q("browser.g_rows_patch(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3), ayu_hole(4), ayu_hole(5), ayu_hole(6), browser.g_join(ayu_hole(7), \"${r.site}\"), browser.g_join(ayu_hole(7), \"${el.site}\"), ayu_hole(8), ayu_hole(9), ayu_hole(10), ayu_hole(11), ayu_hole(12))", [r.list, renewed(g, r.list), same_in(g, paths, r.span), key_fn(g, r, false), key_fn(g, r, true), row_create(g, r, true), fix, p.at, alone, touch_fn, shape, values, lost]))
+    },
+  }
+  stmts_block(out.to_list(), s)
+}
+
+fn page_patch(g: Gen, params: List[parser.LambdaParam], n: Node, d: Int, s: parser.Span) -> parser.Expr {
+  let both = cat(params, renamed_params(params))
+  let places = cat(["ayu_at", "ayu_key", "ayu_parent"].to_list().map(fn(x: String) -> parser.LambdaParam { lparam("${x}${d}", Some(named_type("String", s)), s) }), [lparam("ayu_index${d}", Some(named_type("Int", s)), s)].to_list())
+  lambda_of(cat(both, places), patch(g, n, given_place(d, s)), true)
+}
+
+// ---------------------------------------------------------------- said
+
+// The sites in `n`: the first, and one after the last.
+fn range_of(n: Node) -> Option[(Int, Int)] = match n {
+  NElement(el) => {
+    let own = if !el.events.is_empty() { Some((el.site, el.site + 1)) } else { None }
+    match el.kids {
+      KSome(ks) => ks.fold(own, fn(acc: Option[(Int, Int)], k: Node) -> Option[(Int, Int)] { range_join(acc, range_of(k)) }),
+      KLoop(r) => range_join(own, range_of(r.row).map(fn(_: (Int, Int)) -> (Int, Int) { (r.site, r.site + 1) })),
+    }
+  },
+  NNothing => None,
+  NText(_) => None,
+  NHole(_, _, true) => None,
+  NHole(s, _, false) => Some((s, s + 1)),
+  NTree(s, _) => Some((s, s + 1)),
+  NCall(s, _, _, _) => Some((s, s + 1)),
+  NMatch(_, arms, _, _) => arms.fold(None, fn(acc: Option[(Int, Int)], a: NodeArm) -> Option[(Int, Int)] { range_join(acc, range_of(a.node)) }),
+  NIf(_, a, b, _, _) => range_join(range_of(a), range_of(b)),
+  NLets(_, inner, _) => range_of(inner),
+}
+
+fn range_join(a: Option[(Int, Int)], b: Option[(Int, Int)]) -> Option[(Int, Int)] = match (a, b) {
+  (Some(x), Some(y)) => Some((if x.0 < y.0 { x.0 } else { y.0 }, if x.1 > y.1 { x.1 } else { y.1 })),
+  (Some(x), None) => Some(x),
+  (None, y) => y,
+}
+
+fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
+  let none = fn() -> parser.Expr { q("html.Text(\"\")", []) }
+  match n {
+    NElement(el) => {
+      var tries: Array[(String, parser.Expr)] = []
+      if !el.events.is_empty() {
+        let attrs = at(parser.EList(el.events.map(fn(e: (String, parser.Expr)) -> parser.Expr { e.1 })), segs.span)
+        tries = tries.push(("browser.g_here(ayu_hole(0), \"${el.site}\")", q("html.element(\"a\", ayu_hole(0), [])", [attrs])))
+      }
+      match el.kids {
+        KSome(ks) => {
+          for k in ks {
+            match range_of(k) {
+              Some((from, to)) => {
+                tries = tries.push(("browser.g_among(ayu_hole(0), ${from}, ${to})", said(g, k, segs, place)))
+              },
+              None => {},
+            }
+          }
+        },
+        KLoop(r) => {
+          if range_of(r.row).is_some() {
+            let d = 1000 + r.site
+            let rest = var_named("ayu_segs${d}", segs.span)
+            let row_at = var_named("ayu_at${d}", segs.span)
+            let body = taken_in(r.taken, r.name, false, said(g, r.row, rest, row_at))
+            let plain_row = q("browser.g_row_of(ayu_hole(0), ayu_hole(1), ayu_hole(2))", [r.list, key_fn(g, r, false), segs])
+            // A part in it is put back in the list that holds it.
+            let row = match (r.taken, r.key) {
+              (None, Some(k)) if has_part(r.row) => match row_source(r.list, g.body) {
+                Some(all) => q("browser.g_row_in(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3), ayu_hole(4))", [r.list, key_fn(g, r, false), segs, all, lambda_of([lparam(r.name, None, segs.span)].to_list(), k, false)]),
+                None => plain_row,
+              },
+              _ => plain_row,
+            }
+            let made = q("match ayu_hole(0) {\nSome(ayu_x) => {\nlet ayu_segs${d} = browser.g_rest(ayu_hole(1), 2)\nlet ayu_at${d} = browser.g_join(browser.g_join(ayu_hole(3), \"${r.site}\"), ayu_hole(1).get(1).unwrap_or(\"\"))\nayu_hole(2)\n}\nNone => html.Text(\"\")\n}", [row, segs, body, place])
+            // (The loop's own name for its element.)
+            let named = walk_map(made, fn(x: parser.Expr) -> parser.Expr {
+              match x.kind {
+                parser.EMatch(on, arms) => at(parser.EMatch(on, arms.map(fn(a: parser.Arm) -> parser.Arm {
+                  match a.pat.kind {
+                    parser.PCtor(c, Cons(only, Nil)) => match only.kind {
+                      parser.PBind("ayu_x") => parser.Arm { pat: parser.Pattern { kind: parser.PCtor(c, [parser.Pattern { kind: parser.PBind(r.name), span: only.span }].to_list()), span: a.pat.span }, guard: a.guard, body: a.body, span: a.span },
+                      _ => a,
+                    },
+                    _ => a,
+                  }
+                })), x.span),
+                _ => x,
+              }
+            })
+            tries = tries.push(("browser.g_among(ayu_hole(0), ${r.site}, ${r.site + 1})", named))
+          }
+        },
+      }
+      tries.reverse().fold(none(), fn(other: parser.Expr, t: (String, parser.Expr)) -> parser.Expr {
+        q("if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}", [q(t.0, [segs]), t.1, other])
+      })
+    },
+    NNothing => none(),
+    NText(_) => none(),
+    NHole(_, _, true) => none(),
+    NHole(_, e, false) => q("browser.g_tree_at(html.Element(\"a\", [], ayu_hole(0)), browser.g_rest(ayu_hole(1), 1))", [at(parser.ECall("std/html.nodes", [e].to_list()), e.span), segs]),
+    NTree(_, e) => q("browser.g_tree_at(ayu_hole(0), browser.g_rest(ayu_hole(1), 1))", [e, segs]),
+    NMatch(on, arms, ms, _) => at(parser.EMatch(on, arms.map(fn(a: NodeArm) -> parser.Arm { parser.Arm { pat: a.pat, guard: a.guard, body: said(g, a.node, segs, place), span: ms } })), ms),
+    NIf(c, a, b, _, _) => q("if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}", [c, said(g, a, segs, place), said(g, b, segs, place)]),
+    NLets(lets, inner, ls) => at(parser.EBlock(parser.Block { stmts: lets, tail: Some(said(g, inner, segs, place)), span: ls }), ls),
+    NCall(site, call, args, hole) => {
+      let given = args.map(fn(a: Given) -> parser.Expr {
+        match a {
+          GValue(e) => e,
+          GPage(params, pn, d, ps) => {
+            let all = cat(params, [lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list())
+            lambda_of(all, said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps)), true)
+          },
+          GSlot(name, ps) => var_named(name, ps),
+        }
+      })
+      let full = cat(given, [q("browser.g_rest(ayu_hole(0), 1)", [segs]), under(place, site)].to_list())
+      let c = beside_call(g, call, "said", full, false)
+      if !hole {
+        return c
+      }
+      q("html.element(\"a\", [], [ayu_hole(0)])", [at(parser.ECall("std/html.nodes", [c].to_list()), segs.span)])
+    },
+  }
+}
+
+// ---------------------------------------------------------------- returns
+
+// A page's body without an early `return`: `if c { return a }` and what
+// follows it are `if c { a } else { ... }`, which is drawn and changed as
+// any other. One that returns from elsewhere (an arm of a `match` among its
+// statements) is a function called there, drawn from its value.
+fn without_returns(body: parser.Expr, ret: parser.TypeExpr) -> parser.Expr {
+  let e = branched(body)
+  if !returns_in(e) {
+    return e
+  }
+  let s = e.span
+  at(parser.EApply(at(parser.ELambda(Nil, Some(ret), Nil, e), s), Nil), s)
+}
+
+// Whether `e` returns, outside its closures.
+fn returns_in(e: parser.Expr) -> Bool = match e.kind {
+  parser.EReturn(_) => true,
+  parser.ELambda(_, _, _, _) => false,
+  _ => walk_children(e).any(returns_in),
+}
+
+fn branched(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EReturn(Some(x)) => branched(x),
+  parser.EBlock(b) => {
+    var before: Array[parser.Stmt] = []
+    var rest: Array[parser.Stmt] = []
+    var first: Option[(parser.Expr, parser.Block, parser.Span)] = None
+    for st in b.stmts {
+      if first.is_some() {
+        rest = rest.push(st)
+        continue
+      }
+      let found = match st {
+        parser.SExpr(x) => returned(x).map(fn(ct: (parser.Expr, parser.Block)) -> (parser.Expr, parser.Block, parser.Span) { (ct.0, ct.1, x.span) }),
+        _ => None,
+      }
+      match found {
+        Some(f) => {
+          first = Some(f)
+        },
+        None => {
+          before = before.push(st)
+        },
+      }
+    }
+    match first {
+      None => at(parser.EBlock(parser.Block { stmts: b.stmts, tail: b.tail.map(branched), span: b.span }), e.span),
+      Some((c, then, fs)) => {
+        let after = branched(at(parser.EBlock(parser.Block { stmts: rest.to_list(), tail: b.tail, span: b.span }), e.span))
+        at(parser.EBlock(parser.Block { stmts: before.to_list(), tail: Some(at(parser.EIf(c, then, Some(after)), fs)), span: b.span }), e.span)
+      },
+    }
+  },
+  _ => e,
+}
+
+// For `if c { ...; return x }`: `c`, and `{ ...; x }`.
+fn returned(e: parser.Expr) -> Option[(parser.Expr, parser.Block)] {
+  let (c, then) = match e.kind {
+    parser.EIf(c, then, None) => (c, then),
+    _ => return None,
+  }
+  let (stmts, last) = match then.tail {
+    Some(t) => (then.stmts, t),
+    None => match then.stmts.reverse() {
+      Cons(parser.SExpr(x), rest) => (rest.reverse(), x),
+      _ => return None,
+    },
+  }
+  match last.kind {
+    parser.EReturn(Some(x)) => Some((c, parser.Block { stmts: stmts, tail: Some(x), span: then.span })),
+    _ => None,
+  }
+}
+
+// ---------------------------------------------------------------- types
+
+// `t`, with the type parameters in `gone` as `()`.
+fn without_params(t: parser.TypeExpr, gone: List[String]) -> parser.TypeExpr = match t {
+  parser.TNamed(n, Nil, s) if gone.contains(n) => parser.TUnit(s),
+  parser.TNamed(n, args, s) => parser.TNamed(n, args.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { without_params(a, gone) }), s),
+  parser.TUnit(s) => parser.TUnit(s),
+  parser.TFn(ps, r, es, s) => parser.TFn(ps.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { without_params(a, gone) }), r.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { without_params(a, gone) }), es, s),
+}
+
+fn type_mentions(t: parser.TypeExpr, n: String) -> Bool = match t {
+  parser.TNamed(m, args, _) => m == n || args.any(fn(a: parser.TypeExpr) -> Bool { type_mentions(a, n) }),
+  parser.TUnit(_) => false,
+  parser.TFn(ps, r, _, _) => ps.any(fn(a: parser.TypeExpr) -> Bool { type_mentions(a, n) }) || r.map(fn(a: parser.TypeExpr) -> Bool { type_mentions(a, n) }).unwrap_or(false),
+}
+
+// `xs` without those where `keep` says no, one for one; those past `keep`
+// are kept.
+fn kept_by[T](xs: List[T], keep: List[Bool]) -> List[T] = xs.enumerate().filter(fn(ix: (Int, T)) -> Bool { keep.get(ix.0).unwrap_or(true) }).map(fn(ix: (Int, T)) -> T { ix.1 })
+
+// ---------------------------------------------------------------- beside
+
+fn decl_named(f: parser.FnDecl, what: String, params: List[parser.Param], generics: List[String], bounds: List[List[parser.TraitRef]], ret: Option[parser.TypeExpr], effects: List[parser.Name], body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
+  name: "${f.name}__${what}",
+  generics: generics,
+  bounds: bounds,
+  owner: f.owner.map(fn(o: parser.Owner) -> parser.Owner { owner_named(o, "${o.method}__${what}") }),
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: params,
+  ret: ret,
+  effects: effects,
+  contracts: Nil,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: Nil,
+  body: body,
+  span: f.span,
+}
+
+fn unlabelled(p: parser.Param) -> parser.Param = parser.Param { name: p.name, ty: p.ty, span: p.span, labelled: false }
+
+fn param_of(name: String, ty: parser.TypeExpr, s: parser.Span) -> parser.Param = parser.Param { name: name, ty: ty, span: s, labelled: false }
+
+// A slot's type: what it takes (twice, for the old page and the new), what
+// else it is given, and its page where it gives one.
+fn slot_type(t: parser.TypeExpr, twice: Bool, more: List[parser.TypeExpr], page: Bool) -> parser.TypeExpr = match t {
+  parser.TFn(ps, r, _, s) => parser.TFn(cat(if twice { cat(ps, ps) } else { ps }, more), if page { r } else { None }, dom_effects(s), s),
+  other => other,
+}
+
+// The functions written beside `f`, a function that gives a page: what draws
+// it, changes it and says what an address listens to, and, where it takes
+// no pages, its shape and values as a loop's element.
+fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], drops: Bool) -> Result[List[parser.FnDecl], String] {
+  let s = f.span
+  let names = locals_in(f.body, f.params.fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) }))
+  let ret = f.ret.unwrap_or(parser.TUnit(s))
+  let slots = f.params.map(fn(p: parser.Param) -> Bool { is_slot(p.ty) })
+  // A type parameter that only the pages name is gone where they are drawn.
+  let gone = f.generics.filter(fn(t: String) -> Bool {
+    !f.params.any(fn(p: parser.Param) -> Bool {
+      match p.ty {
+        parser.TFn(ps, _, _, _) if is_slot(p.ty) => ps.any(fn(a: parser.TypeExpr) -> Bool { type_mentions(a, t) }),
+        other => type_mentions(other, t),
+      }
+    })
+  })
+  let keep = f.generics.map(fn(t: String) -> Bool { !gone.contains(t) })
+  let generics = kept_by(f.generics, keep)
+  let bounds = kept_by(f.bounds, keep)
+  let slot_names = f.params.filter(fn(p: parser.Param) -> Bool { is_slot(p.ty) }).fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) })
+  let g0 = Gen { pages: pages, names: names, slots: slot_names, ret: without_params(ret, gone), sites: 0, depth: 0, choices: 0, drops: drops, body: f.body }
+  let (g, node) = read_node(g0, f.body, false)?
+  let text = named_type("String", s)
+  let place = given_place(0, s)
+  var out: Array[parser.FnDecl] = []
+  // What draws many of it at once, as a loop's elements.
+  if !slots.contains(true) {
+    let pre = var_named("ayu_pre", s)
+    let one = fn(row: Bool) -> Option[(parser.Expr, parser.Expr)] {
+      if !f.effects.is_empty() {
+        return None
+      }
+      shape_of(g, node, row, false, Some(pre), no_shape(), Nil).map(fn(r: (PageShape, List[parser.Expr])) -> (parser.Expr, parser.Expr) { (shape_done(r.0, s), values_of(r.1, s)) })
+    }
+    let (shape, values) = match (one(true), one(false)) {
+      (Some((a, values)), Some((b, _))) => (q("if ayu_row {\nayu_hole(0)\n} else {\nayu_hole(1)\n}", [a, b]), values),
+      _ => (str_at("", s), str_at("", s)),
+    }
+    let plain = f.params.map(unlabelled)
+    out = out.push(decl_named(f, "shape", cat(plain, [param_of("ayu_pre", text, s), param_of("ayu_row", named_type("Bool", s), s)].to_list()), generics, bounds, Some(text), Nil, at(parser.EBlock(as_block(shape)), s)))
+    out = out.push(decl_named(f, "values", plain, generics, bounds, Some(text), Nil, at(parser.EBlock(as_block(values)), s)))
+  }
+  let place_types = [text, text, text, named_type("Int", s)].to_list()
+  let typed_for = fn(what: String) -> List[parser.Param] {
+    f.params.map(fn(p: parser.Param) -> parser.Param {
+      if !is_slot(p.ty) {
+        return unlabelled(p)
+      }
+      let ty = if what == "create" { slot_type(p.ty, false, [text, text].to_list(), false) } else if what == "patch" { slot_type(p.ty, true, place_types, false) } else { slot_type(p.ty, false, [strings_type(s), text].to_list(), true) }
+      parser.Param { name: p.name, ty: ty, span: p.span, labelled: false }
+    })
+  }
+  let created = cat(typed_for("create"), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s)].to_list())
+  out = out.push(decl_named(f, "create", created, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(create(g, node, place, false))), s)))
+  let renamed = f.params.map(fn(p: parser.Param) -> parser.Param {
+    parser.Param { name: new_name(p.name), ty: if is_slot(p.ty) { slot_type(p.ty, false, [text, text].to_list(), false) } else { p.ty }, span: p.span, labelled: false }
+  })
+  let patched = cat(cat(typed_for("patch"), renamed), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s), param_of("ayu_parent0", text, s), param_of("ayu_index0", named_type("Int", s), s)].to_list())
+  out = out.push(decl_named(f, "patch", patched, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(patch(g, node, place))), s)))
+  let told = cat(typed_for("said"), [param_of("ayu_segs0", strings_type(s), s), param_of("ayu_at0", text, s)].to_list())
+  out = out.push(decl_named(f, "said", told, f.generics, f.bounds, f.ret, dom_effects(s), at(parser.EBlock(as_block(said(g, node, var_named("ayu_segs0", s), place.at))), s)))
+  Ok(out.to_list())
+}
+
+fn owner_named(o: parser.Owner, method: String) -> parser.Owner = parser.Owner { self_ty: o.self_ty, trait_name: o.trait_name, method: method, has_self: o.has_self, required: o.required, impl_span: o.impl_span, public: o.public, derived: o.derived }

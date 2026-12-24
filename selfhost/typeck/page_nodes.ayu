@@ -1,0 +1,563 @@
+// A function's page, read into nodes (`Gen::read` and the rest in
+// src/parts.rs), each to be written three ways in `page_code.ayu`: drawn,
+// changed, and what an event at an address listens to.
+
+import "parser"
+
+// What a page's function reads its page with, and how far it has read it.
+struct Gen {
+  // The functions that give a page, by the name a call has after its
+  // package's, and the methods, as `.name`: which of each one's parameters
+  // are functions that give pages.
+  pages: Map[String, List[List[Bool]]]
+  // The names bound in the function: those renamed for the new page.
+  names: Map[String, Bool]
+  // The function's parameters that give pages.
+  slots: Map[String, Bool]
+  // What the function returns, for pages drawn from their value.
+  ret: parser.TypeExpr
+  sites: Int
+  depth: Int
+  // The `match`es and `if`s read so far: each one's code names its own
+  // choice by its number (`ayu_arm{n}`), as one may be inside another.
+  choices: Int
+  // Whether a part other than the page's own keeps lets: those of the
+  // elements a loop loses are dropped.
+  drops: Bool
+  // The function's body, for what its `let`s are.
+  body: parser.Expr
+}
+
+// A page's expression, read once and written three ways.
+enum Node {
+  NElement(Elem)
+  // Nothing: an empty text holds its place.
+  NNothing
+  NMatch(parser.Expr, List[NodeArm], parser.Span, Int)
+  NIf(parser.Expr, Node, Node, parser.Span, Int)
+  NLets(List[parser.Stmt], Node, parser.Span)
+  // A call of a page's function: its site, the call, its arguments, and
+  // whether it is in a hole of markup, where a part is placed.
+  NCall(Int, parser.Expr, List[Given], Bool)
+  // Drawn from its value.
+  NTree(Int, parser.Expr)
+  NText(String)
+  // `${x}`, and whether it is always text.
+  NHole(Int, parser.Expr, Bool)
+}
+
+struct Elem {
+  site: Int
+  tag: String
+  statics: List[(String, String)]
+  events: List[(String, parser.Expr)]
+  attrs: List[parser.Expr]
+  kids: Kids
+}
+
+struct NodeArm {
+  pat: parser.Pattern
+  guard: Option[parser.Expr]
+  node: Node
+}
+
+enum Kids {
+  KSome(List[Node])
+  KLoop(Rows)
+}
+
+// A loop's elements.
+struct Rows {
+  site: Int
+  list: parser.Expr
+  name: String
+  // `match` on the parameter, where the loop takes it apart.
+  taken: Option[parser.Pattern]
+  key: Option[parser.Expr]
+  row: Node
+  span: parser.Span
+}
+
+// An argument of a page's function.
+enum Given {
+  GValue(parser.Expr)
+  // `fn(x) { page }`, and the number of its own address.
+  GPage(List[parser.LambdaParam], Node, Int, parser.Span)
+  // A parameter that gives a page, handed on.
+  GSlot(String, parser.Span)
+}
+
+// The events of std/html that are not `On(name, message)`, and what each is
+// heard as.
+fn event_kinds() -> Array[(String, String)] = [("std/html.OnInput", "input"), ("std/html.on_typed", "input"), ("std/html.OnCheck", "change"), ("std/html.OnFile", "change:files"), ("std/html.on_keydown", "keydown"), ("std/html.on_form", "submit")]
+
+fn with_sites(g: Gen, sites: Int, depth: Int, choices: Int) -> Gen = Gen {
+  pages: g.pages,
+  names: g.names,
+  slots: g.slots,
+  ret: g.ret,
+  sites: sites,
+  depth: depth,
+  choices: choices,
+  drops: g.drops,
+  body: g.body,
+}
+
+// A new site, and `g` past it.
+fn site_of(g: Gen) -> (Gen, Int) = (with_sites(g, g.sites + 1, g.depth, g.choices), g.sites)
+
+// A new choice, and `g` past it.
+fn choice_of(g: Gen) -> (Gen, Int) = (with_sites(g, g.sites, g.depth, g.choices + 1), g.choices)
+
+// For a call of a page's function, which of its arguments are pages: those
+// written `fn(...) { ... }`, or a parameter that is one, where a function of
+// the name takes one there.
+fn page_call(g: Gen, e: parser.Expr) -> Option[List[Bool]] {
+  let (all, args) = match e.kind {
+    parser.ECall(n, args) if !g.names.contains(n) => match g.pages.get(n) {
+      Some(all) => (all, args),
+      None => return None,
+    },
+    parser.EMethod(_, m, args) => match g.pages.get(".${m}") {
+      Some(all) => (all, args),
+      None => return None,
+    },
+    _ => return None,
+  }
+  let fits = all.filter(fn(s: List[Bool]) -> Bool { s.len() == args.len() }).to_array()
+  if fits.is_empty() {
+    return None
+  }
+  // Where every page of this name and arity takes a page, so does this call,
+  // however the page is given (one not written there is refused by
+  // `read_node`). Where some do and some do not, a page written there, or
+  // given on, says which.
+  Some(args.enumerate().map(fn(ia: (Int, parser.Expr)) -> Bool {
+    let (i, a) = ia
+    fits.all(fn(s: List[Bool]) -> Bool { s.get(i).unwrap_or(false) }) || fits.any(fn(s: List[Bool]) -> Bool { s.get(i).unwrap_or(false) }) && gives_a_page(g, a)
+  }))
+}
+
+// Whether `e` gives a function that gives a page: one written there, one
+// given on, or one of those chosen by an `if`, a `match` or a block.
+fn gives_a_page(g: Gen, e: parser.Expr) -> Bool = match e.kind {
+  parser.ELambda(_, _, _, _) => true,
+  parser.EVar(n) => g.slots.contains(n),
+  parser.EBlock(b) => b.tail.map(fn(t: parser.Expr) -> Bool { gives_a_page(g, t) }).unwrap_or(false),
+  parser.EIf(_, then, other) => then.tail.map(fn(t: parser.Expr) -> Bool { gives_a_page(g, t) }).unwrap_or(false) || other.map(fn(o: parser.Expr) -> Bool { gives_a_page(g, o) }).unwrap_or(false),
+  parser.EMatch(_, arms) => arms.any(fn(a: parser.Arm) -> Bool { gives_a_page(g, a.body) }),
+  _ => false,
+}
+
+fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String] {
+  let e = plain_of(e0)
+  match as_markup(e) {
+    Some(m) => return read_element(g, m),
+    None => {},
+  }
+  match e.kind {
+    parser.EMatch(on, arms) => {
+      let (g1, id) = choice_of(g)
+      var now = g1
+      var out: Array[NodeArm] = []
+      for a in arms {
+        let (next, n) = read_node(now, a.body, false)?
+        now = next
+        out = out.push(NodeArm { pat: a.pat, guard: a.guard, node: n })
+      }
+      return Ok((now, NMatch(on, out.to_list(), e.span, id)))
+    },
+    parser.EIf(c, then, Some(other)) => {
+      let (g1, id) = choice_of(g)
+      let (g2, a) = read_node(g1, at(parser.EBlock(then), e.span), false)?
+      let (g3, b) = read_node(g2, other, false)?
+      return Ok((g3, NIf(c, a, b, e.span, id)))
+    },
+    parser.EBlock(b) if b.tail.is_some() && b.stmts.all(is_plain_let) => {
+      let (g1, inner) = read_node(g, b.tail.unwrap_or(e), false)?
+      return Ok((g1, NLets(b.stmts, inner, e.span)))
+    },
+    parser.ECall(n, args) if g.slots.contains(n) => {
+      let (g1, site) = site_of(g)
+      return Ok((g1, NCall(site, e, args.map(fn(a: parser.Expr) -> Given { GValue(a) }), hole)))
+    },
+    _ => {},
+  }
+  match page_call(g, e) {
+    Some(slots) => {
+      let args = match e.kind {
+        parser.ECall(_, a) => a,
+        parser.EMethod(_, _, a) => a,
+        _ => Nil,
+      }
+      let (g1, site) = site_of(g)
+      var now = g1
+      var given: Array[Given] = []
+      for pair in args.zip(slots) {
+        let (a, s) = pair
+        if !s {
+          given = given.push(GValue(a))
+          continue
+        }
+        match a.kind {
+          parser.ELambda(params, _, _, body) => {
+            let d = now.depth + 1
+            now = with_sites(now, now.sites, d, now.choices)
+            let (next, n) = read_node(now, without_returns(body, now.ret), false)?
+            now = next
+            given = given.push(GPage(params, n, d, a.span))
+          },
+          parser.EVar(n) if now.slots.contains(n) => {
+            given = given.push(GSlot(n, a.span))
+          },
+          _ => return Err("a function that gives a page, worked out"),
+        }
+      }
+      return Ok((now, NCall(site, e, given.to_list(), hole)))
+    },
+    None => {},
+  }
+  read_tree(g, e)
+}
+
+fn is_plain_let(s: parser.Stmt) -> Bool = match s {
+  parser.SLet(l) => !l.mutable,
+  _ => false,
+}
+
+fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
+  let uses = walked_any(e, fn(x: parser.Expr) -> Bool {
+    match x.kind {
+      parser.EVar(n) => g.slots.contains(n),
+      parser.ECall(n, _) => g.slots.contains(n),
+      _ => false,
+    }
+  })
+  if uses {
+    return Err("a function that gives a page, used in a page drawn from its value")
+  }
+  let (g1, site) = site_of(g)
+  Ok((g1, NTree(site, e)))
+}
+
+// `name="text"`, an event and its name, or an attribute worked out. Where it
+// is none of these, the sites it read are given back, as `Gen::element` does.
+fn read_element(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
+  match element_in(g, e)? {
+    (g1, Some(n)) => Ok((g1, n)),
+    (g1, None) => read_tree(with_sites(g1, g.sites, g1.depth, g1.choices), e),
+  }
+}
+
+// The attributes of an element: what is written there, the events it hears,
+// and the rest.
+struct Attrs {
+  statics: Array[(String, String)]
+  events: Array[(String, parser.Expr)]
+  attrs: Array[parser.Expr]
+}
+
+// `a` among `now`, or `None` where the element is not one of these.
+fn with_attr(now: Attrs, a: parser.Expr) -> Option[Attrs] {
+  let inner = match a.kind {
+    parser.ECtor("Some", Cons(x, _)) => x,
+    _ => return Some(Attrs { statics: now.statics, events: now.events, attrs: now.attrs.push(a) }),
+  }
+  match inner.kind {
+    parser.ECtor("std/html.Prop", Cons(n, Cons(v, _))) => match (n.kind, v.kind) {
+      (parser.EStr(n), parser.EStr(t)) => return Some(Attrs { statics: now.statics.push((n, t)), events: now.events, attrs: now.attrs }),
+      _ => {},
+    },
+    parser.ECtor("std/html.On", Cons(ev, _)) => return match ev.kind {
+      parser.EStr(ev) => Some(Attrs { statics: now.statics, events: now.events.push((ev, a)), attrs: now.attrs }),
+      _ => None,
+    },
+    parser.ECtor(c, _) => match event_kinds().find(fn(k: (String, String)) -> Bool { k.0 == c }) {
+      Some(k) => return Some(Attrs { statics: now.statics, events: now.events.push((k.1, a)), attrs: now.attrs }),
+      None => {},
+    },
+    parser.ECall(c, _) => match event_kinds().find(fn(k: (String, String)) -> Bool { k.0 == c }) {
+      Some(k) => return Some(Attrs { statics: now.statics, events: now.events.push((k.1, a)), attrs: now.attrs }),
+      None => {},
+    },
+    _ => {},
+  }
+  Some(Attrs { statics: now.statics, events: now.events, attrs: now.attrs.push(a) })
+}
+
+fn element_in(g: Gen, e: parser.Expr) -> Result[(Gen, Option[Node]), String] {
+  let (tag, list, parts) = match e.kind {
+    parser.ECall(_, Cons(t, Cons(l, Cons(p, _)))) => match (t.kind, l.kind, p.kind) {
+      (parser.EStr(tag), parser.EList(list), parser.EList(parts)) => (tag, list, parts),
+      _ => return Ok((g, None)),
+    },
+    _ => return Ok((g, None)),
+  }
+  let (g1, site) = site_of(g)
+  var seen = Attrs { statics: [], events: [], attrs: [] }
+  for a in list {
+    seen = match with_attr(seen, a) {
+      Some(more) => more,
+      None => return Ok((g1, None)),
+    }
+  }
+  let each = match parts {
+    Cons(only, Nil) => match only.kind {
+      parser.ECall("std/html.each", Cons(xs0, Cons(xs1, Nil))) => Some((xs0, xs1)),
+      _ => None,
+    },
+    _ => None,
+  }
+  let (g2, kids) = match each {
+    Some((list_e, lambda)) => match read_each(g1, list_e, lambda)? {
+      (g2, Some(l)) => (g2, l),
+      (g2, None) => return Ok((g2, None)),
+    },
+    None => {
+      var now = g1
+      var kids: Array[Node] = []
+      for p in parts {
+        let (next, n) = read_part(now, p)?
+        now = next
+        match n {
+          Some(n) => {
+            kids = kids.push(n)
+          },
+          None => return Ok((now, None)),
+        }
+      }
+      (now, KSome(kids.to_list()))
+    },
+  }
+  Ok((g2, Some(NElement(Elem { site: site, tag: tag, statics: seen.statics.to_list(), events: seen.events.to_list(), attrs: seen.attrs.to_list(), kids: kids }))))
+}
+
+// A part of an element that is one node, or none of these.
+fn read_part(g: Gen, p0: parser.Expr) -> Result[(Gen, Option[Node]), String] {
+  let p = plain_of(p0)
+  match p.kind {
+    parser.EList(Nil) => Ok((g, Some(NNothing))),
+    parser.EList(Cons(x, Nil)) => match x.kind {
+      parser.ECtor("std/html.Text", Cons(t, _)) => match t.kind {
+        parser.EStr(text) => Ok((g, Some(NText(text)))),
+        _ => {
+          let (g1, site) = site_of(g)
+          Ok((g1, Some(NHole(site, t, true))))
+        },
+      },
+      _ => {
+        let (g1, n) = read_node(g, x, false)?
+        Ok((g1, Some(n)))
+      },
+    },
+    parser.ECall("std/html.children", Cons(xs, _)) => match xs.kind {
+      parser.EList(Nil) => Ok((g, Some(NNothing))),
+      parser.EList(Cons(only, Nil)) => read_part(g, only),
+      _ => Ok((g, None)),
+    },
+    // (What a page listens to is always one element.)
+    parser.ECall("std/html.nodes", Cons(x, _)) if listens(x) => {
+      let (g1, site) = site_of(g)
+      Ok((g1, Some(NTree(site, at(parser.ECall(listener_name(), [x].to_list()), p.span)))))
+    },
+    parser.ECall("std/html.nodes", Cons(x, _)) => {
+      let slot_call = match x.kind {
+        parser.ECall(n, _) => g.slots.contains(n),
+        _ => false,
+      }
+      if page_call(g, x).is_some() || slot_call {
+        let (g1, n) = read_node(g, x, true)?
+        return Ok((g1, Some(n)))
+      }
+      let text = always_text(x)
+      let g1 = if !text {
+        let (after, _) = read_tree(g, x)?
+        after
+      } else {
+        g
+      }
+      let (g2, site) = site_of(g1)
+      Ok((g2, Some(NHole(site, x, text))))
+    },
+    parser.EMatch(on, arms) => {
+      let (g1, id) = choice_of(g)
+      var now = g1
+      var out: Array[NodeArm] = []
+      for a in arms {
+        let (next, n) = read_part(now, a.body)?
+        now = next
+        match n {
+          Some(n) => {
+            out = out.push(NodeArm { pat: a.pat, guard: a.guard, node: n })
+          },
+          None => return Ok((now, None)),
+        }
+      }
+      Ok((now, Some(NMatch(on, out.to_list(), p.span, id))))
+    },
+    parser.EIf(c, then, Some(other)) => {
+      let (g1, id) = choice_of(g)
+      let (g2, a) = read_part(g1, at(parser.EBlock(then), p.span))?
+      let (g3, b) = read_part(g2, other)?
+      match (a, b) {
+        (Some(a), Some(b)) => Ok((g3, Some(NIf(c, a, b, p.span, id)))),
+        _ => Ok((g3, None)),
+      }
+    },
+    _ => Ok((g, None)),
+  }
+}
+
+fn read_each(g: Gen, list: parser.Expr, lambda: parser.Expr) -> Result[(Gen, Option[Kids]), String] {
+  let (params, body0) = match lambda.kind {
+    parser.ELambda(ps, _, _, b) => (ps, b),
+    _ => return Ok((g, None)),
+  }
+  var body = plain_of(body0)
+  let name = params.get(0).map(fn(p: parser.LambdaParam) -> String { p.name }).unwrap_or("")
+  var taken: Option[parser.Pattern] = None
+  match body.kind {
+    parser.EMatch(on, Cons(arm, Nil)) if is_var_named(on, name) => {
+      taken = Some(arm.pat)
+      body = plain_of(arm.body)
+    },
+    _ => {},
+  }
+  var key: Option[parser.Expr] = None
+  match body.kind {
+    parser.ECall("std/html.keyed", Cons(k, Cons(b, _))) => {
+      key = Some(k)
+      body = plain_of(b)
+    },
+    _ => {},
+  }
+  let (g1, site) = site_of(g)
+  let (g2, read) = read_part(g1, body)?
+  let row = match read {
+    Some(row) => row,
+    None => return Ok((g2, None)),
+  }
+  match row {
+    NElement(_) => {},
+    NCall(_, _, _, _) => {},
+    _ => return Ok((g2, None)),
+  }
+  Ok((g2, Some(KLoop(Rows { site: site, list: list, name: name, taken: taken, key: key, row: row, span: lambda.span }))))
+}
+
+fn is_var_named(e: parser.Expr, name: String) -> Bool = match e.kind {
+  parser.EVar(v) => v == name,
+  _ => false,
+}
+
+// `${browser.every(...)}`, as the element that stands for it.
+fn listener_name() -> String = "std/browser.listener"
+
+fn always_text(e: parser.Expr) -> Bool = match plain_of(e).kind {
+  parser.EStr(_) => true,
+  parser.ETemplate(_) => true,
+  parser.EInt(_) => true,
+  parser.EMatch(_, arms) => arms.all(fn(a: parser.Arm) -> Bool { always_text(a.body) }),
+  parser.EIf(_, a, Some(b)) => a.tail.map(always_text).unwrap_or(false) && a.stmts.is_empty() && always_text(b),
+  _ => false,
+}
+
+// Whether `holds` is true of `e` or of anything in it, as `walk_mut` goes:
+// a `while`'s contracts too.
+fn walked_any(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Bool = holds(e) || walk_children(e).any(fn(c: parser.Expr) -> Bool { walked_any(c, holds) })
+
+// The expressions `walk_mut` goes into from `e`.
+fn walk_children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
+  parser.EWhile(c, contracts, b) => Cons(c, cat(contracts.map(fn(k: parser.Contract) -> parser.Expr { k.expr }), block_exprs(b))),
+  parser.ETemplateLit(_, xs) => xs,
+  _ => children(e),
+}
+
+// The elements std/html has a function for, `html.div(attrs, children)`.
+fn element_fns() -> Array[String] = ["div", "span", "p", "h1", "h2", "ul", "li", "button", "label", "input"]
+
+// The attributes that take an address (`parser::URL_ATTRS`).
+fn url_attrs() -> Array[String] = ["href", "xlink:href", "src", "data", "action", "formaction"]
+
+// A page written with std/html's functions (`html.div([html.class("a")],
+// [html.text("b")])`), in the shape markup is read into; the markup as it
+// is (`updates::as_markup`).
+fn as_markup(e: parser.Expr) -> Option[parser.Expr] {
+  let s = e.span
+  let (n, args) = match e.kind {
+    parser.ECall(n, args) => (n, args),
+    _ => return None,
+  }
+  if n == "std/html.element" {
+    return Some(e)
+  }
+  if !n.starts_with("std/html.") {
+    return None
+  }
+  let f = n.substring(9, n.len())
+  let (tag, attrs, children) = match (f, args) {
+    ("el", Cons(t, Cons(a, Cons(c, Nil)))) => match t.kind {
+      parser.EStr(t) => (t, a, Some(c)),
+      _ => return None,
+    },
+    ("input", Cons(a, Nil)) => ("input", a, None),
+    (f, Cons(a, Cons(c, Nil))) if element_fns().contains(f) && f != "input" => (f, a, Some(c)),
+    _ => return None,
+  }
+  let list = match attrs.kind {
+    parser.EList(xs) => xs,
+    _ => return None,
+  }
+  let some = fn(x: parser.Expr) -> parser.Expr { at(parser.ECtor("Some", [x].to_list()), s) }
+  let prop = fn(name: String, v: parser.Expr) -> parser.Expr { some(at(parser.ECtor("std/html.Prop", [str_at(name, s), v].to_list()), s)) }
+  let ctor = fn(c: String, xs: List[parser.Expr]) -> parser.Expr { some(at(parser.ECtor("std/html.${c}", xs), s)) }
+  var out_attrs: Array[parser.Expr] = []
+  for a in list {
+    let (af, xs) = match a.kind {
+      parser.ECall(af, xs) if af.starts_with("std/html.") => (af.substring(9, af.len()), xs),
+      _ => return None,
+    }
+    let made = match (af, xs) {
+      ("attr", Cons(name, Cons(v, Nil))) => match name.kind {
+        // An attribute `html.attr` checks and may refuse.
+        parser.EStr(nm) => {
+          let low = nm.to_lower()
+          if url_attrs().contains(low) || low == "srcdoc" || low.starts_with("on") { some(a) } else { prop(nm, v) }
+        },
+        _ => return None,
+      },
+      ("class", Cons(v, Nil)) => prop("class", v),
+      ("id", Cons(v, Nil)) => prop("id", v),
+      ("value", Cons(v, Nil)) => prop("value", v),
+      ("placeholder", Cons(v, Nil)) => prop("placeholder", v),
+      ("on", Cons(ev, Cons(m, Nil))) => ctor("On", [ev, m].to_list()),
+      ("on_click", Cons(m, Nil)) => ctor("On", [str_at("click", s), m].to_list()),
+      ("on_input", Cons(x, Nil)) => ctor("OnInput", [x].to_list()),
+      ("on_check", Cons(x, Nil)) => ctor("OnCheck", [x].to_list()),
+      ("on_key", Cons(k, Cons(m, Nil))) => some(at(parser.ECall("std/html.on_keydown", [at(parser.ECall("std/html.key", [k, m].to_list()), s)].to_list()), s)),
+      _ => return None,
+    }
+    out_attrs = out_attrs.push(made)
+  }
+  var parts: Array[parser.Expr] = []
+  match children {
+    Some(c) => {
+      let cs = match c.kind {
+        parser.EList(cs) => cs,
+        _ => return None,
+      }
+      for x in cs {
+        let node = match x.kind {
+          parser.ECall("std/html.text", Cons(t, Nil)) => at(parser.ECtor("std/html.Text", [t].to_list()), s),
+          _ => match as_markup(x) {
+            Some(m) => m,
+            None => return None,
+          },
+        }
+        parts = parts.push(at(parser.EList([node].to_list()), s))
+      }
+    },
+    None => {},
+  }
+  Some(at(parser.ECall("std/html.element", [str_at(tag, s), at(parser.EList(out_attrs.to_list()), s), at(parser.EList(parts.to_list()), s)].to_list()), s))
+}

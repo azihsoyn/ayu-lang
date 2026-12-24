@@ -188,11 +188,23 @@ connect timeout and is then `Connect("no connection of the pool came free in 500
 all 10 are in use")`: a task that holds every connection and asks for one more (a
 statement on the pool inside `pool.transaction`, with a pool of one) would wait for
 itself. A connection that the server closed while it lay idle (a failover, a restart,
-a proxy's idle timeout) is found when the next statement is prepared on it, which
-runs nothing: it is dropped and the statement goes to another connection, so no call
-fails for it. A statement that may have run is never run again, since it could change
+a proxy's idle timeout) is found before the next statement is run on it: it is dropped
+and the statement goes to another connection. Only one that closed within a second of its
+last use is found by a statement that was prepared on it before, whose call is `Lost`.
+A statement that may have run is never run again, since it could change
 the rows twice: if the connection is lost while it runs, or in a transaction, the call
 is `Lost`, and the connection is not used again.
+- **A statement is prepared once on a connection**, which keeps the last 100, so to run
+it again is one round trip and not two. It is by the statement's text, in which values
+are not, and nothing is written for it. `.statement_cache(n)` of the pool says another
+number, and 0 none. A proxy that gives each statement another connection has to know
+prepared statements, with either (PgBouncer 1.21, with `max_prepared_statements`). Where a table's columns change while the program runs, a statement that no
+longer fits is prepared again, and run again if it took no effect; in a transaction its
+error fails that. The types of its parameters are those of when it was prepared, for at
+most 5 minutes: a migration that gives a column a type that reads the same text as
+something else (`timestamp` to `timestamptz`) is followed by a restart of the program.
+After five runs, Postgres may use one plan for all values: where that is a bad one,
+`alter role ... set plan_cache_mode = force_custom_plan`.
 - **After `Lost`, whether the statement took effect is not known**: the database may
 have run it, and only its answer was lost. So it is not `Connect`, after which a
 statement may be run again. What to do is the program's to say: read whether the row is
@@ -504,6 +516,9 @@ pub struct Settings {
   connect_timeout: Duration
   statement_timeout: Duration
   max_rows: Int
+  // How many prepared statements a connection keeps; 0 is none. A driver that
+  // prepares none has nothing to keep.
+  statement_cache: Int
   // PEM: the authorities TLS trusts instead of the public ones (`.trust`);
   // "" for the public ones.
   trust: String
@@ -1146,6 +1161,17 @@ Requires `n > 0`.
 
 How many rows a statement may give: 10000. More is an error, not a
 program out of memory.
+
+### Options.statement_cache
+
+```ayu fragment
+fn db.Options.statement_cache[D](self: db.Options[D], n: Int) -> db.Options[D] requires n >= 0
+```
+
+Requires `n >= 0`.
+
+How many prepared statements each connection keeps, to run one again without
+preparing it again: 100. With 0 each is prepared every time.
 
 ### Options.trust
 

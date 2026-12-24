@@ -3,8 +3,9 @@
 // keeps them at the page's address and works out the next from the last,
 // by comparing the two values.
 //
-// A let that follows a list by its changes is planned in `page_follow.ayu`.
-// One that is read through a loop (`loop_as_ops`) stops with a `todo`.
+// A let that follows a list by its changes is planned in `page_follow.ayu`;
+// one that calls a function of the program whose body is a loop of sums is
+// read through the loop (`loop_as_ops`).
 
 import "parser"
 
@@ -27,7 +28,6 @@ enum Keeping {
   Kept(KeptLets)
   // Its lets are worked out whole at every change.
   NotKept
-  NotYetKept(String)
 }
 
 // The most fields a kept state has: their bits, and a list's elements' bits
@@ -362,27 +362,6 @@ fn var_renamed(e: parser.Expr, from: String, to: String) -> parser.Expr = walk_m
   }
 })
 
-// Whether the let's value is read through a function's loop, as
-// `loop_as_ops` may: a function of the program on one list.
-fn through_a_loop(items: List[parser.Item], value: parser.Expr) -> Bool = match plain_of(value).kind {
-  parser.ECall(name, Cons(_, Nil)) => match items.find(fn(it: parser.Item) -> Bool {
-    match it {
-      parser.FnItem(f) => f.name == name && f.owner.is_none(),
-      _ => false,
-    }
-  }) {
-    Some(parser.FnItem(f)) => f.generics.is_empty() && match (f.params, f.body.kind) {
-      (Cons(p, Nil), parser.EBlock(_)) => match p.ty {
-        parser.TNamed("Array", Cons(_, Nil), _) => true,
-        _ => false,
-      },
-      _ => false,
-    },
-    _ => false,
-  },
-  _ => false,
-}
-
 // The code that keeps `f`'s lets, for a page of parts, with `prefix` before
 // the names of its functions.
 fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnDecl, prefix: String) -> Keeping {
@@ -426,10 +405,15 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
     if l.name == state.name || lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { x.0 == l.name }) {
       return NotKept
     }
-    if through_a_loop(items, l.value) {
-      return NotYetKept("a let read through a loop")
+    match loop_as_ops(items, l.name, l.value) {
+      ReadAs(more, value) => {
+        lets = lets.concat(more.map(fn(m: (String, parser.TypeExpr, parser.Expr)) -> (String, Option[parser.TypeExpr], parser.Expr) { (m.0, Some(m.1), m.2) }))
+        lets = lets.push((l.name, l.ty, value))
+      },
+      _ => {
+        lets = lets.push((l.name, l.ty, l.value))
+      },
     }
-    lets = lets.push((l.name, l.ty, l.value))
   }
   let made_lets = lets
   let tail0 = match b.tail {
@@ -518,7 +502,7 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
       names = names.push(s.0)
     }
   }
-  let facts = plan_facts(plan, page)
+  let facts = plan_facts(plan, page).map(fn(l: String) -> String { shown_names(l, "'s ") })
   Kept(KeptLets { fns: made, pat: balanced(parts), names: names.to_list(), tail: tail, facts: facts.to_list() })
 }
 
@@ -614,4 +598,333 @@ fn fold_sorted(lets0: Array[(String, Option[parser.TypeExpr], parser.Expr)], tai
     tail = put(tail)
   }
   (lets, tail)
+}
+
+// ---------------------------------------------------------------- loops read as operators
+//
+// A let that calls a function of the program on one list is read through
+// the function's body, where the body is a loop of one of these shapes, so
+// that the let follows the list's changes as the operator would
+// (`updates::loop_as_ops`):
+//
+// - accumulators made `Array.filled(n, 0)` (or `0`), each changed only by
+//   `v = v.set(k, v.at(k) + e)` (or `v = v + e`) for each element: each is
+//   the list's `sum_by(n, key, value)` (or a fold that adds), and what the
+//   function makes of them afterwards is worked out from those alone;
+// - `let s = xs.sort_by(c)` and a loop that pushes each element of `s`
+//   while fewer than `k` are out: `xs.sort_by(c).take(k)`.
+
+// How a let is read through a loop.
+enum LoopRead {
+  // Not a call of a function whose body is a loop.
+  NotALoop
+  // The lets it takes apart into (named `ayu_acc_<name>_<v>`), with their
+  // types, and its own value then.
+  ReadAs(Array[(String, parser.TypeExpr, parser.Expr)], parser.Expr)
+  // Why it is not, for the build's report.
+  NotRead(String)
+}
+
+// Whether `e` names `x` anywhere.
+fn names_var(e: parser.Expr, x: String) -> Bool = walked_any(e, fn(s: parser.Expr) -> Bool {
+  match s.kind {
+    parser.EVar(v) => v == x,
+    _ => false,
+  }
+})
+
+fn var_is(e: parser.Expr, x: String) -> Bool = match e.kind {
+  parser.EVar(v) => v == x,
+  _ => false,
+}
+
+// `n` for `Array.filled(n, 0)`.
+fn zero_filled(e: parser.Expr) -> Option[Int] {
+  let args = match plain_of(e).kind {
+    parser.ECall("Array.filled", args) => args,
+    parser.EMethod(recv, "filled", args) => match recv.kind {
+      parser.EVar("Array") => args,
+      parser.ECtor("Array", _) => args,
+      _ => return None,
+    },
+    _ => return None,
+  }
+  match args {
+    Cons(a, Cons(b, Nil)) => match (plain_of(a).kind, plain_of(b).kind) {
+      (parser.EInt(n), parser.EInt(0)) => Some(n),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+// One element's step of an accumulator `v`: `(key, value)` for
+// `v = v.set(k, v.at(k) + e)`, `(None, value)` for `v = v + e`.
+fn sum_step(st: parser.Expr, v: String) -> Option[(Option[parser.Expr], parser.Expr)] {
+  let value = match plain_of(st).kind {
+    parser.EAssign(name, value) if name == v => value,
+    _ => return None,
+  }
+  let is_v = fn(e: parser.Expr) -> Bool { is_var_of(e, v) }
+  match plain_of(value).kind {
+    parser.EBinary("+", a, b) if is_v(a) && !names_var(b, v) => Some((None, b)),
+    parser.EMethod(recv, "set", Cons(k, Cons(x, Nil))) if is_v(recv) => {
+      let (a, b) = match plain_of(x).kind {
+        parser.EBinary("+", a, b) => (a, b),
+        _ => return None,
+      }
+      let ok = match plain_of(a).kind {
+        parser.EMethod(r2, "at", Cons(ak, Nil)) => is_v(r2) && same_path(ak, k),
+        _ => false,
+      }
+      if !ok || names_var(k, v) || names_var(b, v) {
+        return None
+      }
+      Some((Some(k), b))
+    },
+    _ => None,
+  }
+}
+
+// A lambda `fn(x: item) -> Int { body }`.
+fn int_lambda(x: String, item: parser.TypeExpr, body: parser.Expr, span: parser.Span) -> parser.Expr = at(parser.ELambda(Cons(parser.LambdaParam { name: x, ty: Some(item), span: span }, Nil), Some(parser.TNamed("Int", Nil, span)), Nil, body), span)
+
+// The let `name = f(list)` read through `f`'s loop.
+fn loop_as_ops(items: List[parser.Item], name: String, value: parser.Expr) -> LoopRead {
+  let (fname, list) = match plain_of(value).kind {
+    parser.ECall(n, Cons(a, Nil)) => (n, a),
+    _ => return NotALoop,
+  }
+  let f = match items.find(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(d) => d.name == fname && d.owner.is_none(),
+      _ => false,
+    }
+  }) {
+    Some(parser.FnItem(d)) => d,
+    _ => return NotALoop,
+  }
+  if !f.generics.is_empty() {
+    return NotALoop
+  }
+  let (param, item) = match f.params {
+    Cons(p, Nil) => match p.ty {
+      parser.TNamed("Array", Cons(t, Nil), _) => (p.name, t),
+      _ => return NotALoop,
+    },
+    _ => return NotALoop,
+  }
+  let b = match f.body.kind {
+    parser.EBlock(b) => b,
+    _ => return NotALoop,
+  }
+  let span = value.span
+  let why = fn(w: String) -> LoopRead { NotRead("`${fname}`, which `${name}` calls, ${w}") }
+  // sort_by(c) then the first k.
+  match b.stmts {
+    Cons(parser.SLet(sl), Cons(parser.SLet(ol), Cons(parser.SExpr(lp), Nil))) if ol.mutable => match (plain_of(sl.value).kind, plain_of(ol.value).kind, plain_of(lp).kind) {
+      (parser.EMethod(recv, m, cargs), parser.EList(xs), parser.EFor(pat, over, body)) => {
+        let s = sl.name
+        let out = ol.name
+        let tail_is_out = match b.tail {
+          Some(t) => is_var_of(t, out),
+          None => false,
+        }
+        let x = match pat.kind {
+          parser.PBind(x) => x,
+          _ => return NotALoop,
+        }
+        let c = match cargs {
+          Cons(c, Nil) => Some(c),
+          _ => None,
+        }
+        if m == "sort_by" && c.is_some() && xs.is_empty() && tail_is_out && is_var_of(over, s) && var_is(recv, param) && !names_var(c.unwrap_or(recv), param) {
+          // for x in s { if out.len() < k { out = out.push(x) } }
+          let k = match (body.stmts, body.tail) {
+            (Nil, Some(t)) => match plain_of(t).kind {
+              parser.EIf(cond, then, None) => {
+                let k = match plain_of(cond).kind {
+                  parser.EBinary("<", l, r) => match (plain_of(l).kind, plain_of(r).kind) {
+                    (parser.EMethod(o, "len", Nil), parser.EInt(k)) if var_is(o, out) => Some(k),
+                    _ => None,
+                  },
+                  _ => None,
+                }
+                let pushes = then.stmts.is_empty() && match then.tail {
+                  Some(tt) => match plain_of(tt).kind {
+                    parser.EAssign(o, v) if o == out => match plain_of(v).kind {
+                      parser.EMethod(r, "push", Cons(pa, Nil)) => var_is(r, out) && is_var_of(pa, x),
+                      _ => false,
+                    },
+                    _ => false,
+                  },
+                  None => false,
+                }
+                if pushes { k } else { None }
+              },
+              _ => None,
+            },
+            _ => None,
+          }
+          return match k {
+            Some(k) => {
+              let sorted = at(parser.EMethod(list, "sort_by", cargs), span)
+              ReadAs([], at(parser.EMethod(sorted, "take", Cons(at(parser.EInt(k), span), Nil)), span))
+            },
+            None => why("goes over the sorted list otherwise than taking its first k"),
+          }
+        }
+      },
+      _ => {},
+    },
+    _ => {},
+  }
+  // Sums per group.
+  var before: Array[parser.Stmt] = []
+  var after: Array[parser.Stmt] = []
+  var found: Option[(parser.Pattern, parser.Expr, parser.Block)] = None
+  for st in b.stmts {
+    if found.is_some() {
+      after = after.push(st)
+    } else {
+      match st {
+        parser.SExpr(e) => match plain_of(e).kind {
+          parser.EFor(pat, over, body) => {
+            found = Some((pat, over, body))
+          },
+          _ => {
+            before = before.push(st)
+          },
+        },
+        _ => {
+          before = before.push(st)
+        },
+      }
+    }
+  }
+  let (pat, over, body) = match found {
+    Some(l) => l,
+    None => return NotALoop,
+  }
+  if !is_var_of(over, param) {
+    return NotALoop
+  }
+  let x = match pat.kind {
+    parser.PBind(x) => x,
+    _ => return NotALoop,
+  }
+  var accs: Array[(String, Option[Int])] = []
+  for st in before {
+    match st {
+      parser.SLet(l) if l.mutable => {
+        let n = match plain_of(l.value).kind {
+          parser.EInt(0) => None,
+          _ => match zero_filled(l.value) {
+            Some(n) => Some(n),
+            None => return why("starts `${l.name}` otherwise than at 0"),
+          },
+        }
+        accs = accs.push((l.name, n))
+      },
+      _ => return NotALoop,
+    }
+  }
+  if accs.is_empty() {
+    return NotALoop
+  }
+  var steps: Array[parser.Stmt] = body.stmts.to_array()
+  match body.tail {
+    Some(t) => {
+      steps = steps.push(parser.SExpr(t))
+    },
+    None => {},
+  }
+  let int = parser.TNamed("Int", Nil, span)
+  var lets: Array[(String, parser.TypeExpr, parser.Expr)] = []
+  var seen: Map[String, Bool] = Map.new()
+  var seen_order: Array[String] = []
+  for st in steps {
+    let e = match st {
+      parser.SExpr(e) => e,
+      _ => return why("names a value in its loop"),
+    }
+    let acc = accs.find(fn(a: (String, Option[Int])) -> Bool {
+      match plain_of(e).kind {
+        parser.EAssign(n, _) => n == a.0,
+        _ => false,
+      }
+    })
+    let (v, n) = match acc {
+      Some(a) => a,
+      None => return why("changes in its loop something other than its sums"),
+    }
+    if seen.get(v).is_some() {
+      return why("changes `${v}` twice in one round")
+    }
+    seen = seen.insert(v, true)
+    seen_order = seen_order.push(v)
+    let (key, add) = match sum_step(e, v) {
+      Some(r) => r,
+      None => return why("changes `${v}` otherwise than by adding to it"),
+    }
+    let acc_name = "ayu_acc_${name}_${v}"
+    match (n, key) {
+      (Some(n), Some(key)) => {
+        let call = at(parser.EMethod(list, "sum_by", [at(parser.EInt(n), span), int_lambda(x, item, key, span), int_lambda(x, item, add, span)].to_list()), span)
+        lets = lets.push((acc_name, parser.TNamed("Array", Cons(int, Nil), span), call))
+      },
+      (None, None) => {
+        // fold(0, fn(a: Int, x: item) -> Int { a + add })
+        let a = "ayu_a"
+        let sum = at(parser.EBinary("+", at(parser.EVar(a), span), add), span)
+        let lam = at(parser.ELambda([parser.LambdaParam { name: a, ty: Some(int), span: span }, parser.LambdaParam { name: x, ty: Some(item), span: span }].to_list(), Some(int), Nil, sum), span)
+        let call = at(parser.EMethod(list, "fold", [at(parser.EInt(0), span), lam].to_list()), span)
+        lets = lets.push((acc_name, int, call))
+      },
+      _ => return why("adds to `${v}` otherwise than it was made"),
+    }
+  }
+  // What the function makes of the sums: its statements after the loop,
+  // with each sum the let made of it, and no other reading of the list.
+  var stmts: Array[parser.Stmt] = []
+  for a in accs {
+    if seen.get(a.0).is_some() {
+      stmts = stmts.push(parser.SLet(parser.LetStmt { name: a.0, mutable: false, ty: None, value: at(parser.EVar("ayu_acc_${name}_${a.0}"), span), span: span }))
+    }
+  }
+  let rest = at(parser.EBlock(parser.Block { stmts: stmts.concat(after).to_list(), tail: b.tail, span: span }), span)
+  if names_var(rest, param) {
+    return why("reads its list again after the loop")
+  }
+  ReadAs(lets, rest)
+}
+
+// A report's names as the program has them: `ayu_acc_sums_count`, the sum
+// `count` of the loop the let `sums` calls, is `sums`'s `count` (with
+// `between` between the two).
+fn shown_names(line: String, between: String) -> String {
+  var out = ""
+  var rest = line
+  while rest.contains("ayu_acc_") {
+    let i = rest.find("ayu_acc_").unwrap_or(0)
+    out = out + rest.substring(0, i)
+    var name = ""
+    for c in rest.substring(i + 8, rest.len()).chars() {
+      if c.is_alpha() || c.is_digit() || c == '_' {
+        name = name + c.to_string()
+      } else {
+        break
+      }
+    }
+    // The let's name may hold `_`: the sum's is what follows the last.
+    let parts = name.split("_")
+    if parts.len() > 1 {
+      let v = parts.get(parts.len() - 1).unwrap_or("")
+      out = out + name.substring(0, name.len() - v.len() - 1) + between + v
+    } else {
+      out = out + name
+    }
+    rest = rest.substring(i + 8 + name.len(), rest.len())
+  }
+  out + rest
 }

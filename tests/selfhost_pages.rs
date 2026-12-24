@@ -18,15 +18,25 @@ fn rust_page(path: &Path) -> String {
     // (The report is the process's: one load at a time.)
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    ayu::updates::derive_pages(true);
-    let _ = ayu::updates::last_report();
-    match ayu::package::load(path, &mut Vec::new()) {
-        Ok(p) => {
-            let said = ayu::updates::last_report().unwrap_or_else(|| "no page\n".into());
-            format!("{}{said}\n", dump_program(&p))
-        }
-        Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
-    }
+    let path = path.to_path_buf();
+    // A page that may show a `PII` is type checked as it loads, on a stack
+    // as deep as `ayu`'s.
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            ayu::updates::derive_pages(true);
+            let _ = ayu::updates::last_report();
+            match ayu::package::load(&path, &mut Vec::new()) {
+                Ok(p) => {
+                    let said = ayu::updates::last_report().unwrap_or_else(|| "no page\n".into());
+                    format!("{}{said}\n", dump_program(&p))
+                }
+                Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap()
 }
 
 /// What `selfhost/typeck` loads for each of `files`, as `rust_page` writes
@@ -268,6 +278,87 @@ fn view(m: M) -> html.Html[M] {
 }
 
 pub fn main() -> browser.App[M] with Dom = browser.page_app(M { rows: [], n: 0 }, view, fn(a, _) { a })"#,
+        // Lets read through a function's loop: sums per group and in all, the
+        // first k of a sorted list, and a loop that is not read so.
+        r#"import "std/browser"
+import "std/html"
+
+struct Row derives Eq, With { id: Int, group: Int, score: Int }
+
+struct M derives With { rows: Array[Row], n: Int }
+
+fn totals(rows: Array[Row]) -> Array[Int] {
+  var by = Array.filled(3, 0)
+  var all = 0
+  for r in rows {
+    by = by.set(r.group, by.at(r.group) + r.score)
+    all = all + r.score
+  }
+  by.push(all)
+}
+
+fn best(rows: Array[Row]) -> Array[Row] {
+  let s = rows.sort_by(fn(a: Row, b: Row) -> Int { b.score - a.score })
+  var out: Array[Row] = []
+  for r in s {
+    if out.len() < 2 {
+      out = out.push(r)
+    }
+  }
+  out
+}
+
+fn twice(rows: Array[Row]) -> Int {
+  var n = 1
+  for r in rows {
+    n = n * 2
+  }
+  n
+}
+
+fn view(m: M) -> html.Html[M] {
+  let sums: Array[Int] = totals(m.rows)
+  let top: Array[Row] = best(m.rows)
+  let t: Int = twice(m.rows)
+  <div>
+    <p>${sums.len()} ${top.len()} ${t}</p>
+    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), group: 1, score: 3 }))}>add</button>
+  </div>
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { rows: [], n: 0 }, view, fn(a, _) { a })"#,
+        // A page that shows a `PII` and takes one typed: those elements get
+        // `data-pii` before the page's code is written.
+        r#"import "std/browser"
+import "std/html"
+
+struct M derives With { email: PII[String], n: Int }
+
+fn view(m: M) -> html.Html[M] =
+  <div>
+    <p>${m.email}</p>
+    <p>${m.n}</p>
+    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with_email(s) }}/>
+  </div>
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { email: PII.new("a@b"), n: 0 }, view, fn(a, _) { a })"#,
+        // The same with a type error: it is left for the check to report, and
+        // nothing is marked.
+        r#"import "std/browser"
+import "std/html"
+
+struct M derives With { email: PII[String], n: Int }
+
+fn view(m: M) -> html.Html[M] =
+  <div>
+    <p>${m.email}</p>
+    <p>${m.n}</p>
+    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with_email(s) }}/>
+  </div>
+
+fn wrong() -> Int = "no"
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { email: PII.new("a@b"), n: 0 }, view, fn(a, _) { a })"#,
         // `$if`, events that ask the browser to act, and an `opened` that reads its address.
         r#"import "std/browser"
 import "std/html"

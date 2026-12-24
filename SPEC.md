@@ -10754,8 +10754,10 @@ shows what makes the language different. The features are then deepened afterwar
        compiler it makes so makes the same bytes again;
      - done: the code of a page's parts (`selfhost/typeck/pages.ayu`, §10.4), where they
        work out their lets anew at every change, as `src/parts.rs` writes it;
-     - remaining: a page whose lets are kept from one value to the next
-       (`src/updates.rs`), or that may show a `PII`, and being the compiler that `ayu` runs.
+     - done: a page's lets kept from one value to the next (`selfhost/typeck/page_lets.ayu`),
+       each worked out again only when what it reads changes;
+     - remaining: lets that follow a list by its changes, or are read through a loop
+       (`src/updates.rs`), a page that may show a `PII`, and being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

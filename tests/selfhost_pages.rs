@@ -147,6 +147,53 @@ fn view(p: Page) -> html.Html[Page] =
 
 pub fn main() -> browser.App[Page] with Dom =
   browser.page_app(Page { rows: of([1, 2, 3, 4, 5]) }, view, fn(p, _) { p })"#,
+        // A page made in a `let`, before the markup that holds it: kept.
+        r#"import "std/browser"
+import "std/html"
+
+struct Model { n: Int }
+
+enum Msg { Up }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Up => Model { n: m.n + 1 }
+}
+
+fn view(m: Model) -> html.Html[Model] {
+  let b: html.Html[Model] = <button onclick=${update(m, Up)}>${m.n}</button>
+  <div><p>${m.n}</p>${b}</div>
+}
+
+pub fn main() -> browser.App[Model] with Dom = browser.page_app(Model { n: 0 }, view, fn(s, _) { s })"#,
+        // Lets of a type's operation, with their types written, that read one
+        // field each: each is worked out again only when its field changes.
+        r#"import "std/browser"
+import "std/html"
+
+struct M derives With { n: Int, name: String }
+
+impl M {
+  fn view(self) -> html.Html[M] {
+    let twice: Int = self.n * 2
+    let hello: String = "hi ${self.name}"
+    <div><p>${twice}</p><p>${hello}</p><button onclick=${self.with_n(self.n + 1)}>up</button></div>
+  }
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { n: 0, name: "a" }, M.view, fn(a, _) { a })"#,
+        // A `var` in the page: its lets are worked out whole at every change.
+        r#"import "std/browser"
+import "std/html"
+
+struct M derives With { n: Int }
+
+fn view(m: M) -> html.Html[M] {
+  var x = m.n
+  x = x + 1
+  <button onclick=${m.with_n(x)}>${x}</button>
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { n: 0 }, view, fn(a, _) { a })"#,
         // `$if`, events that ask the browser to act, and an `opened` that reads its address.
         r#"import "std/browser"
 import "std/html"

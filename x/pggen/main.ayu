@@ -1145,6 +1145,41 @@ fn args_of(n: Int, sent: Array[String]) -> String {
     .join("\n")
 }
 
+// ------------------------------------------------- by the number of columns
+
+// Where the builder takes a tuple of columns, the language needs an `impl` for each length.
+// The traits are written by hand, with the `impl` for one column: these are for two to six.
+fn by_count() -> String = [2, 3, 4, 5, 6].map(fn(n: Int) -> String {
+  let places = (0..n).to_list().to_array()
+  let letters = places.map(fn(i: Int) -> String { letter(i).to_upper() })
+  let all = letters.join(", ")
+  let columns = letters.map(fn(l: String) -> String { "db.Expr[${l}]" }).join(", ")
+  let sets = letters.map(fn(l: String) -> String { "${l}: GroupingSet[K]" }).join(", ")
+  let each = fn(before: String, after: String) -> String { places.map(fn(i: Int) -> String { "${before}self.${i}${after}" }).join(", ") }
+  [
+    "impl[K, ${all}] GroupingSet[K] for (${columns}) {\n  fn grouping_set(self, _: K) -> Grouped = Together([${each("", ".sql()")}])\n}"
+    "impl[K, ${sets}] GroupingSets[K] for (${all}) {\n  fn grouping_sets(self, place: K) -> Array[Grouped] = [${each("", ".grouping_set(place)")}]\n}"
+    "impl[${all}] Targets[(${all})] for (${columns}) {\n  fn targets(self) -> Array[db.Sql] = [${each("db.bare(", ")")}]\n}"
+    "impl[${all}] Key for (${columns}) {\n  fn key(self) -> Array[db.Sql] = [${each("db.bare(", ")")}]\n  fn exprs(self) -> Array[db.Sql] = [${each("", ".sql()")}]\n}"
+    several_of(n)
+  ].join("\n")
+}).push("").join("\n")
+
+// `greatest` and `least` give null only where each argument is, so `Either` goes from the
+// first two to the last: `M2` is whether both of the first two may be null.
+fn several_of(n: Int) -> String {
+  let places = (0..n).to_list().to_array()
+  let letters = places.map(fn(i: Int) -> String { letter(i).to_upper() }).join(", ")
+  let nulls = places.map(fn(i: Int) -> String { "V${i + 1}: Nul[U, Never, N${i + 1}]" })
+  let both = (2..n + 1).to_list().to_array().map(fn(i: Int) -> String {
+    let before = if i == 2 { "N1" } else { "M${i - 1}" }
+    "${before}: Either[N${i}, ${if i == n { "N" } else { "M${i}" }}]"
+  })
+  let rest = (2..n + 1).to_list().to_array().map(fn(i: Int) -> String { "N${i}" })
+  let bounds = given_types(n).concat(nulls).concat(both).concat(["N: Done[U, Out]"]).concat(rest).concat(["U", "Out"])
+  "impl[${bounds.join(", ")}] Several[Out] for (${letters}) {\n  fn several(self) -> db.Sql = t\"${places.map(fn(i: Int) -> String { hole("self.${i}.arg()") }).join(", ")}\"\n}"
+}
+
 // ------------------------------------------------------------------- the tool
 
 pub fn main() -> Int with Env, Fs, Stdio {
@@ -1274,7 +1309,7 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
   } else {
     let known = ["Int", "Float", "Decimal"].concat(kept_types().map(fn(t: (String, String)) -> String { t.1 }))
     let minus = catalog_of(newest, "pg_operator")?.filter(fn(o: catalog.Row) -> Bool { o.at("oprname") == "-" && o.at("oprkind") == "l" })
-    parts = parts.push(arithmetic(operators, minus, known)).push(compared()).push(written_casts(there, catalog_of(newest, "pg_type")?, of_cast, oldest))
+    parts = parts.push(arithmetic(operators, minus, known)).push(compared()).push(written_casts(there, catalog_of(newest, "pg_type")?, of_cast, oldest)).push(by_count())
   }
   if !check {
     eprint("${count} functions written, of ${by_name.len()} names")

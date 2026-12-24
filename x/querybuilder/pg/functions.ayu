@@ -3803,3 +3803,84 @@ impl CastTo[Polygon] for Polygon {}
 impl CastTo[Decimal] for Money {}
 impl CastTo[String] for Money {}
 impl CastTo[Money] for Money {}
+
+impl[K, A, B] GroupingSet[K] for (db.Expr[A], db.Expr[B]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql()])
+}
+impl[K, A: GroupingSet[K], B: GroupingSet[K]] GroupingSets[K] for (A, B) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place)]
+}
+impl[A, B] Targets[(A, B)] for (db.Expr[A], db.Expr[B]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
+}
+impl[A, B] Key for (db.Expr[A], db.Expr[B]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql()]
+}
+impl[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1: Either[N2, N], N: Done[U, Out], N2, U, Out] Several[Out] for (A, B) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}"
+}
+impl[K, A, B, C] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql()])
+}
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K]] GroupingSets[K] for (A, B, C) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place)]
+}
+impl[A, B, C] Targets[(A, B, C)] for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
+}
+impl[A, B, C] Key for (db.Expr[A], db.Expr[B], db.Expr[C]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql()]
+}
+impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], N1: Either[N2, M2], M2: Either[N3, N], N: Done[U, Out], N2, N3, U, Out] Several[Out] for (A, B, C) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}"
+}
+impl[K, A, B, C, D] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()])
+}
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K]] GroupingSets[K] for (A, B, C, D) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place)]
+}
+impl[A, B, C, D] Targets[(A, B, C, D)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
+}
+impl[A, B, C, D] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql()]
+}
+impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], V4: Nul[U, Never, N4], N1: Either[N2, M2], M2: Either[N3, M3], M3: Either[N4, N], N: Done[U, Out], N2, N3, N4, U, Out] Several[Out] for (A, B, C, D) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}, ${self.3.arg()}"
+}
+impl[K, A, B, C, D, E] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql()])
+}
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place)]
+}
+impl[A, B, C, D, E] Targets[(A, B, C, D, E)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4)]
+}
+impl[A, B, C, D, E] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql()]
+}
+impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], V4: Nul[U, Never, N4], V5: Nul[U, Never, N5], N1: Either[N2, M2], M2: Either[N3, M3], M3: Either[N4, M4], M4: Either[N5, N], N: Done[U, Out], N2, N3, N4, N5, U, Out] Several[Out] for (A, B, C, D, E) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}, ${self.3.arg()}, ${self.4.arg()}"
+}
+impl[K, A, B, C, D, E, F] GroupingSet[K] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E], db.Expr[F]) {
+  fn grouping_set(self, _: K) -> Grouped = Together([self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql(), self.5.sql()])
+}
+impl[K, A: GroupingSet[K], B: GroupingSet[K], C: GroupingSet[K], D: GroupingSet[K], E: GroupingSet[K], F: GroupingSet[K]] GroupingSets[K] for (A, B, C, D, E, F) {
+  fn grouping_sets(self, place: K) -> Array[Grouped] = [self.0.grouping_set(place), self.1.grouping_set(place), self.2.grouping_set(place), self.3.grouping_set(place), self.4.grouping_set(place), self.5.grouping_set(place)]
+}
+impl[A, B, C, D, E, F] Targets[(A, B, C, D, E, F)] for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E], db.Expr[F]) {
+  fn targets(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4), db.bare(self.5)]
+}
+impl[A, B, C, D, E, F] Key for (db.Expr[A], db.Expr[B], db.Expr[C], db.Expr[D], db.Expr[E], db.Expr[F]) {
+  fn key(self) -> Array[db.Sql] = [db.bare(self.0), db.bare(self.1), db.bare(self.2), db.bare(self.3), db.bare(self.4), db.bare(self.5)]
+  fn exprs(self) -> Array[db.Sql] = [self.0.sql(), self.1.sql(), self.2.sql(), self.3.sql(), self.4.sql(), self.5.sql()]
+}
+impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], D: Arg[V4], E: Arg[V5], F: Arg[V6], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], V4: Nul[U, Never, N4], V5: Nul[U, Never, N5], V6: Nul[U, Never, N6], N1: Either[N2, M2], M2: Either[N3, M3], M3: Either[N4, M4], M4: Either[N5, M5], M5: Either[N6, N], N: Done[U, Out], N2, N3, N4, N5, N6, U, Out] Several[Out] for (A, B, C, D, E, F) {
+  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}, ${self.3.arg()}, ${self.4.arg()}, ${self.5.arg()}"
+}

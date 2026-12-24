@@ -675,7 +675,7 @@ fn statements_run_by_postgres() {
             "but this row 65 55 35 70, but its equals too 5 5 5 70, but its equals 15 25 45 75, no frame said 10 20 40 75, but none 75 75 75 75",
             "between [1, 2], in any case [2], distinct [1, 3, 4], not distinct [1, 3, 4]",
             "computed 21 42 83 14, negated -10 -20 -40 -5, large 30000000000, sum 76",
-            "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, least 10 15 15 5",
+            "coalesce none 50% off none none, nullif 10 20 40 none, greatest 15 20 40 15, of six 15 20 40 15, least 10 15 15 5",
             "nulls last [2, 1, 3, 4], first [1, 3, 4, 2], of two queries [2, 1, 3, 4], customers 2",
             "in an order 1=none, 50% off, none/[40,20] 2=none/none, not an aggregate true, after a filter true",
             "right [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4))], full [(None, Some(1)), (None, Some(2)), (Some(1), Some(3)), (Some(2), Some(4)), (Some(3), None)], cross 12, unsaid true",
@@ -1087,7 +1087,7 @@ fn operators(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   print("computed ${int(o.total * pg.value(2) + o.id)?}, negated ${int(-o.total)?}, large ${first}, sum ${sum.unwrap_or(Decimal.from(0))}")
   let notes = per_order(pool, pg.coalesce(o.note, "none"), fn(n) { n })?
   let but_five = per_order(pool, pg.nullif(o.total, 5), fn(n) { n.map(fn(n: Int) -> String { "${n}" }).unwrap_or("none") })?
-  print("coalesce ${notes}, nullif ${but_five}, greatest ${int(pg.greatest((o.total, 15)))?}, least ${int(pg.least((o.total, 15)))?}")
+  print("coalesce ${notes}, nullif ${but_five}, greatest ${int(pg.greatest((o.total, 15)))?}, of six ${int(pg.greatest((o.total, 1, 2, 3, 4, 15)))?}, least ${int(pg.least((o.total, 15)))?}")
   let some = pg.select((o.id, o.note)).from(o)
   let firsts = fn(rows: Array[(Int, Option[String])]) -> Array[Int] { rows.map(fn((id, _)) -> Int { id }) }
   let last = firsts(some.order_by(o.note.desc().nulls_last()).order_by(o.id.asc()).rows(pool)?)

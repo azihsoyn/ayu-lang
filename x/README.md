@@ -256,7 +256,7 @@ its own (`eq`, `same` and `to` for `=`, `gt` for `>`), and what is not SQL.
 | `c.plan.collate("C")` | `collate`: in the order of a language, or of the bytes |
 | `pg.sum(o.total).distinct()` | `sum(distinct ...)`: an aggregate of values that are different |
 | `+`, `-`, `*` | two expressions of one type, `o.price * o.quantity`. A value is one by `pg.value`: `o.price * pg.value(2)`. Division is `o.total.divided_by(2)`, which of whole numbers is one, without the rest; `pg.mod` is the rest |
-| `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
+| `pg.coalesce(o.note, "")`, `pg.nullif(o.total, 0)`, `pg.greatest((a, b))`, `pg.least((a, b))` of two to six | with whether the result may be null: the first here is a `String`, and the second an `Option[Int]` |
 | `pg.select_distinct_on(o.customer_id, (o.customer_id, o.id))` | `select distinct on`: the first row of each customer, in the order of the query, which begins with the same: `.order_by(o.customer_id.asc()).order_by(o.id.desc())` |
 | `pg.case().when(o.total.ge(100), then: "big").else("small")` | the first condition that holds; the values are of one type. `.end()` in place of `.else(...)` gives an `Option`: null where none holds. The same one in `select` and `group_by` counts the rows of each |
 | `o.note.desc().nulls_last()`, `nulls_first()` | where the nulls are in an order |
@@ -495,7 +495,7 @@ pg.insert(c)
   .run(pool)
 ```
 
-The key is a column or a tuple of them, `on_conflict((c.tenant_id, c.email))`. That the
+The key is a column or a tuple of two to six, `on_conflict((c.tenant_id, c.email))`. That the
 database has a unique index of it is the database's to say.
 
 A condition stands where SQL has it. After the key it is the index's, for a key that is

@@ -62,19 +62,11 @@ pub fn coalesce[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never,
 /// `nullif`: the first, and null where it is the second: `pg.nullif(o.total, 0)`.
 pub fn nullif[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1, N2, U](a: A, b: B) -> db.Expr[Option[U]] = db.expr(t"nullif(${a.arg()}, ${b.arg()})")
 
-/// What `greatest` and `least` take, two or three of one type, and the type of what they
+/// What `greatest` and `least` take, two to six of one type, and the type of what they
 /// give for it.
 pub trait Several[Out] {
   /// The arguments, as SQL.
   fn several(self) -> db.Sql
-}
-
-impl[A: Arg[V1], B: Arg[V2], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], N1: Either[N2, N], N: Done[U, Out], N2, U, Out] Several[Out] for (A, B) {
-  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}"
-}
-
-impl[A: Arg[V1], B: Arg[V2], C: Arg[V3], V1: Nul[U, Never, N1], V2: Nul[U, Never, N2], V3: Nul[U, Never, N3], N1: Either[N2, N4], N4: Either[N3, N], N: Done[U, Out], N2, N3, U, Out] Several[Out] for (A, B, C) {
-  fn several(self) -> db.Sql = t"${self.0.arg()}, ${self.1.arg()}, ${self.2.arg()}"
 }
 
 /// `greatest`: the largest of those that are not null: `pg.greatest((o.total, 0))`.

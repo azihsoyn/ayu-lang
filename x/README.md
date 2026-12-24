@@ -650,6 +650,19 @@ what CI asks a Postgres of each function: that it is there, for the types Ayu se
 gives the type that is written. That a function may give null for arguments that are not is
 not in the catalogs: the list of those is in `pggen/main.ayu`, found by calling each.
 
+A new version of Postgres is looked at first, with `gram.y` (`src/backend/parser`) and `kwlist.h`
+(`src/include/parser`) of both beside their catalogs:
+
+```sh
+ayu run x/pggen/main.ayu -- --diff 17 18
+```
+
+It says which functions, operators, types and casts are new, and of each function whether it is
+written, left out or hidden. The syntax of a query is written by hand in `querybuilder/pg`, since
+a grammar has the order of the words and not the types: of that it says which rules have a new
+way to be written, such as `RETURNING returning_with_clause target_list` in 18. A word that means
+something new where the rules are as before is not found by it.
+
 ## pgtables
 
 ```sh

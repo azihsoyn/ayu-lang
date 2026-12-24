@@ -1250,8 +1250,8 @@ fn a_page_does_not_put_personal_data_into_a_url() {
              struct Find derives Json {{ email: PII[String] }}\n\
              struct At derives Json {{ id: Int }}\n\
              fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"/customers/:id\")\n\
-             fn search(e: PII[String]) with Dom {{ browser.fetch(find(), {value}, fn(n: Int, r: Result[Array[Int], http.Error]) {{ if r.is_ok() {{ n + 1 }} else {{ n }} }}) }}\n\
-             pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, fn(n) {{ <p>${{n}}</p> }}, fn(n, _) {{ search(PII.new(\"a\"))\n n }})\n"
+             fn search(n: Int, e: PII[String]) -> Int with Dom {{\n  browser.fetch(find(), {value}, fn(n: Int, r: Result[Array[Int], http.Error]) {{ if r.is_ok() {{ n + 1 }} else {{ n }} }})\n  n\n}}\n\
+             pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, fn(n) {{ <p>${{n}}</p> }}, fn(n, _) {{ search(n, PII.new(\"a\")) }})\n"
         )
     };
     for (req, value) in [
@@ -1264,7 +1264,7 @@ fn a_page_does_not_put_personal_data_into_a_url() {
     ] {
         let src = program("get", req, value);
         let e = ayu::compile(&src).expect_err(req);
-        assert_eq!((e.span.file, e.span.line), (0, 8), "{req}: {}", e.message);
+        assert_eq!((e.span.file, e.span.line), (0, 9), "{req}: {}", e.message);
         assert!(
             e.message
                 .contains("holds a PII at Find.email: it is written into the URL")

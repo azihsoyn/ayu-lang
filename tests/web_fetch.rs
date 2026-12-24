@@ -522,3 +522,106 @@ pub fn main() -> browser.App[Table] with Dom = browser.page_app(Table {{ count: 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What is not a struct asks too: an operation of an `enum` or an `Int`, and
+/// one that gives a part and what it was given. Its answer was given to the
+/// page's whole value as if that were the `enum` or the pair, and the page
+/// stopped at `out of bounds memory access`, or read another type's fields.
+#[test]
+fn an_answer_for_a_value_of_another_type_does_not_compile() {
+    let src = |go: &str| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+
+enum Step {{ First(Int), Second }}
+
+fn next(s: Step) -> Step with Dom {{
+  browser.after(3, fn(_: Step) -> Step {{ Second }})
+  s
+}}
+
+fn count(n: Int) -> Int with Dom {{
+  browser.after(3, fn(n: Int) -> Int {{ n + 1 }})
+  n
+}}
+
+fn heard(t: browser.Trial[Page]) -> browser.Trial[Page] with Dom = t.click("go")
+
+fn wide() -> Int with Dom {{
+  browser.focus("title")
+  3
+}}
+
+struct Part derives With {{ n: Int }}
+struct Given derives With {{ k: Int }}
+
+fn both(p: Part, g: Given) -> (Part, Given) with Dom {{
+  browser.after(3, fn(now: (Part, Given)) -> (Part, Given) {{ (now.0, now.1.with_k(9)) }})
+  (p, g)
+}}
+
+struct Page derives With {{ title: String, n: Int, step: Step, part: Part, given: Given }}
+
+impl Page {{
+  fn go(self) -> Page with Dom {{
+    {go}
+  }}
+  fn view(self) -> html.Html[Page] = <main><button onclick=${{self.go()}}>go</button></main>
+}}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ title: "", n: 0, step: First(1), part: Part {{ n: 0 }}, given: Given {{ k: 0 }} }}, Page.view, fn(p: Page, _u) {{ p }})
+"#
+        )
+    };
+    let dir = std::env::temp_dir().join(format!("ayu-asked-values-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    for (go, refused) in [
+        // Put in its field, it comes back there; what asks nothing may be
+        // called anywhere.
+        ("self.with_step(next(self.step)).with_n(count(self.n))", ""),
+        ("let w = wide()\n    self.with_n(w)", ""),
+        (
+            "let _t = heard(browser.trial(self, Page.view, fn(p: Page, _u) { p }, \"/\"))\n    self",
+            "",
+        ),
+        (
+            "let s = next(self.step)\n    self.with_step(s)",
+            "'next' comes back later to the Step it gives: here, where a Page is given, it has no way back",
+        ),
+        (
+            "let n = count(self.n)\n    self.with_n(n)",
+            "'count' comes back later to the Int it gives: here, where a Page is given, it has no way back",
+        ),
+        (
+            "let (p, g) = both(self.part, self.given)\n    self.with_part(p).with_given(g)",
+            "'both' comes back later to the (Part, Given) it gives: here, where a Page is given, it has no way back",
+        ),
+        (
+            "browser.after(3, fn(n: Int) -> Int { n })\n    self",
+            "'browser.after' comes back later to the Int it gives: here, where a Page is given, it has no way back",
+        ),
+    ] {
+        std::fs::write(&app, src(go)).unwrap();
+        let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        assert_eq!(ok, refused.is_empty(), "{go}: {err}");
+        assert!(err.contains(refused), "{go}: {err}");
+    }
+    // Its type would not tell who calls it that it asks.
+    std::fs::write(
+        &app,
+        src("self").replace(
+            "fn wide() -> Int with Dom {",
+            "fn wide() -> Int with Dom {\n  browser.after(3, fn(n: Int) -> Int { n })",
+        ),
+    )
+    .unwrap();
+    let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+    assert!(
+        !ok && err.contains("this function is given no Int to come back to"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

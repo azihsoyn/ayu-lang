@@ -4663,12 +4663,26 @@ struct Frame {
     /// that holds the error's provenance (see [`provenance`]).
     companions: HashMap<u32, u32>,
     /// What the body asks of the server while an event runs
-    /// (std/browser's `fetch`, and the functions that call it): the type
-    /// each answer comes back to, the call, its name, and whether what asks
-    /// is a function that the call is given, and may call for many. Each must be the body's own
-    /// type, where the answer finds its way back (see
-    /// `FnChecker::sends_checked`).
-    sends: Vec<(Ty, Span, String, bool)>,
+    /// (std/browser's `fetch`, and the functions that call it). Each must
+    /// come back to the body's own type, where the answer finds its way back
+    /// (see `FnChecker::sends_checked`).
+    sends: Vec<Send>,
+}
+
+/// A call that asks, or may ask, the server while an event runs.
+struct Send {
+    /// The type its answer comes back to.
+    to: Ty,
+    span: Span,
+    name: String,
+    /// Whether what asks is a function that the call is given, and may call
+    /// for many.
+    given: bool,
+    /// Whether it asks for certain: it is std/browser's own.
+    sure: bool,
+    /// What the function takes: one that takes a `to` is an operation, which
+    /// may ask, and one that only gives an `Int` reads something.
+    takes: Vec<Ty>,
 }
 
 #[derive(Default)]
@@ -11192,6 +11206,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return;
         }
         let decl = fi.map(|f| self.g.sigs[f].decl);
+        let mut sure = false;
         let to = match decl {
             // (The value `done` or `op` gives, by its place in the parameters.)
             Some(d)
@@ -11202,12 +11217,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         _ => None,
                     } =>
             {
+                sure = true;
                 match self.types.kind(self.shallow(params[at])).clone() {
                     TyKind::Fn(_, r, _) => r,
                     _ => return,
                 }
             }
             Some(d) if d.name == "std/html.asked_on" => params[0],
+            // (What `src/parts.rs` writes keeps what a page worked out.)
+            Some(d)
+                if d.name
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|n| n.starts_with("ayu_kept")) =>
+            {
+                return;
+            }
             Some(d) if matches!(d.package.as_str(), "std/browser" | "std/html") => return,
             // What it asks for with an operation it is given (`later(Part.load)`,
             // `rows.map(fn(r) { r.save() })`) comes back to the operation's part.
@@ -11221,7 +11246,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let steps = ps.first().is_some_and(|p| self.zonk(*p) == self.zonk(r));
                     if asks || steps && !library {
                         let of_one = steps && !library;
-                        self.cur.sends.push((r, span, name.to_string(), !of_one));
+                        self.cur.sends.push(Send {
+                            to: r,
+                            span,
+                            name: name.to_string(),
+                            given: !of_one,
+                            sure: false,
+                            takes: ps,
+                        });
                     }
                 }
                 if library {
@@ -11230,7 +11262,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ret
             }
         };
-        self.cur.sends.push((to, span, name.to_string(), false));
+        self.cur.sends.push(Send {
+            to,
+            span,
+            name: name.to_string(),
+            given: false,
+            sure,
+            takes: params.to_vec(),
+        });
     }
 
     /// Checks that what this body asks of the server comes back to `ret`,
@@ -11244,10 +11283,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if self.concrete && !self.decl.generics.is_empty() {
             return Ok(());
         }
-        for (to, span, name, given) in sends {
-            let to = self.zonk(to);
-            // A part is a struct of the program: a type of a standard package
-            // (an `App` that `main` gives) is none.
+        for send in sends {
+            let Send {
+                span, name, given, ..
+            } = send;
+            let to = self.zonk(send.to);
             let part = match self.types.kind(to) {
                 // `fn later[S](op: fn(S) -> S with Dom)`: a call of it is one
                 // that asks for what `op` is of.
@@ -11255,17 +11295,42 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .params
                     .iter()
                     .any(|p| matches!(self.types.kind(*p), TyKind::Fn(_, r, _) if *r == to)),
-                TyKind::Adt(i, _) => {
-                    let adt = &self.g.adts[*i];
-                    matches!(adt.kind, AdtKind::Struct { .. }) && !adt.name.starts_with("std/")
+                TyKind::Var(_) | TyKind::Never => false,
+                // (A test's page, or an app: they hold what they ask.)
+                TyKind::Adt(i, _)
+                    if matches!(
+                        self.g.adts[*i].name.as_str(),
+                        "std/browser.Trial" | "std/browser.App"
+                    ) =>
+                {
+                    false
                 }
-                _ => false,
+                _ => {
+                    self.holds_part(to)
+                        || send.sure
+                        || to != Types::UNIT && send.takes.iter().any(|t| self.zonk(*t) == to)
+                }
             };
             if !part {
                 continue;
             }
-            if to != ret || to == Types::UNIT {
-                let name = name.trim_start_matches("std/");
+            let name = name.trim_start_matches("std/");
+            // Who calls this function sees that it asks by the type it gives:
+            // a part, or what it was given.
+            if to == ret
+                && send.sure
+                && self.cur.closure.is_none()
+                && !self.holds_part(to)
+                && !matches!(self.types.kind(to), TyKind::Param(..))
+                && !self.params.contains(&to)
+            {
+                let t = self.name(to);
+                return self.err(
+                    span,
+                    format!("'{name}' comes back later to the {t} it gives, and this function is given no {t} to come back to: ask in an operation, a function that takes a {t} and gives the next one"),
+                );
+            }
+            if to != ret {
                 let (t, r) = (self.name(to), self.name(ret));
                 if given {
                     return self.err(
@@ -11280,6 +11345,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether `ty` is a part, which is a struct of the program (a type of a
+    /// standard package, an `App` that `main` gives, is none), or a tuple
+    /// with one: a part and what it was given.
+    fn holds_part(&self, ty: Ty) -> bool {
+        let TyKind::Adt(i, args) = self.types.kind(ty) else {
+            return false;
+        };
+        let adt = &self.g.adts[*i];
+        if prelude_name(&adt.name).starts_with("Tuple") {
+            return args.iter().any(|t| self.holds_part(*t));
+        }
+        matches!(adt.kind, AdtKind::Struct { .. }) && !adt.name.starts_with("std/")
     }
 
     /// Checks that this function declares every capability in `needed`.

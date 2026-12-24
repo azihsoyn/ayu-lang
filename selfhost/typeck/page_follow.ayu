@@ -1,0 +1,1007 @@
+// The lets of a page that follow a list of the state by its changes, as
+// `Gen::plan_inc` in src/updates.rs plans them (stage one of its delta IR):
+// a filter of the list, kept as its count; `map`, `any`, `all`, `sum_by`,
+// a fold that adds or keeps the greatest, `sort_by(c).take(k)` and
+// `sort_by(c).window(from, n)` of one. The others are worked out again from
+// them, and the code that makes and steps what is kept is `inc_fns`.
+
+import "parser"
+
+// A list the lets follow: a list of the state, or a filter of one (a let,
+// or one with no name, `list.filter(p).filter(q)`).
+enum Src {
+  SField(String)
+  SLet(String)
+}
+
+// The list, where the environment is made.
+fn src_list(s: Src, st: String) -> String = match s {
+  SField(f) => "${st}.${f}",
+  SLet(n) => "ayu_f_${n}",
+}
+
+// Its change, where the environment steps.
+fn src_delta(s: Src) -> String = match s {
+  SField(f) => "ayu_d_${f}",
+  SLet(n) => "ayu_f_${n}",
+}
+
+// How a let follows a list (`updates::LetKind`); the numbers are holes.
+enum LetKind {
+  // A filter of the list, and its predicate.
+  KFilter(Src, Int)
+  // `map(f)`, kept as its count.
+  KMap(Src, Int)
+  // `sum_by(n, key, value)`: the key and the value.
+  KSumBy(Src, Int, Int)
+  // `sort_by(cmp).take(k)`.
+  KTopK(Src, Int, Int)
+  // `sort_by(cmp).window(from, n)`.
+  KWindow(Src, Int, Int, Int)
+  // `any(p)`, or `all(p)` where true, with the element type.
+  KAny(Src, Int, Bool, String)
+  // A fold that adds: its first value, what it adds, and whether it takes
+  // away.
+  KSum(Src, Int, Int, Bool)
+  // A fold that keeps the greatest (or least, where false), and its first
+  // value.
+  KExtreme(Src, Int, Bool)
+  // `hits.window(from, n)` of a filter kept with its places.
+  KPlaces(String, Int)
+  KOther(Int)
+}
+
+fn is_other(k: LetKind) -> Bool = match k {
+  KOther(_) => true,
+  _ => false,
+}
+
+// The plan (`updates::IncPlan`).
+struct IncPlan derives With {
+  kinds: Array[(String, LetKind)]
+  slots: Array[(String, String)]
+  // The fields the closures read: a message that changes one works
+  // everything out again.
+  params: Int
+  // The fields a window's `from` and `n` read.
+  windows: Int
+  // The lists followed, by field.
+  sources: Array[Int]
+  filters: Array[String]
+  // What each filter (or map) is, to be worked out whole where it is read
+  // as a whole list.
+  defs: Array[(String, parser.Expr)]
+  // The lets worked out whole for every message, and why.
+  whole: Array[(String, String)]
+  // What the page reads as a whole list.
+  page_whole: Array[String]
+  // Filter lets of a list of the state kept with their places: the let,
+  // its element, the field, which of the lists followed it is.
+  positional: Array[(String, String, String, Int)]
+  // Those that only windows read, kept as runs.
+  pos_runs: Array[String]
+}
+
+fn no_plan() -> IncPlan = IncPlan { kinds: [], slots: [], params: 0, windows: 0, sources: [], filters: [], defs: [], whole: [], page_whole: [], positional: [], pos_runs: [] }
+
+// What a plan is made with: the lets' code, the plan so far, the element
+// types of the lists, the types that compare, and why a let does not follow
+// its list.
+struct Inc derives With {
+  g: LetGen
+  plan: IncPlan
+  items: Array[(String, String)]
+  eq: Array[String]
+  why: Option[String]
+}
+
+fn add_hole(st: Inc, e: parser.Expr) -> (Inc, Int) {
+  let holes = st.g.holes.push(e)
+  (st.with_g(st.g.with_holes(holes)), holes.len() - 1)
+}
+
+fn add_slot(st: Inc, name: String, ty: String) -> Inc = st.with_plan(st.plan.with_slots(st.plan.slots.push((name, ty))))
+
+fn add_params(st: Inc, bits: Int) -> Inc = st.with_plan(st.plan.with_params(st.plan.params.bit_or(bits)))
+
+fn add_windows(st: Inc, bits: Int) -> Inc = st.with_plan(st.plan.with_windows(st.plan.windows.bit_or(bits)))
+
+fn item_of(items: Array[(String, String)], name: String) -> Option[String] = items.find(fn(x: (String, String)) -> Bool { x.0 == name }).map(fn(x: (String, String)) -> String { x.1 })
+
+fn is_var_of(e: parser.Expr, name: String) -> Bool = match plain_of(e).kind {
+  parser.EVar(v) => v == name,
+  _ => false,
+}
+
+// A predicate of a followed list, as a hole; a message that changes what it
+// reads works everything out again.
+fn follow_pred(st: Inc, pred: parser.Expr) -> (Inc, Int) = add_hole(add_params(st, let_reads(st.g, pred)), pred)
+
+// The type `text` writes (`updates::type_expr`).
+fn type_expr(text: String) -> Option[parser.TypeExpr] = match parser.parse("fn ayu_t(x: ${text}) {}") {
+  Ok(p) => match p.items {
+    Cons(parser.FnItem(f), _) => f.params.get(0).map(fn(x: parser.Param) -> parser.TypeExpr { x.ty }),
+    _ => None,
+  },
+  Err(_) => None,
+}
+
+// The name of a filter with no name.
+fn unnamed(st: Inc) -> String = "ayu_l${st.plan.kinds.len() + st.plan.slots.len()}"
+
+// The list `e` as one the lets follow, and its element type: a list of the
+// state, a filter let, or a filter of either (one with no name, added to the
+// plan); why not.
+fn follow_list(st: Inc, e: parser.Expr) -> (Inc, Result[(Src, String), String]) {
+  let p = plain_of(e)
+  match p.kind {
+    parser.EVar(v) if st.plan.filters.contains(v) => match item_of(st.items, v) {
+      Some(item) => (st, Ok((SLet(v), item))),
+      None => (st, Err("a filter of elements of an unknown type")),
+    },
+    parser.EMethod(recv, "filter", Cons(pred, Nil)) => {
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((src, item)) => {
+          let (st2, h) = follow_pred(st1, pred)
+          let name = unnamed(st2)
+          let plan = st2.plan.with_defs(st2.plan.defs.push((name, p))).with_filters(st2.plan.filters.push(name)).with_slots(st2.plan.slots.push((name, "Int"))).with_kinds(st2.plan.kinds.push((name, KFilter(src, h))))
+          (st2.with_plan(plan).with_items(st2.items.push((name, item))), Ok((SLet(name), item)))
+        },
+        Err(w) => (st1, Err(w)),
+      }
+    },
+    parser.EMethod(recv, "map", Cons(f, Nil)) => {
+      let (st1, r) = follow_map(st, recv, f)
+      match r {
+        Ok((src, h, item)) => {
+          let name = unnamed(st1)
+          let plan = st1.plan.with_defs(st1.plan.defs.push((name, typed_map(st1.g, recv, h, e.span)))).with_filters(st1.plan.filters.push(name)).with_slots(st1.plan.slots.push((name, "Int"))).with_kinds(st1.plan.kinds.push((name, KMap(src, h))))
+          (st1.with_plan(plan).with_items(st1.items.push((name, item))), Ok((SLet(name), item)))
+        },
+        Err(w) => (st1, Err(w)),
+      }
+    },
+    parser.EField(of, f) if is_var_of(of, st.g.state) => match field_at(st.g, f) {
+      None => (st, Err("it follows what is not a list of the state")),
+      Some(i) => {
+        let item = match st.g.fields.get(i) {
+          Some((_, parser.TNamed("Array", Cons(t, Nil), _))) => match type_text(t) {
+            Some(x) => x,
+            None => return (st, Err("a list of elements of an unknown type")),
+          },
+          _ => return (st, Err("`${f}` is not an Array")),
+        }
+        if !st.eq.contains(item) {
+          return (st, Err("`${item}` does not derive Eq, which following `${f}` by its changes needs"))
+        }
+        let sources = if st.plan.sources.contains(i) { st.plan.sources } else { st.plan.sources.push(i) }
+        (st.with_plan(st.plan.with_sources(sources)), Ok((SField(f), item)))
+      },
+    },
+    _ => (st, Err("it is made of what is not a list of the state")),
+  }
+}
+
+// `list.map(f)` of a followed list: the list, `f` as a hole, and what it
+// makes. The function goes into the code alone, where nothing else says its
+// types, so they are written on it.
+fn follow_map(st: Inc, list: parser.Expr, f: parser.Expr) -> (Inc, Result[(Src, Int, String), String]) {
+  let item = match map_item(st.g, list, f) {
+    Some(t) => t,
+    None => return (st, Err("a map whose function does not say what it makes (write its return type)")),
+  }
+  let (st1, r) = follow_list(st, list)
+  match r {
+    Ok((src, _)) => {
+      let pf = plain_of(f)
+      let typed = match pf.kind {
+        parser.ELambda(ps, ret, effects, body) => {
+          let ps2 = match ps {
+            Cons(x, Nil) if x.ty.is_none() => Cons(parser.LambdaParam { name: x.name, ty: item_type(st1.g, list).and_then(fn(t: String) -> Option[parser.TypeExpr] { type_expr(t) }), span: x.span }, Nil),
+            _ => ps,
+          }
+          let ret2 = match ret {
+            Some(t) => Some(t),
+            None => type_expr(item),
+          }
+          at(parser.ELambda(ps2, ret2, effects, body), pf.span)
+        },
+        _ => pf,
+      }
+      let (st2, h) = follow_pred(st1, typed)
+      (st2, Ok((src, h, item)))
+    },
+    Err(w) => (st1, Err(w)),
+  }
+}
+
+// `list.map(f)` with `f` the function of hole `h`.
+fn typed_map(g: LetGen, list: parser.Expr, h: Int, span: parser.Span) -> parser.Expr = at(parser.EMethod(list, "map", Cons(g.holes.get(h).unwrap_or(list), Nil)), span)
+
+// Keeps the filter `n` of a list of the state with its places; whether it is
+// (or already was).
+fn positional(st: Inc, n: String) -> (Inc, Bool) {
+  if st.plan.positional.any(fn(x: (String, String, String, Int)) -> Bool { x.0 == n }) {
+    return (st, true)
+  }
+  let f = match st.plan.kinds.find(fn(k: (String, LetKind)) -> Bool { k.0 == n }) {
+    Some((_, KFilter(SField(f), _))) => f,
+    _ => return (st, false),
+  }
+  let item = match item_of(st.items, n) {
+    Some(t) => t,
+    None => return (st, false),
+  }
+  let place = match field_at(st.g, f) {
+    Some(i) => index_of(st.plan.sources, i),
+    None => None,
+  }
+  let at0 = match place {
+    Some(a) => a,
+    None => return (st, false),
+  }
+  if !st.plan.filters.contains(n) {
+    return (st, false)
+  }
+  let slots = st.plan.slots.push(("ayu_pl_${n}", "Array[${item}]")).push(("ayu_fw_${n}", "browser.Flags")).push(("ayu_h_${n}", "Array[Int]"))
+  (st.with_plan(st.plan.with_slots(slots).with_positional(st.plan.positional.push((n, item, f, at0)))), true)
+}
+
+fn index_of(xs: Array[Int], x: Int) -> Option[Int] {
+  var i = 0
+  for y in xs {
+    if y == x {
+      return Some(i)
+    }
+    i = i + 1
+  }
+  None
+}
+
+// The body of a lambda, through blocks without statements.
+fn lambda_tail(e: parser.Expr) -> Option[parser.Expr] {
+  var x = plain_of(e)
+  while true {
+    match x.kind {
+      parser.EBlock(b) => {
+        if !b.stmts.is_empty() {
+          return None
+        }
+        match b.tail {
+          Some(t) => {
+            x = plain_of(t)
+          },
+          None => return None,
+        }
+      },
+      _ => return Some(x),
+    }
+  }
+  None
+}
+
+// Whether `e` reads the variable `v`.
+fn reads_var(e: parser.Expr, v: String) -> Bool = match e.kind {
+  parser.EVar(x) => x == v,
+  _ => page_children(e).any(fn(c: parser.Expr) -> Bool { reads_var(c, v) }),
+}
+
+// `fn(x: T) -> Int { h }` for `fn(a: Int, x: T) -> Int { a + h }` (or
+// `a - h`, or `h + a`) where `h` does not read `a`, and whether it is taken
+// away. A fold of it is a sum.
+fn additive(f: parser.Expr) -> Option[(parser.Expr, Bool)] = match plain_of(f).kind {
+  parser.ELambda(Cons(acc, Cons(x, Nil)), _, effects, body) => {
+    let b = lambda_tail(body)?
+    let is_acc = fn(e: parser.Expr) -> Bool { is_var_of(e, acc.name) }
+    let (h, minus) = match b.kind {
+      parser.EBinary("+", l, r) if is_acc(l) => (r, false),
+      parser.EBinary("+", l, r) if is_acc(r) => (l, false),
+      parser.EBinary("-", l, r) if is_acc(l) => (r, true),
+      _ => return None,
+    }
+    if reads_var(h, acc.name) {
+      return None
+    }
+    Some((at(parser.ELambda(Cons(x, Nil), Some(parser.TNamed("Int", Nil, f.span)), effects, h), f.span), minus))
+  },
+  _ => None,
+}
+
+// Whether two expressions are the same name or chain of fields (`r.id`); a
+// key written `key r.id` is the text `"${r.id}"`.
+fn same_path(a: parser.Expr, b: parser.Expr) -> Bool {
+  let unwrap = fn(e: parser.Expr) -> parser.Expr {
+    match plain_of(e).kind {
+      parser.ETemplate(Cons(one, Nil)) => one,
+      _ => plain_of(e),
+    }
+  }
+  match (unwrap(a).kind, unwrap(b).kind) {
+    (parser.EVar(x), parser.EVar(y)) => x == y,
+    (parser.EField(x, f), parser.EField(y, g)) => f == g && same_path(x, y),
+    _ => false,
+  }
+}
+
+fn flipped(op: String) -> Option[String] = if op == "<" {
+  Some(">")
+} else if op == "<=" {
+  Some(">=")
+} else if op == ">" {
+  Some("<")
+} else if op == ">=" {
+  Some("<=")
+} else {
+  None
+}
+
+// `fn(x: T) -> Int { e }` for `fn(a: Int, x: T) -> Int { if e > a { e } else
+// { a } }` (or any other way round), `e` a path from `x`, and whether it
+// keeps the greatest.
+fn extreme(f: parser.Expr) -> Option[(parser.Expr, Bool)] = match plain_of(f).kind {
+  parser.ELambda(Cons(acc, Cons(x, Nil)), _, effects, body) => {
+    let b = lambda_tail(body)?
+    let (cond, then, otherwise) = match b.kind {
+      parser.EIf(c, t, Some(o)) => (c, t, o),
+      _ => return None,
+    }
+    let then_e = lambda_tail(then.tail?)?
+    let other_e = lambda_tail(otherwise)?
+    let is_acc = fn(e: parser.Expr) -> Bool { is_var_of(e, acc.name) }
+    let (e, picked) = match (is_acc(then_e), is_acc(other_e)) {
+      (false, true) => (then_e, true),
+      (true, false) => (other_e, false),
+      _ => return None,
+    }
+    if reads_var(e, acc.name) || !reads_var(e, x.name) {
+      return None
+    }
+    let (op, l, r) = match plain_of(cond).kind {
+      parser.EBinary(op, l, r) => (op, l, r),
+      _ => return None,
+    }
+    // The condition as `e op a`.
+    let as_e = if same_path(l, e) && is_acc(r) {
+      flipped(flipped(op)?)?
+    } else if is_acc(l) && same_path(r, e) {
+      flipped(op)?
+    } else {
+      return None
+    }
+    let greater = as_e == ">" || as_e == ">="
+    Some((at(parser.ELambda(Cons(x, Nil), Some(parser.TNamed("Int", Nil, f.span)), effects, e), f.span), greater == picked))
+  },
+  _ => None,
+}
+
+// What a let does, as a report says it: the method it ends in.
+fn shape_said(e: parser.Expr) -> String = match plain_of(e).kind {
+  parser.EMethod(_, m, _) => "`${m}` reads",
+  parser.ECall(f, _) => "`${f}` reads",
+  _ => "it reads",
+}
+
+// The lists of the state that `e` reads as whole lists: other than by
+// `len()`, `at(i)`, `get(i)`, `last()`, `is_empty()`, `take(k)` and
+// `window(from, n)`, which read only what they give.
+fn whole_state_lists(e: parser.Expr, state: String, lists: Array[String], out: Array[String]) -> Array[String] {
+  let list_of = fn(x: parser.Expr) -> Option[String] {
+    match plain_of(x).kind {
+      parser.EField(of, f) if is_var_of(of, state) && lists.contains(f) => Some(f),
+      _ => None,
+    }
+  }
+  match e.kind {
+    parser.EMethod(recv, m, args) if list_of(recv).is_some() && ["len", "at", "get", "last", "is_empty", "take", "window"].contains(m) => args.fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_state_lists(c, state, lists, o) }),
+    _ => match list_of(e) {
+      Some(f) => if out.contains(f) { out } else { out.push(f) },
+      None => page_children(e).fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_state_lists(c, state, lists, o) }),
+    },
+  }
+}
+
+// The state's lists that `e` reads whole.
+fn whole_fields(g: LetGen, e: parser.Expr) -> Array[String] {
+  var lists: Array[String] = []
+  for f in g.fields {
+    match f.1 {
+      parser.TNamed("Array", _, _) => {
+        lists = lists.push(f.0)
+      },
+      _ => {},
+    }
+  }
+  whole_state_lists(e, g.state, lists, [])
+}
+
+// Whether `e` is `name.len()` of one of `names`.
+fn len_of(e: parser.Expr, names: Array[String]) -> Option[String] = match e.kind {
+  parser.EMethod(recv, "len", Nil) => match plain_of(recv).kind {
+    parser.EVar(v) if names.contains(v) => Some(v),
+    _ => None,
+  },
+  _ => None,
+}
+
+// The names of `names` that `e` uses other than as `name.len()`, in order.
+fn whole_uses(e: parser.Expr, names: Array[String], out: Array[String]) -> Array[String] {
+  if len_of(e, names).is_some() {
+    return out
+  }
+  match e.kind {
+    parser.EVar(v) if names.contains(v) => if out.contains(v) { out } else { out.push(v) },
+    _ => page_children(e).fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_uses(c, names, o) }),
+  }
+}
+
+fn def_names(defs: Array[(String, parser.Expr)]) -> Array[String] = defs.map(fn(d: (String, parser.Expr)) -> String { d.0 })
+
+fn def_of(defs: Array[(String, parser.Expr)], v: String) -> Option[parser.Expr] = defs.find(fn(d: (String, parser.Expr)) -> Bool { d.0 == v }).map(fn(d: (String, parser.Expr)) -> parser.Expr { d.1 })
+
+// `e` with each followed list it reads as a whole list (other than as
+// `name.len()`) written out as what it is, down to the lists of the state.
+fn whole_lists(e: parser.Expr, defs: Array[(String, parser.Expr)]) -> parser.Expr {
+  if len_of(e, def_names(defs)).is_some() {
+    return e
+  }
+  match e.kind {
+    parser.EVar(v) => match def_of(defs, v) {
+      Some(d) => whole_all(d, defs),
+      None => e,
+    },
+    _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { whole_lists(c, defs) }),
+  }
+}
+
+// `e` with every followed list written out as what it is.
+fn whole_all(e: parser.Expr, defs: Array[(String, parser.Expr)]) -> parser.Expr = match e.kind {
+  parser.EVar(v) => match def_of(defs, v) {
+    Some(d) => whole_all(d, defs),
+    None => e,
+  },
+  _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { whole_all(c, defs) }),
+}
+
+// `e` with each list of `renames` it reads as a whole list read from the
+// name it is shared under.
+fn rename_whole(e: parser.Expr, renames: Array[(String, String)]) -> parser.Expr {
+  if len_of(e, renames.map(fn(r: (String, String)) -> String { r.0 })).is_some() {
+    return e
+  }
+  match e.kind {
+    parser.EVar(v) => match renames.find(fn(r: (String, String)) -> Bool { r.0 == v }) {
+      Some((_, to)) => at(parser.EVar(to), e.span),
+      None => e,
+    },
+    _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { rename_whole(c, renames) }),
+  }
+}
+
+// `e` with each `name.len()` of `names` as `name`.
+fn count_lens(e: parser.Expr, names: Array[String]) -> parser.Expr = match len_of(e, names) {
+  Some(v) => at(parser.EVar(v), e.span),
+  None => map_children(e, fn(c: parser.Expr) -> parser.Expr { count_lens(c, names) }),
+}
+
+// The lets that a `$for` of `e` goes through as they are: `$for x in n`.
+fn for_lists(e: parser.Expr, out: Array[String]) -> Array[String] {
+  let here = match e.kind {
+    parser.ECall("std/html.each", Cons(x, Cons(_, Nil))) => match plain_of(x).kind {
+      parser.EVar(n) if !out.contains(n) => out.push(n),
+      _ => out,
+    },
+    _ => out,
+  }
+  page_children(e).fold(here, fn(o: Array[String], c: parser.Expr) -> Array[String] { for_lists(c, o) })
+}
+
+// The page `e` reading what is kept: a filter's count for its `len()`, the
+// filters `listed` as the lists kept for them, and any other followed list
+// worked out whole.
+fn kept_reads(e: parser.Expr, p: IncPlan, listed: Array[String]) -> parser.Expr = match len_of(e, p.filters) {
+  Some(v) => at(parser.EVar(v), e.span),
+  None => match e.kind {
+    parser.EVar(v) => if listed.contains(v) {
+      at(parser.EVar("ayu_pl_${v}"), e.span)
+    } else {
+      whole_lists(e, p.defs)
+    },
+    _ => map_children(e, fn(c: parser.Expr) -> parser.Expr { kept_reads(c, p, listed) }),
+  },
+}
+
+// The page's holes, with each filter's `len()` read from its count; each
+// followed list it reads whole is worked out whole there.
+fn rewrite_counts(st: Inc) -> Inc {
+  let own = st.g.lets.map(fn(l: (String, Int, Int)) -> Int { l.1 })
+  var holes: Array[parser.Expr] = []
+  var page_whole = st.plan.page_whole
+  var seen: Map[String, Bool] = page_whole.fold(Map.new(), fn(m: Map[String, Bool], r: String) -> Map[String, Bool] { m.insert(r, true) })
+  var i = 0
+  for h in st.g.holes {
+    let n = i
+    let other = st.plan.kinds.any(fn(k: (String, LetKind)) -> Bool {
+      match k.1 {
+        KOther(x) => x == n,
+        _ => false,
+      }
+    })
+    if own.contains(i) && !other {
+      holes = holes.push(h)
+    } else {
+      for r in whole_uses(h, st.plan.filters, []) {
+        if seen.get(r).is_none() {
+          page_whole = page_whole.push(r)
+          seen = seen.insert(r, true)
+        }
+      }
+      holes = holes.push(count_lens(whole_lists(h, st.plan.defs), st.plan.filters))
+    }
+    i = i + 1
+  }
+  st.with_g(st.g.with_holes(holes)).with_plan(st.plan.with_page_whole(page_whole))
+}
+
+// The kind of the let `name`, of value `v` and type `t`, where it follows a
+// list; the state after.
+fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[LetKind]) {
+  let failed = fn(s: Inc, w: String) -> (Inc, Option[LetKind]) { (s.with_why(Some("`${name}`: ${w}")), None) }
+  let sorted_eq = fn(s: Inc, item: String) -> Bool { s.eq.contains(item) || ["Int", "String", "Bool", "Float"].contains(item) }
+  match v.kind {
+    // `list.filter(p)`, or `list.filter(p).len()` (kept as its count alone).
+    parser.EMethod(recv, "filter", Cons(pred, Nil)) => {
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((src, item)) => {
+          let (st2, h) = follow_pred(st1, pred)
+          let plan = st2.plan.with_defs(st2.plan.defs.push((name, v))).with_filters(st2.plan.filters.push(name)).with_slots(st2.plan.slots.push((name, "Int")))
+          (st2.with_plan(plan).with_items(st2.items.push((name, item))), Some(KFilter(src, h)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(inner, "len", Nil) if is_filter(inner) => match plain_of(inner).kind {
+      parser.EMethod(recv, _, Cons(pred, Nil)) => {
+        let (st1, r) = follow_list(st, recv)
+        match r {
+          Ok((src, _)) => {
+            let (st2, h) = follow_pred(st1, pred)
+            (add_slot(st2, name, "Int"), Some(KFilter(src, h)))
+          },
+          Err(w) => failed(st1, w),
+        }
+      },
+      _ => (st, None),
+    },
+    parser.EMethod(recv, "map", Cons(f, Nil)) => {
+      let (st1, r) = follow_map(st, recv, f)
+      match r {
+        Ok((src, h, item)) => {
+          let plan = st1.plan.with_defs(st1.plan.defs.push((name, typed_map(st1.g, recv, h, v.span)))).with_filters(st1.plan.filters.push(name)).with_slots(st1.plan.slots.push((name, "Int")))
+          (st1.with_plan(plan).with_items(st1.items.push((name, item))), Some(KMap(src, h)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(recv, m, Cons(pred, Nil)) if m == "any" || m == "all" => {
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((src, item)) => {
+          let (st2, h) = follow_pred(st1, pred)
+          (add_slot(add_slot(st2, "ayu_c_${name}", "Int"), name, "Bool"), Some(KAny(src, h, m == "all", item)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(recv, "fold", Cons(init, Cons(f, Nil))) if t == "Int" && additive(f).is_some() => {
+      let (h, minus) = additive(f).unwrap_or((f, false))
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((src, _)) => {
+          let st2 = add_params(st1, let_reads(st1.g, init).bit_or(let_reads(st1.g, f)))
+          let (st3, hi) = add_hole(st2, init)
+          let (st4, hh) = add_hole(st3, h)
+          (add_slot(st4, name, "Int"), Some(KSum(src, hi, hh, minus)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(recv, "fold", Cons(init, Cons(f, Nil))) if t == "Int" && extreme(f).is_some() => {
+      let (h, max) = extreme(f).unwrap_or((f, false))
+      // The values of `h`, a map that follows the list.
+      let mapped = at(parser.EMethod(recv, "map", Cons(h, Nil)), v.span)
+      let (st1, r) = follow_list(st, mapped)
+      match r {
+        Ok((src, _)) => {
+          let st2 = add_params(st1, let_reads(st1.g, init).bit_or(let_reads(st1.g, f)))
+          let (st3, hi) = add_hole(st2, init)
+          (add_slot(add_slot(add_slot(st3, "ayu_sorted_${name}", "browser.Sorted[Int]"), "ayu_t_${name}", "Array[Int]"), name, "Int"), Some(KExtreme(src, hi, max)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(recv, "sum_by", Cons(a0, Cons(a1, Cons(a2, Nil)))) => {
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((src, _)) => {
+          let st2 = add_params(st1, let_reads(st1.g, a0).bit_or(let_reads(st1.g, a1)).bit_or(let_reads(st1.g, a2)))
+          // The groups, the key and the value, in that order.
+          let (st3, _) = add_hole(st2, a0)
+          let (st4, hk) = add_hole(st3, a1)
+          let (st5, hv) = add_hole(st4, a2)
+          (add_slot(st5, name, t), Some(KSumBy(src, hk, hv)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(inner, "window", Cons(a0, Cons(a1, Nil))) if sorted_by(inner).is_some() => {
+      let (recv, c) = sorted_by(inner).unwrap_or((inner, inner))
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with_why(Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
+        Ok((src, item)) => {
+          // The order works everything out again where it changes; the
+          // window only takes itself again.
+          let st2 = add_windows(add_params(st1, let_reads(st1.g, c)), let_reads(st1.g, a0).bit_or(let_reads(st1.g, a1)))
+          let (st3, hc) = add_hole(st2, c)
+          let (st4, hf) = add_hole(st3, a0)
+          let (st5, hn) = add_hole(st4, a1)
+          (add_slot(add_slot(st5, "ayu_sorted_${name}", "browser.Sorted[${item}]"), name, t), Some(KWindow(src, hc, hf, hn)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    parser.EMethod(recv, "window", Cons(a0, Cons(a1, Nil))) if filter_var(recv, st.plan.filters).is_some() => {
+      let f = filter_var(recv, st.plan.filters).unwrap_or("")
+      let (st1, kept) = positional(st, f)
+      if !kept {
+        return (st1, None)
+      }
+      let st2 = add_windows(st1, let_reads(st1.g, a0).bit_or(let_reads(st1.g, a1)))
+      let e = match v.kind {
+        parser.EMethod(r, m, args) => at(parser.EMethod(at(parser.EVar("ayu_pl_${f}"), r.span), m, args), v.span),
+        _ => v,
+      }
+      let (st3, h) = add_hole(st2, e)
+      (add_slot(st3, name, t), Some(KPlaces(f, h)))
+    },
+    parser.EMethod(inner, "take", Cons(k, Nil)) if sorted_by(inner).is_some() => {
+      let (recv, c) = sorted_by(inner).unwrap_or((inner, inner))
+      let (st1, r) = follow_list(st, recv)
+      match r {
+        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with_why(Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
+        Ok((src, item)) => {
+          let st2 = add_params(st1, let_reads(st1.g, c).bit_or(let_reads(st1.g, k)))
+          let (st3, hc) = add_hole(st2, c)
+          let (st4, hk) = add_hole(st3, k)
+          (add_slot(add_slot(st4, "ayu_sorted_${name}", "browser.Sorted[${item}]"), name, t), Some(KTopK(src, hc, hk)))
+        },
+        Err(w) => failed(st1, w),
+      }
+    },
+    _ => (st, None),
+  }
+}
+
+fn is_filter(e: parser.Expr) -> Bool = match plain_of(e).kind {
+  parser.EMethod(_, "filter", Cons(_, Nil)) => true,
+  _ => false,
+}
+
+// The list and the order of `list.sort_by(c)`.
+fn sorted_by(e: parser.Expr) -> Option[(parser.Expr, parser.Expr)] = match plain_of(e).kind {
+  parser.EMethod(recv, "sort_by", Cons(c, Nil)) => Some((recv, c)),
+  _ => None,
+}
+
+fn filter_var(e: parser.Expr, filters: Array[String]) -> Option[String] = match plain_of(e).kind {
+  parser.EVar(f) if filters.contains(f) => Some(f),
+  _ => None,
+}
+
+fn ticked(names: Array[String]) -> String = names.map(fn(r: String) -> String { "`${r}`" }).join(", ")
+
+// A let that follows no list: worked out again from the others, and whole
+// where it reads a followed list as a whole list. None where a list it
+// reads whole has elements of an unknown type.
+fn other_let(st: Inc, name: String, v: parser.Expr, h: Int, t: String) -> Option[(Inc, LetKind)] {
+  let why_part = fn(w: Option[String]) -> String {
+    match w {
+      Some(x) => " (${x})",
+      None => "",
+    }
+  }
+  let read = whole_uses(v, st.plan.filters, [])
+  if read.is_empty() {
+    // One that reads a list of the state as a whole list is too, which the
+    // report says.
+    let lists = whole_fields(st.g, v)
+    let st1 = if lists.is_empty() {
+      st
+    } else {
+      st.with_plan(st.plan.with_whole(st.plan.whole.push((name, "${shape_said(v)} ${ticked(lists)} as a whole list${why_part(st.why)}"))))
+    }
+    return Some((add_slot(st1, name, t), KOther(h)))
+  }
+  var s = st.with_plan(st.plan.with_whole(st.plan.whole.push((name, "${shape_said(v)} ${ticked(read)} as a whole list${why_part(st.why)}")))).with_why(None)
+  // Each list read whole is worked out once for every message, before the
+  // first let that reads it, and those lets share it.
+  var renames: Array[(String, String)] = []
+  for r in read {
+    let shared = "ayu_w_${r}"
+    let kinds = s.plan.kinds
+    if !kinds.any(fn(k: (String, LetKind)) -> Bool { k.0 == shared }) {
+      let item = match item_of(s.items, r) {
+        Some(x) => x,
+        None => return None,
+      }
+      let (s1, hw) = add_hole(s, whole_all(at(parser.EVar(r), v.span), s.plan.defs))
+      let s2 = add_slot(s1, shared, "Array[${item}]")
+      s = s2.with_plan(s2.plan.with_kinds(s2.plan.kinds.push((shared, KOther(hw)))))
+    }
+    renames = renames.push((r, shared))
+  }
+  let (s3, hr) = add_hole(s, rename_whole(v, renames))
+  Some((add_slot(s3, name, t), KOther(hr)))
+}
+
+// The plan of the lets that follow a list of the state, if any does
+// (`Gen::plan_inc`); the state after, whose `why` says why a let does not.
+fn plan_inc(st0: Inc, markup: parser.Expr, types: Array[String]) -> (Inc, Option[IncPlan]) {
+  var st = st0
+  var i = 0
+  for l in st0.g.lets {
+    let (name, h, _) = l
+    let v = plain_of(st.g.holes.get(h).unwrap_or(markup))
+    let t = types.get(i).unwrap_or("")
+    i = i + 1
+    let (st1, kind) = follow_let(st, name, v, t)
+    let (st2, k) = match kind {
+      Some(k) => (st1, k),
+      None => match other_let(st1, name, v, h, t) {
+        Some(r) => r,
+        None => {
+          let unknown = match whole_uses(v, st1.plan.filters, []).find(fn(r: String) -> Bool { item_of(st1.items, r).is_none() }) {
+            Some(r) => r,
+            None => "",
+          }
+          return (st1.with_why(Some("`${unknown}`: a list of elements of an unknown type")), None)
+        },
+      },
+    }
+    st = st2.with_plan(st2.plan.with_kinds(st2.plan.kinds.push((name, k))))
+  }
+  let follows = st.plan.kinds.any(fn(k: (String, LetKind)) -> Bool { !is_other(k.1) })
+  let lists = st.plan.sources.fold(0, fn(a: Int, f: Int) -> Int { a.bit_or(1.shift_left(f)) })
+  if follows && st.plan.params.bit_and(lists) != 0 {
+    return (st.with_why(Some("a let made of a list reads the list itself in a function")), None)
+  }
+  // The filters of a list of the state that a `$for` goes through, and
+  // those the page reads whole: kept as lists for it.
+  var looped = for_lists(markup, [])
+  var seen: Map[String, Bool] = looped.fold(Map.new(), fn(m: Map[String, Bool], n: String) -> Map[String, Bool] { m.insert(n, true) })
+  for n in whole_uses(markup, st.plan.filters, []) {
+    if seen.get(n).is_none() {
+      looped = looped.push(n)
+      seen = seen.insert(n, true)
+    }
+  }
+  for n in looped {
+    let (s, _) = positional(st, n)
+    st = s
+  }
+  // Those only windows read are kept as runs, and their windows taken from
+  // those.
+  let in_loops = looped
+  let runs = st.plan.positional.filter(fn(p: (String, String, String, Int)) -> Bool { !in_loops.contains(p.0) })
+  for run in runs {
+    let (n, item, _, _) = run
+    let slot = "ayu_pl_${n}"
+    let slots = st.plan.slots.map(fn(s: (String, String)) -> (String, String) { if s.0 == slot { (s.0, "browser.Sorted[${item}]") } else { s } })
+    var holes = st.g.holes
+    for k in st.plan.kinds {
+      match k.1 {
+        KPlaces(list, hole) if list == n => match holes.get(hole) {
+          Some(x) => match x.kind {
+            parser.EMethod(_, _, args) => {
+              holes = holes.set(hole, at(parser.ECall("std/browser.s_window", Cons(at(parser.EVar(slot), x.span), args)), x.span))
+            },
+            _ => {},
+          },
+          None => {},
+        },
+        _ => {},
+      }
+    }
+    st = st.with_g(st.g.with_holes(holes)).with_plan(st.plan.with_slots(slots).with_pos_runs(st.plan.pos_runs.push(n)))
+  }
+  if follows { (st, Some(st.plan)) } else { (st, None) }
+}
+
+// In a page of parts, the fields that a let worked out again reads: while
+// none of them changes, it is what it was.
+fn kept_while(g: LetGen, name: String, k: LetKind) -> Option[Int] = if is_other(k) {
+  g.lets.find(fn(l: (String, Int, Int)) -> Bool { l.0 == name }).map(fn(l: (String, Int, Int)) -> Int { l.2 })
+} else {
+  None
+}
+
+fn is_positional(p: IncPlan, n: String) -> Bool = p.positional.any(fn(x: (String, String, String, Int)) -> Bool { x.0 == n })
+
+// The functions that make what is kept of a value and step it to the next
+// (`Gen::inc_fns`).
+fn inc_fns(g: LetGen, plan: IncPlan, env_ty: String, pat: String) -> String {
+  let st = g.state
+  let sty = g.state_type
+  // Working everything out again.
+  let again = "return ayu_env_make(${st})"
+  var make = ""
+  var step = ""
+  for nk in plan.kinds {
+    let (name, k) = nk
+    match k {
+      KFilter(src, pred) => {
+        make = make + "let ayu_f_${name} = ${src_list(src, st)}.filter(ayu_hole(${pred}))\n let ${name} = ayu_f_${name}.len()\n "
+        step = step + "let ayu_f_${name} = browser.d_filter(${src_delta(src)}, ayu_hole(${pred}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
+        match plan.positional.find(fn(x: (String, String, String, Int)) -> Bool { x.0 == name }) {
+          Some((_, _, f, place)) => {
+            let bit = 1.shift_left(field_at(g, f).unwrap_or(0))
+            let runs = if plan.pos_runs.contains(name) { "_runs" } else { "" }
+            make = make + "let (ayu_pl_${name}, ayu_fw_${name}) = browser.pos_make${runs}(${st}.${f}, ayu_hole(${pred}))\n let ayu_h_${name}: Array[Int] = [4]\n "
+            step = step + "let (ayu_pl_${name}, ayu_fw_${name}, ayu_h_${name}) = match browser.pos_step${runs}(ayu_o_ayu_pl_${name}, ayu_o_ayu_fw_${name}, ${st}.${f}, ayu_changed.bit_and(${bit}) != 0, ayu_hints, ${place}, ayu_hole(${pred})) {\n Some(ayu_r) => ayu_r\n None => ${again}\n }\n "
+          },
+          None => {},
+        }
+      },
+      KMap(src, f) => {
+        make = make + "let ayu_f_${name} = ${src_list(src, st)}.map(ayu_hole(${f}))\n let ${name} = ayu_f_${name}.len()\n "
+        step = step + "let ayu_f_${name} = browser.d_map(${src_delta(src)}, ayu_hole(${f}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
+      },
+      KAny(src, pred, all, item) => {
+        // What is counted: those that match, or for `all` those that do not.
+        let counted = if all { "fn(ayu_x: ${item}) -> Bool { !ayu_p_${name}(ayu_x) }" } else { "ayu_p_${name}" }
+        let value = if all { "== 0" } else { "> 0" }
+        make = make + "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_c_${name} = ${src_list(src, st)}.filter(${counted}).len()\n let ${name} = ayu_c_${name} ${value}\n "
+        step = step + "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_g_${name} = browser.d_filter(${src_delta(src)}, ${counted})\n let ayu_c_${name} = ayu_o_ayu_c_${name} + ayu_g_${name}.came.len() - ayu_g_${name}.gone.len()\n let ${name} = ayu_c_${name} ${value}\n "
+      },
+      KSumBy(src, key, value) => {
+        make = make + "let ${name} = ${src_list(src, st)}.sum_by(ayu_hole(${key - 1}), ayu_hole(${key}), ayu_hole(${value}))\n "
+        step = step + "let ${name} = browser.d_sum_by(ayu_o_${name}, ${src_delta(src)}, ayu_hole(${key}), ayu_hole(${value}))\n "
+      },
+      KTopK(src, cmp, k) => {
+        let l = src_list(src, st)
+        make = make + "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ${name} = browser.top_k(${l}, ayu_hole(${k}), ayu_hole(${cmp}))\n "
+        step = step + "let (ayu_sorted_${name}, ${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_${name}, ${src_delta(src)}, ayu_hole(${cmp}), ayu_hole(${k})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n "
+      },
+      KWindow(src, cmp, from, n) => {
+        let l = src_list(src, st)
+        let d = src_delta(src)
+        make = make + "let ayu_sorted_${name} = browser.s_from(${l}.sort_by(ayu_hole(${cmp})))\n let ${name} = browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n}))\n "
+        // Taken again only where the list changed or a message changed what
+        // the window reads.
+        step = step + "let ayu_sorted_${name} = match browser.d_sorted(ayu_o_ayu_sorted_${name}, ${d}, ayu_hole(${cmp})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n let ${name} = if ${d}.gone.len() + ${d}.came.len() == 0 && ayu_changed.bit_and(${plan.windows}) == 0 { ayu_o_${name} } else { browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n})) }\n "
+      },
+      KSum(src, init, h, minus) => {
+        let op = if minus { "-" } else { "+" }
+        make = make + "let ${name} = ayu_hole(${init}) ${op} browser.sum_of(${src_list(src, st)}, ayu_hole(${h}))\n "
+        step = step + "let ${name} = ayu_o_${name} ${op} browser.d_sum(${src_delta(src)}, ayu_hole(${h}))\n "
+      },
+      KExtreme(src, init, max) => {
+        // The values in order, the greatest first for a max.
+        let cmp = if max { "fn(ayu_p: Int, ayu_q: Int) -> Int { if ayu_p > ayu_q { -1 } else if ayu_p < ayu_q { 1 } else { 0 } }" } else { "fn(ayu_p: Int, ayu_q: Int) -> Int { if ayu_p < ayu_q { -1 } else if ayu_p > ayu_q { 1 } else { 0 } }" }
+        let better = if max { ">" } else { "<" }
+        let value = "let ${name} = match ayu_t_${name}.get(0) {\n Some(ayu_v) => if ayu_v ${better} ayu_hole(${init}) { ayu_v } else { ayu_hole(${init}) }\n None => ayu_hole(${init})\n }\n "
+        let l = src_list(src, st)
+        make = make + "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ayu_t_${name} = browser.top_k(${l}, 1, ${cmp})\n ${value}"
+        step = step + "let (ayu_sorted_${name}, ayu_t_${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_ayu_t_${name}, ${src_delta(src)}, ${cmp}, 1) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n ${value}"
+      },
+      KPlaces(_, hole) => {
+        make = make + "let ${name} = ayu_hole(${hole})\n "
+        step = step + "let ${name} = ayu_hole(${hole})\n "
+      },
+      KOther(hole) => {
+        make = make + "let ${name} = ayu_hole(${hole})\n "
+        step = step + match kept_while(g, name, k) {
+          Some(bits) => "let ${name} = if ayu_changed.bit_and(${bits}) == 0 { ayu_o_${name} } else { ayu_hole(${hole}) }\n ",
+          None => "let ${name} = ayu_hole(${hole})\n ",
+        }
+      },
+    }
+  }
+  // The last environment, with the parts the step reads.
+  var kept: Array[String] = []
+  for nk in plan.kinds {
+    let (n, k) = nk
+    kept = kept.concat(match k {
+      KFilter(_, _) if is_positional(plan, n) => [n, "ayu_pl_${n}", "ayu_fw_${n}"],
+      KFilter(_, _) => [n],
+      KMap(_, _) => [n],
+      KSumBy(_, _, _) => [n],
+      KSum(_, _, _, _) => [n],
+      KTopK(_, _, _) => ["ayu_sorted_${n}", n],
+      KWindow(_, _, _, _) => ["ayu_sorted_${n}", n],
+      KExtreme(_, _, _) => ["ayu_sorted_${n}", "ayu_t_${n}"],
+      KAny(_, _, _, _) => ["ayu_c_${n}"],
+      _ => match kept_while(g, n, k) {
+        Some(_) => [n],
+        None => [],
+      },
+    })
+  }
+  var olds: Array[String] = ["_"]
+  for s in plan.slots {
+    olds = olds.push(if kept.contains(s.0) { "ayu_o_${s.0}" } else { "_" })
+  }
+  let old = balanced(olds)
+  // What changed, from the two values: `ayu_given` is the old one.
+  var bits: Array[String] = []
+  var i = 0
+  for fd in g.fields {
+    let n = fd.0
+    let same = match type_text(fd.1) {
+      Some(t) if t == "String" || t == "Int" || t == "Bool" => "ayu_given.${n} == ${st}.${n}",
+      _ => "browser.g_same(ayu_given.${n}, ${st}.${n})",
+    }
+    bits = bits.push("(if ${same} { 0 } else { ${1.shift_left(i)} })")
+    i = i + 1
+  }
+  let seen = "let ayu_changed = ${bits.join(" + ")}\n "
+  var diffs = ""
+  var hints: Array[String] = []
+  for f in plan.sources {
+    let n = g.fields.get(f).map(fn(x: (String, parser.TypeExpr)) -> String { x.0 }).unwrap_or("")
+    diffs = diffs + "let (ayu_s_${n}, ayu_g_${n}) = browser.d_seen(ayu_given.${n}, ${st}.${n})\n "
+    hints = hints.push("ayu_s_${n}")
+  }
+  diffs = diffs + "let ayu_hints: Array[Array[Int]] = [${hints.join(", ")}]\n "
+  var k = 0
+  for f in plan.sources {
+    let n = g.fields.get(f).map(fn(x: (String, parser.TypeExpr)) -> String { x.0 }).unwrap_or("")
+    diffs = diffs + "let ayu_d_${n} = if ayu_changed.bit_and(${1.shift_left(f)}) == 0 { browser.d_same(${st}.${n}) } else { browser.d_hinted(ayu_g_${n}, ${st}.${n}, ayu_hints, ${k}) }\n if ayu_d_${n}.whole {\n ${again}\n }\n "
+    k = k + 1
+  }
+  "fn ayu_env_make(${st}: ${sty}) -> ${env_ty} {\n ${make}${pat}\n}\nfn ayu_env_step(ayu_old: ${env_ty}, ${st}: ${sty}, ayu_given: ${sty}) -> ${env_ty} {\n let ${old} = ayu_old\n ${seen}if ayu_changed.bit_and(${plan.params}) != 0 {\n ${again}\n }\n ${diffs}${step}${pat}\n}\n"
+}
+
+// Each let as JSON, as a build says of the lets `p` keeps for the page
+// `page` (`updates::said`).
+fn plan_facts(p: IncPlan, page: String) -> Array[String] {
+  let at0 = json_text(page)
+  var facts: Array[String] = []
+  for nk in p.kinds {
+    let (n, k) = nk
+    if n.starts_with("ayu_") {
+      continue
+    }
+    let shape = match k {
+      KFilter(_, _) if p.pos_runs.contains(n) => "filter, kept with its places in runs",
+      KFilter(_, _) if is_positional(p, n) => "filter, kept with its places",
+      KFilter(_, _) => "filter",
+      KMap(_, _) => "map",
+      KSumBy(_, _, _) => "sum_by",
+      KSum(_, _, _, _) => "fold, a sum",
+      KExtreme(_, _, true) => "fold, a max",
+      KExtreme(_, _, _) => "fold, a min",
+      KTopK(_, _, _) => "sort_by, take",
+      KWindow(_, _, _, _) => "sort_by, window",
+      KPlaces(_, _) => "filter, window",
+      KAny(_, _, true, _) => "all",
+      KAny(_, _, _, _) => "any",
+      KOther(_) => "",
+    }
+    if shape != "" {
+      facts = facts.push("{\"page\": ${at0}, \"name\": ${json_text(n)}, \"worked_out\": \"by its changes\", \"as\": ${json_text(shape)}}")
+    } else {
+      match p.whole.find(fn(w: (String, String)) -> Bool { w.0 == n }) {
+        Some((_, why)) => {
+          facts = facts.push("{\"page\": ${at0}, \"name\": ${json_text(n)}, \"worked_out\": \"whole\", \"cost\": \"O(n)\", \"why\": ${json_text(why.replace("`", ""))}}")
+        },
+        None => {
+          facts = facts.push("{\"page\": ${at0}, \"name\": ${json_text(n)}, \"worked_out\": \"again\", \"why\": \"made of what is not a followed list\"}")
+        },
+      }
+    }
+  }
+  facts
+}

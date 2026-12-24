@@ -576,9 +576,19 @@ fn kind_name(kind: &crate::typeck::SiteKind) -> String {
 
 /// The key of each site of a standard package's function, by site id.
 fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
+    keys_where(prog, &|f| f.package.starts_with("std/"))
+}
+
+/// The key of each site of a function `own` picks, by site id, with its
+/// package.
+fn keys_where(
+    prog: &TProgram,
+    own: &dyn Fn(&crate::typeck::TFunc) -> bool,
+) -> HashMap<u32, (String, Key)> {
     let package: HashMap<&str, &str> = prog
         .funcs
         .iter()
+        .filter(|f| own(f))
         .map(|f| (f.name.as_str(), f.package.as_str()))
         .collect();
     // The site of an `at`, a `set`, a `raw_append` or a `raw_word` names
@@ -613,7 +623,7 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
             Some(f) => (f.to_string(), format!("'{}' {}", site.func, site.text)),
             None => (site.func.clone(), site.text.clone()),
         };
-        let Some(pkg) = package.get(func.as_str()).filter(|p| p.starts_with("std/")) else {
+        let Some(pkg) = package.get(func.as_str()) else {
             continue;
         };
         let kind = kind_name(&site.kind);
@@ -622,6 +632,52 @@ fn keys(prog: &TProgram) -> HashMap<u32, (String, Key)> {
             .or_insert(0);
         out.insert(id, (pkg.to_string(), (func, kind, text, *n)));
         *n += 1;
+    }
+    out
+}
+
+/// The checks of the program's own functions that `goals` prove, for the
+/// compiler written in Ayu to leave out (`ayu build --selfhost --verify`):
+/// a line `package = "<path>"` for each package of the program, `""` the
+/// main one, then a line for each check, as the `proved` of an
+/// `ayu.proofs` has it. Not the checks of the standard packages, which
+/// their files list, the prelude's, a closure's or a generic function's:
+/// those the Ayu compiler keeps, as it does what is not listed.
+pub fn program_proved(prog: &TProgram, goals: &[crate::verify::Goal]) -> String {
+    let own = |f: &crate::typeck::TFunc| {
+        !f.package.starts_with("std/") && !f.prelude && !f.closure && f.test.is_none()
+    };
+    let proved = crate::verify::proved_sites(prog, goals);
+    let keys = keys_where(prog, &own);
+    let mut packages: Vec<&str> = prog
+        .funcs
+        .iter()
+        .filter(|f| own(f))
+        .map(|f| f.package.as_str())
+        .collect();
+    packages.sort();
+    packages.dedup();
+    let mut lines: Vec<String> = proved
+        .iter()
+        .filter_map(|s| keys.get(s))
+        .filter(|(_, (func, ..))| !func.contains('['))
+        .map(|(_, (func, kind, check, nth))| {
+            format!(
+                "  {{ fn = {}, kind = {}, nth = {nth}, check = {} }},",
+                toml::quote(func),
+                toml::quote(kind),
+                toml::quote(check)
+            )
+        })
+        .collect();
+    lines.sort();
+    let mut out: String = packages
+        .iter()
+        .map(|p| format!("package = {}\n", toml::quote(p)))
+        .collect();
+    for l in lines {
+        out += &l;
+        out.push('\n');
     }
     out
 }

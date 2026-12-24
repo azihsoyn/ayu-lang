@@ -146,7 +146,7 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XClosure(i, tmp, xs) => XClosure(i, tmp, all(xs)),
     XApply(f, tmp, xs) => XApply(one(f), tmp, all(xs)),
     XReturn(x) => XReturn(x.map(one)),
-    XAssert(_, _, clause) if is_loop_clause(clause) && k.proved.holds.contains(place_of(e.span)) => XUnit,
+    XAssert(_, _, clause) if (is_loop_clause(clause) || clause == "") && k.proved.holds.contains(place_of(e.span)) => XUnit,
     XAssert(c, shown, clause) => XAssert(one(c), all(shown), clause),
     XInt(_) | XFloat(_) | XDebug | XChar(_) | XBool(_) | XUnit | XStr(_) | XLocal(_) | XHole(_) | XCaseValue | XBreak | XContinue => e.kind,
   }
@@ -268,7 +268,7 @@ pub fn link(g: Globals, prelude_from: Int, listed: Listed) -> Result[Array[Linke
   let wraps = wrapped_types(g)
   var out: Array[Linked] = []
   let all = instances_of(g, prelude_from)?
-  let unverified = if listed.packages.is_empty() { Map.new() } else { unverified_calls(g, prelude_from, all) }
+  let unverified = if listed.packages.is_empty() { Map.new() } else { unverified_calls(g, prelude_from, listed, all) }
   for (of, c) in all {
     for f in linked_fn(g, prelude_from, wraps, listed, unverified, of, c) {
       out = out.push(f)

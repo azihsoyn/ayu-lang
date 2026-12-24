@@ -47,9 +47,20 @@ pub fn main() with Stdio, Fs, Env {
   // (After `--page`, for the web as a page: then also a line `lean` or
   // `parts`, and what the build says of the page, or `no page`.)
   let page = args().contains("--page")
+  // (After `--proved=<file>`, without the checks of the program's own that
+  // the file lists as proved: `ayu build --verify`.)
+  let proved = match args().find(fn(a: String) -> Bool { a.starts_with("--proved=") }) {
+    Some(a) => match read_file(a.substring(9, a.len())) {
+      Ok(text) => Some(text),
+      Err(e) => return print("error: ${e}"),
+    },
+    None => None,
+  }
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let built = if page {
       typeck.page_built_at(path, prelude)
+    } else if proved.is_some() {
+      typeck.verified_at(path, prelude, proved.unwrap_or("")).map(fn(x: (typeck.Globals, Array[typeck.Linked])) -> ((typeck.Globals, Array[typeck.Linked]), Bool, Option[String]) { (x, false, None) })
     } else {
       typeck.built_at(path, prelude, loaded).map(fn(x: (typeck.Globals, Array[typeck.Linked])) -> ((typeck.Globals, Array[typeck.Linked]), Bool, Option[String]) { (x, false, None) })
     }

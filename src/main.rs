@@ -286,9 +286,9 @@ fn real_main() -> Result<()> {
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
             }
-            if selfhost && verify {
+            if selfhost && verify && web {
                 bail!(
-                    "--selfhost and --verify do not go together: --verify is this compiler's\n{USAGE}"
+                    "--selfhost does not build a verified page yet: --verify with --target web is this compiler's\n{USAGE}"
                 );
             }
             if !updates && !web {
@@ -336,11 +336,19 @@ fn real_main() -> Result<()> {
                 return write_page(input, &output, wasm, debug, lean, report);
             }
             if selfhost {
-                let wasm = build_selfhost(input, trace)?;
+                // (With `--verify`, this compiler's verifier says what is
+                // proved, and the Ayu one leaves it out.)
+                let proved = if verify {
+                    Some(Proved::of(input)?)
+                } else {
+                    None
+                };
+                let proved = proved.as_ref().map(|p| p.path.as_path());
+                let wasm = build_selfhost(input, trace, proved)?;
                 if exe {
                     // (For greent, as below: the program without trace points.)
                     let untraced = if trace {
-                        Some(build_selfhost(input, false)?)
+                        Some(build_selfhost(input, false, proved)?)
                     } else {
                         None
                     };
@@ -2406,8 +2414,16 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// `ayu build --selfhost`: `input` built by the compiler written in Ayu
 /// (`src/selfhost.rs`), which this one builds the first time, and which
 /// runs as `ayu run` runs a program, in release mode.
-fn build_selfhost(input: &str, trace: bool) -> Result<Vec<u8>> {
-    let printed = run_selfhost(input, if trace { &["--trace"] } else { &[] })?;
+fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec<u8>> {
+    let mut flags = Vec::new();
+    if trace {
+        flags.push("--trace".to_string());
+    }
+    if let Some(p) = proved {
+        flags.push(format!("--proved={}", p.display()));
+    }
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let printed = run_selfhost(input, &flags)?;
     let wasm = ayu::selfhost::module_of(&printed).map_err(|e| selfhost_error(input, e))?;
     selfhost_limits(input, wasm)
 }
@@ -2438,6 +2454,46 @@ fn build_selfhost_page(
     // (A page that uses threads is not built for the web: `web::check`
     // says so, as of this compiler's.)
     Ok((selfhost_limits(input, wasm)?, lean, report))
+}
+
+/// The checks of a program's own that this compiler's verifier proves
+/// (`ayu build --selfhost --verify`), in a file for the Ayu compiler to
+/// read (`std_proofs::program_proved`); removed when dropped.
+struct Proved {
+    path: PathBuf,
+}
+
+impl Proved {
+    fn of(input: &str) -> Result<Proved> {
+        let mut files = Vec::new();
+        let mut outcome = Ok(String::new());
+        let mut counts = (0, 0, 0);
+        ayu::check_path_with(Path::new(input), ayu::Mode::Build, &mut files, |p| {
+            outcome = ayu::verify::verify_program(p).map(|(goals, _)| {
+                let listed = ayu::std_proofs::program_proved(p, &goals);
+                // (What this compiler would leave out, to say how many.)
+                counts = ayu::verify::erase_proved(p, &goals);
+                listed
+            });
+        })
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+        let listed = outcome.map_err(|e| anyhow::anyhow!(e))?;
+        let (erased, all, overflow) = counts;
+        eprintln!(
+            "verify: {erased} of {all} contract check(s) and {overflow} overflow check(s) proved (`ayu check --verify {input}` lists the rest); the Ayu compiler leaves out those of the program's own functions"
+        );
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("ayu-proved-{}-{n}.txt", std::process::id()));
+        std::fs::write(&path, listed).with_context(|| format!("writing {}", path.display()))?;
+        Ok(Proved { path })
+    }
+}
+
+impl Drop for Proved {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// What the Ayu compiler printed for `input` when run with `flags`.

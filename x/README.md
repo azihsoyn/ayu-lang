@@ -509,6 +509,17 @@ unique among some rows, and after `do_update` it says which rows are changed:
 
 A row that is not changed is not counted, nor in what `returning` gives.
 
+**A row as it was, beside what it became**, since Postgres 18: `old` and `new` are the table by
+those names in a `returning`, as SQL calls them:
+
+```ayu fragment
+let (old, new) = (Order.as("old"), Order.as("new"))
+pg.update(o).set([o.total.to(0)]).where(o.id.eq(id)).returning((old.total, new.total)).rows(pool)
+```
+
+A row that was inserted has no `old`, and one that was deleted no `new`: there a column is
+selected as `old.total.optional()`. An older Postgres says that it has no such table.
+
 **Rows of a table or a query put into another**, by `merge`:
 
 ```ayu fragment

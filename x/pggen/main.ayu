@@ -11,7 +11,12 @@
 // With `--check` before the directories it writes, for each of the same functions, a
 // line for `tests/querybuilder.rs` to ask a real Postgres: the version it is in since,
 // a call of it with the types Ayu sends, and the type it gives.
+//
+// With `--diff` before two directories it says what the second has that the first has not:
+// functions, operators, types and casts, and what is new in the syntax of a query, for which
+// it reads `gram.y` (`src/backend/parser`) and `kwlist.h` (`src/include/parser`) too.
 import "catalog"
+import "grammar"
 
 // ------------------------------------------------- what a person writes here
 
@@ -1180,10 +1185,148 @@ fn several_of(n: Int) -> String {
   "impl[${bounds.join(", ")}] Several[Out] for (${letters}) {\n  fn several(self) -> db.Sql = t\"${places.map(fn(i: Int) -> String { hole("self.${i}.arg()") }).join(", ")}\"\n}"
 }
 
+// What is written of the functions of one name.
+struct Split {
+  // The one that is written by itself, as no `impl` can be for what it takes.
+  whole: Option[Function]
+  // The others, those of one number of arguments together.
+  forms: Array[Array[Function]]
+  // Those that are not, and why.
+  left: Array[(Function, String)]
+  within: Bool
+  window: Bool
+}
+
+fn split(all: Array[Function]) -> Split {
+  let within = all.any(fn(f: Function) -> Bool { f.direct.is_some() })
+  let window = all.any(fn(f: Function) -> Bool { f.window })
+  let whole = all.find(fn(f: Function) -> Bool { f.left.is_none() && (f.many || !f.columns.is_empty() || f.args == ["any", "any"]) })
+  let (forms, left) = if whole.is_some() {
+    ([], all.filter(fn(f: Function) -> Bool { f.left.is_some() }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("")) }))
+  } else if window {
+    let others = all.filter(fn(f: Function) -> Bool { !f.window }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("is beside one of a window")) })
+    ([all.filter(fn(f: Function) -> Bool { f.window })], others)
+  } else if within {
+    let (of, others) = chosen_within(all)
+    ([of], others)
+  } else {
+    chosen(all)
+  }
+  Split { whole: whole, forms: forms, left: left, within: within, window: window }
+}
+
+// --------------------------------------------------------- what a version adds
+
+// Those of `now` that `before` has not.
+fn added(before: Array[String], now: Array[String]) -> Array[String] {
+  let had = before.fold(Map.new(), fn(m: Map[String, Bool], s: String) -> Map[String, Bool] { m.insert(s, true) })
+  now.filter(fn(s: String) -> Bool { !had.contains(s) })
+}
+
+fn section(title: String, lines: Array[String]) -> Array[String] = if lines.is_empty() { [] } else { ["", title].concat(lines.map(fn(l: String) -> String { "  ${l}" })) }
+
+// The functions that are new: what becomes of each, as it is written or why it is not, and
+// the names of those that are hidden, since one may be hidden that a query has a use for.
+fn new_functions(before: Array[catalog.Row], now: Array[catalog.Row], operators: Array[catalog.Row], aggregates: Array[catalog.Row]) -> (Array[String], Array[String]) {
+  let signature = fn(p: catalog.Row) -> String { "${p.at("proname")}(${p.words("proargtypes").join(", ")})" }
+  let seen = functions(now, operators, aggregates)
+  let fresh = added(before.map(signature), now.map(signature)).sort()
+  let is_seen = fn(s: String) -> Bool { seen.any(fn(f: Function) -> Bool { f.signature() == s }) }
+  let said = fresh.filter(is_seen).map(fn(s: String) -> String {
+    let of = split(seen.filter(fn(f: Function) -> Bool { f.name == before_paren(s) }))
+    let is_it = fn(f: Function) -> Bool { f.signature() == s }
+    let what = if of.whole.map(is_it).unwrap_or(false) || of.forms.any(fn(form: Array[Function]) -> Bool { form.any(is_it) }) {
+      "written"
+    } else {
+      match of.left.find(fn(l: (Function, String)) -> Bool { is_it(l.0) }) {
+        Some((_, why)) => "left out: ${why}"
+        None => "left out: Ayu sees it as another of its name"
+      }
+    }
+    "${s}: ${what}"
+  })
+  (said, fresh.filter(fn(s: String) -> Bool { !is_seen(s) }))
+}
+
+fn new_operators(before: Array[catalog.Row], now: Array[catalog.Row]) -> Array[String] {
+  let signature = fn(o: Operator) -> String { o.signature() }
+  let all = operators_of(now)
+  let named = named_operators()
+  let written = named.fold([], fn(w: Array[String], n: Named) -> Array[String] { w.concat(operators_named(n, all).map(signature)) })
+  let by_sign = ["+", "-", "*", "="].concat(comparisons().map(fn(c: (String, String)) -> String { c.1 }))
+  added(operators_of(before).map(signature), all.map(signature)).map(fn(s: String) -> String {
+    let sign = s.split(" ").get(1).unwrap_or(s)
+    let what = if written.contains(s) { "written" } else if named.any(fn(n: Named) -> Bool { n.sign == sign }) || by_sign.contains(sign) { "not written, for these types" } else { "its sign has no name in `named_operators`" }
+    "${s}: ${what}"
+  })
+}
+
+// The rules of a query, and of a change of rows: what a statement can be prepared of.
+fn of_query(dir: String) -> Result[Array[grammar.Rule], String] with Fs = match read_file("${dir}/gram.y") {
+  Ok(text) => match grammar.rules(text) {
+    Ok(all) => match grammar.within(all, "PreparableStmt") {
+      found if found.len() > 1 => Ok(found)
+      _ => Err("${dir}/gram.y: it has no rule `PreparableStmt`")
+    }
+    Err(e) => Err("${dir}/gram.y: ${e}")
+  }
+  Err(e) => Err("${e}")
+}
+
+// The ways of each rule that are in one and not in the other. A rule that only one has is
+// said whole.
+fn new_syntax(before: Array[grammar.Rule], now: Array[grammar.Rule]) -> Array[String] {
+  let ways_of = fn(all: Array[grammar.Rule], name: String) -> Array[String] { all.find(fn(r: grammar.Rule) -> Bool { r.name == name }).map(fn(r: grammar.Rule) -> Array[String] { r.ways }).unwrap_or([]) }
+  let lines = fn(sign: String, ways: Array[String]) -> Array[String] { ways.map(fn(w: String) -> String { "  ${sign} ${if w == "" { "(nothing)" } else { w }}" }) }
+  // The lists of words are `kwlist.h` again.
+  let names = now.map(fn(r: grammar.Rule) -> String { r.name }).filter(fn(n: String) -> Bool { !n.ends_with("_keyword") })
+  let gone = added(names, before.map(fn(r: grammar.Rule) -> String { r.name })).filter(fn(n: String) -> Bool { !n.ends_with("_keyword") })
+  names.concat(gone).fold([], fn(all: Array[String], name: String) -> Array[String] {
+    let (was, is) = (ways_of(before, name), ways_of(now, name))
+    let changed = lines("+", added(was, is)).concat(lines("-", added(is, was)))
+    if changed.is_empty() { all } else { all.push(name).concat(changed) }
+  })
+}
+
+fn words_of(dir: String) -> Result[Array[String], String] with Fs = match read_file("${dir}/kwlist.h") {
+  Ok(text) => Ok(grammar.keywords(text))
+  Err(e) => Err("${e}")
+}
+
+fn differences(before: String, now: String) -> Result[String, String] with Fs {
+  let (old_proc, proc) = (catalog_of(before, "pg_proc")?, catalog_of(now, "pg_proc")?)
+  let (old_operators, operators) = (catalog_of(before, "pg_operator")?, catalog_of(now, "pg_operator")?)
+  let signature = fn(p: catalog.Row) -> String { "${p.at("proname")}(${p.words("proargtypes").join(", ")})" }
+  let types = fn(rows: Array[catalog.Row]) -> Array[String] { rows.filter(fn(r: catalog.Row) -> Bool { r.at("typtype") != "p" }).map(fn(r: catalog.Row) -> String { r.at("typname") }) }
+  let cast = fn(c: catalog.Row) -> String { cast_signature(c.at("castsource"), c.at("casttarget")) }
+  let new_types = added(types(catalog_of(before, "pg_type")?), types(catalog_of(now, "pg_type")?)).map(fn(t: String) -> String { if ayu_type(t).is_some() { t } else { "${t}: `ayu_type` has none for it" } })
+  let new_casts = added(catalog_of(before, "pg_cast")?.map(cast), catalog_of(now, "pg_cast")?.map(cast))
+  let (said, hidden) = new_functions(old_proc, proc, operators, catalog_of(now, "pg_aggregate")?)
+  Ok(["What ${now} has, and ${before} has not."]
+      .concat(section("Functions", said))
+      .concat(section("Functions that are hidden, as the server's own or an operator's", hidden))
+      .concat(section("Functions that are gone", added(proc.map(signature), old_proc.map(signature)).sort()))
+      .concat(section("Operators", new_operators(old_operators, operators)))
+      .concat(section("Types", new_types))
+      .concat(section("Casts", new_casts))
+      .concat(section("Words", added(words_of(before)?, words_of(now)?)))
+      .concat(section("Syntax of a query, by the rules of gram.y (+ new, - gone)", new_syntax(of_query(before)?, of_query(now)?)))
+      .join("\n"))
+}
+
 // ------------------------------------------------------------------- the tool
 
 pub fn main() -> Int with Env, Fs, Stdio {
-  match generated(args()) {
+  let given = args()
+  let written = if given.get(0) == Some("--diff") {
+    match (given.get(1), given.get(2)) {
+      (Some(before), Some(now)) => differences(before, now)
+      _ => Err("usage: ayu run x/pggen/main.ayu -- --diff <dir of a version> <dir of a newer one>")
+    }
+  } else {
+    generated(given)
+  }
+  match written {
     Ok(text) => {
       print(text)
       0
@@ -1250,20 +1393,7 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
   var count = 0
   for name in by_name.keys().sort() {
     let all = by_name.get_or(name, [])
-    let within = all.any(fn(f: Function) -> Bool { f.direct.is_some() })
-    let window = all.any(fn(f: Function) -> Bool { f.window })
-    let whole = all.find(fn(f: Function) -> Bool { f.left.is_none() && (f.many || !f.columns.is_empty() || f.args == ["any", "any"]) })
-    let (forms, left) = if whole.is_some() {
-      ([], all.filter(fn(f: Function) -> Bool { f.left.is_some() }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("")) }))
-    } else if window {
-      let others = all.filter(fn(f: Function) -> Bool { !f.window }).map(fn(f: Function) -> (Function, String) { (f, f.left.unwrap_or("is beside one of a window")) })
-      ([all.filter(fn(f: Function) -> Bool { f.window })], others)
-    } else if within {
-      let (of, others) = chosen_within(all)
-      ([of], others)
-    } else {
-      chosen(all)
-    }
+    let Split { whole, forms, left, within, window } = split(all)
     for l in left {
       eprint("left out: ${l.0.signature()}: ${l.1}")
     }
@@ -1315,4 +1445,12 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
     eprint("${count} functions written, of ${by_name.len()} names")
   }
   Ok(parts.join("\n"))
+}
+
+test "the syntax that a version adds, and what it has no more" {
+  let of = fn(text: String) -> Array[grammar.Rule] { grammar.rules("\n%%\n${text}\n%%\n").unwrap_or([]) }
+  let before = of("returning: RETURNING list; list: a | b; old: A;")
+  let now = of("returning: RETURNING with list; with: WITH | ; list: a | b; new_keyword: A;")
+  assert_eq(new_syntax(before, now), ["returning", "  + RETURNING with list", "  - RETURNING list", "with", "  + WITH", "  + (nothing)", "old", "  - A"])
+  assert_eq(new_syntax(now, now), [])
 }

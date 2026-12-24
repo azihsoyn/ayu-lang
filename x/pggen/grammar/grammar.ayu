@@ -1,0 +1,179 @@
+// Reads what Postgres's source says of its syntax: the rules of `src/backend/parser/gram.y`,
+// a grammar for Bison, without the C beside them, and the words of
+// `src/include/parser/kwlist.h`.
+
+/// A rule of the grammar, and each way to write it: its words and other rules, with a space
+/// between them.
+pub struct Rule {
+  name: String
+  ways: Array[String]
+}
+
+/// The rules of a grammar, in its order.
+pub fn rules(text: String) -> Result[Array[Rule], String] {
+  let tokens = tokens_of(text)?
+  var all: Array[Rule] = []
+  var name = ""
+  var ways: Array[String] = []
+  var way: Array[String] = []
+  var i = 0
+  while i < tokens.len() {
+    let t = tokens.get(i).unwrap_or("")
+    if name == "" {
+      if tokens.get(i + 1) != Some(":") {
+        return Err("'${t}' is where a rule begins, and has no `:` after it")
+      }
+      name = t
+      i = i + 1
+    } else if t == "|" || t == ";" {
+      ways = ways.push(way.join(" "))
+      way = []
+      if t == ";" {
+        all = all.push(Rule { name: name, ways: ways })
+        name = ""
+        ways = []
+      }
+    } else if t == "%prec" {
+      // How strongly it binds, and the word that says so.
+      i = i + 1
+    } else if t != "%empty" {
+      way = way.push(t)
+    }
+    i = i + 1
+  }
+  if name == "" { Ok(all) } else { Err("the rule '${name}' does not end") }
+}
+
+/// Those of the rules that `from` is made of, itself with them, in the order they are in.
+pub fn within(all: Array[Rule], from: String) -> Array[Rule] {
+  let by_name = all.fold(Map.new(), fn(m: Map[String, Rule], r: Rule) -> Map[String, Rule] { m.insert(r.name, r) })
+  var seen: Map[String, Bool] = Map.new().insert(from, true)
+  var next = [from]
+  while !next.is_empty() {
+    var found: Array[String] = []
+    for name in next {
+      let ways = by_name.get(name).map(fn(r: Rule) -> Array[String] { r.ways }).unwrap_or([])
+      for way in ways {
+        for word in way.split(" ") {
+          if by_name.contains(word) && !seen.contains(word) {
+            seen = seen.insert(word, true)
+            found = found.push(word)
+          }
+        }
+      }
+    }
+    next = found
+  }
+  let reached = seen
+  all.filter(fn(r: Rule) -> Bool { reached.contains(r.name) })
+}
+
+/// The words of `kwlist.h`: `PG_KEYWORD("abort", ABORT_P, ...)` is `abort`.
+pub fn keywords(text: String) -> Array[String] = text.lines().filter(fn(l: String) -> Bool { l.starts_with("PG_KEYWORD(\"") }).map(fn(l: String) -> String { l.split("\"").get(1).unwrap_or("") })
+
+// The words and signs of the rules, which are between two lines `%%`. The C in braces and
+// the comments are not among them.
+fn tokens_of(text: String) -> Result[Array[String], String] {
+  let rules = match text.split("\n%%\n").get(1) {
+    Some(part) => part
+    None => return Err("there is no line `%%` before the rules")
+  }
+  let bytes = rules.to_bytes()
+  var all: Array[String] = []
+  var i = 0
+  while i < bytes.len() {
+    let c = bytes.at(i)
+    if starts_comment(bytes, i) {
+      i = after_comment(bytes, i)
+    } else if c == 123 {
+      i = after_braces(bytes, i)?
+    } else if c == 39 || c == 34 {
+      let end = after_quoted(bytes, i)
+      all = all.push(rules.substring(i, end))
+      i = end
+    } else if c == 58 || c == 59 || c == 124 {
+      // `:`, `;` and `|`
+      all = all.push(rules.substring(i, i + 1))
+      i = i + 1
+    } else if is_word(c) {
+      var end = i + 1
+      while end < bytes.len() && is_word(bytes.at(end)) {
+        end = end + 1
+      }
+      all = all.push(rules.substring(i, end))
+      i = end
+    } else {
+      i = i + 1
+    }
+  }
+  Ok(all)
+}
+
+fn starts_comment(bytes: Bytes, at: Int) -> Bool = bytes.at(at) == 47 && at + 1 < bytes.len() && bytes.at(at + 1) == 42
+
+fn after_comment(bytes: Bytes, from: Int) -> Int {
+  var i = from + 2
+  while i + 1 < bytes.len() && !(bytes.at(i) == 42 && bytes.at(i + 1) == 47) {
+    i = i + 1
+  }
+  i + 2
+}
+
+// After the quote that ends a text or a character of C. A `\` takes the next as it is.
+fn after_quoted(bytes: Bytes, from: Int) -> Int {
+  var i = from + 1
+  while i < bytes.len() && bytes.at(i) != bytes.at(from) {
+    i = if bytes.at(i) == 92 { i + 2 } else { i + 1 }
+  }
+  i + 1
+}
+
+// After the brace that ends the C which begins here. A brace in a text, a character or a
+// comment is not one.
+fn after_braces(bytes: Bytes, from: Int) -> Result[Int, String] {
+  var deep = 0
+  var i = from
+  while i < bytes.len() {
+    let c = bytes.at(i)
+    if starts_comment(bytes, i) {
+      i = after_comment(bytes, i)
+    } else if c == 39 || c == 34 {
+      i = after_quoted(bytes, i)
+    } else {
+      if c == 123 {
+        deep = deep + 1
+      } else if c == 125 {
+        deep = deep - 1
+      }
+      i = i + 1
+      if deep == 0 {
+        return Ok(i)
+      }
+    }
+  }
+  Err("a `{` does not end")
+}
+
+// A letter, a digit, `_`, or the `%` of `%prec` and `%empty`.
+fn is_word(c: Int) -> Bool = c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 || c == 37
+
+test "the rules of a grammar are read without their C" {
+  let c = "{ if (c == '}') { s = \"}\\\"\"; /* } */ } }"
+  let text = "%token A\n%%\n\n/* the first: */\ntop:\n\tA rest ${c}\n\t| '(' top ')' %prec A ${c}\n;\nrest: %empty | /* nothing */ | B ;\nother: C;\n\n%%\nint c;"
+  let found = rules(text).unwrap_or([])
+  assert_eq(found.map(fn(r: Rule) -> String { r.name }), ["top", "rest", "other"])
+  assert_eq(found.map(fn(r: Rule) -> Array[String] { r.ways }), [["A rest", "'(' top ')'"], ["", "", "B"], ["C"]])
+  assert_eq(within(found, "top").map(fn(r: Rule) -> String { r.name }), ["top", "rest"])
+}
+
+test "a grammar that does not end is an error" {
+  assert(refused("%%\na: B\n%%\n"))
+  assert(refused("%%\na: B { ;\n%%\n"))
+  assert(refused("a: B;"))
+}
+
+fn refused(text: String) -> Bool = rules("\n${text}").is_err()
+
+test "the words of a list" {
+  assert_eq(keywords("/* PG_KEYWORD */\nPG_KEYWORD(\"abort\", ABORT_P, UNRESERVED_KEYWORD, BARE_LABEL)\n#endif\nPG_KEYWORD(\"all\", ALL, RESERVED_KEYWORD, BARE_LABEL)\n"), ["abort", "all"])
+}

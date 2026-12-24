@@ -19,6 +19,11 @@ use crate::typeck::{Callee, TExpr, TExprKind, TProgram, for_each_child_ref};
 
 const ZONES: &[u8] = include_bytes!("tzdata/zones.bin");
 
+/// The database as the compiler has it (`src/tzdata/zones.bin`).
+pub fn zones_bin() -> &'static [u8] {
+    ZONES
+}
+
 /// The database's release (`2026f`).
 pub fn version() -> &'static str {
     &index().version

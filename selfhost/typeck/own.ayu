@@ -22,6 +22,7 @@ fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
     "Bytes raw_get" => op("ArrayGet?", one(TyInt), TyInt, two(t, TyInt)),
     "Bytes raw_string_range" => op("ArrayRawStringRange", two(TyInt, TyInt), TyStr, range.push(TyStr).to_list()),
     "Bytes raw_scan" => op("ArrayScan", [TyInt, TyInt, TyInt, TyInt, TyInt].to_list(), TyInt, one(t)),
+    "Bytes raw_utf8" => op("ArrayUtf8", two(TyInt, TyInt), TyBool, one(t)),
     "Bytes raw_skip_space" => op("ArraySkipSpace", one(TyInt), TyInt, one(t)),
     "Bytes raw_append" => op("ArrayAppend", range.to_list(), t, Cons(t, range.to_list())),
     "Bytes raw_append_str" => op("ArrayAppendStr", Cons(TyStr, two(TyInt, TyInt)), t, Cons(t, Cons(TyStr, two(TyInt, TyInt)))),
@@ -44,7 +45,6 @@ fn prelude_operation(head: String, name: String, t: Ty) -> Option[Operation] = m
   "String raw_case" => op("StrCase", one(TyInt), TyStr, Nil),
   "String raw_split" => op("StrSplit", one(TyInt), TyAdt(array_index(), one(TyStr)), Nil),
   "Bytes raw_string" => op("ArrayRawString", Nil, TyStr, two(t, TyStr)),
-  "Bytes raw_utf8" => op("ArrayUtf8", two(TyInt, TyInt), TyBool, one(t)),
   _ => if head == "Array" || head == "Bytes" {
     match name {
       "raw_get" => array_operation("at", t, element(t)),

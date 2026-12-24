@@ -9,9 +9,9 @@
 // for every change, and the report says why.
 //
 // A function of the page that works out lets keeps them from one value to
-// the next (`page_lets.ayu`). Not yet: lets that follow a list by its
-// changes, and the elements that may show a `PII` (`pii_mark::mark_page`).
-// Those stop with a `NotYet`, which `tests/selfhost_pages.rs` leaves out.
+// the next (`page_lets.ayu`), following a list of the state by its changes
+// where it can (`page_follow.ayu`). Before that, the elements that may show
+// a `PII` are marked (`pii_marked` in `package.ayu`).
 
 import "parser"
 
@@ -117,7 +117,6 @@ fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
       PagedAs(marked.to_list(), loaded.concat(theirs.to_array()), Some(PageReport { lets: facts, why: None }))
     },
     NotWritten(why) => by_view(all, loaded, why),
-    NotYetWritten(what) => NotYet(what),
   }
 }
 
@@ -231,13 +230,12 @@ fn page_fns(items: Array[parser.Item]) -> Array[parser.FnDecl] {
 }
 
 // What `written` gives: the functions written for the program and for its
-// packages; or why the page is drawn by `view`, or what is not done here.
+// packages; or why the page is drawn by `view`.
 enum Writing {
   // Its functions, those of the packages it imports, and what is said of
   // the lets it keeps.
   Written(List[parser.Item], List[parser.Item], List[String])
   NotWritten(String)
-  NotYetWritten(String)
 }
 
 fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: String) -> Writing {
@@ -260,7 +258,6 @@ fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: Stri
       NotKept => {
         kept = kept.push(None)
       },
-      NotYetKept(what) => return NotYetWritten(what),
     }
   }
   var drops = false

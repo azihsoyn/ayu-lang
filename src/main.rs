@@ -286,9 +286,9 @@ fn real_main() -> Result<()> {
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
             }
-            if selfhost && (web || exe || verify || runner.is_some() || debug.is_some()) {
+            if selfhost && (web || verify) {
                 bail!(
-                    "--selfhost builds a module for WASI, with --no-trace or without; --target web, --exe and --verify are this compiler's\n{USAGE}"
+                    "--selfhost builds a module for WASI or an executable; --target web and --verify are this compiler's\n{USAGE}"
                 );
             }
             if !updates && !web {
@@ -332,6 +332,21 @@ fn real_main() -> Result<()> {
             };
             if selfhost {
                 let wasm = build_selfhost(input, trace)?;
+                if exe {
+                    // (For greent, as below: the program without trace points.)
+                    let untraced = if trace {
+                        Some(build_selfhost(input, false)?)
+                    } else {
+                        None
+                    };
+                    return build_exe(
+                        &wasm,
+                        untraced.as_deref(),
+                        runner,
+                        &output,
+                        debug.unwrap_or(false),
+                    );
+                }
                 return std::fs::write(&output, wasm)
                     .with_context(|| format!("writing {}", output.display()));
             }

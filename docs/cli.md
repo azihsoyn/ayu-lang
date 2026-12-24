@@ -8,10 +8,11 @@
 ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
                                               (--verify: leave out the contract checks
                                                that `ayu check --verify` proves)
-ayu build <program> --selfhost [-o <out.wasm>] [--no-trace]
+ayu build <program> --selfhost [-o <out.wasm>] [--no-trace] [--exe ...]
                                               (built by the compiler written in Ayu, selfhost/,
                                                in place of this one, to compare the two; the
-                                               first build builds that compiler)
+                                               first build builds that compiler; with --exe,
+                                               an executable as below)
 ayu build <program> --target web [-o <dir>] [--debug] [--vdom]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names; --vdom draws each message's page with view and compares it with the last, in place of the updates compiled from update and view)
 ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                               (one executable that runs `main`, compiled ahead

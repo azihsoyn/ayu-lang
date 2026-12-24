@@ -85,6 +85,7 @@ pub mod runtime;
 pub mod sched;
 pub mod screens;
 pub mod sealed;
+pub mod selfhost;
 pub mod semconv;
 pub mod sources;
 pub mod std_proofs;

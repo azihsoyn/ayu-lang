@@ -264,6 +264,7 @@ fn real_main() -> Result<()> {
             let mut runner = None;
             let mut debug = None;
             let mut updates = true;
+            let mut selfhost = false;
             for f in flags {
                 if let Some(path) = f.strip_prefix("--runner=") {
                     runner = Some(PathBuf::from(path));
@@ -278,11 +279,17 @@ fn real_main() -> Result<()> {
                     "--target=wasi" => web = false,
                     "--verify" => verify = true,
                     "--vdom" => updates = false,
+                    "--selfhost" => selfhost = true,
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
+            }
+            if selfhost && (web || exe || verify || runner.is_some() || debug.is_some()) {
+                bail!(
+                    "--selfhost builds a module for WASI, with --no-trace or without; --target web, --exe and --verify are this compiler's\n{USAGE}"
+                );
             }
             if !updates && !web {
                 bail!("--vdom goes with --target web\n{USAGE}");
@@ -323,6 +330,11 @@ fn real_main() -> Result<()> {
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
+            if selfhost {
+                let wasm = build_selfhost(input, trace)?;
+                return std::fs::write(&output, wasm)
+                    .with_context(|| format!("writing {}", output.display()));
+            }
             let options = codegen::Options {
                 // Pages do not trace yet.
                 trace: trace && !web,
@@ -2387,6 +2399,70 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 
 /// Compiles the program at `path`. With `verify`, the contract checks that
 /// `ayu check --verify` proves are left out.
+/// `ayu build --selfhost`: `input` built by the compiler written in Ayu
+/// (`src/selfhost.rs`), which this one builds the first time, and which
+/// runs as `ayu run` runs a program, in release mode.
+fn build_selfhost(input: &str, trace: bool) -> Result<Vec<u8>> {
+    let home = ayu::module::Fetcher::from_env().home;
+    let (dir, built) = ayu::selfhost::directory(&home).map_err(|e| anyhow::anyhow!(e))?;
+    let compiler = dir.join(ayu::selfhost::BUILT);
+    if !built {
+        eprintln!("selfhost: building the compiler written in Ayu, once");
+        let source = dir.join(ayu::selfhost::COMPILER);
+        let wasm = compile_file(
+            &source.to_string_lossy(),
+            codegen::Options {
+                trace: false,
+                ..codegen::Options::default()
+            },
+            false,
+        )?;
+        // Written beside it, then moved: another build may be reading it.
+        let tmp = dir.join(format!("{}.{}", ayu::selfhost::BUILT, std::process::id()));
+        std::fs::write(&tmp, wasm).with_context(|| format!("writing {}", tmp.display()))?;
+        std::fs::rename(&tmp, &compiler)
+            .with_context(|| format!("writing {}", compiler.display()))?;
+    }
+    let program = std::fs::canonicalize(input).with_context(|| format!("reading {input}"))?;
+    let mut built_flag = std::ffi::OsString::from("--built=");
+    built_flag.push(&compiler);
+    let mut run = std::process::Command::new(std::env::current_exe()?);
+    run.current_dir(&dir)
+        .arg("run")
+        .arg("--release")
+        .arg(built_flag)
+        .arg(ayu::selfhost::COMPILER)
+        .arg("--");
+    if trace {
+        run.arg("--trace");
+    }
+    let out = run
+        .arg(&program)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .context("running the compiler written in Ayu")?;
+    if !out.status.success() {
+        bail!("the compiler written in Ayu stopped ({})", out.status);
+    }
+    // Its errors are `error <line>:<col>: ...`, as this one's are.
+    let wasm =
+        ayu::selfhost::module_of(&String::from_utf8_lossy(&out.stdout)).map_err(|e| {
+            match e.strip_prefix("error ") {
+                Some(at) if at.starts_with(|c: char| c.is_ascii_digit()) => {
+                    anyhow::anyhow!("{input}:{at}")
+                }
+                _ => anyhow::anyhow!("{input}: {e}"),
+            }
+        })?;
+    // What the module says to the host besides its code: the limits of the
+    // program's `ayu.toml`, which the host holds it to, the standards it
+    // writes and how `main` ends. The Ayu compiler does not write those
+    // yet, so this one does, from its own check of the program: a module
+    // without them would run with no limits.
+    let program = load_to_compile(input, ayu::Mode::Build)?;
+    with_limits(input, &program, wasm)
+}
+
 fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {
     Ok(compile_file_each(path, &[options], verify)?.remove(0))
 }

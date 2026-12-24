@@ -1450,6 +1450,17 @@ there, wherever the statement has it, and runs once. (For a library that writes
 statements: `T.as_table(None, db.changing(q, alias))` is its columns, for rows that
 are `T`s.)
 
+### source_as
+
+```ayu fragment
+fn db.source_as(source: db.Sql, alias: String) -> db.Alias
+```
+
+What `source` gives, as a table that a statement calls `alias`: a call of a function
+whose rows have columns, `json_table(...) as "item"`. (For a library that writes
+statements: `T.as_table(None, db.source_as(source, alias))` is its columns, for rows that
+are `T`s.)
+
 ### named
 
 ```ayu fragment
@@ -1524,6 +1535,16 @@ fn db.selected[T](columns: Array[db.Sql]) -> db.Selected[T]
 ```
 
 What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
+
+### name_first
+
+```ayu fragment
+fn db.name_first(column: db.Sql) -> db.Sql
+```
+
+A column of a `Selected` with its name before it, `"sku" text`, as where a statement
+says what the columns of a table are: `column` is one of `columns()`, `text as "sku"`.
+(For a library that writes statements.)
 
 ### bare
 

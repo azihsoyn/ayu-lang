@@ -533,7 +533,9 @@ from the value there is then (not the one there was when it was asked:
 what was typed in the meantime stays) and what came back. It is called
 by an event of an app made with `page_app`, or by its `opened`: the event
 runs when it happens, and the answer goes back to the part that asked,
-where it was placed; if that place has gone, the answer is dropped.
+where it was placed. If that place goes first (the page left, the field now
+another variant), a GET is cancelled at once, and another method's answer
+is dropped.
 
 ```ayu fragment
 fn load(c: Counter) -> Counter with Dom {

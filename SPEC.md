@@ -567,8 +567,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   Both check 16 bytes at a time, whatever the text's language, by John Keiser and
   Daniel Lemire's algorithm ([arXiv:2010.03090](https://arxiv.org/abs/2010.03090)):
   each byte and the one before it index three tables of 16, and what all three agree on
-  is wrong. It is the prelude's `raw_utf8(from, to)`, which accepts what Rust's
-  `str::from_utf8` accepts (`tests/bytes_scan.rs`).
+  is wrong. It is `raw_utf8(from, to)`, which the prelude and the standard packages
+  can call (`std/json` checks a string it skips with it), and which accepts what
+  Rust's `str::from_utf8` accepts (`tests/bytes_scan.rs`).
   A run of plain bytes is passed the same way: `raw_scan(from, x, y, lo, hi)`, which
   only the prelude and the standard packages can call (it is safe with any arguments,
   and kept out of programs so that it is no part of the language; `std/json` finds the

@@ -201,8 +201,18 @@ pub fn built(program: &Program) -> Result<String, CompileError> {
 /// The same after [`crate::perceus::optimize`], with the locals that are
 /// borrowed, and without `same as`, which is no part of a build.
 pub fn counted(program: &Program) -> Result<String, CompileError> {
+    counted_with(program, false)
+}
+
+/// [`counted`] with the regions a build puts in (`src/region.rs`).
+pub fn regioned(program: &Program) -> Result<String, CompileError> {
+    counted_with(program, true)
+}
+
+fn counted_with(program: &Program, regions: bool) -> Result<String, CompileError> {
     let mut typed = check_versioned(program, &[], Versions::default())?;
     let names = linked_names(program, &typed)?;
+    typed.regions = regions;
     crate::perceus::optimize(&mut typed);
     Ok(dump_linked(&typed, &names, true))
 }

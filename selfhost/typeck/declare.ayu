@@ -187,6 +187,9 @@ fn max_declared() -> Int = 32
 
 fn variables_from() -> Int = declared_from() + max_declared()
 
+// Whether capability `x` is a variable (`with e`), not one that is named.
+pub fn is_effect_variable(x: Int) -> Bool = x >= variables_from()
+
 // Where `type_names` keeps declared capability `key` (`Name`, `path.Name` or
 // `path:Name`): under a key no type can have.
 fn cap_key(key: String) -> String = "capability ${key}"

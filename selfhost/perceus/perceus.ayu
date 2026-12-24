@@ -8,13 +8,18 @@
 import "ir"
 import "typeck"
 
-pub fn optimize(p: ir.Program) -> ir.Program {
+pub fn optimize(p: ir.Program) -> ir.Program = optimize_with(p, false)
+
+// The same, with `regions` the regions of `regions.ayu` put in after what is
+// borrowed is known, as a build has them.
+pub fn optimize_with(p: ir.Program, regions: Bool) -> ir.Program {
   let words = ir.words_of(p.globals)
   let plain = ir.Program {
     globals: p.globals,
     funcs: p.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_body(f, f.locals, read_fields(f.body), f.needs.map(read_fields), f.promises.map(read_fields)) }),
   }
-  let lent = borrow(plain)
+  let borrowed = borrow(plain)
+  let lent = if regions { place_regions(borrowed) } else { borrowed }
   let params = lent.funcs.map(fn(f: ir.Fn) -> Array[Bool] { f.borrowed.take(f.params) })
   ir.Program { globals: p.globals, funcs: lent.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_moves(words, params, f) }) }
 }

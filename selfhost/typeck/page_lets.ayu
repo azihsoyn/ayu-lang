@@ -3,10 +3,8 @@
 // keeps them at the page's address and works out the next from the last,
 // by comparing the two values.
 //
-// Here so far are the lets that are worked out again where what they read
-// changes. One that follows a list by its changes (`Gen::plan_inc`), that
-// is read through a loop (`loop_as_ops`) or that sorts a list
-// (`fold_sorted`) stops with a `todo`.
+// A let that follows a list by its changes is planned in `page_follow.ayu`.
+// One that is read through a loop (`loop_as_ops`) stops with a `todo`.
 
 import "parser"
 
@@ -41,7 +39,7 @@ fn kept_state() -> String = "ayu_st"
 
 // What the code of the lets reads: the state, and what the program says of
 // its types (`updates::Gen`).
-struct LetGen {
+struct LetGen derives With {
   state: String
   state_type: String
   // The state's fields, by bit.
@@ -385,16 +383,6 @@ fn through_a_loop(items: List[parser.Item], value: parser.Expr) -> Bool = match 
   _ => false,
 }
 
-// Whether `Gen::plan_inc` may follow the let `e` by its changes.
-fn may_follow(e: parser.Expr) -> Bool = match plain_of(e).kind {
-  parser.EMethod(inner, "len", Nil) => match plain_of(inner).kind {
-    parser.EMethod(_, "filter", Cons(_, Nil)) => true,
-    _ => false,
-  },
-  parser.EMethod(_, m, _) => ["filter", "map", "any", "all", "fold", "sum_by", "window", "take"].contains(m),
-  _ => false,
-}
-
 // The code that keeps `f`'s lets, for a page of parts, with `prefix` before
 // the names of its functions.
 fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnDecl, prefix: String) -> Keeping {
@@ -448,43 +436,49 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
     Some(t) => t,
     None => return NotKept,
   }
-  for l in made_lets {
-    match plain_of(l.2).kind {
-      parser.EMethod(_, "sort_by", Cons(_, Nil)) => return NotYetKept("a let that sorts a list"),
-      _ => {},
-    }
-  }
+  let (folded, tail_f) = fold_sorted(made_lets, tail0)
   let taken = fn(name: String) -> Bool {
-    made_lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { rebinds(x.2, name) }) || rebinds(tail0, name)
+    folded.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { rebinds(x.2, name) }) || rebinds(tail_f, name)
   }
-  if made_lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { taken(x.0) }) || taken(state.name) {
+  if folded.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { taken(x.0) }) || taken(state.name) {
     return NotKept
   }
-  let renamed = made_lets.map(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> (String, Option[parser.TypeExpr], parser.Expr) { (x.0, x.1, var_renamed(x.2, state.name, st)) })
-  let tail1 = var_renamed(tail0, state.name, st)
+  let renamed = folded.map(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> (String, Option[parser.TypeExpr], parser.Expr) { (x.0, x.1, var_renamed(x.2, state.name, st)) })
+  let tail1 = var_renamed(tail_f, state.name, st)
   let g = read_lets(let_gen(items, state_type, fields), renamed)
   let types = g.let_types.unwrap_or([])
   if types.len() != renamed.len() {
     return NotKept
   }
-  if g.lets.any(fn(l: (String, Int, Int)) -> Bool { may_follow(g.holes.get(l.1).unwrap_or(tail1)) }) {
-    return NotYetKept("a let that follows a list by its changes")
-  }
-  // Nothing follows a list: each let is kept while what it reads is.
-  var slots: Array[(String, String)] = []
-  var i = 0
-  for l in g.lets {
-    slots = slots.push((l.0, types.get(i).unwrap_or("")))
-    i = i + 1
+  let (inc, planned) = plan_inc(Inc { g: g, plan: no_plan(), items: [], eq: eq_types(items), why: None }, tail1, types)
+  let (g2, plan, tail2) = match planned {
+    Some(p) => {
+      let done = rewrite_counts(inc.with_plan(p))
+      let runs = done.plan.pos_runs
+      let listed = done.plan.positional.map(fn(x: (String, String, String, Int)) -> String { x.0 }).filter(fn(n: String) -> Bool { !runs.contains(n) })
+      (done.g, done.plan, kept_reads(tail1, done.plan, listed))
+    },
+    // Nothing follows a list: each let is kept while what it reads is.
+    None => {
+      var slots: Array[(String, String)] = []
+      var kinds: Array[(String, LetKind)] = []
+      var i = 0
+      for l in inc.g.lets {
+        slots = slots.push((l.0, types.get(i).unwrap_or("")))
+        kinds = kinds.push((l.0, KOther(l.1)))
+        i = i + 1
+      }
+      (inc.g, no_plan().with_kinds(kinds).with_slots(slots), tail1)
+    },
   }
   var tys: Array[String] = [state_type]
   var pats: Array[String] = [st]
-  for s in slots {
+  for s in plan.slots {
     tys = tys.push(s.1)
     pats = pats.push(s.0)
   }
   let ty = balanced(tys)
-  let fns = again_fns(g, slots, ty, balanced(pats))
+  let fns = inc_fns(g2, plan, ty, balanced(pats))
   // The packages the types are of.
   var imports = ""
   for it in loaded {
@@ -503,16 +497,16 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
   let made = match parser.parse(src) {
     Ok(p) => p.items.map(fn(it: parser.Item) -> parser.Item {
       match it {
-        parser.FnItem(d) => parser.FnItem(with_body(d, fill(d.body, g.holes))),
+        parser.FnItem(d) => parser.FnItem(with_body(d, fill(d.body, g2.holes))),
         _ => it,
       }
     }),
     Err(_) => return NotKept,
   }
-  let tail = var_renamed(tail1, st, state.name)
+  let tail = var_renamed(tail2, st, state.name)
   var names: Array[String] = []
   var parts: Array[String] = ["_"]
-  for s in slots {
+  for s in plan.slots {
     let read = walked_any(tail, fn(x: parser.Expr) -> Bool {
       match x.kind {
         parser.EVar(v) => v == s.0,
@@ -524,46 +518,100 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
       names = names.push(s.0)
     }
   }
-  var facts: Array[String] = []
-  for s in slots {
-    if !s.0.starts_with("ayu_") {
-      facts = facts.push("{\"page\": ${json_text(page)}, \"name\": ${json_text(s.0)}, \"worked_out\": \"again\", \"why\": \"made of what is not a followed list\"}")
-    }
-  }
+  let facts = plan_facts(plan, page)
   Kept(KeptLets { fns: made, pat: balanced(parts), names: names.to_list(), tail: tail, facts: facts.to_list() })
 }
 
-// The functions that make what is kept of a value and step it to the next,
-// where each let is worked out again when what it reads changes
-// (`Gen::inc_fns` with no list followed).
-fn again_fns(g: LetGen, slots: Array[(String, String)], env_ty: String, pat: String) -> String {
-  let st = g.state
-  let again = "return ayu_env_make(${st})"
-  var make = ""
-  var step = ""
-  var olds: Array[String] = ["_"]
-  for l in g.lets {
-    let (name, hole, bits) = l
-    make = make + "let ${name} = ayu_hole(${hole})\n "
-    step = step + "let ${name} = if ayu_changed.bit_and(${bits}) == 0 { ayu_o_${name} } else { ayu_hole(${hole}) }\n "
-  }
-  for s in slots {
-    olds = olds.push("ayu_o_${s.0}")
-  }
-  let old = balanced(olds)
-  // What changed, from the two values: `ayu_given` is the old one.
-  var bits: Array[String] = []
-  var i = 0
-  for fd in g.fields {
-    let n = fd.0
-    let same = match type_text(fd.1) {
-      Some(t) if t == "String" || t == "Int" || t == "Bool" => "ayu_given.${n} == ${st}.${n}",
-      _ => "browser.g_same(ayu_given.${n}, ${st}.${n})",
+// The types that compare: the built-in ones, and the program's structs and
+// enums that derive `Eq`. A loop over one skips the elements equal to what
+// they were.
+fn eq_types(items: List[parser.Item]) -> Array[String] {
+  var out: Array[String] = ["Int", "Float", "Bool", "Char", "String"]
+  let eq = fn(ds: List[parser.Name]) -> Bool { ds.any(fn(d: parser.Name) -> Bool { d.text == "Eq" }) }
+  for it in items {
+    match it {
+      parser.StructItem(d) if d.generics.is_empty() && eq(d.derives) => {
+        out = out.push(d.name)
+      },
+      parser.EnumItem(d) if d.generics.is_empty() && eq(d.derives) => {
+        out = out.push(d.name)
+      },
+      _ => {},
     }
-    bits = bits.push("(if ${same} { 0 } else { ${1.shift_left(i)} })")
-    i = i + 1
   }
-  let seen = "let ayu_changed = ${bits.join(" + ")}\n "
-  let diffs = "let ayu_hints: Array[Array[Int]] = []\n "
-  "fn ayu_env_make(${st}: ${g.state_type}) -> ${env_ty} {\n ${make}${pat}\n}\nfn ayu_env_step(ayu_old: ${env_ty}, ${st}: ${g.state_type}, ayu_given: ${g.state_type}) -> ${env_ty} {\n let ${old} = ayu_old\n ${seen}if ayu_changed.bit_and(0) != 0 {\n ${again}\n }\n ${diffs}${step}${pat}\n}\n"
+  out
+}
+
+// How many of the expressions in `e`, as `walk_mut` goes, `holds` is true of.
+fn walk_count(e: parser.Expr, holds: fn(parser.Expr) -> Bool) -> Int = walk_children(e).fold(if holds(e) { 1 } else { 0 }, fn(n: Int, c: parser.Expr) -> Int { n + walk_count(c, holds) })
+
+// A let that sorts a list (`let sorted = hits.sort_by(c)`), which the other
+// lets and the page read only by `take`, `window` and `len()`, put where it
+// is read (`hits.sort_by(c).window(from, n)`, `hits.len()`), so that those
+// follow the list's changes (`updates::fold_sorted`).
+fn fold_sorted(lets0: Array[(String, Option[parser.TypeExpr], parser.Expr)], tail0: parser.Expr) -> (Array[(String, Option[parser.TypeExpr], parser.Expr)], parser.Expr) {
+  var lets = lets0
+  var tail = tail0
+  var i = 0
+  while i < lets.len() {
+    let (name, _, value) = lets.get(i).unwrap_or(("", None, tail))
+    let (list, sorted) = match plain_of(value).kind {
+      parser.EMethod(recv, "sort_by", Cons(_, Nil)) => (recv, value),
+      _ => {
+        i = i + 1
+        continue
+      },
+    }
+    let is_name = fn(e: parser.Expr) -> Bool { is_var_of(e, name) }
+    let any_read = fn(x: parser.Expr) -> Bool {
+      match x.kind {
+        parser.EVar(v) => v == name,
+        _ => false,
+      }
+    }
+    let by_three = fn(x: parser.Expr) -> Bool {
+      match x.kind {
+        parser.EMethod(recv, "take", Cons(_, Nil)) => is_name(recv),
+        parser.EMethod(recv, "window", Cons(_, Cons(_, Nil))) => is_name(recv),
+        parser.EMethod(recv, "len", Nil) => is_name(recv),
+        _ => false,
+      }
+    }
+    var all = walk_count(tail, any_read)
+    var by = walk_count(tail, by_three)
+    var shadowed = rebinds(tail, name)
+    var j = i + 1
+    while j < lets.len() {
+      let v = lets.get(j).map(fn(l: (String, Option[parser.TypeExpr], parser.Expr)) -> parser.Expr { l.2 }).unwrap_or(tail)
+      all = all + walk_count(v, any_read)
+      by = by + walk_count(v, by_three)
+      shadowed = shadowed || rebinds(v, name)
+      j = j + 1
+    }
+    if all == 0 || all != by || shadowed {
+      i = i + 1
+      continue
+    }
+    let put = fn(e: parser.Expr) -> parser.Expr {
+      walk_map(e, fn(x: parser.Expr) -> parser.Expr {
+        match x.kind {
+          parser.EMethod(recv, m, args) if is_name(recv) => at(parser.EMethod(if m == "len" { list } else { sorted }, m, args), x.span),
+          _ => x,
+        }
+      })
+    }
+    var rest: Array[(String, Option[parser.TypeExpr], parser.Expr)] = []
+    var k = 0
+    for l in lets {
+      if k < i {
+        rest = rest.push(l)
+      } else if k > i {
+        rest = rest.push((l.0, l.1, put(l.2)))
+      }
+      k = k + 1
+    }
+    lets = rest
+    tail = put(tail)
+  }
+  (lets, tail)
 }

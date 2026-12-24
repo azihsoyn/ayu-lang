@@ -194,6 +194,80 @@ fn view(m: M) -> html.Html[M] {
 }
 
 pub fn main() -> browser.App[M] with Dom = browser.page_app(M { n: 0 }, view, fn(a, _) { a })"#,
+        // Each way a let follows a list: a filter kept with its places for a
+        // `$for`, its count, `map`, `any`, `all`, `sum_by`, folds that add and
+        // keep the greatest, `sort_by(c).take(k)`, `sort_by(c).window(from, n)`,
+        // a window of a filter, and a let that reads the list whole.
+        r#"import "std/browser"
+import "std/html"
+
+struct Row derives Eq, With { id: Int, score: Int, done: Bool }
+
+struct M derives With { rows: Array[Row], from: Int, k: Int }
+
+fn view(m: M) -> html.Html[M] {
+  let open = m.rows.filter(fn(r: Row) -> Bool { !r.done })
+  let left = m.rows.filter(fn(r: Row) -> Bool { r.done }).len()
+  let scores = m.rows.map(fn(r: Row) -> Int { r.score })
+  let any_done = m.rows.any(fn(r: Row) -> Bool { r.done })
+  let all_done = m.rows.all(fn(r: Row) -> Bool { r.done })
+  let by_done: Array[Int] = m.rows.sum_by(2, fn(r: Row) -> Int { if r.done { 1 } else { 0 } }, fn(r: Row) -> Int { r.score })
+  let total: Int = m.rows.fold(0, fn(a: Int, r: Row) -> Int { a + r.score })
+  let best: Int = m.rows.fold(0, fn(a: Int, r: Row) -> Int { if r.score > a { r.score } else { a } })
+  let top: Array[Row] = m.rows.sort_by(fn(a: Row, b: Row) -> Int { b.score - a.score }).take(m.k)
+  let page: Array[Row] = m.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }).window(m.from, 3)
+  let shown: Array[Row] = open.window(m.from, 2)
+  let all_rows: Array[Row] = m.rows.reverse()
+  <div>
+    <p>${left} ${scores.len()} ${if any_done { 1 } else { 0 }} ${if all_done { 1 } else { 0 }} ${by_done.len()} ${total} ${best} ${top.len()} ${page.len()} ${shown.len()} ${all_rows.len()}</p>
+    <ul>$for r in open key r.id { <li>${r.score}</li> }</ul>
+    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), score: 3, done: false }))}>add</button>
+    <button onclick=${m.with_from(m.from + 1)}>next</button>
+  </div>
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { rows: [], from: 0, k: 2 }, view, fn(a, _) { a })"#,
+        // A filter only a window reads, kept in runs; a sorted let put where it
+        // is read; a filter read whole, worked out once and shared.
+        r#"import "std/browser"
+import "std/html"
+
+struct Row derives Eq, With { id: Int, score: Int }
+
+struct M derives With { rows: Array[Row], from: Int }
+
+fn view(m: M) -> html.Html[M] {
+  let hits = m.rows.filter(fn(r: Row) -> Bool { r.score > 2 })
+  let sorted = m.rows.sort_by(fn(a: Row, b: Row) -> Int { b.score - a.score })
+  let first: Array[Row] = sorted.take(2)
+  let n: Int = sorted.len()
+  let w: Array[Row] = hits.window(m.from, 2)
+  let both: Array[Row] = hits.concat(hits)
+  <div>
+    <p>${first.len()} ${n} ${w.len()} ${both.len()}</p>
+    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), score: 3 }))}>add</button>
+    <button onclick=${m.with_from(m.from + 1)}>next</button>
+  </div>
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { rows: [], from: 0 }, view, fn(a, _) { a })"#,
+        // Elements without `Eq`: the filter is worked out again.
+        r#"import "std/browser"
+import "std/html"
+
+struct Row derives With { id: Int, score: Int }
+
+struct M derives With { rows: Array[Row], n: Int }
+
+fn view(m: M) -> html.Html[M] {
+  let big = m.rows.filter(fn(r: Row) -> Bool { r.score > m.n })
+  <div>
+    <p>${big.len()}</p>
+    <button onclick=${m.with_n(m.n + 1)}>more</button>
+  </div>
+}
+
+pub fn main() -> browser.App[M] with Dom = browser.page_app(M { rows: [], n: 0 }, view, fn(a, _) { a })"#,
         // `$if`, events that ask the browser to act, and an `opened` that reads its address.
         r#"import "std/browser"
 import "std/html"

@@ -182,11 +182,23 @@
 /// all 10 are in use")`: a task that holds every connection and asks for one more (a
 /// statement on the pool inside `pool.transaction`, with a pool of one) would wait for
 /// itself. A connection that the server closed while it lay idle (a failover, a restart,
-/// a proxy's idle timeout) is found when the next statement is prepared on it, which
-/// runs nothing: it is dropped and the statement goes to another connection, so no call
-/// fails for it. A statement that may have run is never run again, since it could change
+/// a proxy's idle timeout) is found before the next statement is run on it: it is dropped
+/// and the statement goes to another connection. Only one that closed within a second of its
+/// last use is found by a statement that was prepared on it before, whose call is `Lost`.
+/// A statement that may have run is never run again, since it could change
 /// the rows twice: if the connection is lost while it runs, or in a transaction, the call
 /// is `Lost`, and the connection is not used again.
+/// - **A statement is prepared once on a connection**, which keeps the last 100, so to run
+/// it again is one round trip and not two. It is by the statement's text, in which values
+/// are not, and nothing is written for it. `.statement_cache(n)` of the pool says another
+/// number, and 0 none. A proxy that gives each statement another connection has to know
+/// prepared statements, with either (PgBouncer 1.21, with `max_prepared_statements`). Where a table's columns change while the program runs, a statement that no
+/// longer fits is prepared again, and run again if it took no effect; in a transaction its
+/// error fails that. The types of its parameters are those of when it was prepared, for at
+/// most 5 minutes: a migration that gives a column a type that reads the same text as
+/// something else (`timestamp` to `timestamptz`) is followed by a restart of the program.
+/// After five runs, Postgres may use one plan for all values: where that is a bad one,
+/// `alter role ... set plan_cache_mode = force_custom_plan`.
 /// - **After `Lost`, whether the statement took effect is not known**: the database may
 /// have run it, and only its answer was lost. So it is not `Connect`, after which a
 /// statement may be run again. What to do is the program's to say: read whether the row is
@@ -1005,6 +1017,7 @@ pub opaque struct Options[D] {
   connect_ms: Int
   statement_ms: Int
   rows: Int
+  statements: Int
   // PEM: the authorities TLS trusts instead of the public ones; "" for those.
   trust: String
 }
@@ -1025,7 +1038,7 @@ pub fn pool_of[D](url: Secret[String]) -> Options[D] = pool_of_with(host(), url)
 
 /// `db.pool_with`, for the database that the type `D` marks. (For `derives
 /// Database`.)
-pub fn pool_of_with[D](driver: Driver, url: Secret[String]) -> Options[D] = Options { driver: driver, url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, trust: "" }
+pub fn pool_of_with[D](driver: Driver, url: Secret[String]) -> Options[D] = Options { driver: driver, url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, statements: 100, trust: "" }
 
 /// A pool for the database at `url`, as `db.pool(url).open()`.
 pub fn open(url: Secret[String]) -> Result[Pool[Main], Error] with Db = pool(url).open()
@@ -1039,28 +1052,33 @@ pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connec
 impl[D] Options[D] {
   /// How many connections the pool may hold at once: 10.
   pub fn max_connections(self, n: Int where n > 0) -> Options[D]
-    = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+    = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, statements: self.statements, trust: self.trust }
 
   /// How long connecting may take: 5 seconds. At least a millisecond.
   pub fn connect_timeout(self, d: Duration where d.as_ms() > 0) -> Options[D]
-    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: d.as_ms(), statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: d.as_ms(), statement_ms: self.statement_ms, rows: self.rows, statements: self.statements, trust: self.trust }
 
   /// How long a statement may take: 30 seconds. There is no statement
   /// without a limit. At least a millisecond.
   pub fn statement_timeout(self, d: Duration where d.as_ms() > 0) -> Options[D]
-    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: d.as_ms(), rows: self.rows, trust: self.trust }
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: d.as_ms(), rows: self.rows, statements: self.statements, trust: self.trust }
 
   /// How many rows a statement may give: 10000. More is an error, not a
   /// program out of memory.
   pub fn max_rows(self, n: Int where n > 0) -> Options[D]
-    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, statements: self.statements, trust: self.trust }
+
+  /// How many prepared statements each connection keeps, to run one again without
+  /// preparing it again: 100. With 0 each is prepared every time.
+  pub fn statement_cache(self, n: Int where n >= 0) -> Options[D]
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, statements: n, trust: self.trust }
 
   /// For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
   /// certificate authorities in `pem` (PEM certificates) instead of the
   /// public ones the runner carries, for a database whose certificate a
   /// private authority issued (a cloud's own, or a test's). Given again, it
   /// trusts those too.
-  pub fn trust(self, pem: String) -> Options[D] = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust + pem + "\n" }
+  pub fn trust(self, pem: String) -> Options[D] = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, statements: self.statements, trust: self.trust + pem + "\n" }
 
   /// Whether the database answers: one connection, opened, asked `select 1`
   /// and closed, within the options' timeouts.
@@ -1076,7 +1094,7 @@ impl[D] Options[D] {
 
   /// Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool[D], Error] with Db {
-    let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout: Duration.ms(self.connect_ms), statement_timeout: Duration.ms(self.statement_ms), max_rows: self.rows, trust: self.trust })?
+    let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout: Duration.ms(self.connect_ms), statement_timeout: Duration.ms(self.statement_ms), max_rows: self.rows, statement_cache: self.statements, trust: self.trust })?
     Ok(Pool { to: to })
   }
 }
@@ -1104,6 +1122,9 @@ pub struct Settings {
   connect_timeout: Duration
   statement_timeout: Duration
   max_rows: Int
+  // How many prepared statements a connection keeps; 0 is none. A driver that
+  // prepares none has nothing to keep.
+  statement_cache: Int
   // PEM: the authorities TLS trusts instead of the public ones (`.trust`);
   // "" for the public ones.
   trust: String
@@ -1142,7 +1163,7 @@ pub struct Transaction {
 fn host() -> Driver = Driver { open: host_open }
 
 fn host_open(url: Secret[String], s: Settings) -> Result[Connections, Error] with Db {
-  let options = "{\"pool_size\":${s.max_connections},\"connect_timeout_ms\":${s.connect_timeout.as_ms()},\"statement_timeout_ms\":${s.statement_timeout.as_ms()},\"max_rows\":${s.max_rows}${trusted(s.trust)}}"
+  let options = "{\"pool_size\":${s.max_connections},\"connect_timeout_ms\":${s.connect_timeout.as_ms()},\"statement_timeout_ms\":${s.statement_timeout.as_ms()},\"max_rows\":${s.max_rows},\"statement_cache\":${s.statement_cache}${trusted(s.trust)}}"
   let handle = db_open(url.expose(), options)
   if handle < 0 {
     return Err(failed(db_take(-1 - handle)))

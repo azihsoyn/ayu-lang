@@ -811,3 +811,169 @@
 15	(cast(null as jsonb) || cast(null as jsonb))	jsonb
 15	cast(null as inet) << cast(null as inet)	bool
 15	cast(null as inet) <<= cast(null as inet)	bool
+15	(cast(null as float8) + cast(null as float8))	float8
+15	(cast(null as float8) - cast(null as float8))	float8
+15	(cast(null as float8) * cast(null as float8))	float8
+15	(cast(null as int8) + cast(null as int8))	int8
+15	(cast(null as int8) - cast(null as int8))	int8
+15	(cast(null as int8) * cast(null as int8))	int8
+15	(cast(null as point) + cast(null as point))	point
+15	(cast(null as point) - cast(null as point))	point
+15	(cast(null as point) * cast(null as point))	point
+15	(cast(null as path) + cast(null as path))	path
+15	(cast(null as money) + cast(null as money))	money
+15	(cast(null as money) - cast(null as money))	money
+15	(cast(null as interval) + cast(null as interval))	interval
+15	(cast(null as interval) - cast(null as interval))	interval
+15	(cast(null as numeric) + cast(null as numeric))	numeric
+15	(cast(null as numeric) - cast(null as numeric))	numeric
+15	(cast(null as numeric) * cast(null as numeric))	numeric
+15	cast(cast(null as bool) as bool)	bool
+15	cast(cast(null as bool) as int4)	int4
+15	cast(cast(null as bool) as text)	text
+15	cast(cast(null as int8) as int2)	int2
+15	cast(cast(null as int8) as int4)	int4
+15	cast(cast(null as int8) as int8)	int8
+15	cast(cast(null as int8) as float4)	float4
+15	cast(cast(null as int8) as float8)	float8
+15	cast(cast(null as int8) as numeric)	numeric
+15	cast(cast(null as int8) as text)	text
+18	cast(cast(null as int8) as bytea)	bytea
+15	cast(cast(null as int8) as regconfig)	regconfig
+15	cast(cast(null as int8) as money)	money
+15	cast(cast(null as float8) as int2)	int2
+15	cast(cast(null as float8) as int4)	int4
+15	cast(cast(null as float8) as int8)	int8
+15	cast(cast(null as float8) as float4)	float4
+15	cast(cast(null as float8) as float8)	float8
+15	cast(cast(null as float8) as numeric)	numeric
+15	cast(cast(null as float8) as text)	text
+15	cast(cast(null as numeric) as int2)	int2
+15	cast(cast(null as numeric) as int4)	int4
+15	cast(cast(null as numeric) as int8)	int8
+15	cast(cast(null as numeric) as float4)	float4
+15	cast(cast(null as numeric) as float8)	float8
+15	cast(cast(null as numeric) as numeric)	numeric
+15	cast(cast(null as numeric) as text)	text
+15	cast(cast(null as numeric) as money)	money
+15	cast(cast(null as text) as bool)	bool
+15	cast(cast(null as text) as int2)	int2
+15	cast(cast(null as text) as int4)	int4
+15	cast(cast(null as text) as int8)	int8
+15	cast(cast(null as text) as float4)	float4
+15	cast(cast(null as text) as float8)	float8
+15	cast(cast(null as text) as numeric)	numeric
+15	cast(cast(null as text) as text)	text
+15	cast(cast(null as text) as bytea)	bytea
+15	cast(cast(null as text) as uuid)	uuid
+15	cast(cast(null as text) as date)	date
+15	cast(cast(null as text) as timestamp)	timestamp
+15	cast(cast(null as text) as timestamptz)	timestamptz
+15	cast(cast(null as text) as json)	json
+15	cast(cast(null as text) as jsonb)	jsonb
+15	cast(cast(null as text) as interval)	interval
+15	cast(cast(null as text) as time)	time
+15	cast(cast(null as text) as tsvector)	tsvector
+15	cast(cast(null as text) as tsquery)	tsquery
+15	cast(cast(null as text) as regconfig)	regconfig
+15	cast(cast(null as text) as xml)	xml
+15	cast(cast(null as text) as inet)	inet
+15	cast(cast(null as text) as cidr)	cidr
+15	cast(cast(null as text) as jsonpath)	jsonpath
+15	cast(cast(null as text) as macaddr)	macaddr
+15	cast(cast(null as text) as point)	point
+15	cast(cast(null as text) as box)	box
+15	cast(cast(null as text) as circle)	circle
+15	cast(cast(null as text) as path)	path
+15	cast(cast(null as text) as lseg)	lseg
+15	cast(cast(null as text) as line)	line
+15	cast(cast(null as text) as polygon)	polygon
+15	cast(cast(null as text) as money)	money
+18	cast(cast(null as bytea) as int2)	int2
+18	cast(cast(null as bytea) as int4)	int4
+18	cast(cast(null as bytea) as int8)	int8
+15	cast(cast(null as bytea) as text)	text
+15	cast(cast(null as bytea) as bytea)	bytea
+15	cast(cast(null as uuid) as text)	text
+15	cast(cast(null as uuid) as uuid)	uuid
+15	cast(cast(null as date) as text)	text
+15	cast(cast(null as date) as date)	date
+15	cast(cast(null as date) as timestamp)	timestamp
+15	cast(cast(null as date) as timestamptz)	timestamptz
+15	cast(cast(null as timestamp) as text)	text
+15	cast(cast(null as timestamp) as date)	date
+15	cast(cast(null as timestamp) as timestamp)	timestamp
+15	cast(cast(null as timestamp) as timestamptz)	timestamptz
+15	cast(cast(null as timestamp) as time)	time
+15	cast(cast(null as timestamptz) as text)	text
+15	cast(cast(null as timestamptz) as date)	date
+15	cast(cast(null as timestamptz) as timestamp)	timestamp
+15	cast(cast(null as timestamptz) as timestamptz)	timestamptz
+15	cast(cast(null as timestamptz) as time)	time
+15	cast(cast(null as jsonb) as bool)	bool
+15	cast(cast(null as jsonb) as int2)	int2
+15	cast(cast(null as jsonb) as int4)	int4
+15	cast(cast(null as jsonb) as int8)	int8
+15	cast(cast(null as jsonb) as float4)	float4
+15	cast(cast(null as jsonb) as float8)	float8
+15	cast(cast(null as jsonb) as numeric)	numeric
+15	cast(cast(null as jsonb) as text)	text
+15	cast(cast(null as jsonb) as json)	json
+15	cast(cast(null as jsonb) as jsonb)	jsonb
+15	cast(cast(null as interval) as text)	text
+15	cast(cast(null as interval) as interval)	interval
+15	cast(cast(null as interval) as time)	time
+15	cast(cast(null as time) as text)	text
+15	cast(cast(null as time) as interval)	interval
+15	cast(cast(null as time) as time)	time
+15	cast(cast(null as tsvector) as text)	text
+15	cast(cast(null as tsvector) as tsvector)	tsvector
+15	cast(cast(null as tsquery) as text)	text
+15	cast(cast(null as tsquery) as tsquery)	tsquery
+15	cast(cast(null as regconfig) as int4)	int4
+15	cast(cast(null as regconfig) as int8)	int8
+15	cast(cast(null as regconfig) as text)	text
+15	cast(cast(null as regconfig) as regconfig)	regconfig
+15	cast(cast(null as xml) as text)	text
+15	cast(cast(null as xml) as xml)	xml
+15	cast(cast(null as inet) as text)	text
+15	cast(cast(null as inet) as inet)	inet
+15	cast(cast(null as inet) as cidr)	cidr
+15	cast(cast(null as cidr) as text)	text
+15	cast(cast(null as cidr) as inet)	inet
+15	cast(cast(null as cidr) as cidr)	cidr
+15	cast(cast(null as jsonpath) as text)	text
+15	cast(cast(null as jsonpath) as jsonpath)	jsonpath
+15	cast(cast(null as macaddr) as text)	text
+15	cast(cast(null as macaddr) as macaddr)	macaddr
+15	cast(cast(null as point) as text)	text
+15	cast(cast(null as point) as point)	point
+15	cast(cast(null as point) as box)	box
+15	cast(cast(null as box) as text)	text
+15	cast(cast(null as box) as point)	point
+15	cast(cast(null as box) as box)	box
+15	cast(cast(null as box) as circle)	circle
+15	cast(cast(null as box) as lseg)	lseg
+15	cast(cast(null as box) as polygon)	polygon
+15	cast(cast(null as circle) as text)	text
+15	cast(cast(null as circle) as point)	point
+15	cast(cast(null as circle) as box)	box
+15	cast(cast(null as circle) as circle)	circle
+15	cast(cast(null as circle) as polygon)	polygon
+15	cast(cast(null as path) as text)	text
+15	cast(cast(null as path) as path)	path
+15	cast(cast(null as path) as polygon)	polygon
+15	cast(cast(null as lseg) as text)	text
+15	cast(cast(null as lseg) as point)	point
+15	cast(cast(null as lseg) as lseg)	lseg
+15	cast(cast(null as line) as text)	text
+15	cast(cast(null as line) as line)	line
+15	cast(cast(null as polygon) as text)	text
+15	cast(cast(null as polygon) as point)	point
+15	cast(cast(null as polygon) as box)	box
+15	cast(cast(null as polygon) as circle)	circle
+15	cast(cast(null as polygon) as path)	path
+15	cast(cast(null as polygon) as polygon)	polygon
+15	cast(cast(null as money) as numeric)	numeric
+15	cast(cast(null as money) as text)	text
+15	cast(cast(null as money) as money)	money

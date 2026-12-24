@@ -34,7 +34,7 @@ struct Dbs {
 struct Tx {
     pool: Arc<Pool>,
     /// Taken out while a statement runs, so the table's lock is not held.
-    client: Option<Client>,
+    client: Option<Conn>,
     /// The task that began it: when the task ends, a transaction it left
     /// open rolls back ([`end_task`]). The runtime names its tasks: under
     /// greent, a task is not an OS thread of its own.
@@ -63,6 +63,8 @@ struct Pool {
     tls: Option<MakeTls>,
     size: usize,
     max_rows: usize,
+    /// How many prepared statements each connection keeps; 0 is none.
+    statements: usize,
     /// How long a call waits for a connection when all are in use (the
     /// connect timeout); `None` is without limit.
     wait: Option<Duration>,
@@ -72,10 +74,193 @@ struct Pool {
 
 #[derive(Default)]
 struct PoolState {
-    idle: Vec<Client>,
+    idle: Vec<Conn>,
     /// Connections that exist, idle or in use.
     open: usize,
     closed: bool,
+}
+
+/// A connection, with the statements prepared on it: one that is run again is
+/// not prepared again, which saves a round trip and the server's reading of it.
+struct Conn {
+    client: Client,
+    kept: Kept,
+    /// When it last answered; `None` where that says nothing any more, since
+    /// another connection of the pool was found closed.
+    answered: Option<Instant>,
+}
+
+/// How long after its last answer a connection is taken to be open still. One
+/// that lay idle for longer is asked first, before a statement is run that was
+/// prepared before: were it closed, the statement would be lost, and whether it
+/// ran not known. (Preparing a statement, or `BEGIN`, finds it out by itself.)
+const STILL_OPEN: Duration = Duration::from_secs(1);
+
+/// How long a prepared statement is kept. The server prepares one again when
+/// its tables change, but keeps the types its parameters had: after a column
+/// goes from `timestamp` to `timestamptz`, its value would be read as before,
+/// and nothing fails. So such a one is not used for longer than this.
+const KEPT_FOR: Duration = Duration::from_secs(300);
+
+/// The longest statement that is kept, in bytes: an `insert` of many rows is
+/// seldom run again with as many, and the server and the host both hold it.
+const KEPT_LEN: usize = 16 * 1024;
+
+/// The statements prepared on one connection, by their text: at most `max`,
+/// the one used least recently making room.
+struct Kept {
+    max: usize,
+    uses: u64,
+    of: HashMap<String, KeptOne>,
+}
+
+struct KeptOne {
+    statement: postgres::Statement,
+    since: Instant,
+    used: u64,
+}
+
+impl Kept {
+    fn new(max: usize) -> Kept {
+        Kept {
+            max,
+            uses: 0,
+            of: HashMap::new(),
+        }
+    }
+
+    fn get(&mut self, sql: &str) -> Option<postgres::Statement> {
+        if self
+            .of
+            .get(sql)
+            .is_some_and(|k| k.since.elapsed() >= KEPT_FOR)
+        {
+            self.of.remove(sql);
+        }
+        self.uses += 1;
+        let one = self.of.get_mut(sql)?;
+        one.used = self.uses;
+        Some(one.statement.clone())
+    }
+
+    fn put(&mut self, sql: &str, statement: &postgres::Statement) {
+        if self.max == 0 || sql.len() > KEPT_LEN {
+            return;
+        }
+        if self.of.len() >= self.max && !self.of.contains_key(sql) {
+            let oldest = self.of.iter().min_by_key(|(_, k)| k.used);
+            if let Some(oldest) = oldest.map(|(sql, _)| sql.clone()) {
+                // The driver closes it on the server once nothing holds it.
+                self.of.remove(&oldest);
+            }
+        }
+        self.uses += 1;
+        self.of.insert(
+            sql.to_string(),
+            KeptOne {
+                statement: statement.clone(),
+                since: Instant::now(),
+                used: self.uses,
+            },
+        );
+    }
+}
+
+/// Whether two statements of one text have the same parameters and columns.
+fn same_types(a: &postgres::Statement, b: &postgres::Statement) -> bool {
+    a.params() == b.params()
+        && a.columns().len() == b.columns().len()
+        && a.columns()
+            .iter()
+            .zip(b.columns())
+            .all(|(a, b)| a.name() == b.name() && a.type_() == b.type_())
+}
+
+impl Conn {
+    fn new(client: Client, statements: usize) -> Conn {
+        Conn {
+            client,
+            kept: Kept::new(statements),
+            answered: Some(Instant::now()),
+        }
+    }
+
+    /// `sql`, prepared, and whether it was before.
+    fn ready(&mut self, sql: &str) -> DbResult<(postgres::Statement, bool)> {
+        if let Some(statement) = self.kept.get(sql) {
+            if self.answered.is_none_or(|at| at.elapsed() >= STILL_OPEN) {
+                self.client
+                    .batch_execute("")
+                    .map_err(DbError::before_it_ran)?;
+                self.answered = Some(Instant::now());
+            }
+            return Ok((statement, true));
+        }
+        Ok((self.prepare(sql)?, false))
+    }
+
+    fn prepare(&mut self, sql: &str) -> DbResult<postgres::Statement> {
+        let statement = self.client.prepare(sql).map_err(DbError::before_it_ran)?;
+        self.kept.put(sql, &statement);
+        Ok(statement)
+    }
+
+    /// Runs `f` with `sql` prepared. Where it was prepared before (`kept`) and
+    /// the tables have changed since, it is prepared again, and run again if
+    /// nothing of it can have stayed: the server refused it before it ran, or
+    /// it failed, outside a transaction (`alone`), and reads differently now.
+    fn run<T>(
+        &mut self,
+        sql: &str,
+        (statement, kept): (postgres::Statement, bool),
+        alone: bool,
+        f: impl Fn(&mut Client, &postgres::Statement) -> DbResult<T>,
+    ) -> DbResult<T> {
+        let error = match f(&mut self.client, &statement) {
+            Err(e) if kept && e.stale != Stale::No => e,
+            r => return r,
+        };
+        if error.stale == Stale::Refused {
+            // What made this one stale did so for others too.
+            self.kept.of.clear();
+        } else {
+            self.kept.of.remove(sql);
+        }
+        // A transaction that a statement failed takes no other. A procedure
+        // may have committed a part of what it did.
+        if !alone || is_call(sql) {
+            return Err(error);
+        }
+        match self.prepare(sql) {
+            Ok(now) if error.stale == Stale::Refused || !same_types(&statement, &now) => {
+                f(&mut self.client, &now)
+            }
+            Err(e) if e.broken => Err(e),
+            _ => Err(error),
+        }
+    }
+}
+
+/// Whether `sql` may be a `call`: it is, or it begins with a comment.
+fn is_call(sql: &str) -> bool {
+    let sql = sql.trim_start();
+    sql.starts_with("--")
+        || sql.starts_with("/*")
+        || sql
+            .get(..4)
+            .is_some_and(|word| word.eq_ignore_ascii_case("call"))
+}
+
+/// What an error says of a statement that was prepared some time before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stale {
+    /// Nothing: it would have failed as well if prepared now.
+    No,
+    /// It may be that a table changed since: a value or a name does not fit.
+    Perhaps,
+    /// The server refused to run it, as it gives other columns now, or as the
+    /// server does not have it (after a `discard all`).
+    Refused,
 }
 
 /// An error, as the JSON text the guest receives.
@@ -93,6 +278,8 @@ pub struct DbError {
     /// A statement before it failed the transaction it is in (`25P02`), so
     /// the server refused this one.
     after_failure: bool,
+    /// What it says of a statement prepared before.
+    stale: Stale,
 }
 
 impl DbError {
@@ -106,6 +293,7 @@ impl DbError {
             broken: false,
             unsent: false,
             after_failure: false,
+            stale: Stale::No,
         }
     }
 
@@ -162,6 +350,15 @@ impl DbError {
             broken: code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03"),
             unsent: false,
             after_failure: code == "25P02",
+            stale: match code {
+                // "cached plan must not change result type", told from what
+                // else has the code by who says it, as its words are in the
+                // server's language.
+                "0A000" if db.routine() == Some("RevalidateCachedQuery") => Stale::Refused,
+                "26000" => Stale::Refused,
+                _ if code.starts_with("22") || code.starts_with("42") => Stale::Perhaps,
+                _ => Stale::No,
+            },
         }
     }
 
@@ -184,7 +381,8 @@ type DbResult<T> = Result<T, DbError>;
 /// URL or password is an error here. Options (JSON, each optional):
 /// `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
 /// (30000), `max_rows` (10000), each a whole number of at least 1 (0 has no
-/// meaning: not "none", not "zero"), and `trust` (PEM: the
+/// meaning: not "none", not "zero"), `statement_cache` (100: how many prepared
+/// statements each connection keeps, where 0 is none), and `trust` (PEM: the
 /// authorities TLS trusts instead of the public ones). With `[net]`
 /// (`peers`), a host it does not list is refused before connecting.
 pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> DbResult<i64> {
@@ -207,6 +405,16 @@ pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> Db
     let connect_timeout = number("connect_timeout_ms", 5000.0)?;
     let statement_timeout = number("statement_timeout_ms", 30000.0)?;
     let max_rows = number("max_rows", 10000.0)? as usize;
+    let statements = match opts.get("statement_cache") {
+        Some(Value::Num(0.0)) => 0,
+        Some(Value::Num(n)) if *n < 0.0 || n.fract() != 0.0 => {
+            return Err(DbError::new(
+                "options",
+                "statement_cache must be a whole number, and not negative",
+            ));
+        }
+        _ => number("statement_cache", 100.0)? as usize,
+    };
     let trust = match opts.get("trust") {
         None | Some(Value::Null) => "",
         Some(Value::Str(s)) => s.as_str(),
@@ -240,12 +448,13 @@ pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> Db
     };
     config.connect_timeout(Duration::from_millis(connect_timeout));
     config.options(&format!("-c statement_timeout={statement_timeout}"));
-    let first = connect(&config, &tls)?;
+    let first = Conn::new(connect(&config, &tls)?, statements);
     let pool = Pool {
         config,
         tls,
         size,
         max_rows,
+        statements,
         wait: (connect_timeout > 0).then(|| Duration::from_millis(connect_timeout)),
         state: Mutex::new(PoolState {
             idle: vec![first],
@@ -401,7 +610,7 @@ impl Pool {
     /// or the next one given back. A cancelled task stops waiting, and a
     /// wait longer than the connect timeout is an error: a task that holds
     /// every connection and asks for one more would wait for itself.
-    fn take(&self, cancelled: Cancelled) -> DbResult<Client> {
+    fn take(&self, cancelled: Cancelled) -> DbResult<Conn> {
         let until = self.wait.map(|w| Instant::now() + w);
         let mut state = self.state.lock().unwrap();
         loop {
@@ -412,7 +621,7 @@ impl Pool {
                 return Err(DbError::cancelled());
             }
             if let Some(c) = state.idle.pop() {
-                if !c.is_closed() {
+                if !c.client.is_closed() {
                     return Ok(c);
                 }
                 state.open -= 1;
@@ -421,10 +630,12 @@ impl Pool {
             if state.open < self.size {
                 state.open += 1;
                 drop(state);
-                return connect(&self.config, &self.tls).inspect_err(|_| {
-                    self.state.lock().unwrap().open -= 1;
-                    self.freed.notify_one();
-                });
+                return connect(&self.config, &self.tls)
+                    .map(|c| Conn::new(c, self.statements))
+                    .inspect_err(|_| {
+                        self.state.lock().unwrap().open -= 1;
+                        self.freed.notify_one();
+                    });
             }
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
             if left.is_some_and(|l| l.is_zero()) {
@@ -452,11 +663,12 @@ impl Pool {
 
     /// Gives a connection back; a broken one, or one of a closed pool, is
     /// dropped.
-    fn give(&self, c: Client) {
+    fn give(&self, mut c: Conn) {
         let mut state = self.state.lock().unwrap();
-        if state.closed || c.is_closed() {
+        if state.closed || c.client.is_closed() {
             state.open -= 1;
         } else {
+            c.answered = Some(Instant::now());
             state.idle.push(c);
         }
         drop(state);
@@ -471,8 +683,8 @@ impl Pool {
     fn take_ready<P>(
         &self,
         cancelled: Cancelled,
-        first: impl Fn(&mut Client) -> DbResult<P>,
-    ) -> DbResult<(Client, P)> {
+        first: impl Fn(&mut Conn) -> DbResult<P>,
+    ) -> DbResult<(Conn, P)> {
         let mut dropped = 0;
         loop {
             let mut c = self.take(cancelled)?;
@@ -495,10 +707,16 @@ impl Pool {
     }
 
     /// Drops a connection that cannot be used again, so that the next call
-    /// opens a new one in its place.
-    fn discard(&self, c: Client) {
+    /// opens a new one in its place. What closed it (a restart, a failover) may
+    /// have closed the idle ones, so each is asked before it is relied on.
+    fn discard(&self, c: Conn) {
         drop(c);
-        self.state.lock().unwrap().open -= 1;
+        let mut state = self.state.lock().unwrap();
+        state.open -= 1;
+        for idle in &mut state.idle {
+            idle.answered = None;
+        }
+        drop(state);
         self.freed.notify_one();
     }
 }
@@ -510,15 +728,14 @@ fn with_client<T>(
     h: i64,
     cancelled: Cancelled,
     sql: &str,
-    f: impl FnOnce(&mut Client, &postgres::Statement, &Pool) -> DbResult<T>,
+    f: impl Fn(&mut Client, &postgres::Statement, &Pool) -> DbResult<T>,
 ) -> DbResult<T> {
-    let prepare = |c: &mut Client| c.prepare(sql).map_err(DbError::before_it_ran);
     if cancelled.is_some_and(|c| c()) {
         return Err(DbError::cancelled());
     }
     enum Of {
         Pool(Arc<Pool>),
-        Tx(Arc<Pool>, Box<Client>),
+        Tx(Arc<Pool>, Box<Conn>),
     }
     let of = {
         let mut dbs = DBS.lock().unwrap();
@@ -540,8 +757,10 @@ fn with_client<T>(
     };
     match of {
         Of::Pool(pool) => {
-            let (mut c, statement) = pool.take_ready(cancelled, prepare)?;
-            let r = watched(&mut c, &pool.tls, cancelled, |c| f(c, &statement, &pool));
+            let (mut c, ready) = pool.take_ready(cancelled, |c| c.ready(sql))?;
+            let r = watched(&mut c, &pool.tls, cancelled, |c| {
+                c.run(sql, ready, true, |c, statement| f(c, statement, &pool))
+            });
             match &r {
                 Err(e) if e.broken => pool.discard(c),
                 _ => pool.give(c),
@@ -551,8 +770,11 @@ fn with_client<T>(
         Of::Tx(pool, mut c) => {
             let tls = pool.tls.clone();
             let r = watched(&mut c, &tls, cancelled, |c| {
-                let statement = prepare(c)?;
-                f(c, &statement, &pool)
+                // The transaction is the connection's use: what it is asked
+                // first would tell nothing that the statement does not.
+                c.answered = Some(Instant::now());
+                let ready = c.ready(sql)?;
+                c.run(sql, ready, false, |c, statement| f(c, statement, &pool))
             });
             match DBS.lock().unwrap().txs.get_mut(&h) {
                 Some(tx) => {
@@ -567,7 +789,7 @@ fn with_client<T>(
                 // task's end): the connection goes back, out of the
                 // transaction.
                 None => {
-                    let _ = c.batch_execute("ROLLBACK");
+                    let _ = c.client.batch_execute("ROLLBACK");
                     pool.give(*c);
                 }
             }
@@ -586,10 +808,10 @@ fn with_client<T>(
 /// in CI, under load, as a `pg_sleep(10)` that took 10 s). The watcher
 /// therefore sends it again every [`CANCEL_AGAIN`] until `f` returns.
 fn watched<T>(
-    c: &mut Client,
+    c: &mut Conn,
     tls: &Option<MakeTls>,
     cancelled: Cancelled,
-    f: impl FnOnce(&mut Client) -> DbResult<T>,
+    f: impl FnOnce(&mut Conn) -> DbResult<T>,
 ) -> DbResult<T> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -600,7 +822,7 @@ fn watched<T>(
     if cancelled() {
         return Err(DbError::cancelled());
     }
-    let token = c.cancel_token();
+    let token = c.client.cancel_token();
     let fired = AtomicBool::new(false);
     let (done, finished) = channel::<()>();
     let (fired_at, token) = (&fired, &token);
@@ -675,7 +897,9 @@ pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
         .cloned()
         .ok_or_else(DbError::closed)?;
     let (c, ()) = pool.take_ready(cancelled, |c| {
-        c.batch_execute("BEGIN").map_err(DbError::before_it_ran)
+        c.client
+            .batch_execute("BEGIN")
+            .map_err(DbError::before_it_ran)
     })?;
     let mut dbs = DBS.lock().unwrap();
     dbs.next += 1;
@@ -716,7 +940,11 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     else {
         return Err(DbError::closed());
     };
-    let mut run = |sql| c.batch_execute(sql).map_err(|e| DbError::from_pg(e, false));
+    let mut run = |sql| {
+        c.client
+            .batch_execute(sql)
+            .map_err(|e| DbError::from_pg(e, false))
+    };
     let r = match failed {
         Some(why) if commit => match run("SELECT 1") {
             Ok(()) => run("COMMIT"),
@@ -762,7 +990,7 @@ pub fn end_task(owner: u64) {
     };
     for tx in left {
         if let Some(mut c) = tx.client {
-            let _ = c.batch_execute("ROLLBACK");
+            let _ = c.client.batch_execute("ROLLBACK");
             tx.pool.give(c);
         }
     }
@@ -1305,6 +1533,30 @@ mod tests {
                     "{key}={bad}: {e}"
                 );
             }
+        }
+    }
+
+    /// 0 is a number of prepared statements to keep, unlike the others' 0.
+    #[test]
+    fn statement_cache_may_be_zero() {
+        let error = |n: &str| {
+            open(
+                "postgres://u@127.0.0.1:1/d",
+                &format!("{{\"statement_cache\": {n}}}"),
+                None,
+            )
+            .unwrap_err()
+            .text()
+        };
+        for good in ["0", "7"] {
+            assert!(error(good).contains("\"connect\""), "{}", error(good));
+        }
+        for bad in ["-1", "1.5", "\"5\""] {
+            assert!(
+                error(bad).contains("statement_cache must be a whole number"),
+                "{}",
+                error(bad)
+            );
         }
     }
 

@@ -3,8 +3,8 @@
 //
 //   ayu run x/pggen/main.ayu -- <dir of 15> <dir of 16> <dir of 17> <dir of 18> > x/querybuilder/pg/functions.ayu
 //
-// Each directory holds `pg_proc.dat`, `pg_operator.dat` and `pg_aggregate.dat` of one
-// version, from `src/include/catalog` (github.com/postgres/postgres, the branches
+// Each directory holds `pg_proc.dat`, `pg_operator.dat`, `pg_aggregate.dat`, `pg_type.dat`
+// and `pg_cast.dat` of one version, from `src/include/catalog` (github.com/postgres/postgres, the branches
 // `REL_15_STABLE` and on). The last is the one that is written; the others say since
 // when a function is there. What is left out, and why, goes to the error output.
 //
@@ -868,6 +868,121 @@ fn written_operators(of: Named, forms: Array[Operator]) -> String {
   ]).join("\n")
 }
 
+// ---------------------------------------------- arithmetic and comparisons
+
+// The operators of Ayu that a type has where Postgres has its own of two of that type, which
+// gives one more: `interval + interval` is, and `date - date`, a number of days, is not.
+fn arithmetic(operators: Array[Operator], minus: Array[catalog.Row], known: Array[String]) -> String {
+  let both = fn(sign: String) -> Array[String] {
+    known.filter(fn(t: String) -> Bool { operators.any(fn(o: Operator) -> Bool { o.sign == sign && o.left == o.right && o.right == o.result && ayu_type(o.left) == Some(t) }) })
+  }
+  let negated = known.filter(fn(t: String) -> Bool { minus.any(fn(o: catalog.Row) -> Bool { o.at("oprright") == o.at("oprresult") && ayu_type(o.at("oprright")) == Some(t) }) })
+  let one = fn(name: String, trait_s: String, sign: String, of: Array[String]) -> String {
+    [
+      "/// A type that Postgres has `${sign}` of two of, which gives one more. Both sides are of one"
+      "/// type, so a value is `pg.value(2)`. Where one may be null the other is said to be, by"
+      "/// `optional()`, and so is what they give."
+      "pub trait ${name} {}"
+    ].concat(of.map(fn(t: String) -> String { "impl ${name} for ${t} {}" })).concat([
+      "impl[T: ${name}] ${name} for Option[T] {}"
+      "impl[V: ${name}] ${trait_s} for db.Expr[V] {"
+      "  fn ${trait_s.to_lower()}(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t\"(${hole("self.sql()")} ${sign} ${hole("other.sql()")})\")"
+      "}"
+      ""
+    ]).join("\n")
+  }
+  [
+    one("Added", "Add", "+", both("+"))
+    one("Subtracted", "Sub", "-", both("-"))
+    one("Multiplied", "Mul", "*", both("*"))
+    "/// A type that Postgres has `-` of one of."
+    "pub trait Negated {}"
+  ].concat(negated.map(fn(t: String) -> String { "impl Negated for ${t} {}" })).concat([
+    "impl[T: Negated] Negated for Option[T] {}"
+    "impl[V: Negated] Neg for db.Expr[V] {"
+    "  fn neg(self) -> db.Expr[V] = db.expr(t\"(- ${hole("self.sql()")})\")"
+    "}"
+    ""
+  ]).join("\n")
+}
+
+// The same for a real Postgres to say, of the types that Ayu sends.
+fn checked_arithmetic(operators: Array[Operator], since: fn(String) -> Int) -> String = operators
+  .filter(fn(o: Operator) -> Bool { ["+", "-", "*"].contains(o.sign) && o.left == o.right && o.right == o.result && ayu_type(o.left).is_some() && sent(o.left) == o.left })
+  .map(fn(o: Operator) -> String { "${since(o.signature())}\t(cast(null as ${o.left}) ${o.sign} cast(null as ${o.right}))\t${o.result}" })
+  .join("\n")
+
+fn comparisons() -> Array[(String, String)] = [("ne_expr", "<>"), ("lt_expr", "<"), ("le_expr", "<="), ("gt_expr", ">"), ("ge_expr", ">=")]
+
+// Of any type, as a program has types of its own that the catalog cannot know: a `PII`, an
+// enum of the database. The few of Postgres without an order are its error.
+fn compared() -> String = [
+  "/// Two expressions of one type, as `same` is `=` of them: what `lt` and the like are of an"
+  "/// expression and a value. Where one may be null the other is said to be, by `optional()`."
+  "/// None is true where either is null: `is_distinct_from` is."
+  "pub trait CompareExpr[V] {"
+].concat(comparisons().map(fn(c: (String, String)) -> String { "  /// `${c.1}`\n  fn ${c.0}(self, other: db.Expr[V]) -> db.Expr[Bool]" })).concat([
+  "}"
+  "impl[V] CompareExpr[V] for db.Expr[V] {"
+]).concat(comparisons().map(fn(c: (String, String)) -> String { "  fn ${c.0}(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t\"${hole("self.sql()")} ${c.1} ${hole("other.sql()")}\")" })).concat(["}", ""]).join("\n")
+
+// -------------------------------------------------------------------- casts
+
+// The types a `cast` is to, by the names SQL has for them. Not `bit`, which is of one bit
+// where its length is not said, and not `varchar`, which is `text` there.
+fn cast_types() -> Array[(String, String)] = [
+  ("bool", "boolean"), ("int2", "smallint"), ("int4", "integer"), ("int8", "bigint"), ("float4", "real")
+  ("float8", "double precision"), ("numeric", "numeric"), ("text", "text"), ("bytea", "bytea"), ("uuid", "uuid")
+  ("date", "date"), ("timestamp", "timestamp"), ("timestamptz", "timestamptz"), ("json", "json"), ("jsonb", "jsonb")
+].concat(kept_types().filter(fn(t: (String, String)) -> Bool { t.0 != "bit" }).map(fn(t: (String, String)) -> (String, String) { (t.0, t.0) }))
+
+fn cast_signature(from: String, to: String) -> String = "${from} as ${to}"
+
+// The casts there are between two of those types, as `from` and `to`. An expression is of
+// the type that Ayu sends, since its own does not say more. The catalog has no line for what
+// Postgres does by itself: any type is written as text, and read from it.
+fn casts(rows: Array[catalog.Row]) -> Array[(String, String)] {
+  let known = cast_types().map(fn(t: (String, String)) -> String { t.0 })
+  known.filter(fn(from: String) -> Bool { sent(from) == from }).fold([], fn(all: Array[(String, String)], from: String) -> Array[(String, String)] {
+    all.concat(known.filter(fn(to: String) -> Bool {
+      from == to || from == "text" || to == "text" || rows.any(fn(c: catalog.Row) -> Bool { c.at("castsource") == from && c.at("casttarget") == to })
+    }).map(fn(to: String) -> (String, String) { (from, to) }))
+  })
+}
+
+fn checked_casts(of: Array[(String, String)], since: fn(String) -> Int) -> String = of.map(fn(c: (String, String)) -> String {
+  "${since(cast_signature(c.0, c.1))}\tcast(cast(null as ${c.0}) as ${c.1})\t${c.1}"
+}).join("\n")
+
+fn written_casts(of: Array[(String, String)], types: Array[catalog.Row], since: fn(String) -> Int, oldest: Int) -> String {
+  let functions = cast_types().map(fn(t: (String, String)) -> String {
+    let about = types.find(fn(r: catalog.Row) -> Bool { r.at("typname") == t.0 }).map(fn(r: catalog.Row) -> String { r.at("descr").replace("`", "'").replace("$", "") }).unwrap_or("")
+    "/// `${t.1}`${if about == "" { "" } else { ": ${about}" }}\npub fn ${t.1.replace(" ", "_")}_type() -> Type[${ayu_type(t.0).unwrap_or("?")}] = Type { sql: t\"${t.1}\" }\n"
+  })
+  var seen: Map[String, Bool] = Map.new()
+  var impls: Array[String] = []
+  for (from, to) in of {
+    let pair = "impl CastTo[${ayu_type(to).unwrap_or("?")}] for ${ayu_type(from).unwrap_or("?")} {}"
+    // Of several types that Ayu sees as one, the one that is there for longest.
+    let from_version = of.filter(fn(c: (String, String)) -> Bool { ayu_type(c.0) == ayu_type(from) && ayu_type(c.1) == ayu_type(to) })
+      .fold(0, fn(v: Int, c: (String, String)) -> Int {
+        let its = since(cast_signature(c.0, c.1))
+        if v == 0 || its < v { its } else { v }
+      })
+    if !seen.contains(pair) {
+      seen = seen.insert(pair, true)
+      impls = impls.push(if from_version > oldest { "// Since Postgres ${from_version}.\n${pair}" } else { pair })
+    }
+  }
+  functions.concat([
+    "/// What Postgres can cast to a `To`. Any type is written as text, and read from it."
+    "pub trait CastTo[To] {}"
+    "impl[T] CastTo[String] for Array[T] {}"
+    "impl[T] CastTo[String] for Range[T] {}"
+    "impl[T] CastTo[String] for Multirange[T] {}"
+  ]).concat(impls).push("").join("\n")
+}
+
 // What is beside an operator: also JSON and an array, which are no argument of a function.
 fn operands(sent: Array[String]) -> String = [
   "/// What is beside an operator: an expression, or a value of the program."
@@ -1084,6 +1199,12 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
         since = since.insert(o.signature(), version)
       }
     }
+    for (from, to) in casts(catalog_of(dir, "pg_cast")?) {
+      let signature = cast_signature(from, to)
+      if !since.contains(signature) {
+        since = since.insert(signature, version)
+      }
+    }
   }
   let first = since
   var by_name: Map[String, Array[Function]] = Map.new()
@@ -1145,6 +1266,15 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
       return Err("no operator is `${of.sign}`, for the name `${of.name}`")
     }
     parts = parts.push(if check { checked_operators(of, forms, fn(s: String) -> Int { first.get_or(s, 0) }) } else { written_operators(of, forms) + "\n" })
+  }
+  let there = casts(catalog_of(newest, "pg_cast")?)
+  let of_cast = fn(s: String) -> Int { first.get_or(s, 0) }
+  if check {
+    parts = parts.push(checked_arithmetic(operators, of_cast)).push(checked_casts(there, of_cast))
+  } else {
+    let known = ["Int", "Float", "Decimal"].concat(kept_types().map(fn(t: (String, String)) -> String { t.1 }))
+    let minus = catalog_of(newest, "pg_operator")?.filter(fn(o: catalog.Row) -> Bool { o.at("oprname") == "-" && o.at("oprkind") == "l" })
+    parts = parts.push(arithmetic(operators, minus, known)).push(compared()).push(written_casts(there, catalog_of(newest, "pg_type")?, of_cast, oldest))
   }
   if !check {
     eprint("${count} functions written, of ${by_name.len()} names")

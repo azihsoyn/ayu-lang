@@ -3489,3 +3489,317 @@ pub trait WithinOrSame[B, R] {
 impl[V1: Nul[U1, Never, N1], B: Operand[V2], V2: Nul[U2, N1, N2], U1: OpWithinOrSame[U2, R], U2, N1, N2, R] WithinOrSame[B, R] for db.Expr[V1] {
   fn within_or_same(self, other: B) -> db.Expr[R] = db.expr(t"${self.sql()} <<= ${other.operand()}")
 }
+
+/// A type that Postgres has `+` of two of, which gives one more. Both sides are of one
+/// type, so a value is `pg.value(2)`. Where one may be null the other is said to be, by
+/// `optional()`, and so is what they give.
+pub trait Added {}
+impl Added for Int {}
+impl Added for Float {}
+impl Added for Decimal {}
+impl Added for Interval {}
+impl Added for Point {}
+impl Added for Path {}
+impl Added for Money {}
+impl[T: Added] Added for Option[T] {}
+impl[V: Added] Add for db.Expr[V] {
+  fn add(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} + ${other.sql()})")
+}
+
+/// A type that Postgres has `-` of two of, which gives one more. Both sides are of one
+/// type, so a value is `pg.value(2)`. Where one may be null the other is said to be, by
+/// `optional()`, and so is what they give.
+pub trait Subtracted {}
+impl Subtracted for Int {}
+impl Subtracted for Float {}
+impl Subtracted for Decimal {}
+impl Subtracted for Interval {}
+impl Subtracted for Point {}
+impl Subtracted for Money {}
+impl[T: Subtracted] Subtracted for Option[T] {}
+impl[V: Subtracted] Sub for db.Expr[V] {
+  fn sub(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} - ${other.sql()})")
+}
+
+/// A type that Postgres has `*` of two of, which gives one more. Both sides are of one
+/// type, so a value is `pg.value(2)`. Where one may be null the other is said to be, by
+/// `optional()`, and so is what they give.
+pub trait Multiplied {}
+impl Multiplied for Int {}
+impl Multiplied for Float {}
+impl Multiplied for Decimal {}
+impl Multiplied for Point {}
+impl[T: Multiplied] Multiplied for Option[T] {}
+impl[V: Multiplied] Mul for db.Expr[V] {
+  fn mul(self, other: db.Expr[V]) -> db.Expr[V] = db.expr(t"(${self.sql()} * ${other.sql()})")
+}
+
+/// A type that Postgres has `-` of one of.
+pub trait Negated {}
+impl Negated for Int {}
+impl Negated for Float {}
+impl Negated for Decimal {}
+impl Negated for Interval {}
+impl[T: Negated] Negated for Option[T] {}
+impl[V: Negated] Neg for db.Expr[V] {
+  fn neg(self) -> db.Expr[V] = db.expr(t"(- ${self.sql()})")
+}
+
+/// Two expressions of one type, as `same` is `=` of them: what `lt` and the like are of an
+/// expression and a value. Where one may be null the other is said to be, by `optional()`.
+/// None is true where either is null: `is_distinct_from` is.
+pub trait CompareExpr[V] {
+  /// `<>`
+  fn ne_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `<`
+  fn lt_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `<=`
+  fn le_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `>`
+  fn gt_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+  /// `>=`
+  fn ge_expr(self, other: db.Expr[V]) -> db.Expr[Bool]
+}
+impl[V] CompareExpr[V] for db.Expr[V] {
+  fn ne_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} <> ${other.sql()}")
+  fn lt_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} < ${other.sql()}")
+  fn le_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} <= ${other.sql()}")
+  fn gt_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} > ${other.sql()}")
+  fn ge_expr(self, other: db.Expr[V]) -> db.Expr[Bool] = db.expr(t"${self.sql()} >= ${other.sql()}")
+}
+
+/// `boolean`: boolean, format 't'/'f'
+pub fn boolean_type() -> Type[Bool] = Type { sql: t"boolean" }
+
+/// `smallint`: -32 thousand to 32 thousand, 2-byte storage
+pub fn smallint_type() -> Type[Int] = Type { sql: t"smallint" }
+
+/// `integer`: -2 billion to 2 billion integer, 4-byte storage
+pub fn integer_type() -> Type[Int] = Type { sql: t"integer" }
+
+/// `bigint`: ~18 digit integer, 8-byte storage
+pub fn bigint_type() -> Type[Int] = Type { sql: t"bigint" }
+
+/// `real`: single-precision floating point number, 4-byte storage
+pub fn real_type() -> Type[Float] = Type { sql: t"real" }
+
+/// `double precision`: double-precision floating point number, 8-byte storage
+pub fn double_precision_type() -> Type[Float] = Type { sql: t"double precision" }
+
+/// `numeric`: 'numeric(precision, scale)' arbitrary precision number
+pub fn numeric_type() -> Type[Decimal] = Type { sql: t"numeric" }
+
+/// `text`: variable-length string, no limit specified
+pub fn text_type() -> Type[String] = Type { sql: t"text" }
+
+/// `bytea`: variable-length string, binary values escaped
+pub fn bytea_type() -> Type[Bytes] = Type { sql: t"bytea" }
+
+/// `uuid`: UUID
+pub fn uuid_type() -> Type[uuid.Uuid] = Type { sql: t"uuid" }
+
+/// `date`: date
+pub fn date_type() -> Type[Date] = Type { sql: t"date" }
+
+/// `timestamp`: date and time
+pub fn timestamp_type() -> Type[DateTime] = Type { sql: t"timestamp" }
+
+/// `timestamptz`: date and time with time zone
+pub fn timestamptz_type() -> Type[Time] = Type { sql: t"timestamptz" }
+
+/// `json`: JSON stored as text
+pub fn json_type() -> Type[json.Value] = Type { sql: t"json" }
+
+/// `jsonb`: Binary JSON
+pub fn jsonb_type() -> Type[json.Value] = Type { sql: t"jsonb" }
+
+/// `interval`: time interval, format 'number units ...'
+pub fn interval_type() -> Type[Interval] = Type { sql: t"interval" }
+
+/// `time`: time of day
+pub fn time_type() -> Type[TimeOfDay] = Type { sql: t"time" }
+
+/// `tsvector`: text representation for text search
+pub fn tsvector_type() -> Type[TsVector] = Type { sql: t"tsvector" }
+
+/// `tsquery`: query representation for text search
+pub fn tsquery_type() -> Type[TsQuery] = Type { sql: t"tsquery" }
+
+/// `regconfig`: registered text search configuration
+pub fn regconfig_type() -> Type[RegConfig] = Type { sql: t"regconfig" }
+
+/// `xml`: XML content
+pub fn xml_type() -> Type[Xml] = Type { sql: t"xml" }
+
+/// `inet`: IP address/netmask, host address, netmask optional
+pub fn inet_type() -> Type[Inet] = Type { sql: t"inet" }
+
+/// `cidr`: network IP address/netmask, network address
+pub fn cidr_type() -> Type[Cidr] = Type { sql: t"cidr" }
+
+/// `jsonpath`: JSON path
+pub fn jsonpath_type() -> Type[JsonPath] = Type { sql: t"jsonpath" }
+
+/// `macaddr`: XX:XX:XX:XX:XX:XX, MAC address
+pub fn macaddr_type() -> Type[MacAddr] = Type { sql: t"macaddr" }
+
+/// `point`: geometric point, format '(x,y)'
+pub fn point_type() -> Type[Point] = Type { sql: t"point" }
+
+/// `box`: geometric box, format 'lower left point,upper right point'
+pub fn box_type() -> Type[Box] = Type { sql: t"box" }
+
+/// `circle`: geometric circle, format '<center point,radius>'
+pub fn circle_type() -> Type[Circle] = Type { sql: t"circle" }
+
+/// `path`: geometric path, format '(point1,...)'
+pub fn path_type() -> Type[Path] = Type { sql: t"path" }
+
+/// `lseg`: geometric line segment, format '[point1,point2]'
+pub fn lseg_type() -> Type[Lseg] = Type { sql: t"lseg" }
+
+/// `line`: geometric line, formats '{A,B,C}'/'[point1,point2]'
+pub fn line_type() -> Type[Line] = Type { sql: t"line" }
+
+/// `polygon`: geometric polygon, format '(point1,...)'
+pub fn polygon_type() -> Type[Polygon] = Type { sql: t"polygon" }
+
+/// `money`: monetary amounts, d,ddd.cc
+pub fn money_type() -> Type[Money] = Type { sql: t"money" }
+
+/// What Postgres can cast to a `To`. Any type is written as text, and read from it.
+pub trait CastTo[To] {}
+impl[T] CastTo[String] for Array[T] {}
+impl[T] CastTo[String] for Range[T] {}
+impl[T] CastTo[String] for Multirange[T] {}
+impl CastTo[Bool] for Bool {}
+impl CastTo[Int] for Bool {}
+impl CastTo[String] for Bool {}
+impl CastTo[Int] for Int {}
+impl CastTo[Float] for Int {}
+impl CastTo[Decimal] for Int {}
+impl CastTo[String] for Int {}
+// Since Postgres 18.
+impl CastTo[Bytes] for Int {}
+impl CastTo[RegConfig] for Int {}
+impl CastTo[Money] for Int {}
+impl CastTo[Int] for Float {}
+impl CastTo[Float] for Float {}
+impl CastTo[Decimal] for Float {}
+impl CastTo[String] for Float {}
+impl CastTo[Int] for Decimal {}
+impl CastTo[Float] for Decimal {}
+impl CastTo[Decimal] for Decimal {}
+impl CastTo[String] for Decimal {}
+impl CastTo[Money] for Decimal {}
+impl CastTo[Bool] for String {}
+impl CastTo[Int] for String {}
+impl CastTo[Float] for String {}
+impl CastTo[Decimal] for String {}
+impl CastTo[String] for String {}
+impl CastTo[Bytes] for String {}
+impl CastTo[uuid.Uuid] for String {}
+impl CastTo[Date] for String {}
+impl CastTo[DateTime] for String {}
+impl CastTo[Time] for String {}
+impl CastTo[json.Value] for String {}
+impl CastTo[Interval] for String {}
+impl CastTo[TimeOfDay] for String {}
+impl CastTo[TsVector] for String {}
+impl CastTo[TsQuery] for String {}
+impl CastTo[RegConfig] for String {}
+impl CastTo[Xml] for String {}
+impl CastTo[Inet] for String {}
+impl CastTo[Cidr] for String {}
+impl CastTo[JsonPath] for String {}
+impl CastTo[MacAddr] for String {}
+impl CastTo[Point] for String {}
+impl CastTo[Box] for String {}
+impl CastTo[Circle] for String {}
+impl CastTo[Path] for String {}
+impl CastTo[Lseg] for String {}
+impl CastTo[Line] for String {}
+impl CastTo[Polygon] for String {}
+impl CastTo[Money] for String {}
+// Since Postgres 18.
+impl CastTo[Int] for Bytes {}
+impl CastTo[String] for Bytes {}
+impl CastTo[Bytes] for Bytes {}
+impl CastTo[String] for uuid.Uuid {}
+impl CastTo[uuid.Uuid] for uuid.Uuid {}
+impl CastTo[String] for Date {}
+impl CastTo[Date] for Date {}
+impl CastTo[DateTime] for Date {}
+impl CastTo[Time] for Date {}
+impl CastTo[String] for DateTime {}
+impl CastTo[Date] for DateTime {}
+impl CastTo[DateTime] for DateTime {}
+impl CastTo[Time] for DateTime {}
+impl CastTo[TimeOfDay] for DateTime {}
+impl CastTo[String] for Time {}
+impl CastTo[Date] for Time {}
+impl CastTo[DateTime] for Time {}
+impl CastTo[Time] for Time {}
+impl CastTo[TimeOfDay] for Time {}
+impl CastTo[Bool] for json.Value {}
+impl CastTo[Int] for json.Value {}
+impl CastTo[Float] for json.Value {}
+impl CastTo[Decimal] for json.Value {}
+impl CastTo[String] for json.Value {}
+impl CastTo[json.Value] for json.Value {}
+impl CastTo[String] for Interval {}
+impl CastTo[Interval] for Interval {}
+impl CastTo[TimeOfDay] for Interval {}
+impl CastTo[String] for TimeOfDay {}
+impl CastTo[Interval] for TimeOfDay {}
+impl CastTo[TimeOfDay] for TimeOfDay {}
+impl CastTo[String] for TsVector {}
+impl CastTo[TsVector] for TsVector {}
+impl CastTo[String] for TsQuery {}
+impl CastTo[TsQuery] for TsQuery {}
+impl CastTo[Int] for RegConfig {}
+impl CastTo[String] for RegConfig {}
+impl CastTo[RegConfig] for RegConfig {}
+impl CastTo[String] for Xml {}
+impl CastTo[Xml] for Xml {}
+impl CastTo[String] for Inet {}
+impl CastTo[Inet] for Inet {}
+impl CastTo[Cidr] for Inet {}
+impl CastTo[String] for Cidr {}
+impl CastTo[Inet] for Cidr {}
+impl CastTo[Cidr] for Cidr {}
+impl CastTo[String] for JsonPath {}
+impl CastTo[JsonPath] for JsonPath {}
+impl CastTo[String] for MacAddr {}
+impl CastTo[MacAddr] for MacAddr {}
+impl CastTo[String] for Point {}
+impl CastTo[Point] for Point {}
+impl CastTo[Box] for Point {}
+impl CastTo[String] for Box {}
+impl CastTo[Point] for Box {}
+impl CastTo[Box] for Box {}
+impl CastTo[Circle] for Box {}
+impl CastTo[Lseg] for Box {}
+impl CastTo[Polygon] for Box {}
+impl CastTo[String] for Circle {}
+impl CastTo[Point] for Circle {}
+impl CastTo[Box] for Circle {}
+impl CastTo[Circle] for Circle {}
+impl CastTo[Polygon] for Circle {}
+impl CastTo[String] for Path {}
+impl CastTo[Path] for Path {}
+impl CastTo[Polygon] for Path {}
+impl CastTo[String] for Lseg {}
+impl CastTo[Point] for Lseg {}
+impl CastTo[Lseg] for Lseg {}
+impl CastTo[String] for Line {}
+impl CastTo[Line] for Line {}
+impl CastTo[String] for Polygon {}
+impl CastTo[Point] for Polygon {}
+impl CastTo[Box] for Polygon {}
+impl CastTo[Circle] for Polygon {}
+impl CastTo[Path] for Polygon {}
+impl CastTo[Polygon] for Polygon {}
+impl CastTo[Decimal] for Money {}
+impl CastTo[String] for Money {}
+impl CastTo[Money] for Money {}

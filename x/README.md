@@ -615,12 +615,17 @@ pg.select((pg.lower(c.email), pg.round(pg.avg(o.total))))
   that, so one without it does not compile.
 - Its operators (`->`, `@>`, `~`) are methods. The catalog has only their signs, so their names
   are a list in `pggen/main.ayu`; what each is of, and what it gives, is the catalog's.
+- `+`, `-` and `*` of two expressions are for the types that Postgres has them of, and a
+  `cast` is to what it can cast to: of another type neither compiles. Any type is cast to
+  text and from it. A `Bool` is cast to an `integer` and not to a `bigint`, which are both an
+  `Int` here, so that one is still the database's error.
 - A function newer than Postgres 15 says so in its comment.
 - A type Ayu has none for (`interval`, `tsvector`) is a type of the package: it goes from one
   function to another, and cannot be read by the program.
 
-To write it again, put `pg_proc.dat`, `pg_operator.dat` and `pg_aggregate.dat` of each version
-(`src/include/catalog` of github.com/postgres/postgres) in a directory named after it:
+To write it again, put `pg_proc.dat`, `pg_operator.dat`, `pg_aggregate.dat`, `pg_type.dat` and
+`pg_cast.dat` of each version (`src/include/catalog` of github.com/postgres/postgres) in a
+directory named after it:
 
 ```sh
 ayu run x/pggen/main.ayu -- 15 16 17 18 > x/querybuilder/pg/functions.ayu

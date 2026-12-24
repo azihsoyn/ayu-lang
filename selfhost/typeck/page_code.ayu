@@ -1281,9 +1281,13 @@ fn slot_type(t: parser.TypeExpr, twice: Bool, more: List[parser.TypeExpr], page:
 // The functions written beside `f`, a function that gives a page: what draws
 // it, changes it and says what an address listens to, and, where it takes
 // no pages, its shape and values as a loop's element.
-fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], drops: Bool) -> Result[List[parser.FnDecl], String] {
+fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], kept: Option[(String, KeptLets)], drops: Bool) -> Result[List[parser.FnDecl], String] {
   let s = f.span
-  let names = locals_in(f.body, f.params.fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) }))
+  let own = locals_in(f.body, f.params.fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) }))
+  let names = match kept {
+    Some((_, k)) => k.names.fold(own, fn(o: Map[String, Bool], n: String) -> Map[String, Bool] { o.insert(n, true) }),
+    None => own,
+  }
   let ret = f.ret.unwrap_or(parser.TUnit(s))
   let slots = f.params.map(fn(p: parser.Param) -> Bool { is_slot(p.ty) })
   // A type parameter that only the pages name is gone where they are drawn.
@@ -1300,7 +1304,14 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], drops: Bool) -
   let bounds = kept_by(f.bounds, keep)
   let slot_names = f.params.filter(fn(p: parser.Param) -> Bool { is_slot(p.ty) }).fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) })
   let g0 = Gen { pages: pages, names: names, slots: slot_names, ret: without_params(ret, gone), sites: 0, depth: 0, choices: 0, drops: drops, body: f.body }
-  let (g, node) = read_node(g0, f.body, false)?
+  let (g, node) = read_node(g0, match kept {
+    Some((_, k)) => k.tail,
+    None => f.body,
+  }, false)?
+  let state = match f.params {
+    Cons(p, _) => p.name,
+    Nil => "",
+  }
   let text = named_type("String", s)
   let place = given_place(0, s)
   var out: Array[parser.FnDecl] = []
@@ -1308,7 +1319,7 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], drops: Bool) -
   if !slots.contains(true) {
     let pre = var_named("ayu_pre", s)
     let one = fn(row: Bool) -> Option[(parser.Expr, parser.Expr)] {
-      if !f.effects.is_empty() {
+      if kept.is_some() || !f.effects.is_empty() {
         return None
       }
       shape_of(g, node, row, false, Some(pre), no_shape(), Nil).map(fn(r: (PageShape, List[parser.Expr])) -> (parser.Expr, parser.Expr) { (shape_done(r.0, s), values_of(r.1, s)) })
@@ -1332,15 +1343,64 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], drops: Bool) -
     })
   }
   let created = cat(typed_for("create"), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s)].to_list())
-  out = out.push(decl_named(f, "create", created, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(create(g, node, place, false))), s)))
+  out = out.push(decl_named(f, "create", created, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(kept_create(kept, state, place.at, create(g, node, place, false), s))), s)))
   let renamed = f.params.map(fn(p: parser.Param) -> parser.Param {
     parser.Param { name: new_name(p.name), ty: if is_slot(p.ty) { slot_type(p.ty, false, [text, text].to_list(), false) } else { p.ty }, span: p.span, labelled: false }
   })
   let patched = cat(cat(typed_for("patch"), renamed), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s), param_of("ayu_parent0", text, s), param_of("ayu_index0", named_type("Int", s), s)].to_list())
-  out = out.push(decl_named(f, "patch", patched, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(patch(g, node, place))), s)))
+  out = out.push(decl_named(f, "patch", patched, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(kept_patch(kept, state, place.at, patch(g, node, place), s))), s)))
   let told = cat(typed_for("said"), [param_of("ayu_segs0", strings_type(s), s), param_of("ayu_at0", text, s)].to_list())
-  out = out.push(decl_named(f, "said", told, f.generics, f.bounds, f.ret, dom_effects(s), at(parser.EBlock(as_block(said(g, node, var_named("ayu_segs0", s), place.at))), s)))
+  out = out.push(decl_named(f, "said", told, f.generics, f.bounds, f.ret, dom_effects(s), at(parser.EBlock(as_block(kept_said(kept, state, place.at, said(g, node, var_named("ayu_segs0", s), place.at)))), s)))
   Ok(out.to_list())
 }
 
 fn owner_named(o: parser.Owner, method: String) -> parser.Owner = parser.Owner { self_ty: o.self_ty, trait_name: o.trait_name, method: method, has_self: o.has_self, required: o.required, impl_span: o.impl_span, public: o.public, derived: o.derived }
+
+// ---------------------------------------------------------------- kept lets
+
+// What is kept at `at` for the value `state` (`Kept::had`).
+fn kept_had(prefix: String, state: String, at0: parser.Expr) -> parser.Expr =
+  q("${prefix}had(ayu_hole(0), ayu_hole(1))", [at0, var_named(state, at0.span)])
+
+// `body` with the names of what `e`, which is kept, holds; for the new value
+// where `new` (`Kept::apart`).
+fn kept_apart(k: KeptLets, e: parser.Expr, body: parser.Expr, new: Bool) -> parser.Expr {
+  let out = q("match ayu_hole(0) {\n${k.pat} => ayu_hole(1)\n}", [e, body])
+  if new { renamed_last_match(out) } else { out }
+}
+
+// `e` with the patterns of the `match` it ends with renamed for the new value.
+fn renamed_last_match(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.EBlock(b) => match b.tail {
+    Some(t) => at(parser.EBlock(parser.Block { stmts: b.stmts, tail: Some(renamed_last_match(t)), span: b.span }), e.span),
+    None => e,
+  },
+  parser.EMatch(on, arms) => at(parser.EMatch(on, arms.map(fn(a: parser.Arm) -> parser.Arm {
+    parser.Arm { pat: renamed_pattern(a.pat), guard: a.guard, body: a.body, span: a.span }
+  })), e.span),
+  _ => e,
+}
+
+// `create`'s body, where the lets are kept: it makes them and keeps them.
+fn kept_create(kept: Option[(String, KeptLets)], state: String, at0: parser.Expr, body: parser.Expr, s: parser.Span) -> parser.Expr = match kept {
+  Some((prefix, k)) => {
+    let made = q("let ayu_e = ${prefix}make(ayu_hole(0))\nbrowser.g_keep(ayu_hole(1), ayu_e)\nayu_e", [var_named(state, s), at0])
+    kept_apart(k, made, body, false)
+  },
+  None => body,
+}
+
+// `patch`'s body, where the lets are kept: it steps them from the last.
+fn kept_patch(kept: Option[(String, KeptLets)], state: String, at0: parser.Expr, body: parser.Expr, s: parser.Span) -> parser.Expr = match kept {
+  Some((prefix, k)) => {
+    let inner = kept_apart(k, var_named("ayu_e0", s), kept_apart(k, var_named("ayu_e1", s), body, true), false)
+    q("let ayu_e0 = ayu_hole(0)\nlet ayu_e1 = ${prefix}step(ayu_e0, ayu_hole(1), ayu_hole(2))\nbrowser.g_keep(ayu_hole(3), ayu_e1)\nayu_hole(4)", [kept_had(prefix, state, at0), var_named(new_name(state), s), var_named(state, s), at0, inner])
+  },
+  None => body,
+}
+
+// `said`'s body, where the lets are kept: it reads what is kept.
+fn kept_said(kept: Option[(String, KeptLets)], state: String, at0: parser.Expr, body: parser.Expr) -> parser.Expr = match kept {
+  Some((prefix, k)) => kept_apart(k, kept_had(prefix, state, at0), body, false),
+  None => body,
+}

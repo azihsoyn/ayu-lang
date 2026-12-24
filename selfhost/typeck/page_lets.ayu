@@ -1,0 +1,569 @@
+// The lets of a function of a page of parts, kept from one value to the
+// next, as `updates::keep_lets` in src/updates.rs writes them: code that
+// keeps them at the page's address and works out the next from the last,
+// by comparing the two values.
+//
+// Here so far are the lets that are worked out again where what they read
+// changes. One that follows a list by its changes (`Gen::plan_inc`), that
+// is read through a loop (`loop_as_ops`) or that sorts a list
+// (`fold_sorted`) stops with a `todo`.
+
+import "parser"
+
+// What is kept for a function of a page.
+struct KeptLets {
+  // `<prefix>make(state)`, `<prefix>step(last, state, last state)` and
+  // `<prefix>had(at, state)`: what is kept at an address, or made anew.
+  fns: List[parser.Item]
+  // How what is kept is taken apart: the names the page reads, `_` for the
+  // others.
+  pat: String
+  names: List[String]
+  // The page, reading those names.
+  tail: parser.Expr
+  // Each let as JSON, for the report (`updates.json`).
+  facts: List[String]
+}
+
+enum Keeping {
+  Kept(KeptLets)
+  // Its lets are worked out whole at every change.
+  NotKept
+  NotYetKept(String)
+}
+
+// The most fields a kept state has: their bits, and a list's elements' bits
+// above them (`updates::ITEMS`).
+fn most_fields() -> Int = 20
+
+// What the state is called in the code written.
+fn kept_state() -> String = "ayu_st"
+
+// What the code of the lets reads: the state, and what the program says of
+// its types (`updates::Gen`).
+struct LetGen {
+  state: String
+  state_type: String
+  // The state's fields, by bit.
+  fields: Array[(String, parser.TypeExpr)]
+  // The program's structs, with each field's type as the program writes it.
+  struct_fields: Array[(String, Array[(String, String)])]
+  // The program's functions that say what they give, with its type.
+  fn_types: Array[(String, String)]
+  // The lets: name, hole, the bits of what it reads.
+  lets: Array[(String, Int, Int)]
+  // The element type of each let that is a list, as far as its annotation
+  // or its value says.
+  let_items: Array[(String, String)]
+  // The types of the lets, while each is seen.
+  let_types: Option[Array[String]]
+  holes: Array[parser.Expr]
+}
+
+fn let_gen(items: List[parser.Item], state_type: String, fields: Array[(String, parser.TypeExpr)]) -> LetGen {
+  var structs: Array[(String, Array[(String, String)])] = []
+  var fns: Array[(String, String)] = []
+  for it in items {
+    match it {
+      parser.StructItem(s) if s.generics.is_empty() => {
+        var fs: Array[(String, String)] = []
+        for fd in s.fields {
+          match type_text(fd.ty) {
+            Some(t) => {
+              fs = fs.push((fd.name, t))
+            },
+            None => {},
+          }
+        }
+        structs = structs.push((s.name, fs))
+      },
+      parser.FnItem(f) if f.owner.is_none() && f.generics.is_empty() => match f.ret {
+        Some(r) => match type_text(r) {
+          Some(t) => {
+            fns = fns.push((f.name, t))
+          },
+          None => {},
+        },
+        None => {},
+      },
+      _ => {},
+    }
+  }
+  LetGen { state: kept_state(), state_type: state_type, fields: fields, struct_fields: structs, fn_types: fns, lets: [], let_items: [], let_types: None, holes: [] }
+}
+
+// Every field's bit, and every list field's elements' bit.
+fn all_fields(g: LetGen) -> Int {
+  let ones = 1.shift_left(g.fields.len()) - 1
+  ones.bit_or(ones.shift_left(most_fields()))
+}
+
+fn field_at(g: LetGen, name: String) -> Option[Int] {
+  var i = 0
+  for f in g.fields {
+    if f.0 == name {
+      return Some(i)
+    }
+    i = i + 1
+  }
+  None
+}
+
+// The bits `e` reads: a field of the state, the whole state, a let, or a
+// loop's element.
+fn let_reads(g: LetGen, e: parser.Expr) -> Int = match e.kind {
+  parser.EField(inner, f) => match inner.kind {
+    parser.EVar(v) if v == g.state => match field_at(g, f) {
+      Some(i) => 1.shift_left(i),
+      None => all_fields(g),
+    },
+    _ => let_reads(g, inner),
+  },
+  parser.EVar(v) => if v == g.state {
+    all_fields(g)
+  } else {
+    var bits = 0
+    for l in g.lets {
+      if l.0 == v {
+        bits = l.2
+      }
+    }
+    bits
+  },
+  _ => page_children(e).fold(0, fn(acc: Int, c: parser.Expr) -> Int { acc.bit_or(let_reads(g, c)) }),
+}
+
+fn is_state(g: LetGen, e: parser.Expr) -> Bool = match e.kind {
+  parser.EVar(v) => v == g.state,
+  _ => false,
+}
+
+// The element type of the list `list`, where its form says.
+fn item_type(g: LetGen, list: parser.Expr) -> Option[String] = match plain_of(list).kind {
+  parser.EField(of, field) if is_state(g, of) => match field_at(g, field) {
+    Some(i) => match g.fields.get(i) {
+      Some((_, parser.TNamed("Array", Cons(t, Nil), _))) => type_text(t),
+      _ => None,
+    },
+    None => None,
+  },
+  parser.EMethod(recv, "enumerate", _) => item_type(g, recv).map(fn(t: String) -> String { "(Int, ${t})" }),
+  parser.EMethod(recv, "map", Cons(f, Nil)) => map_item(g, recv, f),
+  parser.EMethod(recv, m, _) if ["filter", "reverse", "sort", "sort_by", "take", "skip", "window"].contains(m) => item_type(g, recv),
+  parser.EVar(v) => {
+    var found: Option[String] = None
+    for l in g.let_items {
+      if l.0 == v {
+        found = Some(l.1)
+      }
+    }
+    found
+  },
+  _ => None,
+}
+
+// What `list.map(f)` makes of each element.
+fn map_item(g: LetGen, list: parser.Expr, f: parser.Expr) -> Option[String] = match plain_of(f).kind {
+  parser.ELambda(_, Some(t), _, _) => type_text(t),
+  parser.ELambda(Cons(p, Nil), None, _, body) => {
+    let ty = match p.ty {
+      Some(t) => type_text(t),
+      None => item_type(g, list),
+    }
+    match ty {
+      Some(t) => body_type(g, body, Cons((p.name, t), Nil)),
+      None => None,
+    }
+  },
+  _ => None,
+}
+
+// The type of a let, where its form says.
+fn infer_let(g: LetGen, value: parser.Expr) -> Option[String] = match plain_of(value).kind {
+  parser.EMethod(_, "len", Nil) => Some("Int"),
+  parser.EMethod(_, m, Cons(_, Nil)) if m == "any" || m == "all" => Some("Bool"),
+  parser.EMethod(_, "sum_by", _) => Some("Array[Int]"),
+  parser.EMethod(recv, "map", Cons(f, Nil)) => map_item(g, recv, f).map(fn(t: String) -> String { "Array[${t}]" }),
+  parser.EMethod(recv, m, _) if ["filter", "sort_by", "sort", "take", "window", "reverse"].contains(m) => item_type(g, recv).map(fn(t: String) -> String { "Array[${t}]" }),
+  _ => None,
+}
+
+// The name `v` has in `names`, the last given first.
+fn type_named_in(names: List[(String, String)], v: String) -> Option[String] = match names {
+  Cons((n, t), rest) => if n == v {
+    if t == "" { None } else { Some(t) }
+  } else {
+    type_named_in(rest, v)
+  },
+  Nil => None,
+}
+
+// The type of `e`, where its form says: a literal, text, a comparison,
+// arithmetic, a struct, a field of one, a tuple, or `len()`. `names` are the
+// names in scope with their types, the last given first.
+fn body_type(g: LetGen, e: parser.Expr, names: List[(String, String)]) -> Option[String] = match plain_of(e).kind {
+  parser.EInt(_) => Some("Int"),
+  parser.EFloat(_) => Some("Float"),
+  parser.EBool(_) => Some("Bool"),
+  parser.EStr(_) => Some("String"),
+  parser.ETemplate(_) => Some("String"),
+  parser.EVar(v) => type_named_in(names, v),
+  parser.EUnary("!", _) => Some("Bool"),
+  parser.EUnary("-", x) => body_type(g, x, names),
+  parser.EBinary(op, l, r) => if ["==", "!=", "<", "<=", ">", ">=", "&&", "||"].contains(op) {
+    Some("Bool")
+  } else {
+    match body_type(g, l, names) {
+      Some(t) => Some(t),
+      None => body_type(g, r, names),
+    }
+  },
+  parser.EStruct(name, _) if !name.contains("/") => Some(name),
+  parser.EField(of, f) => match body_type(g, of, names) {
+    Some(t) => match g.struct_fields.find(fn(s: (String, Array[(String, String)])) -> Bool { s.0 == t }) {
+      Some((_, fs)) => fs.find(fn(x: (String, String)) -> Bool { x.0 == f }).map(fn(x: (String, String)) -> String { x.1 }),
+      None => None,
+    },
+    None => None,
+  },
+  parser.ECtor(t, xs) if t.starts_with("Tuple") => {
+    var parts: Array[String] = []
+    for x in xs {
+      match body_type(g, x, names) {
+        Some(p) => {
+          parts = parts.push(p)
+        },
+        None => return None,
+      }
+    }
+    Some("(" + parts.join(", ") + ")")
+  },
+  parser.EMethod(_, "len", Nil) => Some("Int"),
+  // A function of the program gives what it says it does.
+  parser.ECall(f, _) => g.fn_types.find(fn(x: (String, String)) -> Bool { x.0 == f }).map(fn(x: (String, String)) -> String { x.1 }),
+  parser.EList(xs) => {
+    for x in xs {
+      match body_type(g, x, names) {
+        Some(t) => return Some("Array[${t}]"),
+        None => {},
+      }
+    }
+    None
+  },
+  parser.EIf(_, then, _) => match then.tail {
+    Some(t) => body_type(g, t, names),
+    None => None,
+  },
+  parser.EMethod(recv, m, a) => match body_type(g, recv, names) {
+    Some(of) => match array_item(of) {
+      Some(item) => if ["filter", "reverse", "sort", "sort_by", "take", "window", "push", "concat", "set"].contains(m) {
+        Some(of)
+      } else if m == "enumerate" {
+        Some("Array[(Int, ${item})]")
+      } else if m == "map" {
+        match a {
+          Cons(f, Nil) => match plain_of(f).kind {
+            parser.ELambda(_, Some(t), _, _) => type_text(t).map(fn(x: String) -> String { "Array[${x}]" }),
+            parser.ELambda(Cons(p, Nil), _, _, body) => body_type(g, body, Cons((p.name, item), names)).map(fn(x: String) -> String { "Array[${x}]" }),
+            _ => None,
+          },
+          _ => None,
+        }
+      } else {
+        None
+      },
+      None => if m == "unwrap_or" {
+        argument_of(of, "Option")
+      } else if m == "split" && of == "String" {
+        Some("Array[String]")
+      } else {
+        None
+      },
+    },
+    None => None,
+  },
+  _ => None,
+}
+
+// `T` where the type `t` writes is `name[T]`.
+fn argument_of(t: String, name: String) -> Option[String] = match parser.parse("fn ayu_t(x: ${t}) {}") {
+  Ok(p) => match p.items {
+    Cons(parser.FnItem(f), _) => match f.params {
+      Cons(x, _) => match x.ty {
+        parser.TNamed(n, Cons(a, Nil), _) if n == name => type_text(a),
+        _ => None,
+      },
+      Nil => None,
+    },
+    _ => None,
+  },
+  Err(_) => None,
+}
+
+// `T` where `t` is `Array[T]`.
+fn array_item(t: String) -> Option[String] = argument_of(t, "Array")
+
+// The state and the lets that are lists, with their types, the last first.
+fn view_names(g: LetGen) -> List[(String, String)] {
+  var names: List[(String, String)] = Cons((g.state, g.state_type), Nil)
+  for l in g.let_items {
+    names = Cons((l.0, "Array[${l.1}]"), names)
+  }
+  names
+}
+
+// Reads the lets: their holes, their types and what each reads.
+fn read_lets(g0: LetGen, lets: Array[(String, Option[parser.TypeExpr], parser.Expr)]) -> LetGen {
+  var g = g0
+  for l in lets {
+    let (name, ty, value) = l
+    let written = match ty.and_then(fn(t: parser.TypeExpr) -> Option[String] { type_text(t) }) {
+      Some(t) => Some(t),
+      None => infer_let(g, value),
+    }
+    let types = match (g.let_types, written) {
+      (Some(ts), Some(t)) => Some(ts.push(t)),
+      (None, Some(t)) if g.lets.is_empty() => Some([t]),
+      _ => None,
+    }
+    let item = match ty {
+      Some(parser.TNamed("Array", Cons(t, Nil), _)) => type_text(t),
+      _ => match item_type(g, value) {
+        Some(t) => Some(t),
+        None => body_type(g, value, view_names(g)).and_then(fn(t: String) -> Option[String] { array_item(t) }),
+      },
+    }
+    let items = match item {
+      Some(t) => g.let_items.push((name, t)),
+      None => g.let_items,
+    }
+    let bits = let_reads(g, value)
+    let holes = g.holes.push(value)
+    g = LetGen { state: g.state, state_type: g.state_type, fields: g.fields, struct_fields: g.struct_fields, fn_types: g.fn_types, lets: g.lets.push((name, holes.len() - 1, bits)), let_items: items, let_types: types, holes: holes }
+  }
+  g
+}
+
+// `parts` as a tuple of pairs, balanced: `((a, b), (c, d))`.
+fn balanced(parts: Array[String]) -> String = balanced_in(parts, 0, parts.len())
+
+// `balanced` of the parts from `from` to `to`.
+fn balanced_in(parts: Array[String], from: Int, to: Int) -> String {
+  if to - from == 1 {
+    return parts.get(from).unwrap_or("")
+  }
+  let half = from + (to - from) / 2
+  "(" + balanced_in(parts, from, half) + ", " + balanced_in(parts, half, to) + ")"
+}
+
+// `e` with the variable `from` named `to`.
+fn var_renamed(e: parser.Expr, from: String, to: String) -> parser.Expr = walk_map(e, fn(x: parser.Expr) -> parser.Expr {
+  match x.kind {
+    parser.EVar(v) if v == from => at(parser.EVar(to), x.span),
+    _ => x,
+  }
+})
+
+// Whether the let's value is read through a function's loop, as
+// `loop_as_ops` may: a function of the program on one list.
+fn through_a_loop(items: List[parser.Item], value: parser.Expr) -> Bool = match plain_of(value).kind {
+  parser.ECall(name, Cons(_, Nil)) => match items.find(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => f.name == name && f.owner.is_none(),
+      _ => false,
+    }
+  }) {
+    Some(parser.FnItem(f)) => f.generics.is_empty() && match (f.params, f.body.kind) {
+      (Cons(p, Nil), parser.EBlock(_)) => match p.ty {
+        parser.TNamed("Array", Cons(_, Nil), _) => true,
+        _ => false,
+      },
+      _ => false,
+    },
+    _ => false,
+  },
+  _ => false,
+}
+
+// Whether `Gen::plan_inc` may follow the let `e` by its changes.
+fn may_follow(e: parser.Expr) -> Bool = match plain_of(e).kind {
+  parser.EMethod(inner, "len", Nil) => match plain_of(inner).kind {
+    parser.EMethod(_, "filter", Cons(_, Nil)) => true,
+    _ => false,
+  },
+  parser.EMethod(_, m, _) => ["filter", "map", "any", "all", "fold", "sum_by", "window", "take"].contains(m),
+  _ => false,
+}
+
+// The code that keeps `f`'s lets, for a page of parts, with `prefix` before
+// the names of its functions.
+fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnDecl, prefix: String) -> Keeping {
+  let st = kept_state()
+  let state = match f.params {
+    Cons(p, Nil) => p,
+    _ => return NotKept,
+  }
+  let b = match plain_of(f.body).kind {
+    parser.EBlock(b) => b,
+    _ => return NotKept,
+  }
+  let state_type = match type_text(state.ty) {
+    Some(t) => t,
+    None => return NotKept,
+  }
+  let found = items.find(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.StructItem(d) => d.name == state_type && d.generics.is_empty(),
+      _ => false,
+    }
+  })
+  let fields = match found {
+    Some(parser.StructItem(d)) => d.fields.map(fn(x: parser.Field) -> (String, parser.TypeExpr) { (x.name, x.ty) }).to_array(),
+    _ => return NotKept,
+  }
+  if fields.is_empty() || fields.len() > most_fields() || b.stmts.is_empty() {
+    return NotKept
+  }
+  let page = match f.owner {
+    Some(o) => "${state_type}.${o.method}",
+    None => f.name,
+  }
+  var lets: Array[(String, Option[parser.TypeExpr], parser.Expr)] = []
+  for s in b.stmts {
+    let l = match s {
+      parser.SLet(l) if !l.mutable => l,
+      _ => return NotKept,
+    }
+    // (A name given twice would be two of one name in what is kept.)
+    if l.name == state.name || lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { x.0 == l.name }) {
+      return NotKept
+    }
+    if through_a_loop(items, l.value) {
+      return NotYetKept("a let read through a loop")
+    }
+    lets = lets.push((l.name, l.ty, l.value))
+  }
+  let made_lets = lets
+  let tail0 = match b.tail {
+    Some(t) => t,
+    None => return NotKept,
+  }
+  for l in made_lets {
+    match plain_of(l.2).kind {
+      parser.EMethod(_, "sort_by", Cons(_, Nil)) => return NotYetKept("a let that sorts a list"),
+      _ => {},
+    }
+  }
+  let taken = fn(name: String) -> Bool {
+    made_lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { rebinds(x.2, name) }) || rebinds(tail0, name)
+  }
+  if made_lets.any(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> Bool { taken(x.0) }) || taken(state.name) {
+    return NotKept
+  }
+  let renamed = made_lets.map(fn(x: (String, Option[parser.TypeExpr], parser.Expr)) -> (String, Option[parser.TypeExpr], parser.Expr) { (x.0, x.1, var_renamed(x.2, state.name, st)) })
+  let tail1 = var_renamed(tail0, state.name, st)
+  let g = read_lets(let_gen(items, state_type, fields), renamed)
+  let types = g.let_types.unwrap_or([])
+  if types.len() != renamed.len() {
+    return NotKept
+  }
+  if g.lets.any(fn(l: (String, Int, Int)) -> Bool { may_follow(g.holes.get(l.1).unwrap_or(tail1)) }) {
+    return NotYetKept("a let that follows a list by its changes")
+  }
+  // Nothing follows a list: each let is kept while what it reads is.
+  var slots: Array[(String, String)] = []
+  var i = 0
+  for l in g.lets {
+    slots = slots.push((l.0, types.get(i).unwrap_or("")))
+    i = i + 1
+  }
+  var tys: Array[String] = [state_type]
+  var pats: Array[String] = [st]
+  for s in slots {
+    tys = tys.push(s.1)
+    pats = pats.push(s.0)
+  }
+  let ty = balanced(tys)
+  let fns = again_fns(g, slots, ty, balanced(pats))
+  // The packages the types are of.
+  var imports = ""
+  for it in loaded {
+    match it {
+      parser.FnItem(d) if d.package.starts_with("std/") => {
+        let short = d.package.substring(4, d.package.len())
+        let line = "import \"${d.package}\"\n"
+        if short != "browser" && short != "html" && ty.contains("${short}.") && !imports.contains(line) {
+          imports = imports + line
+        }
+      },
+      _ => {},
+    }
+  }
+  let src = ("import \"std/browser\"\nimport \"std/html\"\n" + imports + fns + "fn ayu_env_had(ayu_at: String, ${st}: ${state_type}) -> ${ty} with Dom {\n let ayu_had: Option[${ty}] = browser.g_had(ayu_at)\n match ayu_had {\n Some(ayu_e) => ayu_e\n None => ayu_env_make(${st})\n }\n}\n").replace("ayu_env_", prefix)
+  let made = match parser.parse(src) {
+    Ok(p) => p.items.map(fn(it: parser.Item) -> parser.Item {
+      match it {
+        parser.FnItem(d) => parser.FnItem(with_body(d, fill(d.body, g.holes))),
+        _ => it,
+      }
+    }),
+    Err(_) => return NotKept,
+  }
+  let tail = var_renamed(tail1, st, state.name)
+  var names: Array[String] = []
+  var parts: Array[String] = ["_"]
+  for s in slots {
+    let read = walked_any(tail, fn(x: parser.Expr) -> Bool {
+      match x.kind {
+        parser.EVar(v) => v == s.0,
+        _ => false,
+      }
+    })
+    parts = parts.push(if read { s.0 } else { "_" })
+    if read {
+      names = names.push(s.0)
+    }
+  }
+  var facts: Array[String] = []
+  for s in slots {
+    if !s.0.starts_with("ayu_") {
+      facts = facts.push("{\"page\": ${json_text(page)}, \"name\": ${json_text(s.0)}, \"worked_out\": \"again\", \"why\": \"made of what is not a followed list\"}")
+    }
+  }
+  Kept(KeptLets { fns: made, pat: balanced(parts), names: names.to_list(), tail: tail, facts: facts.to_list() })
+}
+
+// The functions that make what is kept of a value and step it to the next,
+// where each let is worked out again when what it reads changes
+// (`Gen::inc_fns` with no list followed).
+fn again_fns(g: LetGen, slots: Array[(String, String)], env_ty: String, pat: String) -> String {
+  let st = g.state
+  let again = "return ayu_env_make(${st})"
+  var make = ""
+  var step = ""
+  var olds: Array[String] = ["_"]
+  for l in g.lets {
+    let (name, hole, bits) = l
+    make = make + "let ${name} = ayu_hole(${hole})\n "
+    step = step + "let ${name} = if ayu_changed.bit_and(${bits}) == 0 { ayu_o_${name} } else { ayu_hole(${hole}) }\n "
+  }
+  for s in slots {
+    olds = olds.push("ayu_o_${s.0}")
+  }
+  let old = balanced(olds)
+  // What changed, from the two values: `ayu_given` is the old one.
+  var bits: Array[String] = []
+  var i = 0
+  for fd in g.fields {
+    let n = fd.0
+    let same = match type_text(fd.1) {
+      Some(t) if t == "String" || t == "Int" || t == "Bool" => "ayu_given.${n} == ${st}.${n}",
+      _ => "browser.g_same(ayu_given.${n}, ${st}.${n})",
+    }
+    bits = bits.push("(if ${same} { 0 } else { ${1.shift_left(i)} })")
+    i = i + 1
+  }
+  let seen = "let ayu_changed = ${bits.join(" + ")}\n "
+  let diffs = "let ayu_hints: Array[Array[Int]] = []\n "
+  "fn ayu_env_make(${st}: ${g.state_type}) -> ${env_ty} {\n ${make}${pat}\n}\nfn ayu_env_step(ayu_old: ${env_ty}, ${st}: ${g.state_type}, ayu_given: ${g.state_type}) -> ${env_ty} {\n let ${old} = ayu_old\n ${seen}if ayu_changed.bit_and(0) != 0 {\n ${again}\n }\n ${diffs}${step}${pat}\n}\n"
+}

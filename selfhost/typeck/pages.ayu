@@ -8,10 +8,10 @@
 // `browser.page_app_of` with them; otherwise the page is drawn by its `view`
 // for every change, and the report says why.
 //
-// Not yet: a page whose functions keep their lets from one value to the
-// next (`updates::keep_lets`), and the elements that may show a `PII`
-// (`pii_mark::mark_page`). Those stop with a `NotYet`, which
-// `tests/selfhost_pages.rs` leaves out.
+// A function of the page that works out lets keeps them from one value to
+// the next (`page_lets.ayu`). Not yet: lets that follow a list by its
+// changes, and the elements that may show a `PII` (`pii_mark::mark_page`).
+// Those stop with a `NotYet`, which `tests/selfhost_pages.rs` leaves out.
 
 import "parser"
 
@@ -101,7 +101,7 @@ fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
   }
   let does = if !ignores_address(all, opened) { Hears } else if asks(all, loaded) { Asks } else { Still }
   match page_written(all, loaded, view) {
-    Written(mine, theirs) => {
+    Written(mine, theirs, facts) => {
       let made = all.to_array().concat(mine.to_array()).map(fn(it: parser.Item) -> parser.Item {
         match it {
           parser.FnItem(f) if f.name == "main" && f.owner.is_none() => parser.FnItem(with_body(f, app_of(f.body, view, does))),
@@ -114,7 +114,7 @@ fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
         Ok(p) => made.concat(p.items.to_array()),
         Err(_) => made,
       }
-      PagedAs(marked.to_list(), loaded.concat(theirs.to_array()), Some(PageReport { lets: Nil, why: None }))
+      PagedAs(marked.to_list(), loaded.concat(theirs.to_array()), Some(PageReport { lets: facts, why: None }))
     },
     NotWritten(why) => by_view(all, loaded, why),
     NotYetWritten(what) => NotYet(what),
@@ -233,7 +233,9 @@ fn page_fns(items: Array[parser.Item]) -> Array[parser.FnDecl] {
 // What `written` gives: the functions written for the program and for its
 // packages; or why the page is drawn by `view`, or what is not done here.
 enum Writing {
-  Written(List[parser.Item], List[parser.Item])
+  // Its functions, those of the packages it imports, and what is said of
+  // the lets it keeps.
+  Written(List[parser.Item], List[parser.Item], List[String])
   NotWritten(String)
   NotYetWritten(String)
 }
@@ -245,30 +247,63 @@ fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: Stri
     Some(_) => {},
     None => return NotWritten("`view` is not a function of the program"),
   }
+  // The lets each keeps, if it does (`updates::keep_lets`).
+  var kept: Array[Option[(String, KeptLets)]] = []
+  var i = 0
   for f in mine {
-    if keeps_lets(items, f) {
-      return NotYetWritten("the lets of a page")
+    let prefix = "ayu_kept${i}_"
+    i = i + 1
+    match keep_lets(items, loaded, f, prefix) {
+      Kept(k) => {
+        kept = kept.push(Some((prefix, k)))
+      },
+      NotKept => {
+        kept = kept.push(None)
+      },
+      NotYetKept(what) => return NotYetWritten(what),
     }
   }
-  var ours: Array[parser.Item] = []
+  var drops = false
+  var facts: Array[String] = []
+  i = 0
   for f in mine {
-    match beside(f, pages_named(mine.concat(theirs), f.package), false) {
+    match kept.get(i) {
+      Some(Some((_, k))) => {
+        drops = drops || f.name != view
+        facts = facts.concat(k.facts.to_array())
+      },
+      _ => {},
+    }
+    i = i + 1
+  }
+  var ours: Array[parser.Item] = []
+  i = 0
+  for f in mine {
+    let k = kept.get(i).unwrap_or(None)
+    i = i + 1
+    match beside(f, pages_named(mine.concat(theirs), f.package), k, drops) {
       Ok(fns) => {
         ours = ours.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
       },
       Err(why) => return NotWritten(why),
     }
+    match k {
+      Some((_, kl)) => {
+        ours = ours.concat(kl.fns.to_array())
+      },
+      None => {},
+    }
   }
   var out: Array[parser.Item] = []
   for f in theirs {
-    match beside(f, pages_named(mine.concat(theirs), f.package), false) {
+    match beside(f, pages_named(mine.concat(theirs), f.package), None, drops) {
       Ok(fns) => {
         out = out.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
       },
       Err(why) => return NotWritten(why),
     }
   }
-  Written(ours.to_list(), out.to_list())
+  Written(ours.to_list(), out.to_list(), facts.to_list())
 }
 
 // Which parameters of `f` are functions that give pages, after `self`.
@@ -306,33 +341,6 @@ fn pages_named(all: Array[parser.FnDecl], pkg: String) -> Map[String, List[List[
     }
   }
   fns
-}
-
-// Whether `updates::keep_lets` may keep `f`'s lets: it is of one struct, and
-// works out lets before its page.
-fn keeps_lets(items: List[parser.Item], f: parser.FnDecl) -> Bool {
-  let state = match f.params {
-    Cons(p, Nil) => p,
-    _ => return false,
-  }
-  let b = match plain_of(f.body).kind {
-    parser.EBlock(b) => b,
-    _ => return false,
-  }
-  let state_type = match type_text(state.ty) {
-    Some(t) => t,
-    None => return false,
-  }
-  let fields = items.to_array().find(fn(it: parser.Item) -> Bool {
-    match it {
-      parser.StructItem(d) => d.name == state_type && d.generics.is_empty(),
-      _ => false,
-    }
-  })
-  match fields {
-    Some(parser.StructItem(d)) => !d.fields.is_empty() && d.fields.len() <= 20 && !b.stmts.is_empty(),
-    _ => false,
-  }
 }
 
 // A type as `updates::type_text` writes it: a standard package's types by

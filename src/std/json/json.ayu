@@ -2342,10 +2342,205 @@ pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth:
       return None
     }
   }
-  match element(b, i, depth) {
-    Ok(Parsed { value: _, next: at }) => Some(at)
-    Err(_) => None
+  let at = pass(b, i, depth)
+  if at < 0 { None } else { Some(at) }
+}
+
+// The index after the value at `i`, checked as `element` checks it, with
+// nothing made; -1 where `element` would fail. (For the fields a derived
+// type does not have: they are checked and left.) An object's names are
+// kept as where each starts and ends, and each sets one bit of 128, chosen
+// by its bytes: only a name whose bit is set already is compared with those
+// before it. An object with an escape in a name, or more than 1024 fields,
+// is read by `element`, which compares the names' text with a table.
+fn pass(b: Bytes, i: Int, depth: Int) -> Int {
+  let c = byte(b, i)
+  if c == 34 {
+    return pass_string(b, i + 1)
   }
+  if c == 123 || c == 91 {
+    if depth >= max_depth() {
+      return -1
+    }
+    let close = if c == 123 { 125 } else { 93 }
+    var j = skip(b, i + 1)
+    if byte(b, j) == close {
+      return j + 1
+    }
+    var low = 0
+    var high = 0
+    var names: Array[Int] = []
+    while 0 <= j && j < b.len() {
+      if c == 123 {
+        if byte(b, j) != 34 {
+          return -1
+        }
+        let e = pass_string(b, j + 1)
+        if e < 0 {
+          return -1
+        }
+        let h = name_bit(b, j + 1, e - 1)
+        let bit = 1.shift_left(h.bit_and(63))
+        let seen = if h < 64 { low } else { high }
+        if names.len() >= 1024 || b.raw_scan(j + 1, 34, 92, 32, 256) != e - 1 {
+          return match element(b, i, depth) {
+            Ok(Parsed { value: _, next: at }) => at
+            Err(_) => -1
+          }
+        }
+        if seen.bit_and(bit) != 0 && named_before(b, names, j + 1, e - 1) {
+          return -1
+        }
+        if h < 64 {
+          low = low.bit_or(bit)
+        } else {
+          high = high.bit_or(bit)
+        }
+        // (Where it starts and ends, in one: a text is shorter than 2^31.)
+        names = names.push((j + 1).shift_left(32).bit_or(e - 1))
+        let k = skip(b, e)
+        if byte(b, k) != 58 {
+          return -1
+        }
+        j = skip(b, k + 1)
+      }
+      let v = pass(b, j, depth + 1)
+      if v < 0 {
+        return -1
+      }
+      let d = skip(b, v)
+      let x = byte(b, d)
+      if x == close {
+        return d + 1
+      }
+      if x != 44 {
+        return -1
+      }
+      j = skip(b, d + 1)
+    }
+    return -1
+  }
+  if c == 45 || is_digit(c) {
+    return match number(b, i) {
+      Ok(Parsed { value: _, next: e }) => e
+      Err(_) => -1
+    }
+  }
+  let w = element_word(b, i)
+  if w == 0 { -1 } else if w == 2 { i + 5 } else { i + 4 }
+}
+
+// Which of 128 bits is the name's from `from` to `to` (its quotes left
+// out), chosen by its length and its first and last eight bytes.
+fn name_bit(b: Bytes, from: Int, to: Int) -> Int {
+  if from < 0 || to < from {
+    return 0
+  }
+  let n = to - from
+  var w = 0
+  if from <= b.len() - 8 {
+    w = b.raw_word(from)
+    if n < 8 {
+      w = w.bit_and(1.shift_left(8 * n) - 1)
+    }
+  } else {
+    // (Near the end of the text: the same bytes, one at a time.)
+    var k = 0
+    while k < 8 && k < n
+      invariant 0 <= k && k <= 8
+    {
+      w = w.bit_or(byte(b, from + k).bit_and(255).shift_left(8 * k))
+      k = k + 1
+    }
+  }
+  if n > 8 && to <= b.len() {
+    w = w.bit_xor(b.raw_word(to - 8).wrapping_mul(-4658895280553007687))
+  }
+  w.bit_xor(n).wrapping_mul(-7046029254386353131).shift_right_unsigned(57)
+}
+
+// Whether the name from `from` to `to` (its quotes left out) is one of
+// `names`, each where one starts, shifted left 32, and where it ends: their
+// bytes compared.
+fn named_before(b: Bytes, names: Array[Int], from: Int, to: Int) -> Bool {
+  if from < 0 || to < from || to > b.len() {
+    return false
+  }
+  let n = to - from
+  for x in names {
+    let p = x.shift_right(32)
+    let e = x.bit_and(4294967295)
+    if 0 <= p && p <= e && e <= b.len() && e - p == n && same_bytes(b, p, from, n) {
+      return true
+    }
+  }
+  false
+}
+
+// Whether the `n` bytes from `p` are those from `q`.
+fn same_bytes(b: Bytes, p: Int, q: Int, n: Int) -> Bool {
+  if p < 0 || q < 0 || n < 0 || p > b.len() - n || q > b.len() - n {
+    return false
+  }
+  var j = 0
+  while j <= n - 8
+    invariant 0 <= j && j <= n
+  {
+    if b.raw_word(p + j) != b.raw_word(q + j) {
+      return false
+    }
+    j = j + 8
+  }
+  while j < n
+    invariant 0 <= j && j <= n
+  {
+    if b.at(p + j) != b.at(q + j) {
+      return false
+    }
+    j = j + 1
+  }
+  true
+}
+
+// The index after the closing quote of the string whose text starts at
+// `start`, checked as `quoted` checks it; -1 where it would fail.
+fn pass_string(b: Bytes, start: Int) -> Int {
+  if start < 1 || start > b.len() {
+    return -1
+  }
+  var i = start
+  var ascii = true
+  while 0 <= i && i <= b.len() {
+    let e = b.raw_scan(i, 34, 92, 32, if ascii { 128 } else { 256 })
+    let c = byte(b, e)
+    if c >= 128 {
+      ascii = false
+      i = e
+    } else if c == 34 {
+      if !ascii && !b.raw_utf8(start, e) {
+        return -1
+      }
+      return e + 1
+    } else if c == 92 {
+      let x = byte(b, e + 1)
+      if x == 117 {
+        if e + 1 >= b.len() {
+          return -1
+        }
+        i = match unicode(b, e) {
+          Ok(u) => u.next
+          Err(_) => return -1
+        }
+      } else if simple_escape(x) < 0 {
+        return -1
+      } else {
+        i = e + 2
+      }
+    } else {
+      return -1
+    }
+  }
+  -1
 }
 
 /// After a field's value at `i`: the index of the next field's name, or, if

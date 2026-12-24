@@ -10765,9 +10765,10 @@ shows what makes the language different. The features are then deepened afterwar
        builds it once with the Rust compiler into `$AYU_HOME/selfhost/`, and runs it; the
        Rust compiler adds what the module says to the host (the limits of `ayu.toml`, how
        `main` ends), which the Ayu one does not write yet. The Rust compiler stays the one
-       `ayu` runs by default until the Ayu one's modules are as fast;
-     - remaining: those sections, pages, executables and `--verify`, and being the
-       compiler that `ayu` runs.
+       `ayu` runs by default until the Ayu one's modules are as fast, which
+       `tools/selfhost/compare.py` measures on `bench/programs`;
+     - remaining: regions (`src/region.rs`), those sections, pages, executables and
+       `--verify`, and being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

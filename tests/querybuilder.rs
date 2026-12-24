@@ -703,6 +703,9 @@ fn statements_run_by_postgres() {
             "rows [1, 2, 3, 4, 5], [(1, 1), (2, 1), (3, 1), (4, 1), (5, 0)], [2026-12-30, 2026-12-31, 2027-01-01], tags [(1, \"new\", 1), (1, \"sale\", 2), (2, \"old\", 1)], in a select 3",
             "each [\"of=[{\\\"n\\\":1},{\\\"n\\\":2}]\", \"plan=\\\"pro\\\"\"] [(\"of\", Some(\"[{\\\"n\\\": 1}, {\\\"n\\\": 2}]\")), (\"plan\", Some(\"pro\"))], [None, Some(\"b\")]",
             "made {\"id\":1,\"in\":[1,\"a\",true],\"note\":null} 10 of x 1 1-z, all Some([5, 40, 20, 10]) Some(\"{\\\"1\\\":10,\\\"2\\\":20,\\\"3\\\":40,\\\"4\\\":5}\"), divided Some(13) Some(10.0)",
+            "defaults (Some(2026-12-24), Some(2026-12-24T09:30:00Z), Some(0.5), Some(2.50), Some(true), Some(\"it's \\\\ '; --\"))",
+            "json [(1, Some(\"a\"), Some(3), true), (2, None, None, false), (3, Some(\"-\"), Some(1), false)], [Some(3), Some(9), Some(1)], errors (true, true, 0, true), [Some(\"found\")], beside [(1, Some(1), true), (1, Some(2), true)]",
+            "is json (true, true, false, false, false) (true, false, true, false, true) (true, false, false, true, true) (false, false, false, false, false)",
             "ranges [(Some(2026-12-01), Some(2026-12-05), false, false), (Some(2026-12-05), Some(2026-12-10), false, false)], on [2] [1], over [1, 2]",
             "open None Some(2026-12-03) true Some(2026-12-03) None, all Some(2026-12-10) Some(false) true Some(2026-12-10), parts [Some(2026-12-01)], false true false Some(9)",
             "refused by the exclusion",
@@ -949,6 +952,54 @@ fn rows_of_functions(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, St
   let (made, said, none, joined) = pg.select((pg.jsonb_build_object((("id", o.id), ("note", o.note), ("in", pg.jsonb_build_array((1, "a", true))))), pg.format("%s of %s", (o.total, "x")), pg.num_nulls((o.note, o.id)), pg.concat_ws("-", (o.id, o.note, "z")))).from(o).where(o.id.eq(1)).one(pool)?
   let (all, by, half, part) = pg.select((pg.array_agg(o.total).order_by(o.id.desc()), pg.jsonb_object_agg(o.id, o.total), pg.max(o.total.divided_by(3)), pg.max(o.total.cast(as: pg.double_precision_type()).divided_by(pg.value(4).cast(as: pg.double_precision_type()))))).from(o).one(pool)?
   print("made ${json.write(made)} ${said} ${none} ${joined}, all ${all} ${by.map(json.write)}, divided ${half} ${part}")
+  Ok(())
+}
+
+struct Item derives Row { nr: Int, sku: Option[String], count: Option[Int], noted: Bool }
+struct Kinds derives Row { day: Option[Date], at: Option[Time], half: Option[Float], sum: Option[Decimal], yes: Option[Bool], said: Option[String] }
+struct Quoted derives Row { v: Option[String] }
+
+fn json_as_a_table(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let (o, p) = (Order.as("o"), Product.as("p"))
+  let of = pg.value("{\"items\": [{\"sku\": \"a\", \"n\": 3, \"note\": null}, {\"sku\": null, \"n\": \"x\"}, {}], \"it's\": {\"b\\\\c\": \"found\"}}").cast(as: pg.jsonb_type())
+  let count = pg.json_column(pg.bigint_type(), "$.n").default_on_empty(1)
+  let columns = fn(count: db.Expr[Option[Int]]) -> db.Selected[Item] {
+    Item.columns(nr: pg.for_ordinality(), sku: pg.json_column(pg.text_type(), "$.sku").default_on_empty("-"), count: count, noted: pg.exists_path("$.note"))
+  }
+  let item = pg.json_table(of, "$.items[*]", columns(count)).as("item")
+  let items = pg.select(Item.columns(nr: item.nr, sku: item.sku, count: item.count, noted: item.noted)).from(item).order_by(item.nr.asc()).rows(pool)?
+  let instead = pg.json_table(of, "$.items[*]", columns(count.default_on_error(9))).as("instead")
+  let counts = pg.select(instead.count).from(instead).order_by(instead.nr.asc()).rows(pool)?
+  // What is not of the type, a path that finds nothing, and one that cannot be followed.
+  let wrong = pg.json_table(of, "$.items[*]", columns(count.error_on_error())).as("wrong")
+  let absent = pg.json_table(of, "$.items[*]", columns(pg.json_column(pg.bigint_type(), "$.n").error_on_empty())).as("absent")
+  let none = pg.json_table(of, "strict $.no[*]", columns(count)).as("none")
+  let strict = pg.json_table(of, "strict $.no[*]", columns(count)).error_on_error().as("strict")
+  let errors = (pg.select(wrong.nr).from(wrong).rows(pool).is_err(), pg.select(absent.nr).from(absent).rows(pool).is_err(), pg.select(none.nr).from(none).total(pool)?, pg.select(strict.nr).from(strict).rows(pool).is_err())
+  // A path with a quote and a backslash is one text.
+  let quoted = pg.json_table(of, "$.\"it's\"", Quoted.columns(v: pg.json_column(pg.text_type(), "$.\"b\\\\c\""))).as("quoted")
+  let found = pg.select(quoted.v).from(quoted).rows(pool)?
+  // A default of each type is a constant in the statement.
+  let (day, half) = (Date.of(2026, 12, 24), 0.5)
+  let kinds = pg.json_table(of, "$", Kinds.columns(
+    day: pg.json_column(pg.date_type(), "$.no").default_on_empty(day),
+    at: pg.json_column(pg.timestamptz_type(), "$.no").default_on_empty(day.at(9, 30).in_utc()),
+    half: pg.json_column(pg.double_precision_type(), "$.no").default_on_empty(half),
+    sum: pg.json_column(pg.numeric_type(), "$.no").default_on_empty(Decimal.parse("2.50").unwrap_or(Decimal.from(0))),
+    yes: pg.json_column(pg.boolean_type(), "$.no").default_on_empty(true),
+    said: pg.json_column(pg.text_type(), "$.no").default_on_empty("it's \\ '; --"),
+  )).as("kinds")
+  let of_each = pg.select((kinds.day, kinds.at, kinds.half, kinds.sum, kinds.yes, kinds.said)).from(kinds).one(pool)?
+  print("defaults ${of_each}")
+  // Of a table's column, beside its row.
+  let each = pg.json_table(p.data, "$.of[*]", Item.columns(nr: pg.for_ordinality(), sku: pg.json_column(pg.text_type(), "$.sku"), count: pg.json_column(pg.bigint_type(), "$.n"), noted: pg.exists_path("$.n"))).as("each")
+  let beside = pg.select((p.id, each.count, each.noted)).from(p).cross_join(each).order_by(each.nr.asc()).rows(pool)?
+  print("json ${items.map(fn(i: Item) -> (Int, Option[String], Option[Int], Bool) { (i.nr, i.sku, i.count, i.noted) })}, ${counts}, errors ${errors}, ${found}, beside ${beside}")
+  let is = fn(text: String) -> Result[(Bool, Bool, Bool, Bool, Bool), db.Error] with Db {
+    let t = pg.value(text)
+    pg.select((t.is_json(), t.is_json_object(), t.is_json_array(), t.is_json_scalar(), t.is_json_with_unique_keys())).from(o).limit(1).one(pool)
+  }
+  print("is json ${is("{\"a\": 1, \"a\": 2}")?} ${is("[1]")?} ${is("1")?} ${is("no")?}")
   Ok(())
 }
 
@@ -1338,6 +1389,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   old_and_new(pool)?
   seldom(pool)?
   rows_of_functions(pool)?
+  json_as_a_table(pool)?
   ranges(pool)?
   forms(pool)?
   some_conflicts(pool)?

@@ -769,6 +769,46 @@ test "JSON and arrays" {
   assert_eq(written(p.sizes.contained_by([1]).and(p.id.eq(2)).sql()).starts_with("(p.sizes <@ $1 and p.id = $2)"), true)
 }
 
+struct Item derives Row {
+  nr: Int
+  sku: Option[String]
+  count: Option[Int]
+  noted: Bool
+}
+
+test "JSON as a table" {
+  let p = Product.as("p")
+  let columns = Item.columns(
+    nr: pg.for_ordinality()
+    sku: pg.json_column(pg.text_type(), "$.sku")
+    count: pg.json_column(pg.bigint_type(), "$.n").default_on_empty(1).error_on_error()
+    noted: pg.exists_path("$.note")
+  )
+  let item = pg.json_table(p.data, "$.items[*]", columns).as("item")
+  assert_eq(
+    written(pg.select((p.id, item.sku)).from(p).cross_join(item).where(item.count.gt(Some(2)).and(item.noted)).sql())
+    "select p.id as c0, item.sku as c1 from products as p cross join json_table(p.data, '$.items[*]' columns (nr for ordinality, sku text path '$.sku', count bigint path '$.n' default '1' on empty error on error, noted boolean exists path '$.note')) as item where (((item.count > $1 and item.noted))) [2]"
+  )
+  // The value may be null, and then there is no row.
+  let one = pg.json_table(p.more, "strict $", columns).error_on_error().as("one")
+  assert(written(pg.select(one.nr).from(p).cross_join(one).sql()).ends_with(") error on error as one"))
+}
+
+// CVE-2025-1094: a quote or a backslash that ends the text it is in.
+test "a path is one text whatever it holds" {
+  assert_eq(written(pg.exists_path("$.a') as x; drop table t --").sql()), "boolean exists path '$.a'') as x; drop table t --'")
+  assert_eq(written(pg.exists_path("$.a\\' or 1").sql()), "boolean exists path E'$.a\\\\'' or 1'")
+  assert_eq(written(pg.exists_path("$.\"$1\"").sql()), "boolean exists path '$.\"$1\"'")
+  assert(written(pg.json_column(pg.text_type(), "$").default_on_empty("it's").sql()).ends_with("default 'it''s' on empty"))
+}
+
+test "whether a text is JSON" {
+  let o = Order.as("o")
+  assert_eq(written(o.note.is_json().and(o.note.is_json_with_unique_keys()).sql()), "(o.note is json and o.note is json with unique keys)")
+  assert_eq(written(db.not(o.note.is_json_object()).sql()), "not (o.note is json object)")
+  assert_eq(written(pg.value("[1]").is_json_array().or(o.note.is_json_scalar()).sql()), "(cast($1 as text) is json array or o.note is json scalar) ['[1]']")
+}
+
 test "a query for each row of another" {
   let (o, c) = (Order.as("o"), Customer.as("c"))
   let latest = pg.select(Moved.columns(id: o.id, total: o.total)).from(o).where(o.customer_id.same(c.id)).order_by(o.id.desc()).limit(3).as("latest")

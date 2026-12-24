@@ -734,6 +734,9 @@ pub struct Asked[S] {
   // The next value, from the value there is when the answer comes; `None`
   // when that place has gone.
   answer: fn(S, Reply) -> Option[S] with Dom
+  // Whether the place that asked is still there: a GET whose place has gone
+  // is cancelled.
+  here: fn(S) -> Bool
 }
 
 /// What an `Asked` waits for. (Made by std/browser.)
@@ -763,8 +766,15 @@ pub enum Reply {
 /// names the place.
 pub fn asked_in[S, C](a: Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Asked[S] {
   let answer = a.answer
+  let here = a.here
   Asked {
     what: a.what,
+    here: fn(s: S) -> Bool {
+      match get(s) {
+        Some(c) => here(c)
+        None => false
+      }
+    },
     name: if a.name == "" { "" } else { at + "/" + a.name },
     answer: fn(s: S, reply: Reply) -> Option[S] with Dom {
       match get(s) {

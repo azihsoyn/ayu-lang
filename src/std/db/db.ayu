@@ -1436,6 +1436,12 @@ pub fn changing(q: Sql, alias: String) -> Alias = Alias {
   source: Sql { pieces: ["", ""], parts: [Part { kind: Changing(q, alias) }] }
 }
 
+/// What `source` gives, as a table that a statement calls `alias`: a call of a function
+/// whose rows have columns, `json_table(...) as "item"`. (For a library that writes
+/// statements: `T.as_table(None, db.source_as(source, alias))` is its columns, for rows that
+/// are `T`s.)
+pub fn source_as(source: Sql, alias: String) -> Alias = Alias { name: ident(alias), source: t"${source} as ${ident(alias)}" }
+
 /// A table of the name `alias` alone, which a statement has not said yet: the
 /// query of `with recursive "tree" as (...)`, which names itself.
 /// `T.as_table(None, db.named("tree"))` is its columns, for rows that are `T`s; `derives
@@ -1536,6 +1542,14 @@ impl[T] Selected[T] {
 
 /// What a `select` takes for a `T`, which nothing checks. (For `derives Row`.)
 pub fn selected[T](columns: Array[Sql]) -> Selected[T] = Selected { columns: columns }
+
+/// A column of a `Selected` with its name before it, `"sku" text`, as where a statement
+/// says what the columns of a table are: `column` is one of `columns()`, `text as "sku"`.
+/// (For a library that writes statements.)
+pub fn name_first(column: Sql) -> Sql = match (column.parts.get(0), column.parts.last()) {
+  (Some(Part { kind: Piece(of) }), Some(Part { kind: Name(name) })) => t"${ident(name)} ${of}"
+  _ => column
+}
 
 /// What can be given to a `select`, and what a row of it is read as: a
 /// `Selected[T]` is a `T`, an expression is its value, and a tuple of two to six

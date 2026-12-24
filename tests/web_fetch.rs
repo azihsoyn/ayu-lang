@@ -25,6 +25,8 @@ pub fn search() -> http.Endpoint[http.Query[By], String] = http.get("/search")
 
 pub fn rename() -> http.Endpoint[http.Body[Customer], Customer] = http.post("/rename")
 
+pub fn look() -> http.Endpoint[(), String] = http.get("/look")
+
 enum Remote[T] {
   NotAsked
   Loading
@@ -84,11 +86,17 @@ impl Detail {
     self.with_saving(true)
   }
 
+  fn look(self) -> Detail with Dom {
+    browser.fetch(look(), (), fn(now: Detail, r: Result[String, http.Error]) -> Detail { now.with_said(r.unwrap_or("failed")) })
+    self
+  }
+
   fn view(self) -> html.Html[Detail] =
     <section>
       <input id="name" value=${self.name} oninput=${fn(s: String) -> Detail { self.with_name(s) }}/>
       <button disabled=${self.saving} onclick=${self.save()}>save</button>
       <p>${self.said}</p>
+      <p><i id="look"></i><button onclick=${self.look()}>look</button></p>
     </section>
 }
 
@@ -181,6 +189,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const asked = [];
 const fetch = (url, init) => {
   const r = { what: `${init.method} ${url}`, body: init.body };
+  init.signal?.addEventListener("abort", () => { r.stopped = true; });
   asked.push(r);
   return new Promise((resolve) => {
     r.answer = (status, text) => resolve({
@@ -236,6 +245,17 @@ say("left");
 back("/customers/7");
 await wait(5);
 say("back");
+// A GET still waited for goes on while its part is there, whatever else
+// happens, and is stopped once the page is left. (The save above was not.)
+await click("look");
+await type("name", "B");
+out.push(`stopped while there: ${asked.at(-1).stopped ?? false}`);
+back("/");
+await wait(5);
+out.push(`stopped: ${asked.filter((r) => r.stopped).map((r) => r.what).join(", ")}`);
+asked.at(-1).answer(200, '"late"');
+await wait(10);
+say("left again");
 out.push(asked.map((r) => r.what).join(", "));
 console.log(out.join("\n"));
 "#;
@@ -302,19 +322,46 @@ fn answers_come_back_to_the_part_that_asked() {
             // effect ignores what comes after it is cleaned up, "A" lands
             // last. Here the newer GET from the same place cancels the older.
             "answered out of order: AB searching",
-            "saving: AB save",
+            "saving: AB save look",
             // A closure that saw the state when it was made (React's stale
             // closure) would put back "Bo": the answer is made from the
             // part as it is when it comes, so "Bob", typed meanwhile, stays.
-            "saved: AB save saved Bo",
+            "saved: AB save saved Bo look",
             // React's "update on an unmounted component": the answer for a
             // page left goes nowhere.
             "left: AB searching",
-            "back: AB save",
-            "GET /search?q=a, GET /search?q=ab, POST /rename, POST /rename",
+            "back: AB save look",
+            "stopped while there: false",
+            // A request that goes on after its page was left (a `fetch` in
+            // `useEffect` with no `AbortController`): the GETs are stopped,
+            // the one a newer one stood in for and the one of the page left,
+            // and the `POST`s are not.
+            "stopped: GET /search?q=a, GET /look",
+            "left again: AB searching",
+            "GET /search?q=a, GET /search?q=ab, POST /rename, POST /rename, GET /look",
         ],
         "{said}"
     );
+}
+
+/// The same in a trial: what is still asked is what the browser waits for.
+#[test]
+fn a_page_left_asks_for_nothing_in_a_trial() {
+    let dir = std::env::temp_dir().join(format!("ayu-fetch-left-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("app.ayu");
+    let test = r#"
+test "a page left asks for nothing" with Dom {
+  let t = browser.trial(App { place: OnSearch, search: Search.new() }, view, opened, "/customers/7").click("look").click("save")
+  assert_eq(t.asked().map(fn(a: String) -> String { a.split(" {").get(0).unwrap_or("") }), ["GET /look", "POST /rename"])
+  assert_eq(t.visit("/").asked().map(fn(a: String) -> String { a.split(" {").get(0).unwrap_or("") }), ["POST /rename"])
+}
+"#;
+    std::fs::write(&app, format!("{APP}{test}")).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok, "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A page that asks its server while it is drawn (React's `useEffect` with

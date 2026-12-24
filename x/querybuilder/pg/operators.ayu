@@ -196,3 +196,125 @@ pub fn current_user() -> db.Expr[String] = db.expr(t"cast(current_user as text)"
 
 /// `session_user`: the role that connected.
 pub fn session_user() -> db.Expr[String] = db.expr(t"cast(session_user as text)")
+
+// -------------------------------------------------------------------- json
+
+/// Text that may be JSON.
+pub trait IsJson {
+  /// `is json`: the text is JSON, whatever is in it. `db.not` of it is `is not json`.
+  fn is_json(self) -> db.Expr[Bool]
+  /// `is json object`: it is JSON, and an object.
+  fn is_json_object(self) -> db.Expr[Bool]
+  /// `is json array`: it is JSON, and an array.
+  fn is_json_array(self) -> db.Expr[Bool]
+  /// `is json scalar`: it is JSON, and neither an object nor an array.
+  fn is_json_scalar(self) -> db.Expr[Bool]
+  /// `is json with unique keys`: it is JSON, and no object in it has a key twice.
+  fn is_json_with_unique_keys(self) -> db.Expr[Bool]
+}
+
+impl[V: db.Textual] IsJson for db.Expr[V] {
+  fn is_json(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is json")
+  fn is_json_object(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is json object")
+  fn is_json_array(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is json array")
+  fn is_json_scalar(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is json scalar")
+  fn is_json_with_unique_keys(self) -> db.Expr[Bool] = db.expr(t"${self.sql()} is json with unique keys")
+}
+
+/// A JSON value as a table whose rows are `T`s, once `as` says what a statement calls it.
+pub opaque struct JsonTable[T] {
+  sql: db.Sql
+}
+
+/// `json_table`: a table of what `path` finds in a JSON value, a row for each. `columns` says
+/// where each field of a struct that derives `Row` is, from there:
+///
+///   let item = pg.json_table(o.data, "$.items[*]", Item.columns(
+///     sku: pg.json_column(pg.text_type(), "$.sku"),
+///     count: pg.json_column(pg.bigint_type(), "$.n").default_on_empty(1),
+///   )).as("item")
+///   pg.select((o.id, item.sku)).from(o).cross_join(item)
+///
+/// Where `path` cannot be followed there is no row, unless `error_on_error()` says so. The
+/// paths are written in the statement, as Postgres takes no parameter there: each is one
+/// path whatever it holds, but what a person typed is compared in a `where`, and is not
+/// made a part of one. Of Postgres 17 and later.
+pub fn json_table[A: Arg[V], V: Nul[json.Value, Never, N], N, T](of: A, path: String, columns: db.Selected[T]) -> JsonTable[T] =
+  JsonTable { sql: t"json_table(${of.typed()}, ${constant(path)} columns (${db.join(columns.columns().map(db.name_first), between: t", ")}))" }
+
+impl[T] JsonTable[T] {
+  /// `error on error`: a value in which the path cannot be followed is an error.
+  pub fn error_on_error(self) -> JsonTable[T] = JsonTable { sql: t"${self.sql} error on error" }
+}
+
+impl[D, C, T: db.AsTable[D, C]] JsonTable[T] {
+  /// The table, which a statement calls `alias`: its columns are the fields of the struct.
+  /// In a `join` it may name the tables before it.
+  pub fn as(self, alias: String) -> C = T.as_table(None, db.source_as(self.sql, alias))
+}
+
+/// A column of a `json_table`: what `path` finds from the row's value, as a type of the
+/// database. It is null where there is nothing, where there is a JSON `null`, and where what
+/// is there is not of the type, unless `OnEmpty` or `OrError` says otherwise.
+pub fn json_column[V](as: Type[V], path: String) -> db.Expr[Option[V]] = db.expr(t"${as.sql} path ${constant(path)}")
+
+/// A column of a `json_table`: whether `path` finds anything, a JSON `null` too.
+pub fn exists_path(path: String) -> db.Expr[Bool] = db.expr(t"boolean exists path ${constant(path)}")
+
+/// A column of a `json_table`: which row it is, from 1.
+pub fn for_ordinality() -> db.Expr[Int] = db.expr(t"for ordinality")
+
+/// A value that is written in the statement itself, where Postgres takes no parameter. No
+/// personal data is one, as the text of a statement may be logged.
+pub trait Constant {
+  /// It, as SQL.
+  fn constant(self) -> db.Sql
+}
+
+impl Constant for String { fn constant(self) -> db.Sql = constant(self) }
+impl Constant for Int { fn constant(self) -> db.Sql = constant("${self}") }
+impl Constant for Float { fn constant(self) -> db.Sql = constant("${self}") }
+impl Constant for Bool { fn constant(self) -> db.Sql = constant("${self}") }
+impl Constant for Decimal { fn constant(self) -> db.Sql = constant(self.to_string()) }
+impl Constant for Date { fn constant(self) -> db.Sql = constant(self.to_string()) }
+impl Constant for DateTime { fn constant(self) -> db.Sql = constant(self.to_string()) }
+impl Constant for Time { fn constant(self) -> db.Sql = constant(self.to_string()) }
+impl Constant for uuid.Uuid { fn constant(self) -> db.Sql = constant(self.to_string()) }
+
+/// What a `json_column` is where there is no value of its type. What is said of an empty one
+/// comes first, as in SQL. A JSON `null` is null whatever is said, so it stays an `Option`:
+/// `pg.coalesce(item.count, 0)` is for all three, and takes any value.
+pub trait OnEmpty[V] {
+  /// `default value on empty`: where the path finds nothing. The value is written in the
+  /// statement, as Postgres takes no parameter there.
+  fn default_on_empty(self, value: V) -> db.Expr[Option[V]]
+  /// `default value on error`: where what it finds is not of the type.
+  fn default_on_error(self, value: V) -> db.Expr[Option[V]]
+}
+
+impl[V: Constant] OnEmpty[V] for db.Expr[Option[V]] {
+  fn default_on_empty(self, value: V) -> db.Expr[Option[V]] = db.expr(t"${self.sql()} default ${value.constant()} on empty")
+  fn default_on_error(self, value: V) -> db.Expr[Option[V]] = db.expr(t"${self.sql()} default ${value.constant()} on error")
+}
+
+/// The same, as errors of the statement.
+pub trait OrError[V] {
+  /// `error on empty`: where the path finds nothing.
+  fn error_on_empty(self) -> db.Expr[Option[V]]
+  /// `error on error`: where what it finds is not of the type.
+  fn error_on_error(self) -> db.Expr[Option[V]]
+}
+
+impl[V] OrError[V] for db.Expr[Option[V]] {
+  fn error_on_empty(self) -> db.Expr[Option[V]] = db.expr(t"${self.sql()} error on empty")
+  fn error_on_error(self) -> db.Expr[Option[V]] = db.expr(t"${self.sql()} error on error")
+}
+
+// A text in the statement itself, where Postgres takes no parameter. As `quote_literal` of
+// Postgres writes it: each quote twice, and with a backslash, each of them twice after an
+// `E`, so that it is one text whatever `standard_conforming_strings` is.
+@allow(unsafe_sql)
+fn constant(text: String) -> db.Sql {
+  let quoted = "'" + text.split("'").join("''") + "'"
+  db.unsafe_sql(if quoted.contains("\\") { "E" + quoted.split("\\").join("\\\\") } else { quoted })
+}

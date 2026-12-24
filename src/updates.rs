@@ -83,7 +83,7 @@ pub(crate) fn plain(e: &Expr) -> &Expr {
             stmts,
             tail: Some(t),
             ..
-        }) if stmts.is_empty() => plain(t),
+        }) if stmts.iter().all(crate::tags::says_type) => plain(t),
         _ => e,
     }
 }

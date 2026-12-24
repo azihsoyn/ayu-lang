@@ -2,7 +2,7 @@
 
 use crate::ast::*;
 use crate::error::{CompileError, Span};
-use crate::lexer::{Tok, Token, snake_case, upper_camel_case};
+use crate::lexer::{self, Tok, Token, snake_case, upper_camel_case};
 use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
@@ -271,6 +271,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, packages: &[(&str, &str)]) -
         experimental: Vec::new(),
         imports: Vec::new(),
         items,
+        hides: Vec::new(),
     })
 }
 
@@ -341,6 +342,7 @@ pub fn parse_versioned(
         experimental,
         imports,
         items,
+        hides: Vec::new(),
     })
 }
 
@@ -3741,6 +3743,9 @@ impl Parser<'_> {
             unreachable!("markup_element at a tag");
         };
         let html = self.html_path(span)?;
+        if lexer::is_component(&tag) {
+            return self.markup_component(&tag, span);
+        }
         let mut attrs = Vec::new();
         let mut named = false;
         let parts = loop {
@@ -3797,6 +3802,75 @@ impl Parser<'_> {
                 mk(ExprKind::List(parts)),
             ],
         )))
+    }
+
+    /// `<Counter />`, `<Row ${r} name="x" to=${a} />`, after its tag: the call
+    /// `<Counter` of which one it shows (a list of one, or of none) and each
+    /// attribute under its label. `crate::tags` makes it the call of its
+    /// `view`, once the types are known.
+    fn markup_component(&mut self, tag: &str, span: Span) -> PResult<Expr> {
+        let name = match tag.split_once('.') {
+            None => tag.to_string(),
+            Some((alias, name)) => match self.packages.get(alias) {
+                Some(path) => format!("{path}.{name}"),
+                None => {
+                    return Err(CompileError::new(
+                        span,
+                        format!("<{tag}>: '{alias}' is no imported package"),
+                    ));
+                }
+            },
+        };
+        let mk = |kind| Expr { kind, span };
+        let mut shown = Vec::new();
+        let mut args = Vec::new();
+        loop {
+            let at = self.span();
+            match self.bump().tok {
+                Tok::SelfClose => break,
+                Tok::HoleOpen => {
+                    if !shown.is_empty() || !args.is_empty() {
+                        return Err(CompileError::new(
+                            at,
+                            format!(
+                                "<{tag}> shows one value, written first: <{tag} ${{value}} ... />"
+                            ),
+                        ));
+                    }
+                    shown.push(self.markup_hole()?);
+                }
+                Tok::AttrName(name) => {
+                    if !self.eat(&Tok::Assign) {
+                        return Err(CompileError::new(
+                            at,
+                            format!("{name} takes a value: {name}=${{...}}"),
+                        ));
+                    }
+                    let value = if self.eat(&Tok::HoleOpen) {
+                        self.markup_hole()?
+                    } else {
+                        self.primary()?
+                    };
+                    args.push(Expr {
+                        kind: ExprKind::Labelled(name, Box::new(value)),
+                        span: at,
+                    });
+                }
+                _ => return Err(CompileError::new(at, format!("<{tag}> is not closed"))),
+            }
+        }
+        args.insert(0, mk(ExprKind::List(shown)));
+        Ok(mk(ExprKind::Call(format!("<{name}"), args)))
+    }
+
+    /// `expr }`, after a hole's `${`.
+    fn markup_hole(&mut self) -> PResult<Expr> {
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let value = self.expr();
+        self.no_struct = saved;
+        let value = value?;
+        self.expect(Tok::HoleClose, "'}'")?;
+        Ok(value)
     }
 
     /// An attribute, after its name: an `Option[Attr[M]]`.
@@ -3936,7 +4010,14 @@ impl Parser<'_> {
                     ));
                     mk(ExprKind::List(vec![node]))
                 }
-                Tok::MarkupOpen(_) => mk(ExprKind::List(vec![self.markup_element()?])),
+                Tok::MarkupOpen(tag) => {
+                    let node = self.markup_element()?;
+                    if lexer::is_component(&tag) {
+                        mk(ExprKind::Call(format!("{html}.nodes"), vec![node]))
+                    } else {
+                        mk(ExprKind::List(vec![node]))
+                    }
+                }
                 Tok::HoleOpen => {
                     self.bump();
                     let saved = std::mem::replace(&mut self.no_struct, false);
@@ -4105,12 +4186,16 @@ impl Parser<'_> {
                 None
             };
             self.expect(Tok::FatArrow, "'=>'")?;
-            let body = match self.peek() {
-                Tok::MarkupOpen(_) => {
+            let body = match self.peek().clone() {
+                Tok::MarkupOpen(tag) => {
                     let e = self.markup_element()?;
                     Expr {
                         span: e.span,
-                        kind: ExprKind::List(vec![e]),
+                        kind: if lexer::is_component(&tag) {
+                            ExprKind::Call(format!("{html}.nodes"), vec![e])
+                        } else {
+                            ExprKind::List(vec![e])
+                        },
                     }
                 }
                 Tok::BodyOpen => self.markup_body(html)?,

@@ -361,6 +361,43 @@ impl At<'_> {
         Some(&self.src[self.i..self.i + n])
     }
 
+    /// A tag's name here: a markup name, or a part's type (`Counter`), which
+    /// may be a package's (`ui.Counter`).
+    fn tag_name(&self) -> Option<&str> {
+        let name = self.name()?;
+        let part = |from: usize| {
+            let rest = &self.src[from..];
+            let n = rest
+                .bytes()
+                .position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+                .unwrap_or(rest.len());
+            rest.starts_with(|c: char| c.is_ascii_uppercase())
+                .then_some(from + n)
+        };
+        let after = self.i + name.len();
+        let end = part(self.i).or_else(|| {
+            // (A package's name may have a `_`, which a markup name has not.)
+            let rest = &self.src[self.i..];
+            let n = rest
+                .bytes()
+                .position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))?;
+            rest[n..].starts_with('.').then(|| part(self.i + n + 1))?
+        });
+        Some(&self.src[self.i..end.unwrap_or(after)])
+    }
+
+    /// A name of a part's `view`'s parameter here, which an attribute of its
+    /// tag gives.
+    fn param_name(&self) -> Option<&str> {
+        let rest = &self.src[self.i..];
+        let n = rest
+            .bytes()
+            .position(|b| !(b.is_ascii_alphanumeric() || b == b'_'))
+            .unwrap_or(rest.len());
+        rest.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            .then_some(&rest[..n])
+    }
+
     /// An attribute's name here: a markup name, after `ayu:` when it is a word
     /// of Ayu's own (`ayu:onform`).
     fn attr_name(&self) -> Option<&str> {
@@ -395,6 +432,13 @@ impl At<'_> {
     }
 }
 
+/// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`).
+pub fn is_component(tag: &str) -> bool {
+    tag.rsplit('.')
+        .next()
+        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+}
+
 /// `<name` at `at`: pushes the element's start and enters its tag.
 fn open_element(
     at: &mut At,
@@ -404,15 +448,14 @@ fn open_element(
 ) -> Result<(), CompileError> {
     let (span, start) = (at.span(), at.i);
     at.advance(1);
-    let name = at.name().unwrap_or_default().to_string();
+    let name = at.tag_name().unwrap_or_default().to_string();
     if let Some(svg) = svg_name(SVG_TAGS, &name) {
         if svg != name {
             return Err(at.error(format!("<{name}>: SVG writes it <{svg}>")));
         }
-    } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
+    } else if !is_component(&name) && name.bytes().any(|b| b.is_ascii_uppercase()) {
         return Err(at.error(format!(
-            "<{name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: ${{{}(...)}}",
-            name.to_lowercase()
+            "<{name}>: a tag is an HTML element's name, in lowercase, or a part's type, as in <Counter />"
         )));
     }
     at.advance(name.len());
@@ -441,7 +484,11 @@ fn markup_tag(
         tags.pop();
         return Ok(());
     }
+    let component = is_component(&tag);
     if rest.first() == Some(&b'>') {
+        if component {
+            return Err(at.error(format!("a part's tag has no content: write it <{tag} />")));
+        }
         if VOID_ELEMENTS.contains(&tag.as_str()) {
             return Err(at.error(format!("<{tag}> has no content: write it <{tag} ... />")));
         }
@@ -453,13 +500,27 @@ fn markup_tag(
         }
         return Ok(());
     }
-    let Some(name) = at.attr_name().map(str::to_string) else {
+    // `<Row ${r} />`: which one it shows.
+    if component && rest.starts_with(b"${") {
+        at.advance(2);
+        at.push(out, Tok::HoleOpen, span, start);
+        brackets.push(mark::HOLE);
+        return Ok(());
+    }
+    let name = if component {
+        at.param_name()
+    } else {
+        at.attr_name()
+    };
+    let Some(name) = name.map(str::to_string) else {
         return Err(match rest.first() {
             None => at.error(format!("<{tag}> is not closed")),
             Some(_) => at.error(format!("expected an attribute, '>' or '/>' in <{tag}>")),
         });
     };
-    if let Some(svg) = svg_name(SVG_ATTRS, &name) {
+    if component {
+        // (A parameter's name, which is Ayu's.)
+    } else if let Some(svg) = svg_name(SVG_ATTRS, &name) {
         if svg != name {
             return Err(at.error(format!("{name}: SVG writes it {svg}")));
         }

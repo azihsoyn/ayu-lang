@@ -3325,6 +3325,9 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   if !has(c.packages.values(), "std/html") {
     return fail(s, "markup is made of `std/html`'s values: add `import \"std/html\"`")
   }
+  if lexer.is_component(tag) {
+    return markup_component(c, i + 1, tag, s)
+  }
   var attrs: Array[Expr] = Array.new()
   var parts: Array[Expr] = Array.new()
   var named = false
@@ -3367,6 +3370,59 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let call = ECall("std/html.element", [ex(EStr(tag), s), ex(EList(attrs.to_list()), s), ex(EList(parts.to_list()), s)].to_list())
   Ok((ex(call, s), j))
 }
+
+// `<Counter />`, `<Row \${r} name="x" to=\${a} />`, after its tag: the call
+// `<Counter` of which one it shows (a list of one, or of none) and each
+// attribute under its label. `selfhost/typeck/tags.ayu` makes it the call of
+// its `view`, once the types are known.
+fn markup_component(c: Cx, i: Int, tag: String, s: Span) -> Result[(Expr, Int), ParseError] {
+  let name = match tag.split(".").to_list() {
+    Cons(alias, Cons(n, _)) => match c.packages.get(alias) {
+      Some(path) => "${path}.${n}",
+      None => return fail(s, "<${tag}>: '${alias}' is no imported package"),
+    },
+    _ => tag,
+  }
+  var shown: List[Expr] = Nil
+  var args: Array[Expr] = Array.new()
+  var j = i
+  while !mark(c, j, "self_close") {
+    let here = span(c, j)
+    match tok(c, j) {
+      lexer.Mark(m) if m == "hole_open" => {
+        if !shown.is_empty() || args.len() > 0 {
+          return fail(here, "<${tag}> shows one value, written first: <${tag} \${value} ... />")
+        }
+        let (value, k) = expr(c, j + 1, false)?
+        shown = Cons(value, Nil)
+        j = expect_mark(c, k, "hole_close", "'}'")?
+      },
+      lexer.AttrName(attr) => {
+        if !punct(c, j + 1, "=") {
+          return fail(here, "${attr} takes a value: ${attr}=\${...}")
+        }
+        let (value, k) = if mark(c, j + 2, "hole_open") {
+          let (v, end) = expr(c, j + 3, false)?
+          (v, expect_mark(c, end, "hole_close", "'}'")?)
+        } else {
+          primary(c, j + 2, false)?
+        }
+        args = args.push(ex(ELabelled(attr, value), here))
+        j = k
+      },
+      _ => return fail(here, "<${tag}> is not closed"),
+    }
+  }
+  Ok((ex(ECall("<${name}", Cons(ex(EList(shown), s), args.to_list())), s), j + 1))
+}
+
+// An element as one of an element's parts.
+fn markup_node(tag: String, e: Expr, s: Span) -> Expr =
+  if lexer.is_component(tag) {
+    ex(ECall("std/html.nodes", [e].to_list()), s)
+  } else {
+    ex(EList([e].to_list()), s)
+  }
 
 // `c` for what `<tag>` holds.
 fn form_text(c: Cx, tag: String) -> Cx =
@@ -3463,9 +3519,9 @@ fn markup_parts(c: Cx, i: Int) -> Result[(Array[Expr], Int), ParseError] {
         let node = ex(ECtor("std/html.Text", [ex(EStr(text), s)].to_list()), s)
         (ex(EList([node].to_list()), s), j + 1)
       },
-      lexer.TagOpen(_) => {
+      lexer.TagOpen(tag) => {
         let (e, k) = markup_element(c, j)?
-        (ex(EList([e].to_list()), s), k)
+        (markup_node(tag, e, s), k)
       },
       lexer.Mark(m) if m == "hole_open" => {
         let (value, k) = expr(c, j + 1, false)?
@@ -3562,9 +3618,9 @@ fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     }
     j = expect(c, j, "=>", "'=>'")?
     let (body, k3) = match tok(c, j) {
-      lexer.TagOpen(_) => {
+      lexer.TagOpen(tag) => {
         let (e, k) = markup_element(c, j)?
-        (ex(EList([e].to_list()), e.span), k)
+        (markup_node(tag, e, e.span), k)
       },
       lexer.Mark(m) if m == "body_open" => markup_body(c, j)?,
       _ => return unexpected(c, j, "an element or a '{' body"),

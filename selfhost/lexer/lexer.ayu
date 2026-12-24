@@ -945,6 +945,42 @@ fn attr_name_len(b: Bytes, i: Int) -> Int {
   k - i
 }
 
+// The length of the word at `i`: letters, digits and `_`.
+fn word_len(b: Bytes, i: Int) -> Int {
+  var k = i
+  while is_alnum(at(b, k)) || at(b, k) == code('_') {
+    k = k + 1
+  }
+  k - i
+}
+
+// The length of a tag's name at `i`: a markup name, or a part's type
+// (`Counter`), which may be a package's (`ui.Counter`).
+fn tag_name_len(b: Bytes, i: Int) -> Int {
+  let n = word_len(b, i)
+  if is_upper(at(b, i)) {
+    n
+  } else if is_alpha(at(b, i)) && at(b, i + n) == code('.') && is_upper(at(b, i + n + 1)) {
+    n + 1 + word_len(b, i + n + 1)
+  } else {
+    name_len(b, i)
+  }
+}
+
+// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`).
+pub fn is_component(tag: String) -> Bool {
+  let b = tag.to_bytes()
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    if b.at(k) == code('.') {
+      from = k + 1
+    }
+    k = k + 1
+  }
+  is_upper(at(b, from))
+}
+
 fn has_upper(s: String) -> Bool {
   let b = s.to_bytes()
   var k = 0
@@ -975,13 +1011,13 @@ fn open_element(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   let col = m0.col
   let start = m0.i
   var m = advance(b, m0, 1)
-  let name = src.substring(m.i, m.i + name_len(b, m.i))
+  let name = src.substring(m.i, m.i + tag_name_len(b, m.i))
   let svg = svg_name(svg_tags(), name).unwrap_or("")
   if svg != "" && svg != name {
     return fail(m.line, m.col, "<${name}>: SVG writes it <${svg}>")
   }
-  if svg == "" && has_upper(name) {
-    return fail(m.line, m.col, "<${name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: \${${lowercase(name)}(...)}")
+  if svg == "" && !is_component(name) && has_upper(name) {
+    return fail(m.line, m.col, "<${name}>: a tag is an HTML element's name, in lowercase, or a part's type, as in <Counter />")
   }
   m = emit(advance(b, m, name.len()), TagOpen(name), line, col, start)
   Ok(marked(m, m.brackets.push(tag_mark()), m.tags.push(name)))
@@ -999,7 +1035,11 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
     m = emit(advance(b, m, 2), Mark("self_close"), line, col, start)
     return Ok(marked(m, m.brackets.pop(), m.tags.pop()))
   }
+  let component = is_component(tag)
   if at(b, m.i) == code('>') {
+    if component {
+      return fail(m.line, m.col, "a part's tag has no content: write it <${tag} />")
+    }
     if void_element(tag) {
       return fail(m.line, m.col, "<${tag}> has no content: write it <${tag} ... />")
     }
@@ -1010,7 +1050,19 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
     }
     return Ok(m)
   }
-  let n = attr_name_len(b, m.i)
+  // `<Row \${r} />`: which one it shows.
+  if component && starts(b, m.i, "\${") {
+    m = emit(advance(b, m, 2), Mark("hole_open"), line, col, start)
+    return Ok(marked(m, m.brackets.push(hole_mark()), m.tags))
+  }
+  // A part's attribute is a parameter's name, which is Ayu's.
+  let n = if !component {
+    attr_name_len(b, m.i)
+  } else if is_lower(at(b, m.i)) || at(b, m.i) == code('_') {
+    word_len(b, m.i)
+  } else {
+    0
+  }
   if n == 0 {
     return if at(b, m.i) == -1 {
       fail(m.line, m.col, "<${tag}> is not closed")
@@ -1019,7 +1071,7 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
     }
   }
   let name = src.substring(m.i, m.i + n)
-  let svg = svg_name(svg_attrs(), name).unwrap_or("")
+  let svg = if component { name } else { svg_name(svg_attrs(), name).unwrap_or("") }
   if svg != "" && svg != name {
     return fail(m.line, m.col, "${name}: SVG writes it ${svg}")
   }

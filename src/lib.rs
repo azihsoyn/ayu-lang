@@ -89,6 +89,7 @@ pub mod selfhost;
 pub mod semconv;
 pub mod sources;
 pub mod std_proofs;
+pub mod tags;
 #[cfg(feature = "runner")]
 pub mod testcache;
 #[cfg(feature = "runner")]

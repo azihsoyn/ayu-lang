@@ -1,0 +1,603 @@
+//! `<Counter />` and `self`'s names in markup (SPEC §10.4), made what they
+//! stand for before anything else reads them.
+//!
+//! Once a package's files are read, [`resolve`] turns each tag that names a
+//! part's type into the call of its `view` (`self.counter.view()`), and, in
+//! the markup of a method, a name that is no variable into the field or the
+//! method of `self` it names (`n` into `self.n`). The code of a page's parts
+//! (`crate::parts`) and the type checker see only what the program could have
+//! written out.
+//!
+//! A name bound in the markup itself (`fn(q) { ... }`, `$for q in ...`) is
+//! seen beside its use, and is what it says: where `self` has the name too,
+//! `ayu lint` reports it ([`Hide`]). One bound outside, or a function of the
+//! package, is an error there.
+
+use crate::ast::{
+    Arm, Block, Expr, ExprKind, FnDecl, Item, Param, Pattern, PatternKind, Stmt, StructDecl,
+    TypeExpr,
+};
+use crate::error::{CompileError, Span};
+use std::collections::{HashMap, HashSet};
+
+type Res<T> = Result<T, CompileError>;
+
+/// The name of the `let` that says of which type the value of a tag is
+/// (`<Row ${r} />`): only the type checker reads it.
+const IS: &str = "?is";
+
+/// Whether a `let` only says of which type a tag's value is.
+pub(crate) fn says_type(s: &Stmt) -> bool {
+    matches!(s, Stmt::Let { name, .. } if name == IS)
+}
+
+/// A name bound in markup and used there, which is also a field or a function
+/// of `self`.
+#[derive(Debug, Clone)]
+pub struct Hide {
+    pub name: String,
+    /// `field` or `function`.
+    pub what: &'static str,
+    /// The type of `self`.
+    pub of: String,
+    pub span: Span,
+}
+
+/// The tag's type, where `e` is a part's tag as the parser writes it.
+fn tag_of(e: &Expr) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Call(n, _) => n.strip_prefix('<'),
+        _ => None,
+    }
+}
+
+/// Whether `e` is an element written as markup, not as a call of
+/// `html.element`: its tag's name is where the element is.
+fn is_markup(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call(n, args)
+    if n == "std/html.element" && args.first().is_some_and(|t| {
+        t.span == e.span && matches!(t.kind, ExprKind::Str(_))
+    }))
+}
+
+/// Resolves the tags and the names in the markup of a package's `items`,
+/// where `loaded` are the packages it imports.
+/// Gives the names bound there that hide `self`'s.
+pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
+    // (Most programs have no markup, and need no tables.)
+    let has_markup = |f: &FnDecl| {
+        let mut found = false;
+        f.body
+            .clone()
+            .walk_mut(&mut |x| found |= is_markup(x) || tag_of(x).is_some());
+        found
+    };
+    let here: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| matches!(i, Item::Fn(f) if has_markup(f)))
+        .map(|(k, _)| k)
+        .collect();
+    if here.is_empty() {
+        return Ok(Vec::new());
+    }
+    let known = Known::of(items, loaded);
+    let mut written = Vec::new();
+    let mut hides = Vec::new();
+    for k in here {
+        let Item::Fn(f) = &items[k] else {
+            unreachable!("a function")
+        };
+        let owner = f.owner.as_ref().filter(|o| o.has_self);
+        let mut names = Names {
+            known: &known,
+            me: owner
+                .and_then(|o| type_name(&o.self_ty))
+                .unwrap_or_default(),
+            method: owner.is_some(),
+            scope: f.params.iter().map(|p| (p.name.clone(), false)).collect(),
+            inside: false,
+            hides: Vec::new(),
+        };
+        let mut body = f.body.clone();
+        names.expr(&mut body)?;
+        if !f.allowed().any(|r| r == "hides_field") {
+            hides.append(&mut names.hides);
+        }
+        written.push((k, body));
+    }
+    for (k, body) in written {
+        let Item::Fn(f) = &mut items[k] else {
+            unreachable!("a function")
+        };
+        f.body = body;
+    }
+    Ok(hides)
+}
+
+fn type_name(t: &TypeExpr) -> Option<String> {
+    match t {
+        TypeExpr::Named(n, _, _) => Some(n.clone()),
+        _ => None,
+    }
+}
+
+/// What the program declares, by the names this package has for it.
+struct Known {
+    /// Each struct's fields.
+    fields: HashMap<String, Vec<(String, TypeExpr)>>,
+    /// The types with parameters of their own.
+    generic: HashSet<String>,
+    /// Each type's methods, `view` with its parameters and what it gives.
+    methods: HashMap<String, HashSet<String>>,
+    views: HashMap<String, Vec<Param>>,
+    /// The package's own functions and constants.
+    functions: HashSet<String>,
+}
+
+impl Known {
+    fn of(items: &[Item], loaded: &[Item]) -> Known {
+        let mut k = Known {
+            fields: HashMap::new(),
+            generic: HashSet::new(),
+            methods: HashMap::new(),
+            views: HashMap::new(),
+            functions: HashSet::new(),
+        };
+        for item in loaded.iter().chain(items) {
+            match item {
+                Item::Struct(s) => k.add_struct(s),
+                Item::Enum(e) if !e.generics.is_empty() => {
+                    k.generic.insert(e.name.clone());
+                }
+                Item::Fn(f) => k.add_fn(f),
+                _ => {}
+            }
+        }
+        k
+    }
+
+    fn add_struct(&mut self, s: &StructDecl) {
+        let fields = s.fields.iter().map(|f| (f.name.clone(), f.ty.clone()));
+        self.fields.insert(s.name.clone(), fields.collect());
+        if !s.generics.is_empty() {
+            self.generic.insert(s.name.clone());
+        }
+    }
+
+    fn add_fn(&mut self, f: &FnDecl) {
+        let Some(o) = &f.owner else {
+            if f.package.is_empty() && f.test.is_none() {
+                self.functions.insert(f.name.clone());
+            }
+            return;
+        };
+        let Some(of) = type_name(&o.self_ty).filter(|_| o.has_self) else {
+            return;
+        };
+        let of = if f.package.is_empty() || of.contains('.') {
+            of
+        } else {
+            format!("{}.{of}", f.package)
+        };
+        if o.method == "view" {
+            let params = f.params.iter().skip(1).cloned().collect();
+            self.views.insert(of.clone(), params);
+        }
+        self.methods.entry(of).or_default().insert(o.method.clone());
+    }
+}
+
+/// The names one function sees, as its body is walked.
+struct Names<'a> {
+    known: &'a Known,
+    /// The type of `self`, where the function has one.
+    me: String,
+    method: bool,
+    /// The variables that can be seen, the innermost last, and whether each
+    /// is bound in markup.
+    scope: Vec<(String, bool)>,
+    hides: Vec<Hide>,
+    /// In markup.
+    inside: bool,
+}
+
+/// The last part of a name, as the program writes it.
+fn short(name: &str) -> &str {
+    name.rsplit(['.', '/']).next().unwrap_or(name)
+}
+
+impl Names<'_> {
+    fn field(&self, name: &str) -> bool {
+        self.method
+            && self
+                .known
+                .fields
+                .get(&self.me)
+                .is_some_and(|fs| fs.iter().any(|(f, _)| f == name))
+    }
+
+    /// Whether `name` is a field that is a function, which `name(...)` calls.
+    fn callable(&self, name: &str) -> bool {
+        let fields = self.known.fields.get(&self.me).filter(|_| self.method);
+        fields
+            .into_iter()
+            .flatten()
+            .any(|(f, t)| f == name && matches!(t, TypeExpr::Fn { .. }))
+    }
+
+    fn method(&self, name: &str) -> bool {
+        self.method
+            && self
+                .known
+                .methods
+                .get(&self.me)
+                .is_some_and(|ms| ms.contains(name))
+    }
+
+    /// Whether `name`, a `what` of `self`, is meant; an error where it may
+    /// also be something else that is not bound in the markup.
+    fn mine(&mut self, name: &str, what: &'static str, span: Span) -> Res<bool> {
+        let bound = self.scope.iter().rev().find(|(n, _)| n == name);
+        if let Some((_, true)) = bound {
+            self.hides.push(Hide {
+                name: name.to_string(),
+                what,
+                of: short(&self.me).to_string(),
+                span,
+            });
+            return Ok(false);
+        }
+        let other = if bound.is_some() {
+            "a variable here"
+        } else if self.known.functions.contains(name) {
+            "a function of this package"
+        } else {
+            return Ok(true);
+        };
+        Err(CompileError::new(
+            span,
+            format!(
+                "'{name}' is {other} and a {what} of {me}: write `self.{name}` for the {what}, or give the other one another name",
+                me = short(&self.me)
+            ),
+        ))
+    }
+
+    fn expr(&mut self, e: &mut Expr) -> Res<()> {
+        let span = e.span;
+        let me = || {
+            Box::new(Expr {
+                kind: ExprKind::Var("self".into()),
+                span,
+            })
+        };
+        if self.inside {
+            match &mut e.kind {
+                ExprKind::Var(n)
+                    if n != "self" && self.field(n) && self.mine(n, "field", span)? =>
+                {
+                    e.kind = ExprKind::Field(me(), std::mem::take(n));
+                    return Ok(());
+                }
+                ExprKind::Call(n, args) if self.method(n) && self.mine(n, "function", span)? => {
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::Method(me(), std::mem::take(n), args);
+                }
+                ExprKind::Call(n, args) if self.callable(n) && self.mine(n, "field", span)? => {
+                    let f = ExprKind::Field(me(), std::mem::take(n));
+                    let args = std::mem::take(args);
+                    e.kind = ExprKind::Apply(Box::new(Expr { kind: f, span }), args);
+                }
+                _ => {}
+            }
+        }
+        // A part among an element's parts, and one that is a page itself.
+        let tag = match &e.kind {
+            ExprKind::Call(n, args) if n == "std/html.nodes" && args.len() == 1 => tag_of(&args[0]),
+            _ => tag_of(e),
+        };
+        if tag.is_some() {
+            let was = std::mem::replace(&mut self.inside, true);
+            let done = self.part(e);
+            self.inside = was;
+            return done;
+        }
+        let was = self.inside;
+        self.inside |= is_markup(e);
+        let done = self.inner(e);
+        self.inside = was;
+        done
+    }
+
+    fn exprs(&mut self, es: &mut [Expr]) -> Res<()> {
+        es.iter_mut().try_for_each(|e| self.expr(e))
+    }
+
+    /// `f`, where the names `more` can be seen too.
+    fn with(&mut self, more: Vec<String>, f: impl FnOnce(&mut Self) -> Res<()>) -> Res<()> {
+        let n = self.scope.len();
+        self.scope
+            .extend(more.into_iter().map(|m| (m, self.inside)));
+        let done = f(self);
+        self.scope.truncate(n);
+        done
+    }
+
+    fn inner(&mut self, e: &mut Expr) -> Res<()> {
+        match &mut e.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Var(_)
+            | ExprKind::Hole(_)
+            | ExprKind::Break
+            | ExprKind::Continue
+            | ExprKind::Str(_)
+            | ExprKind::Return(None)
+            | ExprKind::RunCase(None)
+            | ExprKind::CaseRun { value: None, .. }
+            | ExprKind::CaseValue(_) => Ok(()),
+            ExprKind::Ctor(_, args)
+            | ExprKind::List(args)
+            | ExprKind::Call(_, args)
+            | ExprKind::Spawn(_, args)
+            | ExprKind::Template(args)
+            | ExprKind::TemplateLit(_, args) => self.exprs(args),
+            ExprKind::StructLit(_, fields) => {
+                fields.iter_mut().try_for_each(|f| self.expr(&mut f.1))
+            }
+            ExprKind::Field(x, _)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Assign(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::School(x, None)
+            | ExprKind::Measure(x)
+            | ExprKind::Return(Some(x))
+            | ExprKind::RunCase(Some(x))
+            | ExprKind::CaseRun { value: Some(x), .. }
+            | ExprKind::Labelled(_, x) => self.expr(x),
+            ExprKind::Lambda { params, body, .. } => {
+                let names = params.iter().map(|p| p.0.clone()).collect();
+                self.with(names, |s| s.expr(body))
+            }
+            ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
+                self.expr(x)?;
+                self.exprs(args)
+            }
+            ExprKind::Binary(_, a, b) | ExprKind::School(a, Some(b)) => {
+                self.expr(a)?;
+                self.expr(b)
+            }
+            ExprKind::Block(b) => self.block(b),
+            ExprKind::If(c, then, other) => {
+                self.expr(c)?;
+                self.block(then)?;
+                other.as_mut().map_or(Ok(()), |o| self.expr(o))
+            }
+            ExprKind::Match(x, arms) => {
+                self.expr(x)?;
+                arms.iter_mut().try_for_each(|a| self.arm(a))
+            }
+            ExprKind::While(c, contracts, b) => {
+                self.expr(c)?;
+                contracts
+                    .iter_mut()
+                    .try_for_each(|k| self.expr(&mut k.expr))?;
+                self.block(b)
+            }
+            ExprKind::For(p, xs, b) => {
+                self.expr(xs)?;
+                self.with(bound(p), |s| s.block(b))
+            }
+            ExprKind::Select {
+                arms,
+                default,
+                cancelled,
+            } => {
+                for a in arms {
+                    self.expr(&mut a.chan)?;
+                    self.with(a.bind.iter().cloned().collect(), |s| s.expr(&mut a.body))?;
+                }
+                for d in default.iter_mut().chain(cancelled) {
+                    self.expr(d)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn arm(&mut self, a: &mut Arm) -> Res<()> {
+        self.with(bound(&a.pat), |s| {
+            a.guard.as_mut().map_or(Ok(()), |g| s.expr(g))?;
+            s.expr(&mut a.body)
+        })
+    }
+
+    fn block(&mut self, b: &mut Block) -> Res<()> {
+        self.with(Vec::new(), |me| {
+            for s in &mut b.stmts {
+                match s {
+                    Stmt::Let { name, value, .. } => {
+                        me.expr(value)?;
+                        me.scope.push((name.clone(), me.inside));
+                    }
+                    Stmt::Expr(e) => me.expr(e)?,
+                }
+            }
+            b.tail.as_mut().map_or(Ok(()), |t| me.expr(t))
+        })
+    }
+
+    /// `<Counter />`, alone or in `html.nodes`: the call of its `view`.
+    fn part(&mut self, e: &mut Expr) -> Res<()> {
+        let span = e.span;
+        let hole = tag_of(e).is_none();
+        let tag = match &mut e.kind {
+            ExprKind::Call(_, args) if hole => args.remove(0),
+            _ => e.clone(),
+        };
+        let ExprKind::Call(name, mut args) = tag.kind else {
+            unreachable!("a tag")
+        };
+        let ty = name[1..].to_string();
+        let shown = short(&ty).to_string();
+        let ExprKind::List(mut value) = args.remove(0).kind else {
+            unreachable!("which one it shows")
+        };
+        self.exprs(&mut value)?;
+        self.exprs(&mut args)?;
+        let Some(params) = self.known.views.get(&ty) else {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "<{shown}>: there is no part of this name, a type with `fn view(self, ...) -> html.Html[...]`"
+                ),
+            ));
+        };
+        let (value, sure) = match value.pop() {
+            Some(v) => {
+                let sure = matches!(&v.kind, ExprKind::Field(of, f)
+                    if matches!(&of.kind, ExprKind::Var(n) if n == "self")
+                        && self.of_type(&ty).contains(&f.as_str()));
+                (v, sure)
+            }
+            None => (self.only(&ty, &shown, span)?, true),
+        };
+        let args = in_order(&shown, params, args, span)?;
+        let at = |kind| Expr { kind, span };
+        let mut call = at(ExprKind::Method(
+            Box::new(value.clone()),
+            "view".into(),
+            args,
+        ));
+        if hole {
+            call = at(ExprKind::Call("std/html.nodes".into(), vec![call]));
+        }
+        // `<Row ${r} />`: that `r` is a `Row` is the type checker's to say.
+        if !sure && !self.known.generic.contains(&ty) {
+            call = at(ExprKind::Block(Block {
+                stmts: vec![Stmt::Let {
+                    name: IS.into(),
+                    mutable: false,
+                    ty: Some(TypeExpr::Named(ty, Vec::new(), span)),
+                    span: value.span,
+                    value,
+                }],
+                tail: Some(Box::new(call)),
+                span,
+            }));
+        }
+        *e = call;
+        Ok(())
+    }
+
+    /// The fields of `self` whose type is `ty`.
+    fn of_type(&self, ty: &str) -> Vec<&str> {
+        let fields = self.known.fields.get(&self.me).filter(|_| self.method);
+        fields
+            .into_iter()
+            .flatten()
+            .filter(|(_, t)| matches!(t, TypeExpr::Named(n, _, _) if n == ty))
+            .map(|(f, _)| f.as_str())
+            .collect()
+    }
+
+    /// `self`'s one field of the type, which a tag without a value shows.
+    fn only(&self, ty: &str, shown: &str, span: Span) -> Res<Expr> {
+        let fields = self.of_type(ty);
+        let me = short(&self.me);
+        let why = match fields.as_slice() {
+            [one] => {
+                let me = Box::new(Expr {
+                    kind: ExprKind::Var("self".into()),
+                    span,
+                });
+                return Ok(Expr {
+                    kind: ExprKind::Field(me, one.to_string()),
+                    span,
+                });
+            }
+            [] if !self.method => "there is no `self` here to have one".to_string(),
+            [] => format!("{me} has no field of type {shown}"),
+            [first, ..] => {
+                let names: Vec<String> = fields.iter().map(|f| format!("`{f}`")).collect();
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "<{shown}>: {me} has {} fields of type {shown}, {}: say which, as in <{shown} ${{{first}}} />",
+                        fields.len(),
+                        names.join(", ")
+                    ),
+                ));
+            }
+        };
+        Err(CompileError::new(
+            span,
+            format!("<{shown}>: {why}: say which one it shows, <{shown} ${{...}} />"),
+        ))
+    }
+}
+
+/// A tag's attributes as the arguments of `view`, in the order of its
+/// parameters.
+fn in_order(tag: &str, params: &[Param], given: Vec<Expr>, span: Span) -> Res<Vec<Expr>> {
+    let mut by_name: HashMap<String, (Expr, Span)> = HashMap::new();
+    for a in given {
+        let ExprKind::Labelled(name, value) = a.kind else {
+            unreachable!("an attribute")
+        };
+        if !params.iter().any(|p| p.name == name) {
+            let names: Vec<String> = params.iter().map(|p| format!("`{}`", p.name)).collect();
+            let has = if names.is_empty() {
+                format!("`view` of {tag} takes nothing")
+            } else {
+                format!("`view` of {tag} takes {}", names.join(", "))
+            };
+            return Err(CompileError::new(
+                a.span,
+                format!("<{tag}> has no '{name}': {has}"),
+            ));
+        }
+        if by_name.insert(name.clone(), (*value, a.span)).is_some() {
+            return Err(CompileError::new(
+                a.span,
+                format!("<{tag}> is given '{name}' twice"),
+            ));
+        }
+    }
+    params
+        .iter()
+        .map(|p| match by_name.remove(&p.name) {
+            Some((value, at)) if p.labelled => Ok(Expr {
+                kind: ExprKind::Labelled(p.name.clone(), Box::new(value)),
+                span: at,
+            }),
+            Some((value, _)) => Ok(value),
+            None => Err(CompileError::new(
+                span,
+                format!("<{tag}> needs `{0}`: {0}=${{...}}", p.name),
+            )),
+        })
+        .collect()
+}
+
+/// The names a pattern binds.
+fn bound(p: &Pattern) -> Vec<String> {
+    match &p.kind {
+        PatternKind::Bind(n) => vec![n.clone()],
+        PatternKind::Ctor(_, ps) => ps.iter().flat_map(bound).collect(),
+        PatternKind::Struct(_, fs) => fs.iter().flat_map(|(_, p, _)| bound(p)).collect(),
+        PatternKind::Seq(s) => s
+            .front
+            .iter()
+            .chain(&s.back)
+            .flat_map(bound)
+            .chain(s.rest.iter().flatten().cloned())
+            .collect(),
+        PatternKind::Labelled(_, p) => bound(p),
+        _ => Vec::new(),
+    }
+}

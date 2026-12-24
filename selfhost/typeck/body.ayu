@@ -501,6 +501,10 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   var stmts: Array[TExpr] = []
   var diverges = false
   for s in b.stmts {
+    if only_says_types(Cons(s, Nil)) {
+      now = said_type(fx, now, s)?
+      continue
+    }
     let (after, t) = stmt(fx, now, s)?
     now = after
     diverges = diverges || settled(now.vars, t.ty) == TyNever
@@ -519,6 +523,21 @@ fn block(fx: Fx, st: St, b: parser.Block) -> Result[(St, TExpr), Stop] {
   }
   let t = TExpr { kind: XBlock(stmts.to_list(), tail), ty: if diverges { TyNever } else { ty }, span: b.span }
   Ok((St { measured: now.measured, named: now.named, origins: now.origins, scopes: outer, locals: now.locals, loops: now.loops, vars: now.vars, companions: now.companions, bounded: now.bounded, templates: now.templates, least: now.least, web: now.web, cx: now.cx }, t))
+}
+
+// Checks what a tag says of its value (`<Row ${r} />`: that `r` is a `Row`),
+// and keeps nothing of it.
+fn said_type(fx: Fx, st: St, s: parser.Stmt) -> Result[St, Stop] = match s {
+  parser.SLet(parser.LetStmt { name: _, mutable: _, ty: Some(t), value, span }) => {
+    let d = fx.sig.decl
+    let ty = match resolve_type(fx.g.adts, fx.g.type_names, d.package, d.generics, d.effect_params, t) {
+      Ok(ty) => in_instance(fx, ty),
+      Err(e) => return Err(Wrong(e)),
+    }
+    let (valued, v) = expr_with(fx, st, value, Some(ty))?
+    expect(fx, valued, ty, v, span)
+  },
+  _ => Ok(st),
 }
 
 fn stmt(fx: Fx, st: St, s: parser.Stmt) -> Result[(St, TExpr), Stop] = match s {

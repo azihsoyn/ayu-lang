@@ -20,6 +20,7 @@
 //! | L0016 | bytes_in_text     | a `Bytes` put in a string (`"${b}"`) that is not printed: its shown form `b"..."`, not its text | |
 //! | L0017 | unused_value      | a statement that is only a value              |                     |
 //! | L0018 | tuple_case        | a test's `case` that takes a tuple, whose parts have no names | |
+//! | L0020 | hides_field       | a name bound in markup that `self` has too    |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -140,7 +141,11 @@ pub const DERIVE_REPLACED: Rule = Rule {
     code: "L0019",
     name: "derive_replaced",
 };
-pub const RULES: [Rule; 19] = [
+pub const HIDES_FIELD: Rule = Rule {
+    code: "L0020",
+    name: "hides_field",
+};
+pub const RULES: [Rule; 20] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -160,6 +165,7 @@ pub const RULES: [Rule; 19] = [
     UNUSED_VALUE,
     TUPLE_CASE,
     DERIVE_REPLACED,
+    HIDES_FIELD,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -276,6 +282,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     let mut out = Vec::new();
     cx.unused_functions(path, &mut out)?;
     cx.unread_fields(path, &mut out)?;
+    cx.hidden_fields(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
             continue;
@@ -995,6 +1002,34 @@ impl Cx<'_> {
                 out.extend(self.finding(f, SJIS_ENCODE, e.span, message, None));
             }
         });
+    }
+
+    /// `hides_field`: a name bound in markup (`fn(q) { ... }`, `$for q in ...`)
+    /// and used there, which is also a field or a function of `self`: markup
+    /// leaves out `self.`, so a reader may take the one for the other.
+    fn hidden_fields(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        for h in load_ast(path, &mut Vec::new())?.hides {
+            if !self.sources.contains_key(&(h.span.file as usize)) {
+                continue;
+            }
+            let (n, of, what) = (&h.name, &h.of, h.what);
+            out.push(Finding {
+                rule: HIDES_FIELD,
+                level: self
+                    .levels
+                    .get(HIDES_FIELD.name)
+                    .copied()
+                    .unwrap_or(Level::Warn),
+                file: self.files[h.span.file as usize].clone(),
+                span: h.span,
+                message: format!(
+                    "`{n}` here is the name bound in this markup, not the {what} `{n}` of `{of}`: give it another name, or write `self.{n}` for the {what}"
+                ),
+                fix: None,
+                watch: None,
+            });
+        }
+        Ok(())
     }
 
     /// `tuple_case`: a test's `case` whose parameter is a tuple (`case "x"

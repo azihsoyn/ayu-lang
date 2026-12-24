@@ -809,6 +809,127 @@ fn check_db_knows_dates_and_times() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// Prepared statements that are kept, against a real Postgres (when
+/// `AYU_DB_TEST_URL` names one), and what goes wrong with them elsewhere: a
+/// table changed under one ("cached plan must not change result type"), one
+/// the server no longer has, and one on a connection closed while it lay idle.
+#[test]
+fn std_db_keeps_prepared_statements() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let id = std::process::id();
+    let name = format!("ayu_kept_{id}");
+    let named = format!(
+        "{url}{}application_name={name}",
+        if url.contains('?') { '&' } else { '?' }
+    );
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why[T: Show](r: Result[T, db.Error]) -> String = match r {{
+  Ok(x) => "${{x}}"
+  Err(e) => "${{e}}"
+}}
+
+fn kept(pool: db.Pool[db.Main]) -> Result[Int, db.Error] with Db = pool.one(t"select count(*) from pg_prepared_statements")
+fn value_of(pool: db.Pool[db.Main], id: Int) -> Result[String, db.Error] with Db = pool.one(t"select v from ayu_kept_{id} where id = ${{id}}")
+fn put(pool: db.Pool[db.Main], id: Int, v: String) -> Result[Int, db.Error] with Db = pool.run(t"insert into ayu_kept_{id} (id, v) values (${{id}}, ${{v}})")
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let url = Secret.new("{named}")
+  let other = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let _ = other.run(t"drop table if exists ayu_kept_{id}")?
+  let _ = other.run(t"create table ayu_kept_{id} (id int unique, v text)")?
+
+  // One statement, whatever its values: it and the count itself.
+  let pool = db.pool(url).max_connections(1).open()?
+  let _ = put(pool, 1, "1")?
+  let _ = put(pool, 2, "2")?
+  let _ = put(pool, 3, "3")?
+  print("kept ${{kept(pool)?}}")
+
+  // No more than the pool says, and the one used last stays.
+  let few = db.pool(url).max_connections(1).statement_cache(2).open()?
+  let _ = value_of(few, 1)?
+  let _ = kept(few)?
+  let _: Int = few.one(t"select 1")?
+  let _: Int = few.one(t"select 2")?
+  print("few ${{kept(few)? <= 3}}")
+  few.close()?
+  let none = db.pool(url).max_connections(1).statement_cache(0).open()?
+  let _ = value_of(none, 1)?
+  let _ = value_of(none, 1)?
+  print("none ${{kept(none)? <= 2}}")
+  none.close()?
+
+  // The column's type changes: what is read has another type.
+  print(value_of(pool, 1)?)
+  let _ = other.run(t"alter table ayu_kept_{id} alter column v type varchar(9)")?
+  print("same: ${{why(value_of(pool, 1))}}")
+  let _ = other.run(t"alter table ayu_kept_{id} alter column v type uuid using '00000000-0000-0000-0000-000000000001'")?
+  print("alone: ${{why(value_of(pool, 1))}}")
+  let _ = other.run(t"alter table ayu_kept_{id} alter column v type text")?
+  // In a transaction the error is the transaction's, and the next is well.
+  let within: Result[String, db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[String, db.Error] {{ tx.one(t"select v from ayu_kept_{id} where id = ${{1}}") }})
+  print("within: ${{why(within)}}")
+  print("after: ${{why(value_of(pool, 1))}}")
+
+  // ...and what is sent: an `int` that has become a `bigint`.
+  let _ = other.run(t"alter table ayu_kept_{id} alter column id type bigint")?
+  print("wider: ${{why(put(pool, 5000000000, "x"))}}")
+
+  // A statement that failed for what it was given is not run again.
+  let _ = other.run(t"create sequence ayu_kept_seq_{id}")?
+  let next = fn(by: Int) -> Result[Int, db.Error] with Db {{ pool.one(t"select nextval('ayu_kept_seq_{id}') / ${{by}}") }}
+  print("counted ${{why(next(1))}}, ${{why(next(0))}}, ${{why(next(1))}}")
+  print("twice: ${{put(pool, 1, "y").is_err()}}")
+
+  // The server forgets them.
+  let _ = pool.run(t"deallocate all")?
+  print("forgotten: ${{why(value_of(pool, 5000000000))}}")
+
+  // Closed while it lies idle, for longer than it is relied on.
+  let _: Int = other.one(t"select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '{name}'")?
+  let _nap: Int = other.one(t"select 1 from pg_sleep(1.2)")?
+  print("closed: ${{why(value_of(pool, 5000000000))}}")
+
+  let _ = other.run(t"drop table ayu_kept_{id}")?
+  let _ = other.run(t"drop sequence ayu_kept_seq_{id}")?
+  other.close()?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    let uuid = "00000000-0000-0000-0000-000000000001";
+    assert_eq!(
+        out,
+        [
+            "kept 2",
+            "few true",
+            "none true",
+            "1",
+            "same: 1",
+            &format!("alone: {uuid}"),
+            "within: cached plan must not change result type (0A000)",
+            &format!("after: {uuid}"),
+            "wider: 1",
+            "counted 1, division by zero (22012), 3",
+            "twice: true",
+            "forgotten: x",
+            "closed: x",
+            "()",
+        ]
+    );
+}
+
 /// What goes wrong with a pool of connections in other languages, against a
 /// real Postgres (when `AYU_DB_TEST_URL` names one): a wait without end for
 /// a connection, and a connection the server closed given out again.

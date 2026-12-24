@@ -2724,7 +2724,9 @@ Rules:
       optional: `pool_size` (10), `connect_timeout_ms` (5000; also how long a call waits
       for a connection of the pool), `statement_timeout_ms` (30000) and
       `max_rows` (10000), each a whole number of at least 1: 0 means neither "none" nor
-      "zero" and is refused, as `std/db`'s setters refuse it.
+      "zero" and is refused, as `std/db`'s setters refuse it. `statement_cache` (100) is
+      how many prepared statements each connection keeps, to run one again without
+      preparing it again, and 0 is none: `std/db` says what that changes (§13.6).
     - `db_query(handle, sql, params)` gives the rows as JSON, an array of objects keyed by
       column name, and `db_exec(handle, sql, params)` how many rows a statement changed.
       The parameters are a JSON array of tagged values (`{"null": true}`, `{"bool": b}`,
@@ -10756,9 +10758,10 @@ shows what makes the language different. The features are then deepened afterwar
        work out their lets anew at every change, as `src/parts.rs` writes it;
      - done: a page's lets kept from one value to the next (`selfhost/typeck/page_lets.ayu`),
        each worked out again only when what it reads changes, and those that follow a
-       list of the state by its changes (`selfhost/typeck/page_follow.ayu`);
-     - remaining: lets read through a function's loop (`src/updates.rs`), a page that may
-       show a `PII`, and being the compiler that `ayu` runs.
+       list of the state by its changes (`selfhost/typeck/page_follow.ayu`), also through
+       a function's loop; and the elements of a page that may show a `PII`, marked before
+       its code is written;
+     - remaining: being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

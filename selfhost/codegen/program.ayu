@@ -545,6 +545,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     debug: debug_global,
     cells: cells.enumerate().fold(Map.new(), fn(m: Map[Int, Int], x: (Int, Int)) -> Map[Int, Int] { m.insert(x.1, first_cell + x.0) }),
     counts: counts,
+    regions: first_cell + cells.len(),
     compact: how.compact,
     traced: if traces { Some(Traced { on: trace_global, lines: traced_at }) } else { None },
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
@@ -600,7 +601,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     types: types.all,
     imports: imports.map(fn(f: (String, String, wasm.FuncType)) -> wasm.Import { wasm.Import { module: f.0, name: f.1, of: kind(f.2) } }),
     functions: functions.concat(inside).concat(again).concat(starts),
-    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(if how.copies { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)),
+    globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(if how.copies { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)).concat(Array.filled(region_sites(rare), 0).map(i32_global)),
     exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }).concat(if how.copies { [("ayu_copied", wasm.ExportGlobal(copies_global))] } else { [] }),
     table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     // (What drops a function value calls through it, in a program that makes

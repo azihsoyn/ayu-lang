@@ -86,6 +86,27 @@ fn runs_as_this_compilers_module_does() {
     assert!(ours.1.contains("6765 [1, 2, 3]"), "{}", ours.1);
 }
 
+/// Trees made and let go of in a loop are made in regions
+/// (`src/region.rs`): small ones, which the site then goes without for a
+/// while, and ones past what a region must make to be worth it. What lives
+/// on past them is still there.
+#[test]
+fn runs_regions_as_this_compilers_module_does() {
+    let main = "enum Tree {\n  Leaf\n  Node(Tree, Tree)\n}\n\nfn make(depth: Int) -> Tree = if depth == 0 { Leaf } else { Node(make(depth - 1), make(depth - 1)) }\n\nfn count(t: Tree) -> Int = match t {\n  Leaf => 1,\n  Node(l, r) => 1 + count(l) + count(r),\n}\n\npub fn main() -> Int with Stdio {\n  let kept = make(10)\n  var total = 0\n  var depth = 2\n  while depth <= 14 {\n    var i = 0\n    while i < 70 {\n      total = total + count(make(depth))\n      i = i + 1\n    }\n    depth = depth + 4\n  }\n  print(\"${total} ${count(kept)}\")\n  0\n}\n";
+    let p = Project::new("regions", MANIFEST, main);
+    let ours = p.built_and_run(&["--selfhost"], "self.wasm");
+    let rust = p.built_and_run(&[], "rust.wasm");
+    assert_eq!(said(ours.clone()), said(rust), "{}", ours.2);
+    // 70 * (7 + 127 + 2047 + 32767) and 2047.
+    assert_eq!(ours.1, "2446360 2047\n", "{}", ours.2);
+    // (`i32.const 65536`: what a region must make to be worth it.)
+    let module = std::fs::read(p.0.join("self.wasm")).unwrap();
+    assert!(
+        module.windows(4).any(|w| w == [0x41, 0x80, 0x80, 0x04]),
+        "the module has no regions"
+    );
+}
+
 /// A `main` that returns an `Int` that is not a status fails as it does
 /// with this compiler's module: how `main` ends is in the module.
 #[test]

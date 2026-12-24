@@ -52,6 +52,8 @@ struct Whole {
   cells: Map[Int, Int]
   // The first global of what benchmarks count, in a module with one.
   counts: Option[Int]
+  // The first global of the sites of regions, one a site.
+  regions: Int
   // Whether a reference is added by a call, which is smaller.
   compact: Bool
   // Its trace points, in a module built with them.

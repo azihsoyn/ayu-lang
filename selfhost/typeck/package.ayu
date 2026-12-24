@@ -126,6 +126,13 @@ struct Loader {
   // The packages being loaded, outermost first, to report import cycles.
   stack: List[String]
   items: Array[parser.Item]
+  // Whether the main package's page is updated by code of its own
+  // (`pages.ayu`), and what that says of it.
+  pages: Bool
+  report: Option[PageReport]
+  // A package other than the standard ones says `PII`: a page of this
+  // program may show one.
+  names_pii: Bool
 }
 
 // What a program is loaded for: the tests have those that `ayu test` writes
@@ -141,23 +148,36 @@ fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/brow
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
 pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
+  let (p, _) = load_with(path, false)?
+  Ok(p)
+}
+
+// Loads the program at `path` as a page built for the web is (`ayu build
+// --target web`): where `main` makes an app of parts, its page is updated by
+// code of its own (`pages.ayu`). Also what the build says of that page.
+pub fn load_page(path: String) -> Result[(parser.Program, Option[PageReport]), LoadError] with Fs = load_with(path, true)
+
+fn load_with(path: String, pages: Bool) -> Result[(parser.Program, Option[PageReport]), LoadError] with Fs {
   let (dir, files) = match read_dir(path) {
     Ok(names) => (path, ayu_files(path, names, no_span())?),
     Err(_) => (parent(path).unwrap_or(""), [path].to_list()),
   }
-  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
+  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new(), pages: pages, report: None, names_pii: false }
   let loaded = package(l, "", read_all(files, no_span())?)?
-  Ok(parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? })
+  Ok((parser.Program { experimental: Nil, imports: Nil, items: resolve_derived(loaded.items.to_list())? }, loaded.report))
 }
 
 // Loads the package `path` (empty for the main package) from `sources`,
 // after the packages it imports.
 fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[Loader, LoadError] with Fs {
   let outer = l.stack
-  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items }
+  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items, pages: l.pages, report: l.report, names_pii: l.names_pii }
   var items: Array[parser.Item] = Array.new()
   for source in sources {
     let (_, text) = source
+    if !path.starts_with("std/") && text.contains("PII") {
+      now = Loader { root: now.root, done: now.done, stack: now.stack, items: now.items, pages: now.pages, report: now.report, names_pii: true }
+    }
     let p = match parser.parse(text) {
       Ok(p) => p,
       Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
@@ -170,7 +190,19 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
     }
   }
   let own = if path == "" {
-    add_main_status(add_app_dispatch(items.to_list(), now.items))
+    let (mine, theirs, report) = if now.pages {
+      if now.names_pii {
+        return load_fail(no_span(), "todo: the elements of a page that may show a PII")
+      }
+      match page_parts(items.to_list(), now.items) {
+        PagedAs(mine, theirs, report) => (mine, theirs, report),
+        NotYet(what) => return load_fail(no_span(), "todo: ${what}"),
+      }
+    } else {
+      (items.to_list(), now.items, None)
+    }
+    now = Loader { root: now.root, done: now.done, stack: now.stack, items: theirs, pages: now.pages, report: report, names_pii: now.names_pii }
+    add_main_status(add_app_dispatch(mine, now.items))
   } else {
     // Tests run only for the package being tested.
     items.to_list().filter(fn(it: parser.Item) -> Bool {
@@ -184,7 +216,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   for it in own {
     all = all.push(it)
   }
-  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all })
+  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all, pages: now.pages, report: now.report, names_pii: now.names_pii })
 }
 
 // Loads the package `path`, imported at `at`.

@@ -1,0 +1,224 @@
+// A page of parts (`browser.page_app`, SPEC §10.4), updated by code of its
+// own: what `src/parts.rs` and `src/updates.rs` write when a program is built
+// for the web (`ayu build --target web` without `--vdom`).
+//
+// The loader (`package.ayu`) hands the main package's items here, with what
+// the packages it imports hold. Where `main` makes an app of parts, three
+// functions are written beside each function of the page, and `main` calls
+// `browser.page_app_of` with them; otherwise the page is drawn by its `view`
+// for every change, and the report says why.
+//
+// Not yet: writing those functions. A page that has them stops here with a
+// `NotYet`, which `tests/selfhost_pages.rs` leaves out.
+
+import "parser"
+
+// What the build says of the page's updates, as `updates.json` holds it:
+// what each let of the page keeps, or why the page is drawn by `view`.
+struct PageReport {
+  lets: List[String]
+  why: Option[String]
+}
+
+// What the loader gets back.
+enum Paged {
+  // The items of the main package, those of the packages it imports, and
+  // the report, if `main` makes an app.
+  PagedAs(List[parser.Item], Array[parser.Item], Option[PageReport])
+  // What is not written in Ayu yet.
+  NotYet(String)
+}
+
+// The report as `updates::report` writes it.
+fn report_json(r: PageReport) -> String {
+  let why = match r.why {
+    Some(w) => json_text(w.replace("`", "")),
+    None => "null",
+  }
+  let lets = r.lets.map(fn(l: String) -> String { "\n    ${l}" }).to_array().join(",")
+  "{\n  \"own_code\": ${r.why.is_none()},\n  \"why_not\": ${why},\n  \"lets\": [${lets}]\n}\n"
+}
+
+// `s` as a JSON string, as `updates::json_str` writes it.
+fn json_text(s: String) -> String {
+  var out = "\""
+  for c in s.chars() {
+    let code = c.to_int()
+    out = out + (if c == '"' { "\\\"" } else if c == '\\' { "\\\\" } else if c == '\n' { "\\n" } else if code < 32 { "\\u" + hex4(code) } else { c.to_string() })
+  }
+  out + "\""
+}
+
+// The last four hex digits of `n`.
+fn hex4(n: Int) -> String = hex(n).substring(12, 16)
+
+// The page drawn by `view` for every change, and why.
+fn by_view(items: List[parser.Item], loaded: Array[parser.Item], why: String) -> Paged =
+  PagedAs(items, loaded, Some(PageReport { lets: Nil, why: Some(why) }))
+
+// The function made for an app whose `view` is a type's operation.
+fn page_name() -> String = "ayu_page"
+
+// Makes the page that `main` returns one updated by code of its own, when it
+// is of parts (`parts::add`). `loaded` is what the packages it imports hold.
+fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
+  let main = match items.find(fn(it: parser.Item) -> Bool { is_main(it) }) {
+    Some(parser.FnItem(f)) => f,
+    _ => return PagedAs(items, loaded, None),
+  }
+  let gives = match main.ret {
+    Some(parser.TNamed(n, _, _)) => n == "std/browser.App",
+    _ => false,
+  }
+  let app = match find_app(main.body) {
+    Some(a) => a,
+    None => {
+      if gives {
+        return by_view(items, loaded, "`main` does not call `browser.page_app` itself")
+      }
+      return PagedAs(items, loaded, None)
+    },
+  }
+  let given = match app.kind {
+    parser.ECall(_, Cons(_, Cons(v, _))) => v,
+    _ => return NotYet("an app that is not a call"),
+  }
+  var all = items
+  let view = match given.kind {
+    parser.EVar(v) => v,
+    // `App.view`: a function of the program that calls it.
+    parser.EField(of, name) if is_type_name(of) && !generic(items, loaded, type_name(of)) => {
+      all = all.append(view_page(type_name(of), name, given.span))
+      page_name()
+    },
+    _ => return by_view(items, loaded, "its `view` is not given as a function's name, as in `view` or `App.view`"),
+  }
+  match page_written(all, loaded, view) {
+    Ok(_) => NotYet("the functions of a page"),
+    Err(why) => by_view(all, loaded, why),
+  }
+}
+
+// `Html[M]`.
+fn is_page_type(t: parser.TypeExpr) -> Bool = match t {
+  parser.TNamed(n, Cons(_, Nil), _) => n == "std/html.Html",
+  _ => false,
+}
+
+// The functions that give a page, of the program (`items`) and of its
+// packages (`loaded`), as `written` in `src/parts.rs` takes them.
+fn page_fns(items: Array[parser.Item]) -> Array[parser.FnDecl] {
+  var out: Array[parser.FnDecl] = []
+  for it in items {
+    match it {
+      parser.FnItem(f) if f.ret.map(is_page_type).unwrap_or(false) && f.test_name == None && !f.package.starts_with("std/") => {
+        out = out.push(f)
+      },
+      _ => {},
+    }
+  }
+  out
+}
+
+fn page_written(items: List[parser.Item], _loaded: Array[parser.Item], view: String) -> Result[Int, String] {
+  let mine = page_fns(items.to_array())
+  match mine.find(fn(f: parser.FnDecl) -> Bool { f.name == view && f.params.len() == 1 }) {
+    Some(_) => {},
+    None => return Err("`view` is not a function of the program"),
+  }
+  Ok(0)
+}
+
+fn is_main(it: parser.Item) -> Bool = match it {
+  parser.FnItem(f) => f.name == "main" && f.owner.is_none(),
+  _ => false,
+}
+
+fn is_type_name(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECtor(_, Nil) => true,
+  _ => false,
+}
+
+fn type_name(e: parser.Expr) -> String = match e.kind {
+  parser.ECtor(t, _) => t,
+  _ => "",
+}
+
+// `browser.page_app(first, view, opened)` in `e`, the first in the order of
+// `page_children`.
+fn find_app(e: parser.Expr) -> Option[parser.Expr] {
+  match e.kind {
+    parser.ECall(n, args) if n == "std/browser.page_app" && args.len() == 3 => return Some(e),
+    _ => {},
+  }
+  for c in page_children(e) {
+    match find_app(c) {
+      Some(a) => return Some(a),
+      None => {},
+    }
+  }
+  None
+}
+
+// `fn ayu_page(s: T) -> html.Html[T] = s.name()`, all at `s`.
+fn view_page(ty: String, name: String, s: parser.Span) -> parser.Item {
+  let made = match parser.parse("fn ${page_name()}(s: T) -> Html[T] = s.${name}()\n") {
+    Ok(p) => p.items,
+    Err(_) => Nil,
+  }
+  let f = match made {
+    Cons(parser.FnItem(f), _) => f,
+    _ => return parser.FnItem(fn_named_nothing()),
+  }
+  let of = parser.TNamed(ty, Nil, s)
+  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: of, span: p.span, labelled: p.labelled } })
+  parser.FnItem(parser.FnDecl {
+    name: f.name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: f.owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    package: f.package,
+    params: params,
+    ret: Some(parser.TNamed("std/html.Html", Cons(of, Nil), s)),
+    effects: f.effects,
+    contracts: f.contracts,
+    test_name: f.test_name,
+    cases: f.cases,
+    attrs: f.attrs,
+    body: spans_at(f.body, s),
+    span: s,
+  })
+}
+
+// `e` with each expression in it at `s`.
+fn spans_at(e: parser.Expr, s: parser.Span) -> parser.Expr {
+  let inner = map_children(e, fn(c: parser.Expr) -> parser.Expr { spans_at(c, s) })
+  parser.Expr { kind: inner.kind, span: s }
+}
+
+fn fn_named_nothing() -> parser.FnDecl = match parser.parse("fn nothing() = ()\n") {
+  Ok(parser.Program { experimental: _, imports: _, items: Cons(parser.FnItem(f), _) }) => f,
+  _ => fn_named_nothing(),
+}
+
+// Whether the type `ty` takes arguments (or is not found).
+fn generic(items: List[parser.Item], loaded: Array[parser.Item], ty: String) -> Bool {
+  for it in items.to_array().concat(loaded) {
+    match it {
+      parser.StructItem(d) if d.name == ty => return !d.generics.is_empty(),
+      parser.EnumItem(d) if d.name == ty => return !d.generics.is_empty(),
+      _ => {},
+    }
+  }
+  true
+}
+
+// The expressions directly inside `e`, in the order of `updates::children`:
+// a `while`'s contracts are not among them.
+fn page_children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
+  parser.EWhile(c, _, b) => Cons(c, block_exprs(b)),
+  parser.ETemplateLit(_, xs) => xs,
+  _ => children(e),
+}

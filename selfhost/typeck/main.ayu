@@ -102,14 +102,19 @@ fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String wit
 
 // The program at `path` as the later stages take it, with its declarations,
 // or the error that stops it as it is printed.
-pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, false)
+pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, false, "")
 
 // The same without the checks of the standard packages that the verifier has
 // proved: what a build makes code of.
-pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true)
+pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true, "")
 
-fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs = match load(path) {
-  Ok(p) => linked_of(p, prelude, how, leave_out),
+// The same without the checks of its own that the verifier has proved too,
+// which `proved` lists (`std_proofs::program_proved`): what `ayu build
+// --verify` makes code of.
+pub fn verified_at(path: String, prelude: parser.Program, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, true, proved)
+
+fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs = match load(path) {
+  Ok(p) => linked_of(p, prelude, how, leave_out, proved),
   Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
 }
 
@@ -127,12 +132,12 @@ pub fn page_built_at(path: String, prelude: parser.Program) -> Result[((Globals,
         _ => false,
       }
     })
-    Ok((linked_of(p, prelude, Plain, true)?, lean, report.map(report_json)))
+    Ok((linked_of(p, prelude, Plain, true, "")?, lean, report.map(report_json)))
   },
   Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
 }
 
-fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
+fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: Bool, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs {
   match duplicate_test(p) {
     Some(e) => return Err("error ${e.line}:${e.col}: ${e.message}"),
     None => {},
@@ -146,7 +151,7 @@ fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: 
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
   let g = declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
-  let listed = if leave_out { listed_for(g) } else { none_listed() }
+  let listed = if leave_out { with_program(listed_for(g), proved) } else { none_listed() }
   let all = match link(g, prelude_starts(items), listed) {
     Ok(all) => all,
     Err(s) => return Err(stop_text(s)),

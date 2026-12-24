@@ -7,13 +7,15 @@
 import "parser"
 
 // The checks listed for the packages of a program, by `check_key`, and the
-// packages they are of.
+// packages they are of. Of those, `verified` are the program's own, whose
+// calls the verifier saw (`ayu build --selfhost --verify`).
 pub struct Listed {
   packages: Map[String, Bool]
   checks: Map[String, Bool]
+  verified: Map[String, Bool]
 }
 
-fn none_listed() -> Listed = Listed { packages: Map.new(), checks: Map.new() }
+fn none_listed() -> Listed = Listed { packages: Map.new(), checks: Map.new(), verified: Map.new() }
 
 fn check_key(name: String, kind: String, nth: Int, text: String) -> String = "${name}\n${kind}\n${nth}\n${text}"
 
@@ -85,7 +87,33 @@ fn read_listed(paths: List[String], prelude: String) -> Listed with Fs {
       }
     }
   }
-  Listed { packages: packages, checks: checks }
+  Listed { packages: packages, checks: checks, verified: Map.new() }
+}
+
+// `l` with the checks of the program's own packages that the verifier has
+// proved, as `std_proofs::program_proved` writes them: a line `package =
+// "..."` for each package, then a line for each check.
+fn with_program(l: Listed, text: String) -> Listed {
+  var packages = l.packages
+  var checks = l.checks
+  var verified = l.verified
+  for line in text.lines() {
+    if line.starts_with("package = ") {
+      for p in quoted_in(line).window(0, 1) {
+        packages = packages.insert(p, true)
+        verified = verified.insert(p, true)
+      }
+    } else if line.starts_with("  { fn = ") {
+      match quoted_in(line) {
+        [name, kind, check] => match nth_in(line) {
+          Some(n) => checks = checks.insert(check_key(name, kind, n, check), true),
+          None => {},
+        },
+        _ => {},
+      }
+    }
+  }
+  Listed { packages: packages, checks: checks, verified: verified }
 }
 
 // ---------------------------------------------------------------- the hash
@@ -303,6 +331,8 @@ fn meet_all(m: Met, listed: Listed, e: TExpr, in_closure: Bool) -> Met {
   match e.kind {
     XBinary(op, l, _) if l.ty == TyInt && wrapping_of(op).is_some() => meet(inside, listed, "overflow", op, e.span),
     XUnary("-", x) if x.ty == TyInt && !is_number(x) => meet(inside, listed, "overflow", "-", e.span),
+    // (A plain `assert`'s text is the word, as `src/typeck.rs` names it.)
+    XAssert(_, _, "") => meet(inside, listed, "assert", "assert", e.span),
     XAssert(_, _, clause) if is_loop_clause(clause) => match clause.split_once(" ") {
       Some((kind, text)) => meet(inside, listed, kind, text, e.span),
       None => inside,
@@ -371,11 +401,12 @@ fn kept_contracts(g: Globals, p: Proved, unverified: Map[Int, Bool], of: Int, c:
 
 // The functions that are called where the verifier does not see it: in the
 // program's own code, the prelude's and closures, and by any `spawn`.
-fn unverified_calls(g: Globals, prelude_from: Int, all: Array[((Int, List[Ty]), Checked)]) -> Map[Int, Bool] {
+fn unverified_calls(g: Globals, prelude_from: Int, listed: Listed, all: Array[((Int, List[Ty]), Checked)]) -> Map[Int, Bool] {
   var out: Map[Int, Bool] = Map.new()
   for (of, c) in all {
     let d = g.sigs.at(of.0).decl
-    let unseen = of.0 >= prelude_from || d.test_name.is_some() || !d.package.starts_with("std/")
+    let seen = d.package.starts_with("std/") || listed.verified.contains(d.package)
+    let unseen = of.0 >= prelude_from || d.test_name.is_some() || !seen
     out = functions_called(g, c.vars, c.body, unseen, out)
     for f in c.closures {
       out = functions_called(g, c.vars, f.body, true, out)

@@ -131,15 +131,105 @@ fn is_held_to_the_programs_limits() {
     assert_eq!(out, "ok a\nsecret.txt is outside [fs] read (data)\n");
 }
 
-/// What it does not build: a verified build.
+/// What it does not build: a verified page.
 #[test]
-fn builds_no_verified_build() {
+fn builds_no_verified_page() {
     let p = Project::new("flags", MANIFEST, "pub fn main() {}\n");
-    let (ok, _, err) = p.ayu(&["build", "main.ayu", "--selfhost", "--verify"]);
+    let (ok, _, err) = p.ayu(&[
+        "build",
+        "main.ayu",
+        "--selfhost",
+        "--verify",
+        "--target",
+        "web",
+    ]);
     assert!(!ok);
     assert!(
-        err.contains("--selfhost and --verify do not go together"),
+        err.contains("--selfhost does not build a verified page yet"),
         "{err}"
+    );
+}
+
+const VERIFIED: &str = r#"// The same check twice in a function: the verifier proves one of them, which
+// is first in one function and last in the other.
+fn first(a: Int, b: Int) -> Int
+  requires 0 <= a
+{
+  let x = a
+  assert(x >= 0)
+  let y = {
+    let x = b
+    assert(x >= 0)
+    x
+  }
+  x + y
+}
+
+fn last(a: Int, b: Int) -> Int
+  requires 0 <= a
+{
+  let y = {
+    let x = b
+    assert(x >= 0)
+    x
+  }
+  let x = a
+  assert(x >= 0)
+  x + y
+}
+
+pub fn main() -> Int with Stdio, Env {
+  let b = if args().len() > 0 { -1 } else { 3 }
+  print("${first(5, 3)} ${last(5, 3)}")
+  if args().contains("last") { print("${last(5, b)}") } else { print("${first(5, b)}") }
+  0
+}
+"#;
+
+/// `--verify`: this compiler's verifier proves checks of the program's own,
+/// and the Ayu compiler leaves those out and no other. Of two checks with
+/// the same text in a function, the one not proved fails as it does in this
+/// compiler's module, whichever comes first.
+#[test]
+fn leaves_out_what_the_verifier_proves() {
+    let p = Project::new("verify", MANIFEST, VERIFIED);
+    let (ok, _, err) = p.ayu(&[
+        "build",
+        "main.ayu",
+        "--selfhost",
+        "--verify",
+        "-o",
+        "self.wasm",
+    ]);
+    assert!(ok, "{err}");
+    assert!(err.contains("verify: 4 of 6 contract check(s)"), "{err}");
+    let (ok, _, err) = p.ayu(&["build", "main.ayu", "--verify", "-o", "rust.wasm"]);
+    assert!(ok, "{err}");
+    let (ok, _, err) = p.ayu(&["build", "main.ayu", "--selfhost", "-o", "plain.wasm"]);
+    assert!(ok, "{err}");
+    for (which, line) in [("first", 10), ("last", 21)] {
+        let ours = p.ayu(&["run", "--built=self.wasm", "main.ayu", "--", which]);
+        let rust = p.ayu(&["run", "--built=rust.wasm", "main.ayu", "--", which]);
+        assert_eq!(
+            said(ours.clone()),
+            said(rust.clone()),
+            "{which}: {}",
+            ours.2
+        );
+        assert!(!ours.0, "{which}");
+        assert!(
+            ours.2
+                .contains(&format!("assertion failed at {line}:5 in '{which}'")),
+            "{which}: {}",
+            ours.2
+        );
+        assert_eq!(ours.1, "8 8\n");
+    }
+    // (Without what was proved, the module is smaller.)
+    let size = |f: &str| std::fs::metadata(p.0.join(f)).unwrap().len();
+    assert!(
+        size("self.wasm") < size("plain.wasm"),
+        "nothing was left out"
     );
 }
 

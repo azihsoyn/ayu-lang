@@ -4809,9 +4809,9 @@ impl Counter {
 
   fn view(self) -> html.Html[Counter] =
     <div>
-      <button onclick=${self.add(-1)}>-</button>
+      <button onclick=${add(-1)}>-</button>
       ${self.n}
-      <button onclick=${self.add(1)}>+</button>
+      <button onclick=${add(1)}>+</button>
     </div>
 }
 
@@ -4954,7 +4954,7 @@ app's value at the start and each time the address changes ("Addresses", below).
 
     fn hide(self) -> Editor = self.with_toast("")
 
-    fn view(self) -> html.Html[Editor] = <div><button onclick=${self.save()}>Save</button>${self.toast}</div>
+    fn view(self) -> html.Html[Editor] = <div><button onclick=${save()}>Save</button>${toast}</div>
   }
 
   pub fn main() -> browser.App[Editor] with Dom =
@@ -5005,8 +5005,8 @@ app's value at the start and each time the address changes ("Addresses", below).
 
     fn view(self) -> html.Html[Watch] =
       <div>
-        <button onclick=${self.toggle()}>${self.seconds} s</button>
-        $if self.running {
+        <button onclick=${toggle()}>${seconds} s</button>
+        $if running {
           ${browser.every(1000, Watch.tick)}
           ${browser.page_key("Escape", Watch.toggle)}
         }
@@ -5070,7 +5070,7 @@ app's value at the start and each time the address changes ("Addresses", below).
 
     fn view(self) -> html.Html[Site] = match self.at {
       Some(Orders) => html.link(Order(id: 7).href(), [html.text("Order 7")])
-      Some(Order(id)) => <button onclick=${self.back()}>Order ${id}: back</button>
+      Some(Order(id)) => <button onclick=${back()}>Order ${id}: back</button>
       None => <p>Nothing here</p>
     }
   }
@@ -5167,7 +5167,7 @@ app's value at the start and each time the address changes ("Addresses", below).
     }
 
     fn view(self) -> html.Html[Runner] =
-      <button onclick=${self.run()}>${if self.running { "running" } else { "Run" }}</button>
+      <button onclick=${run()}>${if running { "running" } else { "Run" }}</button>
   }
 
   pub fn main() -> browser.App[Runner] with Dom =
@@ -5416,6 +5416,40 @@ pub fn main() with Stdio {
   place is replaced by another part of the same type (a detail page of another
   customer).
 
+  **A part is placed by a tag of its type**, `<Counter />`, and in the markup of a method
+  a name that is no variable is a field or a method of `self`:
+
+```ayu
+import "std/html"
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn view(self, label: String) -> html.Html[Counter] =
+    <p>${label}: ${n} <button onclick=${with_n(n + 1)}>+1</button></p>
+}
+
+struct Page derives With { title: String, left: Counter }
+
+impl Page {
+  fn view(self) -> html.Html[Page] = <main><h1>${title}</h1><Counter label="Left" /></main>
+}
+```
+
+  `<Counter />` shows `self`'s field of type `Counter`. Where there are several, or none,
+  as for a `$for`'s row, it says which: `<Counter ${right} />`, `<Row ${r} />`. The
+  attributes are the parameters of `view`, by name, all of them. A package's part is
+  `<ui.Counter />`. The tag is the call, `${self.left.view("Left")}`, which can still be
+  written. A tag has no content of its own yet (`<Card>...</Card>`) *(later)*.
+
+  Only in markup can `self.` be left out: elsewhere `self.with_n(1)` says that what is
+  given is another value, and nothing is changed. A name bound in the markup itself
+  (`fn(q) { ... }`, `$for q in ...`) is that one, and `ayu lint` reports it where `self`
+  has the name too (`hides_field`, §12.3). A name that is a field of `self` and also a
+  variable from outside the markup, or a function of the package, does not compile, so a
+  field added later never changes what a page shows; `self.n` says which. The fields of a struct made
+  of others (`struct A = B + C`) are written with `self.`.
+
   **A part in a list's row** is placed the same way, in a `$for` with a `key`:
 
 ```ayu
@@ -5441,7 +5475,7 @@ impl Row {
     Err(e) => self.with_said(e.message)
   }
 
-  fn view(self) -> html.Html[Row] = <span>${self.name} <button onclick=${self.save()}>Save</button> ${self.said}</span>
+  fn view(self) -> html.Html[Row] = <span>${name} <button onclick=${save()}>Save</button> ${said}</span>
 }
 
 struct Table derives With { rows: Array[Row], only: String }
@@ -5453,7 +5487,7 @@ impl Table {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.name.contains(self.only) })
     <ul>
       $for r in shown key r.id {
-        <li>${r.view()} <button onclick=${self.remove(r.id)}>Remove</button></li>
+        <li><Row ${r} /> <button onclick=${remove(r.id)}>Remove</button></li>
       }
     </ul>
   }
@@ -5519,7 +5553,7 @@ impl Editor {
   }
 
   fn view(self) -> html.Html[Editor] =
-    <label>${self.said}<input type="file" ayu:onfile=${fn(f: html.File) -> Editor { self.picked(f) }}/></label>
+    <label>${said}<input type="file" ayu:onfile=${fn(f: html.File) -> Editor { picked(f) }}/></label>
 }
 ```
 
@@ -5572,10 +5606,10 @@ impl Report {
   fn view(self) -> html.Html[Report] =
     <p>
       ${self.said}
-      $if self.making.is_some() {
-        <button onclick=${self.cancel()}>cancel</button>
+      $if making.is_some() {
+        <button onclick=${cancel()}>cancel</button>
       } else {
-        <button onclick=${self.start()}>make</button>
+        <button onclick=${start()}>make</button>
       }
     </p>
 }
@@ -5633,7 +5667,7 @@ impl Detail {
     Err(e) => self.with_said(e.message)
   }
 
-  fn view(self) -> html.Html[Detail] = <p>${self.said}<button onclick=${self.open(7)}>open</button></p>
+  fn view(self) -> html.Html[Detail] = <p>${said}<button onclick=${open(7)}>open</button></p>
 }
 ```
 
@@ -5985,8 +6019,8 @@ impl Job {
 
   fn view(self) -> html.Html[Job] =
     <div>
-      <p>${self.done} of 10</p>
-      $if self.done < 10 { ${browser.events(progress(), (), Job.moved)} }
+      <p>${done} of 10</p>
+      $if done < 10 { ${browser.events(progress(), (), Job.moved)} }
     </div>
 }
 
@@ -7298,6 +7332,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
   | L0018 | `tuple_case` | a test's `case` that takes a tuple (`case "x" (p: (String, Int))`): the case reads on its own, away from the `each case` that made the value, and `p.0`, `p.1` do not say what they are. Give it a struct, whose fields do (§12.2) | |
   | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn with_a(self, label: String) -> String` beside `derives With`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
+  | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

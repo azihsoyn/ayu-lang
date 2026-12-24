@@ -68,6 +68,7 @@ pub fn load_versioned_with(
         stack: Vec::new(),
         names_pii: false,
         items: Vec::new(),
+        hides: Vec::new(),
         std_root: std_root.map(Path::to_path_buf),
     };
     let sources = read_all(&sources, Span::default())?;
@@ -83,6 +84,7 @@ pub fn load_versioned_with(
         experimental: Vec::new(),
         imports: Vec::new(),
         items: loader.items,
+        hides: loader.hides,
     };
     Ok((program, loader.versions))
 }
@@ -158,6 +160,7 @@ pub fn load_text_with(
         stack: Vec::new(),
         names_pii: false,
         items: Vec::new(),
+        hides: Vec::new(),
     };
     let source = [(PathBuf::from("<text>"), src.to_string())];
     loader.package("", "", lang_version::CURRENT, &source)?;
@@ -168,6 +171,7 @@ pub fn load_text_with(
         experimental: Vec::new(),
         imports: Vec::new(),
         items: loader.items,
+        hides: loader.hides,
     })
 }
 
@@ -254,6 +258,8 @@ struct Loader<'a> {
     /// Where the standard packages are read from, when not from the
     /// compiler: see [`load_text_with`].
     std_root: Option<PathBuf>,
+    /// See [`Program::hides`].
+    hides: Vec<crate::tags::Hide>,
 }
 
 impl Loader<'_> {
@@ -292,6 +298,8 @@ impl Loader<'_> {
             }
             items.extend(program.items);
         }
+        let hides = crate::tags::resolve(&mut items, &self.items)?;
+        self.hides.extend(hides);
         if path.is_empty() {
             if crate::updates::deriving_pages() {
                 if self.names_pii {

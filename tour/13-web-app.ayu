@@ -6,12 +6,13 @@
 //
 // An app is a value, here a `Counter`. Its **operations** are its functions
 // that give the next value. `view` turns the value into the page, and says
-// at each button which operation it is: `onclick=${self.add(1)}` runs when
-// the button is pressed, and the page then shows the value it gives.
+// at each button which operation it is: `onclick=${add(1)}` runs when
+// the button is pressed, and the page then shows the value it gives. In HTML,
+// `self.` may be left out: `add(1)` is `self.add(1)`.
 // `main` returns `browser.page_app(first, view, opened)`; `opened` hears the
 // page's address, which this app leaves aside.
 //
-// `oninput=${fn(s: String) { self.named(s) }}` hands the operation what was typed.
+// `oninput=${fn(s: String) { named(s) }}` hands the operation what was typed.
 //
 // The operations and `view` have no `with`: they are pure, so they can be
 // tested without a browser. Only `main` needs `Dom`, the capability to draw.
@@ -41,11 +42,11 @@ impl Counter {
 
   fn view(self) -> html.Html[Counter] =
     <div>
-      <p>${self.greeting()}</p>
-      <button onclick=${self.add(-1)}>-</button>
-      <button onclick=${self.add(1)}>+</button>
-      <button onclick=${self.reset()}>reset</button>
-      <input value=${self.name} placeholder="your name" oninput=${fn(s: String) { self.named(s) }} />
+      <p>${greeting()}</p>
+      <button onclick=${add(-1)}>-</button>
+      <button onclick=${add(1)}>+</button>
+      <button onclick=${reset()}>reset</button>
+      <input value=${name} placeholder="your name" oninput=${fn(s: String) { named(s) }} />
     </div>
 }
 

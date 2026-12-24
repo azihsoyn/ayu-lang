@@ -189,6 +189,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       items = items.push(it)
     }
   }
+  items = resolve_tags(items.to_list(), now.items)?.to_array()
   let own = if path == "" {
     let (mine, theirs, report) = if now.pages {
       let main = if now.names_pii { pii_marked(items.to_list(), now.items) } else { items.to_list() }

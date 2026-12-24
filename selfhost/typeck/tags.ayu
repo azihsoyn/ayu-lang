@@ -1,0 +1,418 @@
+// `<Counter />` and `self`'s names in markup (SPEC §10.4), made what they
+// stand for before anything else reads them: the work of `src/tags.rs`, but
+// for what `ayu lint` says of a name bound in markup that `self` has too.
+
+import "parser"
+
+// ------------------------------------------------------- what is declared
+
+// What the program declares, by the names this package has for it.
+struct Declared {
+  // Each struct's fields.
+  fields: Map[String, List[parser.Field]]
+  // The types with parameters of their own.
+  generic: Map[String, Bool]
+  // Each type's methods, as `Type.name`.
+  methods: Map[String, Bool]
+  // Each type's `view`: its parameters, and what it gives.
+  views: Map[String, List[parser.Param]]
+  // The package's own functions and constants.
+  functions: Map[String, Bool]
+}
+
+fn head_name(t: parser.TypeExpr) -> Option[String] = match t {
+  parser.TNamed(n, _, _) => Some(n),
+  _ => None,
+}
+
+fn declared_in(items: List[parser.Item], loaded: Array[parser.Item]) -> Declared {
+  var d = Declared { fields: Map.new(), generic: Map.new(), methods: Map.new(), views: Map.new(), functions: Map.new() }
+  for it in loaded {
+    d = declaring(d, it)
+  }
+  for it in items {
+    d = declaring(d, it)
+  }
+  d
+}
+
+fn declaring(d: Declared, it: parser.Item) -> Declared = match it {
+  parser.StructItem(s) => Declared {
+    fields: d.fields.insert(s.name, s.fields)
+    generic: if s.generics.is_empty() { d.generic } else { d.generic.insert(s.name, true) }
+    methods: d.methods
+    views: d.views
+    functions: d.functions
+  },
+  parser.EnumItem(e) if !e.generics.is_empty() => Declared { fields: d.fields, generic: d.generic.insert(e.name, true), methods: d.methods, views: d.views, functions: d.functions },
+  parser.FnItem(f) => declaring_fn(d, f),
+  _ => d,
+}
+
+fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
+  None => if f.package == "" && f.test_name.is_none() {
+    Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true) }
+  } else {
+    d
+  },
+  Some(o) => match head_name(o.self_ty) {
+    Some(n) if o.has_self => {
+      let of = if f.package == "" || n.contains(".") { n } else { "${f.package}.${n}" }
+      let views = if o.method == "view" {
+        d.views.insert(of, match f.params {
+          Cons(_, rest) => rest,
+          Nil => Nil,
+        })
+      } else { d.views }
+      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", true), views: views, functions: d.functions }
+    },
+    _ => d,
+  },
+}
+
+// ---------------------------------------------------------------- the walk
+
+// The names one function sees, as its body is walked.
+struct Seen {
+  known: Declared
+  // The type of `self`, where the function has one.
+  me: String
+  method: Bool
+  // The variables that can be seen, and whether each is bound in markup.
+  scope: Map[String, Bool]
+  // In markup.
+  inside: Bool
+}
+
+fn seeing(n: Seen, names: Map[String, Bool]) -> Seen =
+  Seen { known: n.known, me: n.me, method: n.method, scope: names.fold(n.scope, fn(o: Map[String, Bool], k: String, _v: Bool) -> Map[String, Bool] { o.insert(k, n.inside) }), inside: n.inside }
+
+fn in_markup(n: Seen) -> Seen = Seen { known: n.known, me: n.me, method: n.method, scope: n.scope, inside: true }
+
+// The type a part's tag names, where `e` is one as the parser writes it.
+fn tag_type(e: parser.Expr) -> Option[String] = match e.kind {
+  parser.ECall(n, _) if n.starts_with("<") => Some(n.substring(1, n.len())),
+  _ => None,
+}
+
+// Whether `e` is an element written as markup, not as a call of
+// `html.element`: its tag's name is where the element is.
+fn is_written_markup(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall("std/html.element", Cons(t, _)) => match t.kind {
+    parser.EStr(_) => t.span.line == e.span.line && t.span.col == e.span.col,
+    _ => false,
+  },
+  _ => false,
+}
+
+// The items of a package, their tags and the names in their markup resolved;
+// `loaded` are the packages it imports.
+fn resolve_tags(items: List[parser.Item], loaded: Array[parser.Item]) -> Result[List[parser.Item], LoadError] {
+  let marked = fn(f: parser.FnDecl) -> Bool { anywhere(f.body, fn(x: parser.Expr) -> Bool { is_written_markup(x) || tag_type(x).is_some() }) }
+  // (Most programs have no markup, and need no tables.)
+  let any = items.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => marked(f),
+      _ => false,
+    }
+  })
+  if !any {
+    return Ok(items)
+  }
+  let known = declared_in(items, loaded)
+  var out: Array[parser.Item] = []
+  for it in items {
+    let made = match it {
+      parser.FnItem(f) if marked(f) => {
+        let of = match f.owner {
+          Some(o) if o.has_self => head_name(o.self_ty),
+          _ => None,
+        }
+        let method = f.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false)
+        let scope = f.params.fold(Map.new(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, false) })
+        let body = names_in(Seen { known: known, me: of.unwrap_or(""), method: method, scope: scope, inside: false }, f.body)?
+        parser.FnItem(fn_with_body(f, body))
+      },
+      _ => it,
+    }
+    out = out.push(made)
+  }
+  Ok(out.to_list())
+}
+
+fn fn_with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: f.params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: f.attrs,
+  body: body,
+  span: f.span,
+}
+
+// The last part of a name, as the program writes it.
+fn short_name(n: String) -> String {
+  let last = fn(s: String, sep: String) -> String { s.split(sep).to_list().fold(s, fn(_o: String, p: String) -> String { p }) }
+  last(last(n, "/"), ".")
+}
+
+fn my_fields(n: Seen) -> List[parser.Field] = if n.method { n.known.fields.get(n.me).unwrap_or(Nil) } else { Nil }
+
+fn has_field(n: Seen, name: String) -> Bool = my_fields(n).any(fn(f: parser.Field) -> Bool { f.name == name })
+
+// Whether `name` is a field that is a function, which `name(...)` calls.
+fn has_callable(n: Seen, name: String) -> Bool = my_fields(n).any(fn(f: parser.Field) -> Bool {
+  match f.ty {
+    parser.TFn(_, _, _, _) => f.name == name,
+    _ => false,
+  }
+})
+
+fn has_method(n: Seen, name: String) -> Bool = n.method && n.known.methods.contains("${n.me}.${name}")
+
+// Whether `name`, a `what` of `self`, is meant; an error where it may also be
+// something else that is not bound in the markup.
+fn is_mine(n: Seen, name: String, what: String, s: parser.Span) -> Result[Bool, LoadError] {
+  let bound = n.scope.get(name)
+  if bound == Some(true) {
+    return Ok(false)
+  }
+  let other = if bound == Some(false) {
+    "a variable here"
+  } else if n.known.functions.contains(name) {
+    "a function of this package"
+  } else {
+    return Ok(true)
+  }
+  load_fail(s, "'${name}' is ${other} and a ${what} of ${short_name(n.me)}: write `self.${name}` for the ${what}, or give the other one another name")
+}
+
+fn self_at(s: parser.Span) -> parser.Expr = at(parser.EVar("self"), s)
+
+// `e`, where a name that is `self`'s says so.
+fn with_self(n: Seen, e: parser.Expr) -> Result[(parser.Expr, Bool), LoadError] {
+  if !n.inside {
+    return Ok((e, false))
+  }
+  match e.kind {
+    parser.EVar(v) if v != "self" && has_field(n, v) => if is_mine(n, v, "field", e.span)? {
+      return Ok((at(parser.EField(self_at(e.span), v), e.span), true))
+    },
+    parser.ECall(f, args) if has_method(n, f) => if is_mine(n, f, "function", e.span)? {
+      return Ok((at(parser.EMethod(self_at(e.span), f, args), e.span), false))
+    },
+    parser.ECall(f, args) if has_callable(n, f) => if is_mine(n, f, "field", e.span)? {
+      return Ok((at(parser.EApply(at(parser.EField(self_at(e.span), f), e.span), args), e.span), false))
+    },
+    _ => {},
+  }
+  Ok((e, false))
+}
+
+fn names_in(n: Seen, e0: parser.Expr) -> Result[parser.Expr, LoadError] {
+  let (e, done) = with_self(n, e0)?
+  if done {
+    return Ok(e)
+  }
+  // A part among an element's parts, and one that is a page itself.
+  let tag = match e.kind {
+    parser.ECall("std/html.nodes", Cons(x, Nil)) => tag_type(x),
+    _ => tag_type(e),
+  }
+  if tag.is_some() {
+    return part_shown(in_markup(n), e)
+  }
+  names_inside(if is_written_markup(e) { in_markup(n) } else { n }, e)
+}
+
+fn names_in_all(n: Seen, es: List[parser.Expr]) -> Result[List[parser.Expr], LoadError] {
+  var out: Array[parser.Expr] = []
+  for e in es {
+    out = out.push(names_in(n, e)?)
+  }
+  Ok(out.to_list())
+}
+
+fn names_in_option(n: Seen, e: Option[parser.Expr]) -> Result[Option[parser.Expr], LoadError] = match e {
+  Some(x) => Ok(Some(names_in(n, x)?)),
+  None => Ok(None),
+}
+
+fn names_in_block(n0: Seen, b: parser.Block) -> Result[parser.Block, LoadError] {
+  var n = n0
+  var out: Array[parser.Stmt] = []
+  for s in b.stmts {
+    match s {
+      parser.SLet(l) => {
+        let value = names_in(n, l.value)?
+        out = out.push(parser.SLet(parser.LetStmt { name: l.name, mutable: l.mutable, ty: l.ty, value: value, span: l.span }))
+        n = seeing(n, Map.new().insert(l.name, true))
+      },
+      parser.SExpr(x) => { out = out.push(parser.SExpr(names_in(n, x)?)) },
+    }
+  }
+  Ok(parser.Block { stmts: out.to_list(), tail: names_in_option(n, b.tail)?, span: b.span })
+}
+
+// `e` with the names of what is in it resolved.
+fn names_inside(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] = match e.kind {
+  parser.ELambda(ps, ret, es, body) => {
+    let names = ps.fold(Map.new(), fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) })
+    Ok(at(parser.ELambda(ps, ret, es, names_in(seeing(n, names), body)?), e.span))
+  },
+  parser.EBlock(b) => Ok(at(parser.EBlock(names_in_block(n, b)?), e.span)),
+  parser.EIf(c, then, other) => Ok(at(parser.EIf(names_in(n, c)?, names_in_block(n, then)?, names_in_option(n, other)?), e.span)),
+  parser.EMatch(x, arms) => {
+    let on = names_in(n, x)?
+    var out: Array[parser.Arm] = []
+    for a in arms {
+      let inner = seeing(n, bound_in(a.pat, Map.new()))
+      out = out.push(parser.Arm { pat: a.pat, guard: names_in_option(inner, a.guard)?, body: names_in(inner, a.body)?, span: a.span })
+    }
+    Ok(at(parser.EMatch(on, out.to_list()), e.span))
+  },
+  parser.EWhile(c, contracts, b) => Ok(at(parser.EWhile(names_in(n, c)?, contracts, names_in_block(n, b)?), e.span)),
+  parser.EFor(p, xs, b) => Ok(at(parser.EFor(p, names_in(n, xs)?, names_in_block(seeing(n, bound_in(p, Map.new())), b)?), e.span)),
+  parser.ESelect(arms, default, cancelled) => {
+    var out: Array[parser.SelectArm] = []
+    for a in arms {
+      let inner = match a.bind {
+        Some(v) => seeing(n, Map.new().insert(v, true)),
+        None => n,
+      }
+      out = out.push(parser.SelectArm { bind: a.bind, closed: a.closed, chan: names_in(n, a.chan)?, body: names_in(inner, a.body)?, span: a.span })
+    }
+    Ok(at(parser.ESelect(out.to_list(), names_in_option(n, default)?, names_in_option(n, cancelled)?), e.span))
+  },
+  // Nothing else binds a name.
+  _ => {
+    let none: Option[LoadError] = None
+    let (wrong, made) = over_children(e, none, fn(so_far: Option[LoadError], x: parser.Expr) -> (Option[LoadError], parser.Expr) {
+      match so_far {
+        Some(_) => (so_far, x),
+        None => match names_in(n, x) {
+          Ok(y) => (None, y),
+          Err(why) => (Some(why), x),
+        },
+      }
+    })
+    match wrong {
+      Some(why) => Err(why),
+      None => Ok(made),
+    }
+  },
+}
+
+// -------------------------------------------------------------- the tags
+
+// `<Counter />`, alone or in `html.nodes`: the call of its `view`.
+fn part_shown(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] {
+  let s = e.span
+  let (tag, hole) = match e.kind {
+    parser.ECall("std/html.nodes", Cons(x, Nil)) => (x, true),
+    _ => (e, false),
+  }
+  let ty = tag_type(tag).unwrap_or("")
+  let shown = short_name(ty)
+  let (values, attrs) = match tag.kind {
+    parser.ECall(_, Cons(first, rest)) => match first.kind {
+      parser.EList(xs) => (xs, rest),
+      _ => (Nil, rest),
+    },
+    _ => (Nil, Nil),
+  }
+  let value = names_in_all(n, values)?
+  let given = names_in_all(n, attrs)?
+  let params = match n.known.views.get(ty) {
+    Some(v) => v,
+    None => return load_fail(s, "<${shown}>: there is no part of this name, a type with `fn view(self, ...) -> html.Html[...]`"),
+  }
+  let (of, sure) = match value {
+    Cons(v, _) => (v, is_field_of(n, v, ty)),
+    Nil => (only_field(n, ty, shown, s)?, true),
+  }
+  let args = in_order(shown, params, given, s)?
+  let call = at(parser.EMethod(of, "view", args), s)
+  let placed = if hole { at(parser.ECall("std/html.nodes", Cons(call, Nil)), s) } else { call }
+  if sure || n.known.generic.contains(ty) {
+    return Ok(placed)
+  }
+  // `<Row ${r} />`: that `r` is a `Row` is the type checker's to say.
+  let is = parser.SLet(parser.LetStmt { name: says_type(), mutable: false, ty: Some(parser.TNamed(ty, Nil, s)), value: of, span: of.span })
+  Ok(at(parser.EBlock(parser.Block { stmts: Cons(is, Nil), tail: Some(placed), span: s }), s))
+}
+
+// The name of the `let` that says of which type the value of a tag is: only
+// the type checker reads it.
+fn says_type() -> String = "?is"
+
+fn only_says_types(stmts: List[parser.Stmt]) -> Bool = stmts.all(fn(s: parser.Stmt) -> Bool {
+  match s {
+    parser.SLet(l) => l.name == says_type(),
+    _ => false,
+  }
+})
+
+// The fields of `self` whose type is `ty`.
+fn fields_of_type(n: Seen, ty: String) -> List[String] =
+  my_fields(n).filter(fn(f: parser.Field) -> Bool { head_name(f.ty) == Some(ty) }).map(fn(f: parser.Field) -> String { f.name })
+
+fn is_field_of(n: Seen, v: parser.Expr, ty: String) -> Bool = match v.kind {
+  parser.EField(of, f) => match of.kind {
+    parser.EVar("self") => fields_of_type(n, ty).contains(f),
+    _ => false,
+  },
+  _ => false,
+}
+
+// `self`'s one field of the type, which a tag without a value shows.
+fn only_field(n: Seen, ty: String, shown: String, s: parser.Span) -> Result[parser.Expr, LoadError] {
+  let fields = fields_of_type(n, ty)
+  let me = short_name(n.me)
+  let why = match fields {
+    Cons(one, Nil) => return Ok(at(parser.EField(self_at(s), one), s)),
+    Nil => if n.method { "${me} has no field of type ${shown}" } else { "there is no `self` here to have one" },
+    Cons(first, _) => {
+      let names = fields.map(fn(f: String) -> String { "`${f}`" }).join(", ")
+      return load_fail(s, "<${shown}>: ${me} has ${fields.len()} fields of type ${shown}, ${names}: say which, as in <${shown} \${${first}} />")
+    },
+  }
+  load_fail(s, "<${shown}>: ${why}: say which one it shows, <${shown} \${...} />")
+}
+
+// A tag's attributes as the arguments of `view`, in the order of its
+// parameters.
+fn in_order(tag: String, params: List[parser.Param], given: List[parser.Expr], s: parser.Span) -> Result[List[parser.Expr], LoadError] {
+  var by_name: Map[String, (parser.Expr, parser.Span)] = Map.new()
+  for a in given {
+    let (name, value) = match a.kind {
+      parser.ELabelled(name, value) => (name, value),
+      _ => ("", a),
+    }
+    if !params.any(fn(p: parser.Param) -> Bool { p.name == name }) {
+      let has = if params.is_empty() { "nothing" } else { params.map(fn(p: parser.Param) -> String { "`${p.name}`" }).join(", ") }
+      return load_fail(a.span, "<${tag}> has no '${name}': `view` of ${tag} takes ${has}")
+    }
+    if by_name.contains(name) {
+      return load_fail(a.span, "<${tag}> is given '${name}' twice")
+    }
+    by_name = by_name.insert(name, (value, a.span))
+  }
+  var out: Array[parser.Expr] = []
+  for p in params {
+    match by_name.get(p.name) {
+      Some((value, where_)) => { out = out.push(if p.labelled { at(parser.ELabelled(p.name, value), where_) } else { value }) },
+      None => return load_fail(s, "<${tag}> needs `${p.name}`: ${p.name}=\${...}"),
+    }
+  }
+  Ok(out.to_list())
+}

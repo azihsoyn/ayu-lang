@@ -696,6 +696,7 @@ fn statements_run_by_postgres() {
             "merged 3: [10, 10, 5, 7]",
             "did [(1, \"UPDATE\", None), (7, \"INSERT\", Some(5)), (10, \"UPDATE\", Some(2)), (40, \"DELETE\", Some(3))]",
             "undone true true, twice true, none 0, orders 4",
+            "old and new true",
             "seldom: twice 7, once [(Some(2), 1), (Some(1), 3), (None, 4)], ties 3, sampled 4 [], kept [1, 3] true",
             "over: [70] [true], there 0, changed [2]",
             "undone true, distinct Some(3) Some(\"[2,1]\"), cast 10.0 10.00 None true, any [1], all [3], first (Some(\"new\"), None), collated 4",
@@ -1021,6 +1022,30 @@ fn merges(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   Ok(())
 }
 
+// What only Postgres 18 has: a row as it was, beside what it became.
+fn old_and_new(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+  let version: Int = pool.one(t"select cast(current_setting('server_version_num') as integer) / 10000")?
+  let (o, old, new) = (Order.as("o"), Order.as("old"), Order.as("new"))
+  let came = Order.as("excluded")
+  let undone: Result[(), db.Error] = pool.transaction(fn(tx: db.Tx[db.Main]) -> Result[(), db.Error] with Db, Stdio {
+    let as_told = version < 18 || {
+      let changed = pg.update(o).set([o.total.to_expr(o.total + pg.value(1))]).where(o.id.eq(1)).returning((old.total, new.total)).rows(tx)?
+      let row = fn(id: Int) -> Array[db.Assignment] { [o.id.to(id), o.customer_id.to(1), o.total.to(50)] }
+      // A row that was not there has no `old`, and one that is gone has no `new`.
+      let put = pg.insert(o).overriding_system_value().values([row(1), row(99)]).on_conflict(o.id).do_update([o.total.to_expr(came.total)]).returning((old.total.optional(), new.total)).rows(tx)?
+      let gone = pg.delete(o).where(o.id.eq(99)).returning((old.total, new.total.optional())).rows(tx)?
+      changed.map(fn(c: (Int, Int)) -> Int { c.1 - c.0 }) == [1] && put.map(fn(p: (Option[Int], Int)) -> (Bool, Int) { (p.0.is_some(), p.1) }) == [(true, 50), (false, 50)] && gone == [(50, None)]
+    }
+    print("old and new ${as_told}")
+    // An error, so that the orders stay as they were.
+    Err(db.ManyRows)
+  })
+  match undone {
+    Err(db.ManyRows) => Ok(())
+    other => other
+  }
+}
+
 fn some_conflicts(pool: db.Pool[db.Main]) -> Result[(), db.Error] with Db, Stdio {
   // `sizes` is null for the rows in use, among which `tags` is one row's.
   let (p, new) = (Product.as("p"), Product.as("excluded"))
@@ -1310,6 +1335,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {
   within_groups(pool)?
   several_groupings(pool)?
   merges(pool)?
+  old_and_new(pool)?
   seldom(pool)?
   rows_of_functions(pool)?
   ranges(pool)?

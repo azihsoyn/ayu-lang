@@ -1950,6 +1950,84 @@ fn bodies_agree_on_edge_cases() {
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(row: Row) -> Row with Dom = [1, 2].fold(row, fn(r: Row, _n: Int) -> Row with Dom { r.save() })",
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn each[T](xs: Array[T], f: fn(T) -> T with Dom) -> Array[T] with Dom = xs.map(f)\nfn f(rows: Array[Row]) -> Array[Row] with Dom = each(rows, Row.save)",
         "import \"std/browser\"\nstruct Row { n: Int }\nimpl Row { fn save(self) -> Row with Dom {\n  browser.after(3, fn(r: Row) -> Row { r })\n  self\n} }\nfn f(rows: Array[Row]) -> Array[Row] with Dom {\n  browser.focus(\"a\")\n  rows.map(fn(r: Row) -> Row { r })\n}",
+        // nor has what is asked for an enum, an Int or a pair, put elsewhere
+        r##"import "std/browser"
+enum Step { First, Second }
+struct Part derives With { n: Int }
+struct Page derives With { step: Step, n: Int, part: Part }
+fn next(s: Step) -> Step with Dom {
+  browser.after(3, fn(_: Step) -> Step { Second })
+  s
+}
+fn both(p: Part, n: Int) -> (Part, Int) with Dom {
+  browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
+  (p, n)
+}
+fn f(p: Page) -> Page with Dom = p.with_step(next(p.step))"##,
+        r##"import "std/browser"
+enum Step { First, Second }
+struct Part derives With { n: Int }
+struct Page derives With { step: Step, n: Int, part: Part }
+fn next(s: Step) -> Step with Dom {
+  browser.after(3, fn(_: Step) -> Step { Second })
+  s
+}
+fn both(p: Part, n: Int) -> (Part, Int) with Dom {
+  browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
+  (p, n)
+}
+fn f(p: Page) -> Page with Dom {
+  let s = next(p.step)
+  p.with_step(s)
+}"##,
+        r##"import "std/browser"
+enum Step { First, Second }
+struct Part derives With { n: Int }
+struct Page derives With { step: Step, n: Int, part: Part }
+fn next(s: Step) -> Step with Dom {
+  browser.after(3, fn(_: Step) -> Step { Second })
+  s
+}
+fn both(p: Part, n: Int) -> (Part, Int) with Dom {
+  browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
+  (p, n)
+}
+fn f(p: Page) -> Page with Dom {
+  let (part, n) = both(p.part, p.n)
+  p.with_part(part).with_n(n)
+}"##,
+        r##"import "std/browser"
+enum Step { First, Second }
+struct Part derives With { n: Int }
+struct Page derives With { step: Step, n: Int, part: Part }
+fn next(s: Step) -> Step with Dom {
+  browser.after(3, fn(_: Step) -> Step { Second })
+  s
+}
+fn both(p: Part, n: Int) -> (Part, Int) with Dom {
+  browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
+  (p, n)
+}
+fn f(p: Page) -> Page with Dom {
+  browser.after(3, fn(n: Int) -> Int { n })
+  p
+}"##,
+        r##"import "std/browser"
+enum Step { First, Second }
+struct Part derives With { n: Int }
+struct Page derives With { step: Step, n: Int, part: Part }
+fn next(s: Step) -> Step with Dom {
+  browser.after(3, fn(_: Step) -> Step { Second })
+  s
+}
+fn both(p: Part, n: Int) -> (Part, Int) with Dom {
+  browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
+  (p, n)
+}
+fn f() -> Int with Dom {
+  browser.after(3, fn(n: Int) -> Int { n })
+  1
+}"##,
         // a part in a list's row is put back by its key
         r##"import "std/browser"
 import "std/html"

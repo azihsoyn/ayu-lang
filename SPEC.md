@@ -6813,7 +6813,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--selfhost` builds the module with the compiler written in Ayu in place of this one (§14, step 15); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--selfhost` builds the module, or the executable's, with the compiler written in Ayu in place of this one (§14, step 15); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
@@ -10763,14 +10763,15 @@ shows what makes the language different. The features are then deepened afterwar
        list of the state by its changes (`selfhost/typeck/page_follow.ayu`), also through
        a function's loop; and the elements of a page that may show a `PII`, marked before
        its code is written;
-     - started: `ayu build --selfhost` builds a module with it. `ayu` carries its sources,
+     - started: `ayu build --selfhost` builds a module with it, and with `--exe` an
+       executable (§12.9). `ayu` carries its sources,
        builds it once with the Rust compiler into `$AYU_HOME/selfhost/`, and runs it; the
        Rust compiler adds what the module says to the host (the limits of `ayu.toml`, how
        `main` ends), which the Ayu one does not write yet. The Rust compiler stays the one
        `ayu` runs by default until the Ayu one's modules are as fast, which
        `tools/selfhost/compare.py` measures on `bench/programs`;
-     - remaining: those sections, pages, executables and `--verify`, and being the
-       compiler that `ayu` runs.
+     - remaining: those sections, pages and `--verify`, and being the compiler that
+       `ayu` runs.
 
 ## 15. Open questions
 

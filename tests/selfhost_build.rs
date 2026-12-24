@@ -131,17 +131,52 @@ fn is_held_to_the_programs_limits() {
     assert_eq!(out, "ok a\nsecret.txt is outside [fs] read (data)\n");
 }
 
-/// What it does not build: a page, an executable, a verified build.
+/// What it does not build: a page, a verified build.
 #[test]
-fn builds_a_module_for_wasi_only() {
+fn builds_no_page_and_no_verified_build() {
     let p = Project::new("flags", MANIFEST, "pub fn main() {}\n");
-    for flags in [&["--target", "web"][..], &["--exe"][..], &["--verify"][..]] {
+    for flags in [&["--target", "web"][..], &["--verify"][..]] {
         let mut args = vec!["build", "main.ayu", "--selfhost"];
         args.extend(flags);
         let (ok, _, err) = p.ayu(&args);
         assert!(!ok, "{flags:?}");
         assert!(err.contains("--selfhost builds a module for WASI"), "{err}");
     }
+}
+
+/// An executable holds the Ayu compiler's module, both with trace points and
+/// without (greent's), and runs as this compiler's does, held to the
+/// program's limits.
+#[test]
+fn builds_an_executable() {
+    let toml = format!("{MANIFEST}\n[fs]\nread = [\"data\"]\n");
+    let main = "fn show(r: Result[String, String]) -> String = match r {\n  Ok(s) => \"ok ${s}\",\n  Err(e) => e,\n}\n\npub fn main() -> Int with Stdio, Fs, Env {\n  print(show(read_file(\"data/a.txt\")))\n  print(show(read_file(\"secret.txt\")))\n  print(\"${args().len()}\")\n  3\n}\n";
+    let p = Project::new("exe", &toml, main);
+    let runner = env!("CARGO_BIN_EXE_ayu");
+    let mut said = Vec::new();
+    for (flags, exe) in [(&["--selfhost"][..], "self"), (&[][..], "rust")] {
+        let mut build = vec!["build", "main.ayu", "--exe", "--runner", runner, "-o", exe];
+        build.extend(flags);
+        let (ok, _, err) = p.ayu(&build);
+        assert!(ok, "ayu {build:?}: {err}");
+        let out = Command::new(p.0.join(exe))
+            .arg("x")
+            .current_dir(&p.0)
+            .output()
+            .unwrap();
+        said.push((
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        ));
+    }
+    assert_eq!(said[0], said[1]);
+    assert_eq!(
+        said[0],
+        (
+            Some(3),
+            "ok a\nsecret.txt is outside [fs] read (data)\n1\n".to_string()
+        )
+    );
 }
 
 /// An error in the program is the Ayu compiler's to report.

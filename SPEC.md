@@ -5405,8 +5405,9 @@ pub fn main() with Stdio {
   type is, or an operation called for each of many: `self.rows.map(fn(r) { r.save() })`)
   does not compile, whether what asks is a part, an `enum`, an `Int` or a tuple. What is
   not a part asks only in a function that takes one and gives the next, so that its type
-  tells who calls it. Where the place is gone when the answer comes (the page
-  left, the variant another), the answer goes nowhere, and a `GET` is cancelled. A newer
+  tells who calls it. Once the event that takes the place away is over (the page
+  left, the variant another), a `GET` still waited for is cancelled, and the answer of
+  another method goes nowhere. A newer
   `GET` from the same place to the same endpoint cancels the older one, so a search's
   older answer never lands after a newer one; a request of another method is never
   cancelled, and the app keeps it from being sent twice (`disabled=${self.saving}`).

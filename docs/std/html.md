@@ -219,6 +219,9 @@ pub struct Asked[S] {
   // The next value, from the value there is when the answer comes; `None`
   // when that place has gone.
   answer: fn(S, Reply) -> Option[S] with Dom
+  // Whether the place that asked is still there: a GET whose place has gone
+  // is cancelled.
+  here: fn(S) -> Bool
 }
 ```
 

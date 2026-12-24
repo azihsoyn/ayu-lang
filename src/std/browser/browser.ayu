@@ -70,6 +70,8 @@ struct Awaited[S] {
   name: String
   // From the value there is when it comes; `None`, none.
   make: fn(S, Int, Came) -> Option[S] with Dom
+  // For a GET, whether the place that asked is still there.
+  here: Option[fn(S) -> Bool]
 }
 
 /// A value written as JSON, and read back if it still reads.
@@ -176,7 +178,7 @@ pub fn debounce[S](ms: Int where ms >= 0, op: fn(S) -> S with Dom) with Dom { de
 pub fn debounce_as[S](ms: Int where ms >= 0, op: fn(S) -> S with Dom, name: String) with Dom { waits(ms, "debounce ${name}", op) }
 fn waits[S](ms: Int, name: String, op: fn(S) -> S with Dom) with Dom {
   let asked: Array[html.Asked[S]] = dom_unpark()
-  dom_park(asked.push(html.Asked { what: html.Wait(ms), name: name, answer: fn(s: S, _: html.Reply) -> Option[S] with Dom { Some(op(s)) } }))
+  dom_park(asked.push(html.Asked { what: html.Wait(ms), name: name, here: fn(_: S) -> Bool { true }, answer: fn(s: S, _: html.Reply) -> Option[S] with Dom { Some(op(s)) } }))
 }
 
 /// Something a page listens to while it shows it: a clock's tick, a key
@@ -397,7 +399,9 @@ impl[S: json.ToJson + json.FromJson] App[S] {
 /// what was typed in the meantime stays) and what came back. It is called
 /// by an event of an app made with `page_app`, or by its `opened`: the event
 /// runs when it happens, and the answer goes back to the part that asked,
-/// where it was placed; if that place has gone, the answer is dropped.
+/// where it was placed. If that place goes first (the page left, the field now
+/// another variant), a GET is cancelled at once, and another method's answer
+/// is dropped.
 ///
 ///   fn load(c: Counter) -> Counter with Dom {
 ///     browser.fetch(api.count(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter {
@@ -419,6 +423,7 @@ pub fn fetch[S, Req: http.Asked, Res: json.FromJson](endpoint: http.Endpoint[Req
   dom_park(asked.push(html.Asked {
     what: html.Send(c.method, c.url, c.body),
     name: if c.method == "GET" { route } else { "" },
+    here: fn(_: S) -> Bool { true },
     answer: fn(s: S, reply: html.Reply) -> Option[S] with Dom {
       match reply {
         html.Came(status, body, raw) => Some(done(s, answer(status, if raw { AsBytes(body) } else { AsJson(body) })))
@@ -467,6 +472,7 @@ pub fn run[S, T](job: fn() -> T with Net, Spawn, Clock, done: fn(S, T) -> S with
       fn() with Dom { dom_park(result) }
     }),
     name: "",
+    here: fn(_: S) -> Bool { true },
     answer: fn(s: S, reply: html.Reply) -> Option[S] with Dom {
       match reply {
         html.Ran(give) => {
@@ -705,10 +711,36 @@ fn asking[S](app: App[S], run: fn() -> Option[S] with Dom) -> App[S] with Dom {
   let next = run()
   let asked: Array[html.Asked[S]] = dom_unpark()
   let app = if asked.is_empty() { app } else { sent(app, asked) }
-  match next {
+  let app = match next {
     Some(next) => step(app, next)
     None => app
   }
+  if app.waiting.is_empty() { app } else { without_gone(app) }
+}
+
+// `app` with each GET cancelled whose place is not in its value any more.
+fn without_gone[S](app: App[S]) -> App[S] with Dom {
+  let state = app.state
+  let gone = app.waiting.filter(fn(w: Awaited[S]) -> Bool { !is_here(w.here, state) })
+  if gone.is_empty() {
+    return app
+  }
+  for w in gone {
+    dom_emit("cancel", "${w.id}")
+  }
+  waiting_for(app, app.waiting.filter(fn(w: Awaited[S]) -> Bool { is_here(w.here, state) }), app.next_id)
+}
+
+// Whether what waits stays: all but a GET whose place has gone.
+fn is_here[S](here: Option[fn(S) -> Bool], state: S) -> Bool = match here {
+  Some(here) => here(state)
+  None => true
+}
+
+// `a.here` of a GET, the one request that is cancelled when its place has gone.
+fn here_of[S](a: html.Asked[S]) -> Option[fn(S) -> Bool] = match a.what {
+  html.Send("GET", _, _) => Some(a.here)
+  _ => None
 }
 
 // Sends what was asked, and waits for it.
@@ -740,7 +772,7 @@ fn sent[S](app: App[S], asked: Array[html.Asked[S]]) -> App[S] with Dom {
     }
     let answer = a.answer
     waiting = waiting.push(Awaited {
-      id: next, name: a.name, make: fn(s: S, status: Int, came: Came) -> Option[S] with Dom {
+      id: next, name: a.name, here: here_of(a), make: fn(s: S, status: Int, came: Came) -> Option[S] with Dom {
         answer(s, match came {
           // (A timer's, too: what waits for one does not read it.)
           Said(text) => html.Came(status, text.to_bytes(), false)
@@ -1298,6 +1330,8 @@ struct Pending[S] {
   request: String
   // A job's number, or 0.
   job: Int
+  // For a GET, whether the place that asked is still there.
+  here: Option[fn(S) -> Bool]
   answer: fn(S, html.Reply) -> Option[S] with Dom
 }
 
@@ -1543,10 +1577,11 @@ impl[S] Trial[S] {
         // A job needs a server to talk to: it does not end in a trial.
         html.Job(_, _) => (None, "")
       }
-      waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, job: job, answer: a.answer })
+      waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, job: job, here: here_of(a), answer: a.answer })
       id = id + 1
     }
     let state = next.unwrap_or(self.state)
+    waiting = waiting.filter(fn(p: Pending[S]) -> Bool { is_here(p.here, state) })
     let view = self.view
     let clocks = clocks_of(view(state), self.clocks, self.now)
     let said = dom_value()

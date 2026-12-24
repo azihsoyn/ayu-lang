@@ -286,9 +286,9 @@ fn real_main() -> Result<()> {
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
             }
-            if selfhost && (web || verify) {
+            if selfhost && verify {
                 bail!(
-                    "--selfhost builds a module for WASI or an executable; --target web and --verify are this compiler's\n{USAGE}"
+                    "--selfhost and --verify do not go together: --verify is this compiler's\n{USAGE}"
                 );
             }
             if !updates && !web {
@@ -330,6 +330,11 @@ fn real_main() -> Result<()> {
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
+            if selfhost && web {
+                let debug = debug == Some(true);
+                let (wasm, lean, report) = build_selfhost_page(input, updates, debug)?;
+                return write_page(input, &output, wasm, debug, lean, report);
+            }
             if selfhost {
                 let wasm = build_selfhost(input, trace)?;
                 if exe {
@@ -375,30 +380,14 @@ fn real_main() -> Result<()> {
             let wasm = built.next().expect("the first build");
             let untraced = built.next();
             if web {
-                ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
-                let name = Path::new(input)
-                    .file_stem()
-                    .map_or("main".into(), |s| s.to_string_lossy().into_owned());
-                let wasm = if debug == Some(true) {
-                    wasm
-                } else {
-                    let wasm = ayu::coalesce::page_code_shortened(&ayu::web::without_names(&wasm));
-                    ayu::prune::same_functions_merged(&wasm)
-                };
-                ayu::web::write(&output, &name, &wasm, ayu::updates::last_lean())
-                    .with_context(|| format!("writing {}", output.display()))?;
-                // What the compiler worked out of the page's updates
-                // (SPEC §10.4), for tests and agents.
-                if let Some(report) = ayu::updates::last_report() {
-                    std::fs::write(output.join("updates.json"), report)
-                        .with_context(|| format!("writing {}/updates.json", output.display()))?;
-                }
-                eprintln!(
-                    "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
-                    output.display(),
-                    output.display()
+                return write_page(
+                    input,
+                    &output,
+                    wasm,
+                    debug == Some(true),
+                    ayu::updates::last_lean(),
+                    ayu::updates::last_report(),
                 );
-                return Ok(());
             }
             if exe {
                 return build_exe(
@@ -2418,6 +2407,41 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// (`src/selfhost.rs`), which this one builds the first time, and which
 /// runs as `ayu run` runs a program, in release mode.
 fn build_selfhost(input: &str, trace: bool) -> Result<Vec<u8>> {
+    let printed = run_selfhost(input, if trace { &["--trace"] } else { &[] })?;
+    let wasm = ayu::selfhost::module_of(&printed).map_err(|e| selfhost_error(input, e))?;
+    selfhost_limits(input, wasm)
+}
+
+/// `ayu build --selfhost --target web`: the module of the page, smaller,
+/// and with `debug` with the count of what it copies; whether its app is
+/// lean, and what the build says of its page. Updated by code of its own
+/// unless not `updates` (`--vdom`).
+fn build_selfhost_page(
+    input: &str,
+    updates: bool,
+    debug: bool,
+) -> Result<(Vec<u8>, bool, Option<String>)> {
+    let mut flags = vec!["--compact"];
+    if debug {
+        flags.push("--count-copies");
+    }
+    if updates {
+        flags.push("--page");
+    }
+    let printed = run_selfhost(input, &flags)?;
+    let (wasm, lean, report) = if updates {
+        ayu::selfhost::page_of(&printed)
+    } else {
+        ayu::selfhost::module_of(&printed).map(|m| (m, false, None))
+    }
+    .map_err(|e| selfhost_error(input, e))?;
+    // (A page that uses threads is not built for the web: `web::check`
+    // says so, as of this compiler's.)
+    Ok((selfhost_limits(input, wasm)?, lean, report))
+}
+
+/// What the Ayu compiler printed for `input` when run with `flags`.
+fn run_selfhost(input: &str, flags: &[&str]) -> Result<String> {
     let home = ayu::module::Fetcher::from_env().home;
     let (dir, built) = ayu::selfhost::directory(&home).map_err(|e| anyhow::anyhow!(e))?;
     let compiler = dir.join(ayu::selfhost::BUILT);
@@ -2447,10 +2471,8 @@ fn build_selfhost(input: &str, trace: bool) -> Result<Vec<u8>> {
         .arg("--release")
         .arg(built_flag)
         .arg(ayu::selfhost::COMPILER)
-        .arg("--");
-    if trace {
-        run.arg("--trace");
-    }
+        .arg("--")
+        .args(flags);
     let out = run
         .arg(&program)
         .stderr(std::process::Stdio::inherit())
@@ -2459,23 +2481,63 @@ fn build_selfhost(input: &str, trace: bool) -> Result<Vec<u8>> {
     if !out.status.success() {
         bail!("the compiler written in Ayu stopped ({})", out.status);
     }
-    // Its errors are `error <line>:<col>: ...`, as this one's are.
-    let wasm =
-        ayu::selfhost::module_of(&String::from_utf8_lossy(&out.stdout)).map_err(|e| {
-            match e.strip_prefix("error ") {
-                Some(at) if at.starts_with(|c: char| c.is_ascii_digit()) => {
-                    anyhow::anyhow!("{input}:{at}")
-                }
-                _ => anyhow::anyhow!("{input}: {e}"),
-            }
-        })?;
-    // What the module says to the host besides its code: the limits of the
-    // program's `ayu.toml`, which the host holds it to, the standards it
-    // writes and how `main` ends. The Ayu compiler does not write those
-    // yet, so this one does, from its own check of the program: a module
-    // without them would run with no limits.
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// An error that the Ayu compiler printed, at its place in `input`: its
+/// errors are `error <line>:<col>: ...`, as this one's are.
+fn selfhost_error(input: &str, e: String) -> anyhow::Error {
+    match e.strip_prefix("error ") {
+        Some(at) if at.starts_with(|c: char| c.is_ascii_digit()) => anyhow::anyhow!("{input}:{at}"),
+        _ => anyhow::anyhow!("{input}: {e}"),
+    }
+}
+
+/// The Ayu compiler's module with what it says to the host besides its
+/// code: the limits of the program's `ayu.toml`, which the host holds it
+/// to, the standards it writes and how `main` ends. The Ayu compiler does
+/// not write those, so this one does, from its own check of the program: a
+/// module without them would run with no limits.
+fn selfhost_limits(input: &str, wasm: Vec<u8>) -> Result<Vec<u8>> {
     let program = load_to_compile(input, ayu::Mode::Build)?;
     with_limits(input, &program, wasm)
+}
+
+/// Writes the page `wasm` of `input` to `output` (`ayu build --target
+/// web`): without its functions' names unless `debug`, with the runtime of
+/// a lean app if `lean`, and what the build says of its page.
+fn write_page(
+    input: &str,
+    output: &Path,
+    wasm: Vec<u8>,
+    debug: bool,
+    lean: bool,
+    report: Option<String>,
+) -> Result<()> {
+    ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
+    let name = Path::new(input)
+        .file_stem()
+        .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+    let wasm = if debug {
+        wasm
+    } else {
+        let wasm = ayu::coalesce::page_code_shortened(&ayu::web::without_names(&wasm));
+        ayu::prune::same_functions_merged(&wasm)
+    };
+    ayu::web::write(output, &name, &wasm, lean)
+        .with_context(|| format!("writing {}", output.display()))?;
+    // What the compiler worked out of the page's updates (SPEC §10.4), for
+    // tests and agents.
+    if let Some(report) = report {
+        std::fs::write(output.join("updates.json"), report)
+            .with_context(|| format!("writing {}/updates.json", output.display()))?;
+    }
+    eprintln!(
+        "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
+        output.display(),
+        output.display()
+    );
+    Ok(())
 }
 
 fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {

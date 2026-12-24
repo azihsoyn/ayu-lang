@@ -44,13 +44,27 @@ pub fn main() with Stdio, Fs, Env {
   // after `--compact` smaller, and after `--count-copies` with that count.)
   let how = Build { tests: args().contains("--tests"), traces: args().contains("--trace"), records: args().contains("--record"), compact: args().contains("--compact"), copies: args().contains("--count-copies") }
   let loaded = if args().contains("--tests") { typeck.Testing } else { typeck.Plain }
+  // (After `--page`, for the web as a page: then also a line `lean` or
+  // `parts`, and what the build says of the page, or `no page`.)
+  let page = args().contains("--page")
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
-    let made = match typeck.built_at(path, prelude, loaded) {
-      Ok((g, linked)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize_with(built_for(ir.lower(g, linked), kept), true))), how),
+    let built = if page {
+      typeck.page_built_at(path, prelude)
+    } else {
+      typeck.built_at(path, prelude, loaded).map(fn(x: (typeck.Globals, Array[typeck.Linked])) -> ((typeck.Globals, Array[typeck.Linked]), Bool, Option[String]) { (x, false, None) })
+    }
+    let made = match built {
+      Ok(((g, linked), lean, report)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize_with(built_for(ir.lower(g, linked), kept), true))), how).map(fn(bytes: Bytes) -> (Bytes, Bool, Option[String]) { (bytes, lean, report) }),
       Err(e) => Err(e),
     }
     match made {
-      Ok(bytes) => print(numbers(bytes)),
+      Ok((bytes, lean, report)) => {
+        print(numbers(bytes))
+        if page {
+          print(if lean { "lean" } else { "parts" })
+          print(report.unwrap_or("no page\n"))
+        }
+      },
       Err(e) => print("error: ${e}"),
     }
   }

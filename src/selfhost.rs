@@ -122,9 +122,47 @@ pub fn module_of(printed: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
+/// What the Ayu compiler printed for a page (`--page`): the module, whether
+/// the app is lean (see `updates::last_lean`), and what the build says of
+/// the page (`updates.json`), if `main` makes an app; or why there is none.
+pub fn page_of(printed: &str) -> Result<(Vec<u8>, bool, Option<String>), String> {
+    let mut lines = printed.splitn(3, '\n');
+    let module = module_of(lines.next().unwrap_or(""))?;
+    let lean = match lines.next() {
+        Some("lean") => true,
+        Some("parts") => false,
+        other => {
+            return Err(format!(
+                "the Ayu compiler printed {other:?} where `lean` or `parts` was"
+            ));
+        }
+    };
+    let report = lines.next().unwrap_or("").trim_end();
+    let report = (report != "no page").then(|| format!("{report}\n"));
+    Ok((module, lean, report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_a_page() {
+        assert_eq!(
+            page_of("0 97\nlean\n{\n  \"own_code\": true\n}\n\n"),
+            Ok((
+                vec![0, 97],
+                true,
+                Some("{\n  \"own_code\": true\n}\n".into())
+            ))
+        );
+        assert_eq!(
+            page_of("0 97\nparts\nno page\n\n"),
+            Ok((vec![0, 97], false, None))
+        );
+        assert!(page_of("error: 1:2: no").is_err());
+        assert!(page_of("0 97\n").is_err());
+    }
 
     #[test]
     fn reads_a_module_or_an_error() {

@@ -17,8 +17,9 @@ fn bench_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
   host.insert("BenchStart", wasm.FuncType { params: [], results: [l] }).insert("BenchStop", wasm.FuncType { params: [l, l, l], results: [] })
 }
 
+// (The regions' operations are `bench`'s too, but no benchmark's.)
 fn measures(e: ir.Expr) -> Bool = match e.kind {
-  ir.EBench(_, _) => true,
+  ir.EBench(op, _) => op == "Start" || op == "Keep" || op == "Stop",
   _ => false,
 }
 
@@ -40,7 +41,12 @@ fn bench_leave(c: wasm.Code, counts: Option[Int]) -> wasm.Code = match counts {
   None => c,
 }
 
-fn bench_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code = match (cx.w.counts, xs) {
+fn bench_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code = match op {
+  "RegionWorth" | "RegionBegin" | "RegionEnd" | "Forget" | "Release" => region_part(cx, c, op, xs),
+  _ => measure_part(cx, c, op, xs),
+}
+
+fn measure_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code = match (cx.w.counts, xs) {
   (Some(first), Cons(x, _)) => {
     let word = first + 2
     let made = expr(cx, c, x)
@@ -70,3 +76,84 @@ fn bench_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code 
   },
   (None, _) => c.unreachable(),
 }
+
+// ---------------------------------------------------------------- regions
+
+// Where the allocator's lists are kept aside while a region is open: those
+// from `free_lists` to where the statics start, and where the heap ended,
+// kept in an object of their own.
+const region_state: Int = pages_free + 4 * 129 - free_lists
+
+// A region that made less than this cost more than it saved: opening one
+// copies the allocator's lists twice, the freeing of a dozen small objects.
+const region_worth: Int = 65536
+
+// How many times a site goes without a region after one that made less.
+const region_wait: Int = 63
+
+// The operations of the regions that `selfhost/perceus/regions.ayu` puts in,
+// as `src/codegen.rs` writes them. Each site has a global, which counts down
+// while the site goes without a region.
+fn region_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code {
+  let site = fn(e: ir.Expr) -> Int {
+    match e.kind {
+      ir.EInt(k) => cx.w.regions + k,
+      _ => cx.w.regions,
+    }
+  }
+  let p = cx.scratch
+  match (op, xs) {
+    // Opens a region unless the site waits: then counts one down.
+    ("RegionWorth", Cons(s, _)) => {
+      let g = site(s)
+      c.global_get(g).if_(wasm.OneValue(wasm.type_i32())).global_get(g).i32_const(1).i32_sub().global_set(g).i32_const(0).else_().i32_const(1).end()
+    },
+    // Keeps the allocator's lists aside, so what is made from here on is
+    // all above where the heap ended. Gives where they are kept.
+    ("RegionBegin", _) => {
+      let kept = c.i32_const(region_state + 8).call(runtime(cx, "alloc")).local_set(p)
+      // Not the program's: a benchmark's counts leave it out.
+      let counted = match cx.w.counts {
+        Some(first) => kept.global_get(first).i64_const(1).i64_sub().global_set(first).global_get(first + 1).i64_const(region_state + 8).i64_sub().global_set(first + 1),
+        None => kept,
+      }
+      let saved = counted.local_get(p).i32_const(free_lists).i32_const(region_state).memory_copy()
+      saved.local_get(p).global_get(heap_ptr).i32_store(region_state).i32_const(free_lists).i32_const(0).i32_const(region_state).memory_fill().local_get(p).i64_extend_i32_u()
+    },
+    // Closes the region, giving back all that was made in it at once.
+    ("RegionEnd", Cons(r, Cons(s, _))) => {
+      let at = expr(cx, c, r).i32_wrap_i64().local_set(p)
+      let little = at.global_get(heap_ptr).local_get(p).i32_load(region_state).i32_sub().i32_const(region_worth).i32_lt_u()
+      let waits = little.if_(wasm.NoValue).i32_const(region_wait).global_set(site(s)).end()
+      waits.local_get(p).i32_load(region_state).global_set(heap_ptr).i32_const(free_lists).local_get(p).i32_const(region_state).memory_copy().local_get(p).call(runtime(cx, "free"))
+    },
+    // Lets a value made in a region go without freeing it: the region's end
+    // gives its memory back. The variable is left empty, whether or not it
+    // owns what it holds.
+    ("Forget", Cons(x, _)) => match x.kind {
+      ir.ELocal(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals.at(l)) } else { c },
+      ir.EMove(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals.at(l)) } else { c },
+      _ => {
+        let made = expr(cx, c, x)
+        if has_value(x.ty) { made.drop() } else { made }
+      },
+    },
+    // Lets a value go, after a region it was lent to.
+    ("Release", Cons(x, _)) => {
+      let made = expr(cx, c, x)
+      if ir.managed(x.ty) { drop_value(cx, made, x.ty) } else if has_value(x.ty) { made.drop() } else { made }
+    },
+    _ => c.unreachable(),
+  }
+}
+
+// How many sites of regions the program has: one global each.
+fn region_sites(es: Array[ir.Expr]) -> Int = es.fold(0, fn(n: Int, e: ir.Expr) -> Int {
+  match e.kind {
+    ir.EBench("RegionWorth", Cons(k, _)) => match k.kind {
+      ir.EInt(site) if site + 1 > n => site + 1,
+      _ => n,
+    },
+    _ => n,
+  }
+})

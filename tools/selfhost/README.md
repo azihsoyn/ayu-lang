@@ -15,26 +15,28 @@ not these.
 
 ## Last measured
 
-On an arm64 laptop on 2026-12-24, with the code of #1491: the median of 3 rounds of 5 runs, in
-milliseconds. A ratio above 1 means the Ayu compiler's module is slower.
+On an arm64 laptop on 2026-12-24, with the code of the change that gave the Ayu compiler regions
+(load average about 4.5): the median of 3 rounds of 5 runs, in milliseconds. A ratio above 1
+means the Ayu compiler's module is slower.
 
 | benchmark | rust compiler (ms) | ayu compiler (ms) | ratio | module bytes (rust / ayu) |
 | --- | ---: | ---: | ---: | ---: |
-| `arrays` | 26.0 | 23.6 | 0.91 | 3611 / 3558 |
-| `collatz` | 143.4 | 142.7 | 1.00 | 899 / 820 |
-| `csvcheck` | 33.9 | 32.0 | 0.94 | 11319 / 11061 |
-| `fib` | 163.9 | 162.6 | 0.99 | 684 / 610 |
-| `lists` | 44.6 | 47.6 | 1.07 | 5388 / 4681 |
-| `maps` | 24.3 | 23.6 | 0.97 | 7278 / 7290 |
-| `results` | 27.1 | 26.7 | 0.99 | 3750 / 3496 |
-| `routes` | 36.2 | 34.4 | 0.95 | 118136 / 110885 |
-| `sha256` | 36.9 | 37.7 | 1.02 | 13677 / 13386 |
-| `sieve` | 17.6 | 17.8 | 1.01 | 3254 / 3124 |
-| `strings` | 17.3 | 18.0 | 1.04 | 7400 / 7279 |
-| `topk` | 38.8 | 40.0 | 1.03 | 5674 / 5583 |
-| `trees` | 91.3 | 109.0 | 1.19 | 2835 / 1883 |
-| `words` | 18.2 | 17.6 | 0.97 | 17001 / 17093 |
+| `arrays` | 23.7 | 24.5 | 1.03 | 3611 / 3558 |
+| `collatz` | 136.3 | 136.4 | 1.00 | 899 / 820 |
+| `csvcheck` | 31.6 | 31.2 | 0.99 | 11319 / 11061 |
+| `fib` | 157.4 | 156.3 | 0.99 | 684 / 610 |
+| `lists` | 43.7 | 44.7 | 1.02 | 5388 / 5333 |
+| `maps` | 24.4 | 22.6 | 0.93 | 7278 / 7290 |
+| `results` | 24.8 | 24.7 | 1.00 | 3750 / 3496 |
+| `routes` | 33.1 | 32.5 | 0.98 | 118136 / 110885 |
+| `sha256` | 32.7 | 33.8 | 1.03 | 13677 / 13386 |
+| `sieve` | 22.0 | 21.5 | 0.98 | 3254 / 3124 |
+| `strings` | 19.7 | 20.2 | 1.03 | 7400 / 7279 |
+| `topk` | 43.0 | 43.1 | 1.00 | 5674 / 5583 |
+| `trees` | 92.5 | 91.6 | 0.99 | 2835 / 2856 |
+| `words` | 19.7 | 20.2 | 1.03 | 17001 / 17093 |
 
-The geometric mean of the ratios is 1.00. `trees` is behind because the Ayu compiler does not
-put in regions yet (`src/region.rs`): a loop's round that makes a tree and lets it go gives its
-memory back at once with the Rust compiler's module, and object by object with the Ayu one's.
+The geometric mean of the ratios is 1.00. Before the regions (#1494), `trees` was 1.19: a
+loop's round that makes a tree and lets it go gave its memory back object by object with the
+Ayu compiler's module, and at once with the Rust compiler's. What is left, up to 3% either way,
+is within what one measurement to the next differs by here.

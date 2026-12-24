@@ -1299,6 +1299,7 @@ fn rust_bodies(path: &Path, stage: &str) -> String {
                 "linked" => ayu::typeck::linked(&program),
                 "built" => ayu::typeck::built(&program),
                 "counted" => ayu::typeck::counted(&program),
+                "regioned" => ayu::typeck::regioned(&program),
                 "ranges" => ayu::typeck::ranges(&program),
                 _ => ayu::typeck::bodies(&program, stage == "all_bodies"),
             }
@@ -1364,6 +1365,7 @@ fn compare_instances(
 ) -> (Vec<String>, usize, BTreeMap<String, usize>) {
     let ours = match stage {
         "counted" => run_selfhost("perceus", &[], files),
+        "regioned" => run_selfhost("perceus", &["--regions"], files),
         "ranges" => run_selfhost("range", &[], files),
         _ => run_selfhost("typeck", &[stage], files),
     };
@@ -1663,6 +1665,28 @@ fn counted_programs_agree() {
     println!("{same} counted functions agree; waiting: {waiting:#?}");
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert!(same >= 60300, "only {same} functions agree");
+}
+
+/// The same with the regions a build puts in (`src/region.rs` and
+/// `selfhost/perceus/regions.ayu`). The number only grows.
+#[test]
+fn regioned_programs_agree() {
+    let check = || {
+        with_case_files("regioned", &[&every_package()], |files| {
+            let all = [&repository_files()[..], files].concat();
+            compare_instances(&all, "regioned")
+        })
+    };
+    // A debug build's checker takes more stack than a test's thread has.
+    let (diffs, same, waiting) = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(check)
+        .unwrap()
+        .join()
+        .unwrap();
+    println!("{same} functions with regions agree; waiting: {waiting:#?}");
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(same >= 71500, "only {same} functions agree");
 }
 
 /// What cannot fail in each function (`src/range.rs` and `selfhost/range`). The number only grows.

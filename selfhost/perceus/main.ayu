@@ -1,6 +1,7 @@
 // `ayu run selfhost/perceus -- file.ayu...`, from the repository root, prints
 // for each program every function that it runs, after this pass, or the error
 // that stops it. `tests/selfhost.rs` compares that with the Rust compiler's.
+// After `--regions`, with the regions a build puts in (`regions.ayu`).
 
 import "ir"
 import "typeck"
@@ -10,12 +11,13 @@ pub fn main() with Stdio, Fs, Env {
     Ok(p) => p,
     Err(e) => return print(e),
   }
-  for path in args() {
+  let regions = args().contains("--regions")
+  for path in args().filter(fn(a: String) -> Bool { a != "--regions" }) {
     print("== ${path}")
     match typeck.linked_at(path, prelude) {
       // (A program may have no functions.)
       Ok((_, linked)) if linked.is_empty() => {},
-      Ok((g, linked)) => print(ir.dump_program(optimize(ir.lower(g, linked)))),
+      Ok((g, linked)) => print(ir.dump_program(optimize_with(ir.lower(g, linked), regions))),
       Err(e) => print(e),
     }
   }

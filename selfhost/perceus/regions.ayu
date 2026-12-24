@@ -1,0 +1,616 @@
+// Regions the compiler chooses, as `src/region.rs` puts them in: a
+// statement that makes a tree (a call that returns a recursive type, such as
+// `json.parse(text)`), reads it and lets it go is run in a region. What is
+// made in the region is given back at its end all at once, instead of object
+// by object.
+//
+// The program cannot tell: nothing made in a region is used after it, and
+// nothing made before it is let go of or kept in it. A range of statements is
+// run in a region only when that can be seen:
+//
+// - every variable it gives a value that is read after it holds no reference
+//   (an `Int`, a `Bool`, ...), and no variable read after it that holds one is
+//   given a value in it;
+// - a value made before it is only lent in it, to a function that keeps no
+//   reference to it (`keeps_of`), or read for what holds no reference; it is
+//   let go of after the region ends, never in it;
+// - it does not leave early (`return`, `break`, `continue`), and uses no
+//   capabilities: it calls no function that has some, or is given a function
+//   that has some (`with e`), and makes or calls no closure that has some. A
+//   closure it makes holds nothing made before it.
+//
+// Programs with threads have none: their allocator keeps a cache for each
+// task. Nor do programs with a `Secret`, which is wiped object by object.
+//
+// This runs after `borrow`, whose borrowed parameters it reads, and before
+// moves are decided, so what it adds is counted like the rest.
+
+import "ir"
+import "parser"
+import "typeck"
+
+fn at_of(kind: ir.Node, ty: typeck.Ty, s: parser.Span) -> ir.Expr = ir.Expr { id: 0, kind: kind, ty: ty, span: s }
+
+fn sig_of(p: ir.Program, f: ir.Fn) -> Option[typeck.FnSig] {
+  let head = match f.name.find("[") {
+    Some(i) => f.name.substring(0, i),
+    None => f.name,
+  }
+  let n = match head.find("#") {
+    Some(i) => head.substring(0, i),
+    None => head,
+  }
+  match n.to_int() {
+    Some(i) if !f.closure && i < p.globals.sigs.len() => Some(p.globals.sigs.at(i)),
+    _ => None,
+  }
+}
+
+// The capabilities `f` has that are not variables (`with e`).
+fn concrete_effects(p: ir.Program, f: ir.Fn) -> List[Int] = match sig_of(p, f) {
+  Some(s) => s.effects.filter(fn(e: Int) -> Bool { !typeck.is_effect_variable(e) }),
+  None => Nil,
+}
+
+fn uses_threads(e: ir.Expr) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+  match x.kind {
+    ir.ESpawn(_, _, _) => true,
+    ir.ETask(name, _, _) => !name.starts_with("cancelled"),
+    _ => false,
+  }
+})
+
+fn is_secret_adt(g: typeck.Globals, a: Int) -> Bool = match g.adts.at(a).name {
+  "prelude:Secret" => true,
+  "Secret" => !g.adts.any(fn(d: typeck.AdtDef) -> Bool { d.name == "prelude:Secret" }),
+  _ => false,
+}
+
+// The ADTs a type names, its type arguments' too.
+fn adts_in(t: typeck.Ty, out: Array[Int]) -> Array[Int] = match t {
+  typeck.TyAdt(i, args) => args.fold(out.push(i), fn(now: Array[Int], a: typeck.Ty) -> Array[Int] { adts_in(a, now) }),
+  _ => out,
+}
+
+// Which ADTs are recursive: a value of one is a tree, made of many objects.
+fn trees_of(g: typeck.Globals) -> Array[Bool] {
+  let n = g.adts.len()
+  let edges = g.adts.map(fn(a: typeck.AdtDef) -> Array[Int] {
+    match a.kind {
+      typeck.KStruct(fields) => fields.fold([], fn(now: Array[Int], f: (String, typeck.Ty)) -> Array[Int] { adts_in(f.1, now) }),
+      typeck.KEnum(variants) => variants.fold([], fn(now: Array[Int], v: typeck.VariantDef) -> Array[Int] { v.fields.fold(now, fn(m: Array[Int], t: typeck.Ty) -> Array[Int] { adts_in(t, m) }) }),
+      _ => [],
+    }
+  })
+  var out: Array[Bool] = []
+  for i in 0..n {
+    var seen = Array.filled(n, false)
+    var stack = edges.at(i)
+    var found = false
+    while !found && !stack.is_empty() {
+      let j = stack.at(stack.len() - 1)
+      stack = stack.take(stack.len() - 1)
+      if j == i {
+        found = true
+      } else if !seen.at(j) {
+        seen = seen.set(j, true)
+        stack = stack.concat(edges.at(j))
+      }
+    }
+    out = out.push(found)
+  }
+  out
+}
+
+// Whether a value of type `t` is or holds a tree.
+fn is_tree(trees: Array[Bool], t: typeck.Ty) -> Bool = adts_in(t, []).any(fn(i: Int) -> Bool { trees.at(i) })
+
+fn bump(counts: Array[Int], l: Int, by: Int) -> Array[Int] = if l < counts.len() { counts.set(l, counts.at(l) + by) } else { counts }
+
+// How many times `e` names each variable: read, moved, assigned or bound.
+fn mentions(e: ir.Expr, counts: Array[Int]) -> Array[Int] = ir.each(e, counts, fn(c: Array[Int], x: ir.Expr) -> Array[Int] {
+  match x.kind {
+    ir.ELocal(l) => bump(c, l, 1),
+    ir.EMove(l) => bump(c, l, 1),
+    ir.ESet(l, _) => bump(c, l, 1),
+    ir.EMatch(_, local, arms, _) => arms.fold(bump(c, local, 1), fn(now: Array[Int], a: ir.Arm) -> Array[Int] {
+      let bound = ir.binds(a.pat).fold(now, fn(m: Array[Int], l: Int) -> Array[Int] { bump(m, l, 1) })
+      match a.restore {
+        Some(r) => bump(bound, r, 1),
+        None => bound,
+      }
+    }),
+    _ => c,
+  }
+})
+
+fn names_var(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool {
+  match y.kind {
+    ir.ELocal(l) => l == x,
+    ir.EMove(l) => l == x,
+    ir.ESet(l, _) => l == x,
+    ir.EMatch(_, local, arms, _) => local == x || arms.any(fn(a: ir.Arm) -> Bool { ir.binds(a.pat).contains(x) || a.restore == Some(x) }),
+    _ => false,
+  }
+})
+
+// The variables `e` gives a value: assigned or bound.
+fn sets(e: ir.Expr) -> List[Int] = ir.each(e, Nil, fn(all: List[Int], x: ir.Expr) -> List[Int] {
+  match x.kind {
+    ir.ESet(l, _) => Cons(l, all),
+    ir.EMatch(_, local, arms, _) => arms.fold(Cons(local, all), fn(now: List[Int], a: ir.Arm) -> List[Int] { ir.binds(a.pat).fold(now, fn(m: List[Int], l: Int) -> List[Int] { Cons(l, m) }) }),
+    _ => all,
+  }
+}).reverse()
+
+// Whether `e` calls a function that makes a tree. A loop's body has regions
+// of its own, one a round.
+fn makes_tree(p: ir.Program, trees: Array[Bool], e: ir.Expr) -> Bool {
+  let found = match e.kind {
+    ir.ECall(g, _) => is_tree(trees, p.funcs.at(g).ret),
+    _ => false,
+  }
+  if found {
+    return true
+  }
+  match e.kind {
+    ir.EWhile(_, _) => false,
+    _ => ir.over(e, false, fn(any: Bool, c: ir.Expr) -> Bool { any || makes_tree(p, trees, c) }),
+  }
+}
+
+fn borrowed_at(f: ir.Fn, l: Int) -> Bool = f.borrowed.get(l) == Some(true)
+
+// ---------------------------------------------------------------- what is kept
+
+// Where a value made before a region may go in it, or what a function does
+// with a parameter it borrows ("tainted": it and the parts of it read into
+// variables that borrow them).
+struct Check {
+  p: ir.Program
+  f: ir.Fn
+  keeps: Array[Array[Bool]]
+  tainted: Array[Bool]
+  // Checking a region: no early exits, closures or capabilities.
+  region: Bool
+}
+
+fn tainting(c: Check, l: Int) -> Check = Check { p: c.p, f: c.f, keeps: c.keeps, tainted: c.tainted.set(l, true), region: c.region }
+
+// Whether `e` is a tainted value, or a part of one, that holds a reference.
+fn is_tainted(c: Check, e: ir.Expr) -> Bool = ir.managed(e.ty) && match e.kind {
+  ir.ELocal(l) => c.tainted.get(l) == Some(true),
+  ir.EMove(l) => c.tainted.get(l) == Some(true),
+  ir.ELoad(obj, _, _) => is_tainted(c, obj),
+  ir.EOp("ArrayGet", _, Cons(xs, _)) => is_tainted(c, xs),
+  _ => false,
+}
+
+// Taints the variables that borrow a part of a tainted value, until there are
+// no more.
+fn spread(c: Check, root: ir.Expr) -> Check {
+  var now = c
+  while true {
+    let next = spread_once(now, root)
+    if next.tainted == now.tainted {
+      return next
+    }
+    now = next
+  }
+  now
+}
+
+fn spread_once(c: Check, e: ir.Expr) -> Check = ir.each(e, c, fn(now: Check, x: ir.Expr) -> Check {
+  match x.kind {
+    ir.ESet(l, v) if is_tainted(now, v) && borrowed_at(now.f, l) => tainting(now, l),
+    ir.EMatch(scrut, local, arms, _) if is_tainted(now, scrut) => arms.fold(tainting(now, local), fn(m: Check, a: ir.Arm) -> Check { ir.binds(a.pat).fold(m, tainting) }),
+    _ => now,
+  }
+})
+
+// Whether `e`, all of whose value is used, uses tainted values only where
+// nothing keeps them.
+fn whole(c: Check, e: ir.Expr) -> Bool = !is_tainted(c, e) && fine(c, e)
+
+// Whether a call with capabilities `effects` and arguments `args` uses none:
+// its own are only variables (`with e`), and every function it is given has
+// none, so the variables stand for none either.
+fn no_capabilities(effects: List[Int], args: List[ir.Expr]) -> Bool = effects.is_empty() && args.all(fn(a: ir.Expr) -> Bool {
+  match a.ty {
+    typeck.TyFn(_, _, e) => e.is_empty(),
+    _ => true,
+  }
+})
+
+// Whether `e` uses tainted values only where nothing keeps them (its own
+// value is looked at by its parent).
+fn fine(c: Check, e: ir.Expr) -> Bool = match e.kind {
+  ir.EReturn(_) if c.region => false,
+  ir.EBreak if c.region => false,
+  ir.EContinue if c.region => false,
+  // A closure made in the region holds no value made before it, and one
+  // called in it is given none, so neither keeps one. What it does is in its
+  // type: one with capabilities is not run in a region.
+  ir.EClosure(_, _, captures) if c.region => no_capabilities(Nil, Cons(e, Nil)) && captures.all(fn(x: ir.Expr) -> Bool { whole(c, x) }),
+  ir.EApply(callee, _, args) if c.region => no_capabilities(Nil, Cons(callee, Nil)) && whole(c, callee) && args.all(fn(x: ir.Expr) -> Bool { whole(c, x) }),
+  ir.ELocal(_) => true,
+  ir.EMove(_) => true,
+  ir.ELoad(obj, _, _) => if is_tainted(c, obj) {
+    // A part: read for what holds no reference.
+    !ir.managed(e.ty) || is_tainted(c, e)
+  } else {
+    fine(c, obj)
+  },
+  // An element: as a field is.
+  ir.EOp("ArrayGet", _, Cons(xs, rest)) if is_tainted(c, xs) => (!ir.managed(e.ty) || is_tainted(c, e)) && rest.all(fn(x: ir.Expr) -> Bool { whole(c, x) }),
+  ir.ECall(g, args) => {
+    let callee = c.p.funcs.at(g)
+    if c.region && !no_capabilities(concrete_effects(c.p, callee), args) {
+      return false
+    }
+    args.enumerate().all(fn(ka: (Int, ir.Expr)) -> Bool {
+      // Given owned, it is a reference of the call's own: the one lent
+      // stays (see `Release`), so the call's letting go of it frees nothing.
+      if is_tainted(c, ka.1) { !c.keeps.at(g).at(ka.0) } else { fine(c, ka.1) }
+    })
+  },
+  ir.ESet(l, v) => if is_tainted(c, v) { borrowed_at(c.f, l) } else { fine(c, v) },
+  ir.EMatch(scrut, _, arms, _) => (is_tainted(c, scrut) || fine(c, scrut)) && arms.all(fn(a: ir.Arm) -> Bool {
+    (match a.guard {
+      Some(gd) => whole(c, gd),
+      None => true,
+    }) && part(c, a.body, e)
+  }),
+  ir.EBlock(stmts, tail) => stmts.all(fn(s: ir.Expr) -> Bool { whole(c, s) }) && match tail {
+    Some(t) => part(c, t, e),
+    None => true,
+  },
+  ir.EIf(cond, a, b) => whole(c, cond) && part(c, a, e) && match b {
+    Some(b2) => part(c, b2, e),
+    None => true,
+  },
+  _ => {
+    let r = reads_only(e)
+    ir.over(e, true, fn(ok: Bool, x: ir.Expr) -> Bool { ok && if is_tainted(c, x) { r } else { fine(c, x) } })
+  },
+}
+
+// A branch of `parent`, whose value is the branch's.
+fn part(c: Check, e: ir.Expr, parent: ir.Expr) -> Bool = if is_tainted(c, e) {
+  // A tainted value given on as the parent's: only as one that holds no
+  // reference.
+  !ir.managed(parent.ty)
+} else {
+  fine(c, e)
+}
+
+// Whether `e` only reads what it is given, keeping no reference to it: what
+// it makes is new, or holds no reference.
+fn reads_only(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp("StrLen", _, _) => true,
+  ir.EBinary(_, _, _) => true,
+  ir.EUnary(_, _) => true,
+  ir.EToStr(_) => true,
+  ir.EOp(name, _, _) if name.starts_with("Num") => true,
+  // What they make out of the text is copied.
+  ir.EOp(name, _, _) if name.starts_with("Str") => !ir.managed(e.ty) || copies(e),
+  ir.EOp(name, _, _) if name.starts_with("Array") => match name {
+    "ArrayLen" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayWord" | "ArrayGet" => !ir.managed(e.ty),
+    "ArrayFromString" | "ArrayRawString" | "ArrayRawStringRange" => copies(e),
+    _ => false,
+  },
+  ir.EBuiltin(_, _) => !ir.managed(e.ty),
+  _ => false,
+}
+
+// Whether an operation's new value shares nothing with what it is given: a
+// string never shares its bytes, and these copy them (see codegen).
+fn copies(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp(name, _, _) if name.starts_with("Str") => e.ty == typeck.TyStr,
+  ir.EOp("ArrayFromString", _, _) | ir.EOp("ArrayRawString", _, _) | ir.EOp("ArrayRawStringRange", _, _) => true,
+  _ => false,
+}
+
+// For each function and parameter: whether a call may keep a reference to
+// what it is given there, or to a part of it (the least fixed point: a
+// function that only passes it on to itself keeps none).
+fn keeps_of(p: ir.Program) -> Array[Array[Bool]] {
+  var keeps = p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { Array.filled(f.params, false) })
+  while true {
+    var changed = false
+    for (g, f) in p.funcs.enumerate() {
+      for k in 0..f.params {
+        if !keeps.at(g).at(k) && ir.managed(f.locals.at(k)) {
+          let c = spread(tainting(Check { p: p, f: f, keeps: keeps, tainted: Array.filled(f.locals.len(), false), region: false }, k), f.body)
+          if !whole(c, f.body) {
+            keeps = keeps.set(g, keeps.at(g).set(k, true))
+            changed = true
+          }
+        }
+      }
+    }
+    if !changed {
+      return keeps
+    }
+  }
+  keeps
+}
+
+// ---------------------------------------------------------------- placing
+
+struct Cx {
+  p: ir.Program
+  f: ir.Fn
+  keeps: Array[Array[Bool]]
+  trees: Array[Bool]
+}
+
+// What placing changes as it goes.
+struct St derives With {
+  // How many times each variable is named in the function.
+  total: Array[Int]
+  // The variables added, after the function's.
+  added: Array[typeck.Ty]
+  // How many regions the program has so far: each place one is opened is a
+  // site, with a global of its own.
+  sites: Int
+}
+
+fn ty_of(cx: Cx, st: St, l: Int) -> typeck.Ty = if l < cx.f.locals.len() { cx.f.locals.at(l) } else { st.added.at(l - cx.f.locals.len()) }
+
+fn next_local(cx: Cx, st: St) -> Int = cx.f.locals.len() + st.added.len()
+
+fn adding(st: St, t: typeck.Ty) -> St = st.with_added(st.added.push(t)).with_total(st.total.push(2))
+
+fn place_walk(cx: Cx, st: St, e: ir.Expr) -> (St, ir.Expr) = match e.kind {
+  ir.EBlock(stmts, tail) => {
+    let (a, s1, t1) = tail_kept(cx, st, stmts.to_array(), tail)
+    let (b, s2) = in_block(cx, a, s1)
+    let (c, t2) = match t1 {
+      Some(t) => {
+        let (st3, t3) = place_walk(cx, b, t)
+        (st3, Some(t3))
+      },
+      None => (b, None),
+    }
+    (c, at_of(ir.EBlock(s2.to_list(), t2), e.ty, e.span))
+  },
+  _ => ir.rewrite(e, st, fn(s: St, x: ir.Expr) -> (St, ir.Expr) { place_walk(cx, s, x) }),
+}
+
+// The bodies of the loops in `e`, a statement of a range run in a region,
+// walked for regions of their own: a tree made and let go of again and again
+// goes back each time.
+fn loops(cx: Cx, st: St, e: ir.Expr) -> (St, ir.Expr) = match e.kind {
+  ir.EWhile(c, body) => {
+    let (a, b) = place_walk(cx, st, body)
+    (a, at_of(ir.EWhile(c, b), e.ty, e.span))
+  },
+  _ => ir.rewrite(e, st, fn(s: St, x: ir.Expr) -> (St, ir.Expr) { loops(cx, s, x) }),
+}
+
+// A block's value that makes a tree, and holds no reference itself
+// (`size(make(text, 2))`): kept in a variable of its own by a statement,
+// which `in_block` runs in a region, if it can.
+fn tail_kept(cx: Cx, st: St, stmts: Array[ir.Expr], tail: Option[ir.Expr]) -> (St, Array[ir.Expr], Option[ir.Expr]) {
+  let t = match tail {
+    Some(t) => t,
+    None => return (st, stmts, tail),
+  }
+  let unit = match t.ty {
+    typeck.TyUnit => true,
+    typeck.TyNever => true,
+    _ => false,
+  }
+  if ir.managed(t.ty) || unit || !(makes_tree(cx.p, cx.trees, t) || stmts.any(fn(s: ir.Expr) -> Bool { makes_tree(cx.p, cx.trees, s) })) {
+    return (st, stmts, tail)
+  }
+  let v = next_local(cx, st)
+  let added = adding(st, t.ty)
+  let with_set = stmts.push(at_of(ir.ESet(v, t), typeck.TyUnit, t.span))
+  // From the first statement that makes a tree, if any.
+  var from = 0
+  while !makes_tree(cx.p, cx.trees, with_set.at(from)) {
+    from = from + 1
+  }
+  match range(cx, added, with_set, from) {
+    Some((end, _, _)) if end == with_set.len() - 1 => (added, with_set, Some(at_of(ir.ELocal(v), t.ty, t.span))),
+    _ => (st, stmts, tail),
+  }
+}
+
+// Finds the ranges of `stmts` to run in a region and puts them in one. A
+// range's loops are looked into first, for regions of their own, before the
+// copy that runs without one is made.
+fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
+  var st = st0
+  var stmts = stmts0
+  var i = 0
+  while i < stmts.len() {
+    match range(cx, st, stmts, i) {
+      None => {
+        let (a, s) = place_walk(cx, st, stmts.at(i))
+        st = a
+        stmts = stmts.set(i, s)
+        i = i + 1
+      },
+      Some((end, forget, lent)) => {
+        let span = stmts.at(i).span
+        let site = st.sites
+        st = st.with_sites(site + 1)
+        let at_site = fn() -> ir.Expr { at_of(ir.EInt(site), typeck.TyInt, span) }
+        let r = next_local(cx, st)
+        st = adding(st, typeck.TyInt)
+        var range_stmts: Array[ir.Expr] = []
+        for k in i..(end + 1) {
+          let (a, s) = loops(cx, st, stmts.at(k))
+          st = a
+          range_stmts = range_stmts.push(s)
+        }
+        // Run without a region too: the copy the region's site takes while
+        // what it made last time was small (see codegen).
+        let plain = range_stmts
+        var total = st.total
+        for s in plain {
+          total = mentions(s, total)
+        }
+        // What a variable the range sets still holds from before (the last
+        // round of a loop that ran without the region) is let go of first:
+        // freed inside the region, it would be lost with it.
+        let now = st
+        let local = fn(l: Int) -> ir.Expr { at_of(ir.ELocal(l), ty_of(cx, now, l), span) }
+        let op_of = fn(op: String, xs: List[ir.Expr], t: typeck.Ty) -> ir.Expr { at_of(ir.EBench(op, xs), t, span) }
+        var inside: Array[ir.Expr] = []
+        for l in forget {
+          total = bump(total, l, 2)
+          inside = inside.push(op_of("Release", Cons(at_of(ir.EMove(l), ty_of(cx, now, l), span), Nil), typeck.TyUnit))
+          inside = inside.push(op_of("Forget", Cons(local(l), Nil), typeck.TyUnit))
+        }
+        inside = inside.push(at_of(ir.ESet(r, op_of("RegionBegin", Cons(at_site(), Nil), typeck.TyInt)), typeck.TyUnit, span))
+        inside = inside.concat(range_stmts)
+        for l in forget {
+          total = bump(total, l, 1)
+          inside = inside.push(op_of("Forget", Cons(local(l), Nil), typeck.TyUnit))
+        }
+        inside = inside.push(op_of("RegionEnd", [at_of(ir.ELocal(r), typeck.TyInt, span), at_site()].to_list(), typeck.TyUnit))
+        // What was lent in the region is let go of after it, if not read
+        // again.
+        for l in lent {
+          if !borrowed_at(cx.f, l) {
+            total = bump(total, l, 1)
+            inside = inside.push(op_of("Release", Cons(local(l), Nil), typeck.TyUnit))
+          }
+        }
+        st = st.with_total(total)
+        let choose = op_of("RegionWorth", Cons(at_site(), Nil), typeck.TyBool)
+        let both = at_of(ir.EIf(choose, at_of(ir.EBlock(inside.to_list(), None), typeck.TyUnit, span), Some(at_of(ir.EBlock(plain.to_list(), None), typeck.TyUnit, span))), typeck.TyUnit, span)
+        stmts = stmts.take(i).push(both).concat(stmts.window(end + 1, stmts.len() - end - 1))
+        i = i + 1
+      },
+    }
+  }
+  (st, stmts)
+}
+
+// The range of statements from `stmts[i]` to run in a region, if it is one:
+// its last statement, the variables made in it to forget at its end, and
+// those made before it that it lends.
+fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[Int], Array[Int])] {
+  let first = stmts.at(i)
+  if !makes_tree(cx.p, cx.trees, first) {
+    return None
+  }
+  let n = st.total.len()
+  let end = match first.kind {
+    ir.ESet(x0, _) if ir.managed(ty_of(cx, st, x0)) => {
+      // To the last statement that names it, or a variable that holds a
+      // reference and is given a value in the range (what is made out of
+      // it: `let ys = xs.map(f)`).
+      var end = i
+      var follow = [x0]
+      // Those in `follow` now.
+      var waiting: Map[Int, Bool] = Map.new().insert(x0, true)
+      while !follow.is_empty() {
+        let x = follow.at(follow.len() - 1)
+        follow = follow.take(follow.len() - 1)
+        waiting = waiting.remove(x)
+        let start = end + 1
+        for k in start..stmts.len() {
+          if names_var(stmts.at(k), x) {
+            for k2 in (end + 1)..(k + 1) {
+              for l in sets(stmts.at(k2)) {
+                if l < n && ir.managed(ty_of(cx, st, l)) && waiting.get(l).is_none() {
+                  follow = follow.push(l)
+                  waiting = waiting.insert(l, true)
+                }
+              }
+            }
+            end = k
+          }
+        }
+      }
+      end
+    },
+    _ if !ir.managed(first.ty) => i,
+    _ => return None,
+  }
+  var inside = Array.filled(n, 0)
+  var set = Array.filled(n, false)
+  for k in i..(end + 1) {
+    inside = mentions(stmts.at(k), inside)
+    for l in sets(stmts.at(k)) {
+      if l < n {
+        set = set.set(l, true)
+      }
+    }
+  }
+  var forget: Array[Int] = []
+  var lent: Array[Int] = []
+  var check = Check { p: cx.p, f: cx.f, keeps: cx.keeps, tainted: Array.filled(n, false), region: true }
+  for l in 0..n {
+    let (k, all) = (inside.at(l), st.total.at(l))
+    if k > 0 {
+      let managed = ir.managed(ty_of(cx, st, l))
+      // A parameter, or a variable named after the region too (or before
+      // it): made before the region.
+      if k < all || l < cx.f.params {
+        if managed {
+          if set.at(l) {
+            return None
+          }
+          check = tainting(check, l)
+          lent = lent.push(l)
+        }
+      } else if managed && set.at(l) && !borrowed_at(cx.f, l) {
+        forget = forget.push(l)
+      }
+    }
+  }
+  for k in i..(end + 1) {
+    check = spread(check, stmts.at(k))
+  }
+  for k in i..(end + 1) {
+    if !whole(check, stmts.at(k)) {
+      return None
+    }
+  }
+  Some((end, forget, lent))
+}
+
+// Puts regions in every function of the program.
+pub fn place_regions(p: ir.Program) -> ir.Program {
+  if p.funcs.any(fn(f: ir.Fn) -> Bool { sig_of(p, f).map(fn(s: typeck.FnSig) -> Bool { typeck.ready_check(s.decl) }).unwrap_or(false) || uses_threads(f.body) }) {
+    return p
+  }
+  // A `Secret` is wiped when it is freed, one object at a time: a region
+  // gives its memory back without that. A program that has one anywhere has
+  // no regions.
+  let named = p.funcs.fold([], fn(all: Array[Int], f: ir.Fn) -> Array[Int] { f.locals.push(f.ret).fold(all, fn(now: Array[Int], t: typeck.Ty) -> Array[Int] { adts_in(t, now) }) })
+  if named.any(fn(a: Int) -> Bool { is_secret_adt(p.globals, a) }) {
+    return p
+  }
+  let keeps = keeps_of(p)
+  let trees = trees_of(p.globals)
+  var sites = 0
+  var out: Array[ir.Fn] = []
+  for f in p.funcs {
+    if !f.promises.is_empty() || f.result_at.is_some() {
+      out = out.push(f)
+    } else {
+      let counts = f.needs.fold(mentions(f.body, Array.filled(f.locals.len(), 0)), fn(c: Array[Int], x: ir.Expr) -> Array[Int] { mentions(x, c) })
+      let cx = Cx { p: p, f: f, keeps: keeps, trees: trees }
+      // A body that is one expression is a block's value.
+      let is_block = match f.body.kind {
+        ir.EBlock(_, _) => true,
+        _ => false,
+      }
+      let body = if !is_block && !ir.managed(f.body.ty) && makes_tree(p, trees, f.body) { at_of(ir.EBlock(Nil, Some(f.body)), f.body.ty, f.body.span) } else { f.body }
+      let (st, placed) = place_walk(cx, St { total: counts, added: [], sites: sites }, body)
+      sites = st.sites
+      let locals = f.locals.concat(st.added)
+      let borrowed = if f.borrowed.is_empty() { f.borrowed } else { f.borrowed.concat(Array.filled(locals.len() - f.borrowed.len(), false)) }
+      out = out.push(ir.Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: locals, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: placed, size: f.size, borrowed: borrowed, sure: f.sure })
+    }
+  }
+  ir.Program { globals: p.globals, funcs: out }
+}

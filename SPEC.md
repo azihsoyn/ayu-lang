@@ -10746,7 +10746,8 @@ shows what makes the language different. The features are then deepened afterwar
        the error the Rust one gives, at the same place. What it still stops at with a
        `todo` is what neither the parser nor the prelude makes;
      - done: reference counting before code generation (`selfhost/perceus`): what is
-       borrowed, what moves and what is reused in place (§9);
+       borrowed, what moves and what is reused in place (§9), and where regions go
+       (`selfhost/perceus/regions.ayu`, as `src/region.rs` puts them);
      - done: which checks cannot fail, so that they are left out (`selfhost/range`, §4);
      - done: writing a Wasm module's bytes (`selfhost/wasm`), with locals that are never
        live at once made one;
@@ -10767,8 +10768,8 @@ shows what makes the language different. The features are then deepened afterwar
        `main` ends), which the Ayu one does not write yet. The Rust compiler stays the one
        `ayu` runs by default until the Ayu one's modules are as fast, which
        `tools/selfhost/compare.py` measures on `bench/programs`;
-     - remaining: regions (`src/region.rs`), those sections, pages, executables and
-       `--verify`, and being the compiler that `ayu` runs.
+     - remaining: the code of regions, which `--selfhost` still leaves out, those
+       sections, pages, executables and `--verify`, and being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

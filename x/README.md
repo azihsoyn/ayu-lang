@@ -547,6 +547,31 @@ others; `as_with_ordinality` adds which row each is, `tag.ordinality`. The rows 
 `pg.jsonb_each(p.data)` have a `key` and a `value`. A function of any number of arguments
 takes a tuple, whose pairs may be tuples: `pg.jsonb_build_object((("id", o.id), ("note", o.note)))`.
 
+**JSON as a table** is `pg.json_table`, whose columns are the fields of a struct that derives
+`Row`, each with its type and where it is:
+
+```ayu fragment
+struct Item derives Row { nr: Int, sku: Option[String], count: Option[Int], noted: Bool }
+
+let item = pg.json_table(o.data, "$.items[*]", Item.columns(
+  nr: pg.for_ordinality(),
+  sku: pg.json_column(pg.text_type(), "$.sku"),
+  count: pg.json_column(pg.bigint_type(), "$.n").default_on_empty(1),
+  noted: pg.exists_path("$.note"),
+)).as("item")
+pg.select((o.id, item.sku, item.count)).from(o).cross_join(item)
+```
+
+A `json_column` is an `Option`, as a JSON `null` is null whatever its default. As in SQL, what is
+not of the type is null too, and a path that cannot be followed gives no rows: `error_on_error()`,
+of a column and of the table, makes each an error. The paths and the defaults are constants
+in the statement, since Postgres takes no parameters there; each is quoted, so it stays one
+text, but is seen where statements are logged. A value of a request is better compared in a
+`where`, or given to `pg.coalesce(item.count, n)`. It is of Postgres 17 and later.
+
+`o.note.is_json()` is `is json`, and `is_json_object`, `is_json_array`, `is_json_scalar` and
+`is_json_with_unique_keys` are its others (Postgres 16 and later).
+
 **Ranges** are `pg.Range[Date]` for a `daterange`, and so for the others. They stay in the
 database: a table with such a column has no `Row`, and `pg.lower` and `pg.upper` read the ends,
 `None` where there is none. `Range[Int]` is an `int8range`; an `int4range` is not there.
@@ -596,6 +621,13 @@ write for it:
 - `make_timestamptz` and `regexp_instr` with seven arguments, which are more than a tuple has.
 - What takes or gives a whole row (`row_to_json`, `jsonb_to_recordset`, `jsonb_populate_record`):
   `pg.jsonb_build_object` names the columns, and `pg.jsonb_array_elements` gives the rows.
+- `nested path` in a `json_table`, and its `passing`: another `json_table` of a `jsonb` column of
+  the first, by `cross_join`, and a `where`.
+- `json_value`, `json_query` and `json_exists`: `pg.jsonb_path_query_first` and
+  `pg.jsonb_path_exists`. The constructors `json_object`, `json_array`, `json_objectagg` and
+  `json_arrayagg`: `pg.jsonb_build_object`, `pg.jsonb_build_array`, `pg.jsonb_object_agg` and
+  `pg.jsonb_agg`.
+- `xmltable`, `xmlserialize`, `system_user` and `at local`.
 - `array_agg` of arrays, `array_fill`, `width_bucket` by an array, and a multirange of several
   ranges at once, which `pg.range_agg` makes.
 - What takes an enum, an `oid`, a `timetz`, an `int4range`, a `macaddr8` or a `varbit`, and the

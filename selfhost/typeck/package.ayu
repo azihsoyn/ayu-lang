@@ -191,10 +191,8 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   }
   let own = if path == "" {
     let (mine, theirs, report) = if now.pages {
-      if now.names_pii {
-        return load_fail(no_span(), "todo: the elements of a page that may show a PII")
-      }
-      match page_parts(items.to_list(), now.items) {
+      let main = if now.names_pii { pii_marked(items.to_list(), now.items) } else { items.to_list() }
+      match page_parts(main, now.items) {
         PagedAs(mine, theirs, report) => (mine, theirs, report),
         NotYet(what) => return load_fail(no_span(), "todo: ${what}"),
       }
@@ -532,4 +530,41 @@ test "paths split and join as Rust's Path does" {
   assert_eq(join("a", "x"), "a/x")
   assert(is_remote("github.com/a/b"))
   assert(!is_remote("lib/sub"))
+}
+
+// The main package's items, with the elements that may show a `PII` marked
+// before the page's code is written from them (`pii_mark::mark_page`): the
+// program is checked once for it. Those of `imported` are marked when the
+// program is checked. A program with an error is left for that check to
+// report.
+fn pii_marked(main: List[parser.Item], imported: Array[parser.Item]) -> List[parser.Item] with Fs {
+  let prelude = match read_prelude() {
+    Ok(p) => p,
+    Err(_) => return main,
+  }
+  let all = imported.concat(main.to_array()).to_list().filter(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => f.test_name.is_none(),
+      _ => true,
+    }
+  })
+  let items = match resolve_derived(all) {
+    Ok(items) => items,
+    Err(_) => return main,
+  }
+  let g = match declare_whole(parser.Program { experimental: Nil, imports: Nil, items: items }, prelude) {
+    Ok(g) => g,
+    Err(_) => return main,
+  }
+  let from = prelude_starts(items)
+  match link(g, from, none_listed()) {
+    Ok(linked) => if !linked.any(fn(f: Linked) -> Bool { shows_personal(g, f) }) {
+      return main
+    },
+    Err(_) => return main,
+  }
+  match personal_elements(g, from) {
+    Ok(at) => marked(main, at),
+    Err(_) => main,
+  }
 }

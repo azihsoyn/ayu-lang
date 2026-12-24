@@ -10756,9 +10756,10 @@ shows what makes the language different. The features are then deepened afterwar
        work out their lets anew at every change, as `src/parts.rs` writes it;
      - done: a page's lets kept from one value to the next (`selfhost/typeck/page_lets.ayu`),
        each worked out again only when what it reads changes, and those that follow a
-       list of the state by its changes (`selfhost/typeck/page_follow.ayu`);
-     - remaining: lets read through a function's loop (`src/updates.rs`), a page that may
-       show a `PII`, and being the compiler that `ayu` runs.
+       list of the state by its changes (`selfhost/typeck/page_follow.ayu`), also through
+       a function's loop; and the elements of a page that may show a `PII`, marked before
+       its code is written;
+     - remaining: being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

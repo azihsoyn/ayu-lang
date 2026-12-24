@@ -253,7 +253,7 @@ fn mistakes_do_not_compile() {
                 "Array[String]",
                 "pg.select(c.plan * c.plan).from(c).rows(pool)",
             ),
-            "pg.Number",
+            "type String does not implement trait 'pg.Multiplied'",
         ),
         (
             "a number and a value that is no expression",
@@ -427,6 +427,22 @@ fn mistakes_do_not_compile() {
                 "pg.select(o.total.cast(as: pg.text_type())).from(o).rows(pool)",
             ),
             "found Result[Array[String], std/db.Error]",
+        ),
+        (
+            "a cast that Postgres does not have",
+            of(
+                "Array[Int]",
+                "pg.select(pg.current_date().cast(as: pg.bigint_type())).from(o).rows(pool)",
+            ),
+            "type Date does not implement trait 'pg.CastTo[Int]'",
+        ),
+        (
+            "two texts added",
+            of(
+                "Array[String]",
+                "pg.select(c.plan + c.plan).from(c).rows(pool)",
+            ),
+            "type String does not implement trait 'pg.Added'",
         ),
         (
             "a number between two texts",

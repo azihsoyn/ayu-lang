@@ -131,16 +131,71 @@ fn is_held_to_the_programs_limits() {
     assert_eq!(out, "ok a\nsecret.txt is outside [fs] read (data)\n");
 }
 
-/// What it does not build: a page, a verified build.
+/// What it does not build: a verified build.
 #[test]
-fn builds_no_page_and_no_verified_build() {
+fn builds_no_verified_build() {
     let p = Project::new("flags", MANIFEST, "pub fn main() {}\n");
-    for flags in [&["--target", "web"][..], &["--verify"][..]] {
-        let mut args = vec!["build", "main.ayu", "--selfhost"];
-        args.extend(flags);
-        let (ok, _, err) = p.ayu(&args);
-        assert!(!ok, "{flags:?}");
-        assert!(err.contains("--selfhost builds a module for WASI"), "{err}");
+    let (ok, _, err) = p.ayu(&["build", "main.ayu", "--selfhost", "--verify"]);
+    assert!(!ok);
+    assert!(
+        err.contains("--selfhost and --verify do not go together"),
+        "{err}"
+    );
+}
+
+/// A page (`--target web`): updated by code of its own, or with `--vdom`
+/// drawn by `view`, and with `--debug` keeping its names. The directory
+/// holds what this compiler's does: the same runtime (that of a lean app
+/// here), the same page and the same report of its updates.
+#[test]
+fn builds_a_page() {
+    let main = include_str!("../examples/counter.ayu");
+    let p = Project::new("page", MANIFEST, main);
+    for flags in [&[][..], &["--vdom"][..], &["--debug"][..]] {
+        let mut dirs = Vec::new();
+        for (selfhost, dir) in [(true, "self-web"), (false, "rust-web")] {
+            let mut build = vec!["build", "main.ayu", "--target", "web", "-o", dir];
+            build.extend(flags);
+            if selfhost {
+                build.push("--selfhost");
+            }
+            let (ok, _, err) = p.ayu(&build);
+            assert!(ok, "ayu {build:?}: {err}");
+            dirs.push(p.0.join(dir));
+        }
+        for file in ["index.html", "ayu.js", "updates.json"] {
+            let [ours, rust] = [&dirs[0], &dirs[1]].map(|d| std::fs::read(d.join(file)).ok());
+            assert_eq!(ours, rust, "{file} with {flags:?}");
+        }
+        assert_eq!(
+            dirs[0].join("updates.json").exists(),
+            flags.is_empty() || flags == ["--debug"],
+            "{flags:?}"
+        );
+        assert!(dirs[0].join("main.wasm").exists());
+        let _ = std::fs::remove_dir_all(&dirs[0]);
+        let _ = std::fs::remove_dir_all(&dirs[1]);
+    }
+}
+
+/// A page that runs a job (`browser.run`): the same as this compiler's.
+#[test]
+fn builds_a_page_with_a_job() {
+    let main = "import \"std/browser\"\nimport \"std/html\"\n\nstruct S derives With {\n  said: String\n}\n\nfn work() -> String with Net, Spawn, Clock = \"done\"\n\nimpl S {\n  fn go(self) -> S with Dom {\n    browser.run(work, S.got)\n    self.with_said(\"going\")\n  }\n\n  fn got(self, x: String) -> S = self.with_said(x)\n}\n\nfn view(s: S) -> html.Html[S] = <button onclick=${s.go()}>${s.said}</button>\n\npub fn main() -> browser.App[S] with Dom =\n  browser.page_app(S { said: \"-\" }, view, fn(s, _) { s })\n";
+    let p = Project::new("jobs", MANIFEST, main);
+    let mut dirs = Vec::new();
+    for (selfhost, dir) in [(true, "self-web"), (false, "rust-web")] {
+        let mut build = vec!["build", "main.ayu", "--target", "web", "-o", dir];
+        if selfhost {
+            build.push("--selfhost");
+        }
+        let (ok, _, err) = p.ayu(&build);
+        assert!(ok, "ayu {build:?}: {err}");
+        dirs.push(p.0.join(dir));
+    }
+    for file in ["index.html", "ayu.js", "updates.json"] {
+        let [ours, rust] = [&dirs[0], &dirs[1]].map(|d| std::fs::read(d.join(file)).ok());
+        assert_eq!(ours, rust, "{file}");
     }
 }
 

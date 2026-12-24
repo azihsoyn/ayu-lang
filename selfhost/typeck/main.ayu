@@ -108,11 +108,31 @@ pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Arra
 // proved: what a build makes code of.
 pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true)
 
-fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
-  let p = match load(path) {
-    Ok(p) => p,
-    Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
-  }
+fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs = match load(path) {
+  Ok(p) => linked_of(p, prelude, how, leave_out),
+  Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
+}
+
+// A page built for the web (`ayu build --target web`), as `built_at` builds
+// a program: where `main` makes an app of parts, it is updated by code of
+// its own. Also whether the app is lean (it asks nothing and listens to
+// nothing: `web::lean`), and what the build says of its page, as
+// `updates.json` holds it.
+pub fn page_built_at(path: String, prelude: parser.Program) -> Result[((Globals, Array[Linked]), Bool, Option[String]), String] with Fs = match load_page(path) {
+  Ok((p, report)) => {
+    // (`pages.ayu` marks a lean app so, as `src/parts.rs` does.)
+    let lean = p.items.any(fn(it: parser.Item) -> Bool {
+      match it {
+        parser.FnItem(f) => f.name == "ayu_derived_lean" && f.owner.is_none(),
+        _ => false,
+      }
+    })
+    Ok((linked_of(p, prelude, Plain, true)?, lean, report.map(report_json)))
+  },
+  Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
+}
+
+fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
   match duplicate_test(p) {
     Some(e) => return Err("error ${e.line}:${e.col}: ${e.message}"),
     None => {},

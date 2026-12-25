@@ -2475,6 +2475,7 @@ fn one_of(tries: &[(usize, usize, Expr)], segs: &Expr) -> Expr {
             &[segs],
         )
     };
+    debug_assert!(tries.windows(2).all(|w| w[0].1 <= w[1].0));
     if tries.len() > 8 {
         let (a, b) = tries.split_at(tries.len() / 2);
         return q(

@@ -361,6 +361,13 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   if told {
     host = replay_host(host)
   }
+  // A recording build tells the recorder where each call whose value becomes
+  // a `Secret` or a `PII` starts and ends (`sealed.ayu`). A program that
+  // makes neither imports nothing for it.
+  let sealed = if how.records { sealed_calls(p) } else { Map.new() }
+  if !sealed.is_empty() {
+    host = host.insert("ReplaySeal", wasm.FuncType { params: [wasm.type_i32()], results: [] })
+  }
   if rare.any(runs_cases) {
     let i = wasm.type_i32()
     host = host.insert("RunCase", wasm.FuncType { params: [i, i, i], results: [] })
@@ -548,6 +555,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     regions: first_cell + cells.len(),
     compact: how.compact,
     traced: if traces { Some(Traced { on: trace_global, lines: traced_at }) } else { None },
+    sealed: sealed,
+    seal: host_number(hosts, "ReplaySeal"),
     crew: if crew { Some(Crew { order: targets, waits: waits, start: host_number(hosts, "ThreadSpawn") }) } else { None },
   }
   var functions: Array[wasm.Function] = []

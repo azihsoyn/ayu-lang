@@ -66,7 +66,7 @@ fn pair_block(cx: Cx, t: typeck.Ty) -> wasm.Block = wasm.OfType(cx.w.pair.at(wid
 fn returns_pair(f: ir.Fn) -> Bool = pair_type(f.ret) && !f.closure && !f.root && f.promises.is_empty()
 
 fn pair_callee(cx: Cx, e: ir.Expr) -> Bool = match e.kind {
-  ir.ECall(g, _) => cx.w.pairs.at(g),
+  ir.ECall(g, _) => cx.w.pairs.at(g) && !sealed_here(cx, e),
   ir.ETask(name, tmps, _) => waits_for_result(name, tmps),
   _ => false,
 }
@@ -227,7 +227,7 @@ fn tail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   },
   ir.EBlock(xs, Some(last)) => block(cx, c, xs, Some(last), true),
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, true),
-  ir.ECall(g, xs) if cx.w.pairs.at(g) => leave(cx, called(cx, c, e, g, xs), e.ty),
+  ir.ECall(g, xs) if pair_callee(cx, e) => leave(cx, called(cx, c, e, g, xs), e.ty),
   ir.ETask(name, tmps, xs) if waits_for_result(name, tmps) => leave(cx, waited(cx, c, e, name, tmps.to_array(), xs.to_array(), true), e.ty),
   _ => leave(cx, unboxed(cx, expr(cx, c, e), e.ty), e.ty),
 }

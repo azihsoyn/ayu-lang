@@ -35,6 +35,11 @@ impl Project {
 
     /// Runs `ayu <args>` here: (success, stdout, stderr).
     fn ayu(&self, args: &[&str]) -> (bool, String, String) {
+        self.ayu_with(args, &[])
+    }
+
+    /// The same with the variables `envs` set.
+    fn ayu_with(&self, args: &[&str], envs: &[(&str, &str)]) -> (bool, String, String) {
         // (The first build builds the compiler: one at a time.)
         static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
@@ -45,6 +50,9 @@ impl Project {
             .env("AYU_NO_CACHE", "1")
             .env_remove("AYU_ADMIN_PORT")
             .env_remove("AYU_RUNTIME")
+            .env_remove("AYU_RECORD_KEY_FILE")
+            .env_remove("AYU_RECORD_REDACT")
+            .envs(envs.iter().copied())
             .output()
             .unwrap();
         (
@@ -156,7 +164,7 @@ fn runs_with_ayu_run() {
     let rust = p.ayu(&["run", "main.ayu", "--", "x", "y"]);
     assert_eq!(said(ours.clone()), said(rust), "{}", ours.2);
     assert_eq!(ours.1, "[\"x\", \"y\"] true\n", "{}", ours.2);
-    for flag in ["--sample", "--counts", "--record"] {
+    for flag in ["--sample", "--counts"] {
         let (ok, _, err) = p.ayu(&["run", "--selfhost", flag, "main.ayu"]);
         assert!(!ok);
         assert!(
@@ -190,6 +198,40 @@ fn runs_the_tests_with_ayu_test() {
     let (ok, _, err) = p.ayu(&["test", "--selfhost", "--mutate", "main.ayu"]);
     assert!(!ok);
     assert!(err.contains("without --selfhost"), "{err}");
+}
+
+/// `ayu run --selfhost --record` records the run of the Ayu compiler's
+/// module, and `ayu replay` runs it again. What the program makes a `Secret`
+/// is kept out of the recording, as a fingerprint, and a replay stops there.
+#[test]
+fn records_with_ayu_run_and_seals_secrets() {
+    let main = "fn key() -> Secret[String] with Env = Secret.new(env_var(\"API_KEY\").unwrap_or(\"\"))\n\npub fn main() with Stdio, Env {\n  let k = key()\n  let region = env_var(\"REGION\").unwrap_or(\"none\")\n  print(\"region ${region}, key of ${k.expose().len()} chars\")\n}\n";
+    let p = Project::new("record", MANIFEST, main);
+    let envs = [("API_KEY", "made-up-key-1234"), ("REGION", "tokyo")];
+    let (ok, out, err) = p.ayu_with(
+        &["run", "--selfhost", "main.ayu", "--record=run.ayurec"],
+        &envs,
+    );
+    assert!(ok, "{err}");
+    assert!(out.starts_with("region tokyo, key of 16 chars\n"), "{out}");
+    let recording = std::fs::read_to_string(p.0.join("run.ayurec")).unwrap();
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!recording.contains(&hex("made-up-key")), "{recording}");
+    assert!(!recording.contains("made-up-key"), "{recording}");
+    assert!(recording.contains(&hex("tokyo")), "{recording}");
+    assert!(recording.contains(&hex("ayu:sealed")), "{recording}");
+    // The recording holds the module: a replay needs no --selfhost.
+    let (ok, _, err) = p.ayu(&["replay", "run.ayurec"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "env.lookup(\"API_KEY\") in task 0 read a value that was sealed in the recording"
+        ),
+        "{err}"
+    );
+    let (ok, out, err) = p.ayu(&["replay", "run.ayurec", "--override", "env.lookup#1=other"]);
+    assert!(ok, "{err}");
+    assert!(out.contains("region tokyo, key of 5 chars"), "{out}");
 }
 
 /// `ayu bench --selfhost` measures the benches the Ayu compiler builds, and

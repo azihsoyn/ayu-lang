@@ -2076,6 +2076,7 @@ fn dev(args: &[String]) -> Result<()> {
         page: None,
         port: 3000,
         to: "127.0.0.1:8080".to_string(),
+        selfhost: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -2089,6 +2090,7 @@ fn dev(args: &[String]) -> Result<()> {
                     .context("--port takes a number")?
             }
             "--to" => opts.to = it.next().context(USAGE)?.clone(),
+            "--selfhost" => opts.selfhost = true,
             f if f.starts_with("--") => bail!("unknown flag {f}\n{USAGE}"),
             _ if opts.server.is_none() => opts.server = Some(PathBuf::from(a)),
             _ => bail!("{USAGE}"),

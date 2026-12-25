@@ -38,11 +38,13 @@ usage:
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
-  ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]
+  ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>] [--selfhost]
                                                 (run the server again on each save that checks;
                                                  with a page, serve it on 127.0.0.1:N (3000),
                                                  pass the rest on to the server (127.0.0.1:8080),
-                                                 and reload the page after each rebuild)
+                                                 and reload the page after each rebuild;
+                                                 --selfhost: both built by the compiler written
+                                                 in Ayu, as `ayu build --selfhost` builds them)
   ayu replay <file.ayurec> --list [--json]     (the recorded calls a counterfactual replay
                                                  can change, and their selectors)
   ayu replay <file.ayurec> [--override <selector>=<value>]... [--inject <selector>=<fault>]...

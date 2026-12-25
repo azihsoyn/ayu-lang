@@ -67,11 +67,13 @@ ayu replay <file.ayurec>... --against <program> [--override ...] [--inject ...] 
 ## ayu dev
 
 ```text
-ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]
+ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>] [--selfhost]
                                               (run the server again on each save that checks;
                                                with a page, serve it on 127.0.0.1:N (3000),
                                                pass the rest on to the server (127.0.0.1:8080),
-                                               and reload the page after each rebuild)
+                                               and reload the page after each rebuild;
+                                               --selfhost: both built by the compiler written
+                                               in Ayu, as `ayu build --selfhost` builds them)
 ```
 
 ## ayu why

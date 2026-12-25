@@ -2415,7 +2415,7 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// (`src/selfhost.rs`), which this one builds the first time, and which
 /// runs as `ayu run` runs a program, in release mode.
 fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec<u8>> {
-    let mut flags = Vec::new();
+    let mut flags = vec!["--ends".to_string()];
     if trace {
         flags.push("--trace".to_string());
     }
@@ -2424,8 +2424,9 @@ fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec
     }
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     let printed = run_selfhost(input, &flags)?;
-    let wasm = ayu::selfhost::module_of(&printed).map_err(|e| selfhost_error(input, e))?;
-    selfhost_limits(input, wasm)
+    let (ends, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
+    let wasm = ayu::selfhost::module_of(printed).map_err(|e| selfhost_error(input, e))?;
+    selfhost_limits(input, ends, wasm)
 }
 
 /// `ayu build --selfhost --target web`: the module of the page, smaller,
@@ -2437,7 +2438,7 @@ fn build_selfhost_page(
     updates: bool,
     debug: bool,
 ) -> Result<(Vec<u8>, bool, Option<String>)> {
-    let mut flags = vec!["--compact"];
+    let mut flags = vec!["--compact", "--ends"];
     if debug {
         flags.push("--count-copies");
     }
@@ -2445,15 +2446,16 @@ fn build_selfhost_page(
         flags.push("--page");
     }
     let printed = run_selfhost(input, &flags)?;
+    let (ends, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
     let (wasm, lean, report) = if updates {
-        ayu::selfhost::page_of(&printed)
+        ayu::selfhost::page_of(printed)
     } else {
-        ayu::selfhost::module_of(&printed).map(|m| (m, false, None))
+        ayu::selfhost::module_of(printed).map(|m| (m, false, None))
     }
     .map_err(|e| selfhost_error(input, e))?;
     // (A page that uses threads is not built for the web: `web::check`
     // says so, as of this compiler's.)
-    Ok((selfhost_limits(input, wasm)?, lean, report))
+    Ok((selfhost_limits(input, ends, wasm)?, lean, report))
 }
 
 /// The checks of a program's own that this compiler's verifier proves
@@ -2551,12 +2553,17 @@ fn selfhost_error(input: &str, e: String) -> anyhow::Error {
 
 /// The Ayu compiler's module with what it says to the host besides its
 /// code: the limits of the program's `ayu.toml`, which the host holds it
-/// to, the standards it writes and how `main` ends. The Ayu compiler does
-/// not write those, so this one does, from its own check of the program: a
-/// module without them would run with no limits.
-fn selfhost_limits(input: &str, wasm: Vec<u8>) -> Result<Vec<u8>> {
-    let program = load_to_compile(input, ayu::Mode::Build)?;
-    with_limits(input, &program, wasm)
+/// to, the standards it writes and how `main` ends (`ends`, as the Ayu
+/// compiler said). The Ayu compiler does not write those, so this one does:
+/// a module without them would run with no limits. The limits are read from
+/// `ayu.toml` here; only where a module has lists of its own is the program
+/// checked here too, for which function is whose.
+fn selfhost_limits(input: &str, ends: Option<ayu::entry::Ends>, wasm: Vec<u8>) -> Result<Vec<u8>> {
+    ayu::owners::embed_limits_with(Path::new(input), ends, wasm, |deps| {
+        let program = load_to_compile(input, ayu::Mode::Build).map_err(|e| format!("{e:#}"))?;
+        Ok(ayu::owners::section(&program, deps))
+    })
+    .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// Writes the page `wasm` of `input` to `output` (`ayu build --target

@@ -135,10 +135,30 @@ pub fn of_program(path: &Path) -> Result<ProgramLimits, String> {
 /// has lists of its own, which function is whose ([`SECTION`]). What
 /// carries the limits to `ayu run`, an executable and a replay.
 pub fn embed_limits(path: &Path, program: &TProgram, wasm: Vec<u8>) -> Result<Vec<u8>, String> {
+    let ends = crate::entry::Ends::of_program(program);
+    embed_limits_with(path, ends, wasm, |deps| Ok(section(program, deps)))
+}
+
+/// [`embed_limits`] for a module this compiler did not compile (`ayu build
+/// --selfhost`), with how its `main` ends as its compiler said: `owners`
+/// gives which function is whose, from this compiler's own check of the
+/// program, and is called only when a module has lists of its own. The
+/// limits themselves are read from `ayu.toml` here, whichever compiler made
+/// the code.
+pub fn embed_limits_with(
+    path: &Path,
+    ends: Option<crate::entry::Ends>,
+    wasm: Vec<u8>,
+    owners: impl FnOnce(&[Dependency]) -> Result<String, String>,
+) -> Result<Vec<u8>, String> {
     let (net, fs, deps) = of_program(path)?;
     let per_module = net.as_ref().is_some_and(|n| !n.modules.is_empty())
         || fs.as_ref().is_some_and(|f| !f.modules.is_empty());
-    let owners = per_module.then(|| section(program, &deps));
+    let owners = if per_module {
+        Some(owners(&deps)?)
+    } else {
+        None
+    };
     let mut wasm = wasm;
     if let Some(net) = &net {
         wasm = crate::peers::embed_all(wasm, net);
@@ -162,7 +182,7 @@ pub fn embed_limits(path: &Path, program: &TProgram, wasm: Vec<u8>) -> Result<Ve
         wasm = crate::peers::embed_text(wasm, crate::procs::SECTION, &procs.encode());
     }
     // How `main` ends, for the exit status (SPEC §6.1).
-    if let Some(ends) = crate::entry::Ends::of_program(program) {
+    if let Some(ends) = ends {
         wasm = crate::peers::embed_text(wasm, crate::entry::SECTION, ends.encode());
     }
     Ok(wasm)

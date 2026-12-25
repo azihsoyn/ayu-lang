@@ -109,6 +109,28 @@ pub fn directory(home: &Path) -> Result<(PathBuf, bool), String> {
 
 /// The module that the Ayu compiler printed, as the numbers of its bytes;
 /// or why there is none.
+/// What the Ayu compiler printed after `--ends`: how the program's `main`
+/// ends (`entry::Ends`), from the line `ends int`, `ends result` or `ends
+/// none` that comes first, and the rest. Without that line (an error), the
+/// whole.
+pub fn ends_of(printed: &str) -> Result<(Option<crate::entry::Ends>, &str), String> {
+    let Some((first, rest)) = printed.split_once('\n') else {
+        return Ok((None, printed));
+    };
+    let ends = match first.strip_prefix("ends ") {
+        None => return Ok((None, printed)),
+        Some("int") => Some(crate::entry::Ends::Int),
+        Some("result") => Some(crate::entry::Ends::Result),
+        Some("none") => None,
+        Some(other) => {
+            return Err(format!(
+                "the Ayu compiler printed {other:?} where how `main` ends was"
+            ));
+        }
+    };
+    Ok((ends, rest))
+}
+
 pub fn module_of(printed: &str) -> Result<Vec<u8>, String> {
     let text = printed.trim();
     if let Some(e) = text.strip_prefix("error: ") {
@@ -145,6 +167,16 @@ pub fn page_of(printed: &str) -> Result<(Vec<u8>, bool, Option<String>), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_how_main_ends() {
+        use crate::entry::Ends;
+        assert_eq!(ends_of("ends int\n0 97\n"), Ok((Some(Ends::Int), "0 97\n")));
+        assert_eq!(ends_of("ends result\n1\n"), Ok((Some(Ends::Result), "1\n")));
+        assert_eq!(ends_of("ends none\n1\n"), Ok((None, "1\n")));
+        assert_eq!(ends_of("error: no\n"), Ok((None, "error: no\n")));
+        assert!(ends_of("ends maybe\n1\n").is_err());
+    }
 
     #[test]
     fn reads_a_page() {

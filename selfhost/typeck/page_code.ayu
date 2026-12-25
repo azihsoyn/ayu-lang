@@ -228,11 +228,34 @@ fn new_if(g: Gen, e: parser.Expr, new: Bool) -> parser.Expr = if new { renewed(g
 
 // ---------------------------------------------------------------- reads
 
+// Whether `e` is what markup hears an event by, of a kind that is said there
+// (`onclick=\${x}`), so only what it gives can differ.
+fn is_event(e: parser.Expr) -> Bool {
+  let (c, xs) = match e.kind {
+    parser.ECtor(c, xs) => (c, xs),
+    parser.ECall(c, xs) => (c, xs),
+    _ => return false,
+  }
+  match c {
+    "std/html.On" | "std/html.on_key_event" | "std/html.on_pointer_event" => match xs {
+      Cons(ev, _) => match ev.kind {
+        parser.EStr(_) => true,
+        _ => false,
+      },
+      Nil => false,
+    },
+    _ => event_kinds().any(fn(k: (String, String)) -> Bool { k.0 == c }),
+  }
+}
+
 // The values read in `e`, as variables and fields of them, by their text.
 fn paths_of(g: Gen, e0: parser.Expr, inner: Map[String, Bool], out: Map[String, parser.Expr]) -> Map[String, parser.Expr] {
   let e = unkeyed(e0)
   match e.kind {
     parser.ECall("?tell", _) => return out,
+    // (What an event gives is worked out when it happens, by `said`: it
+    // changes nothing of what is shown.)
+    _ if is_event(e) => return out,
     _ => {},
   }
   var root = e

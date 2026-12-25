@@ -2521,25 +2521,57 @@ fn run_selfhost(input: &str, flags: &[&str]) -> Result<String> {
             .with_context(|| format!("writing {}", compiler.display()))?;
     }
     let program = std::fs::canonicalize(input).with_context(|| format!("reading {input}"))?;
-    let mut built_flag = std::ffi::OsString::from("--built=");
-    built_flag.push(&compiler);
-    let mut run = std::process::Command::new(std::env::current_exe()?);
-    run.current_dir(&dir)
-        .arg("run")
-        .arg("--release")
-        .arg(built_flag)
-        .arg(ayu::selfhost::COMPILER)
-        .arg("--")
-        .args(flags);
-    let out = run
-        .arg(&program)
-        .stderr(std::process::Stdio::inherit())
-        .output()
-        .context("running the compiler written in Ayu")?;
-    if !out.status.success() {
-        bail!("the compiler written in Ayu stopped ({})", out.status);
+    let wasm =
+        std::fs::read(&compiler).with_context(|| format!("reading {}", compiler.display()))?;
+    let mut args: Vec<String> = flags.iter().map(|f| f.to_string()).collect();
+    args.push(program.to_string_lossy().into_owned());
+    let ends = ayu::entry::Ends::of_module(&wasm);
+    let name = ayu::entry::entry("main", ends);
+    let options = ayu::runtime::RunOptions {
+        args: std::sync::Arc::new(args),
+        hash_seed: Some(ayu::runtime::run_hash_seed()?),
+        ..ayu::runtime::RunOptions::default()
+    };
+    // Run here, as `ayu run --release` would run it in its directory, which
+    // the paths it reads (`src/std/...`) start from: a process of its own
+    // took as long to start as a small program takes to build.
+    let here = std::env::current_dir().context("reading the current directory")?;
+    std::env::set_current_dir(&dir).with_context(|| format!("entering {}", dir.display()))?;
+    let ran = ayu::runtime::run_with(&wasm, name, &[], options);
+    std::env::set_current_dir(&here).with_context(|| format!("entering {}", here.display()))?;
+    let (result, host) = match ran {
+        Ok(ran) => ran,
+        Err(e) => match e.downcast::<ayu::runtime::Failure>() {
+            Ok(f) => {
+                show_stderr(&f.host);
+                bail!("the compiler written in Ayu stopped: {}", f.message)
+            }
+            Err(e) => return Err(e.context("running the compiler written in Ayu")),
+        },
+    };
+    show_stderr(&host);
+    match ayu::entry::status(name, ends, result) {
+        Some(Ok(0)) | None => {}
+        Some(Ok(status)) => bail!("the compiler written in Ayu stopped (exit status: {status})"),
+        Some(Err(e)) => bail!("the compiler written in Ayu stopped: {e}"),
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let mut out = String::new();
+    for v in &host.output {
+        if let ayu::runtime::Value::Str(s) = v {
+            out.push_str(s);
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// What a run of the Ayu compiler wrote on standard error, written there.
+fn show_stderr(host: &ayu::runtime::Host) {
+    for v in &host.output {
+        if let ayu::runtime::Value::Stderr(s) = v {
+            eprintln!("{s}");
+        }
+    }
 }
 
 /// An error that the Ayu compiler printed, at its place in `input`: its

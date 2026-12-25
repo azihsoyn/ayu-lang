@@ -928,7 +928,34 @@ impl Gen<'_> {
         if matches!(&e.kind, ExprKind::Call(n, _) if n == LISTENER) {
             return e.clone();
         }
+        // What a part placed in it gives back is put back in this page's
+        // value, which the type checker does where a function gives a page
+        // (`typeck::placed`); this one draws, so the page is one within it.
+        if self.places(e) {
+            let page = ExprKind::Lambda {
+                params: Vec::new(),
+                ret: Some(self.ret.clone()),
+                effects: Vec::new(),
+                body: Box::new(e.clone()),
+            };
+            let mut out = q(
+                "let ayu_page = ayu_hole(0)\nayu_page()",
+                &[&ex(page, e.span)],
+            );
+            out.span = e.span;
+            return out;
+        }
         of_type(e.clone(), self.ret.clone())
+    }
+
+    /// Whether a part's page is placed in `e`, markup drawn from its value.
+    fn places(&self, e: &Expr) -> bool {
+        let mut found = false;
+        e.clone().walk_mut(&mut |x| {
+            found |= matches!(&x.kind, ExprKind::Call(n, xs) if n == "std/html.nodes"
+                && matches!(xs[0].kind, ExprKind::Method(..)) && self.page_call(&xs[0]).is_some());
+        });
+        found
     }
 
     /// The nodes of a hole, of any kind, where their type is said.

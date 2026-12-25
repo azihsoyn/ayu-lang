@@ -372,8 +372,26 @@ fn same_in(g: Gen, paths: Map[String, parser.Expr], s: parser.Span) -> parser.Ex
 fn typed(g: Gen, e: parser.Expr) -> parser.Expr = match e.kind {
   // (A listener's is the type checker's to say: see `listening`.)
   parser.ECall(n, _) if n == listener_name() => e,
+  // What a part placed in it gives back is put back in this page's value,
+  // which the type checker does where a function gives a page; this one draws,
+  // so the page is one within it.
+  _ if places_part(g, e) => {
+    let page = at(parser.ELambda(Nil, Some(g.ret), Nil, e), e.span)
+    at(q("let ayu_page = ayu_hole(0)\nayu_page()", [page]).kind, e.span)
+  },
   _ => of_type(e, g.ret),
 }
+
+// Whether a part's page is placed in `e`, markup drawn from its value.
+fn places_part(g: Gen, e: parser.Expr) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
+  match x.kind {
+    parser.ECall("std/html.nodes", Cons(y, _)) => match y.kind {
+      parser.EMethod(_, _, _) => page_call(g, y).is_some(),
+      _ => false,
+    },
+    _ => false,
+  }
+})
 
 // The nodes of a hole, of any kind, where their type is said.
 fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {

@@ -31,6 +31,9 @@ pub struct Options {
     pub port: u16,
     /// Where the server listens, which the entry passes requests on to.
     pub to: String,
+    /// Whether the compiler written in Ayu builds the server and the page
+    /// (`--selfhost`, as `ayu build --selfhost`).
+    pub selfhost: bool,
 }
 
 /// The path the page listens to for "reload".
@@ -57,7 +60,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     // Before the first builds, so that a save that comes during them is seen.
     let mut seen = fingerprint(&roots);
     if let Some(page) = &opts.page {
-        build_page(&ayu, page, &built);
+        build_page(&ayu, page, &built, opts.selfhost);
         let listener = TcpListener::bind(("127.0.0.1", opts.port))
             .map_err(|e| format!("cannot listen on port {}: {e}", opts.port))?;
         eprintln!(
@@ -78,7 +81,7 @@ pub fn run(opts: Options) -> Result<(), String> {
     let mut server = opts
         .server
         .as_ref()
-        .filter(|s| build_server(&ayu, s, &module))
+        .filter(|s| build_server(&ayu, s, &module, opts.selfhost))
         .and_then(|s| start_server(&ayu, s, &module));
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(300));
@@ -89,7 +92,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         seen = now;
         let mut changed = false;
         if let Some(s) = &opts.server {
-            if build_server(&ayu, s, &module) {
+            if build_server(&ayu, s, &module, opts.selfhost) {
                 if let Some(mut old) = server.take() {
                     let _ = old.kill();
                     let _ = old.wait();
@@ -105,7 +108,7 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
         }
         if let Some(page) = &opts.page {
-            changed |= build_page(&ayu, page, &built);
+            changed |= build_page(&ayu, page, &built, opts.selfhost);
         }
         if changed && opts.page.is_some() {
             // The page asks the server as it loads: once it listens (or
@@ -187,10 +190,13 @@ fn fingerprint(roots: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
 /// What is wrong is shown, and the module built before stays. The server is
 /// run from the module, not from its files: a save that comes after this and
 /// does not check would leave none running, as the one before is stopped.
-fn build_server(ayu: &Path, program: &Path, module: &Path) -> bool {
+fn build_server(ayu: &Path, program: &Path, module: &Path, selfhost: bool) -> bool {
     let next = module.with_extension("next.wasm");
     let mut build = Command::new(ayu);
     build.arg("build").arg(program);
+    if selfhost {
+        build.arg("--selfhost");
+    }
     // `ayu run` has trace points only where it traces.
     if crate::trace::otlp_endpoint().is_none() {
         build.arg("--no-trace");
@@ -217,12 +223,13 @@ fn start_server(ayu: &Path, program: &Path, module: &Path) -> Option<Child> {
 
 /// Builds the page into `dir`: whether it built. A page that does not build
 /// is shown, and the one built before stays.
-fn build_page(ayu: &Path, page: &Path, dir: &Path) -> bool {
+fn build_page(ayu: &Path, page: &Path, dir: &Path, selfhost: bool) -> bool {
     let next = dir.with_extension("next");
     let _ = std::fs::remove_dir_all(&next);
     let ok = Command::new(ayu)
         .arg("build")
         .arg(page)
+        .args(selfhost.then_some("--selfhost"))
         .args(["--target", "web", "--debug", "-o"])
         .arg(&next)
         .stdout(std::process::Stdio::null())

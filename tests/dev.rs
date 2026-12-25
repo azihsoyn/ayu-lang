@@ -33,16 +33,18 @@ fn get(port: u16, path: &str) -> Option<String> {
 }
 
 /// Waits (up to a minute) until `f` gives something.
-fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+fn until<T>(what: &str, f: impl FnMut() -> Option<T>) -> T {
+    until_for(what, Duration::from_secs(60), f)
+}
+
+/// The same, up to `limit`.
+fn until_for<T>(what: &str, limit: Duration, mut f: impl FnMut() -> Option<T>) -> T {
     let start = Instant::now();
     loop {
         if let Some(x) = f() {
             return x;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "waited too long for {what}"
-        );
+        assert!(start.elapsed() < limit, "waited too long for {what}");
         std::thread::sleep(Duration::from_millis(200));
     }
 }
@@ -52,11 +54,17 @@ struct Dev(Child);
 
 impl Dev {
     fn start(dir: &Path, args: &[&str]) -> Dev {
+        Dev::start_with(dir, args, &[])
+    }
+
+    /// The same with the variables `envs` set.
+    fn start_with(dir: &Path, args: &[&str], envs: &[(&str, &Path)]) -> Dev {
         Dev(Command::new(env!("CARGO_BIN_EXE_ayu"))
             .arg("dev")
             .args(args)
             .current_dir(dir)
             .env("AYU_NO_CACHE", "1")
+            .envs(envs.iter().copied())
             .spawn()
             .unwrap())
     }
@@ -267,6 +275,58 @@ fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
     // Told once the server listens again: the page's call is answered.
     let api = get(entry, "/api/hello").expect("the server, listening again");
     assert!(api.ends_with("\"hello v2\""), "{api}");
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With `--selfhost`, the compiler written in Ayu builds the server and the
+/// page (it is built first, into `$AYU_HOME`), and a save builds them again.
+#[test]
+fn the_ayu_compiler_builds_what_it_serves_with_selfhost() {
+    let (entry, port) = (free_port(), free_port());
+    let dir = project("selfhost", port);
+    let home = dir.join("home");
+    let to = format!("127.0.0.1:{port}");
+    let entry_port = entry.to_string();
+    let _dev = Dev::start_with(
+        &dir,
+        &[
+            "server/main.ayu",
+            "--page",
+            "page/main.ayu",
+            "--port",
+            &entry_port,
+            "--to",
+            &to,
+            "--selfhost",
+        ],
+        &[("AYU_HOME", &home)],
+    );
+    // (Building the compiler takes a while the first time.)
+    let long = Duration::from_secs(600);
+    let index = until_for("the page", long, || {
+        get(entry, "/").filter(|a| a.contains("200 OK"))
+    });
+    assert!(index.contains("/__ayu/reload.js"), "{index}");
+    assert!(
+        get(entry, "/main.wasm")
+            .unwrap()
+            .contains("application/wasm")
+    );
+    let api = until_for("the API through the entry", long, || {
+        get(entry, "/api/hello").filter(|a| a.starts_with("HTTP/1.1 200"))
+    });
+    assert!(api.ends_with("\"hello v1\""), "{api}");
+    // The Ayu compiler was built, and built them.
+    assert!(
+        home.join("selfhost").is_dir(),
+        "no compiler in {}",
+        home.display()
+    );
+    write_server(&dir, port, "v2");
+    until_for("the server built again", long, || {
+        get(entry, "/api/hello").filter(|a| a.ends_with("\"hello v2\""))
+    });
     drop(_dev);
     let _ = std::fs::remove_dir_all(&dir);
 }

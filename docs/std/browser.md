@@ -964,7 +964,36 @@ fn browser.Trial.press[S](self: browser.Trial[S], key: String) -> browser.Trial[
 Needs `Dom`.
 
 Presses `key` on the page: what the page listens to anywhere
-(`page_key`), or else the first element that listens to it.
+(`page_key`), or else the first element that listens to it. One that
+hears every key (`onkeydown=${fn(e) { ... }}`) is told what is held with
+it, as `Ctrl+Enter`.
+
+### Trial.drag
+
+```ayu fragment
+fn browser.Trial.drag[S](self: browser.Trial[S], name: String, from: (Int, Int), to: (Int, Int)) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Presses the pointer on the element named `name` (by its `aria-label`, its
+text or its `id`) at `from`, moves it to `to` and lets it go. Both are
+`(x, y)` from the element's top left; `to` may be outside it.
+
+```ayu fragment
+page.drag("Width", (50, 3), (300, 3))
+```
+
+### Trial.hover
+
+```ayu fragment
+fn browser.Trial.hover[S](self: browser.Trial[S], name: String, at: (Int, Int)) -> browser.Trial[S] with Dom
+```
+
+Needs `Dom`.
+
+Moves the pointer over the element named `name`, with nothing pressed, to
+`at`, `(x, y)` from its top left.
 
 ### Trial.wait
 

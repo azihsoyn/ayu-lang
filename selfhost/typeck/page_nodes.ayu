@@ -276,6 +276,10 @@ fn with_attr(now: Attrs, a: parser.Expr) -> Option[Attrs] {
       Some(k) => return Some(Attrs { statics: now.statics, events: now.events.push((k.1, a)), attrs: now.attrs }),
       None => {},
     },
+    parser.ECall(c, Cons(ev, _)) if c == "std/html.on_key_event" || c == "std/html.on_pointer_event" => return match ev.kind {
+      parser.EStr(ev) => Some(Attrs { statics: now.statics, events: now.events.push(("${ev}:event", a)), attrs: now.attrs }),
+      _ => None,
+    },
     parser.ECall(c, _) => match event_kinds().find(fn(k: (String, String)) -> Bool { k.0 == c }) {
       Some(k) => return Some(Attrs { statics: now.statics, events: now.events.push((k.1, a)), attrs: now.attrs }),
       None => {},

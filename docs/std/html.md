@@ -49,6 +49,9 @@ pub enum Attr[M] {
   // A key pressed in the element: the key as the browser names it
   // (`"Enter"`, `"Escape"`, `"a"`), and what it gives.
   OnKey(String, M)
+  // An event that says more than that it happened (`"keydown:event"`): what
+  // it gives is made from what ayu.js says of it, as text.
+  OnEvent(String, fn(String) -> M)
   // A file input's `change`: each file picked gives what is made of it,
   // in order (`<input type="file" ayu:onfile=${f}>`).
   OnFile(fn(File) -> M)
@@ -98,6 +101,43 @@ pub struct Pressed[M] {
 A key and what it gives, for markup's `onkeydown`:
 `<input onkeydown=${html.key("Enter", self.add())} />`. An element may have an
 `onkeydown` for each key.
+
+### KeyEvent
+
+```ayu fragment
+pub struct KeyEvent derives Eq {
+  key: String
+  ctrl: Bool
+  shift: Bool
+  alt: Bool
+  meta: Bool
+  repeat: Bool
+}
+```
+
+A key pressed or let go, as markup's `onkeydown=${fn(e) { ... }}` and
+`onkeyup` get it: `key` as the browser names it (`"Enter"`, `"a"`,
+`"ArrowDown"`), and what was held with it. `meta` is the Mac's Command;
+`repeat` says that the key is being held down.
+
+### PointerEvent
+
+```ayu fragment
+pub struct PointerEvent derives Eq {
+  x: Int
+  y: Int
+  pressed: Bool
+  ctrl: Bool
+  shift: Bool
+  alt: Bool
+  meta: Bool
+}
+```
+
+Where a mouse, a finger or a pen is, as markup's `onpointerdown`,
+`onpointermove` and `onpointerup` get it: `x` and `y` in CSS pixels from
+the top left of the element that has the event, `pressed` whether a
+button or a finger is down, and the keys held.
 
 ### Problem
 
@@ -537,6 +577,40 @@ fn html.on_keydown[M](p: html.Pressed[M]) -> html.Attr[M]
 
 What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 
+### key_event
+
+```ayu fragment
+fn html.key_event(said: String) -> html.KeyEvent
+```
+
+`said`, which ayu.js says of a key, as a `KeyEvent`: the letters of what
+was held (`c`, `s`, `a`, `m`, and `r` for a repeat), a line end, the key.
+
+### pointer_event
+
+```ayu fragment
+fn html.pointer_event(said: String) -> html.PointerEvent
+```
+
+`said`, which ayu.js says of a pointer, as a `PointerEvent`: the letters
+of what was held (`p` for pressed), a line end, `x`, a space, `y`.
+
+### on_key_event
+
+```ayu fragment
+fn html.on_key_event[M](event: String, make: fn(html.KeyEvent) -> M) -> html.Attr[M]
+```
+
+What markup's `onkeydown=${fn(e) { ... }}` is read into.
+
+### on_pointer_event
+
+```ayu fragment
+fn html.on_pointer_event[M](event: String, make: fn(html.PointerEvent) -> M) -> html.Attr[M]
+```
+
+What markup's `onpointermove=${fn(e) { ... }}` is read into.
+
 ### FormError.at
 
 ```ayu fragment
@@ -710,6 +784,22 @@ fn html.do_file[M](make: fn(html.File) -> M with Dom) -> html.Attr[M]
 ```
 
 `ayu:onfile=${f}` where `f` needs `Dom`. (Written by the compiler.)
+
+### do_key_event
+
+```ayu fragment
+fn html.do_key_event[M](event: String, make: fn(html.KeyEvent) -> M with Dom) -> html.Attr[M]
+```
+
+`on_key_event`, of an operation that may ask the server.
+
+### do_pointer_event
+
+```ayu fragment
+fn html.do_pointer_event[M](event: String, make: fn(html.PointerEvent) -> M with Dom) -> html.Attr[M]
+```
+
+`on_pointer_event`, of an operation that may ask the server.
 
 ### of_file
 

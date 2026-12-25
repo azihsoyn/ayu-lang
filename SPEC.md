@@ -1305,10 +1305,11 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     with those fields changed and the others as they are. It is how a value that changes
     some of its fields is written, since a struct literal names every field and there is no
     spread (§16): the fields that change are named in the call, as they would be in the
-    literal. `x` is worked out once, then the values in the order written, and each of them
-    sees `x` as it was. A field the struct does not have, one given twice, a value without
-    its field's name and `x.with()` are errors, so is a struct that does not derive `With`,
-    and a function named `with` takes parameters without labels alone, one at least:
+    literal. `x` is worked out once, then the values in the order written. The copy is made
+    after them, of the value `x` had: what is given to one field is not seen by another's.
+    A field the struct does not have, one given twice, a value without its field's name and
+    `x.with()` are errors, so is a struct that does not derive `With`, and a function named
+    `with` takes parameters without labels alone, one at least:
 
     ```ayu run
     struct Bar derives With {

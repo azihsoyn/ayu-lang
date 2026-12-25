@@ -3892,18 +3892,28 @@ pub fn check_versioned(
     // What a typed hole may call (`src/holes.rs`): the program's functions and
     // the methods of its impls. Not the prelude's (SPEC §4), not a trait's own
     // declarations (`Eq.eq`, generic over `Self`: the impls are listed), and not
-    // `from_template` and its kin, which only a template literal calls.
+    // `from_template` and its kin, which only a template literal calls, nor
+    // `?with_f`, which `x.with(f: ...)` does: a program cannot write its name.
     let only_by_a_literal = |sig: &FnSig| {
         sig.decl.owner.as_ref().is_some_and(|o| {
             o.trait_name.as_ref().is_some_and(|(t, _)| t == "Template")
                 && o.method.starts_with("from_template")
         })
     };
+    let unwritable = |sig: &FnSig| {
+        let owner = sig.decl.owner.as_ref();
+        owner.is_some_and(|o| o.method.starts_with('?'))
+    };
     let signatures = g
         .sigs
         .iter()
         .enumerate()
-        .filter(|(_, sig)| !sig.decl.prelude && sig.of_trait.is_none() && !only_by_a_literal(sig))
+        .filter(|(_, sig)| {
+            !sig.decl.prelude
+                && sig.of_trait.is_none()
+                && !only_by_a_literal(sig)
+                && !unwritable(sig)
+        })
         .map(|(i, sig)| SigInfo {
             name: g.fn_name(i),
             signature: signature_text(&types, &g.adts, &g.traits, sig),
@@ -3927,7 +3937,7 @@ pub fn check_versioned(
                 .iter()
                 .any(|sig| sig.decl.prelude && sig.decl.name.starts_with("list_"))
         });
-    let adt_methods = g
+    let adt_methods: Vec<(usize, MethodInfo)> = g
         .sigs
         .iter()
         .filter(|sig| sig.of_trait.is_none())
@@ -3936,14 +3946,20 @@ pub fn check_versioned(
             let TyKind::Adt(a, _) = types.kind(*sig.params.first()?) else {
                 return None;
             };
-            let name = &owner.method;
+            // `?with_f` is `with(f: ...)`; those of a type are made one below.
+            let field = owner.method.strip_prefix("?with_");
+            let name = if field.is_some() {
+                "with"
+            } else {
+                &owner.method
+            };
             let params: Vec<String> = sig
                 .decl
                 .params
                 .iter()
                 .skip(1)
                 .map(|p| {
-                    if p.labelled {
+                    if p.labelled || field.is_some() {
                         format!("{}: ...", p.name)
                     } else {
                         p.name.clone()
@@ -3953,7 +3969,7 @@ pub fn check_versioned(
             Some((
                 *a,
                 MethodInfo {
-                    name: name.clone(),
+                    name: name.to_string(),
                     call: format!("{name}({})", params.join(", ")),
                     signature: Some(method_text(&types, &g.adts, &g.traits, sig, name)),
                     effects: sig.effects,
@@ -3962,6 +3978,7 @@ pub fn check_versioned(
             ))
         })
         .collect();
+    let adt_methods = one_with(adt_methods);
     let method_prefix = |name: &str| {
         methods::RECEIVERS
             .iter()
@@ -4279,6 +4296,33 @@ fn method_text(
     name: &str,
 ) -> String {
     written(types, adts, traits, sig, Some(name))
+}
+
+/// The methods of types with the `with` of each field of a type (`with(a:
+/// ...)`, as `call` says) made one that takes them all, as it is written:
+/// `fn with(self, a: Int, b: Int) -> S`.
+fn one_with(methods: Vec<(usize, MethodInfo)>) -> Vec<(usize, MethodInfo)> {
+    let of_a_field = |m: &MethodInfo| m.name == "with" && m.call.ends_with(": ...)");
+    let mut out: Vec<(usize, MethodInfo)> = Vec::new();
+    for (adt, m) in methods {
+        let first = out
+            .iter_mut()
+            .find(|(of, first)| *of == adt && of_a_field(first) && of_a_field(&m));
+        let Some((_, first)) = first else {
+            out.push((adt, m));
+            continue;
+        };
+        first.call.pop();
+        first.call += &format!(", {}", &m.call["with(".len()..]);
+        // What is between `self, ` and the result, put before the result.
+        if let (Some(all), Some(one)) = (&mut first.signature, &m.signature)
+            && let (Some(end), Some(to)) = (all.rfind(") -> "), one.rfind(") -> "))
+            && let Some(from) = one.find("(self, ")
+        {
+            all.insert_str(end, &format!(", {}", &one[from + "(self, ".len()..to]));
+        }
+    }
+    out
 }
 
 /// A signature as written, or, given a method's name, as that method's,

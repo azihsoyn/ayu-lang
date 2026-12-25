@@ -1205,6 +1205,7 @@ pub fn main() with Stdio {
         ["1", "2", "2 1 3, 1 2"]
     );
     for (call, says) in [
+        ("s.with(a: \"x\")", "expected Int, found String"),
         ("s.with(aa: 1)", "S has no field 'aa'; its fields are a, b"),
         ("s.with(a: 1, a: 2)", "`a:` is given twice"),
         (
@@ -1223,7 +1224,7 @@ pub fn main() with Stdio {
         let e = compile_err(&format!(
             "struct S derives With {{ a: Int, b: Int }}\nstruct T {{ a: Int }}\nfn f(s: S) -> S = {call}"
         ));
-        assert!(e.contains(says), "{call}: {e}");
+        assert!(e.contains(says) && !e.contains('?'), "{call}: {e}");
     }
     assert!(
         compile_err("struct S { a: Int }\nimpl S { fn with(self, *, a: Int) -> S = S { a: a } }")

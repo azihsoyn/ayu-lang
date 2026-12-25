@@ -126,6 +126,9 @@ ayu bench <program> [--json] [--time MS] [--samples N] [filter]
                                                that take MS together (1000); --save keeps
                                                the module, and --compare measures it in
                                                turn with the one built now)
+        [--selfhost]                          (the benches built by the compiler written
+                                               in Ayu; with --compare, against a module
+                                               that either compiler built)
 ```
 
 ## ayu check

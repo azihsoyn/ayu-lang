@@ -1,4 +1,4 @@
-//! `ayu build`, `ayu run` and `ayu test` with `--selfhost` (SPEC §14, step 15): a module built by the
+//! `ayu build`, `ayu run`, `ayu test` and `ayu bench` with `--selfhost` (SPEC §14, step 15): a module built by the
 //! compiler written in Ayu runs as the one this compiler builds does, and
 //! the host holds it to the same limits.
 
@@ -190,6 +190,34 @@ fn runs_the_tests_with_ayu_test() {
     let (ok, _, err) = p.ayu(&["test", "--selfhost", "--mutate", "main.ayu"]);
     assert!(!ok);
     assert!(err.contains("without --selfhost"), "{err}");
+}
+
+/// `ayu bench --selfhost` measures the benches the Ayu compiler builds, and
+/// with `--compare` measures them in turn with those this compiler built.
+#[test]
+fn measures_the_benches_with_ayu_bench() {
+    let main = "fn build(n: Int) -> List[Int] {\n  var xs: List[Int] = Nil\n  for i in 0..n {\n    xs = Cons(i, xs)\n  }\n  xs\n}\n\npub fn main() -> Int = build(3).len()\n\nbench \"builds\" {\n  measure { build(100) }\n}\n\nbench \"walks\" {\n  let xs = build(1000)\n  measure { xs.len() }\n}\n";
+    let p = Project::new("bench", MANIFEST, main);
+    let quick = ["--time", "20", "--samples", "2"];
+    let mut args = vec!["bench", "--selfhost", "main.ayu", "--json"];
+    args.extend(quick);
+    let (ok, out, err) = p.ayu(&args);
+    assert!(ok, "{err}");
+    let names: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split("\"name\":\"").nth(1))
+        .filter_map(|l| l.split('"').next())
+        .collect();
+    assert_eq!(names, ["builds", "walks"], "{out}");
+    let mut save = vec!["bench", "main.ayu", "--save", "rust"];
+    save.extend(quick);
+    let (ok, _, err) = p.ayu(&save);
+    assert!(ok, "{err}");
+    let mut compare = vec!["bench", "--selfhost", "main.ayu", "--compare", "rust"];
+    compare.extend(quick);
+    let (ok, out, err) = p.ayu(&compare);
+    assert!(ok, "{err}");
+    assert!(out.contains("builds") && out.contains("walks"), "{out}");
 }
 
 /// What it does not build: a verified page.

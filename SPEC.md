@@ -4856,6 +4856,8 @@ app's value at the start and each time the address changes ("Addresses", below).
   - `OnInput(fn(String) -> M)`, from the input's value;
   - `OnCheck(fn(Bool) -> M)`, from whether a checkbox (or a radio button) is checked
     after its `change`;
+  - `OnEvent(event, make)`, what a key's or a pointer's event says, as text that
+    `html.key_event` and `html.pointer_event` read (below).
   - `OnKey(key, m)`, a key pressed in the element, named as the browser names it
     (`KeyboardEvent.key`: `"Enter"`, `"Escape"`, `"a"`). An element may have one for each
     key: `ayu.js` listens to `keydown` once, and a key without one sends nothing.
@@ -4874,6 +4876,63 @@ app's value at the start and each time the address changes ("Addresses", below).
   (`<input type="file" ayu:onfile=${f}>`), and `onkeydown=${html.key("Enter", m)}`
   is `on_key("Enter", m)`, the event's name as HTML has it and the key in the value.
   (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
+- **What a key's or a pointer's event says.** `onkeydown`, `onkeyup`, `onpointerdown`,
+  `onpointermove` and `onpointerup` take a function of it, as `oninput` takes one of the
+  text:
+
+```ayu
+import "std/browser"
+import "std/html"
+
+struct Comment derives With { text: String, sent: Array[String], width: Int }
+
+impl Comment {
+  fn keyed(self, e: html.KeyEvent) -> Comment =
+    if e.key == "Enter" && e.ctrl {
+      self.with_sent(self.sent.concat([self.text])).with_text("")
+    } else if e.key == "Escape" {
+      self.with_text("")
+    } else {
+      self
+    }
+
+  fn dragged(self, e: html.PointerEvent) -> Comment = if e.pressed { self.with_width(e.x) } else { self }
+
+  fn view(self) -> html.Html[Comment] =
+    <main>
+      <input aria-label="Comment" value=${text} oninput=${fn(s: String) { with_text(s) }}
+        onkeydown=${fn(e) { keyed(e) }} ayu:prevent="ArrowUp Ctrl+K" />
+      <div id="bar" onpointerdown=${fn(e) { dragged(e) }} onpointermove=${fn(e) { dragged(e) }}>${width}</div>
+    </main>
+}
+
+test "Ctrl+Enter sends" with Dom {
+  let page = browser.trial(Comment { text: "", sent: [], width: 0 }, Comment.view, fn(c, _) { c }, "/")
+  assert_eq(page.fill("Comment", "hi").press("Ctrl+Enter").value().sent, ["hi"])
+  assert_eq(page.drag("bar", (10, 3), (300, 3)).value().width, 300)
+}
+```
+
+  - `html.KeyEvent` has the `key`, as the browser names it, what is held with it (`ctrl`,
+    `shift`, `alt`, and `meta`, the Mac's Command), and `repeat`, whether it is being held
+    down. `html.PointerEvent` has `x` and `y`, whole CSS pixels from the top left of the
+    element that has the event, `pressed`, and the keys held. There is no `target`: an
+    element changed by hand would no longer show the page's value.
+  - An element with both `onpointerdown` and `onpointermove` hears the pointer from where
+    it is pressed to where it is let go, outside the element too, which is how a thing is
+    dragged. (In JavaScript, `setPointerCapture`.) One pressed on a button, a link or an
+    input inside the element is that one's.
+  - The browser does what it does with a key besides (an arrow scrolls the page).
+    **`ayu:prevent`** names the keys it does not: `"ArrowUp ArrowDown Ctrl+K"`, each a
+    character or the browser's name for the key (`Space` for a space), after `Ctrl+`,
+    `Alt+`, `Shift+` and `Meta+` for exactly what is held. Capitals are the same as small
+    letters, and `Shift` does not count for a character (`?` needs it on some keyboards).
+    It is read when the key is pressed, so `ayu:prevent=${if open { "Space" } else { "" }}`
+    is right for what the page shows. Written out, a word that is no key is an error, and
+    so is `ayu:prevent` without an `onkeydown`.
+  - A pointer has no keyboard's way to do the same: what can be dragged needs a button or
+    an input too, which the compiler does not check *(later)*.
+  - *(later)* What other events say: a wheel, a scroll, what is dropped, the mouse's own.
 - **Forms.** A form is read when it is sent, as one type: `ayu:onform=${f}`, with
   `f` a function of a `Result[NewUser, html.FormError]`, gets a `NewUser` or which fields do not hold
   what the type asks. An input is read as the field of its `name`, by the type's shape in
@@ -4893,8 +4952,8 @@ app's value at the start and each time the address changes ("Addresses", below).
   - The inputs keep what was typed, as the browser has it: the app holds no state for them.
     One that the app follows as it is typed is `oninput`'s, as before. `onsubmit=${self.save()}` is
     the event alone. `ayu:` marks a word of Ayu's own (`ayu:oncheck`,
-    `ayu:onfile`, `ayu:onform`): HTML has no such attribute, and none is written in the
-    page. Without the prefix it is an error that names the word meant.
+    `ayu:onfile`, `ayu:onform`, `ayu:prevent`): HTML has no such attribute, and none is
+    written in the page but `ayu:prevent`, which `ayu.js` reads there. Without the prefix it is an error that names the word meant.
 - **Drawing.** `std/browser` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
   `commit`. `ayu.js` builds a description from those calls and updates the document to
   match it, changing only what differs. An element whose tag is the same is kept, so an
@@ -5221,7 +5280,7 @@ app's value at the start and each time the address changes ("Addresses", below).
   `$for ... key k` adds) is matched with the old child of the same key wherever it was, and
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
-- Not yet: other events' data (the pointer, a file chosen), and threads, which need
+- Not yet: threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -5287,7 +5346,8 @@ pub fn main() with Stdio {
   `true`; an `Option[String]`, absent when `None`. `onclick=${x}` and other `on...`
   attributes take the page's next value, worked out when the event happens, `oninput=${f}` a function from the input's text, `ayu:oncheck=${f}`
   one from whether a checkbox is checked, `ayu:onfile=${f}` one from each file picked (an
-  `html.File`), `ayu:onform=${f}` one from what a form holds, and `onkeydown=${html.key(key, x)}` a key and
+  `html.File`), `ayu:onform=${f}` one from what a form holds, `onkeydown=${f}` one from the
+  key and what is held with it, `onpointermove=${f}` one from where the pointer is, and `onkeydown=${html.key(key, x)}` a key and
   its value (an element may have one for each key). A key pressed while an input
   method composes text (the Enter that accepts a Japanese conversion) sends nothing, here
   and in `browser.page_key`: it is the input method's.

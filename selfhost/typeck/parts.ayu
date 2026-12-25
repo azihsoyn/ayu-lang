@@ -694,11 +694,18 @@ fn handled(fx: Fx, st: St, ev: parser.Expr, value: parser.Expr, s: parser.Span) 
 // one it is in what it runs is: 0 for a value (`html.On(event, x)`), 1 for a
 // function written there (`html.OnInput(fn(s) { ... })`).
 fn event_markup(name: String, args: List[parser.Expr]) -> Option[Int] {
-  let written = match args {
-    Cons(f, Nil) => match f.kind {
+  let lambda = fn(f: parser.Expr) -> Bool {
+    match f.kind {
       parser.ELambda(_, _, _, _) => true,
       _ => false,
-    },
+    }
+  }
+  let written = match args {
+    Cons(f, Nil) => lambda(f),
+    _ => false,
+  }
+  let of_event = match args {
+    Cons(_, Cons(f, Nil)) => lambda(f),
     _ => false,
   }
   match name {
@@ -714,6 +721,8 @@ fn event_markup(name: String, args: List[parser.Expr]) -> Option[Int] {
     "std/html.OnFile" if written => Some(1),
     "std/html.on_typed" if written => Some(1),
     "std/html.on_form" if written => Some(1),
+    "std/html.on_key_event" if of_event => Some(1),
+    "std/html.on_pointer_event" if of_event => Some(1),
     _ => None,
   }
 }
@@ -786,6 +795,8 @@ fn event(fx: Fx, st: St, e: parser.Expr, name: String, args: List[parser.Expr], 
       "std/html.OnCheck" => "std/html.do_check",
       "std/html.OnFile" => "std/html.do_file",
       "std/html.on_form" => "std/html.do_form",
+      "std/html.on_key_event" => "std/html.do_key_event",
+      "std/html.on_pointer_event" => "std/html.do_pointer_event",
       _ => "std/html.do_typed",
     }, args), s),
   }

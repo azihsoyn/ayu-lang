@@ -35,6 +35,9 @@ pub enum Attr[M] {
   // A key pressed in the element: the key as the browser names it
   // (`"Enter"`, `"Escape"`, `"a"`), and what it gives.
   OnKey(String, M)
+  // An event that says more than that it happened (`"keydown:event"`): what
+  // it gives is made from what ayu.js says of it, as text.
+  OnEvent(String, fn(String) -> M)
   // A file input's `change`: each file picked gives what is made of it,
   // in order (`<input type="file" ayu:onfile=${f}>`).
   OnFile(fn(File) -> M)
@@ -167,6 +170,56 @@ pub fn pressed[M](p: Pressed[M], key: String) -> Option[M] = if p.key == key { S
 
 /// What markup's `onkeydown=${p}` is read into: `on_key` of what `p` says.
 pub fn on_keydown[M](p: Pressed[M]) -> Attr[M] = OnKey(p.key, p.msg)
+
+// ------------------------------------------------------------ what an event says
+
+/// A key pressed or let go, as markup's `onkeydown=${fn(e) { ... }}` and
+/// `onkeyup` get it: `key` as the browser names it (`"Enter"`, `"a"`,
+/// `"ArrowDown"`), and what was held with it. `meta` is the Mac's Command;
+/// `repeat` says that the key is being held down.
+pub struct KeyEvent derives Eq {
+  key: String
+  ctrl: Bool
+  shift: Bool
+  alt: Bool
+  meta: Bool
+  repeat: Bool
+}
+
+/// Where a mouse, a finger or a pen is, as markup's `onpointerdown`,
+/// `onpointermove` and `onpointerup` get it: `x` and `y` in CSS pixels from
+/// the top left of the element that has the event, `pressed` whether a
+/// button or a finger is down, and the keys held.
+pub struct PointerEvent derives Eq {
+  x: Int
+  y: Int
+  pressed: Bool
+  ctrl: Bool
+  shift: Bool
+  alt: Bool
+  meta: Bool
+}
+
+/// `said`, which ayu.js says of a key, as a `KeyEvent`: the letters of what
+/// was held (`c`, `s`, `a`, `m`, and `r` for a repeat), a line end, the key.
+pub fn key_event(said: String) -> KeyEvent {
+  let (held, key) = said.split_once("\n").unwrap_or(("", said))
+  KeyEvent { key: key, ctrl: held.contains("c"), shift: held.contains("s"), alt: held.contains("a"), meta: held.contains("m"), repeat: held.contains("r") }
+}
+
+/// `said`, which ayu.js says of a pointer, as a `PointerEvent`: the letters
+/// of what was held (`p` for pressed), a line end, `x`, a space, `y`.
+pub fn pointer_event(said: String) -> PointerEvent {
+  let (held, at) = said.split_once("\n").unwrap_or(("", ""))
+  let (x, y) = at.split_once(" ").unwrap_or(("", ""))
+  PointerEvent { x: x.to_int().unwrap_or(0), y: y.to_int().unwrap_or(0), pressed: held.contains("p"), ctrl: held.contains("c"), shift: held.contains("s"), alt: held.contains("a"), meta: held.contains("m") }
+}
+
+/// What markup's `onkeydown=${fn(e) { ... }}` is read into.
+pub fn on_key_event[M](event: String, make: fn(KeyEvent) -> M) -> Attr[M] = OnEvent("${event}:event", fn(said: String) -> M { make(key_event(said)) })
+
+/// What markup's `onpointermove=${fn(e) { ... }}` is read into.
+pub fn on_pointer_event[M](event: String, make: fn(PointerEvent) -> M) -> Attr[M] = OnEvent("${event}:event", fn(said: String) -> M { make(pointer_event(said)) })
 
 // ------------------------------------------------------------ forms
 
@@ -644,6 +697,12 @@ pub fn do_form[M, T: json.FromJson](make: fn(Result[T, FormError]) -> M with Dom
 /// `ayu:onfile=${f}` where `f` needs `Dom`. (Written by the compiler.)
 pub fn do_file[M](make: fn(File) -> M with Dom) -> Attr[M] = Do("change:files", "", fn(said: String) -> M with Dom { of_file(said, make) })
 
+/// `on_key_event`, of an operation that may ask the server.
+pub fn do_key_event[M](event: String, make: fn(KeyEvent) -> M with Dom) -> Attr[M] = Do("${event}:event", "", fn(said: String) -> M with Dom { make(key_event(said)) })
+
+/// `on_pointer_event`, of an operation that may ask the server.
+pub fn do_pointer_event[M](event: String, make: fn(PointerEvent) -> M with Dom) -> Attr[M] = Do("${event}:event", "", fn(said: String) -> M with Dom { make(pointer_event(said)) })
+
 /// What `make` gives for the file picked, whose bytes the page's host holds:
 /// `said` is how many, its type and its name, a line each (the name last, as
 /// it may hold anything). (Called by std/browser.)
@@ -926,6 +985,7 @@ fn mapped[M, N](a: Attr[M], f: fn(M) -> N, run: fn(fn() -> M with Dom) -> N with
   On(event, msg) => On(event, f(msg))
   Late(event, make) => Late(event, fn() -> N { f(make()) })
   OnKey(key, msg) => OnKey(key, f(msg))
+  OnEvent(event, make) => OnEvent(event, fn(s: String) -> N { f(make(s)) })
   OnInput(make) => OnInput(fn(s: String) -> N { f(make(s)) })
   OnCheck(make) => OnCheck(fn(on: Bool) -> N { f(make(on)) })
   OnFile(make) => OnFile(fn(x: File) -> N { f(make(x)) })

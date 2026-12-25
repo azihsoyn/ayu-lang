@@ -348,7 +348,7 @@ fn expect(fx: Fx, st: St, expected: Ty, e: TExpr, s: parser.Span) -> Result[St, 
   let hint = match found {
     TyStr if makes_templates(fx, want) => "; a ${ty_named(fx, want)} is made by a t\"...\" literal, never from a String",
     // Markup's `onkeydown=${...}`, given a message alone.
-    _ if ty_named(fx, want).starts_with("std/html.Pressed[") => "; onkeydown takes a key and its message: onkeydown=\${html.key(\"Enter\", msg)}",
+    _ if ty_named(fx, want).starts_with("std/html.Pressed[") => "; onkeydown takes a key and its message: onkeydown=\${html.key(\"Enter\", msg)}, or a function of the key: onkeydown=\${fn(e) { ... }}",
     TyFn(ps, r, _) if ty_named(fx, r) == ty_named(fx, want) => "; this is a function that makes a ${ty_named(fx, want)}: give it its ${ps.len()} argument(s), as `Name(...)`",
     _ => "",
   }

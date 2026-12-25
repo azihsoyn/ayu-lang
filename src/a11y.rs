@@ -54,6 +54,95 @@ pub fn check(items: &[Item]) -> Result<(), CompileError> {
     Ok(())
 }
 
+/// The keys with a name, as a browser gives it, that `ayu:prevent` may name;
+/// `Space` is the one it gives as a space. A character is itself.
+const KEYS: &[&str] = &[
+    "Enter",
+    "Tab",
+    "Space",
+    "Escape",
+    "Backspace",
+    "Delete",
+    "Insert",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "ContextMenu",
+    "F1",
+    "F2",
+    "F3",
+    "F4",
+    "F5",
+    "F6",
+    "F7",
+    "F8",
+    "F9",
+    "F10",
+    "F11",
+    "F12",
+];
+
+/// The error for `ayu:prevent` on an element that hears no key, where nothing
+/// would read it, or with a word that is no key, which would stop nothing.
+fn prevented(attrs: &[crate::ast::Expr]) -> Option<CompileError> {
+    let mut keys = None;
+    let mut hears = false;
+    for a in attrs {
+        let x = match &a.kind {
+            ExprKind::Ctor(some, inner) if some == "Some" => inner.first()?,
+            _ => a,
+        };
+        let (ExprKind::Ctor(c, xs) | ExprKind::Call(c, xs)) = &x.kind else {
+            continue;
+        };
+        let first = xs.first().map(|x| &x.kind);
+        match (c.as_str(), first) {
+            ("std/html.Prop" | "std/html.attr_of", Some(ExprKind::Str(n)))
+                if n == "ayu:prevent" =>
+            {
+                keys = xs.get(1);
+            }
+            ("std/html.on_keydown", _) => hears = true,
+            ("std/html.on_key_event", Some(ExprKind::Str(ev))) => hears |= ev == "keydown",
+            _ => {}
+        }
+    }
+    let keys = keys?;
+    if !hears {
+        return Some(CompileError::new(
+            keys.span,
+            "ayu:prevent names the keys of an onkeydown that the browser does nothing with besides, and this element has no onkeydown"
+                .to_string(),
+        ));
+    }
+    let ExprKind::Str(written) = &keys.kind else {
+        return None;
+    };
+    written.split_whitespace().find_map(|word| {
+        let mut key = word;
+        while let Some(rest) = ["Ctrl+", "Alt+", "Shift+", "Meta+"]
+            .iter()
+            .find_map(|held| key.strip_prefix(held))
+        {
+            key = rest;
+        }
+        (key.chars().count() != 1 && !KEYS.contains(&key)).then(|| {
+            CompileError::new(
+                keys.span,
+                format!(
+                    "ayu:prevent has no key '{word}': a key is a character (`k`) or a name ({}), after `Ctrl+`, `Alt+`, `Shift+` or `Meta+` where one is held",
+                    KEYS[..15].join(", ")
+                ),
+            )
+        })
+    })
+}
+
 /// The error for a pressing event on what a keyboard does not reach.
 fn needs_mouse(event: &str, tag: &str, at: crate::error::Span) -> CompileError {
     CompileError::new(
@@ -67,6 +156,9 @@ fn needs_mouse(event: &str, tag: &str, at: crate::error::Span) -> CompileError {
 /// The error for the element `tag` with `attrs` (each `Some(...)` of an
 /// attribute, or a call that makes one), if it has one.
 fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Option<CompileError> {
+    if let Some(e) = prevented(attrs) {
+        return Some(e);
+    }
     let mut has_alt = false;
     // A `srcdoc` worked out, and whether the frame may not act as the page.
     let mut srcdoc = None;
@@ -83,6 +175,15 @@ fn element(tag: &str, attrs: &[crate::ast::Expr], at: crate::error::Span) -> Opt
                         continue;
                     }
                     return Some(needs_mouse("keydown", tag, a.span));
+                }
+                Some(ExprKind::Call(c, xs))
+                    if c == "std/html.on_key_event"
+                        && let Some(ExprKind::Str(event)) = xs.first().map(|x| &x.kind) =>
+                {
+                    if PRESSABLE.contains(&tag) {
+                        continue;
+                    }
+                    return Some(needs_mouse(event, tag, a.span));
                 }
                 _ => continue,
             },

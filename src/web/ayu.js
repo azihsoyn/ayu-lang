@@ -1972,20 +1972,22 @@ function listenFor(events, view) {
       });
       continue;
     }
-    mount.addEventListener(kind, (e) => {
+    mount.addEventListener(kind.split(":")[0], (e) => {
       if (composing(kind, e)) return;
       for (let n = e.target; n && n !== mount; n = n.parentNode) {
         if (n.__ayuOn?.[kind] !== undefined) {
-          if (owned(kind, n)) e.preventDefault();
-          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e)}`);
+          if (owned(kind, n, e)) e.preventDefault();
+          hold(kind, e, n, n.__ayuOn);
+          view.dispatch(-6, `${kind}\n${n.__ayuAt}\n${said(kind, e, n)}`);
           follow(n, kind, e);
           return;
         }
         if (n.__ayuAt === undefined) {
           const shaped = shapeEvents(n);
           if (shaped?.events?.[kind] !== undefined) {
-            if (owned(kind, n)) e.preventDefault();
-            view.dispatch(-6, `${kind}\n${shaped.at}\n${said(kind, e)}`);
+            if (owned(kind, n, e)) e.preventDefault();
+            hold(kind, e, n, shaped.events);
+            view.dispatch(-6, `${kind}\n${shaped.at}\n${said(kind, e, n)}`);
             follow(n, kind, e);
             return;
           }
@@ -1999,10 +2001,57 @@ function listenFor(events, view) {
 /**
  * Whether the page's handler takes the place of what the browser would do:
  * a form is not sent, and a link with a click handler does not navigate
- * (`<a href="#" onclick=...>` would otherwise jump to the top).
+ * (`<a href="#" onclick=...>` would otherwise jump to the top). A key does what
+ * it does in the browser too, unless `ayu:prevent` names it.
  */
-function owned(kind, node) {
+function owned(kind, node, e) {
+  if (kind.startsWith("keydown")) return prevents(node.getAttribute?.("ayu:prevent"), e);
   return kind === "submit" || (kind === "click" && /^a$/i.test(node.tagName));
+}
+
+/**
+ * Whether `keys` (`"ArrowUp Ctrl+K"`) has the key of `e`. What is held is as it
+ * says, but for Shift with a character (`?` needs it on some keyboards).
+ */
+function prevents(keys, e) {
+  return (keys ?? "").split(/\s+/).some((written) => {
+    if (!written) return false;
+    const held = written.split("+");
+    let key = held.pop();
+    if (key === "" && held.length) key = (held.pop(), "+");
+    if (key === "Space") key = " ";
+    return (
+      key.toLowerCase() === e.key.toLowerCase() &&
+      held.includes("Ctrl") === Boolean(e.ctrlKey) &&
+      held.includes("Alt") === Boolean(e.altKey) &&
+      held.includes("Meta") === Boolean(e.metaKey) &&
+      (key.length === 1 || held.includes("Shift") === Boolean(e.shiftKey))
+    );
+  });
+}
+
+/**
+ * An element that hears where a pointer is pressed and moved hears it until it
+ * is let go, outside the element too: that is how a thing is dragged. One
+ * pressed on a button or an input in it is that one's.
+ */
+function hold(kind, e, node, events) {
+  if (kind !== "pointerdown:event" || events["pointermove:event"] === undefined) return;
+  const control = e.target.closest?.("a,button,input,select,textarea,label,summary");
+  if (control && control !== node && node.contains(control)) return;
+  try {
+    node.setPointerCapture(e.pointerId);
+  } catch {
+    // Let go already.
+  }
+}
+
+/** What a key's or a pointer's event says (`html.key_event`, `html.pointer_event`). */
+function wholeSaid(e, node) {
+  const held = (e.ctrlKey ? "c" : "") + (e.shiftKey ? "s" : "") + (e.altKey ? "a" : "") + (e.metaKey ? "m" : "");
+  if (e.type.startsWith("key")) return `${held}${e.repeat ? "r" : ""}\n${e.key}`;
+  const box = node.getBoundingClientRect();
+  return `${held}${e.buttons ? "p" : ""}\n${Math.round(e.clientX - box.left)} ${Math.round(e.clientY - box.top)}`;
 }
 
 /**
@@ -2018,7 +2067,8 @@ function composing(kind, e) {
  * What an event says: whether a checkbox is checked, the key, or the value
  * of what was edited.
  */
-function said(kind, e) {
+function said(kind, e, node) {
+  if (kind.endsWith(":event")) return wholeSaid(e, node);
   const target = e.target;
   if (kind === "submit") return formSaid(target, e.submitter);
   const checkable = kind === "change" && /^(checkbox|radio)$/i.test(target?.type ?? "");
@@ -2055,11 +2105,12 @@ function listen(node, events, view) {
   const state = (node.__ayu ??= { events: {}, listening: new Set() });
   state.events = events;
   for (const name of Object.keys(events)) {
-    // A key's handler is `keydown:<key>`: one listener for `keydown`.
-    const kind = name.split(":")[0];
+    // A key's handler is `keydown:<key>`: one listener for `keydown`. One that
+    // hears what the event says (`keydown:event`) has its own.
+    const kind = name.endsWith(":event") ? name : name.split(":")[0];
     if (state.listening.has(kind)) continue;
     state.listening.add(kind);
-    node.addEventListener(kind, (e) => {
+    node.addEventListener(kind.split(":")[0], (e) => {
       if (composing(kind, e)) return;
       const now = node.__ayu.events;
       // A file input's files are read before its handler gets them.
@@ -2068,11 +2119,13 @@ function listen(node, events, view) {
         return;
       }
       const handler = kind === "keydown" ? now[`keydown:${e.key}`] : now[kind];
+      // (`ayu:prevent` may name a key that none of `keydown:<key>` is for.)
+      if ((handler !== undefined || kind === "keydown") && owned(kind, node, e)) e.preventDefault();
       if (handler === undefined) return;
-      if (owned(kind, node)) e.preventDefault();
+      hold(kind, e, node, now);
       // What the event says: whether a checkbox is checked, the key, or
       // the value of what was edited.
-      view.dispatch(handler, said(kind, e));
+      view.dispatch(handler, said(kind, e, node));
       follow(node, kind, e);
     });
   }

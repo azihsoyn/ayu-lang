@@ -3438,7 +3438,21 @@ fn untyped_lambda(e: Expr) -> Bool = match e.kind {
 fn is_address(name: String) -> Bool = ["href", "xlink:href", "src", "data", "action", "formaction"].contains(name)
 
 // The words of Ayu's own, which HTML does not have: written after `ayu:`.
-fn is_own_word(word: String) -> Bool = ["oncheck", "onfile", "onform"].contains(word)
+fn is_own_word(word: String) -> Bool = ["oncheck", "onfile", "onform", "prevent"].contains(word)
+
+// The function of `std/html` that reads what the event `ev` says, for one
+// that says more than that it happened.
+fn event_value(ev: String) -> Option[String] = match ev {
+  "keydown" | "keyup" => Some("std/html.on_key_event"),
+  "pointerdown" | "pointermove" | "pointerup" => Some("std/html.on_pointer_event"),
+  _ => None,
+}
+
+// `event_value`, where `value` is a function of what the event says.
+fn event_reader(ev: String, value: Expr) -> Option[String] = match value.kind {
+  ELambda(params, _, _, _) if params.len() == 1 => event_value(ev),
+  _ => None,
+}
 
 // An attribute, after its name (at `s`): an `Option[Attr[M]]`.
 fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), ParseError] {
@@ -3450,7 +3464,7 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
     return fail(s, "markup has no '${name}': it is a word of Ayu's own, written `ayu:${name}=\${...}`")
   }
   if own && !is_own_word(word) {
-    return fail(s, "markup has no '${name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile` and `ayu:onform`")
+    return fail(s, "markup has no '${name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`")
   }
   let event = word.starts_with("on")
   let ev = if event { word.substring(2, word.len()) } else { "" }
@@ -3475,6 +3489,9 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
       some(ex(ECall("std/html.on_form", [value].to_list()), value.span))
     } else if event && ev == "file" {
       some(ex(ECtor("std/html.OnFile", [value].to_list()), value.span))
+    } else if event && event_reader(ev, value).is_some() {
+      // `onkeydown=${fn(e) { ... }}`: what the event says.
+      some(ex(ECall(event_reader(ev, value).unwrap_or(""), [ex(EStr(ev), s), value].to_list()), value.span))
     } else if event && ev == "keydown" {
       // `onkeydown=${html.key("Enter", Add)}`: which key, and its message.
       some(ex(ECall("std/html.on_keydown", [value].to_list()), value.span))

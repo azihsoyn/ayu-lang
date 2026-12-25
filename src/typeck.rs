@@ -4803,6 +4803,7 @@ fn event_markup(name: &str, args: &[Expr]) -> Option<usize> {
             | "std/html.on_form",
             [f],
         ) if written(f) => Some(1),
+        ("std/html.on_key_event" | "std/html.on_pointer_event", [_, f]) if written(f) => Some(1),
         _ => None,
     }
 }
@@ -6271,7 +6272,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("; a {e} is made by a t\"...\" literal, never from a String")
             } else if e.starts_with("std/html.Pressed[") {
                 // Markup's `onkeydown=${...}`, given a message alone.
-                "; onkeydown takes a key and its message: onkeydown=${html.key(\"Enter\", msg)}"
+                "; onkeydown takes a key and its message: onkeydown=${html.key(\"Enter\", msg)}, or a function of the key: onkeydown=${fn(e) { ... }}"
                     .to_string()
             } else if let Some(n) = makes {
                 format!(
@@ -11383,9 +11384,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     "std/html.OnCheck" => "std/html.do_check",
                     "std/html.OnFile" => "std/html.do_file",
                     "std/html.on_form" => "std/html.do_form",
+                    "std/html.on_key_event" => "std/html.do_key_event",
+                    "std/html.on_pointer_event" => "std/html.do_pointer_event",
                     _ => "std/html.do_typed",
                 };
-                ex(ExprKind::Call(to.to_string(), vec![args[0].clone()]))
+                ex(ExprKind::Call(to.to_string(), args.to_vec()))
             }
         };
         self.expr(&then)

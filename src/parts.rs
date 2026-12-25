@@ -595,6 +595,15 @@ impl Gen<'_> {
                         events.push((ev.clone(), a.clone()));
                         continue;
                     }
+                    ExprKind::Call(c, v)
+                        if c == "std/html.on_key_event" || c == "std/html.on_pointer_event" =>
+                    {
+                        let ExprKind::Str(ev) = &v[0].kind else {
+                            return Ok(None);
+                        };
+                        events.push((format!("{ev}:event"), a.clone()));
+                        continue;
+                    }
                     ExprKind::Ctor(c, _) | ExprKind::Call(c, _) => {
                         if let Some((_, ev)) = EVENTS.iter().find(|(n, _)| n == c) {
                             events.push((ev.to_string(), a.clone()));

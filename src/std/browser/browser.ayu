@@ -757,6 +757,8 @@ fn sent[S](app: App[S], asked: Array[html.Asked[S]]) -> App[S] with Dom {
       waiting = waiting.filter(fn(w: Awaited[S]) -> Bool { w.name != a.name })
     }
     match a.what {
+      // (Done already: see `html.tell`.)
+      html.Told(_, _) => {}
       html.Job(number, job) => {
         dom_park(job)
         dom_emit("run", "${next} ${number}")
@@ -1576,6 +1578,7 @@ impl[S] Trial[S] {
         html.Send(method, to, Some(body)) => (None, "${method} ${to} ${body}")
         // A job needs a server to talk to: it does not end in a trial.
         html.Job(_, _) => (None, "")
+        html.Told(_, _) => (None, "")
       }
       waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, job: job, here: here_of(a), answer: a.answer })
       id = id + 1

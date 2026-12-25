@@ -5414,9 +5414,7 @@ pub fn main() with Stdio {
   cancelled, and the app keeps it from being sent twice (`disabled=${self.saving}`).
   Nothing is kept as a cache, and nothing is fetched again on its own. *(later)* A way
   back for a part that also gives back what it was given (what it asks is dropped
-  now), and a request that is not a `GET` cancelled when its
-  place is replaced by another part of the same type (a detail page of another
-  customer).
+  now).
 
   **A part is placed by a tag of its type**, `<Counter />`, and in the markup of a method
   a name that is no variable is a field or a method of `self`:
@@ -5451,6 +5449,83 @@ impl Page {
   variable from outside the markup, or a function of the package, does not compile, so a
   field added later never changes what a page shows; `self.n` says which. The fields of a struct made
   of others (`struct A = B + C`) are written with `self.`.
+
+  **A part tells the page that holds it** by calling a parameter of its `view`, a function
+  that gives nothing:
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+struct Order derives Json, With { id: Int, customer: String }
+
+fn update() -> http.Endpoint[http.Body[Order], Order] = http.post("/api/orders/update")
+
+struct Edit derives With { order: Order, error: String }
+
+impl Edit {
+  fn save(self, onsaved: fn(Order) with Dom) -> Edit with Dom {
+    browser.fetch(update(), http.Body(self.order), fn(now: Edit, r: Result[Order, http.Error]) -> Edit with Dom {
+      match r {
+        Ok(o) => {
+          onsaved(o)
+          now
+        }
+        Err(e) => now.with_error(e.message)
+      }
+    })
+    self
+  }
+
+  fn view(self, onsaved: fn(Order) with Dom, oncancel: fn() with Dom) -> html.Html[Edit] =
+    <p>
+      <input value=${order.customer} oninput=${fn(s: String) { with_order(order.with_customer(s)) }} />
+      <button onclick=${save(onsaved)}>Save</button>
+      <button onclick=${oncancel()}>Cancel</button>
+      ${error}
+    </p>
+}
+
+struct Page derives With { orders: Array[Order], edit: Option[Edit] }
+
+impl Page {
+  fn saved(self, o: Order) -> Page =
+    self.with_orders(self.orders.map(fn(x: Order) { if x.id == o.id { o } else { x } })).with_edit(None)
+
+  fn view(self) -> html.Html[Page] =
+    <main>
+      $for o in orders key o.id {
+        <button onclick=${with_edit(Some(Edit { order: o, error: "" }))}>${o.customer}</button>
+      }
+      $match edit {
+        Some(e) => { <Edit ${e} key=${e.order.id} onsaved=${fn(o) { saved(o) }} oncancel=${with_edit(None)} /> }
+        None => {}
+      }
+    </main>
+}
+```
+
+  The page writes there what it writes at an event: its own value after it. A
+  parameter of the type `fn(...) with Dom` is given `${fn(o) { saved(o) }}`, or only the
+  value, `${with_edit(None)}`, where what is told does not matter. The part's own next
+  value is put in the page's first, and then the page's is made from the one it has when
+  it is told, not from the one it had when it was drawn: what was typed while a request
+  waited stays. (What else the function reads, as a variable of a `$match`, is as it was
+  drawn.) What the page does then may ask the server. A part gives such a function on to a part in it
+  as it is, `up=${up}`, and it still tells the page that wrote it. A function that gives
+  nothing, `${fn(_o) {}}`, hears it and changes nothing. An event that only tells,
+  `onclick=${oncancel()}`, leaves the part as it is.
+
+  **A part's `key`** says which one is shown where one place shows several in turn:
+  `key=${e.order.id}`, worked out from the part. The answer to what one key asked goes
+  nowhere once another is there, as when the part has gone: its `done` is not called, so
+  it does not tell the page either, though the server may have done what it was asked.
+  Where the page has to hear of it, the page asks, or keeps the part until the answer
+  comes (`disabled=${saving}` on what closes it). The page's elements are kept and changed
+  to show the other part, not made again. A part whose `view` has a parameter `key` is
+  given that one.
 
   **A part in a list's row** is placed the same way, in a `$for` with a `key`:
 

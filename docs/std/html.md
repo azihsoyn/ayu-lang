@@ -198,6 +198,16 @@ pub trait Typed {
 What the function of an `oninput` may take: the input's text, or the
 text as personal data from the start.
 
+### Page
+
+```ayu fragment
+pub struct Page[S] { whole: S, mark: fn() with Dom }
+```
+
+Which page is told, where a part calls what the page gave it
+(`<Edit onsaved=${fn(o) { saved(o) }} />`): one for each time a part is
+placed. (Made by the compiler, as `tell` and `placed_told` are used.)
+
 ### KeyValue
 
 ```ayu fragment
@@ -240,6 +250,9 @@ pub enum Want {
   Job(Int, fn() -> (fn() with Dom) with Net, Spawn, Clock)
   // So many milliseconds.
   Wait(Int)
+  // Nothing: what a part told the page that holds it (`tell`), and which
+  // page. It is done as soon as the part's own next value is in that page's.
+  Told(fn() with Dom, fn() with Dom)
 }
 ```
 
@@ -621,6 +634,41 @@ fn html.placed_at[S, C](whole: S, page: html.Html[C], get: fn(S) -> Option[C], s
 
 `placed`, where `get` finds the part again when an answer to what its
 events asked comes, at the place named `at` (see `Asked`).
+
+### page_of
+
+```ayu fragment
+fn html.page_of[S](whole: S) -> html.Page[S]
+```
+
+The page whose value is `whole`.
+
+### tell
+
+```ayu fragment
+fn html.tell[S](p: html.Page[S], op: fn(S) -> S with Dom) with Dom
+```
+
+Needs `Dom`.
+
+Has `p`'s value be what `op` gives of it, once the part's own next value
+is in it.
+
+### placed_told
+
+```ayu fragment
+fn html.placed_told[S, C](p: html.Page[S], page: html.Html[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> html.Html[S]
+```
+
+`placed_at`, where the part may tell the page `p` something.
+
+### if_key
+
+```ayu fragment
+fn html.if_key[C, K: html.KeyValue + Eq](x: Option[C], key: fn(C) -> K, k: K) -> Option[C]
+```
+
+`x`, where its key is `k`. (Used by the compiler, for a part's `key`.)
 
 ### typed_in
 

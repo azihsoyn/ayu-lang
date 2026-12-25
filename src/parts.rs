@@ -766,6 +766,10 @@ impl Gen<'_> {
 
     /// The values read in `e`, as variables and fields of them.
     fn paths(&self, e: &Expr, inner: &HashSet<String>, out: &mut BTreeMap<String, Expr>) {
+        let e = unkeyed(e);
+        if matches!(&e.kind, ExprKind::Call(n, _) if n == crate::tags::TELL) {
+            return;
+        }
         let mut root = e;
         let mut text = String::new();
         while let ExprKind::Field(x, f) = &root.kind {
@@ -973,9 +977,15 @@ impl Gen<'_> {
 
     /// A call of the function beside a page's, `name`, with `args`.
     fn beside(&self, call: &Expr, name: &str, args: Vec<Expr>, new: bool) -> Expr {
+        // Drawing a page tells its holder nothing, and shows no key.
+        let draws = name != "said";
+        let args = args
+            .into_iter()
+            .map(|a| if draws { unheard(a) } else { a })
+            .collect();
         let kind = match &call.kind {
             ExprKind::Method(obj, m, _) => ExprKind::Method(
-                Box::new(self.new_if(obj, new)),
+                Box::new(self.new_if(if draws { unkeyed(obj) } else { obj }, new)),
                 format!("{m}__{name}"),
                 args,
             ),
@@ -2217,6 +2227,23 @@ impl Kept {
             arms.iter_mut().for_each(|a| renamed_pattern(&mut a.pat));
         }
         out
+    }
+}
+
+/// `a`, an argument of a page; where it is what the part tells its holder,
+/// one that hears nothing.
+fn unheard(a: Expr) -> Expr {
+    match a.kind {
+        ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
+        kind => Expr { kind, ..a },
+    }
+}
+
+/// The part that `<Edit ${e} key=${k} />` shows.
+fn unkeyed(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Call(n, xs) if n == crate::tags::KEY => &xs[0],
+        _ => e,
     }
 }
 

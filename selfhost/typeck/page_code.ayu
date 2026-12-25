@@ -370,6 +370,7 @@ fn node_paths(g: Gen, n: Node, inner: Map[String, Bool], out: Map[String, parser
       match a {
         GValue(e) => paths_of(g, e, inner, acc),
         GPage(params, pn, _, _) => node_paths(g, pn, params.fold(inner, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }), acc),
+        GContent(pn, _, _, _) => node_paths(g, pn, inner, acc),
         GSlot(_, _) => acc,
       }
     })
@@ -485,10 +486,21 @@ struct Place {
   index: parser.Expr
 }
 
+// The nodes of `e`, a hole among what is between a part's tags.
+fn several(g: Gen, e: parser.Expr) -> parser.Expr {
+  let nodes = at(parser.ECall("std/html.nodes", [e].to_list()), e.span)
+  let all = at(parser.ECtor("std/html.Element", [str_at("", e.span), at(parser.EList(Nil), e.span), nodes].to_list()), e.span)
+  q("html.held(ayu_hole(0))", [typed(g, all)])
+}
+
 fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
   NElement(el) => {
-    let named = needs_address(n, p)
-    var out: Array[parser.Expr] = [q("let _ = browser.g_open(${debug_str(el.tag)}, ayu_hole(0), \"${el.site}\", ${named}, ayu_hole(1))\n()", [p.at, p.key])]
+    var out: Array[parser.Expr] = []
+    // (Where it has no name, the part has opened the element, and closes it.)
+    if el.tag != "" {
+      let named = needs_address(n, p)
+      out = out.push(q("let _ = browser.g_open(${debug_str(el.tag)}, ayu_hole(0), \"${el.site}\", ${named}, ayu_hole(1))\n()", [p.at, p.key]))
+    }
     for sv in el.statics {
       out = out.push(q("dom_attr(${debug_str(sv.0)}, ayu_hole(0))", [str_at(sv.1, p.at.span)]))
     }
@@ -501,7 +513,10 @@ fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
     match el.kids {
       KSome(kids) => {
         for k in kids {
-          out = out.push(create(g, k, child_place(p, el.site, 0), new))
+          out = out.push(match k {
+            NHole(hs, e, false) if el.tag == "" => q("browser.g_trees(ayu_hole(0), browser.g_join(ayu_hole(1), \"${hs}\"))", [several(g, new_if(g, e, new)), p.at]),
+            _ => create(g, k, child_place(p, el.site, 0), new),
+          })
         }
       },
       KLoop(r) => {
@@ -511,7 +526,9 @@ fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
         out = out.push(q("browser.g_rows(ayu_hole(0), ayu_hole(1), ayu_hole(2), browser.g_join(ayu_hole(3), \"${r.site}\"), ayu_hole(4), ayu_hole(5))", [new_if(g, r.list, new), key, draw, p.at, shape, values]))
       },
     }
-    out = out.push(q("dom_close()", []))
+    if el.tag != "" {
+      out = out.push(q("dom_close()", []))
+    }
     stmts_block(out.to_list(), p.at.span)
   },
   NNothing => q("dom_text(\"\")", []),
@@ -533,6 +550,7 @@ fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
       match a {
         GValue(e) => new_if(g, e, new),
         GPage(params, pn, d, s) => page_create(g, params, pn, d, s, new),
+        GContent(pn, d, s, _) => page_create(g, Nil, pn, d, s, new),
         GSlot(name, s) => var_named(if new { new_name(name) } else { name }, s),
       }
     })
@@ -1002,6 +1020,10 @@ fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
             old = old.push(page_patch(g, params, pn, d, ps))
             made = made.push(page_create(g, params, pn, d, ps, true))
           },
+          GContent(pn, d, ps, _) => {
+            old = old.push(page_patch(g, Nil, pn, d, ps))
+            made = made.push(page_create(g, Nil, pn, d, ps, true))
+          },
           GSlot(name, ps) => {
             old = old.push(var_named(name, ps))
             made = made.push(var_named(new_name(name), ps))
@@ -1017,16 +1039,7 @@ fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
       let all = old.concat(made).concat([under(p.at, site), p.key, p.parent, p.index])
       let patched = beside_call(g, call, "patch", all.to_list(), false)
       // (What a slot draws may read what this does not see.)
-      let slots = match call.kind {
-        parser.ECall(c, _) => g.slots.contains(c),
-        _ => false,
-      } || args.any(fn(a: Given) -> Bool {
-        match a {
-          GSlot(_, _) => true,
-          _ => false,
-        }
-      })
-      if slots {
+      if has_slot(g, n) {
         return patched
       }
       q("if !(ayu_hole(0)) {\nayu_hole(1)\n}", [same_in(g, paths, s), patched])
@@ -1034,8 +1047,68 @@ fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
   }
 }
 
+// Whether a page this function is given is shown in `n`, by it or by what it
+// is given on to.
+fn has_slot(g: Gen, n: Node) -> Bool = match n {
+  NElement(el) => match el.kids {
+    KSome(ks) => ks.any(fn(k: Node) -> Bool { has_slot(g, k) }),
+    KLoop(r) => has_slot(g, r.row),
+  },
+  NMatch(_, arms, _, _) => arms.any(fn(a: NodeArm) -> Bool { has_slot(g, a.node) }),
+  NIf(_, a, b, _, _) => has_slot(g, a) || has_slot(g, b),
+  NLets(_, inner, _) => has_slot(g, inner),
+  NCall(_, call, args, _) => match call.kind {
+    parser.ECall(c, _) => g.slots.contains(c),
+    _ => false,
+  } || args.any(fn(a: Given) -> Bool {
+    match a {
+      GValue(_) => false,
+      GPage(_, pn, _, _) => has_slot(g, pn),
+      GContent(pn, _, _, _) => has_slot(g, pn),
+      GSlot(_, _) => true,
+    }
+  }),
+  _ => false,
+}
+
+// Changes what is between a part's tags, `kids`: the children of an element
+// that the part draws.
+fn patch_inside(g: Gen, kids: List[Node], p: Place) -> parser.Expr {
+  let s = p.at.span
+  var worked: Array[parser.Stmt] = []
+  var out: Array[parser.Expr] = []
+  var index = p.index
+  var i = 0
+  for k in kids {
+    if i > 0 {
+      index = q("ayu_hole(0) + 1", [index])
+    }
+    i = i + 1
+    match k {
+      NHole(hs, e, false) => {
+        for pair in [("ayu_na${hs}", e), ("ayu_nb${hs}", renewed(g, e))] {
+          worked = worked.push(parser.SLet(parser.LetStmt { name: pair.0, mutable: false, ty: None, value: several(g, pair.1), span: s }))
+        }
+        let after = var_named("ayu_nb${hs}", s)
+        out = out.push(q("browser.g_nodes_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"${hs}\"), ayu_hole(3), ayu_hole(4))", [var_named("ayu_na${hs}", s), after, p.at, p.parent, index]))
+        // (Those after it come after all of its nodes.)
+        index = q("ayu_hole(0) + ayu_hole(1).len() - 1", [index, after])
+      },
+      _ => {
+        out = out.push(patch(g, k, Place { at: p.at, key: str_at("", s), parent: p.parent, index: index }))
+      },
+    }
+  }
+  at(parser.EBlock(parser.Block { stmts: worked.to_list(), tail: Some(stmts_block(out.to_list(), s)), span: s }), s)
+}
+
 fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
   let s = p.at.span
+  match el.kids {
+    KSome(kids) if el.tag == "" => return patch_inside(g, kids, p),
+    _ => {},
+  }
+  let holder = if el.tag == "" { p.parent } else { under(p.at, el.site) }
   var out: Array[parser.Expr] = []
   for a in el.attrs {
     out = out.push(q("browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"${el.site}\"))", [a, renewed(g, a), p.at]))
@@ -1093,6 +1166,8 @@ fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
       // Whether an element's key is its own to say.
       let alone = bool_at(keyed.is_empty(), r.span)
       let paths = node_paths(g, r.row, inner, keyed)
+      // (What a slot draws may read what this does not see.)
+      let same = if has_slot(g, r.row) { bool_at(false, r.span) } else { same_in(g, paths, r.span) }
       let touch = touched(g, r.row, inner, paths).unwrap_or(bool_at(true, r.span))
       let touch_fn = lambda_of([lparam(r.name, None, r.span)].to_list(), taken_in(r.taken, r.name, false, touch), false)
       let (shape, values) = row_values(g, r, true)
@@ -1102,7 +1177,7 @@ fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
       let body = taken_in(r.taken, r.name, false, taken_in(r.taken, r.name, true, patch(g, r.row, place)))
       let text = Some(named_type("String", r.span))
       let fix = lambda_of([lparam(r.name, None, r.span), lparam(new_name(r.name), None, r.span), lparam("ayu_at${d}", text, r.span), lparam("ayu_key${d}", text, r.span), lparam("ayu_parent${d}", text, r.span), lparam("ayu_index${d}", Some(named_type("Int", r.span)), r.span)].to_list(), body, true)
-      out = out.push(q("browser.g_rows_patch(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3), ayu_hole(4), ayu_hole(5), ayu_hole(6), browser.g_join(ayu_hole(7), \"${r.site}\"), browser.g_join(ayu_hole(7), \"${el.site}\"), ayu_hole(8), ayu_hole(9), ayu_hole(10), ayu_hole(11), ayu_hole(12))", [r.list, renewed(g, r.list), same_in(g, paths, r.span), key_fn(g, r, false), key_fn(g, r, true), row_create(g, r, true), fix, p.at, alone, touch_fn, shape, values, lost]))
+      out = out.push(q("browser.g_rows_patch(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3), ayu_hole(4), ayu_hole(5), ayu_hole(6), browser.g_join(ayu_hole(7), \"${r.site}\"), ayu_hole(13), ayu_hole(8), ayu_hole(9), ayu_hole(10), ayu_hole(11), ayu_hole(12))", [r.list, renewed(g, r.list), same, key_fn(g, r, false), key_fn(g, r, true), row_create(g, r, true), fix, p.at, alone, touch_fn, shape, values, lost, holder]))
     },
   }
   stmts_block(out.to_list(), s)
@@ -1216,6 +1291,13 @@ fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
           GPage(params, pn, d, ps) => {
             let all = cat(params, [lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list())
             lambda_of(all, said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps)), true)
+          },
+          GContent(pn, d, ps, part) => {
+            // (By a function that says it is of this page: the one around it
+            // is of the part's.)
+            let own = at(parser.ELambda(Nil, Some(g.ret), dom_effects(ps), said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps))), ps)
+            let shown = at(parser.ECall("?content", [at(parser.EApply(own, Nil), ps), bool_at(true, ps), part].to_list()), ps)
+            at(parser.ELambda([lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list(), None, dom_effects(ps), shown), ps)
           },
           GSlot(name, ps) => var_named(name, ps),
         }

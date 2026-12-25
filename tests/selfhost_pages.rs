@@ -105,6 +105,7 @@ fn repository_pages() -> Vec<PathBuf> {
         "examples/genui.ayu",
         "examples/todo",
         "tests/data/content.ayu",
+        "tests/data/content_several.ayu",
         "tests/data/events.ayu",
         "tests/data/tells.ayu",
         "tour/13-web-app.ayu",
@@ -140,6 +141,38 @@ fn pages_agree_on_edge_cases() {
         "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int, m: Int) -> html.Html[Int] = <p>${n}</p>\npub fn main() -> browser.App = browser.page_app(0, view, fn(a, b) { a })",
         // A type's operation, of a type that takes arguments.
         "import \"std/browser\"\nimport \"std/html\"\nstruct M[T] { n: T }\nimpl M[T] { fn view(self) -> html.Html[M[T]] = <p>x</p> }\npub fn main() -> browser.App = browser.page_app(M { n: 0 }, M.view, fn(a, b) { a })",
+        // What is between a part's tags, shown beside something else, in no
+        // element of its own, twice, and worked out by a caller: drawn from
+        // its value.
+        r#"import "std/browser"
+import "std/html"
+struct Fold derives With { n: Int }
+impl Fold {
+  fn view(self, content: Array[html.Html[Fold]]) -> html.Html[Fold] = <p>it: ${content}</p>
+}
+struct Page derives With { n: Int, fold: Fold }
+impl Page {
+  fn view(self) -> html.Html[Page] = <main><Fold><button onclick=${with_n(n + 1)}>+</button>${n}</Fold></main>
+}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
+        r#"import "std/browser"
+import "std/html"
+struct Fold derives With { n: Int }
+impl Fold {
+  fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <p>${content}${content}</p>
+}
+struct Bold derives With { n: Int }
+impl Bold {
+  fn view(self, said: String, content: html.Html[Bold]) -> html.Html[Bold] {
+    let it = content
+    <b>${said}${it}</b>
+  }
+}
+struct Page derives With { n: Int, fold: Fold, bold: Bold }
+impl Page {
+  fn view(self) -> html.Html[Page] = <main><Fold>${n}</Fold><Bold said="a"><i>${n}</i></Bold></main>
+}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 }, bold: Bold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
         // A part beside markup in a branch, with no element around the two.
         r#"import "std/browser"
 import "std/html"

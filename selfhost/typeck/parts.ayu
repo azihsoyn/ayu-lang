@@ -514,7 +514,24 @@ fn is_tell(a: parser.Expr) -> Bool = match a.kind {
   parser.ECall("?tell", _) => true,
   parser.ECall("?content", _) => true,
   parser.ELabelled(_, x) => is_tell(x),
+  // (What `page_code.ayu` writes, to find what the content listens to.)
+  parser.ELambda(_, _, _, body) => is_content(body),
   _ => false,
+}
+
+fn is_content(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall("?content", _) => true,
+  _ => false,
+}
+
+// What a part is given for `?content(put, one, part)`, markup of the page: its
+// events tell the page `level` what they give. Anything else as it is.
+fn put_in(x: parser.Expr, level: String) -> parser.Expr = match x.kind {
+  parser.ECall("?content", Cons(put, Cons(one, Cons(part, _)))) => {
+    let by = if takes_one(one) { "std/html.content_one" } else { "std/html.content" }
+    call_at(put.span, by, [var_at(put.span, level), part, put_nodes(put, takes_one(one))])
+  },
+  _ => x,
 }
 
 fn path_of(e: parser.Expr) -> Option[String] = match e.kind {
@@ -561,12 +578,8 @@ fn placed_told(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Ty, elems
         now = after
         f
       },
-      // Markup of the page: its events tell the page what they give.
-      parser.ECall("?content", Cons(put, Cons(one, Cons(part, _)))) => {
-        let by = if takes_one(one) { "std/html.content_one" } else { "std/html.content" }
-        call_at(put.span, by, [var_at(put.span, level), part, put_nodes(put, takes_one(one))])
-      },
-      _ => x,
+      parser.ELambda(ps, ret, es, body) if is_content(body) => at(parser.ELambda(ps, ret, es, put_in(body, level)), x.span),
+      _ => put_in(x, level),
     }
     given = given.push(match label {
       Some(l) => at(parser.ELabelled(l, made), s),

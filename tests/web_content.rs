@@ -265,8 +265,89 @@ fn parts_nested_deep_are_checked_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Typing beside a part does not draw what is in the part again, though the
-/// buttons there read the whole page when they are pressed.
+/// How much there is between the tags changes: pressed at random, the page's
+/// own code shows what drawing all of it shows, and keeps the field a person
+/// types in.
+#[test]
+fn what_comes_and_goes_in_a_part_is_as_drawn_anew() {
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import * as dom from "./dom.js";
+import { readFileSync } from "node:fs";
+const root = dom.mount();
+root.constructor.prototype.addEventListener = function (kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); };
+globalThis.document = dom.document;
+await start(readFileSync(new URL("./app.wasm", import.meta.url)), root, {});
+const all = (n = root) => [n, ...n.childNodes.flatMap((c) => all(c))];
+const text = (n) => n.data ?? n.childNodes.map(text).join("");
+const show = (n) => n.data ?? `<${n.tag}>${n.childNodes.map(show).join("")}</>`;
+const fire = (target, type) => {
+  const e = { type, target, preventDefault() {} };
+  for (let n = target; n; n = n.parentNode) for (const f of n.heard?.[type] ?? []) f(e);
+};
+let seed = 7;
+const some = (n) => (seed = (seed * 48271) % 2147483647) % n;
+const input = () => all().find((n) => n.tag === "input");
+let kept = true;
+for (let i = 0; i < 200; i++) {
+  const now = input();
+  if (some(8) === 0 && now) {
+    now.value = `t${i}`;
+    fire(now, "input");
+    console.log("type");
+  } else {
+    const buttons = all().filter((n) => n.tag === "button");
+    const b = buttons[some(buttons.length)];
+    console.log(text(b));
+    fire(b, "click");
+  }
+  if (now && input() && now !== input()) kept = false;
+  console.log(show(root));
+}
+console.error(kept);
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = dir("several");
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, include_str!("data/content_several.ayu")).unwrap();
+    let run = |flags: &[&str]| {
+        let out = dir.join(format!("web{}", flags.len()));
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web", "-o"];
+        args.push(out.to_str().unwrap());
+        args.extend(flags);
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{err}");
+        assert_eq!(out.join("updates.json").exists(), flags.is_empty(), "{err}");
+        std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+        let run = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&run.stderr).trim().to_string();
+        assert!(run.status.success(), "{err}");
+        let shown = String::from_utf8_lossy(&run.stdout).into_owned();
+        (shown, err)
+    };
+    let ((own, kept), (drawn, _)) = (run(&[]), run(&["--vdom"]));
+    let (mut a, mut b) = (own.lines(), drawn.lines());
+    for step in 0..200 {
+        let pressed = a.next().unwrap();
+        assert_eq!(b.next(), Some(pressed), "step {step}");
+        assert_eq!(a.next(), b.next(), "step {step}: {pressed}");
+    }
+    assert_eq!(kept, "true", "the field is another element");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Neither typing beside a part nor a change to one of the rows in it draws
+/// all that is in the part again.
 #[test]
 fn what_is_in_a_part_is_not_drawn_for_a_change_elsewhere() {
     const SRC: &str = r#"
@@ -276,10 +357,19 @@ import "std/html"
 struct Fold derives With { open: Bool }
 
 impl Fold {
-  fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <div>${content}</div>
+  fn view(self, content: Array[html.Html[Fold]]) -> html.Html[Fold] = <div>${content}</div>
 }
 
-struct Page derives With { text: String, fold: Fold, rows: Array[Int] }
+// (Slow, so that drawing every row is seen in the time it takes.)
+fn slow(r: Int, n: Int) -> Int {
+  var x = r + n
+  for i in 0..2000 {
+    x = (x * 31 + i) % 1000003
+  }
+  x
+}
+
+struct Page derives With { text: String, n: Int, fold: Fold, rows: Array[Int] }
 
 impl Page {
   fn drop(self, r: Int) -> Page = self.with_rows(self.rows.filter(fn(x: Int) -> Bool { x != r }))
@@ -288,7 +378,8 @@ impl Page {
     <main>
       <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} />
       <p>${text}</p>
-      <Fold><ul>$for r in rows key r { <li>${r} <button onclick=${drop(r)}>drop</button></li> }</ul></Fold>
+      <button onclick=${with_n(n + 1)}>all</button>
+      <Fold>$for r in rows key r { <li>${slow(r, n)} <button onclick=${drop(r)}>drop</button></li> }</Fold>
     </main>
 }
 
@@ -297,7 +388,7 @@ fn first() -> Page {
   for i in 0..2000 {
     rows = rows.push(i)
   }
-  Page { text: "", fold: Fold { open: true }, rows: rows }
+  Page { text: "", n: 0, fold: Fold { open: true }, rows: rows }
 }
 
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })
@@ -312,9 +403,10 @@ const middle = (f) => {
   return t.sort((a, b) => a - b)[7];
 };
 const typed = middle((i) => app.dispatch(0, `t${i}`));
-const dropped = middle(() => app.dispatch(1));
-console.log(app.html().includes("<p>t14</p>"), app.html().match(/<li/g).length, typed * 4 < dropped);
-console.error(typed, dropped);
+const every = middle(() => app.dispatch(1));
+const dropped = middle(() => app.dispatch(2));
+console.log(app.html().includes("<p>t14</p>"), app.html().match(/<li/g).length, typed * 4 < every, dropped * 4 < every);
+console.error(typed, every, dropped);
 "#;
     if std::process::Command::new("node")
         .arg("--version")
@@ -343,7 +435,7 @@ console.error(typed, dropped);
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&run.stdout).trim(),
-        "true 1985 true",
+        "true 1985 true true",
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );

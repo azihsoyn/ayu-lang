@@ -5003,12 +5003,36 @@ fn put_nodes(x: &Expr, one: bool) -> Expr {
     }
 }
 
+/// What a part is given for `?content(x, one, part)`, markup of the page: its
+/// events tell the page `level` what they give.
+fn put_in(xs: &[Expr], level: &str) -> Expr {
+    let one = matches!(xs[1].kind, ExprKind::Bool(true));
+    let by = if one {
+        "std/html.content_one"
+    } else {
+        "std/html.content"
+    };
+    let span = xs[0].span;
+    let page = Expr {
+        kind: ExprKind::Var(level.to_string()),
+        span,
+    };
+    Expr {
+        kind: ExprKind::Call(by.into(), vec![page, xs[2].clone(), put_nodes(&xs[0], one)]),
+        span,
+    }
+}
+
 /// Whether `a`, an argument of a part's `view`, tells the page something: it is
 /// `?tell` (`tags::TELL`), or `?content`, whose events do.
 fn is_tell(a: &Expr) -> bool {
     match &a.kind {
         ExprKind::Call(n, _) => n == crate::tags::TELL || n == crate::tags::CONTENT,
         ExprKind::Labelled(_, x) => is_tell(x),
+        // (What `src/parts.rs` writes, to find what the content listens to.)
+        ExprKind::Lambda { body, .. } => {
+            matches!(&body.kind, ExprKind::Call(n, _) if n == crate::tags::CONTENT)
+        }
         _ => false,
     }
 }
@@ -6781,30 +6805,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ExprKind::Call(n, xs) if n == crate::tags::TELL => {
                     self.tells(&xs[0], &xs[1], page, &holder, &level)?
                 }
-                ExprKind::Call(n, xs) if n == crate::tags::CONTENT => {
-                    {
-                        // Markup of the page: its events tell the page `level`
-                        // what they give.
-                        let one = matches!(xs[1].kind, ExprKind::Bool(true));
-                        let by = if one {
-                            "std/html.content_one"
-                        } else {
-                            "std/html.content"
-                        };
-                        Expr {
-                            kind: ExprKind::Call(
-                                by.into(),
-                                vec![
-                                    Expr {
-                                        kind: ExprKind::Var(level.clone()),
-                                        span: xs[0].span,
-                                    },
-                                    xs[2].clone(),
-                                    put_nodes(&xs[0], one),
-                                ],
-                            ),
-                            span: xs[0].span,
-                        }
+                ExprKind::Call(n, xs) if n == crate::tags::CONTENT => put_in(xs, &level),
+                ExprKind::Lambda {
+                    params,
+                    ret,
+                    effects,
+                    body,
+                } if let ExprKind::Call(n, xs) = &body.kind
+                    && n == crate::tags::CONTENT =>
+                {
+                    Expr {
+                        kind: ExprKind::Lambda {
+                            params: params.clone(),
+                            ret: ret.clone(),
+                            effects: effects.clone(),
+                            body: Box::new(put_in(xs, &level)),
+                        },
+                        span: x.span,
                     }
                 }
                 _ => x.clone(),

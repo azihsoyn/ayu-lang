@@ -8,7 +8,8 @@ the Ayu compiler's modules are as fast. `compare.py` says how far they are:
     python3 -I tools/selfhost/compare.py [--rounds 3] [--runs 5] [name...]
 
 It builds each of [bench/programs](../../bench/programs) with both compilers, checks that the
-two runs give the same, and times them. The two builds are timed one after the other in each
+two runs give the same, and times them, and it times the builds too (`--builds`, with Wasmtime's
+cache on, as `ayu` uses it). The two builds are timed one after the other in each
 round, with `AYU_NO_CACHE=1`, so each time has Wasmtime's compilation in it for both alike. The
 benchmark tables in [bench/](../../bench/README.md) are measured otherwise, by ayu-bench, and are
 not these.
@@ -40,3 +41,32 @@ The geometric mean of the ratios is 1.00. Before the regions (#1494), `trees` wa
 loop's round that makes a tree and lets it go gave its memory back object by object with the
 Ayu compiler's module, and at once with the Rust compiler's. What is left, up to 3% either way,
 is within what one measurement to the next differs by here.
+
+### How long a build takes
+
+The same day, with the code of #1510, under a heavier load (about 14, from work outside this
+repository): the run times above came out as before (geometric mean 0.99), and these are the
+builds, the median of 3 each after one not timed, in milliseconds.
+
+| benchmark | `ayu build` (ms) | `ayu build --selfhost` (ms) | ratio |
+| --- | ---: | ---: | ---: |
+| `arrays` | 37 | 105 | 2.8 |
+| `collatz` | 37 | 97 | 2.6 |
+| `csvcheck` | 35 | 108 | 3.1 |
+| `fib` | 38 | 104 | 2.7 |
+| `lists` | 41 | 105 | 2.6 |
+| `maps` | 42 | 107 | 2.5 |
+| `results` | 38 | 101 | 2.6 |
+| `routes` | 92 | 263 | 2.9 |
+| `sha256` | 44 | 113 | 2.6 |
+| `sieve` | 38 | 107 | 2.9 |
+| `strings` | 40 | 108 | 2.7 |
+| `topk` | 36 | 108 | 3.0 |
+| `trees` | 40 | 107 | 2.7 |
+| `words` | 44 | 111 | 2.5 |
+
+The geometric mean of the ratios is 2.7. A larger program, the Ayu compiler itself
+(`selfhost/codegen`), took about 1.0 s to build with the Rust compiler and 2.1 s with the Ayu
+one; `examples/counter.ayu`, 0.14 s and 0.34 s. About 60 ms of each build with the Ayu
+compiler is the same whatever the program (starting the compiler's module); the rest is
+about twice the Rust compiler's.

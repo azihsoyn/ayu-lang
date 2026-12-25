@@ -491,6 +491,75 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, fol
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An element of 2,000 children that listen: the compiler's stack holds. Of
+/// 200, each is found. The 2,000 are not run: the page's functions have a few
+/// locals for each child, and V8 takes gigabytes to compile those.
+#[test]
+fn an_element_of_many_children_is_built() {
+    let dir = dir("many");
+    let build = |children: usize| {
+        let app = dir.join(format!("app{children}.ayu"));
+        let out = dir.join(format!("web{children}"));
+        let buttons: String = (0..children)
+            .map(|i| format!("<button onclick=${{with_n({i})}}>x</button>"))
+            .collect();
+        let src = format!(
+            r#"
+import "std/browser"
+import "std/html"
+struct Page derives With {{ n: Int }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main><p>${{n}}</p>{buttons}</main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: -1 }}, Page.view, fn(p, _u) {{ p }})
+"#
+        );
+        std::fs::write(&app, src).unwrap();
+        let (ok, _, err) = ayu_cli(&[
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(ok, "{}", &err[..err.len().min(600)]);
+        assert!(out.join("updates.json").exists(), "{err}");
+        out
+    };
+    build(2000);
+    let out = build(200);
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./app200.wasm", import.meta.url)), null);
+let wrong = 0;
+for (let i = 0; i < 200; i++) {
+  app.dispatch(i);
+  if (!app.html().includes(`>${i}</p>`)) wrong++;
+}
+console.log(wrong);
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+    let run = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "0",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Neither typing beside a part nor a change to one of the rows in it draws
 /// all that is in the part again.
 #[test]

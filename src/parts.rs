@@ -2272,23 +2272,12 @@ impl Gen<'_> {
             Node::Element {
                 site, events, kids, ..
             } => {
-                let mut tries: Vec<(String, Expr)> = Vec::new();
-                if !events.is_empty() {
-                    let attrs = events.iter().map(|(_, a)| a.clone()).collect();
-                    let attrs = ex(ExprKind::List(attrs), segs.span);
-                    tries.push((
-                        format!("browser.g_here(ayu_hole(0), \"{site}\")"),
-                        q("html.element(\"a\", ayu_hole(0), [])", &[&attrs]),
-                    ));
-                }
+                let mut tries: Vec<(usize, usize, Expr)> = Vec::new();
                 match kids {
                     Kids::Some(ks) => {
                         for k in ks {
                             if let Some((from, to)) = self.range(k) {
-                                tries.push((
-                                    format!("browser.g_among(ayu_hole(0), {from}, {to})"),
-                                    self.said(k, segs, at),
-                                ));
+                                tries.push((from, to, self.said(k, segs, at)));
                             }
                         }
                     }
@@ -2351,20 +2340,19 @@ impl Gen<'_> {
                                     }
                                 }
                             });
-                            tries.push((
-                                format!("browser.g_among(ayu_hole(0), {site}, {})", site + 1),
-                                body,
-                            ));
+                            tries.push((*site, site + 1, body));
                         }
                     }
                 }
-                tries.into_iter().rev().fold(none(), |other, (cond, then)| {
-                    let cond = q(&cond, &[segs]);
-                    q(
-                        "if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}",
-                        &[&cond, &then, &other],
-                    )
-                })
+                let among = one_of(&tries, segs);
+                if events.is_empty() {
+                    return among;
+                }
+                let attrs = events.iter().map(|(_, a)| a.clone()).collect();
+                let attrs = ex(ExprKind::List(attrs), segs.span);
+                let here = q(&format!("browser.g_here(ayu_hole(0), \"{site}\")"), &[segs]);
+                let own = q("html.element(\"a\", ayu_hole(0), [])", &[&attrs]);
+                q(CHOICE, &[&here, &own, &among])
             }
             Node::Nothing | Node::Text(_) | Node::Hole(_, _, true) => none(),
             Node::Hole(_, e, false) => {
@@ -2473,6 +2461,32 @@ impl Gen<'_> {
             }
         }
     }
+}
+
+const CHOICE: &str = "if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}";
+
+/// The one of `tries` whose sites, from the first to before the second,
+/// `segs` begins with. They are in order: many are halved, as one `else` for
+/// each would nest as deep as an element has children.
+fn one_of(tries: &[(usize, usize, Expr)], segs: &Expr) -> Expr {
+    let among = |from: usize, to: usize| {
+        q(
+            &format!("browser.g_among(ayu_hole(0), {from}, {to})"),
+            &[segs],
+        )
+    };
+    debug_assert!(tries.windows(2).all(|w| w[0].1 <= w[1].0));
+    if tries.len() > 8 {
+        let (a, b) = tries.split_at(tries.len() / 2);
+        return q(
+            CHOICE,
+            &[&among(a[0].0, b[0].0), &one_of(a, segs), &one_of(b, segs)],
+        );
+    }
+    let none = q("html.Text(\"\")", &[]);
+    tries.iter().rev().fold(none, |other, (from, to, then)| {
+        q(CHOICE, &[&among(*from, *to), then, &other])
+    })
 }
 
 /// Whether an operation may name the element: it listens, has an attribute

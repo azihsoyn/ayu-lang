@@ -193,6 +193,19 @@ impl Page {
   fn view(self) -> html.Html[Page] = <main><Fold>${n}</Fold><Bold said="a"><i>${n}</i></Bold></main>
 }
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 }, bold: Bold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
+        // More children that listen than are looked for one after another.
+        r#"import "std/browser"
+import "std/html"
+struct Page derives With { n: Int }
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <form onsubmit=${with_n(0)}>
+      <button type="button" onclick=${with_n(1)}>a</button><b>${n}</b><button type="button" onclick=${with_n(2)}>b</button><i>text</i><button type="button" onclick=${with_n(3)}>c</button>
+      <button type="button" onclick=${with_n(4)}>d</button><button type="button" onclick=${with_n(5)}>e</button><button type="button" onclick=${with_n(6)}>f</button><button type="button" onclick=${with_n(7)}>g</button>
+      <button type="button" onclick=${with_n(8)}>h</button><button type="button" onclick=${with_n(9)}>i</button><button type="button" onclick=${with_n(10)}>j</button><ul>$for i in [1, 2] { <li><button type="button" onclick=${with_n(i)}>${i}</button></li> }</ul>
+    </form>
+}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0 }, Page.view, fn(p, _u) { p })"#,
         // A part beside markup in a branch, with no element around the two.
         r#"import "std/browser"
 import "std/html"

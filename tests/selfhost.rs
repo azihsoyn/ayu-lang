@@ -2428,7 +2428,14 @@ fn printed(path: &str, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-fn bytes_of(numbers: &str) -> Vec<u8> {
+/// The bytes of a module or a function that `selfhost/codegen` printed, as
+/// hex digits.
+fn bytes_of(digits: &str) -> Vec<u8> {
+    ayu::selfhost::bytes_of(digits.trim()).unwrap()
+}
+
+/// The bytes that `selfhost/wasm` printed, as their numbers.
+fn numbers_of(numbers: &str) -> Vec<u8> {
     let byte = |n: &str| n.parse().unwrap();
     numbers.split_whitespace().map(byte).collect()
 }
@@ -2441,7 +2448,7 @@ fn wasm_instructions_agree() {
     let mut wrong = Vec::new();
     for line in text.lines() {
         let (name, numbers) = line.split_once('\t').unwrap();
-        let bytes = bytes_of(numbers);
+        let bytes = numbers_of(numbers);
         let mut reader = wasmparser::OperatorsReader::new(wasmparser::BinaryReader::new(&bytes, 0));
         let got = format!("{:?}", reader.read().unwrap());
         let read: String = got
@@ -2461,7 +2468,7 @@ fn wasm_instructions_agree() {
 /// A module of `selfhost/wasm` is a valid one, with what was put in it.
 #[test]
 fn wasm_modules_are_valid() {
-    let bytes = bytes_of(&wasm_text(&["small"]));
+    let bytes = numbers_of(&wasm_text(&["small"]));
     wasmparser::Validator::new().validate_all(&bytes).unwrap();
     let mut exports = Vec::new();
     for part in wasmparser::Parser::new(0).parse_all(&bytes) {

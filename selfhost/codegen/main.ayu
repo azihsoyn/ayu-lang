@@ -2,14 +2,25 @@
 // name and the bytes of each function that every program's code calls, with
 // the numbers of the functions they call as `tests/selfhost.rs` gives them
 // to the Rust compiler's. `ayu run selfhost/codegen -- file.ayu...` prints
-// each program's module, as the numbers of its bytes, or why there is none.
+// each program's module, as the hex digits of its bytes, or why there is none.
 
 import "ir"
 import "perceus"
 import "typeck"
 import "wasm"
 
-fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
+// The bytes of `b` as hex digits, two for each, which `selfhost::bytes_of`
+// in `src/selfhost.rs` reads. (Hex rather than the numbers of the bytes: a
+// module of megabytes is written and read again in a fraction of the time.)
+fn digits(b: Bytes) -> String {
+  var out = Bytes.new()
+  for c in b {
+    let hi = c.shift_right(4)
+    let lo = c.bit_and(15)
+    out = out.push(if hi < 10 { hi + 48 } else { hi + 87 }).push(if lo < 10 { lo + 48 } else { lo + 87 })
+  }
+  out.decode_utf8().unwrap_or("")
+}
 
 // How the program's `main` ends, as `entry::Ends::of_program` says in
 // `src/entry.rs`: `result` where `main` returns a `Result` (the package
@@ -45,7 +56,7 @@ pub fn main() with Stdio, Fs, Env {
     let threads = Threads { waits: Waits { wake_all: 10, me: 5, deadlines: true, sched: None, replay: None }, passed: Some(11), task_drop: Some(12), heap_start: 4096 }
     for h in helpers(at).concat(helpers(Places { alloc: 300, drop_str: 301, free: 302, dup: 303, array_alloc: 304, str_concat: 305, str_slice: 306, wipes: true, words: true, threads: Some(threads), counts: None, copied: None })) {
       let f = wasm.Function { of: 0, locals: h.locals, code: h.code, name: h.name }
-      print("${h.name}\t${numbers(wasm.body_of(f))}")
+      print("${h.name}\t${digits(wasm.body_of(f))}")
     }
     return
   }
@@ -95,7 +106,7 @@ pub fn main() with Stdio, Fs, Env {
         if ends {
           print("ends ${ended}")
         }
-        print(numbers(bytes))
+        print(digits(bytes))
         if page {
           print(if lean { "lean" } else { "parts" })
           print(report.unwrap_or("no page\n"))

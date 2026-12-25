@@ -78,7 +78,7 @@ fn selfhost_module(name: &str, src: &str, options: &[&str]) -> Vec<u8> {
 }
 
 /// What `command`, the compiler written in Ayu with its options, makes of
-/// `src`: it prints the module's bytes as numbers.
+/// `src`: it prints the module's bytes as hex digits.
 fn module_by(command: &mut std::process::Command, name: &str, src: &str) -> Vec<u8> {
     let file = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}.ayu", std::process::id()));
     std::fs::write(&file, src).unwrap();
@@ -91,9 +91,7 @@ fn module_by(command: &mut std::process::Command, name: &str, src: &str) -> Vec<
     let text = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{text}");
     assert!(!text.starts_with("error"), "{text}");
-    text.split_whitespace()
-        .map(|n| n.parse().unwrap())
-        .collect()
+    ayu::selfhost::bytes_of(text.trim()).unwrap()
 }
 
 pub fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {

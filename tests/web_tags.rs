@@ -245,3 +245,131 @@ fn what_is_not_clear_does_not_compile() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A part beside the page's own markup, with no element around the two: a
+/// branch of a `$match` or an `$if`, a row's. The page's own code does what
+/// drawing it by `view` does, and an answer comes back to the part.
+#[test]
+fn a_part_beside_markup_in_a_branch() {
+    const SRC: &str = r#"
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+fn look() -> http.Endpoint[(), String] = http.get("/look")
+
+struct Edit derives With { n: Int, said: String }
+
+impl Edit {
+  fn ask(self) -> Edit with Dom {
+    browser.fetch(look(), (), fn(now: Edit, r: Result[String, http.Error]) { now.with_said(r.unwrap_or("failed")) })
+    self
+  }
+  fn view(self, mark: String) -> html.Html[Edit] =
+    <p>${mark}${n}${said}<button onclick=${with_n(n + 1)}>+</button><button onclick=${ask()}>ask</button></p>
+}
+
+struct Row derives With { id: Int, n: Int }
+
+impl Row {
+  fn view(self) -> html.Html[Row] = <u>${n}<button onclick=${with_n(n + 1)}>+</button></u>
+}
+
+struct Page derives With { open: Option[Edit], other: Edit, on: Bool, rows: Array[Row] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <section>$match open {
+        Some(e) => { <Edit ${e} mark="a" /> <button onclick=${with_open(None)}>close</button> }
+        None => { <button onclick=${with_open(Some(Edit { n: 7, said: "" }))}>open</button> }
+      }</section>
+      <section>$if on { <button onclick=${with_on(false)}>off</button> <Edit ${other} mark="b" /> }</section>
+      <ul>$for r in rows key r.id {
+        <li>$if on { <Row ${r} /> <button onclick=${with_rows(rows.filter(fn(x: Row) { x.id != r.id }))}>drop</button> }</li>
+      }</ul>
+    </main>
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {
+  open: Some(Edit { n: 0, said: "" }), other: Edit { n: 5, said: "" }, on: true
+  rows: [1, 2].map(fn(i: Int) { Row { id: i, n: i * 10 } })
+}, Page.view, fn(p, _u) { p })
+"#;
+    // The buttons in order: + ask close, off + ask, then + drop of each row.
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const asked = [];
+const fetch = () => new Promise((resolve) => asked.push((text) => resolve({
+  status: 200, ok: true,
+  headers: { get: () => "application/json" },
+  arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  text: async () => text,
+})));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), null, { fetch });
+const say = () => console.log(app.html().replace(/<button.*?<\/button>/gs, "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim());
+say();
+app.dispatch(0); say();
+app.dispatch(4); say();
+app.dispatch(8); say();
+app.dispatch(1); await wait(1);
+app.dispatch(0); say();
+asked[0]('"!"'); await wait(10); say();
+app.dispatch(7); say();
+app.dispatch(2); say();
+app.dispatch(0); say();
+app.dispatch(3); say();
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = dir("beside");
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, SRC).unwrap();
+    for flags in [&[][..], &["--vdom"][..]] {
+        let out = dir.join("web");
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web", "-o"];
+        args.push(out.to_str().unwrap());
+        args.extend(flags);
+        let (ok, _, err) = ayu_cli(&args);
+        assert!(ok, "{flags:?}: {err}");
+        assert!(
+            !flags.is_empty()
+                || err.contains("updates: the page is updated by its parts' own code"),
+            "{err}"
+        );
+        std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+        let run = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "a0 b5 10 20",
+                "a1 b5 10 20",
+                "a1 b6 10 20",
+                "a1 b6 10 21",
+                "a2 b6 10 21",
+                "a2! b6 10 21",
+                "a2! b6 21",
+                "b6 21",
+                "a7 b6 21",
+                "a7",
+            ],
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

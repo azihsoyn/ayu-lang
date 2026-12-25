@@ -136,7 +136,7 @@ fn field_root(e: ir.Expr) -> Option[Int] = match e.kind {
 fn host_borrows(name: String) -> Bool {
   let whole = ["Dom", "Env", "Fs", "Db", "Log", "Trace", "Process", "Signal", "Test"]
   match name {
-    "RsaVerify" | "EcdsaVerify" | "RsaSign" | "Crc32Update" | "TermWrite" | "WriteBytes" | "ListenOn" | "HttpSend" | "HttpRange" | "HttpOpen" | "HttpBegin" | "HttpWrite" => true,
+    "RsaVerify" | "EcdsaVerify" | "RsaSign" | "Crc32Update" | "JsonValueEnd" | "TermWrite" | "WriteBytes" | "ListenOn" | "HttpSend" | "HttpRange" | "HttpOpen" | "HttpBegin" | "HttpWrite" => true,
     // (Not the host's: what the module itself knows.)
     "LogLevel" => false,
     // The page's host keeps what it is given, and gives it back.

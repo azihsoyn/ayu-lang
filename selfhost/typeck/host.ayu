@@ -93,6 +93,7 @@ fn reserved_fn(name: String) -> Option[String] {
     "rsa_sign" | "crypto_take" => Some("'rsa_sign' is the prelude's; call rsa_sign_sha256(key, message), which takes the key as a Secret[Bytes]"),
     "term_raw" | "term_read" | "term_take" | "term_size" | "term_write" => named("is the standard packages'; use std/term"),
     "crc32_update" => named("is the standard packages'; call std/gzip's crc32(data)"),
+    "json_value_end" => named("is std/json's; call json.parse or json.read"),
     "secure_bits" => named("is the prelude's; call secure_bytes(n), which gives a Secret[Bytes]"),
     "unique_now_ns" => named("is the prelude's; call Time.now_unique()"),
     "now_ns" => named("is the prelude's; call Time.now()"),

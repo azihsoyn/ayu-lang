@@ -157,6 +157,7 @@ dependencies = [
  "rustls",
  "sha2 0.10.9",
  "signal-hook",
+ "simdutf8",
  "tokio",
  "tokio-rustls",
  "wasm-encoder 0.263.0",

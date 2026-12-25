@@ -2342,18 +2342,37 @@ pub fn other_field(others: Array[String], name: String, b: Bytes, i: Int, depth:
       return None
     }
   }
-  let at = pass(b, i, depth)
+  let at = skip_value(b, i, depth)
   if at < 0 { None } else { Some(at) }
 }
 
+// `pass`, with a large object or array checked by the host: the reader
+// here checks up to `near()` bytes of it, and the host the whole of it, 64
+// bytes at a time with the processor's vectors (`json_value_end`, SPEC
+// §6.1). Only an end is taken from the host: where it refuses the value or
+// does not decide (a browser has no such host), `pass` checks it.
+fn skip_value(b: Bytes, i: Int, depth: Int) -> Int {
+  let at = pass(b, i, depth, i + near())
+  if at != -2 {
+    return at
+  }
+  let end = json_value_end(b, i, depth)
+  if i < end && end <= b.len() { end } else { pass(b, i, depth, b.len()) }
+}
+
+// How much of a skipped value `skip_value` checks here before it asks the
+// host: past it, the host's vectors are faster than a call is dear.
+fn near() -> Int = 128
+
 // The index after the value at `i`, checked as `element` checks it, with
-// nothing made; -1 where `element` would fail. (For the fields a derived
+// nothing made; -1 where `element` would fail, and -2 where an object or
+// array has a value that starts past `limit`. (For the fields a derived
 // type does not have: they are checked and left.) An object's names are
 // kept as where each starts and ends, and each sets one bit of 128, chosen
 // by its bytes: only a name whose bit is set already is compared with those
 // before it. An object with an escape in a name, or more than 1024 fields,
 // is read by `element`, which compares the names' text with a table.
-fn pass(b: Bytes, i: Int, depth: Int) -> Int {
+fn pass(b: Bytes, i: Int, depth: Int, limit: Int) -> Int {
   let c = byte(b, i)
   if c == 34 {
     return pass_string(b, i + 1)
@@ -2371,6 +2390,9 @@ fn pass(b: Bytes, i: Int, depth: Int) -> Int {
     var high = 0
     var names: Array[Int] = []
     while 0 <= j && j < b.len() {
+      if j > limit {
+        return -2
+      }
       if c == 123 {
         if byte(b, j) != 34 {
           return -1
@@ -2404,9 +2426,9 @@ fn pass(b: Bytes, i: Int, depth: Int) -> Int {
         }
         j = skip(b, k + 1)
       }
-      let v = pass(b, j, depth + 1)
+      let v = pass(b, j, depth + 1, limit)
       if v < 0 {
-        return -1
+        return v
       }
       let d = skip(b, v)
       let x = byte(b, d)

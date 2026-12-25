@@ -196,6 +196,11 @@ Bytes are checked to be UTF-8 by the algorithm of John Keiser and Daniel Lemire,
 [Validating UTF-8 In Less Than One Instruction Per Byte](https://arxiv.org/abs/2010.03090).
 White space is told sixteen bytes at a time the way
 [simdjson](https://github.com/simdjson/simdjson) does, by a table of each byte's low half.
+A large JSON value that a derived type skips is checked by the host with simdjson's first
+pass, from Geoff Langdale and Daniel Lemire,
+[Parsing Gigabytes of JSON per Second](https://arxiv.org/abs/1902.08318)
+(`src/runtime/jsonskip.rs`), and its UTF-8 by the
+[simdutf8](https://github.com/rusticstuff/simdutf8) crate (MIT or Apache-2.0).
 
 ## License
 

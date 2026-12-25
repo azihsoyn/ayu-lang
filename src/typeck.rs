@@ -427,6 +427,11 @@ pub enum Builtin {
     /// processor's CRC instructions where it has them. Pure (`ayu:crypto`);
     /// the prelude's and the standard packages' (std/gzip, std/zip).
     Crc32Update,
+    /// `json_value_end(text, at, depth)`: where the object or array at `at`
+    /// of a JSON text ends, `depth` deep, checked as std/json's `parse`
+    /// checks it, with the processor's vectors (`runtime/jsonskip.rs`); -1
+    /// if `parse` refuses it, -2 if not decided. Pure (`ayu:crypto`); std/json's.
+    JsonValueEnd,
 }
 
 /// The room first made for an error message from the host; a longer one
@@ -437,7 +442,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 107] = [
+    pub const ALL: [Builtin; 108] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -545,6 +550,7 @@ impl Builtin {
         Builtin::RsaSign,
         Builtin::CryptoTake,
         Builtin::Crc32Update,
+        Builtin::JsonValueEnd,
     ];
 
     /// The name of the Wasm import.
@@ -654,6 +660,7 @@ impl Builtin {
             Builtin::RsaSign => "rsa_sign",
             Builtin::CryptoTake => "crypto_take",
             Builtin::Crc32Update => "crc32_update",
+            Builtin::JsonValueEnd => "json_value_end",
         }
     }
 
@@ -747,6 +754,7 @@ impl Builtin {
                 | Builtin::EcdsaVerify
                 | Builtin::RsaSign
                 | Builtin::Crc32Update
+                | Builtin::JsonValueEnd
                 | Builtin::TermWrite
                 | Builtin::WriteBytes
                 | Builtin::ListenOn
@@ -984,6 +992,7 @@ impl Builtin {
             }
             Builtin::RsaSign => vec![Types::BYTES, Types::BYTES],
             Builtin::Crc32Update => vec![Types::INT, Types::BYTES, Types::INT, Types::INT],
+            Builtin::JsonValueEnd => vec![Types::BYTES, Types::INT, Types::INT],
             Builtin::CryptoTake | Builtin::DomTake => vec![Types::INT],
             Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
                 vec![Types::INT]
@@ -1084,7 +1093,8 @@ impl Builtin {
             | Builtin::HttpWrite
             | Builtin::HttpFinish
             | Builtin::RsaSign
-            | Builtin::Crc32Update => Types::INT,
+            | Builtin::Crc32Update
+            | Builtin::JsonValueEnd => Types::INT,
             Builtin::RsaVerify | Builtin::EcdsaVerify => Types::BOOL,
             Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake | Builtin::DomTake => {
                 Types::BYTES
@@ -1108,7 +1118,8 @@ impl Builtin {
             | Builtin::EcdsaVerify
             | Builtin::RsaSign
             | Builtin::CryptoTake
-            | Builtin::Crc32Update => None,
+            | Builtin::Crc32Update
+            | Builtin::JsonValueEnd => None,
             _ => Some(self.capability()),
         }
     }
@@ -10723,6 +10734,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             "'crc32_update' is the standard packages'; call std/gzip's crc32(data)",
+                        );
+                    }
+                    if b == Builtin::JsonValueEnd && self.decl.package != "std/json" {
+                        return self.err(
+                            span,
+                            "'json_value_end' is std/json's; call json.parse or json.read",
                         );
                     }
                     if b == Builtin::RandomSecure && !self.decl.prelude {

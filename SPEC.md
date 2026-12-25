@@ -2718,6 +2718,16 @@ Rules:
     (ARMv8 CRC32 or PMULL, x86 PCLMULQDQ): in Wasm, a loop over a table took half of
     what reading a gzip member takes. `ayu.js` computes it in JavaScript, and a host
     without it does not provide the import, as for any `ayu:crypto` function.
+  - Where a JSON value ends, which needs no capability either:
+    `json_value_end(text, at, depth) -> Int` is the index after the object or array at
+    `at` of `text`, `depth` deep, checked as std/json's `parse` checks it; -1 where
+    `parse` refuses it there, and -2 where it does not decide (a number with an exponent
+    or of 19 digits or more, a name with an escape, very many names). It is std/json's:
+    a field a derived type does not have is checked and left, and past its first 128
+    bytes the host checks the rest 64 bytes at a time with the processor's vectors
+    (simdjson's first pass). std/json takes only an end from it, and checks the value
+    itself otherwise, so what a program reads and the errors it gets are the same with
+    or without it. `ayu.js` answers -2.
   - `Db`: a database through a driver in the host, Postgres first, under `std/db`
     (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
@@ -2836,7 +2846,7 @@ dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_park dom_tak
 dom_unpark dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
 failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range
 fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk http_close
-http_finish http_open http_range http_send http_take http_write is_open listen listen_on
+http_finish http_open http_range http_send http_take http_write is_open json_value_end listen listen_on
 log_level log_write monotonic_ns now_ns port print process_run process_take random_bits
 read read_bytes rsa_sign rsa_verify_sha256 secure_bits set_deadline signal_cancel_on_stop
 signal_close signal_listen signal_next sleep stdin_read stdin_take stdio_is_terminal

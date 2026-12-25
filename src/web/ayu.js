@@ -970,6 +970,9 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           }
           return BigInt(sum >>> 0);
         },
+        // Where a JSON value that std/json skips ends: not decided here, so
+        // std/json checks it in Wasm, as it does without the host's vectors.
+        json_value_end: () => -2n,
         crypto_take: (buf, n) => {
           new Uint8Array(host.memory.buffer, buf, Math.min(n, left.length)).set(
             left.subarray(0, Math.min(n, left.length)),

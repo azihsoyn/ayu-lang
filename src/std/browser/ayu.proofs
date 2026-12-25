@@ -1,7 +1,7 @@
 # The checks of std/browser that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c18e0d45123050e3"
+hash = "a8bfecdebcb6abd5"
 prelude = [
   "Int.compare",
   "Int.hash",
@@ -137,6 +137,7 @@ proved = [
   { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
+  { fn = "std/browser:held_with", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:later", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:later", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/browser:lost", kind = "overflow", nth = 0, check = "+" },

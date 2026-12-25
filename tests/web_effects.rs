@@ -16,7 +16,7 @@ impl Search {
 
   fn typed(self, text: String) -> Search with Dom {
     browser.debounce(30, Search.load)
-    self.with_text(text)
+    self.with(text: text)
   }
 
   // Another operation of the same part waits on its own.
@@ -25,15 +25,15 @@ impl Search {
     self
   }
 
-  fn load(self) -> Search = self.with_asked(self.asked + "[${self.text}]")
-  fn keep(self) -> Search = self.with_said("kept ${self.text}")
+  fn load(self) -> Search = self.with(asked: self.asked + "[${self.text}]")
+  fn keep(self) -> Search = self.with(said: "kept ${self.text}")
 
   fn toast(self) -> Search with Dom {
     browser.after(20, Search.quiet)
-    self.with_said("saved")
+    self.with(said: "saved")
   }
 
-  fn quiet(self) -> Search = self.with_said("-")
+  fn quiet(self) -> Search = self.with(said: "-")
 
   fn view(self, id: String) -> html.Html[Search] =
     <section>
@@ -75,7 +75,7 @@ fn view(p: App) -> html.Html[App] =
   </main>
 
 fn opened(p: App, u: url.Url) -> App =
-  (if u.path() == "/gone" { p.with_b(None) } else { p }).with_at(u.path())
+  (if u.path() == "/gone" { p.with(b: None) } else { p }).with(at: u.path())
 
 pub fn main() -> browser.App[App] with Dom =
   browser.page_app(App { a: Search.new(), b: Some(Search.new()), at: "" }, view, opened)
@@ -211,11 +211,11 @@ struct Clock derives With { on: Bool, fast: Bool, ticks: Int, keys: String, size
 
 impl Clock {
   fn new() -> Clock = Clock { on: true, fast: false, ticks: 0, keys: "", size: "", news: "" }
-  fn tick(self) -> Clock = self.with_ticks(self.ticks + 1)
-  fn up(self) -> Clock = self.with_keys(self.keys + "u")
-  fn stop(self) -> Clock = self.with_on(false)
-  fn sized(self, w: Int, h: Int) -> Clock = self.with_size("${w}x${h}")
-  fn told(self, n: Int) -> Clock = self.with_news(self.news + "${n}")
+  fn tick(self) -> Clock = self.with(ticks: self.ticks + 1)
+  fn up(self) -> Clock = self.with(keys: self.keys + "u")
+  fn stop(self) -> Clock = self.with(on: false)
+  fn sized(self, w: Int, h: Int) -> Clock = self.with(size: "${w}x${h}")
+  fn told(self, n: Int) -> Clock = self.with(news: self.news + "${n}")
 
   fn view(self, id: String) -> html.Html[Clock] =
     <section>
@@ -225,7 +225,7 @@ impl Clock {
       ${if self.on { Some(browser.page_key("Escape", Clock.stop)) } else { None }}
       ${browser.window_size(Clock.sized)}
       ${browser.events(news(), (), Clock.told)}
-      <button id=${"fast-${id}"} onclick=${self.with_fast(true)}>fast</button>
+      <button id=${"fast-${id}"} onclick=${self.with(fast: true)}>fast</button>
     </section>
 }
 
@@ -237,7 +237,7 @@ fn view(p: App) -> html.Html[App] =
   <main>
     ${p.a.view("a")}
     ${second(p)}
-    <button id="close" onclick=${p.with_both(false)}>close</button>
+    <button id="close" onclick=${p.with(both: false)}>close</button>
   </main>
 
 pub fn main() -> browser.App[App] with Dom =

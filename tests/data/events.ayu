@@ -12,15 +12,15 @@ struct Bar derives With { width: Int, over: Int }
 impl Bar {
   fn to(self, e: html.PointerEvent) -> Bar =
     if e.pressed {
-      self.with_width(e.x)
+      self.with(width: e.x)
     } else {
-      self.with_over(e.x * 1000 + e.y)
+      self.with(over: e.x * 1000 + e.y)
     }
 
   fn view(self) -> html.Html[Bar] =
-    <div id="bar" onpointerdown=${fn(e) { to(e) }} onpointermove=${fn(e) { to(e) }} onpointerup=${fn(e) { with_width(width + e.y) }}>
+    <div id="bar" onpointerdown=${fn(e) { to(e) }} onpointermove=${fn(e) { to(e) }} onpointerup=${fn(e) { with(width: width + e.y) }}>
       <b>bar ${width} ${over}</b>
-      <button id="reset" onclick=${with_width(0)}>reset</button>
+      <button id="reset" onclick=${with(width: 0)}>reset</button>
     </div>
 }
 
@@ -33,27 +33,27 @@ impl Page {
 
   fn keyed(self, e: html.KeyEvent) -> Page =
     if e.key == "Enter" && e.ctrl && !e.repeat {
-      self.with_sent(self.sent.concat([self.text])).with_text("")
+      self.with(sent: self.sent.concat([self.text]), text: "")
     } else if e.key == "Escape" {
-      self.with_text("")
+      self.with(text: "")
     } else {
       self
     }
 
   fn ask(self, e: html.KeyEvent) -> Page with Dom {
     if e.key == "Enter" && e.shift {
-      browser.fetch(send(), http.Body(self.text), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with_asked(r.unwrap_or(-1)) })
+      browser.fetch(send(), http.Body(self.text), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with(asked: r.unwrap_or(-1)) })
     }
     self
   }
 
-  fn row(self, id: Int, said: String) -> Page = self.with_rows(self.rows.map(fn(r: Row) { if r.id == id { r.with_said(said) } else { r } }))
+  fn row(self, id: Int, said: String) -> Page = self.with(rows: self.rows.map(fn(r: Row) { if r.id == id { r.with(said: said) } else { r } }))
 
   fn view(self) -> html.Html[Page] =
     <main>
-      <input id="text" aria-label="Text" value=${text} oninput=${fn(s: String) { with_text(s) }} onkeydown=${fn(e) { keyed(e) }} ayu:prevent="ArrowDown Ctrl+K Ctrl++ ?" />
-      <input id="ask" aria-label="Ask" onkeydown=${fn(e) { ask(e) }} onkeyup=${fn(e) { with_up(e.key) }} />
-      <input id="menu" aria-label="Menu" onkeydown=${html.key("Escape", with_open(!open))} ayu:prevent=${if open { "Space" } else { "" }} />
+      <input id="text" aria-label="Text" value=${text} oninput=${fn(s: String) { with(text: s) }} onkeydown=${fn(e) { keyed(e) }} ayu:prevent="ArrowDown Ctrl+K Ctrl++ ?" />
+      <input id="ask" aria-label="Ask" onkeydown=${fn(e) { ask(e) }} onkeyup=${fn(e) { with(up: e.key) }} />
+      <input id="menu" aria-label="Menu" onkeydown=${html.key("Escape", with(open: !open))} ayu:prevent=${if open { "Space" } else { "" }} />
       $for r in rows key r.id {
         <button onkeydown=${fn(e) { row(r.id, "${e.key} ${e.alt} ${e.meta}") }} ayu:prevent="ArrowUp">row ${r.id} ${r.said}</button>
       }

@@ -15,11 +15,11 @@ struct Watch derives Eq, Show, With {
 }
 
 impl Watch {
-  fn start(self) -> Watch = self.with_running(true)
+  fn start(self) -> Watch = self.with(running: true)
 
-  fn stop(self) -> Watch = self.with_running(false)
+  fn stop(self) -> Watch = self.with(running: false)
 
-  fn tick(self) -> Watch = self.with_ticks(self.ticks + 1)
+  fn tick(self) -> Watch = self.with(ticks: self.ticks + 1)
 }
 
 // While it runs, a tick every 10 ms, and Escape stops it; stopped, Enter
@@ -87,9 +87,9 @@ struct Win derives Eq, Show, With {
 }
 
 impl Win {
-  fn sized(self, width: Int, _: Int) -> Win = self.with_width(width)
+  fn sized(self, width: Int, _: Int) -> Win = self.with(width: width)
 
-  fn pause(self) -> Win = self.with_paused(true)
+  fn pause(self) -> Win = self.with(paused: true)
 }
 
 fn view(w: Win) -> html.Html[Win] =

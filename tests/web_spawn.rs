@@ -86,22 +86,22 @@ fn busy() -> Result[String, http.Error] with Spawn, Clock {
 struct Page derives With { note: String, a: String, b: String }
 
 impl Page {
-  fn got_a(self, r: Result[String, http.Error]) -> Page = self.with_a(told(r))
-  fn got_b(self, r: Result[String, http.Error]) -> Page = self.with_b(told(r))
+  fn got_a(self, r: Result[String, http.Error]) -> Page = self.with(a: told(r))
+  fn got_b(self, r: Result[String, http.Error]) -> Page = self.with(b: told(r))
 
   fn go(self, job: fn() -> Result[String, http.Error] with Net, Spawn, Clock) -> Page with Dom {
     browser.run(job, Page.got_a)
-    self.with_a("waiting")
+    self.with(a: "waiting")
   }
 
   fn other(self) -> Page with Dom {
     browser.run(fn() { both("c", "d") }, Page.got_b)
-    self.with_b("waiting")
+    self.with(b: "waiting")
   }
 
   fn view(self) -> html.Html[Page] =
     <main>
-      <input id="note" value=${self.note} oninput=${fn(s: String) -> Page { self.with_note(s) }}/>
+      <input id="note" value=${self.note} oninput=${fn(s: String) -> Page { self.with(note: s) }}/>
       <button id="both" onclick=${self.go(fn() { both("a", "b") })}>both</button>
       <button id="quick" onclick=${self.go(fn() { quick("a", "b") })}>quick</button>
       <button id="again" onclick=${self.go(fn() { again("a") })}>again</button>

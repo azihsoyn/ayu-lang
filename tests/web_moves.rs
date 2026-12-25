@@ -16,10 +16,10 @@ fn of(ids: Array[Int]) -> Array[Row] = ids.map(fn(i: Int) -> Row { Row { id: i }
 
 fn view(p: Page) -> html.Html[Page] =
   <main>
-    <button id="turned" onclick=${p.with_rows(of([5, 4, 3, 2, 1]))}>a</button>
-    <button id="swapped" onclick=${p.with_rows(p.rows.set(1, p.rows.at(3)).set(3, p.rows.at(1)))}>b</button>
-    <button id="mixed" onclick=${p.with_rows(of([1, 7, 5, 2, 8]))}>c</button>
-    <button id="sorted" onclick=${p.with_rows(p.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }))}>d</button>
+    <button id="turned" onclick=${p.with(rows: of([5, 4, 3, 2, 1]))}>a</button>
+    <button id="swapped" onclick=${p.with(rows: p.rows.set(1, p.rows.at(3)).set(3, p.rows.at(1)))}>b</button>
+    <button id="mixed" onclick=${p.with(rows: of([1, 7, 5, 2, 8]))}>c</button>
+    <button id="sorted" onclick=${p.with(rows: p.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }))}>d</button>
     <ul>$for r in p.rows key r.id { <li>${r.id}</li> }</ul>
   </main>
 

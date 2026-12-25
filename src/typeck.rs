@@ -4950,7 +4950,7 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
             let inner = put_at(inner, rest, new, span);
             ex(ExprKind::Method(
                 Box::new(from),
-                format!("with_{f}"),
+                format!("?with_{f}"),
                 vec![inner],
             ))
         }
@@ -10393,7 +10393,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             // A part's next value that asks the server, put in its field:
             // the answer comes back there.
             ExprKind::Method(obj, method, args)
-                if method.starts_with("with_")
+                if method.starts_with("?with_")
                     && args.len() == 1
                     && !matches!(&args[0].kind, ExprKind::Call(n, _) if n == "std/html.asked_on")
                     && self.event_probe.is_none_or(|(d, _)| d < self.outer.len()) =>
@@ -10946,6 +10946,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.args(name, &[], args, span)?;
                     (TExprKind::TzData, Types::BYTES)
                 } else {
+                    if let Some(f) = name.strip_prefix("?with_") {
+                        return self.err(
+                            span,
+                            format!("`with(...)` alone is of `self`, in the markup of a type that `derives With`; elsewhere say what it is a copy of: `x.with({f}: ...)`"),
+                        );
+                    }
                     // The names before the time types (SPEC §4).
                     let renamed = match name.as_str() {
                         "sleep_ms" => Some("sleep(Duration.ms(n))"),
@@ -11511,7 +11517,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         self.expr(&then)
     }
 
-    /// `x.with_f(e)`, `e` asking the server (it calls something that needs
+    /// `x.with(f: e)`, `e` asking the server (it calls something that needs
     /// `Dom`): checked again as `{ let ?x = x; ?x.with_f(html.asked_on(?x,
     /// fn() { e }, fn(s) { Some(s.f) }, fn(s, c) { s.with_f(c) }, "f")) }`,
     /// so the answer comes back to the field.
@@ -11532,7 +11538,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         first?;
         self.closures.truncate(closures);
-        let field = method.strip_prefix("with_").unwrap_or(method).to_string();
+        let field = method.strip_prefix("?with_").unwrap_or(method).to_string();
         let ex = |kind| Expr { kind, span };
         let var = |n: &str| ex(ExprKind::Var(n.to_string()));
         let lambda = |params: &[&str], body: Expr| {
@@ -11743,7 +11749,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 return self.err(
                     span,
-                    format!("'{name}' comes back later to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with_field(x.field.load())`, or call it where a {t} is given"),
+                    format!("'{name}' comes back later to the {t} it gives: here, where a {r} is given, it has no way back. Put that {t} in its place, as in `x.with(field: x.field.load())`, or call it where a {t} is given"),
                 );
             }
         }

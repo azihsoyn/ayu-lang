@@ -49,12 +49,12 @@ impl Model {
   } else {
     let i = (self.edits * 7919) % self.rows.len()
     let r = self.rows.at(i)
-    self.with_rows(self.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 })).with_edits(self.edits + 1)
+    self.with(rows: self.rows.set(i, Row { id: r.id, name: r.name, cat: r.cat, value: (r.value + 5003) % 10000 }), edits: self.edits + 1)
   }
 
   fn add(self) -> Model {
     let n = self.rows.len()
-    self.with_rows(self.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }))
+    self.with(rows: self.rows.push(Row { id: n, name: "added row ${n}", cat: n % 10, value: (n * 37) % 10000 }))
   }
 }
 
@@ -91,7 +91,7 @@ fn view(m: Model) -> html.Html[Model] {
   let best: Array[Row] = top(hits)
   <div>
     <button id="load" onclick=${m.load()}>Load 100,000 rows</button>
-    <input id="q" oninput=${fn(q: String) { m.with_query(q) }} />
+    <input id="q" oninput=${fn(q: String) { m.with(query: q) }} />
     <button id="edit" onclick=${m.edit()}>Edit a row</button>
     <button id="add" onclick=${m.add()}>Add a row</button>
     <p id="count">${hits.len()} match</p>

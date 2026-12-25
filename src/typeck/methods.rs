@@ -611,6 +611,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 _ => {}
             }
         }
+        if let Some(why) = self.no_with(oty, method) {
+            return self.err(span, why);
+        }
         let n = self.name(oty);
         // The old name of `substring` and of `subbytes`: `slice` is kept
         // for a part of an array that is not copied.
@@ -672,6 +675,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         ))
     }
 
+    /// Why `x.with(f: ...)` changes nothing of a value of type `oty`, where
+    /// `method` is what that calls: `?with_f`. Or why there is no
+    /// `x.with_f(...)`, if `f` is a field that `with` would change.
+    fn no_with(&mut self, oty: Ty, method: &str) -> Option<String> {
+        let n = self.name(oty);
+        let fields: Vec<String> = match self.types.kind(oty) {
+            TyKind::Adt(a, _) => match &self.g.adts[*a].kind {
+                AdtKind::Struct { fields } => fields.iter().map(|(f, _)| f.clone()).collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        if let Some(f) = method.strip_prefix("with_") {
+            return fields
+                .iter()
+                .any(|x| x == f)
+                .then(|| format!("type {n} has no method '{method}'; write `x.with({f}: ...)`"));
+        }
+        let f = method.strip_prefix("?with_")?;
+        Some(if fields.is_empty() {
+            format!("`with({f}: ...)` changes a field of a struct, and {n} has none")
+        } else if fields.iter().any(|x| x == f) {
+            format!("`with({f}: ...)` needs `struct {n} derives With`")
+        } else {
+            format!(
+                "{n} has no field '{f}'; its fields are {}",
+                fields.join(", ")
+            )
+        })
+    }
+
     /// What a type has, for an error: `len(), find(s) and to_string()`.
     fn methods_of(&self, on: Receiver) -> String {
         let has: Vec<String> = method_list(self.g, self.types, on)
@@ -687,6 +721,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// The error for a type without methods of its own, with a hint.
     fn no_method(&mut self, oty: Ty, method: &str, span: Span) -> Result<TExpr, CompileError> {
+        if let Some(why) = self.no_with(oty, method) {
+            return self.err(span, why);
+        }
         let n = self.name(oty);
         // A `Secret` has no `Show` on purpose: a derived `Show` that calls a
         // field's `shown()` says why, as `"${secret}"` does.

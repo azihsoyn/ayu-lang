@@ -488,16 +488,19 @@ pub fn for_struct(
 ) -> Result<Vec<Item>, CompileError> {
     let mut items = struct_impls(s, packages)?;
     // `With`'s methods take the fields' types as the struct names them,
-    // which a re-parsed text could not (it does not see the file's imports).
+    // which a re-parsed text could not (it does not see the file's imports),
+    // and have names that only `x.with(field: ...)` calls them by.
     for item in &mut items {
         if let Item::Fn(f) = item
-            && let Some(o) = &f.owner
+            && let Some(o) = &mut f.owner
             && o.trait_name.is_none()
             && let Some(field) = o.method.strip_prefix("with_")
             && let Some(decl) = s.fields.iter().find(|d| d.name == field)
             && let Some(p) = f.params.get_mut(1)
         {
             p.ty = decl.ty.clone();
+            f.name = format!("{}.?with_{}", s.name, decl.name);
+            o.method = format!("?with_{}", decl.name);
         }
     }
     if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Database") {
@@ -800,7 +803,8 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
     if let Some((_, at)) = e.derives.iter().find(|(n, _)| n == "With") {
         return Err(CompileError::new(
             *at,
-            "`With` is derived for a struct, whose fields it replaces one at a time".to_string(),
+            "`With` is derived for a struct, whose fields `x.with(field: value)` changes"
+                .to_string(),
         ));
     }
     let command = args_enum(e)?;

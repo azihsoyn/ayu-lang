@@ -7,7 +7,7 @@
 ///   struct Counter derives With { n: Int }
 ///
 ///   impl Counter {
-///     fn add(self) -> Counter = self.with_n(self.n + 1)
+///     fn add(self) -> Counter = self.with(n: self.n + 1)
 ///
 ///     fn view(self) -> html.Html[Counter] =
 ///       <button onclick=${self.add()}>${self.n}</button>
@@ -406,11 +406,11 @@ impl[S: json.ToJson + json.FromJson] App[S] {
 ///   fn load(c: Counter) -> Counter with Dom {
 ///     browser.fetch(api.count(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter {
 ///       match r {
-///         Ok(n) => now.with_n(Loaded(n))
-///         Err(e) => now.with_n(Failed(e.message))
+///         Ok(n) => now.with(n: Loaded(n))
+///         Err(e) => now.with(n: Failed(e.message))
 ///       }
 ///     })
-///     c.with_n(Loading)
+///     c.with(n: Loading)
 ///   }
 ///
 /// A GET of an endpoint from the same place as one still waited for stands

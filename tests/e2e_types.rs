@@ -1172,32 +1172,64 @@ pub fn main() with Stdio {
         "cannot derive 'Clone'; what can be derived is Eq, Ord, Hash, Show, Json, FromJson, ToJson, Xml, FromXml, ToXml, Args, Route, Database, Table, Row and With"
     ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
-    // `With`: a copy with one field replaced, for any field's type, in a
+    // `With`: a copy with some fields replaced, for any field's type, in a
     // generic struct too; the types are the struct's own, imports and all.
     assert_eq!(
         printed(
-            "import \"std/json\" as j\nstruct B[T] derives With { a: T, p: (Int, String), c: j.Value, f: fn(T) -> T }\npub fn main() with Stdio {\n  let b = B { a: 1, p: (1, \"x\"), c: j.Int(1), f: fn(x: Int) -> Int { x } }\n  let c = b.with_a(2).with_p((3, \"y\")).with_c(j.String(\"v\")).with_f(fn(x: Int) -> Int { x * 10 })\n  let g = c.f\n  print(\"${c.a} ${c.p} ${j.write(c.c)} ${g(c.a)}\")\n}"
+            "import \"std/json\" as j\nstruct B[T] derives With { a: T, p: (Int, String), c: j.Value, f: fn(T) -> T }\npub fn main() with Stdio {\n  let b = B { a: 1, p: (1, \"x\"), c: j.Int(1), f: fn(x: Int) -> Int { x } }\n  let c = b.with(a: 2, p: (3, \"y\"), c: j.String(\"v\"), f: fn(x: Int) -> Int { x * 10 })\n  let g = c.f\n  print(\"${c.a} ${c.p} ${j.write(c.c)} ${g(c.a)}\")\n}"
         )
         .iter()
         .map(|v| v.to_string())
         .collect::<Vec<_>>(),
-        [r#"2 (3, "y") "v" 20"#]
-    );
-    assert!(
-        compile_err("enum E derives With { A }").contains(
-            "1:16: `With` is derived for a struct, whose fields it replaces one at a time"
-        )
-    );
-    // A `with_a` of the program's own is used in place of the derived one.
+        [r#"2 (3, "y") "v" 20"#]);
+    assert!(compile_err("enum E derives With { A }").contains(
+        "1:16: `With` is derived for a struct, whose fields `x.with(field: value)` changes"
+    ));
+    // A `with_a` of the program's own is a function as any other.
     assert_eq!(
         call(
-            "struct S derives With { a: Int, b: Int }\nimpl S { fn with_a(self, a: Int) -> S = S { a: a * 10, b: self.b } }\npub fn f() -> Int { let s = S { a: 1, b: 2 }.with_a(3).with_b(4)\n s.a + s.b }",
+            "struct S derives With { a: Int, b: Int }\nimpl S { fn with_a(self, a: Int) -> S = S { a: a * 10, b: self.b } }\npub fn f() -> Int { let s = S { a: 1, b: 2 }.with_a(3).with(b: 4)\n s.a + s.b }",
             "f",
             &[]
         ),
         Some(34)
     );
-    // So with `derives Table`: the program's `table` is used, and the derived
+    // Each value sees `x` as it was, and they are worked out as written.
+    assert_eq!(
+        printed(
+            "struct P derives With { a: Int, b: Int, c: Int }\nfn said(n: Int) -> Int with Stdio {\n  print(\"${n}\")\n  n\n}\npub fn main() with Stdio {\n  let p = P { a: 1, b: 2, c: 3 }\n  let q = p.with(b: said(p.a), a: said(p.b))\n  print(\"${q.a} ${q.b} ${q.c}, ${p.a} ${p.b}\")\n}"
+        )
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>(),
+        ["1", "2", "2 1 3, 1 2"]
+    );
+    for (call, says) in [
+        ("s.with(aa: 1)", "S has no field 'aa'; its fields are a, b"),
+        ("s.with(a: 1, a: 2)", "`a:` is given twice"),
+        (
+            "s.with(a: 1, 2)",
+            "`with` takes each value by the name of its field",
+        ),
+        ("s.with()", "`with()` changes nothing"),
+        ("s.with_a(1)", "write `x.with(a: ...)`"),
+        (
+            "s.with(b: T { a: 1 }.with(a: 2).a)",
+            "needs `struct T derives With`",
+        ),
+        ("s.with(b: 1.with(a: 2))", "Int has none"),
+        ("with(a: 1)", "alone is of `self`"),
+    ] {
+        let e = compile_err(&format!(
+            "struct S derives With {{ a: Int, b: Int }}\nstruct T {{ a: Int }}\nfn f(s: S) -> S = {call}"
+        ));
+        assert!(e.contains(says), "{call}: {e}");
+    }
+    assert!(
+        compile_err("struct S { a: Int }\nimpl S { fn with(self, *, a: Int) -> S = S { a: a } }")
+            .contains("name this function something else")
+    );
+    // With `derives Table`, the program's `table` is used, and the derived
     // `as`, which does not call it, still works.
     assert_eq!(
         printed(
@@ -1215,7 +1247,7 @@ pub fn main() with Stdio {
     );
     // The value given has the field's type.
     assert!(
-        compile_err("struct S derives With { a: Int }\nfn f(s: S) -> S = s.with_a(\"x\")")
+        compile_err("struct S derives With { a: Int }\nfn f(s: S) -> S = s.with(a: \"x\")")
             .contains("type mismatch: expected Int, found String")
     );
     assert!(

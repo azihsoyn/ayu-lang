@@ -49,8 +49,13 @@ fn with_field_type(item: Item, fields: List[Field]) -> Item = match item {
             let (i, p) = ip
             if i == 1 { Param { name: p.name, ty: field.ty, span: p.span, labelled: p.labelled } } else { p }
           })
+          // Only `x.with(field: ...)` calls it by this name.
+          let own = Owner {
+            self_ty: o.self_ty, trait_name: o.trait_name, method: "?${o.method}", has_self: o.has_self,
+            required: o.required, impl_span: o.impl_span, public: o.public, derived: o.derived,
+          }
           FnItem(FnDecl {
-            name: f.name, generics: f.generics, bounds: f.bounds, owner: f.owner, effect_params: f.effect_params,
+            name: "${f.name.substring(0, f.name.len() - o.method.len())}?${o.method}", generics: f.generics, bounds: f.bounds, owner: Some(own), effect_params: f.effect_params,
             public: f.public, package: f.package, params: params, ret: f.ret, effects: f.effects,
             contracts: f.contracts, test_name: f.test_name, cases: f.cases, attrs: f.attrs, body: f.body, span: f.span,
           })
@@ -187,7 +192,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
     no_table(v.attrs)?
   }
   match d.derives.find(fn(n: Name) -> Bool { n.text == "With" }) {
-    Some(n) => return fail(n.span, "`With` is derived for a struct, whose fields it replaces one at a time")
+    Some(n) => return fail(n.span, "`With` is derived for a struct, whose fields `x.with(field: value)` changes")
     None => {}
   }
   let command = args_enum(d)?

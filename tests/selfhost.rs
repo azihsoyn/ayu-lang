@@ -1178,6 +1178,13 @@ fn declarations_agree_on_edge_cases() {
         // A function the program writes in place of one a `derives` would;
         // a trait's methods are not given way.
         "struct S derives With { a: Int, b: Int }\nimpl S { fn with_a(self, n: String) -> S = self }",
+        "struct S derives With { a: Int, b: Int }\nfn f(s: S) -> S = s.with(b: s.a, a: s.b)",
+        "struct S derives With { a: Int }\nfn f(s: S) -> S = s.with(b: 1)",
+        "struct S derives With { a: Int }\nfn f(s: S) -> S = s.with_a(1)",
+        "struct S derives With { a: Int }\nfn f(s: S) -> S = s.with(a: \"x\")",
+        "struct S { a: Int }\nfn f(s: S) -> S = s.with(a: 1)",
+        "fn f(n: Int) -> Int = n.with(a: 1)",
+        "fn f() -> Int = with(a: 1)",
         "import \"std/db\"\n@table(\"orders\")\nstruct O derives Table, Row { id: Int }\nimpl O { fn table() -> Int = 7 }",
         "import \"std/db\"\nstruct B derives Row { id: Int }\nimpl B { fn as(n: Int) -> Int = n }",
         "struct S derives Show { a: Int }\nimpl Show for S { fn to_string(self) -> String = \"s\" }",
@@ -2009,7 +2016,7 @@ fn both(p: Part, n: Int) -> (Part, Int) with Dom {
   browser.after(3, fn(now: (Part, Int)) -> (Part, Int) { now })
   (p, n)
 }
-fn f(p: Page) -> Page with Dom = p.with_step(next(p.step))"##,
+fn f(p: Page) -> Page with Dom = p.with(step: next(p.step))"##,
         r##"import "std/browser"
 enum Step { First, Second }
 struct Part derives With { n: Int }
@@ -2024,7 +2031,7 @@ fn both(p: Part, n: Int) -> (Part, Int) with Dom {
 }
 fn f(p: Page) -> Page with Dom {
   let s = next(p.step)
-  p.with_step(s)
+  p.with(step: s)
 }"##,
         r##"import "std/browser"
 enum Step { First, Second }
@@ -2040,7 +2047,7 @@ fn both(p: Part, n: Int) -> (Part, Int) with Dom {
 }
 fn f(p: Page) -> Page with Dom {
   let (part, n) = both(p.part, p.n)
-  p.with_part(part).with_n(n)
+  p.with(part: part, n: n)
 }"##,
         r##"import "std/browser"
 enum Step { First, Second }
@@ -2078,30 +2085,30 @@ fn f() -> Int with Dom {
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { ${r.view()} }</ul>"##,
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { <li>${r.mark.view()}${match r.mode { Marked(m) => m.view(), Shown => html.text("") }}</li> }</ul>"##,
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] {
@@ -2112,40 +2119,40 @@ fn view(t: Table) -> html.Html[Table] {
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { groups: Array[Group] }
 fn view(t: Table) -> html.Html[Table] = <div>$for g in t.groups key g.id { <ul>$for r in g.rows key r.id { <li>${r.view()}</li> }</ul> }</div>"##,
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows { ${r.view()} }</ul>"##,
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows.map(fn(r: Row) -> Row { r }) key r.id { ${r.view()} }</ul>"##,
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: Array[Row] }
 fn view(t: Table) -> html.Html[Table] {
@@ -2156,10 +2163,10 @@ fn view(t: Table) -> html.Html[Table] {
         r##"import "std/browser"
 import "std/html"
 struct Mark derives With { on: Bool }
-impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with_on(true)}>m</button> }
+impl Mark { fn view(self) -> html.Html[Mark] = <button onclick=${self.with(on: true)}>m</button> }
 enum Mode { Shown, Marked(Mark) }
 struct Row derives With { id: Int, mark: Mark, mode: Mode, marks: Array[Mark] }
-impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with_id(1)}>r</button></b> }
+impl Row { fn view(self) -> html.Html[Row] = <b><button onclick=${self.with(id: 1)}>r</button></b> }
 struct Group derives With { id: String, rows: Array[Row] }
 struct Table derives With { rows: List[Row] }
 fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { ${r.view()} }</ul>"##,

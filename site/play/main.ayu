@@ -82,7 +82,7 @@ impl Page {
 
   fn copy(self) -> Page with Dom {
     browser.to_js(CopyLink)
-    self.with_said("")
+    self.with(said: "")
   }
 
   fn heard(self, from: FromPage) -> Page with Dom {
@@ -103,11 +103,11 @@ impl Page {
       }
       Edited(source) => {
         browser.to_js(Address(hash: link(source)))
-        return self.with_said("")
+        return self.with(said: "")
       }
       Examples(examples) => {
         browser.to_js(Offer(names: examples.map(fn(e: Example) -> String { e.name })))
-        return self.with_examples(examples)
+        return self.with(examples: examples)
       }
       Picked(index: i) => match self.examples.get(i) {
         Some(e) => {
@@ -116,7 +116,7 @@ impl Page {
         }
         None => {}
       }
-      Copied(ok) => return self.with_said(if ok { "link copied" } else { "the link is in the address bar" })
+      Copied(ok) => return self.with(said: if ok { "link copied" } else { "the link is in the address bar" })
     }
     self
   }

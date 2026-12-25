@@ -120,45 +120,43 @@ impl Board {
 
   fn heard(self, from: FromPage) -> Board with Dom = match from {
     Index(files) => match files.get(0) {
-      Some(newest) => self.with_files(files).open(newest.file)
-      None => self.with_problem("Nothing has been measured yet.")
+      Some(newest) => self.with(files: files).open(newest.file)
+      None => self.with(problem: "Nothing has been measured yet.")
     }
     // One asked for before another was picked comes too late.
     Measured(file, report) => if file == self.file { shown(self, report) } else { self }
-    Unread(file) => if file == self.file { self.with_problem("The measurement could not be read.") } else { self }
+    Unread(file) => if file == self.file { self.with(problem: "The measurement could not be read.") } else { self }
   }
 
   fn open(self, file: String) -> Board with Dom {
     browser.to_js(Fetch(file))
-    self.with_file(file)
+    self.with(file: file)
   }
 
   fn pick(self, file: String) -> Board with Dom = if file == self.file { self } else { self.open(file) }
 
   fn toggle(self, id: String) -> Board =
-    self.with_hidden(
-      if self.hidden.contains(id) { self.hidden.filter(fn(h: String) -> Bool { h != id }) } else { self.hidden.push(id) }
-    )
+    self.with(hidden: if self.hidden.contains(id) { self.hidden.filter(fn(h: String) -> Bool { h != id }) } else { self.hidden.push(id) })
 
-  fn put_left(self, id: String) -> Board = if id == self.right { self.swap() } else { self.with_left(id) }
+  fn put_left(self, id: String) -> Board = if id == self.right { self.swap() } else { self.with(left: id) }
 
-  fn put_right(self, id: String) -> Board = if id == self.left { self.swap() } else { self.with_right(id) }
+  fn put_right(self, id: String) -> Board = if id == self.left { self.swap() } else { self.with(right: id) }
 
-  fn swap(self) -> Board = self.with_left(self.right).with_right(self.left)
+  fn swap(self) -> Board = self.with(left: self.right, right: self.left)
 }
 
 // `report` on the board. The two compared stay as they were where it has both,
 // and are the first two measured where it does not.
 fn shown(b: Board, report: Report) -> Board {
   if report.format != 1 {
-    return b.with_problem("This measurement is in a newer format than the page reads.")
+    return b.with(problem: "This measurement is in a newer format than the page reads.")
   }
   let ids = measured(report).map(fn(e: Entrant) -> String { e.id })
-  let b = b.with_report(Some(report)).with_problem("")
+  let b = b.with(report: Some(report), problem: "")
   if ids.contains(b.left) && ids.contains(b.right) {
     b
   } else {
-    b.with_left(ids.get(0).unwrap_or("")).with_right(ids.get(1).unwrap_or(""))
+    b.with(left: ids.get(0).unwrap_or(""), right: ids.get(1).unwrap_or(""))
   }
 }
 
@@ -257,10 +255,10 @@ pub fn view(b: Board) -> html.Html[Board] =
   </div>
 
 fn tab(b: Board, look: Look, name: String) -> html.Html[Board] =
-  <button type="button" aria-pressed=${if b.look == look { "true" } else { "false" }} onclick=${b.with_look(look)}>${name}</button>
+  <button type="button" aria-pressed=${if b.look == look { "true" } else { "false" }} onclick=${b.with(look: look)}>${name}</button>
 
 fn unit_tab(b: Board, timed: Bool, name: String) -> html.Html[Board] =
-  <button type="button" aria-pressed=${if b.timed == timed { "true" } else { "false" }} onclick=${b.with_timed(timed)}>${name}</button>
+  <button type="button" aria-pressed=${if b.timed == timed { "true" } else { "false" }} onclick=${b.with(timed: timed)}>${name}</button>
 
 fn controls(b: Board, r: Report) -> html.Html[Board] =
   <div class="ayu-bench-controls">
@@ -530,19 +528,19 @@ test "a list with nothing in it is said" with Dom {
 
 test "one that comes after another was picked is not shown" with Dom {
   let page = opened().act(fn(b) { b.pick("old.json") })
-  let late = hears(page, Measured(file: "new.json", report: sample().with_date("late")))
+  let late = hears(page, Measured(file: "new.json", report: sample().with(date: "late")))
   assert_eq(late.value().report.map(fn(r: Report) -> String { r.date }), Some("2026-01-02"))
 }
 
 test "a newer format is refused, not misread" with Dom {
-  let page = hears(opened(), Measured(file: "new.json", report: sample().with_format(2)))
+  let page = hears(opened(), Measured(file: "new.json", report: sample().with(format: 2)))
   assert(page.value().problem != "")
 }
 
 test "megabytes a second, and milliseconds where there is no text" {
   let m = measure("one", [])
   assert_eq(amount(m, 1000000.0), 2000.0)
-  assert_eq(amount(m.with_bytes(None), 2500000.0), 2.5)
+  assert_eq(amount(m.with(bytes: None), 2500000.0), 2.5)
 }
 
 test "the table in milliseconds, as README has them" with Dom {
@@ -559,7 +557,7 @@ test "the fastest is in bold, and so is one within 5% of it, as in README" {
 
 test "without text there is no choice of unit, and the table is in milliseconds" with Dom {
   let r = sample()
-  let r = r.with_benchmarks(r.benchmarks.map(fn(m: Benchmark) -> Benchmark { m.with_bytes(None) }))
+  let r = r.with(benchmarks: r.benchmarks.map(fn(m: Benchmark) -> Benchmark { m.with(bytes: None) }))
   let page = showing(r).click("Table").html()
   assert(!page.contains("MB/s"))
   assert(page.contains("ms, less is better"))
@@ -597,7 +595,7 @@ test "hiding an entrant gives the others the whole length" with Dom {
 test "a heading for each group, and none where there is one" with Dom {
   assert(!opened().html().contains("Reading"))
   let r = sample()
-  let r = r.with_benchmarks(r.benchmarks.push(measure("five", [timed("a", 1000000.0)]).with_group("write")))
+  let r = r.with(benchmarks: r.benchmarks.push(measure("five", [timed("a", 1000000.0)]).with(group: "write")))
   let page = showing(r).html()
   assert(page.contains("<h2>Reading</h2>"))
   assert(page.contains("<h2>Writing</h2>"))

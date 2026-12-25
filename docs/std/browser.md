@@ -14,7 +14,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self) -> Counter = self.with_n(self.n + 1)
+  fn add(self) -> Counter = self.with(n: self.n + 1)
 
   fn view(self) -> html.Html[Counter] =
     <button onclick=${self.add()}>${self.n}</button>
@@ -541,11 +541,11 @@ is dropped.
 fn load(c: Counter) -> Counter with Dom {
   browser.fetch(api.count(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter {
     match r {
-      Ok(n) => now.with_n(Loaded(n))
-      Err(e) => now.with_n(Failed(e.message))
+      Ok(n) => now.with(n: Loaded(n))
+      Err(e) => now.with(n: Failed(e.message))
     }
   })
-  c.with_n(Loading)
+  c.with(n: Loading)
 }
 ```
 

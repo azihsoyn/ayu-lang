@@ -1293,12 +1293,12 @@ struct M derives Eq, Show, Json, With {{
 impl M {{
   fn up(self) -> M with Dom {{
     {up}
-    self.with_n(self.n + 1)
+    self.with(n: self.n + 1)
   }}
 
-  fn tick(self) -> M = self.with_n(self.n + 2)
+  fn tick(self) -> M = self.with(n: self.n + 2)
 
-  fn got(self, k: Int) -> M = self.with_n(k)
+  fn got(self, k: Int) -> M = self.with(n: k)
 }}
 
 {extra}
@@ -1519,7 +1519,7 @@ impl Shelf {
 
 fn named(items: Array[Item]) -> String = items.map(fn(i: Item) -> String { i.name }).join(", ")
 
-struct Home {
+struct Home derives With {
   first: Shelf
   second: Option[Shelf]
   more: Array[Shelf]
@@ -1659,7 +1659,7 @@ impl App {
     }
 
   fn more(self) -> App = match self.pane {
-    Rows(rows: xs) => self.with_pane(Rows(rows: xs.push(self.n + xs.len())))
+    Rows(rows: xs) => self.with(pane: Rows(rows: xs.push(self.n + xs.len())))
     _ => self.next()
   }
 
@@ -2081,9 +2081,9 @@ struct Dialog derives With { is_open: Bool }
 impl Dialog {
   fn new() -> Dialog = Dialog { is_open: false }
 
-  fn open(self) -> Dialog = self.with_is_open(true)
+  fn open(self) -> Dialog = self.with(is_open: true)
 
-  fn close(self) -> Dialog = self.with_is_open(false)
+  fn close(self) -> Dialog = self.with(is_open: false)
 
   fn view(self, title: String) -> html.Html[Dialog] =
     <div>
@@ -2121,12 +2121,12 @@ struct Page derives With {
 }
 
 fn added(p: Page) -> Page =
-  p.with_rows(p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }])).with_next(p.next + 1)
+  p.with(rows: p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }]), next: p.next + 1)
 
-fn dropped(p: Page, id: Int) -> Page = p.with_rows(p.rows.filter(fn(r: Row) { r.id != id }))
+fn dropped(p: Page, id: Int) -> Page = p.with(rows: p.rows.filter(fn(r: Row) { r.id != id }))
 
 fn flipped(p: Page, id: Int) -> Page =
-  p.with_rows(p.rows.map(fn(r: Row) { if r.id == id { r.with_done(!r.done) } else { r } }))
+  p.with(rows: p.rows.map(fn(r: Row) { if r.id == id { r.with(done: !r.done) } else { r } }))
 
 fn row(p: Page, r: Row) -> html.Html[Page] =
   <li>
@@ -2140,7 +2140,7 @@ fn tab(p: Page) -> html.Html[Page] = match p.tab {
   Rows => <ul>$for r in p.rows key r.id {${row(p, r)}}</ul>
   Draft(text) =>
     <p>
-      <input value=${text} oninput=${fn(s: String) -> Page { p.with_tab(Draft(s)) }}/>
+      <input value=${text} oninput=${fn(s: String) -> Page { p.with(tab: Draft(s)) }}/>
       <span>${text.len()}</span>
     </p>
   Empty => <p>nothing</p>
@@ -2149,12 +2149,12 @@ fn tab(p: Page) -> html.Html[Page] = match p.tab {
 fn view(p: Page) -> html.Html[Page] =
   <div>
     <button onclick=${added(p)}>add</button>
-    <button onclick=${p.with_tab(Rows)}>rows</button>
-    <button onclick=${p.with_tab(Draft(""))}>draft</button>
-    <button onclick=${p.with_tab(Empty)}>empty</button>
+    <button onclick=${p.with(tab: Rows)}>rows</button>
+    <button onclick=${p.with(tab: Draft(""))}>draft</button>
+    <button onclick=${p.with(tab: Empty)}>empty</button>
     <p>${p.rows.len()} rows, next ${p.next}</p>
     ${p.confirm.view("Throw away?")}
-    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with_next(n + 1)}>${n} is even</button> })}
+    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with(next: n + 1)}>${n} is even</button> })}
     ${tab(p)}
   </div>
 

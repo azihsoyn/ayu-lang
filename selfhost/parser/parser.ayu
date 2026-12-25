@@ -1382,6 +1382,9 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     }
   }
   j = expect(c, j, ")", "')'")?
+  if name == "with" && (params.all(fn(p: Param) -> Bool { p.name == "self" }) || params.any(fn(p: Param) -> Bool { p.labelled })) {
+    return fail(span(c, i), "`x.with(field: value)` changes the fields of a struct that `derives With`: name this function something else, or give it parameters without labels alone")
+  }
   var ret: Option[TypeExpr] = None
   if punct(c, j, "->") {
     let (r, k) = ty(c, j + 1)?
@@ -2496,7 +2499,11 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
         if punct(c, j, "(") {
           let (args, k2) = call_args(c, j)?
           tall = link(tall, e, args, s)?
-          e = Expr { kind: EMethod(e, field, args), span: s }
+          e = if field == "with" && (args.is_empty() || args.any(fn(a: Expr) -> Bool { label_of(a).is_some() })) {
+            fields_changed(Some(e), args, s)?
+          } else {
+            Expr { kind: EMethod(e, field, args), span: s }
+          }
           j = k2
         } else {
           tall = link(tall, e, Nil, s)?
@@ -2626,6 +2633,11 @@ fn keyword_expr(c: Cx, i: Int, k: String, ns: Bool) -> Result[(Expr, Int), Parse
   let s = span(c, i)
   let done = fn(kind: ExprKind, j: Int) -> Result[(Expr, Int), ParseError] { Ok((Expr { kind: kind, span: s }, j)) }
   match k {
+    // `with(open: false)`, in markup: of `self`.
+    "with" if punct(c, i + 1, "(") => {
+      let (args, j) = call_args(c, i + 1)?
+      Ok((fields_changed(None, args, s)?, j))
+    },
     "true" => done(EBool(true), i + 1),
     "false" => done(EBool(false), i + 1),
     "fn" => {
@@ -3112,6 +3124,35 @@ fn call_shape(callee: String, params: List[(String, Bool)]) -> String {
     }
   })
   "${callee}(${shown.join(", ")})"
+}
+
+// `x.with(a: 1, b: 2)`, which is `x.?with_a(1).?with_b(2)`, of the methods
+// `derives With` writes and only this names: `x` is worked out once, and no
+// value sees another's change. Without `x`, in markup, `?with_a(1)` is
+// `self`'s.
+fn fields_changed(of: Option[Expr], args: List[Expr], s: Span) -> Result[Expr, ParseError] {
+  var e = of
+  var given: Map[String, Bool] = Map.new()
+  for arg in args {
+    match arg.kind {
+      ELabelled(field, value) => {
+        if given.get(field).is_some() {
+          return fail(arg.span, "`${field}:` is given twice")
+        }
+        given = given.insert(field, true)
+        let kind = match e {
+          Some(x) => EMethod(x, "?with_${field}", Cons(value, Nil)),
+          None => ECall("?with_${field}", Cons(value, Nil)),
+        }
+        e = Some(Expr { kind: kind, span: arg.span })
+      },
+      _ => return fail(arg.span, "`with` takes each value by the name of its field, as in `with(n: 1)`"),
+    }
+  }
+  match e {
+    Some(x) if !args.is_empty() => Ok(x),
+    _ => fail(s, "`with()` changes nothing: name the fields that change, as in `with(n: 1)`"),
+  }
 }
 
 // How many single-byte edits make `a` into `b` (names are ASCII).

@@ -29,11 +29,11 @@ struct Counter derives With {
 }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_count(self.count + by)
+  fn add(self, by: Int) -> Counter = self.with(count: self.count + by)
 
-  fn reset(self) -> Counter = self.with_count(0)
+  fn reset(self) -> Counter = self.with(count: 0)
 
-  fn named(self, text: String) -> Counter = self.with_name(text)
+  fn named(self, text: String) -> Counter = self.with(name: text)
 
   fn greeting(self) -> String = {
     let name = self.name.trim()

@@ -1217,21 +1217,36 @@ fn range_join(a: Option[(Int, Int)], b: Option[(Int, Int)]) -> Option[(Int, Int)
   (None, y) => y,
 }
 
+// What an address in the sites `from` to before `to` listens to.
+struct Try { from: Int, to: Int, then: parser.Expr }
+
+fn choice_code(c: parser.Expr, then: parser.Expr, other: parser.Expr) -> parser.Expr = q("if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}", [c, then, other])
+
+// The one of `tries` whose sites `segs` begins with. They are in order: many
+// are halved, as one `else` for each would nest as deep as an element has
+// children.
+fn one_of(tries: Array[Try], segs: parser.Expr) -> parser.Expr {
+  let among = fn(from: Int, to: Int) -> parser.Expr { q("browser.g_among(ayu_hole(0), ${from}, ${to})", [segs]) }
+  if tries.len() > 8 {
+    let half = tries.len() / 2
+    let a = tries.slice(0, half).to_array()
+    let b = tries.slice(half, tries.len()).to_array()
+    return choice_code(among(a.at(0).from, b.at(0).from), one_of(a, segs), one_of(b, segs))
+  }
+  tries.reverse().fold(q("html.Text(\"\")", []), fn(other: parser.Expr, t: Try) -> parser.Expr { choice_code(among(t.from, t.to), t.then, other) })
+}
+
 fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
   let none = fn() -> parser.Expr { q("html.Text(\"\")", []) }
   match n {
     NElement(el) => {
-      var tries: Array[(String, parser.Expr)] = []
-      if !el.events.is_empty() {
-        let attrs = at(parser.EList(el.events.map(fn(e: (String, parser.Expr)) -> parser.Expr { e.1 })), segs.span)
-        tries = tries.push(("browser.g_here(ayu_hole(0), \"${el.site}\")", q("html.element(\"a\", ayu_hole(0), [])", [attrs])))
-      }
+      var tries: Array[Try] = []
       match el.kids {
         KSome(ks) => {
           for k in ks {
             match range_of(k) {
               Some((from, to)) => {
-                tries = tries.push(("browser.g_among(ayu_hole(0), ${from}, ${to})", said(g, k, segs, place)))
+                tries = tries.push(Try { from: from, to: to, then: said(g, k, segs, place) })
               },
               None => {},
             }
@@ -1268,13 +1283,16 @@ fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
                 _ => x,
               }
             })
-            tries = tries.push(("browser.g_among(ayu_hole(0), ${r.site}, ${r.site + 1})", named))
+            tries = tries.push(Try { from: r.site, to: r.site + 1, then: named })
           }
         },
       }
-      tries.reverse().fold(none(), fn(other: parser.Expr, t: (String, parser.Expr)) -> parser.Expr {
-        q("if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}", [q(t.0, [segs]), t.1, other])
-      })
+      let among = one_of(tries, segs)
+      if el.events.is_empty() {
+        return among
+      }
+      let attrs = at(parser.EList(el.events.map(fn(e: (String, parser.Expr)) -> parser.Expr { e.1 })), segs.span)
+      choice_code(q("browser.g_here(ayu_hole(0), \"${el.site}\")", [segs]), q("html.element(\"a\", ayu_hole(0), [])", [attrs]), among)
     },
     NNothing => none(),
     NText(_) => none(),

@@ -491,6 +491,72 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, fol
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An element of 2,000 children that listen: the compiler's stack holds, and
+/// each of them is found.
+#[test]
+fn an_element_of_many_children_is_built() {
+    let dir = dir("many");
+    let (app, out) = (dir.join("app.ayu"), dir.join("web"));
+    let buttons: String = (0..2000)
+        .map(|i| format!("<button onclick=${{with_n({i})}}>x</button>"))
+        .collect();
+    std::fs::write(
+        &app,
+        format!(
+            r#"
+import "std/browser"
+import "std/html"
+struct Page derives With {{ n: Int }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main><p>${{n}}</p>{buttons}</main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: -1 }}, Page.view, fn(p, _u) {{ p }})
+"#
+        ),
+    )
+    .unwrap();
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{}", &err[..err.len().min(600)]);
+    assert!(out.join("updates.json").exists(), "{err}");
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), null);
+let wrong = 0;
+for (let i = 0; i < 2000; i += i < 20 || i > 1980 ? 1 : 97) {
+  app.dispatch(i);
+  if (!app.html().includes(`>${i}</p>`)) wrong++;
+}
+app.dispatch(1999);
+console.log(wrong, app.html().includes(">1999</p>"));
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+    let run = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "0 true",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Neither typing beside a part nor a change to one of the rows in it draws
 /// all that is in the part again.
 #[test]

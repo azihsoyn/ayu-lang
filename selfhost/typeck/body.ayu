@@ -1512,18 +1512,27 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
     (Err(open), None) => return Err(open),
     _ => {},
   }
+  // What the bounds decide once the literals' types are known is kept, as
+  // `FnChecker::check` keeps it: `pick(0.5)`, of `fn pick[A: Arg[V],
+  // V](a: A)`, decides `V` only now.
+  var after = done.vars
   for c in done.bounded {
-    let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(done.vars, t)) })
-    match bound_fits(fx, done.vars, c.callee, targs).1 {
-      Some(u) => return unmet_error(fx, done.vars, c, u),
+    let before = after
+    let known = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(before, t)) })
+    let (now, unmet, _) = bound_fits(fx, before, c.callee, known)
+    match unmet {
+      Some(u) => return unmet_error(fx, now, c, u),
       None => {},
     }
+    after = now
+    let targs = c.targs.map(fn(t: Ty) -> Ty { float_if_open(settled(now, t)) })
     check_bounds(fx, c.callee, targs, c.span)?
     // (An instance's calls are those of the function it is made of.)
     if instance.is_none() {
-      check_inside(fx, done.vars, c, targs)?
+      check_inside(fx, now, c, targs)?
     }
   }
+  let done = with_vars(done, after)
   let locals = done.locals.map(fn(t: Ty) -> Ty { with_effects(settled(done.vars, t), shown_open) })
   // What the prelude ensures is trusted, and no part of the function.
   let trees = Cons(body, cat(contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 }), done.cx.closures.to_list().map(fn(c: Closure) -> TExpr { c.body })))

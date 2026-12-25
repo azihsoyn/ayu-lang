@@ -48,7 +48,7 @@ impl Item {
   fn save(self) -> Item with Dom {
     let name = self.name
     browser.run(fn() -> Result[String, http.Error] with Net { upload(name) }, Item.saved)
-    self.with_said("saving")
+    self.with(said: "saving")
   }
 
   fn odd(self) -> Item with Dom {
@@ -57,8 +57,8 @@ impl Item {
   }
 
   fn saved(self, r: Result[String, http.Error]) -> Item = match r {
-    Ok(x) => self.with_said("saved ${x}")
-    Err(e) => self.with_said("failed ${e.message}")
+    Ok(x) => self.with(said: "saved ${x}")
+    Err(e) => self.with(said: "failed ${e.message}")
   }
 
   // An answer that asks again.
@@ -67,19 +67,19 @@ impl Item {
     browser.run(fn() -> Result[String, http.Error] with Net { upload(name) }, fn(now: Item, r: Result[String, http.Error]) -> Item with Dom {
       now.saved(r).save()
     })
-    self.with_said("first")
+    self.with(said: "first")
   }
 
   // A file picked, whose name and bytes a job reads.
   fn picked(self, f: html.File) -> Item with Dom {
     browser.run(fn() -> Result[String, http.Error] with Net { upload("${f.name} ${f.mime} ${f.bytes.len()}") }, Item.saved)
-    self.with_said("sending ${f.name}")
+    self.with(said: "sending ${f.name}")
   }
 
   fn view(self) -> html.Html[Item] =
     <section>
       <input id=${"file-${self.name}"} type="file" ayu:onfile=${fn(f: html.File) -> Item { self.picked(f) }}/>
-      <input id=${"note-${self.name}"} value=${self.note} oninput=${fn(s: String) -> Item { self.with_note(s) }}/>
+      <input id=${"note-${self.name}"} value=${self.note} oninput=${fn(s: String) -> Item { self.with(note: s) }}/>
       <button id=${"save-${self.name}"} onclick=${self.save()}>save</button>
       <button id=${"twice-${self.name}"} onclick=${self.twice()}>twice</button>
       <button id=${"odd-${self.name}"} onclick=${self.odd()}>odd</button>
@@ -101,7 +101,7 @@ fn view(p: App) -> html.Html[App] =
   </main>
 
 fn opened(p: App, u: url.Url) -> App =
-  if u.path() == "/gone" { p.with_b(None) } else { p.with_b(Some(Item.new("b"))) }
+  if u.path() == "/gone" { p.with(b: None) } else { p.with(b: Some(Item.new("b"))) }
 
 pub fn main() -> browser.App[App] with Dom =
   browser.page_app(App { a: Item.new("a"), b: Some(Item.new("b")) }, view, opened)

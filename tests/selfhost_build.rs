@@ -360,7 +360,7 @@ fn builds_a_page() {
 /// A page that runs a job (`browser.run`): the same as this compiler's.
 #[test]
 fn builds_a_page_with_a_job() {
-    let main = "import \"std/browser\"\nimport \"std/html\"\n\nstruct S derives With {\n  said: String\n}\n\nfn work() -> String with Net, Spawn, Clock = \"done\"\n\nimpl S {\n  fn go(self) -> S with Dom {\n    browser.run(work, S.got)\n    self.with_said(\"going\")\n  }\n\n  fn got(self, x: String) -> S = self.with_said(x)\n}\n\nfn view(s: S) -> html.Html[S] = <button onclick=${s.go()}>${s.said}</button>\n\npub fn main() -> browser.App[S] with Dom =\n  browser.page_app(S { said: \"-\" }, view, fn(s, _) { s })\n";
+    let main = "import \"std/browser\"\nimport \"std/html\"\n\nstruct S derives With {\n  said: String\n}\n\nfn work() -> String with Net, Spawn, Clock = \"done\"\n\nimpl S {\n  fn go(self) -> S with Dom {\n    browser.run(work, S.got)\n    self.with(said: \"going\")\n  }\n\n  fn got(self, x: String) -> S = self.with(said: x)\n}\n\nfn view(s: S) -> html.Html[S] = <button onclick=${s.go()}>${s.said}</button>\n\npub fn main() -> browser.App[S] with Dom =\n  browser.page_app(S { said: \"-\" }, view, fn(s, _) { s })\n";
     let p = Project::new("jobs", MANIFEST, main);
     let mut dirs = Vec::new();
     for (selfhost, dir) in [(true, "self-web"), (false, "rust-web")] {

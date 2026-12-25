@@ -18,16 +18,16 @@ struct Model derives Eq, Show, With {
 impl Model {
   fn save(self) -> Model with Dom {
     browser.after(20, Model.hide)
-    self.with_toast("saved")
+    self.with(toast: "saved")
   }
 
-  fn hide(self) -> Model = self.with_toast("")
+  fn hide(self) -> Model = self.with(toast: "")
 
   fn tick(self) -> Model with Dom {
     if self.ticks < 2 {
       browser.after(5, Model.tick)
     }
-    self.with_ticks(self.ticks + 1)
+    self.with(ticks: self.ticks + 1)
   }
 }
 
@@ -176,7 +176,7 @@ impl Model {
   }
 
   fn added(self, r: Result[Todo, http.Error]) -> Model = match r {
-    Ok(t) => self.with_items(self.items.push(t)).with_said("added ${t.id}")
+    Ok(t) => self.with(items: self.items.push(t), said: "added ${t.id}")
     Err(e) => self.failed(e)
   }
 
@@ -196,11 +196,11 @@ impl Model {
   }
 
   fn loaded(self, r: Result[Bytes, http.Error]) -> Model = match r {
-    Ok(b) => self.with_said("${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}")
+    Ok(b) => self.with(said: "${b.len()} bytes, the last ${b.get(b.len() - 1).unwrap_or(-1)}")
     Err(e) => self.failed(e)
   }
 
-  fn failed(self, e: http.Error) -> Model = self.with_said("${e.status}: ${e.message}")
+  fn failed(self, e: http.Error) -> Model = self.with(said: "${e.status}: ${e.message}")
 }
 
 fn view(m: Model) -> html.Html[Model] =
@@ -486,7 +486,7 @@ struct Model derives Eq, Show, With {
 impl Model {
   fn typed(self, text: String) -> Model with Dom {
     browser.debounce(20, Model.search)
-    self.with_text(text)
+    self.with(text: text)
   }
 
   fn search(self) -> Model with Dom {
@@ -499,7 +499,7 @@ impl Model {
     self
   }
 
-  fn heard(self, r: Result[String, http.Error]) -> Model = self.with_found(self.found + match r {
+  fn heard(self, r: Result[String, http.Error]) -> Model = self.with(found: self.found + match r {
     Ok(t) => "[${t}]"
     Err(e) => "[${e.status}]"
   })
@@ -662,13 +662,13 @@ struct Model derives Eq, Show, With {
 impl Model {
   fn edit(self) -> Model with Dom {
     browser.focus("title")
-    self.with_editing(true)
+    self.with(editing: true)
   }
 
   fn add(self) -> Model with Dom {
     let n = self.lines.len() + 1
     browser.scroll_to("line \"${n}\"")
-    self.with_lines(self.lines.push(n))
+    self.with(lines: self.lines.push(n))
   }
 
   fn lost(self) -> Model with Dom {

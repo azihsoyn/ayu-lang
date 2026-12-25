@@ -152,7 +152,7 @@ impl Fold {
 }
 struct Page derives With { n: Int, fold: Fold }
 impl Page {
-  fn view(self) -> html.Html[Page] = <main><Fold><button onclick=${with_n(n + 1)}>+</button>${n}</Fold></main>
+  fn view(self) -> html.Html[Page] = <main><Fold><button onclick=${with(n: n + 1)}>+</button>${n}</Fold></main>
 }
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
         r#"import "std/browser"
@@ -199,10 +199,10 @@ import "std/html"
 struct Page derives With { n: Int }
 impl Page {
   fn view(self) -> html.Html[Page] =
-    <form onsubmit=${with_n(0)}>
-      <button type="button" onclick=${with_n(1)}>a</button><b>${n}</b><button type="button" onclick=${with_n(2)}>b</button><i>text</i><button type="button" onclick=${with_n(3)}>c</button>
-      <button type="button" onclick=${with_n(4)}>d</button><button type="button" onclick=${with_n(5)}>e</button><button type="button" onclick=${with_n(6)}>f</button><button type="button" onclick=${with_n(7)}>g</button>
-      <button type="button" onclick=${with_n(8)}>h</button><button type="button" onclick=${with_n(9)}>i</button><button type="button" onclick=${with_n(10)}>j</button><ul>$for i in [1, 2] { <li><button type="button" onclick=${with_n(i)}>${i}</button></li> }</ul>
+    <form onsubmit=${with(n: 0)}>
+      <button type="button" onclick=${with(n: 1)}>a</button><b>${n}</b><button type="button" onclick=${with(n: 2)}>b</button><i>text</i><button type="button" onclick=${with(n: 3)}>c</button>
+      <button type="button" onclick=${with(n: 4)}>d</button><button type="button" onclick=${with(n: 5)}>e</button><button type="button" onclick=${with(n: 6)}>f</button><button type="button" onclick=${with(n: 7)}>g</button>
+      <button type="button" onclick=${with(n: 8)}>h</button><button type="button" onclick=${with(n: 9)}>i</button><button type="button" onclick=${with(n: 10)}>j</button><ul>$for i in [1, 2] { <li><button type="button" onclick=${with(n: i)}>${i}</button></li> }</ul>
     </form>
 }
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0 }, Page.view, fn(p, _u) { p })"#,
@@ -210,12 +210,12 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0 }, Pa
         r#"import "std/browser"
 import "std/html"
 struct Edit derives With { n: Int }
-impl Edit { fn view(self) -> html.Html[Edit] = <p><button onclick=${with_n(n + 1)}>+</button></p> }
+impl Edit { fn view(self) -> html.Html[Edit] = <p><button onclick=${with(n: n + 1)}>+</button></p> }
 struct Page derives With { open: Option[Edit], other: Edit, on: Bool }
 impl Page {
   fn view(self) -> html.Html[Page] =
     <main>
-      <p>$match open { Some(e) => { <Edit ${e} /> <button onclick=${with_open(None)}>close</button> } None => {} }</p>
+      <p>$match open { Some(e) => { <Edit ${e} /> <button onclick=${with(open: None)}>close</button> } None => {} }</p>
       <p>$if on { <Edit ${other} /> <b>on</b> }</p>
     </main>
 }
@@ -231,10 +231,10 @@ fn of(ids: Array[Int]) -> Array[Row] = ids.map(fn(i: Int) -> Row { Row { id: i }
 
 fn view(p: Page) -> html.Html[Page] =
   <main>
-    <button id="turned" onclick=${p.with_rows(of([5, 4, 3, 2, 1]))}>a</button>
-    <button id="swapped" onclick=${p.with_rows(p.rows.set(1, p.rows.at(3)).set(3, p.rows.at(1)))}>b</button>
-    <button id="mixed" onclick=${p.with_rows(of([1, 7, 5, 2, 8]))}>c</button>
-    <button id="sorted" onclick=${p.with_rows(p.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }))}>d</button>
+    <button id="turned" onclick=${p.with(rows: of([5, 4, 3, 2, 1]))}>a</button>
+    <button id="swapped" onclick=${p.with(rows: p.rows.set(1, p.rows.at(3)).set(3, p.rows.at(1)))}>b</button>
+    <button id="mixed" onclick=${p.with(rows: of([1, 7, 5, 2, 8]))}>c</button>
+    <button id="sorted" onclick=${p.with(rows: p.rows.sort_by(fn(a: Row, b: Row) -> Int { a.id - b.id }))}>d</button>
     <ul>$for r in p.rows key r.id { <li>${r.id}</li> }</ul>
   </main>
 
@@ -269,7 +269,7 @@ impl M {
   fn view(self) -> html.Html[M] {
     let twice: Int = self.n * 2
     let hello: String = "hi ${self.name}"
-    <div><p>${twice}</p><p>${hello}</p><button onclick=${self.with_n(self.n + 1)}>up</button></div>
+    <div><p>${twice}</p><p>${hello}</p><button onclick=${self.with(n: self.n + 1)}>up</button></div>
   }
 }
 
@@ -283,7 +283,7 @@ struct M derives With { n: Int }
 fn view(m: M) -> html.Html[M] {
   var x = m.n
   x = x + 1
-  <button onclick=${m.with_n(x)}>${x}</button>
+  <button onclick=${m.with(n: x)}>${x}</button>
 }
 
 pub fn main() -> browser.App[M] with Dom = browser.page_app(M { n: 0 }, view, fn(a, _) { a })"#,
@@ -314,8 +314,8 @@ fn view(m: M) -> html.Html[M] {
   <div>
     <p>${left} ${scores.len()} ${if any_done { 1 } else { 0 }} ${if all_done { 1 } else { 0 }} ${by_done.len()} ${total} ${best} ${top.len()} ${page.len()} ${shown.len()} ${all_rows.len()}</p>
     <ul>$for r in open key r.id { <li>${r.score}</li> }</ul>
-    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), score: 3, done: false }))}>add</button>
-    <button onclick=${m.with_from(m.from + 1)}>next</button>
+    <button onclick=${m.with(rows: m.rows.push(Row { id: m.rows.len(), score: 3, done: false }))}>add</button>
+    <button onclick=${m.with(from: m.from + 1)}>next</button>
   </div>
 }
 
@@ -338,8 +338,8 @@ fn view(m: M) -> html.Html[M] {
   let both: Array[Row] = hits.concat(hits)
   <div>
     <p>${first.len()} ${n} ${w.len()} ${both.len()}</p>
-    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), score: 3 }))}>add</button>
-    <button onclick=${m.with_from(m.from + 1)}>next</button>
+    <button onclick=${m.with(rows: m.rows.push(Row { id: m.rows.len(), score: 3 }))}>add</button>
+    <button onclick=${m.with(from: m.from + 1)}>next</button>
   </div>
 }
 
@@ -356,7 +356,7 @@ fn view(m: M) -> html.Html[M] {
   let big = m.rows.filter(fn(r: Row) -> Bool { r.score > m.n })
   <div>
     <p>${big.len()}</p>
-    <button onclick=${m.with_n(m.n + 1)}>more</button>
+    <button onclick=${m.with(n: m.n + 1)}>more</button>
   </div>
 }
 
@@ -405,7 +405,7 @@ fn view(m: M) -> html.Html[M] {
   let t: Int = twice(m.rows)
   <div>
     <p>${sums.len()} ${top.len()} ${t}</p>
-    <button onclick=${m.with_rows(m.rows.push(Row { id: m.rows.len(), group: 1, score: 3 }))}>add</button>
+    <button onclick=${m.with(rows: m.rows.push(Row { id: m.rows.len(), group: 1, score: 3 }))}>add</button>
   </div>
 }
 
@@ -421,7 +421,7 @@ fn view(m: M) -> html.Html[M] =
   <div>
     <p>${m.email}</p>
     <p>${m.n}</p>
-    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with_email(s) }}/>
+    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with(email: s) }}/>
   </div>
 
 pub fn main() -> browser.App[M] with Dom = browser.page_app(M { email: PII.new("a@b"), n: 0 }, view, fn(a, _) { a })"#,
@@ -436,7 +436,7 @@ fn view(m: M) -> html.Html[M] =
   <div>
     <p>${m.email}</p>
     <p>${m.n}</p>
-    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with_email(s) }}/>
+    <input aria-label="Email" oninput=${fn(s: PII[String]) { m.with(email: s) }}/>
   </div>
 
 fn wrong() -> Int = "no"
@@ -455,13 +455,13 @@ struct Model derives Eq, Show, With {
 impl Model {
   fn edit(self) -> Model with Dom {
     browser.focus("title")
-    self.with_editing(true)
+    self.with(editing: true)
   }
 
   fn add(self) -> Model with Dom {
     let n = self.lines.len() + 1
     browser.scroll_to("line \"${n}\"")
-    self.with_lines(self.lines.push(n))
+    self.with(lines: self.lines.push(n))
   }
 
   fn lost(self) -> Model with Dom {
@@ -501,9 +501,9 @@ struct Dialog derives With { is_open: Bool }
 impl Dialog {
   fn new() -> Dialog = Dialog { is_open: false }
 
-  fn open(self) -> Dialog = self.with_is_open(true)
+  fn open(self) -> Dialog = self.with(is_open: true)
 
-  fn close(self) -> Dialog = self.with_is_open(false)
+  fn close(self) -> Dialog = self.with(is_open: false)
 
   fn view(self, title: String) -> html.Html[Dialog] =
     <div>
@@ -541,12 +541,12 @@ struct Page derives With {
 }
 
 fn added(p: Page) -> Page =
-  p.with_rows(p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }])).with_next(p.next + 1)
+  p.with(rows: p.rows.concat([Row { id: p.next, label: "row ${p.next}", done: false }]), next: p.next + 1)
 
-fn dropped(p: Page, id: Int) -> Page = p.with_rows(p.rows.filter(fn(r: Row) { r.id != id }))
+fn dropped(p: Page, id: Int) -> Page = p.with(rows: p.rows.filter(fn(r: Row) { r.id != id }))
 
 fn flipped(p: Page, id: Int) -> Page =
-  p.with_rows(p.rows.map(fn(r: Row) { if r.id == id { r.with_done(!r.done) } else { r } }))
+  p.with(rows: p.rows.map(fn(r: Row) { if r.id == id { r.with(done: !r.done) } else { r } }))
 
 fn row(p: Page, r: Row) -> html.Html[Page] =
   <li>
@@ -560,7 +560,7 @@ fn tab(p: Page) -> html.Html[Page] = match p.tab {
   Rows => <ul>$for r in p.rows key r.id {${row(p, r)}}</ul>
   Draft(text) =>
     <p>
-      <input value=${text} oninput=${fn(s: String) -> Page { p.with_tab(Draft(s)) }}/>
+      <input value=${text} oninput=${fn(s: String) -> Page { p.with(tab: Draft(s)) }}/>
       <span>${text.len()}</span>
     </p>
   Empty => <p>nothing</p>
@@ -569,12 +569,12 @@ fn tab(p: Page) -> html.Html[Page] = match p.tab {
 fn view(p: Page) -> html.Html[Page] =
   <div>
     <button onclick=${added(p)}>add</button>
-    <button onclick=${p.with_tab(Rows)}>rows</button>
-    <button onclick=${p.with_tab(Draft(""))}>draft</button>
-    <button onclick=${p.with_tab(Empty)}>empty</button>
+    <button onclick=${p.with(tab: Rows)}>rows</button>
+    <button onclick=${p.with(tab: Draft(""))}>draft</button>
+    <button onclick=${p.with(tab: Empty)}>empty</button>
     <p>${p.rows.len()} rows, next ${p.next}</p>
     ${p.confirm.view("Throw away?")}
-    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with_next(n + 1)}>${n} is even</button> })}
+    ${even(p.next).view(fn(n: Int) { <button onclick=${p.with(next: n + 1)}>${n} is even</button> })}
     ${tab(p)}
   </div>
 
@@ -589,7 +589,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -597,7 +597,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -606,9 +606,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -629,7 +629,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -637,7 +637,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -646,9 +646,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Nope />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -669,7 +669,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -677,7 +677,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -686,9 +686,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row mark="-" /></li> }</ul>
@@ -709,7 +709,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -717,7 +717,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -726,9 +726,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} /></li> }</ul>
@@ -749,7 +749,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -757,7 +757,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -766,9 +766,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} marc="-" /></li> }</ul>
@@ -789,7 +789,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -797,7 +797,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -806,9 +806,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" mark="a" /></li> }</ul>
@@ -829,7 +829,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -837,7 +837,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -846,9 +846,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(title: String) { with_title(title) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(title: String) { with(title: title) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -869,7 +869,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -877,18 +877,19 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
 
 impl Page {
+  fn more(self) -> Page = self.with(n: self.n + 1)
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${more()}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -897,7 +898,7 @@ impl Page {
   }
 }
 
-fn with_n(a: Int) -> Int = a
+fn more(a: Int) -> Int = a
 fn first() -> Page = Page {
   n: 0, title: "t", saving: true, counter: Counter { n: 5 }
   rows: [1, 2].map(fn(i: Int) -> Row { Row { id: i, name: "r${i}" } })
@@ -910,7 +911,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -918,7 +919,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -928,9 +929,9 @@ impl Page {
     let saving = 1 > 0
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -951,7 +952,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -959,7 +960,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, other: Counter, rows: Array[Row] }
@@ -968,9 +969,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -991,7 +992,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -999,7 +1000,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -1008,9 +1009,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>

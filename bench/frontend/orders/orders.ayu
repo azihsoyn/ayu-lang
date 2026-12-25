@@ -35,20 +35,20 @@ impl Model {
   }
 
   fn loaded(self, r: Result[Array[Order], http.Error]) -> Model = match r {
-    Ok(orders) => self.with_orders(orders).with_ships(0)
+    Ok(orders) => self.with(orders: orders, ships: 0)
     Err(_) => self
   }
 
-  fn search(self, q: String) -> Model = self.with_query(q)
+  fn search(self, q: String) -> Model = self.with(query: q)
 
-  fn only(self, status: Int) -> Model = self.with_status(status)
+  fn only(self, status: Int) -> Model = self.with(status: status)
 
   // An order is shipped: the next one of a fixed stride.
   fn ship(self) -> Model = if self.orders.len() == 0 {
     self
   } else {
     let i = (self.ships * 7919) % self.orders.len()
-    self.with_orders(self.orders.set(i, self.orders.at(i).with_status(2))).with_ships(self.ships + 1)
+    self.with(orders: self.orders.set(i, self.orders.at(i).with(status: 2)), ships: self.ships + 1)
   }
 }
 

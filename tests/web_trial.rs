@@ -20,7 +20,7 @@ impl App {
 
   fn typed(self, q: String) -> App with Dom {
     browser.debounce(300, App.load)
-    self.with_q(q)
+    self.with(q: q)
   }
 
   fn load(self) -> App with Dom {
@@ -29,8 +29,8 @@ impl App {
   }
 
   fn came(self, r: Result[Array[String], http.Error]) -> App = match r {
-    Ok(xs) => self.with_found(xs)
-    Err(e) => self.with_found([e.message])
+    Ok(xs) => self.with(found: xs)
+    Err(e) => self.with(found: [e.message])
   }
 
   fn open(self) -> App with Dom {
@@ -39,14 +39,14 @@ impl App {
     self
   }
 
-  fn opened(self, u: url.Url) -> App = self.with_at(u.path())
+  fn opened(self, u: url.Url) -> App = self.with(at: u.path())
 
-  fn tick(self) -> App = self.with_ticks(self.ticks + 1)
+  fn tick(self) -> App = self.with(ticks: self.ticks + 1)
 
   fn view(self) -> html.Html[App] =
     <main>
       <label>Search <input value=${self.q} oninput=${fn(q) { self.typed(q) }}/></label>
-      <label><input type="checkbox" ayu:oncheck=${fn(on) { self.with_only(on) }}/> Only mine</label>
+      <label><input type="checkbox" ayu:oncheck=${fn(on) { self.with(only: on) }}/> Only mine</label>
       <button onclick=${self.open()}>Open</button>
       <p>${self.at} ${self.found.join(", ")} ${self.ticks}</p>
       $if self.only { ${browser.every(1000, App.tick)} }
@@ -122,7 +122,7 @@ import "std/html"
 struct App derives With { rows: Array[Int] }
 
 impl App {
-  fn without(self, id: Int) -> App = self.with_rows(self.rows.filter(fn(x) { x != id }))
+  fn without(self, id: Int) -> App = self.with(rows: self.rows.filter(fn(x) { x != id }))
 
   fn view(self) -> html.Html[App] =
     <ul>

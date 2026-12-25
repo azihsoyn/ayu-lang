@@ -295,8 +295,8 @@ struct Form derives Eq, Show, Json, With {{
 
 fn view(f: Form) -> html.Html[Form] =
   <div>
-    <input oninput=${{fn(s: String) {{ f.with_{field}(s) }}}}/>
-    <button onclick=${{f.with_count(f.count + 1)}}>${{f.{field}}} ${{f.count}}</button>
+    <input oninput=${{fn(s: String) {{ f.with({field}: s) }}}}/>
+    <button onclick=${{f.with(count: f.count + 1)}}>${{f.{field}}} ${{f.count}}</button>
   </div>
 
 pub fn main() -> browser.App[Form] with Dom = browser.page_app(Form {{ {field}: "", count: 0 }}, view, fn(f, _) {{ f }}){}

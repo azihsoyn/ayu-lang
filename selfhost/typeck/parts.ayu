@@ -275,7 +275,7 @@ fn case_arm(s: parser.Span, pat: parser.PatternKind, body: parser.Expr) -> parse
 // `from` with `new` at the end of `steps`.
 fn put_at(from: parser.Expr, steps: List[PlaceStep], new: parser.Expr, s: parser.Span) -> parser.Expr = match steps {
   Nil => new,
-  Cons(StepField(f), rest) => at(parser.EMethod(from, "with_${f}", Cons(put_at(at(parser.EField(from, f), s), rest, new, s), Nil)), s),
+  Cons(StepField(f), rest) => at(parser.EMethod(from, "?with_${f}", Cons(put_at(at(parser.EField(from, f), s), rest, new, s), Nil)), s),
   Cons(StepCase(ctor, i, n), rest) => {
     let names = case_names(n, rest.len()).enumerate()
     let pats = names.map(fn(x: (Int, String)) -> parser.Pattern {
@@ -867,7 +867,7 @@ fn event(fx: Fx, st: St, e: parser.Expr, name: String, args: List[parser.Expr], 
 }
 
 // `x.with_f(e)`, `e` asking the server (it calls something that needs `Dom`):
-// checked again as `{ let ?x = x; ?x.with_f(html.asked_on(?x, fn() { e },
+// checked again as `{ let ?x = x; ?x.?with_f(html.asked_on(?x, fn() { e },
 // fn(s) { Some(s.f) }, fn(s, c) { s.with_f(c) }, "f")) }`, so the answer comes
 // back to the field.
 fn with_asking(fx: Fx, st: St, e: parser.Expr, obj: parser.Expr, name: String, arg: parser.Expr) -> Result[(St, TExpr), Stop] {
@@ -876,7 +876,7 @@ fn with_asking(fx: Fx, st: St, e: parser.Expr, obj: parser.Expr, name: String, a
   if !used {
     return Ok((after, first))
   }
-  let field = name.substring("with_".len(), name.len())
+  let field = name.substring("?with_".len(), name.len())
   let put = fn(on: String, x: parser.Expr) -> parser.Expr { at(parser.EMethod(var_at(s, on), name, Cons(x, Nil)), s) }
   let get = lambda_at(s, ["?s"], ctor_at(s, "Some", [at(parser.EField(var_at(s, "?s"), field), s)]))
   let set = lambda_at(s, ["?s", "?c"], put("?s", var_at(s, "?c")))
@@ -887,7 +887,7 @@ fn with_asking(fx: Fx, st: St, e: parser.Expr, obj: parser.Expr, name: String, a
 
 // The one argument of a method that puts a part's next value in its field.
 fn put_in_field(name: String, args: List[parser.Expr]) -> Option[parser.Expr] = match args {
-  Cons(x, Nil) if name.starts_with("with_") => match x.kind {
+  Cons(x, Nil) if name.starts_with("?with_") => match x.kind {
     parser.ECall("std/html.asked_on", _) => None,
     _ => Some(x),
   },
@@ -1022,7 +1022,7 @@ fn sends_checked(fx: Fx, st: St, ret: Ty) -> Result[St, Stop] {
       return wrong(x.span, "'${name}' is given a function that gives a ${ty_named(fx, to)}, and what it asks of the server comes back later to that ${ty_named(fx, to)}: here, where a ${ty_named(fx, own)} is given, it has no way back. Ask in an operation of the type that holds the ${ty_named(fx, to)}, whose answer gives its next value")
     }
     if part && to != own {
-      return wrong(x.span, "'${name}' comes back later to the ${ty_named(fx, to)} it gives: here, where a ${ty_named(fx, own)} is given, it has no way back. Put that ${ty_named(fx, to)} in its place, as in `x.with_field(x.field.load())`, or call it where a ${ty_named(fx, to)} is given")
+      return wrong(x.span, "'${name}' comes back later to the ${ty_named(fx, to)} it gives: here, where a ${ty_named(fx, own)} is given, it has no way back. Put that ${ty_named(fx, to)} in its place, as in `x.with(field: x.field.load())`, or call it where a ${ty_named(fx, to)} is given")
     }
   }
   Ok(with_web(st, Web { probe: st.web.probe, sends: st.web.sends.filter(fn(x: Send) -> Bool { x.depth != here }) }))

@@ -58,16 +58,16 @@ impl Answer {
 
   fn sent(self, s: Sent) -> Answer = match s.chunk {
     Some(chunk) => self.streamed(chunk)
-    None => self.with_text("")
+    None => self.with(text: "")
   }
 
   fn streamed(self, chunk: String) -> Answer {
     let text = self.text + chunk
     let now: Array[Part] = json.read_partial(text).unwrap_or([])
-    self.with_text(text).with_parts(merged(now, self.parts))
+    self.with(text: text, parts: merged(now, self.parts))
   }
 
-  fn type_in(self, id: Int, t: String) -> Answer = self.with_typed(self.typed.insert(id, t))
+  fn type_in(self, id: Int, t: String) -> Answer = self.with(typed: self.typed.insert(id, t))
 }
 
 fn part(a: Answer, p: Part) -> html.Html[Answer] = match p {

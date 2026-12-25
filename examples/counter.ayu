@@ -12,9 +12,9 @@ struct Counter derives With {
 }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
 
-  fn reset(self) -> Counter = self.with_n(0)
+  fn reset(self) -> Counter = self.with(n: 0)
 
   fn view(self) -> html.Html[Counter] =
     <div class="counter">

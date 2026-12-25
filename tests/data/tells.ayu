@@ -18,13 +18,13 @@ struct Leaf derives With {
 impl Leaf {
   fn told(self, to: fn(Int) with Dom) -> Leaf with Dom {
     to(self.n)
-    self.with_n(self.n + 1)
+    self.with(n: self.n + 1)
   }
 
   fn later(self, to: fn(Int) with Dom) -> Leaf with Dom {
     browser.fetch(put(), http.Body(self.n), fn(now: Leaf, r: Result[Int, http.Error]) -> Leaf with Dom {
       to(r.unwrap_or(0))
-      now.with_n(now.n + 100)
+      now.with(n: now.n + 100)
     })
     self
   }
@@ -48,7 +48,7 @@ impl Mid {
   fn view(self, up: fn(Int) with Dom) -> html.Html[Mid] =
     <div>
       mid ${sum}
-      <ul>$for l in leaves key l.id { <li><Leaf ${l} on=${fn(k) { with_sum(sum + k) }} up=${up} /></li> }</ul>
+      <ul>$for l in leaves key l.id { <li><Leaf ${l} on=${fn(k) { with(sum: sum + k) }} up=${up} /></li> }</ul>
     </div>
 }
 
@@ -65,10 +65,10 @@ impl Edit {
           onsaved(k)
           now
         }
-        Err(e) => now.with_said(e.message)
+        Err(e) => now.with(said: e.message)
       }
     })
-    self.with_said("saving")
+    self.with(said: "saving")
   }
 
   fn view(self, onsaved: fn(Int) with Dom, onclose: fn() with Dom) -> html.Html[Edit] =
@@ -96,13 +96,13 @@ impl Page {
 
   // What the page does when it is told may ask the server too.
   fn add(self, k: Int) -> Page with Dom {
-    browser.fetch(look(), (), fn(p: Page, r: Result[Int, http.Error]) { p.with_asked(p.asked + r.unwrap_or(0)) })
-    self.with_sum(self.sum + k)
+    browser.fetch(look(), (), fn(p: Page, r: Result[Int, http.Error]) { p.with(asked: p.asked + r.unwrap_or(0)) })
+    self.with(sum: self.sum + k)
   }
 
-  fn saved(self, k: Int) -> Page = self.with_sum(self.sum + k).with_edit(None)
+  fn saved(self, k: Int) -> Page = self.with(sum: self.sum + k, edit: None)
 
-  fn open(self, id: Int) -> Page = self.with_edit(Some(Edit { id: id, said: "" }))
+  fn open(self, id: Int) -> Page = self.with(edit: Some(Edit { id: id, said: "" }))
 
   fn view(self) -> html.Html[Page] =
     <main>
@@ -111,7 +111,7 @@ impl Page {
       <button onclick=${open(2)}>edit 2</button>
       <Mid up=${fn(k) { add(k) }} />
       $match edit {
-        Some(e) => { <Edit ${e} key=${e.id} onsaved=${fn(k) { saved(k) }} onclose=${with_edit(None)} /> }
+        Some(e) => { <Edit ${e} key=${e.id} onsaved=${fn(k) { saved(k) }} onclose=${with(edit: None)} /> }
         None => {}
       }
     </main>

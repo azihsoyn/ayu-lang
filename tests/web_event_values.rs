@@ -167,52 +167,52 @@ fn what_an_event_does_not_say_does_not_compile() {
         (ok, err)
     };
     for fine in [
-        "<input onkeydown=${fn(e) { with_said(e.key) }} />",
-        "<input onkeydown=${fn(e: html.KeyEvent) { with_said(e.key) }} ayu:prevent=\"Tab Ctrl+Shift+F5 k + Ctrl++\" />",
-        "<input onkeydown=${html.key(\"Enter\", with_said(\"\"))} ayu:prevent=\"Enter\" />",
-        "<input onkeydown=${fn(e) { with_said(e.key) }} ayu:prevent=${said} />",
-        "<div onpointermove=${fn(e) { with_said(\"${e.x}\") }}></div>",
-        "<div onpointerdown=${with_said(\"down\")}></div>",
+        "<input onkeydown=${fn(e) { with(said: e.key) }} />",
+        "<input onkeydown=${fn(e: html.KeyEvent) { with(said: e.key) }} ayu:prevent=\"Tab Ctrl+Shift+F5 k + Ctrl++\" />",
+        "<input onkeydown=${html.key(\"Enter\", with(said: \"\"))} ayu:prevent=\"Enter\" />",
+        "<input onkeydown=${fn(e) { with(said: e.key) }} ayu:prevent=${said} />",
+        "<div onpointermove=${fn(e) { with(said: \"${e.x}\") }}></div>",
+        "<div onpointerdown=${with(said: \"down\")}></div>",
     ] {
         let (ok, err) = check(fine);
         assert!(ok, "{fine}: {err}");
     }
     for (markup, says) in [
         (
-            "<input onkeydown=${fn(e) { with_said(e.target) }} />",
+            "<input onkeydown=${fn(e) { with(said: e.target) }} />",
             "'std/html.KeyEvent' has no field 'target'",
         ),
         (
-            "<div onpointermove=${fn(e) { with_said(e.key) }}></div>",
+            "<div onpointermove=${fn(e) { with(said: e.key) }}></div>",
             "'std/html.PointerEvent' has no field 'key'",
         ),
         (
-            "<input onkeydown=${with_said(\"\")} />",
+            "<input onkeydown=${with(said: \"\")} />",
             "or a function of the key: onkeydown=${fn(e) { ... }}",
         ),
         (
-            "<p onkeydown=${fn(e) { with_said(e.key) }}>x</p>",
+            "<p onkeydown=${fn(e) { with(said: e.key) }}>x</p>",
             "onkeydown on <p> needs a mouse",
         ),
         (
-            "<p onkeyup=${fn(e) { with_said(e.key) }}>x</p>",
+            "<p onkeyup=${fn(e) { with(said: e.key) }}>x</p>",
             "onkeyup on <p> needs a mouse",
         ),
         // One written wrong would stop nothing, and say nothing.
         (
-            "<input onkeydown=${fn(e) { with_said(e.key) }} ayu:prevent=\"ArowUp\" />",
+            "<input onkeydown=${fn(e) { with(said: e.key) }} ayu:prevent=\"ArowUp\" />",
             "ayu:prevent has no key 'ArowUp'",
         ),
         (
-            "<input onkeydown=${fn(e) { with_said(e.key) }} ayu:prevent=\"Control+K\" />",
+            "<input onkeydown=${fn(e) { with(said: e.key) }} ayu:prevent=\"Control+K\" />",
             "ayu:prevent has no key 'Control+K'",
         ),
         (
-            "<input onkeyup=${fn(e) { with_said(e.key) }} ayu:prevent=\"Enter\" />",
+            "<input onkeyup=${fn(e) { with(said: e.key) }} ayu:prevent=\"Enter\" />",
             "this element has no onkeydown",
         ),
         (
-            "<input onkeydown=${fn(e) { with_said(e.key) }} prevent=\"Enter\" />",
+            "<input onkeydown=${fn(e) { with(said: e.key) }} prevent=\"Enter\" />",
             "written `ayu:prevent=${...}`",
         ),
     ] {

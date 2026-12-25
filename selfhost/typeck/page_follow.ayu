@@ -97,14 +97,14 @@ struct Inc derives With {
 
 fn add_hole(st: Inc, e: parser.Expr) -> (Inc, Int) {
   let holes = st.g.holes.push(e)
-  (st.with_g(st.g.with_holes(holes)), holes.len() - 1)
+  (st.with(g: st.g.with(holes: holes)), holes.len() - 1)
 }
 
-fn add_slot(st: Inc, name: String, ty: String) -> Inc = st.with_plan(st.plan.with_slots(st.plan.slots.push((name, ty))))
+fn add_slot(st: Inc, name: String, ty: String) -> Inc = st.with(plan: st.plan.with(slots: st.plan.slots.push((name, ty))))
 
-fn add_params(st: Inc, bits: Int) -> Inc = st.with_plan(st.plan.with_params(st.plan.params.bit_or(bits)))
+fn add_params(st: Inc, bits: Int) -> Inc = st.with(plan: st.plan.with(params: st.plan.params.bit_or(bits)))
 
-fn add_windows(st: Inc, bits: Int) -> Inc = st.with_plan(st.plan.with_windows(st.plan.windows.bit_or(bits)))
+fn add_windows(st: Inc, bits: Int) -> Inc = st.with(plan: st.plan.with(windows: st.plan.windows.bit_or(bits)))
 
 fn item_of(items: Array[(String, String)], name: String) -> Option[String] = items.find(fn(x: (String, String)) -> Bool { x.0 == name }).map(fn(x: (String, String)) -> String { x.1 })
 
@@ -145,8 +145,8 @@ fn follow_list(st: Inc, e: parser.Expr) -> (Inc, Result[(Src, String), String]) 
         Ok((src, item)) => {
           let (st2, h) = follow_pred(st1, pred)
           let name = unnamed(st2)
-          let plan = st2.plan.with_defs(st2.plan.defs.push((name, p))).with_filters(st2.plan.filters.push(name)).with_slots(st2.plan.slots.push((name, "Int"))).with_kinds(st2.plan.kinds.push((name, KFilter(src, h))))
-          (st2.with_plan(plan).with_items(st2.items.push((name, item))), Ok((SLet(name), item)))
+          let plan = st2.plan.with(defs: st2.plan.defs.push((name, p)), filters: st2.plan.filters.push(name), slots: st2.plan.slots.push((name, "Int")), kinds: st2.plan.kinds.push((name, KFilter(src, h))))
+          (st2.with(plan: plan, items: st2.items.push((name, item))), Ok((SLet(name), item)))
         },
         Err(w) => (st1, Err(w)),
       }
@@ -156,8 +156,8 @@ fn follow_list(st: Inc, e: parser.Expr) -> (Inc, Result[(Src, String), String]) 
       match r {
         Ok((src, h, item)) => {
           let name = unnamed(st1)
-          let plan = st1.plan.with_defs(st1.plan.defs.push((name, typed_map(st1.g, recv, h, e.span)))).with_filters(st1.plan.filters.push(name)).with_slots(st1.plan.slots.push((name, "Int"))).with_kinds(st1.plan.kinds.push((name, KMap(src, h))))
-          (st1.with_plan(plan).with_items(st1.items.push((name, item))), Ok((SLet(name), item)))
+          let plan = st1.plan.with(defs: st1.plan.defs.push((name, typed_map(st1.g, recv, h, e.span))), filters: st1.plan.filters.push(name), slots: st1.plan.slots.push((name, "Int")), kinds: st1.plan.kinds.push((name, KMap(src, h))))
+          (st1.with(plan: plan, items: st1.items.push((name, item))), Ok((SLet(name), item)))
         },
         Err(w) => (st1, Err(w)),
       }
@@ -176,7 +176,7 @@ fn follow_list(st: Inc, e: parser.Expr) -> (Inc, Result[(Src, String), String]) 
           return (st, Err("`${item}` does not derive Eq, which following `${f}` by its changes needs"))
         }
         let sources = if st.plan.sources.contains(i) { st.plan.sources } else { st.plan.sources.push(i) }
-        (st.with_plan(st.plan.with_sources(sources)), Ok((SField(f), item)))
+        (st.with(plan: st.plan.with(sources: sources)), Ok((SField(f), item)))
       },
     },
     _ => (st, Err("it is made of what is not a list of the state")),
@@ -245,7 +245,7 @@ fn positional(st: Inc, n: String) -> (Inc, Bool) {
     return (st, false)
   }
   let slots = st.plan.slots.push(("ayu_pl_${n}", "Array[${item}]")).push(("ayu_fw_${n}", "browser.Flags")).push(("ayu_h_${n}", "Array[Int]"))
-  (st.with_plan(st.plan.with_slots(slots).with_positional(st.plan.positional.push((n, item, f, at0)))), true)
+  (st.with(plan: st.plan.with(slots: slots, positional: st.plan.positional.push((n, item, f, at0)))), true)
 }
 
 fn index_of(xs: Array[Int], x: Int) -> Option[Int] {
@@ -540,13 +540,13 @@ fn rewrite_counts(st: Inc) -> Inc {
     }
     i = i + 1
   }
-  st.with_g(st.g.with_holes(holes)).with_plan(st.plan.with_page_whole(page_whole))
+  st.with(g: st.g.with(holes: holes), plan: st.plan.with(page_whole: page_whole))
 }
 
 // The kind of the let `name`, of value `v` and type `t`, where it follows a
 // list; the state after.
 fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[LetKind]) {
-  let failed = fn(s: Inc, w: String) -> (Inc, Option[LetKind]) { (s.with_why(Some("`${name}`: ${w}")), None) }
+  let failed = fn(s: Inc, w: String) -> (Inc, Option[LetKind]) { (s.with(why: Some("`${name}`: ${w}")), None) }
   let sorted_eq = fn(s: Inc, item: String) -> Bool { s.eq.contains(item) || ["Int", "String", "Bool", "Float"].contains(item) }
   match v.kind {
     // `list.filter(p)`, or `list.filter(p).len()` (kept as its count alone).
@@ -555,8 +555,8 @@ fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[
       match r {
         Ok((src, item)) => {
           let (st2, h) = follow_pred(st1, pred)
-          let plan = st2.plan.with_defs(st2.plan.defs.push((name, v))).with_filters(st2.plan.filters.push(name)).with_slots(st2.plan.slots.push((name, "Int")))
-          (st2.with_plan(plan).with_items(st2.items.push((name, item))), Some(KFilter(src, h)))
+          let plan = st2.plan.with(defs: st2.plan.defs.push((name, v)), filters: st2.plan.filters.push(name), slots: st2.plan.slots.push((name, "Int")))
+          (st2.with(plan: plan, items: st2.items.push((name, item))), Some(KFilter(src, h)))
         },
         Err(w) => failed(st1, w),
       }
@@ -578,8 +578,8 @@ fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[
       let (st1, r) = follow_map(st, recv, f)
       match r {
         Ok((src, h, item)) => {
-          let plan = st1.plan.with_defs(st1.plan.defs.push((name, typed_map(st1.g, recv, h, v.span)))).with_filters(st1.plan.filters.push(name)).with_slots(st1.plan.slots.push((name, "Int")))
-          (st1.with_plan(plan).with_items(st1.items.push((name, item))), Some(KMap(src, h)))
+          let plan = st1.plan.with(defs: st1.plan.defs.push((name, typed_map(st1.g, recv, h, v.span))), filters: st1.plan.filters.push(name), slots: st1.plan.slots.push((name, "Int")))
+          (st1.with(plan: plan, items: st1.items.push((name, item))), Some(KMap(src, h)))
         },
         Err(w) => failed(st1, w),
       }
@@ -639,7 +639,7 @@ fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[
       let (recv, c) = sorted_by(inner).unwrap_or((inner, inner))
       let (st1, r) = follow_list(st, recv)
       match r {
-        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with_why(Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
+        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with(why: Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
         Ok((src, item)) => {
           // The order works everything out again where it changes; the
           // window only takes itself again.
@@ -670,7 +670,7 @@ fn follow_let(st: Inc, name: String, v: parser.Expr, t: String) -> (Inc, Option[
       let (recv, c) = sorted_by(inner).unwrap_or((inner, inner))
       let (st1, r) = follow_list(st, recv)
       match r {
-        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with_why(Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
+        Ok((_, item)) if !sorted_eq(st1, item) => (st1.with(why: Some("`${name}`: `${item}` does not derive Eq, which sorting by changes needs")), None),
         Ok((src, item)) => {
           let st2 = add_params(st1, let_reads(st1.g, c).bit_or(let_reads(st1.g, k)))
           let (st3, hc) = add_hole(st2, c)
@@ -720,11 +720,11 @@ fn other_let(st: Inc, name: String, v: parser.Expr, h: Int, t: String) -> Option
     let st1 = if lists.is_empty() {
       st
     } else {
-      st.with_plan(st.plan.with_whole(st.plan.whole.push((name, "${shape_said(v)} ${ticked(lists)} as a whole list${why_part(st.why)}"))))
+      st.with(plan: st.plan.with(whole: st.plan.whole.push((name, "${shape_said(v)} ${ticked(lists)} as a whole list${why_part(st.why)}"))))
     }
     return Some((add_slot(st1, name, t), KOther(h)))
   }
-  var s = st.with_plan(st.plan.with_whole(st.plan.whole.push((name, "${shape_said(v)} ${ticked(read)} as a whole list${why_part(st.why)}")))).with_why(None)
+  var s = st.with(plan: st.plan.with(whole: st.plan.whole.push((name, "${shape_said(v)} ${ticked(read)} as a whole list${why_part(st.why)}"))), why: None)
   // Each list read whole is worked out once for every message, before the
   // first let that reads it, and those lets share it.
   var renames: Array[(String, String)] = []
@@ -738,7 +738,7 @@ fn other_let(st: Inc, name: String, v: parser.Expr, h: Int, t: String) -> Option
       }
       let (s1, hw) = add_hole(s, whole_all(at(parser.EVar(r), v.span), s.plan.defs))
       let s2 = add_slot(s1, shared, "Array[${item}]")
-      s = s2.with_plan(s2.plan.with_kinds(s2.plan.kinds.push((shared, KOther(hw)))))
+      s = s2.with(plan: s2.plan.with(kinds: s2.plan.kinds.push((shared, KOther(hw)))))
     }
     renames = renames.push((r, shared))
   }
@@ -766,16 +766,16 @@ fn plan_inc(st0: Inc, markup: parser.Expr, types: Array[String]) -> (Inc, Option
             Some(r) => r,
             None => "",
           }
-          return (st1.with_why(Some("`${unknown}`: a list of elements of an unknown type")), None)
+          return (st1.with(why: Some("`${unknown}`: a list of elements of an unknown type")), None)
         },
       },
     }
-    st = st2.with_plan(st2.plan.with_kinds(st2.plan.kinds.push((name, k))))
+    st = st2.with(plan: st2.plan.with(kinds: st2.plan.kinds.push((name, k))))
   }
   let follows = st.plan.kinds.any(fn(k: (String, LetKind)) -> Bool { !is_other(k.1) })
   let lists = st.plan.sources.fold(0, fn(a: Int, f: Int) -> Int { a.bit_or(1.shift_left(f)) })
   if follows && st.plan.params.bit_and(lists) != 0 {
-    return (st.with_why(Some("a let made of a list reads the list itself in a function")), None)
+    return (st.with(why: Some("a let made of a list reads the list itself in a function")), None)
   }
   // The filters of a list of the state that a `$for` goes through, and
   // those the page reads whole: kept as lists for it.
@@ -814,7 +814,7 @@ fn plan_inc(st0: Inc, markup: parser.Expr, types: Array[String]) -> (Inc, Option
         _ => {},
       }
     }
-    st = st.with_g(st.g.with_holes(holes)).with_plan(st.plan.with_slots(slots).with_pos_runs(st.plan.pos_runs.push(n)))
+    st = st.with(g: st.g.with(holes: holes), plan: st.plan.with(slots: slots, pos_runs: st.plan.pos_runs.push(n)))
   }
   if follows { (st, Some(st.plan)) } else { (st, None) }
 }

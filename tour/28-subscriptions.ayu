@@ -19,9 +19,9 @@ struct Watch derives With {
 }
 
 impl Watch {
-  fn toggle(self) -> Watch = self.with_running(!self.running)
+  fn toggle(self) -> Watch = self.with(running: !self.running)
 
-  fn tick(self) -> Watch = self.with_seconds(self.seconds + 1)
+  fn tick(self) -> Watch = self.with(seconds: self.seconds + 1)
 
   fn reset(self) -> Watch = Watch { running: false, seconds: 0 }
 }

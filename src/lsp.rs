@@ -2907,6 +2907,42 @@ pub fn main() with Stdio {
     }
 
     #[test]
+    fn completion_offers_with_and_not_the_names_it_stands_for() {
+        // `derives With` writes a method for each field, `?with_x`, which only
+        // the compiler calls: `p.with(x: 1, y: 2)` is what is written.
+        let dir = Scratch::new("complete-with");
+        let good = "struct P derives With {
+  x: Int,
+  f: fn(Int) -> Int,
+}
+
+pub fn main() with Stdio {
+  let p = P { x: 1, f: fn(n: Int) -> Int { n } }
+  print(p.x)
+}
+";
+        let file = dir.write("main.ayu", good);
+        let mut server = Server::default();
+        send(&mut server, &with_text("textDocument/didOpen", &file, good));
+        let editing = good.replacen("  print(", "  p.\n  p.with(\n  ?\n  print(", 1);
+        send(
+            &mut server,
+            &with_text("textDocument/didChange", &file, &editing),
+        );
+        assert_eq!(offered(&mut server, &file, 8, 5), ["x", "f", "with"]);
+        let help = ask(&mut server, "textDocument/signatureHelp", &file, 9, 10);
+        let Some(Value::Arr(found)) = help.get("signatures") else {
+            panic!("no signature");
+        };
+        assert_eq!(
+            found[0].get("label").unwrap().as_str(),
+            Some("fn with(self, x: Int, f: fn(Int) -> Int) -> P")
+        );
+        let program = crate::check(good).unwrap();
+        assert!(program.signatures.iter().all(|s| !s.name.contains('?')));
+    }
+
+    #[test]
     fn completion_offers_the_methods_of_built_in_types() {
         let dir = Scratch::new("complete-built-in");
         let good = "pub fn main() with Stdio {

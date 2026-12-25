@@ -429,17 +429,17 @@ import "std/html"
 struct Model derives With { digits: String, country: String, on: Bool, locked: Bool, ticks: Int }
 
 impl Model {
-  fn typed(self, s: String) -> Model = if s == "" || s.to_int().is_some() { self.with_digits(s) } else { self }
+  fn typed(self, s: String) -> Model = if s == "" || s.to_int().is_some() { self.with(digits: s) } else { self }
 
-  fn check(self, on: Bool) -> Model = if self.locked { self } else { self.with_on(on).with_locked(true) }
+  fn check(self, on: Bool) -> Model = if self.locked { self } else { self.with(on: on, locked: true) }
 
-  fn tick(self) -> Model = self.with_ticks(self.ticks + 1)
+  fn tick(self) -> Model = self.with(ticks: self.ticks + 1)
 }
 
 fn view(m: Model) -> html.Html[Model] =
   <div>
     <button onclick=${m.tick()}>tick</button>
-    <button onclick=${m.with_country("Peru")}>move</button>
+    <button onclick=${m.with(country: "Peru")}>move</button>
     <input aria-label="Digits" value=${m.digits} oninput=${fn(s: String) { m.typed(s) }}/>
     <input aria-label="Country" value=${m.country}/>
     <input aria-label="Once" type="checkbox" checked=${m.on} ayu:oncheck=${fn(on: Bool) { m.check(on) }}/>

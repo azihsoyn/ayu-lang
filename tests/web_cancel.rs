@@ -42,12 +42,12 @@ impl File {
 
   fn start(self, job: fn() -> Result[String, http.Error] with Net, Spawn, Clock) -> File with Dom {
     let sending = browser.run(job, File.sent)
-    self.with_sending(Some(sending)).with_said("sending")
+    self.with(sending: Some(sending), said: "sending")
   }
 
   fn sent(self, r: Result[String, http.Error]) -> File = match r {
-    Ok(x) => self.with_said("sent ${x}").with_sending(None)
-    Err(e) => self.with_said("failed ${e.message}").with_sending(None)
+    Ok(x) => self.with(said: "sent ${x}", sending: None)
+    Err(e) => self.with(said: "failed ${e.message}", sending: None)
   }
 
   fn cancel(self) -> File with Dom {
@@ -55,7 +55,7 @@ impl File {
       Some(job) => job.cancel()
       None => {}
     }
-    self.with_said("stopped")
+    self.with(said: "stopped")
   }
 
   fn view(self) -> html.Html[File] {

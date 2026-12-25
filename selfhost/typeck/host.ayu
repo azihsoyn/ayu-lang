@@ -134,6 +134,9 @@ fn host_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
     },
     None => {},
   }
+  if name.starts_with("?with_") {
+    return wrong(s, "`with(...)` alone is of `self`, in the markup of a type that `derives With`; elsewhere say what it is a copy of: `x.with(${name.substring("?with_".len(), name.len())}: ...)`")
+  }
   match reserved_fn(name) {
     Some(why) => return wrong(s, why),
     None => {},
@@ -259,9 +262,41 @@ fn methods_listed(fx: Fx, head: String, basic: Bool) -> String =
     Cons(last, rest) => "${rest.reverse().join(", ")} and ${last}",
   }
 
+// Why `x.with(f: ...)` changes nothing of a `t`, where `name` is what that
+// calls: `?with_f`. Or why there is no `x.with_f(...)`, if `f` is a field that
+// `with` would change.
+fn no_with(fx: Fx, t: Ty, n: String, name: String) -> Option[String] {
+  let fields = match t {
+    TyAdt(i, _) => match fx.g.adts.at(i).kind {
+      KStruct(fs) => fs.map(fn(x: (String, Ty)) -> String { x.0 }),
+      _ => Nil,
+    },
+    _ => Nil,
+  }
+  if name.starts_with("with_") {
+    let f = name.substring("with_".len(), name.len())
+    return if fields.contains(f) { Some("type ${n} has no method '${name}'; write `x.with(${f}: ...)`") } else { None }
+  }
+  if !name.starts_with("?with_") {
+    return None
+  }
+  let f = name.substring("?with_".len(), name.len())
+  Some(if fields.is_empty() {
+    "`with(${f}: ...)` changes a field of a struct, and ${n} has none"
+  } else if fields.contains(f) {
+    "`with(${f}: ...)` needs `struct ${n} derives With`"
+  } else {
+    "${n} has no field '${f}'; its fields are ${fields.join(", ")}"
+  })
+}
+
 // The error for a method `name` that a `t` does not have.
 fn lacks_method(fx: Fx, t: Ty, head: String, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {
   let n = ty_named(fx, t)
+  match no_with(fx, t, n, name) {
+    Some(why) => return wrong(s, why),
+    None => {},
+  }
   let basic = is_basic(t)
   if basic || method_prefix(fx, head).is_some() || !own_methods(head).is_empty() {
     if head == "Result" && (name == "trace" || name == "notes") {

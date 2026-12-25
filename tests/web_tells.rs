@@ -126,9 +126,9 @@ fn what_is_not_the_pages_next_value_does_not_compile() {
         (ok, err)
     };
     for fine in [
-        "<Part on=${fn(k) { with_m(k) }} />",
-        "<Part on=${fn(k: Int) { with_m(k) }} />",
-        "<Part on=${with_m(1)} />",
+        "<Part on=${fn(k) { with(m: k) }} />",
+        "<Part on=${fn(k: Int) { with(m: k) }} />",
+        "<Part on=${with(m: 1)} />",
         "<Part key=${part.n} on=${fn(_k) {}} />",
     ] {
         let (ok, err) = check(&page(fine));
@@ -142,11 +142,11 @@ fn what_is_not_the_pages_next_value_does_not_compile() {
         ("<Part on=${m} />", "a Page, and this gives a Int"),
         ("<Part />", "<Part> needs `on`"),
         (
-            "<Part ${Part { n: 1 }} on=${fn(k) { with_m(k) }} />",
+            "<Part ${Part { n: 1 }} on=${fn(k) { with(m: k) }} />",
             "is no part of the page's value: show one of the page's fields",
         ),
         (
-            "<Part key=${m} on=${fn(k) { with_m(k) }} />",
+            "<Part key=${m} on=${fn(k) { with(m: k) }} />",
             "a part's `key` is worked out from the part it shows",
         ),
     ] {

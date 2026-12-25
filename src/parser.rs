@@ -2422,6 +2422,14 @@ impl Parser<'_> {
             }
         }
         self.expect(Tok::RParen, "')'")?;
+        if name == "with"
+            && (params.iter().all(|p| p.name == "self") || params.iter().any(|p| p.labelled))
+        {
+            return Err(CompileError::new(
+                span,
+                "`x.with(field: value)` changes the fields of a struct that `derives With`: name this function something else, or give it parameters without labels alone",
+            ));
+        }
         let ret = if self.eat(&Tok::Arrow) {
             Some(self.ty()?)
         } else {
@@ -2895,9 +2903,15 @@ impl Parser<'_> {
             e = if self.peek() == &Tok::LParen {
                 let args = self.args()?;
                 Self::link(&mut tall, &e, &args, span)?;
-                Expr {
-                    kind: ExprKind::Method(Box::new(e), field, args),
-                    span,
+                if field == "with"
+                    && (args.is_empty() || args.iter().any(|a| label_of(a).is_some()))
+                {
+                    fields_changed(Some(e), args, span)?
+                } else {
+                    Expr {
+                        kind: ExprKind::Method(Box::new(e), field, args),
+                        span,
+                    }
                 }
             } else {
                 Self::link(&mut tall, &e, [], span)?;
@@ -3258,6 +3272,12 @@ impl Parser<'_> {
                     Some(Box::new(self.expr()?))
                 };
                 ExprKind::Return(value)
+            }
+            // `with(open: false)`, in markup: of `self`.
+            Tok::With if self.peek_at(1) == &Tok::LParen => {
+                self.bump();
+                let args = self.args()?;
+                return fields_changed(None, args, span);
             }
             _ => return Err(self.unexpected("an expression")),
         };
@@ -4409,6 +4429,43 @@ fn push_text(parts: &mut Vec<Expr>, text: String, span: Span) {
             span,
         });
     }
+}
+
+/// `x.with(a: 1, b: 2)`, which is `x.?with_a(1).?with_b(2)`, of the methods
+/// `derives With` writes (SPEC §4, "Deriving") and only this names: `x` is
+/// worked out once, and no value sees another's change, as each reads `x`'s
+/// own name. Without `x`, in markup, `?with_a(1)` is `self`'s.
+fn fields_changed(of: Option<Expr>, args: Vec<Expr>, span: Span) -> PResult<Expr> {
+    if args.is_empty() {
+        return Err(CompileError::new(
+            span,
+            "`with()` changes nothing: name the fields that change, as in `with(n: 1)`",
+        ));
+    }
+    let mut given: Vec<String> = Vec::new();
+    let mut e = of;
+    for arg in args {
+        let at = arg.span;
+        let ExprKind::Labelled(field, value) = arg.kind else {
+            return Err(CompileError::new(
+                at,
+                "`with` takes each value by the name of its field, as in `with(n: 1)`",
+            ));
+        };
+        if given.contains(&field) {
+            return Err(CompileError::new(at, format!("`{field}:` is given twice")));
+        }
+        let method = format!("?with_{field}");
+        e = Some(Expr {
+            kind: match e {
+                Some(e) => ExprKind::Method(Box::new(e), method, vec![*value]),
+                None => ExprKind::Call(method, vec![*value]),
+            },
+            span: at,
+        });
+        given.push(field);
+    }
+    Ok(e.expect("one field at least"))
 }
 
 /// The first name `p` binds, and where.

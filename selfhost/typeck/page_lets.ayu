@@ -437,7 +437,7 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
   let (inc, planned) = plan_inc(Inc { g: g, plan: no_plan(), items: [], eq: eq_types(items), why: None }, tail1, types)
   let (g2, plan, tail2) = match planned {
     Some(p) => {
-      let done = rewrite_counts(inc.with_plan(p))
+      let done = rewrite_counts(inc.with(plan: p))
       let runs = done.plan.pos_runs
       let listed = done.plan.positional.map(fn(x: (String, String, String, Int)) -> String { x.0 }).filter(fn(n: String) -> Bool { !runs.contains(n) })
       (done.g, done.plan, kept_reads(tail1, done.plan, listed))
@@ -452,7 +452,7 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
         kinds = kinds.push((l.0, KOther(l.1)))
         i = i + 1
       }
-      (inc.g, no_plan().with_kinds(kinds).with_slots(slots), tail1)
+      (inc.g, no_plan().with(kinds: kinds, slots: slots), tail1)
     },
   }
   var tys: Array[String] = [state_type]

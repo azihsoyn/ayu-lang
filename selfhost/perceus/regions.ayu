@@ -360,7 +360,7 @@ fn ty_of(cx: Cx, st: St, l: Int) -> typeck.Ty = if l < cx.f.locals.len() { cx.f.
 
 fn next_local(cx: Cx, st: St) -> Int = cx.f.locals.len() + st.added.len()
 
-fn adding(st: St, t: typeck.Ty) -> St = st.with_added(st.added.push(t)).with_total(st.total.push(2))
+fn adding(st: St, t: typeck.Ty) -> St = st.with(added: st.added.push(t), total: st.total.push(2))
 
 fn place_walk(cx: Cx, st: St, e: ir.Expr) -> (St, ir.Expr) = match e.kind {
   ir.EBlock(stmts, tail) => {
@@ -437,7 +437,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
       Some((end, forget, lent)) => {
         let span = stmts.at(i).span
         let site = st.sites
-        st = st.with_sites(site + 1)
+        st = st.with(sites: site + 1)
         let at_site = fn() -> ir.Expr { at_of(ir.EInt(site), typeck.TyInt, span) }
         let r = next_local(cx, st)
         st = adding(st, typeck.TyInt)
@@ -481,7 +481,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
             inside = inside.push(op_of("Release", Cons(local(l), Nil), typeck.TyUnit))
           }
         }
-        st = st.with_total(total)
+        st = st.with(total: total)
         let choose = op_of("RegionWorth", Cons(at_site(), Nil), typeck.TyBool)
         let both = at_of(ir.EIf(choose, at_of(ir.EBlock(inside.to_list(), None), typeck.TyUnit, span), Some(at_of(ir.EBlock(plain.to_list(), None), typeck.TyUnit, span))), typeck.TyUnit, span)
         stmts = stmts.take(i).push(both).concat(stmts.window(end + 1, stmts.len() - end - 1))

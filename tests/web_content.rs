@@ -184,7 +184,7 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
         "<Plain />",
         "<Many>a $if n > 1 { <b>x</b> } <Plain /></Many>",
         "<Many content=${items.map(fn(i) { <p>${i}</p> })} />",
-        "<Fold><Many><Fold><button onclick=${with_n(1)}>x</button></Fold></Many></Fold>",
+        "<Fold><Many><Fold><button onclick=${with(n: 1)}>x</button></Fold></Many></Fold>",
     ] {
         let (ok, err) = check(&page(fine));
         assert!(ok, "{fine}: {err}");
@@ -266,7 +266,7 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, fol
 /// A page of 24 parts, each in the one before.
 fn nested() -> String {
     let markup = format!(
-        "{}<button onclick=${{with_n(n + 1)}}>${{n}}</button>{}",
+        "{}<button onclick=${{with(n: n + 1)}}>${{n}}</button>{}",
         "<Card>".repeat(24),
         "</Card>".repeat(24)
     );
@@ -283,7 +283,7 @@ test "deep" with Dom {{
 }}
 fn still() -> html.Html[()] = <main>{}</main>
 "#,
-        markup.replace("<button onclick=${with_n(n + 1)}>${n}</button>", "a")
+        markup.replace("<button onclick=${with(n: n + 1)}>${n}</button>", "a")
     )
 }
 
@@ -436,9 +436,9 @@ console.log(all.join(" | "));
         ),
     ] {
         let odd = if takes == several {
-            "<button onclick=${with_n(n + 1)}>add</button>$if n % 2 == 1 { <b>odd</b> }<i>${n}</i>"
+            "<button onclick=${with(n: n + 1)}>add</button>$if n % 2 == 1 { <b>odd</b> }<i>${n}</i>"
         } else {
-            "<button onclick=${with_n(n + 1)}>add ${n}</button>"
+            "<button onclick=${with(n: n + 1)}>add ${n}</button>"
         };
         std::fs::write(
             &app,
@@ -501,7 +501,7 @@ fn an_element_of_many_children_is_built() {
         let app = dir.join(format!("app{children}.ayu"));
         let out = dir.join(format!("web{children}"));
         let buttons: String = (0..children)
-            .map(|i| format!("<button onclick=${{with_n({i})}}>x</button>"))
+            .map(|i| format!("<button onclick=${{with(n: {i})}}>x</button>"))
             .collect();
         let src = format!(
             r#"
@@ -586,13 +586,13 @@ fn slow(r: Int, n: Int) -> Int {
 struct Page derives With { text: String, n: Int, fold: Fold, rows: Array[Int] }
 
 impl Page {
-  fn drop(self, r: Int) -> Page = self.with_rows(self.rows.filter(fn(x: Int) -> Bool { x != r }))
+  fn drop(self, r: Int) -> Page = self.with(rows: self.rows.filter(fn(x: Int) -> Bool { x != r }))
 
   fn view(self) -> html.Html[Page] =
     <main>
-      <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} />
+      <input aria-label="text" value=${text} oninput=${fn(s: String) { with(text: s) }} />
       <p>${text}</p>
-      <button onclick=${with_n(n + 1)}>all</button>
+      <button onclick=${with(n: n + 1)}>all</button>
       <Fold>$for r in rows key r { <li>${slow(r, n)} <button onclick=${drop(r)}>drop</button></li> }</Fold>
     </main>
 }

@@ -27,7 +27,7 @@ fn many() -> Array[Row] {
 impl Page {
   fn edit(self) -> Page {
     let i = self.edits * 7919 % self.rows.len()
-    self.with_rows(self.rows.set(i, Row { id: i, value: self.edits * 31 % 20011 })).with_edits(self.edits + 1)
+    self.with(rows: self.rows.set(i, Row { id: i, value: self.edits * 31 % 20011 }), edits: self.edits + 1)
   }
 }
 

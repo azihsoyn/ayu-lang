@@ -691,16 +691,16 @@ import "std/html"
 struct Model derives With { n: Int, name: String }
 
 impl Model {
-  fn more(self) -> Model = if self.n < 2 { self.with_n(self.n + 1) } else { self }
+  fn more(self) -> Model = if self.n < 2 { self.with(n: self.n + 1) } else { self }
 }
 
 fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input aria-label="Name" oninput=${fn(s: String) { m.with_name(s) }} />
+    <input aria-label="Name" oninput=${fn(s: String) { m.with(name: s) }} />
     <p>${m.name} ${m.n}</p>
     <button onclick=${m.more()}>more</button>
     $if m.n > 0 {
-      <button onclick=${m.with_n(0)}>reset</button>
+      <button onclick=${m.with(n: 0)}>reset</button>
     }
   </div>
 
@@ -737,8 +737,8 @@ impl Model {
 
 fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input type="checkbox" aria-label="Done" checked=${m.done} ayu:oncheck=${fn(on: Bool) { m.with_done(on) }} />
-    <input aria-label="Draft" value=${m.draft} oninput=${fn(s: String) { m.with_draft(s) }} onkeydown=${html.key("Enter", m.add())} />
+    <input type="checkbox" aria-label="Done" checked=${m.done} ayu:oncheck=${fn(on: Bool) { m.with(done: on) }} />
+    <input aria-label="Draft" value=${m.draft} oninput=${fn(s: String) { m.with(draft: s) }} onkeydown=${html.key("Enter", m.add())} />
     <p>${if m.done { "done" } else { "open" }} ${m.added}</p>
   </div>
 

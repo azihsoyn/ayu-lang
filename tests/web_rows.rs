@@ -23,9 +23,9 @@ impl Row {
   fn new(id: Int, name: String) -> Row = Row { id: id, name: name, saving: false, said: "" }
   fn save(self) -> Row with Dom {
     browser.fetch(save_name(), http.Body(Named { id: self.id, name: self.name }), Row.saved)
-    self.with_saving(true)
+    self.with(saving: true)
   }
-  fn saved(self, r: Result[String, http.Error]) -> Row = self.with_saving(false).with_said(match r {
+  fn saved(self, r: Result[String, http.Error]) -> Row = self.with(saving: false, said: match r {
     Ok(s) => s
     Err(e) => e.message
   })
@@ -37,10 +37,10 @@ impl Row {
     browser.debounce(300, Row.rung)
     self
   }
-  fn rung(self) -> Row = self.with_said("rung")
+  fn rung(self) -> Row = self.with(said: "rung")
   fn view(self) -> html.Html[Row] =
     <li>
-      <input aria-label="name ${self.id}" value=${self.name} oninput=${fn(s: String) -> Row { self.with_name(s) }}/>
+      <input aria-label="name ${self.id}" value=${self.name} oninput=${fn(s: String) -> Row { self.with(name: s) }}/>
       <button disabled=${self.saving} onclick=${self.save()}>save ${self.id}</button>
       <button onclick=${self.look()}>look ${self.id}</button>
       <button onclick=${self.soon()}>soon ${self.id}</button>
@@ -52,16 +52,16 @@ struct Table derives With { title: String, only: String, most: Int, rows: Array[
 
 impl Table {
   fn new() -> Table = Table { title: "t", only: "", most: 9, rows: [Row.new(1, "c"), Row.new(2, "b"), Row.new(3, "a")] }
-  fn remove(self, id: Int) -> Table = self.with_rows(self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
-  fn turned(self) -> Table = self.with_rows(self.rows.reverse())
-  fn renewed(self) -> Table = self.with_rows([Row.new(3, "new"), Row.new(1, "new")])
+  fn remove(self, id: Int) -> Table = self.with(rows: self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
+  fn turned(self) -> Table = self.with(rows: self.rows.reverse())
+  fn renewed(self) -> Table = self.with(rows: [Row.new(3, "new"), Row.new(1, "new")])
   fn said(self) -> String = self.rows.map(fn(r: Row) -> String { "${r.id}${r.name}${if r.saving { "*" } else { "" }}:${r.said}" }).join(" ")
   fn view(self) -> html.Html[Table] {
     let hits = self.rows.filter(fn(r: Row) -> Bool { r.name.contains(self.only) })
     let shown = hits.sort_by(fn(a: Row, b: Row) -> Int { a.name.compare(b.name) }).take(self.most)
     <main>
       <h1>${self.title} ${hits.len()}</h1>
-      <input aria-label="only" value=${self.only} oninput=${fn(s: String) -> Table { self.with_only(s) }}/>
+      <input aria-label="only" value=${self.only} oninput=${fn(s: String) -> Table { self.with(only: s) }}/>
       <button onclick=${self.turned()}>turn</button>
       <button onclick=${self.renewed()}>renew</button>
       <ul>$for r in shown key r.id { ${r.view()} }</ul>
@@ -251,18 +251,18 @@ import "std/html"
 
 struct Mark derives With, Eq { on: Bool }
 impl Mark {
-  fn view(self, name: String) -> html.Html[Mark] = <button class=${if self.on { "on" } else { "off" }} onclick=${self.with_on(!self.on)}>mark ${name}</button>
+  fn view(self, name: String) -> html.Html[Mark] = <button class=${if self.on { "on" } else { "off" }} onclick=${self.with(on: !self.on)}>mark ${name}</button>
 }
 
 struct Row derives With, Eq { id: Int, n: Int, mark: Mark }
 impl Row {
-  fn view(self) -> html.Html[Row] = <li><i>n ${self.n}</i><button onclick=${self.with_n(self.n + 1)}>more</button>${self.mark.view("${self.id}")}</li>
+  fn view(self) -> html.Html[Row] = <li><i>n ${self.n}</i><button onclick=${self.with(n: self.n + 1)}>more</button>${self.mark.view("${self.id}")}</li>
 }
 
 struct Table derives With { rows: Array[Row] }
 impl Table {
-  fn fill(self) -> Table = self.with_rows([1, 2, 3].map(fn(i: Int) -> Row { Row { id: i, n: 0, mark: Mark { on: false } } }))
-  fn all(self) -> Table = self.with_rows(self.rows.map(fn(r: Row) -> Row { r.with_n(r.n + 10) }))
+  fn fill(self) -> Table = self.with(rows: [1, 2, 3].map(fn(i: Int) -> Row { Row { id: i, n: 0, mark: Mark { on: false } } }))
+  fn all(self) -> Table = self.with(rows: self.rows.map(fn(r: Row) -> Row { r.with(n: r.n + 10) }))
   fn view(self) -> html.Html[Table] =
     <main>
       <button onclick=${self.fill()}>fill</button>
@@ -376,7 +376,7 @@ fn of_two_rows_with_one_key_neither_is_changed() {
             APP,
             r#"
 test "neither" with Dom {
-  let t = browser.trial(Table.new().with_rows([Row.new(1, "a"), Row.new(1, "b")]), Table.view, fn(t: Table, _u) { t }, "/")
+  let t = browser.trial(Table.new().with(rows: [Row.new(1, "a"), Row.new(1, "b")]), Table.view, fn(t: Table, _u) { t }, "/")
   assert_eq(t.fill("name 1", "z").value().said(), "1a: 1b:")
 }
 "#

@@ -67,7 +67,7 @@ impl Tour {
     Some(l) if !self.done.contains(l.page) => {
       let done = self.done.push(l.page)
       browser.to_js(Remember(pages: done))
-      self.with_done(done)
+      self.with(done: done)
     }
     _ => self
   }

@@ -14,8 +14,8 @@ struct Model derives Eq, Show, With {
 
 fn view(m: Model) -> html.Html[Model] =
   html.div([], [
-    html.input([html.attr("type", "checkbox"), html.attr("aria-label", "done"), html.on_check(fn(on: Bool) -> Model { m.with_done(on) })]),
-    html.input([html.attr("aria-label", "answer"), html.on_key("Enter", m.with_said("submitted")), html.on_key("Escape", m.with_said("cancelled"))]),
+    html.input([html.attr("type", "checkbox"), html.attr("aria-label", "done"), html.on_check(fn(on: Bool) -> Model { m.with(done: on) })]),
+    html.input([html.attr("aria-label", "answer"), html.on_key("Enter", m.with(said: "submitted")), html.on_key("Escape", m.with(said: "cancelled"))]),
     html.span([], [html.text("${m.done} ${m.said}")]),
   ])
 
@@ -172,14 +172,14 @@ import "std/html"
 struct Model derives Eq, Show, With { sent: Int, saved: Int, draft: String }
 
 impl Model {
-  fn send(self) -> Model = self.with_sent(self.sent + 1)
+  fn send(self) -> Model = self.with(sent: self.sent + 1)
 
-  fn save(self) -> Model = self.with_saved(self.saved + 1)
+  fn save(self) -> Model = self.with(saved: self.saved + 1)
 }
 
 fn view(m: Model) -> html.Html[Model] =
   <div>
-    <input oninput=${fn(s: String) { m.with_draft(s) }} onkeydown=${html.key("Enter", m.send())} />
+    <input oninput=${fn(s: String) { m.with(draft: s) }} onkeydown=${html.key("Enter", m.send())} />
     <p>${m.sent} ${m.saved} ${m.draft}</p>
     ${browser.page_key("Enter", Model.save)}
   </div>

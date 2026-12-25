@@ -60,7 +60,7 @@ impl Bar {
       return self
     }
     browser.to_js(Run(mode))
-    self.with_running(Some(mode)).with_status("running…")
+    self.with(running: Some(mode), status: "running…")
   }
 
   // The first option, "Examples…", is no example.
@@ -74,15 +74,15 @@ impl Bar {
 
   fn reset(self) -> Bar with Dom {
     browser.to_js(Reset)
-    self.with_running(None).with_status("")
+    self.with(running: None, status: "")
   }
 
   fn heard(self, from: FromPage) -> Bar with Dom = match from {
-    Edited(source) => self.with_has_tests(has_tests(source))
+    Edited(source) => self.with(has_tests: has_tests(source))
     RunKey => self.start(Running)
-    Examples(names) => self.with_examples(names)
-    Done(status: how, ms, app) => self.with_status(status(self.running, how, ms, app)).with_running(None)
-    Stopped => self.with_status("stopped")
+    Examples(names) => self.with(examples: names)
+    Done(status: how, ms, app) => self.with(status: status(self.running, how, ms, app), running: None)
+    Stopped => self.with(status: "stopped")
   }
 }
 

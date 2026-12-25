@@ -51,12 +51,12 @@ impl Search {
 
   fn typed(self, s: String) -> Search with Dom {
     browser.fetch(search(), http.Query(By { q: s }), fn(now: Search, r: Result[String, http.Error]) -> Search {
-      now.with_found(match r {
+      now.with(found: match r {
         Ok(x) => Loaded(x)
         Err(e) => Failed(e.message)
       })
     })
-    self.with_text(s).with_found(Loading)
+    self.with(text: s, found: Loading)
   }
 
   fn view(self) -> html.Html[Search] =
@@ -78,22 +78,22 @@ impl Detail {
 
   fn save(self) -> Detail with Dom {
     browser.fetch(rename(), http.Body(Customer { id: self.id, name: self.name }), fn(now: Detail, r: Result[Customer, http.Error]) -> Detail {
-      now.with_saving(false).with_said(match r {
+      now.with(saving: false, said: match r {
         Ok(c) => "saved ${c.name}"
         Err(e) => e.message
       })
     })
-    self.with_saving(true)
+    self.with(saving: true)
   }
 
   fn look(self) -> Detail with Dom {
-    browser.fetch(look(), (), fn(now: Detail, r: Result[String, http.Error]) -> Detail { now.with_said(r.unwrap_or("failed")) })
+    browser.fetch(look(), (), fn(now: Detail, r: Result[String, http.Error]) -> Detail { now.with(said: r.unwrap_or("failed")) })
     self
   }
 
   fn view(self) -> html.Html[Detail] =
     <section>
-      <input id="name" value=${self.name} oninput=${fn(s: String) -> Detail { self.with_name(s) }}/>
+      <input id="name" value=${self.name} oninput=${fn(s: String) -> Detail { self.with(name: s) }}/>
       <button disabled=${self.saving} onclick=${self.save()}>save</button>
       <p>${self.said}</p>
       <p><i id="look"></i><button onclick=${self.look()}>look</button></p>
@@ -122,8 +122,8 @@ fn view(a: App) -> html.Html[App] =
   </main>
 
 fn opened(a: App, u: url.Url) -> App with Dom = match u.path().split_once("/customers/") {
-  Some((_, id)) => a.with_place(OnDetail(Detail.new(id.to_int().unwrap_or(0))))
-  None => a.with_place(OnSearch)
+  Some((_, id)) => a.with(place: OnDetail(Detail.new(id.to_int().unwrap_or(0))))
+  None => a.with(place: OnSearch)
 }
 
 pub fn main() -> browser.App[App] with Dom =
@@ -395,7 +395,7 @@ import "std/html"
 struct Part derives With {{ n: Int }}
 
 impl Part {{
-  fn got(self) -> Part = self.with_n(1)
+  fn got(self) -> Part = self.with(n: 1)
   fn view(self) -> html.Html[Part] = <p>${{self.n}}</p>
 }}
 
@@ -405,10 +405,10 @@ HIDDEN
 struct Page derives With {{ part: Part, on: Bool }}
 
 impl Page {{
-  fn on_now(self) -> Page = self.with_on(true)
+  fn on_now(self) -> Page = self.with(on: true)
   fn go(self) -> Page with Dom {{
     {ask}
-    self.with_on(true)
+    self.with(on: true)
   }}
   fn view(self) -> html.Html[Page] = <main><button onclick=${{self.go()}}>go</button>${{self.part.view()}}</main>
 }}
@@ -459,8 +459,8 @@ fn hidden[S](h: Held[S]) with Dom { browser.after(3, h.op) }
 #[test]
 fn an_answer_with_no_way_back_does_not_compile() {
     let src = APP.replace(
-        "  None => a.with_place(OnSearch)\n",
-        "  None => {\n    let _s = a.search.typed(\"x\")\n    a.with_place(OnSearch)\n  }\n",
+        "  None => a.with(place: OnSearch)\n",
+        "  None => {\n    let _s = a.search.typed(\"x\")\n    a.with(place: OnSearch)\n  }\n",
     );
     let dir = std::env::temp_dir().join(format!("ayu-fetch-way-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -475,8 +475,8 @@ fn an_answer_with_no_way_back_does_not_compile() {
     );
     // Put in its field, it comes back there.
     let src = APP.replace(
-        "  None => a.with_place(OnSearch)\n",
-        "  None => a.with_place(OnSearch).with_search(a.search.typed(\"x\"))\n",
+        "  None => a.with(place: OnSearch)\n",
+        "  None => a.with(place: OnSearch, search: a.search.typed(\"x\"))\n",
     );
     std::fs::write(&app, &src).unwrap();
     let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
@@ -501,7 +501,7 @@ impl Row {{
     browser.after(3, Row.saved)
     self
   }}
-  fn saved(self) -> Row = self.with_name("saved")
+  fn saved(self) -> Row = self.with(name: "saved")
   // For one value, over and over, it does come back.
   fn thrice(self) -> Row with Dom = [1, 2, 3].fold(self, fn(r: Row, _n: Int) -> Row with Dom {{ r.save() }})
 }}
@@ -513,7 +513,7 @@ impl Table {{
   fn save(self) -> Table with Dom = {rows}
   fn named(self) -> Table with Dom {{
     browser.focus("title")
-    self.with_rows(self.rows.map(fn(r: Row) -> Row {{ r.with_name("x") }}))
+    self.with(rows: self.rows.map(fn(r: Row) -> Row {{ r.with(name: "x") }}))
   }}
   fn view(self) -> html.Html[Table] = <main><button onclick=${{self.save()}}>save</button><button onclick=${{self.named()}}>name</button></main>
 }}
@@ -532,23 +532,23 @@ pub fn main() -> browser.App[Table] with Dom = browser.page_app(Table {{ count: 
     for (rows, more, refused) in [
         ("self", "", None),
         (
-            "self.with_rows(self.rows.map(fn(r: Row) -> Row with Dom { r.save() }))",
+            "self.with(rows: self.rows.map(fn(r: Row) -> Row with Dom { r.save() }))",
             "",
             Some("map"),
         ),
-        ("self.with_rows(self.rows.map(Row.save))", "", Some("map")),
+        ("self.with(rows: self.rows.map(Row.save))", "", Some("map")),
         (
-            "self.with_rows([0].map(fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
+            "self.with(rows: [0].map(fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
             "",
             Some("map"),
         ),
         (
-            "self.with_rows(each(self.rows, Row.save))",
+            "self.with(rows: each(self.rows, Row.save))",
             each,
             Some("each"),
         ),
         (
-            "self.with_rows(made(0, fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
+            "self.with(rows: made(0, fn(i: Int) -> Row with Dom { self.rows.at(i).save() }))",
             made,
             Some("made"),
         ),
@@ -604,7 +604,7 @@ struct Part derives With {{ n: Int }}
 struct Given derives With {{ k: Int }}
 
 fn both(p: Part, g: Given) -> (Part, Given) with Dom {{
-  browser.after(3, fn(now: (Part, Given)) -> (Part, Given) {{ (now.0, now.1.with_k(9)) }})
+  browser.after(3, fn(now: (Part, Given)) -> (Part, Given) {{ (now.0, now.1.with(k: 9)) }})
   (p, g)
 }}
 
@@ -628,22 +628,22 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ title: ""
     for (go, refused) in [
         // Put in its field, it comes back there; what asks nothing may be
         // called anywhere.
-        ("self.with_step(next(self.step)).with_n(count(self.n))", ""),
-        ("let w = wide()\n    self.with_n(w)", ""),
+        ("self.with(step: next(self.step), n: count(self.n))", ""),
+        ("let w = wide()\n    self.with(n: w)", ""),
         (
             "let _t = heard(browser.trial(self, Page.view, fn(p: Page, _u) { p }, \"/\"))\n    self",
             "",
         ),
         (
-            "let s = next(self.step)\n    self.with_step(s)",
+            "let s = next(self.step)\n    self.with(step: s)",
             "'next' comes back later to the Step it gives: here, where a Page is given, it has no way back",
         ),
         (
-            "let n = count(self.n)\n    self.with_n(n)",
+            "let n = count(self.n)\n    self.with(n: n)",
             "'count' comes back later to the Int it gives: here, where a Page is given, it has no way back",
         ),
         (
-            "let (p, g) = both(self.part, self.given)\n    self.with_part(p).with_given(g)",
+            "let (p, g) = both(self.part, self.given)\n    self.with(part: p, given: g)",
             "'both' comes back later to the (Part, Given) it gives: here, where a Page is given, it has no way back",
         ),
         (

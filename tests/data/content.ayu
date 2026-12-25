@@ -14,7 +14,7 @@ struct Fold derives With { open: Bool, seen: Int }
 impl Fold {
   fn view(self, title: String, content: Array[html.Html[Fold]], footer: html.Html[Fold]) -> html.Html[Fold] =
     <section>
-      <button onclick=${with_open(!open)}>${title} ${seen}</button>
+      <button onclick=${with(open: !open)}>${title} ${seen}</button>
       $if open { <div>${content}</div> }
       ${footer}
     </section>
@@ -30,11 +30,11 @@ struct Counter derives With { n: Int }
 
 impl Counter {
   fn ask(self) -> Counter with Dom {
-    browser.fetch(look(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter { now.with_n(now.n + r.unwrap_or(0)) })
+    browser.fetch(look(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter { now.with(n: now.n + r.unwrap_or(0)) })
     self
   }
 
-  fn view(self) -> html.Html[Counter] = <span><button onclick=${with_n(n + 1)}>count ${n}</button><button onclick=${ask()}>look</button></span>
+  fn view(self) -> html.Html[Counter] = <span><button onclick=${with(n: n + 1)}>count ${n}</button><button onclick=${ask()}>look</button></span>
 }
 
 // Gives what it is given to a part in it.
@@ -42,7 +42,7 @@ struct Wrap derives With { fold: Fold, n: Int }
 
 impl Wrap {
   fn view(self, content: Array[html.Html[Wrap]]) -> html.Html[Wrap] =
-    <div><Fold title="wrap" footer=${<button onclick=${with_n(n + 1)}>own ${n}</button>}>${content}</Fold></div>
+    <div><Fold title="wrap" footer=${<button onclick=${with(n: n + 1)}>own ${n}</button>}>${content}</Fold></div>
 }
 
 struct Row derives With { id: Int, n: Int, fold: Fold }
@@ -52,10 +52,10 @@ struct Page derives With { n: Int, text: String, fold: Fold, counter: Counter, w
 impl Page {
   fn new() -> Page = Page { n: 0, text: "", fold: Fold { open: true, seen: 0 }, counter: Counter { n: 0 }, wrap: Wrap { fold: Fold { open: true, seen: 0 }, n: 0 }, rows: [1, 2].map(fn(i: Int) { Row { id: i, n: 0, fold: Fold { open: i == 1, seen: i } } }) }
 
-  fn row(self, id: Int) -> Page = self.with_rows(self.rows.map(fn(r: Row) { if r.id == id { r.with_n(r.n + 1) } else { r } }))
+  fn row(self, id: Int) -> Page = self.with(rows: self.rows.map(fn(r: Row) { if r.id == id { r.with(n: r.n + 1) } else { r } }))
 
   fn ask(self) -> Page with Dom {
-    browser.fetch(put(), http.Body(self.n), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with_n(now.n + r.unwrap_or(0)) })
+    browser.fetch(put(), http.Body(self.n), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with(n: now.n + r.unwrap_or(0)) })
     self
   }
 
@@ -64,14 +64,14 @@ impl Page {
       <p id="said">n ${n} text ${text} count ${counter.n} rows ${rows.map(fn(r: Row) { "${r.n}" }).join(",")}</p>
       <Fold ${fold} title="top" footer=${<p>all ${n}</p>}>
         text
-        <button onclick=${with_n(n + 1)}>add</button>
+        <button onclick=${with(n: n + 1)}>add</button>
         <button onclick=${ask()}>ask</button>
-        <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} onkeydown=${fn(e) { with_text(e.key) }} />
+        <input aria-label="text" value=${text} oninput=${fn(s: String) { with(text: s) }} onkeydown=${fn(e) { with(text: e.key) }} />
         <Counter />
-        <Card title="outer"><Card title="card"><button onclick=${with_n(n + 100)}>hundred</button></Card></Card>
+        <Card title="outer"><Card title="card"><button onclick=${with(n: n + 100)}>hundred</button></Card></Card>
         $if n > 1 { <b>many</b> }
       </Fold>
-      <Wrap><button onclick=${with_n(n + 10)}>ten</button></Wrap>
+      <Wrap><button onclick=${with(n: n + 10)}>ten</button></Wrap>
       $for r in rows key r.id {
         <Fold ${r.fold} title="row" footer=${<button onclick=${row(r.id)}>foot ${r.id}</button>}><i>${r.n}</i></Fold>
       }

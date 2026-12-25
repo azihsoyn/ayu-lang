@@ -12,7 +12,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
   fn view(self) -> html.Html[Counter] = <p><button onclick=${add(1)}>count</button> ${n}</p>
 }
 
@@ -20,7 +20,7 @@ struct Row derives With { id: Int, name: String }
 
 impl Row {
   fn view(self, mark: String) -> html.Html[Row] =
-    <span>${mark}${name}<button onclick=${with_name(name + "!")}>${"row ${id}"}</button></span>
+    <span>${mark}${name}<button onclick=${with(name: name + "!")}>${"row ${id}"}</button></span>
 }
 
 struct Page derives With { n: Int, title: String, saving: Bool, counter: Counter, rows: Array[Row] }
@@ -29,9 +29,9 @@ impl Page {
   fn view(self) -> html.Html[Page] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.id > 0 })
     <main>
-      <button onclick=${with_n(n + 1)}>+1</button>
+      <button onclick=${with(n: n + 1)}>+1</button>
       <i>${n}</i>
-      <input aria-label="title" value=${title} oninput=${fn(s: String) { with_title(s) }}/>
+      <input aria-label="title" value=${title} oninput=${fn(s: String) { with(title: s) }}/>
       $if saving { <b>Saving</b> }
       <Counter />
       <ul>$for r in shown key r.id { <li><Row ${r} mark="-" /></li> }</ul>
@@ -67,13 +67,13 @@ fn written_out() -> String {
         ("<Row ${r} mark=\"-\" />", "${r.view(\"-\")}"),
         ("<Row ${r} mark=${title} />", "${r.view(self.title)}"),
         ("${add(1)}", "${self.add(1)}"),
-        ("${with_n(n + 1)}", "${self.with_n(self.n + 1)}"),
+        ("${with(n: n + 1)}", "${self.with(n: self.n + 1)}"),
         ("$if saving", "$if self.saving"),
         ("value=${title}", "value=${self.title}"),
-        ("{ with_title(s) }", "{ self.with_title(s) }"),
+        ("{ with(title: s) }", "{ self.with(title: s) }"),
         ("in rows key", "in self.rows key"),
         ("${mark}${name}", "${mark}${self.name}"),
-        ("with_name(name + ", "self.with_name(self.name + "),
+        ("with(name: name + ", "self.with(name: self.name + "),
         ("row ${id}", "row ${self.id}"),
         ("${n}", "${self.n}"),
     ] {
@@ -127,8 +127,7 @@ fn a_part_of_another_package_is_a_tag() {
     std::fs::create_dir_all(dir.join("ui")).unwrap();
     std::fs::write(
         dir.join("ui/ui.ayu"),
-        "import \"std/html\"\npub struct Counter derives With { n: Int }\nimpl Counter {\n  pub fn new() -> Counter = Counter { n: 0 }\n  pub fn view(self) -> html.Html[Counter] = <b>${n}</b>\n}\n",
-    )
+        "import \"std/html\"\npub struct Counter derives With { n: Int }\nimpl Counter {\n  pub fn new() -> Counter = Counter { n: 0 }\n  pub fn view(self) -> html.Html[Counter] = <b>${n}</b>\n}\n",)
     .unwrap();
     std::fs::write(
         dir.join("main.ayu"),
@@ -147,8 +146,8 @@ fn a_part_of_another_package_is_a_tag() {
 fn a_name_bound_in_markup_hides_selfs_and_lint_says_so() {
     let dir = dir("hides");
     let app = dir.join("app.ayu");
-    let near = "fn(title: String) { with_title(title) }";
-    let src = format!("{APP}{TEST}").replace("fn(s: String) { with_title(s) }", near);
+    let near = "fn(title: String) { with(title: title) }";
+    let src = format!("{APP}{TEST}").replace("fn(s: String) { with(title: s) }", near);
     assert!(src.contains(near));
     let lint = |src: &str| {
         std::fs::write(&app, src).unwrap();
@@ -224,8 +223,15 @@ fn what_is_not_clear_does_not_compile() {
             "'saving' is a variable here and a field of Page",
         ),
         (
-            &[("fn first()", "fn with_n(a: Int) -> Int = a\nfn first()")],
-            "'with_n' is a function of this package and a function of Page",
+            &[
+                (
+                    "impl Page {\n",
+                    "impl Page {\n  fn more(self) -> Page = self.with(n: self.n + 1)\n",
+                ),
+                ("${with(n: n + 1)}", "${more()}"),
+                ("fn first()", "fn more(a: Int) -> Int = a\nfn first()"),
+            ],
+            "'more' is a function of this package and a function of Page",
         ),
         (&[("<i>${n}", "<i>${m}")], "unknown variable 'm'"),
         (
@@ -263,17 +269,17 @@ struct Edit derives With { n: Int, said: String }
 
 impl Edit {
   fn ask(self) -> Edit with Dom {
-    browser.fetch(look(), (), fn(now: Edit, r: Result[String, http.Error]) { now.with_said(r.unwrap_or("failed")) })
+    browser.fetch(look(), (), fn(now: Edit, r: Result[String, http.Error]) { now.with(said: r.unwrap_or("failed")) })
     self
   }
   fn view(self, mark: String) -> html.Html[Edit] =
-    <p>${mark}${n}${said}<button onclick=${with_n(n + 1)}>+</button><button onclick=${ask()}>ask</button></p>
+    <p>${mark}${n}${said}<button onclick=${with(n: n + 1)}>+</button><button onclick=${ask()}>ask</button></p>
 }
 
 struct Row derives With { id: Int, n: Int }
 
 impl Row {
-  fn view(self) -> html.Html[Row] = <u>${n}<button onclick=${with_n(n + 1)}>+</button></u>
+  fn view(self) -> html.Html[Row] = <u>${n}<button onclick=${with(n: n + 1)}>+</button></u>
 }
 
 struct Page derives With { open: Option[Edit], other: Edit, on: Bool, rows: Array[Row] }
@@ -282,12 +288,12 @@ impl Page {
   fn view(self) -> html.Html[Page] =
     <main>
       <section>$match open {
-        Some(e) => { <Edit ${e} mark="a" /> <button onclick=${with_open(None)}>close</button> }
-        None => { <button onclick=${with_open(Some(Edit { n: 7, said: "" }))}>open</button> }
+        Some(e) => { <Edit ${e} mark="a" /> <button onclick=${with(open: None)}>close</button> }
+        None => { <button onclick=${with(open: Some(Edit { n: 7, said: "" }))}>open</button> }
       }</section>
-      <section>$if on { <button onclick=${with_on(false)}>off</button> <Edit ${other} mark="b" /> }</section>
+      <section>$if on { <button onclick=${with(on: false)}>off</button> <Edit ${other} mark="b" /> }</section>
       <ul>$for r in rows key r.id {
-        <li>$if on { <Row ${r} /> <button onclick=${with_rows(rows.filter(fn(x: Row) { x.id != r.id }))}>drop</button> }</li>
+        <li>$if on { <Row ${r} /> <button onclick=${with(rows: rows.filter(fn(x: Row) { x.id != r.id }))}>drop</button> }</li>
       }</ul>
     </main>
 }

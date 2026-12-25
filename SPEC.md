@@ -1301,10 +1301,15 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
-  - `With`, for a struct, is no trait. It writes the struct's own method `with_<field>(v)`
-    for each field: a copy with that field replaced. It is how a value that changes one
-    field is written, since a struct literal names every field and there is no spread
-    (§16). The field that changes is named in the call, as it would be in the literal:
+  - `With`, for a struct, is no trait. It gives `x.with(field: value, ...)`: a copy of `x`
+    with those fields changed and the others as they are. It is how a value that changes
+    some of its fields is written, since a struct literal names every field and there is no
+    spread (§16): the fields that change are named in the call, as they would be in the
+    literal. `x` is worked out once, then the values in the order written. The copy is made
+    after them, of the value `x` had: what is given to one field is not seen by another's.
+    A field the struct does not have, one given twice, a value without its field's name and
+    `x.with()` are errors, so is a struct that does not derive `With`, and a function named
+    `with` takes parameters without labels alone, one at least:
 
     ```ayu run
     struct Bar derives With {
@@ -1314,7 +1319,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     }
 
     fn finish(b: Bar, ms: Int) -> Bar =
-      b.with_running(false).with_status("ran in ${ms} ms").with_runs(b.runs + 1)
+      b.with(running: false, status: "ran in ${ms} ms", runs: b.runs + 1)
 
     pub fn main() with Stdio {
       let b = finish(Bar { running: true, status: "running", runs: 0 }, 12)
@@ -1328,7 +1333,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 
     `With` on an enum is refused: its values are made by constructors.
   - **What a `derives` writes gives way to what the program writes.** A function a
-    `derives` adds to the type itself (`with_<field>` above; `Order.table` and `Order.as`
+    `derives` adds to the type itself (`Order.table` and `Order.as`
     of `derives Table`, `Branch.columns` of `derives Row`, `Billing.pool`; `from` of a
     derived struct, below) is not written when the program writes one of that name for that
     type: the program's is the type's, and calls reach it. There is no overloading (§6), so
@@ -1422,7 +1427,7 @@ fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one
 - A struct pattern (§5) names every field, so `let UserPatch { email, plan, note } = p`
   stops compiling when `User` gains a field, and says which.
 - Spreading a value into a struct literal (`User { id: 1, ..new_user }`) is not planned
-  (§16, "Decided against"); `derives With` (above) writes `u.with_id(1)`. A part on a line that starts with `+` is a new line, as
+  (§16, "Decided against"); `derives With` (above) gives `u.with(id: 1)`. A part on a line that starts with `+` is a new line, as
   everywhere (§3, line continuation): end the line before with `+`.
 
 **Attributes** *(implemented)*. An attribute says something about the declaration that
@@ -4816,7 +4821,7 @@ import "std/html"
 struct Counter derives With { n: Int }
 
 impl Counter {
-  fn add(self, by: Int) -> Counter = self.with_n(self.n + by)
+  fn add(self, by: Int) -> Counter = self.with(n: self.n + by)
 
   fn view(self) -> html.Html[Counter] =
     <div>
@@ -4889,18 +4894,18 @@ struct Comment derives With { text: String, sent: Array[String], width: Int }
 impl Comment {
   fn keyed(self, e: html.KeyEvent) -> Comment =
     if e.key == "Enter" && e.ctrl {
-      self.with_sent(self.sent.concat([self.text])).with_text("")
+      self.with(sent: self.sent.concat([self.text]), text: "")
     } else if e.key == "Escape" {
-      self.with_text("")
+      self.with(text: "")
     } else {
       self
     }
 
-  fn dragged(self, e: html.PointerEvent) -> Comment = if e.pressed { self.with_width(e.x) } else { self }
+  fn dragged(self, e: html.PointerEvent) -> Comment = if e.pressed { self.with(width: e.x) } else { self }
 
   fn view(self) -> html.Html[Comment] =
     <main>
-      <input aria-label="Comment" value=${text} oninput=${fn(s: String) { with_text(s) }}
+      <input aria-label="Comment" value=${text} oninput=${fn(s: String) { with(text: s) }}
         onkeydown=${fn(e) { keyed(e) }} ayu:prevent="ArrowUp Ctrl+K" />
       <div id="bar" onpointerdown=${fn(e) { dragged(e) }} onpointermove=${fn(e) { dragged(e) }}>${width}</div>
     </main>
@@ -5019,10 +5024,10 @@ test "Ctrl+Enter sends" with Dom {
   impl Editor {
     fn save(self) -> Editor with Dom {
       browser.after(3000, Editor.hide)
-      self.with_toast("saved")
+      self.with(toast: "saved")
     }
 
-    fn hide(self) -> Editor = self.with_toast("")
+    fn hide(self) -> Editor = self.with(toast: "")
 
     fn view(self) -> html.Html[Editor] = <div><button onclick=${save()}>Save</button>${toast}</div>
   }
@@ -5070,8 +5075,8 @@ test "Ctrl+Enter sends" with Dom {
   struct Watch derives With { running: Bool, seconds: Int }
 
   impl Watch {
-    fn toggle(self) -> Watch = self.with_running(!self.running)
-    fn tick(self) -> Watch = self.with_seconds(self.seconds + 1)
+    fn toggle(self) -> Watch = self.with(running: !self.running)
+    fn tick(self) -> Watch = self.with(seconds: self.seconds + 1)
 
     fn view(self) -> html.Html[Watch] =
       <div>
@@ -5131,7 +5136,7 @@ test "Ctrl+Enter sends" with Dom {
   struct Site derives With { at: Option[Place] }
 
   impl Site {
-    fn opened(self, u: url.Url) -> Site = self.with_at(Place.parse(u))
+    fn opened(self, u: url.Url) -> Site = self.with(at: Place.parse(u))
 
     fn back(self) -> Site with Dom {
       browser.go(Orders.href())
@@ -5229,11 +5234,11 @@ test "Ctrl+Enter sends" with Dom {
   impl Runner {
     fn run(self) -> Runner with Dom {
       browser.to_js(Work(how: "fast"))
-      self.with_running(true)
+      self.with(running: true)
     }
 
     fn heard(self, sent: FromPage) -> Runner = match sent {
-      Done(result: _) => self.with_running(false)
+      Done(result: _) => self.with(running: false)
     }
 
     fn view(self) -> html.Html[Runner] =
@@ -5471,7 +5476,7 @@ pub fn main() with Stdio {
   it has when the answer comes, not the one it had when it asked, so what was typed
   meanwhile stays. The answer, and what `after` waits for, come back to the part's place: the fields and
   variants the page reached it through (`${p.search.view()}`), or the field the
-  operation's value is put in (`a.with_customers(a.customers.load())`). A call whose
+  operation's value is put in (`a.with(customers: a.customers.load())`). A call whose
   answer has no such way back (an operation's value thrown away, or put where another
   type is, or an operation called for each of many: `self.rows.map(fn(r) { r.save() })`)
   does not compile, whether what asks is a part, an `enum`, an `Int` or a tuple. What is
@@ -5496,7 +5501,7 @@ struct Counter derives With { n: Int }
 
 impl Counter {
   fn view(self, label: String) -> html.Html[Counter] =
-    <p>${label}: ${n} <button onclick=${with_n(n + 1)}>+1</button></p>
+    <p>${label}: ${n} <button onclick=${with(n: n + 1)}>+1</button></p>
 }
 
 struct Page derives With { title: String, left: Counter }
@@ -5512,7 +5517,7 @@ impl Page {
   `<ui.Counter />`. The tag is the call, `${self.left.view("Left")}`, which can still be
   written. What is between `<Card>` and `</Card>` is a parameter too, `content` (below).
 
-  Only in markup can `self.` be left out: elsewhere `self.with_n(1)` says that what is
+  Only in markup can `self.` be left out: elsewhere `self.with(n: 1)` says that what is
   given is another value, and nothing is changed. A name bound in the markup itself
   (`fn(q) { ... }`, `$for q in ...`) is that one, and `ayu lint` reports it where `self`
   has the name too (`hides_field`, §12.3). A name that is a field of `self` and also a
@@ -5543,7 +5548,7 @@ impl Edit {
           onsaved(o)
           now
         }
-        Err(e) => now.with_error(e.message)
+        Err(e) => now.with(error: e.message)
       }
     })
     self
@@ -5551,7 +5556,7 @@ impl Edit {
 
   fn view(self, onsaved: fn(Order) with Dom, oncancel: fn() with Dom) -> html.Html[Edit] =
     <p>
-      <input value=${order.customer} oninput=${fn(s: String) { with_order(order.with_customer(s)) }} />
+      <input value=${order.customer} oninput=${fn(s: String) { with(order: order.with(customer: s)) }} />
       <button onclick=${save(onsaved)}>Save</button>
       <button onclick=${oncancel()}>Cancel</button>
       ${error}
@@ -5562,15 +5567,15 @@ struct Page derives With { orders: Array[Order], edit: Option[Edit] }
 
 impl Page {
   fn saved(self, o: Order) -> Page =
-    self.with_orders(self.orders.map(fn(x: Order) { if x.id == o.id { o } else { x } })).with_edit(None)
+    self.with(orders: self.orders.map(fn(x: Order) { if x.id == o.id { o } else { x } }), edit: None)
 
   fn view(self) -> html.Html[Page] =
     <main>
       $for o in orders key o.id {
-        <button onclick=${with_edit(Some(Edit { order: o, error: "" }))}>${o.customer}</button>
+        <button onclick=${with(edit: Some(Edit { order: o, error: "" }))}>${o.customer}</button>
       }
       $match edit {
-        Some(e) => { <Edit ${e} key=${e.order.id} onsaved=${fn(o) { saved(o) }} oncancel=${with_edit(None)} /> }
+        Some(e) => { <Edit ${e} key=${e.order.id} onsaved=${fn(o) { saved(o) }} oncancel=${with(edit: None)} /> }
         None => {}
       }
     </main>
@@ -5579,7 +5584,7 @@ impl Page {
 
   The page writes there what it writes at an event: its own value after it. A
   parameter of the type `fn(...) with Dom` is given `${fn(o) { saved(o) }}`, or only the
-  value, `${with_edit(None)}`, where what is told does not matter. The part's own next
+  value, `${with(edit: None)}`, where what is told does not matter. The part's own next
   value is put in the page's first, and then the page's is made from the one it has when
   it is told, not from the one it had when it was drawn: what was typed while a request
   waited stays. (What else the function reads, as a variable of a `$match`, is as it was
@@ -5599,7 +5604,7 @@ struct Fold derives With { open: Bool }
 impl Fold {
   fn view(self, title: String, content: Array[html.Html[Fold]]) -> html.Html[Fold] =
     <section>
-      <button onclick=${with_open(!open)}>${title}</button>
+      <button onclick=${with(open: !open)}>${title}</button>
       $if open { <div>${content}</div> }
     </section>
 }
@@ -5618,7 +5623,7 @@ impl Page {
     <main>
       <Fold title="Orders">
         ${n} orders
-        <button onclick=${with_n(n + 1)}>Add</button>
+        <button onclick=${with(n: n + 1)}>Add</button>
       </Fold>
       <Card footer=${<small>${n} in all</small>}><p>Hello</p></Card>
     </main>
@@ -5664,12 +5669,12 @@ struct Row derives With { id: Int, name: String, said: String }
 impl Row {
   fn save(self) -> Row with Dom {
     browser.fetch(save_name(), http.Body(Named { id: self.id, name: self.name }), Row.saved)
-    self.with_said("saving")
+    self.with(said: "saving")
   }
 
   fn saved(self, r: Result[String, http.Error]) -> Row = match r {
-    Ok(_) => self.with_said("saved")
-    Err(e) => self.with_said(e.message)
+    Ok(_) => self.with(said: "saved")
+    Err(e) => self.with(said: e.message)
   }
 
   fn view(self) -> html.Html[Row] = <span>${name} <button onclick=${save()}>Save</button> ${said}</span>
@@ -5678,7 +5683,7 @@ impl Row {
 struct Table derives With { rows: Array[Row], only: String }
 
 impl Table {
-  fn remove(self, id: Int) -> Table = self.with_rows(self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
+  fn remove(self, id: Int) -> Table = self.with(rows: self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
 
   fn view(self) -> html.Html[Table] {
     let shown = self.rows.filter(fn(r: Row) -> Bool { r.name.contains(self.only) })
@@ -5741,12 +5746,12 @@ struct Editor derives With { said: String }
 impl Editor {
   fn picked(self, file: html.File) -> Editor with Dom {
     browser.run(fn() -> Result[String, http.Error] with Net { upload(file) }, Editor.uploaded)
-    self.with_said("uploading")
+    self.with(said: "uploading")
   }
 
   fn uploaded(self, r: Result[String, http.Error]) -> Editor = match r {
-    Ok(name) => self.with_said("stored ${name}")
-    Err(e) => self.with_said(e.message)
+    Ok(name) => self.with(said: "stored ${name}")
+    Err(e) => self.with(said: e.message)
   }
 
   fn view(self) -> html.Html[Editor] =
@@ -5784,12 +5789,12 @@ struct Report derives With { said: String, making: Option[browser.Job] }
 impl Report {
   fn start(self) -> Report with Dom {
     let job = browser.run(fn() { made(7) }, Report.came)
-    self.with_making(Some(job))
+    self.with(making: Some(job))
   }
 
   fn came(self, r: Result[String, http.Error]) -> Report = match r {
-    Ok(text) => self.with_said(text).with_making(None)
-    Err(e) => self.with_said(e.message).with_making(None)
+    Ok(text) => self.with(said: text, making: None)
+    Err(e) => self.with(said: e.message, making: None)
   }
 
   fn cancel(self) -> Report with Dom {
@@ -5797,7 +5802,7 @@ impl Report {
       Some(job) => job.cancel()
       None => {}
     }
-    self.with_making(None)
+    self.with(making: None)
   }
 
   fn view(self) -> html.Html[Report] =
@@ -5856,12 +5861,12 @@ struct Detail derives With { said: String }
 impl Detail {
   fn open(self, id: Int) -> Detail with Dom {
     browser.run(fn() { quick(id) }, Detail.loaded)
-    self.with_said("loading")
+    self.with(said: "loading")
   }
 
   fn loaded(self, r: Result[Loaded, http.Error]) -> Detail = match r {
-    Ok(l) => self.with_said("${l.customer.name}: ${l.orders.len()} orders")
-    Err(e) => self.with_said(e.message)
+    Ok(l) => self.with(said: "${l.customer.name}: ${l.orders.len()} orders")
+    Err(e) => self.with(said: e.message)
   }
 
   fn view(self) -> html.Html[Detail] = <p>${said}<button onclick=${open(7)}>open</button></p>
@@ -6103,7 +6108,7 @@ impl Todos {
 
   fn added(self, r: Result[Todo, http.Error]) -> Todos = match r {
     Ok(todo) => Todos { items: self.items.push(todo), draft: "", error: "" }
-    Err(e) => self.with_error(e.message)
+    Err(e) => self.with(error: e.message)
   }
 }
 ```
@@ -6212,7 +6217,7 @@ fn job(req: http.Request, body: http.Incoming) -> http.Response with Net =
 struct Job derives With { done: Int }
 
 impl Job {
-  fn moved(self, p: Progress) -> Job = self.with_done(p.done)
+  fn moved(self, p: Progress) -> Job = self.with(done: p.done)
 
   fn view(self) -> html.Html[Job] =
     <div>
@@ -7529,7 +7534,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0016 | `bytes_in_text` | a `Bytes` that is a hole of a string (`"cache/${key}"`), where the string is not given straight to `print` or `eprint`, shown by a failed `assert_eq`, or made in a `Show`: the hole is the shown form, `b"..."` (§4), which looks enough like text to pass for it in a path, a header, a key or what is hashed. Take the text with `b.decode_utf8()`, hex digits with `hash.hex(b)`, or a short view for a log with `b.preview(n)`; `b.to_string()` written out asks for the shown form and is not reported. A `Bytes` inside another value (`"${[b]}"`, a struct with one) is shown by that value's `Show` and is not seen | |
   | L0017 | `unused_value` | a statement that is only a value: a literal, a variable, or an operator on them. Usually the second line of an expression meant to go on, as `let x = 10` then `  - 3`: a line that starts with an operator other than `|>`, `.`, `&&` or `||` is a statement of its own (§3). End the line before with the operator | |
   | L0018 | `tuple_case` | a test's `case` that takes a tuple (`case "x" (p: (String, Int))`): the case reads on its own, away from the `each case` that made the value, and `p.0`, `p.1` do not say what they are. Give it a struct, whose fields do (§12.2) | |
-  | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn with_a(self, label: String) -> String` beside `derives With`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
+  | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn columns(n: Int) -> Int` beside `derives Row`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
   | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
@@ -11499,7 +11504,7 @@ an experimental flag first (§13.9).
   (above) checks what such types would be for.
 - Lenses and other bidirectional transformations: derived structs (§4) give the narrowing
   direction, and the other one is a struct literal, written out (the `{ ..x }` spread is
-  not planned either: `derives With` writes `x.with_field(v)`, which names what changes).
+  not planned either: `derives With` gives `x.with(field: v)`, which names what changes).
 - Steering a model's tokens with the type checker: models run elsewhere, so Ayu checks
   their answers instead (holes, `ayu fill`, `ayu mcp`), and synthesis (above) fills small
   holes without one.

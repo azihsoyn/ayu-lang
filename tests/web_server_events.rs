@@ -62,13 +62,13 @@ struct Page derives Eq, Show, With {
 }
 
 impl Page {
-  fn changed(self, c: Change) -> Page = self.with_last(c.text)
+  fn changed(self, c: Change) -> Page = self.with(last: c.text)
 }
 
 fn view(p: Page) -> html.Html[Page] =
   <div>
     <p>last: ${p.last}</p>
-    <button onclick=${p.with_paused(true)}>pause</button>
+    <button onclick=${p.with(paused: true)}>pause</button>
     $if !p.paused { ${browser.events(changes(), http.Path(Room { room: "a b" }), Page.changed)} }
   </div>
 

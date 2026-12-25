@@ -67,21 +67,21 @@ impl Table {
       }
       i = i + 10
     }
-    self.with_rows(rows)
+    self.with(rows: rows)
   }
 
-  fn clear(self) -> Table = self.with_rows([]).with_selected(0)
+  fn clear(self) -> Table = self.with(rows: [], selected: 0)
 
   fn swap(self) -> Table = if self.rows.len() > 998 {
     match (self.rows.get(1), self.rows.get(998)) {
-      (Some(a), Some(b)) => self.with_rows(self.rows.set(1, b).set(998, a))
+      (Some(a), Some(b)) => self.with(rows: self.rows.set(1, b).set(998, a))
       _ => self
     }
   } else {
     self
   }
 
-  fn remove(self, id: Int) -> Table = self.with_rows(self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
+  fn remove(self, id: Int) -> Table = self.with(rows: self.rows.filter(fn(r: Row) -> Bool { r.id != id }))
 }
 
 fn view(t: Table) -> html.Html[Table] =
@@ -106,7 +106,7 @@ fn view(t: Table) -> html.Html[Table] =
         $for r in t.rows key "${r.id}" {
           <tr class=${if r.id == t.selected { Some("danger") } else { None }}>
             <td class="col-md-1">${r.id}</td>
-            <td class="col-md-4"><a onclick=${t.with_selected(r.id)}>${r.label}</a></td>
+            <td class="col-md-4"><a onclick=${t.with(selected: r.id)}>${r.label}</a></td>
             <td class="col-md-1"><a onclick=${t.remove(r.id)}><span class="glyphicon glyphicon-remove" aria-hidden="true"></span></a></td>
             <td class="col-md-6"></td>
           </tr>

@@ -200,25 +200,25 @@ impl[D, T] Query[D, T] {
   pub fn cross_join[C: db.Source[D]](self, table: C) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source} cross join ${table.source()}", parts: self.parts }
   fn joined(self, how: db.Sql, table: db.Sql, on: db.Expr[Bool]) -> Query[D, T] = Query { columns: self.columns, source: t"${self.source}${how}${table} on ${on.sql()}", parts: self.parts }
   /// A condition. Every one given must hold.
-  pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_wheres(self.parts.wheres.push(condition.sql())))
+  pub fn where(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with(wheres: self.parts.wheres.push(condition.sql())))
   /// A column to group by, after those given before, or any expression. One that has
   /// values in it, as a `case` has, is one of those selected. For sums of several kinds in
   /// one query it is `pg.rollup((c.plan, o.customer_id))`, `pg.cube` or `pg.grouping_sets`.
-  pub fn group_by[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with_groups(self.parts.groups.push(of.grouping_set(AnySet {}))))
+  pub fn group_by[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with(groups: self.parts.groups.push(of.grouping_set(AnySet {}))))
   /// `group by distinct`: as `group_by`, and where several `rollup`s or `cube`s make the same
   /// set of columns, it is there once.
-  pub fn group_by_distinct[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with_once(true)).group_by(of)
+  pub fn group_by_distinct[G: GroupingSet[AnySet]](self, of: G) -> Query[D, T] = self.but(self.parts.with(once: true)).group_by(of)
   /// A condition on a group. Every one given must hold.
-  pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with_havings(self.parts.havings.push(condition.sql())))
+  pub fn having(self, condition: db.Expr[Bool]) -> Query[D, T] = self.but(self.parts.with(havings: self.parts.havings.push(condition.sql())))
   /// What to order by, after what was given before.
-  pub fn order_by(self, order: db.Order) -> Query[D, T] = self.but(self.parts.with_orders(self.parts.orders.push(order.sql())))
+  pub fn order_by(self, order: db.Order) -> Query[D, T] = self.but(self.parts.with(orders: self.parts.orders.push(order.sql())))
   /// At most `n` rows.
-  pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)).with_ties(false))
+  pub fn limit(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with(limit: Some(n), ties: false))
   /// `fetch first ... rows with ties`: at most `n` rows, and those after them that are equal
   /// to the last in the order of the query, which it must have.
-  pub fn limit_with_ties(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_limit(Some(n)).with_ties(true))
+  pub fn limit_with_ties(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with(limit: Some(n), ties: true))
   /// Without the first `n` rows.
-  pub fn offset(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with_offset(n))
+  pub fn offset(self, n: Int where n >= 0) -> Query[D, T] = self.but(self.parts.with(offset: n))
   fn but(self, p: Parts) -> Query[D, T] = Query { columns: self.columns, source: self.source, parts: p }
   // Without its order and its page, which do not change how many rows there are.
   fn unpaged(self) -> db.Sql {

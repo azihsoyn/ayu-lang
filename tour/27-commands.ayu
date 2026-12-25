@@ -27,14 +27,14 @@ impl Countdown {
       return self
     }
     browser.after(1000, Countdown.tick)
-    self.with_left(5)
+    self.with(left: 5)
   }
 
   fn tick(self) -> Countdown with Dom {
     if self.left > 1 {
       browser.after(1000, Countdown.tick)
     }
-    self.with_left(self.left - 1)
+    self.with(left: self.left - 1)
   }
 }
 

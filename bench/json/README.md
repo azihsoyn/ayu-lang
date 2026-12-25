@@ -1,6 +1,6 @@
 # JSON
 
-Reading and writing JSON in Ayu (`std/json`), Rust (serde_json, and simd-json), JavaScript
+Reading and writing JSON in Ayu (`std/json`), Rust (serde_json, and simd-json), C++ (simdjson), JavaScript
 (Node's `JSON`) and Go (`encoding/json/v2`). The results are in
 [../README.md](../README.md#json).
 
@@ -14,7 +14,7 @@ bench/json/run.sh --save out.json # every time of every run, for tools
 bench/json/run.sh --keep          # the same, kept in bench/results for the site
 ```
 
-It needs `cargo` and `python3`; `node` and `go` are left out if they are not installed. The
+It needs `cargo` and `python3`; `node`, `go` and simdjson (a C++ compiler) are left out if they are not installed. The
 script fetches the files (checking each one's SHA-256), builds the programs, gives each
 language its turn in each round, fails if two of them give different results, and prints the
 table with the versions and the machine it ran on. The libraries' versions are those of the
@@ -26,6 +26,7 @@ it says so if Node or Rust is another version than the one the table was measure
 | [langs/ayu](langs/ayu) | the Ayu programs, run by `ayu-bench` ([../src/main.rs](../src/main.rs)) |
 | [langs/rust-serde](langs/rust-serde) | Rust with serde_json |
 | [langs/rust-simd-json](langs/rust-simd-json) | Rust with simd-json |
+| [langs/cpp-simdjson](langs/cpp-simdjson) | C++ with simdjson, its DOM and its On-Demand front end; [build.sh](langs/cpp-simdjson/build.sh) fetches its release and builds it |
 | [langs/node](langs/node) | JavaScript |
 | [langs/go](langs/go) | Go |
 | [data](data) | the files they read, once [fetch.sh](data/fetch.sh) has fetched them |
@@ -49,7 +50,7 @@ and every run of every round, in nanoseconds. Where there is no time, `missing` 
 | --- | --- | --- |
 | `json_read` | `std/json` reading 10,000 orders (about 730 KB, the shape of [frontend/](../frontend)'s orders page) into a struct that derives `Json`, 10 times | against `serde_json` into a struct that derives `Deserialize`; the others are Go (`encoding/json/v2`) and JavaScript (`JSON.parse` on Node), which makes plain objects of the text |
 | `json_write` | the same orders written with `json.write`, 10 times | against `serde_json::to_string`, `json.Marshal` and `JSON.stringify` |
-| `json_twitter`, `json_citm`, `json_canada`, `json_github`, `json_gsoc`, `json_marine`, `json_instruments`, `json_random`, `json_fhir`, `json_gosource`, `json_unicode` | [json_value.ayu](langs/ayu/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, `encoding/json/v2` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
+| `json_twitter`, `json_citm`, `json_canada`, `json_github`, `json_gsoc`, `json_marine`, `json_instruments`, `json_random`, `json_fhir`, `json_gosource`, `json_unicode` | [json_value.ayu](langs/ayu/json_value.ayu): one of the JSON files below read with `json.parse` into a `json.Value` (a tree of any JSON), 20 MB's worth of times over, each tree counted: one for each value, and the bytes of each string and key | against `serde_json::Value`, simd-json's trees, simdjson's DOM and On-Demand, `encoding/json/v2` into `any`, and `JSON.parse`. These are the files other JSON libraries are measured with, and unlike the orders, they nest, mix numbers with fractions, and hold text that is not ASCII |
 
 ## How they are written
 
@@ -101,7 +102,14 @@ closely to the others. It was first timed on them as it was. One thing was then 
 
 simd-json ([langs/rust-simd-json](langs/rust-simd-json)) is a port of
 [simdjson](https://github.com/simdjson/simdjson), which finds the structure of the text
-with SIMD before it reads it.
+with SIMD before it reads it. simdjson itself ([langs/cpp-simdjson](langs/cpp-simdjson),
+Apache 2.0 or MIT, its single-header release fetched by version and SHA-256) is measured
+two ways, on the files only: its DOM, a tree kept in one parser that is used again for each
+text, and On-Demand, which makes no tree and reads each value where it is in the text as
+the count asks for it (every number and literal is read, so the whole text is checked). A
+tree of its DOM is of use only until the parser reads the next text, so it does less than
+the others, which each make a tree of their own; it is in the table as the fastest there is
+to aim at.
 
 The JSON programs are measured with the standard packages' proofs (`ayu.proofs`, SPEC
 §13.10) up to date. While they are stale, the checks they prove away stay in, and

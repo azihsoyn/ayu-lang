@@ -4991,6 +4991,18 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
     }
 }
 
+/// The nodes of markup that a part takes one element of ([`FnChecker::one_node`]).
+const ONE_NODE: &str = "?one";
+
+/// The nodes of `x`, markup put in a part, which may take only one.
+fn put_nodes(x: &Expr, one: bool) -> Expr {
+    let of = if one { ONE_NODE } else { "std/html.nodes" };
+    Expr {
+        kind: ExprKind::Call(of.into(), vec![x.clone()]),
+        span: x.span,
+    }
+}
+
 /// Whether `a`, an argument of a part's `view`, tells the page something: it is
 /// `?tell` (`tags::TELL`), or `?content`, whose events do.
 fn is_tell(a: &Expr) -> bool {
@@ -5921,7 +5933,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .iter()
             .filter(|(_, fi, i, _)| {
                 let decl = &self.g.sigs[*fi].decl;
-                decl.name == "std/html.element" && decl.generics[*i] == "M"
+                match decl.name.as_str() {
+                    "std/html.element" => decl.generics[*i] == "M",
+                    // (A text alone, put in a part.)
+                    "std/html.still" | "std/html.still_one" => decl.generics[*i] == "S",
+                    _ => false,
+                }
             })
             .map(|(t, ..)| *t)
             .collect();
@@ -6765,7 +6782,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.tells(&xs[0], &xs[1], page, &holder, &level)?
                 }
                 ExprKind::Call(n, xs) if n == crate::tags::CONTENT => {
-                    self.content(&xs[0], &xs[1], &xs[2], page, &level)?
+                    {
+                        // Markup of the page: its events tell the page `level`
+                        // what they give.
+                        let one = matches!(xs[1].kind, ExprKind::Bool(true));
+                        let by = if one {
+                            "std/html.content_one"
+                        } else {
+                            "std/html.content"
+                        };
+                        Expr {
+                            kind: ExprKind::Call(
+                                by.into(),
+                                vec![
+                                    Expr {
+                                        kind: ExprKind::Var(level.clone()),
+                                        span: xs[0].span,
+                                    },
+                                    xs[2].clone(),
+                                    put_nodes(&xs[0], one),
+                                ],
+                            ),
+                            span: xs[0].span,
+                        }
+                    }
                 }
                 _ => x.clone(),
             };
@@ -6808,54 +6848,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }))
     }
 
-    /// What a part is given for `x`, markup of the page that holds `part`: its
-    /// events tell the page `level` what they give.
-    fn content(
-        &mut self,
-        x: &Expr,
-        one: &Expr,
-        part: &Expr,
-        page: Ty,
-        level: &str,
-    ) -> Result<Expr, CompileError> {
-        let span = x.span;
-        let ex = |kind| Expr { kind, span };
-        let by = if matches!(one.kind, ExprKind::Bool(true)) {
-            self.one_node(x, Some(page))?;
-            "std/html.content_one"
-        } else {
-            "std/html.content"
-        };
-        let nodes = ex(ExprKind::Call("std/html.nodes".into(), vec![x.clone()]));
-        let level = ex(ExprKind::Var(level.to_string()));
-        Ok(ex(ExprKind::Call(
-            by.into(),
-            vec![level, part.clone(), nodes],
-        )))
-    }
-
-    /// Refuses an array where a part takes one element, of the page `page`.
-    fn one_node(&mut self, x: &Expr, page: Option<Ty>) -> Result<(), CompileError> {
-        let closures = self.closures.len();
-        let ty = self.expr(x)?.ty;
-        self.closures.truncate(closures);
-        let ty = self.zonk(ty);
-        if matches!(self.types.kind(ty), TyKind::Adt(ARRAY, _)) {
+    /// The nodes of `x`, checked once: a check of its own for the type would
+    /// double at each part within a part. Refuses an array, as a part that
+    /// takes one element is given no more.
+    fn one_node(&mut self, x: &Expr) -> Result<TExpr, CompileError> {
+        let nodes = self.expr(&put_nodes(x, false))?;
+        // (A part's page, placed, is a block: one element.)
+        if let TExprKind::Call(_, given) = &nodes.kind
+            && let [given] = given.as_slice()
+            && let ty = self.zonk(given.ty)
+            && matches!(self.types.kind(ty), TyKind::Adt(ARRAY, _))
+        {
             return self.err(
                 x.span,
                 "this part takes one element here, and this is an array of them: put them in one element".to_string(),
             );
         }
-        // (Markup without an event is the page's too: left open, what draws it
-        // would be compiled once more, for no page.)
-        if let TyKind::Adt(_, args) = self.types.kind(ty)
-            && let Some(of) = args.first().copied()
-            && let Some(page) = page
-            && matches!(self.types.kind(of), TyKind::Var(_))
-        {
-            self.unify(of, page);
-        }
-        Ok(())
+        Ok(nodes)
     }
 
     /// The function a part is given for `x`, which the page wrote.
@@ -10536,18 +10545,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             // Markup put in a part whose page is drawn, and heard by no one
             // (`html.render(<Card>...</Card>)`).
             ExprKind::Call(name, args) if name == crate::tags::CONTENT => {
-                if matches!(args[1].kind, ExprKind::Bool(true)) {
-                    self.one_node(&args[0], None)?;
-                }
-                let ex = |kind| Expr { kind, span };
-                let nodes = ex(ExprKind::Call(
-                    "std/html.nodes".into(),
-                    vec![args[0].clone()],
-                ));
-                return self.expr(&ex(ExprKind::Call(
-                    crate::parts::still(&args[1]).into(),
-                    vec![args[2].clone(), nodes],
-                )));
+                let one = matches!(args[1].kind, ExprKind::Bool(true));
+                let given = vec![args[2].clone(), put_nodes(&args[0], one)];
+                let by = crate::parts::still(&args[1]);
+                return self.expr(&Expr {
+                    kind: ExprKind::Call(by.into(), given),
+                    span,
+                });
+            }
+            ExprKind::Call(name, args) if name == ONE_NODE => {
+                return self.one_node(&args[0]);
             }
             // (See `place_tails`.)
             ExprKind::Call(name, args) if name == "?placed" => {

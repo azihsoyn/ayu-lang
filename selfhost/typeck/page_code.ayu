@@ -414,14 +414,13 @@ fn unheard(g: Gen, a: parser.Expr) -> parser.Expr = match a.kind {
   parser.ELabelled(l, x) => at(parser.ELabelled(l, unheard(g, x)), a.span),
   parser.ECall("?tell", Cons(_, Cons(no, _))) => no,
   parser.ECall("?content", Cons(x, Cons(one, Cons(part, _)))) => {
-    // (Of the page's type, so that parts in it are placed.)
+    // (In an element of the page's type, given by a function that says so:
+    // there the type checker places the parts in it.)
     let s = a.span
-    let t = match g.ret {
-      parser.TNamed(n, args, ts) => parser.TNamed("Array", Cons(parser.TNamed(n, args, ts), Nil), ts),
-      other => other,
-    }
-    let whole = at(parser.ELambda(Nil, Some(t), Nil, at(parser.ECall("std/html.nodes", Cons(x, Nil)), s)), s)
-    at(parser.ECall(still(one), [part, at(parser.EApply(whole, Nil), s)].to_list()), s)
+    let nodes = at(parser.ECall("std/html.nodes", Cons(x, Nil)), s)
+    let held = at(parser.ECtor("std/html.Element", [at(parser.EStr(""), s), at(parser.EList(Nil), s), nodes].to_list()), s)
+    let drawn = at(parser.EApply(at(parser.ELambda(Nil, Some(g.ret), Nil, held), s), Nil), s)
+    at(parser.ECall(still(one), [part, at(parser.ECall("std/html.held", Cons(drawn, Nil)), s)].to_list()), s)
   },
   _ => a,
 }

@@ -563,13 +563,8 @@ fn placed_told(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Ty, elems
       },
       // Markup of the page: its events tell the page what they give.
       parser.ECall("?content", Cons(put, Cons(one, Cons(part, _)))) => {
-        now = one_node(fx, now, put, one, Some(page))?
-        let by = match one.kind {
-          parser.EBool(true) => "std/html.content_one",
-          _ => "std/html.content",
-        }
-        let ps = put.span
-        call_at(ps, by, [var_at(ps, level), part, call_at(ps, "std/html.nodes", [put])])
+        let by = if takes_one(one) { "std/html.content_one" } else { "std/html.content" }
+        call_at(put.span, by, [var_at(put.span, level), part, put_nodes(put, takes_one(one))])
       },
       _ => x,
     }
@@ -590,22 +585,31 @@ fn placed_told(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Ty, elems
   }
 }
 
-// Refuses an array, `x`, where a part takes one element (`one`) of `page`.
-fn one_node(fx: Fx, st: St, x: parser.Expr, one: parser.Expr, page: Option[Ty]) -> Result[St, Stop] {
-  match one.kind {
-    parser.EBool(true) => {},
-    _ => return Ok(st),
-  }
-  let (checked, node) = expr(fx, st, x)?
-  match settled(checked.vars, node.ty) {
-    TyAdt(a, _) if a == array_index() => wrong(x.span, "this part takes one element here, and this is an array of them: put them in one element"),
-    // (Markup without an event is the page's too.)
-    TyAdt(_, Cons(TyVar(v), _)) if page.is_some() => {
-      let (vars, _) = unify(checked.vars, TyVar(v), page.unwrap_or(TyUnit))
-      Ok(dropping_closures(with_vars(checked, vars), st))
+// The nodes of `x`, checked once: a check of its own for the type would double
+// at each part within a part. Refuses an array, as a part that takes one
+// element is given no more.
+fn one_node(fx: Fx, st: St, x: parser.Expr) -> Result[(St, TExpr), Stop] {
+  let (checked, nodes) = expr(fx, st, put_nodes(x, false))?
+  // (A part's page, placed, is a block: one element.)
+  let several = match nodes.kind {
+    XCall(_, _, Cons(given, Nil)) => match settled(checked.vars, given.ty) {
+      TyAdt(a, _) => a == array_index(),
+      _ => false,
     },
-    _ => Ok(dropping_closures(checked, st)),
+    _ => false,
   }
+  if several {
+    return wrong(x.span, "this part takes one element here, and this is an array of them: put them in one element")
+  }
+  Ok((checked, nodes))
+}
+
+// The nodes of `x`, markup put in a part, which may take only one (`one_node`).
+fn put_nodes(x: parser.Expr, one: Bool) -> parser.Expr = call_at(x.span, if one { "?one" } else { "std/html.nodes" }, [x])
+
+fn takes_one(one: parser.Expr) -> Bool = match one.kind {
+  parser.EBool(b) => b,
+  _ => false,
 }
 
 // The function a part is given for `x`, which the page wrote.

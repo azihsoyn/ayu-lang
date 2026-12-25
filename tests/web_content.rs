@@ -2,6 +2,7 @@
 // the parameter `content` of its `view`, and its events are the page's.
 mod common;
 use common::*;
+use std::time::{Duration, Instant};
 
 const APP: &str = include_str!("data/content.ayu");
 
@@ -189,5 +190,50 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
         let (ok, err) = check(&page(markup));
         assert!(!ok && err.contains(says), "{markup}: {err}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Parts within parts are checked once each, not twice at each level: 24 of
+/// them would take hours.
+#[test]
+fn parts_nested_deep_are_checked_once() {
+    let dir = dir("nested");
+    let app = dir.join("app.ayu");
+    let markup = format!(
+        "{}<button onclick=${{with_n(n + 1)}}>${{n}}</button>{}",
+        "<Card>".repeat(24),
+        "</Card>".repeat(24)
+    );
+    let src = format!(
+        r#"import "std/browser"
+import "std/html"
+struct Card {{}}
+impl Card {{ fn view(self, content: html.Html[Card]) -> html.Html[Card] = <div>${{content}}</div> }}
+struct Page derives With {{ n: Int }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0 }}, Page.view, fn(p, _u) {{ p }})
+test "deep" with Dom {{
+  assert_eq(browser.trial(Page {{ n: 0 }}, Page.view, fn(p, _u) {{ p }}, "/").click("0").value().n, 1)
+}}
+fn still() -> html.Html[()] = <main>{}</main>
+"#,
+        markup.replace("<button onclick=${with_n(n + 1)}>${n}</button>", "a")
+    );
+    std::fs::write(&app, src).unwrap();
+    let out = dir.join("web");
+    let (app, out) = (app.to_str().unwrap(), out.to_str().unwrap());
+    let began = Instant::now();
+    for args in [
+        &["test", app][..],
+        &["build", app, "--target", "web", "-o", out],
+    ] {
+        let (ok, said, err) = ayu_cli(args);
+        assert!(ok, "{args:?}: {said}{err}");
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        began.elapsed()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

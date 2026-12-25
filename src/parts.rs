@@ -983,22 +983,23 @@ impl Gen<'_> {
             }
             ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
             ExprKind::Call(n, mut xs) if n == crate::tags::CONTENT => {
-                // (Of the page's type, so that parts in it are placed.)
-                let nodes = ex(
-                    ExprKind::Call("std/html.nodes".into(), vec![xs.remove(0)]),
-                    span,
-                );
-                let mut t = self.ret.clone();
-                if let TypeExpr::Named(_, _, s) = &t {
-                    t = TypeExpr::Named("Array".into(), vec![t.clone()], *s);
-                }
+                // (In an element of the page's type, given by a function that
+                // says so: there the type checker places the parts in it.)
+                let call = |n: &str, xs| ex(ExprKind::Call(n.into(), xs), span);
+                let nodes = call("std/html.nodes", vec![xs.remove(0)]);
+                let tag = ex(ExprKind::Str(String::new()), span);
+                let none = ex(ExprKind::List(Vec::new()), span);
                 let whole = ExprKind::Lambda {
                     params: Vec::new(),
-                    ret: Some(t),
+                    ret: Some(self.ret.clone()),
                     effects: Vec::new(),
-                    body: Box::new(nodes),
+                    body: Box::new(ex(
+                        ExprKind::Ctor("std/html.Element".into(), vec![tag, none, nodes]),
+                        span,
+                    )),
                 };
-                let made = ex(ExprKind::Apply(Box::new(ex(whole, span)), Vec::new()), span);
+                let drawn = ex(ExprKind::Apply(Box::new(ex(whole, span)), Vec::new()), span);
+                let made = call("std/html.held", vec![drawn]);
                 let by = still(&xs[0]);
                 ex(ExprKind::Call(by.into(), vec![xs.remove(1), made]), span)
             }

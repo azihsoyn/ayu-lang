@@ -68,7 +68,7 @@ impl Page {
         <button onclick=${ask()}>ask</button>
         <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} onkeydown=${fn(e) { with_text(e.key) }} />
         <Counter />
-        <Card title="card"><button onclick=${with_n(n + 100)}>hundred</button></Card>
+        <Card title="outer"><Card title="card"><button onclick=${with_n(n + 100)}>hundred</button></Card></Card>
         $if n > 1 { <b>many</b> }
       </Fold>
       <Wrap><button onclick=${with_n(n + 10)}>ten</button></Wrap>
@@ -106,8 +106,8 @@ test "what is given on to a part in it, and a part in it that asks" with Dom {
   assert_eq(page().click("look").click("top 0").value().fold.open, false)
 }
 
-fn still() -> html.Html[()] = <main><Card title="a"><p>b</p></Card></main>
+fn still() -> html.Html[()] = <main><Card title="a"><p>b</p></Card><Card title="c">d</Card></main>
 
 test "a page that hears nothing" {
-  assert_eq(html.render(still()), "<main><article><h2>a</h2><p>b</p></article></main>")
+  assert_eq(html.render(still()), "<main><article><h2>a</h2><p>b</p></article><article><h2>c</h2>d</article></main>")
 }

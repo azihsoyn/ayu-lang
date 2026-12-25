@@ -949,10 +949,8 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
     _ if name == "?tell" => return wrong(s, "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html"),
     // Markup put in a part whose page is drawn, and heard by no one
     // (`html.render(<Card>...</Card>)`).
-    Cons(x, Cons(one, Cons(part, Nil))) if name == "?content" => {
-      let seen = one_node(fx, st, x, one, None)?
-      return expr(fx, seen, call_at(s, still(one), [part, call_at(s, "std/html.nodes", [x])]))
-    },
+    Cons(x, Cons(one, Cons(part, Nil))) if name == "?content" => return expr(fx, st, call_at(s, still(one), [part, put_nodes(x, takes_one(one))])),
+    Cons(x, Nil) if name == "?one" => return one_node(fx, st, x),
     // (See `place_tails`.)
     Cons(arg, Nil) if name == "?placed" => return match placed_part(fx, st, "", arg, s)? {
       (after, Some(done)) => Ok((after, done)),

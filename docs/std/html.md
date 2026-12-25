@@ -770,6 +770,14 @@ fn html.still_one[S, C](now: C, nodes: Array[html.Html[S]]) -> html.Html[C]
 
 `still`, of one.
 
+### held
+
+```ayu fragment
+fn html.held[M](h: html.Html[M]) -> Array[html.Html[M]]
+```
+
+What an element holds, and nothing for a text.
+
 ### unit
 
 ```ayu fragment

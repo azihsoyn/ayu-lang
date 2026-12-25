@@ -636,6 +636,12 @@ pub fn still[S, C](now: C, nodes: Array[Html[S]]) -> Array[Html[C]] = nodes.map(
 /// `still`, of one.
 pub fn still_one[S, C](now: C, nodes: Array[Html[S]]) -> Html[C] = first_of(still(now, nodes))
 
+/// What an element holds, and nothing for a text.
+pub fn held[M](h: Html[M]) -> Array[Html[M]] = match h {
+  Element(_, _, inner) => inner
+  Text(_) => []
+}
+
 /// A part's page in one that hears nothing.
 pub fn unit[C](page: Html[C]) -> Html[()] = page.map(fn(_: C) {})
 

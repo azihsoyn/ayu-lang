@@ -122,8 +122,9 @@ fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Boo
 // a program: where `main` makes an app of parts, it is updated by code of
 // its own. Also whether the app is lean (it asks nothing and listens to
 // nothing: `web::lean`), and what the build says of its page, as
-// `updates.json` holds it.
-pub fn page_built_at(path: String, prelude: parser.Program) -> Result[((Globals, Array[Linked]), Bool, Option[String]), String] with Fs = match load_page(path) {
+// `updates.json` holds it. Without the checks of the program's own that
+// `proved` lists (`verified_at`), of the page as it is built.
+pub fn page_built_at(path: String, prelude: parser.Program, proved: String) -> Result[((Globals, Array[Linked]), Bool, Option[String]), String] with Fs = match load_page(path) {
   Ok((p, report)) => {
     // (`pages.ayu` marks a lean app so, as `src/parts.rs` does.)
     let lean = p.items.any(fn(it: parser.Item) -> Bool {
@@ -132,7 +133,7 @@ pub fn page_built_at(path: String, prelude: parser.Program) -> Result[((Globals,
         _ => false,
       }
     })
-    Ok((linked_of(p, prelude, Plain, true, "")?, lean, report.map(report_json)))
+    Ok((linked_of(p, prelude, Plain, true, proved)?, lean, report.map(report_json)))
   },
   Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
 }

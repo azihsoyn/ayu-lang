@@ -2,7 +2,8 @@
 //! compiler written in Ayu runs as the one this compiler builds does, and
 //! the host holds it to the same limits.
 
-use std::path::PathBuf;
+use greent_wasmtime::wasmtime;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// A project in a directory of its own, removed when dropped.
@@ -262,25 +263,6 @@ fn measures_the_benches_with_ayu_bench() {
     assert!(out.contains("builds") && out.contains("walks"), "{out}");
 }
 
-/// What it does not build: a verified page.
-#[test]
-fn builds_no_verified_page() {
-    let p = Project::new("flags", MANIFEST, "pub fn main() {}\n");
-    let (ok, _, err) = p.ayu(&[
-        "build",
-        "main.ayu",
-        "--selfhost",
-        "--verify",
-        "--target",
-        "web",
-    ]);
-    assert!(!ok);
-    assert!(
-        err.contains("--selfhost does not build a verified page yet"),
-        "{err}"
-    );
-}
-
 const VERIFIED: &str = r#"// The same check twice in a function: the verifier proves one of them, which
 // is first in one function and last in the other.
 fn first(a: Int, b: Int) -> Int
@@ -362,6 +344,87 @@ fn leaves_out_what_the_verifier_proves() {
         size("self.wasm") < size("plain.wasm"),
         "nothing was left out"
     );
+}
+
+/// What `func(a, b)` of a module gives, or `None` where it traps (a failed
+/// check calls the host, which is not there).
+fn called(wasm: &[u8], func: &str, a: i64, b: i64) -> Option<i64> {
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, wasm).unwrap();
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    linker.define_unknown_imports_as_traps(&module).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let f = instance
+        .get_typed_func::<(i64, i64), i64>(&mut store, func)
+        .unwrap_or_else(|e| panic!("{func}: {e}"));
+    f.call(&mut store, (a, b)).ok()
+}
+
+/// The module of a page that `ayu build --target web -o <dir>` wrote.
+fn page_module(dir: &Path) -> Vec<u8> {
+    let wasm = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "wasm"))
+        .unwrap_or_else(|| panic!("no module in {}", dir.display()));
+    std::fs::read(wasm).unwrap()
+}
+
+/// A verified page (`--verify --target web`): the Ayu compiler leaves out
+/// what this compiler's verifier proves of the page as it is built, updated
+/// by code of its own or (`--vdom`) drawn by `view`, and no other check: of
+/// two with the same text in a function, the one not proved fails as in
+/// this compiler's page, whichever comes first.
+#[test]
+fn leaves_out_what_the_verifier_proves_of_a_page() {
+    let checks = VERIFIED
+        .split("pub fn main")
+        .next()
+        .unwrap()
+        .replace("fn first", "pub fn first")
+        .replace("fn last", "pub fn last");
+    let main = format!(
+        "import \"std/browser\"\nimport \"std/html\"\n\n{checks}struct S {{\n  n: Int\n}}\n\nfn view(s: S) -> html.Html[S] = <p>${{first(5, s.n)}} ${{last(5, s.n)}}</p>\n\npub fn main() -> browser.App[S] with Dom = browser.page_app(S {{ n: 3 }}, view, fn(s, _) {{ s }})\n"
+    );
+    let p = Project::new("verified-page", MANIFEST, &main);
+    for vdom in [false, true] {
+        let mut built = Vec::new();
+        for (flags, dir) in [
+            (&["--selfhost", "--verify"][..], "self"),
+            (&["--verify"][..], "rust"),
+            (&["--selfhost"][..], "plain"),
+        ] {
+            let dir = format!("{dir}-{vdom}");
+            let mut build = vec![
+                "build", "main.ayu", "--target", "web", "--debug", "-o", &dir,
+            ];
+            build.extend(flags);
+            if vdom {
+                build.push("--vdom");
+            }
+            let (ok, _, err) = p.ayu(&build);
+            assert!(ok, "ayu {build:?}: {err}");
+            if flags.contains(&"--verify") {
+                assert!(err.contains("verify: "), "{build:?}: {err}");
+            }
+            built.push(page_module(&p.0.join(&dir)));
+        }
+        let [ours, rust, plain] = [&built[0], &built[1], &built[2]];
+        for func in ["first", "last"] {
+            for b in [3, -1] {
+                let want = if b < 0 { None } else { Some(8) };
+                assert_eq!(called(rust, func, 5, b), want, "{func}({b}), vdom {vdom}");
+                assert_eq!(called(ours, func, 5, b), want, "{func}({b}), vdom {vdom}");
+                assert_eq!(called(plain, func, 5, b), want, "{func}({b}), vdom {vdom}");
+            }
+        }
+        // (Without what was proved, the module is smaller.)
+        assert!(
+            ours.len() < plain.len(),
+            "nothing was left out, vdom {vdom}"
+        );
+    }
 }
 
 /// A page (`--target web`): updated by code of its own, or with `--vdom`

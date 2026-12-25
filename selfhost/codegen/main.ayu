@@ -87,7 +87,7 @@ pub fn main() with Stdio, Fs, Env {
   }
   for path in args().filter(fn(a: String) -> Bool { !a.starts_with("--") }) {
     let built = if page {
-      typeck.page_built_at(path, prelude)
+      typeck.page_built_at(path, prelude, proved.unwrap_or(""))
     } else if proved.is_some() {
       typeck.verified_at(path, prelude, proved.unwrap_or("")).map(fn(x: (typeck.Globals, Array[typeck.Linked])) -> ((typeck.Globals, Array[typeck.Linked]), Bool, Option[String]) { (x, false, None) })
     } else {

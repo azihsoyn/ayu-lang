@@ -1393,8 +1393,7 @@ fn by_selfhost(sources: &[String]) -> Vec<Vec<u8>> {
         .zip(sources)
         .map(|(line, src)| {
             assert!(!line.starts_with("error"), "{line}\n{src}");
-            let numbers = line.split_whitespace();
-            numbers.map(|n| n.parse().unwrap()).collect()
+            ayu::selfhost::bytes_of(line).unwrap()
         })
         .collect();
     assert_eq!(modules.len(), sources.len());

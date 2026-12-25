@@ -107,8 +107,6 @@ pub fn directory(home: &Path) -> Result<(PathBuf, bool), String> {
     Ok((dir.clone(), dir.join(BUILT).is_file()))
 }
 
-/// The module that the Ayu compiler printed, as the numbers of its bytes;
-/// or why there is none.
 /// What the Ayu compiler printed after `--ends`: how the program's `main`
 /// ends (`entry::Ends`), from the line `ends int`, `ends result` or `ends
 /// none` that comes first, and the rest. Without that line (an error), the
@@ -131,15 +129,31 @@ pub fn ends_of(printed: &str) -> Result<(Option<crate::entry::Ends>, &str), Stri
     Ok((ends, rest))
 }
 
+/// The module that the Ayu compiler printed, as the hex digits of its
+/// bytes; or why there is none.
 pub fn module_of(printed: &str) -> Result<Vec<u8>, String> {
     let text = printed.trim();
     if let Some(e) = text.strip_prefix("error: ") {
         return Err(e.to_string());
     }
-    text.split_ascii_whitespace()
-        .map(|n| {
-            n.parse::<u8>()
-                .map_err(|_| format!("the Ayu compiler printed {n:?} where a byte was"))
+    bytes_of(text)
+}
+
+/// The bytes that `digits` are the hex digits of, two for each, as
+/// `selfhost/codegen` prints them.
+pub fn bytes_of(digits: &str) -> Result<Vec<u8>, String> {
+    let wrong = || format!("the Ayu compiler printed {digits:.40?} where hex digits were");
+    let digits = digits.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Err(wrong());
+    }
+    let value = |c: u8| (c as char).to_digit(16);
+    let (pairs, _) = digits.as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|&[hi, lo]| match (value(hi), value(lo)) {
+            (Some(hi), Some(lo)) => Ok((hi * 16 + lo) as u8),
+            _ => Err(wrong()),
         })
         .collect()
 }
@@ -171,7 +185,7 @@ mod tests {
     #[test]
     fn reads_how_main_ends() {
         use crate::entry::Ends;
-        assert_eq!(ends_of("ends int\n0 97\n"), Ok((Some(Ends::Int), "0 97\n")));
+        assert_eq!(ends_of("ends int\n0061\n"), Ok((Some(Ends::Int), "0061\n")));
         assert_eq!(ends_of("ends result\n1\n"), Ok((Some(Ends::Result), "1\n")));
         assert_eq!(ends_of("ends none\n1\n"), Ok((None, "1\n")));
         assert_eq!(ends_of("error: no\n"), Ok((None, "error: no\n")));
@@ -181,7 +195,7 @@ mod tests {
     #[test]
     fn reads_a_page() {
         assert_eq!(
-            page_of("0 97\nlean\n{\n  \"own_code\": true\n}\n\n"),
+            page_of("0061\nlean\n{\n  \"own_code\": true\n}\n\n"),
             Ok((
                 vec![0, 97],
                 true,
@@ -189,18 +203,21 @@ mod tests {
             ))
         );
         assert_eq!(
-            page_of("0 97\nparts\nno page\n\n"),
+            page_of("0061\nparts\nno page\n\n"),
             Ok((vec![0, 97], false, None))
         );
         assert!(page_of("error: 1:2: no").is_err());
-        assert!(page_of("0 97\n").is_err());
+        assert!(page_of("0061\n").is_err());
     }
 
     #[test]
     fn reads_a_module_or_an_error() {
-        assert_eq!(module_of("0 97 115 109\n"), Ok(vec![0, 97, 115, 109]));
+        assert_eq!(module_of("0061736d\n"), Ok(vec![0, 97, 115, 109]));
+        assert_eq!(module_of("00FF"), Ok(vec![0, 255]));
         assert_eq!(module_of("error: 3:4: no"), Err("3:4: no".into()));
-        assert!(module_of("0 300").is_err());
+        assert!(module_of("006").is_err());
+        assert!(module_of("0 97").is_err());
+        assert!(module_of("0g").is_err());
     }
 
     #[test]

@@ -659,12 +659,16 @@ struct Text {
 fn max_depth() -> Int = 200
 
 /// Reads JSON text as a `Value`. The whole text must be one value.
-pub fn parse(source: String) -> Result[Value, Error] = parse_bytes(source.to_bytes())
+pub fn parse(source: String) -> Result[Value, Error] = parse_text(source.to_bytes(), true)
 
 /// As `parse`, for text that is still bytes, as it comes from a file or the
 /// network. Bytes that are not UTF-8 are an error.
-pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
-  let Parsed { value: v, next: at } = element(b, skip_run(b, 0), 0)?
+pub fn parse_bytes(b: Bytes) -> Result[Value, Error] = parse_text(b, false)
+
+// The value of the text `b`. With `valid`, `b` is UTF-8 already (it was a
+// `String`), so its strings are not checked again.
+fn parse_text(b: Bytes, valid: Bool) -> Result[Value, Error] {
+  let Parsed { value: v, next: at } = element(b, skip_run(b, 0), 0, valid)?
   let end = skip_run(b, at)
   if end < b.len() {
     return syntax(b, end, "unexpected text after the value")
@@ -733,16 +737,16 @@ fn is_digit(c: Int) -> Bool
   ensures result == (c >= 48 && c <= 57)
   = c >= 48 && c <= 57
 
-fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
+fn element(b: Bytes, i: Int, depth: Int, valid: Bool) -> Result[Parsed, Error] {
   let c = byte(b, i)
   if c == 123 || c == 91 {
     if depth >= max_depth() {
       return syntax(b, i, "nested deeper than ${max_depth()} levels")
     }
-    return if c == 123 { object(b, i + 1, depth + 1, []) } else { array(b, i + 1, depth + 1) }
+    return if c == 123 { object(b, i + 1, depth + 1, valid, []) } else { array(b, i + 1, depth + 1, valid) }
   }
   if c == 34 {
-    let Text { text: s, next: end } = quoted(b, i + 1)?
+    let Text { text: s, next: end } = quoted(b, i + 1, valid)?
     return Ok(Parsed { value: String(s), next: end })
   }
   if c == 45 || is_digit(c) {
@@ -768,7 +772,7 @@ fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
 // resemble (the item before it in an array, or the same field of the object
 // before), or `Null`: the names of an object's fields are taken from it where
 // they are the same, and not made again. It changes nothing in what is read.
-fn nested(b: Bytes, i: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
+fn nested(b: Bytes, i: Int, depth: Int, valid: Bool, like: Value) -> Result[Parsed, Error] {
   if depth >= max_depth() {
     return syntax(b, i, "nested deeper than ${max_depth()} levels")
   }
@@ -776,12 +780,12 @@ fn nested(b: Bytes, i: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
     // (In the `match`, so that `like`'s fields are lent: a function that gave
     // them would add a reference for each object.)
     return match like {
-      Object(fields) => object(b, i + 1, depth + 1, fields)
-      _ => object(b, i + 1, depth + 1, [])
+      Object(fields) => object(b, i + 1, depth + 1, valid, fields)
+      _ => object(b, i + 1, depth + 1, valid, [])
     }
   }
   let first = if byte(b, i + 1) > 32 { i + 1 } else { skip_run(b, i + 1) }
-  if byte(b, first) == 123 { objects(b, first, depth + 1, first_of(like)) } else { array(b, i + 1, depth + 1) }
+  if byte(b, first) == 123 { objects(b, first, depth + 1, valid, first_of(like)) } else { array(b, i + 1, depth + 1, valid) }
 }
 
 fn opens(c: Int) -> Bool = c == 123 || c == 91
@@ -805,18 +809,18 @@ fn element_word(b: Bytes, i: Int) -> Int {
 // resemble the value of the field of `like` with its name, at `at`, or else
 // that of the field before it. (A function that is lent the fields: what it
 // hands on of them is lent too, and no reference is added.)
-fn nested_field(b: Bytes, i: Int, depth: Int, like: Array[(String, Value)], at: Int, fields: Array[(String, Value)]) -> Result[Parsed, Error] =
+fn nested_field(b: Bytes, i: Int, depth: Int, valid: Bool, like: Array[(String, Value)], at: Int, fields: Array[(String, Value)]) -> Result[Parsed, Error] =
   if 0 <= at && at < like.len() {
-    nested(b, i, depth, like.at(at).1)
+    nested(b, i, depth, valid, like.at(at).1)
   } else if fields.len() > 0 {
-    nested(b, i, depth, fields.at(fields.len() - 1).1)
+    nested(b, i, depth, valid, fields.at(fields.len() - 1).1)
   } else {
-    nested(b, i, depth, Null)
+    nested(b, i, depth, valid, Null)
   }
 
 // The same for the next item of an array: the item before it, or `like`.
-fn nested_item(b: Bytes, i: Int, depth: Int, items: Array[Value], like: Value) -> Result[Parsed, Error] =
-  if items.len() > 0 { nested(b, i, depth, items.at(items.len() - 1)) } else { nested(b, i, depth, like) }
+fn nested_item(b: Bytes, i: Int, depth: Int, valid: Bool, items: Array[Value], like: Value) -> Result[Parsed, Error] =
+  if items.len() > 0 { nested(b, i, depth, valid, items.at(items.len() - 1)) } else { nested(b, i, depth, valid, like) }
 
 fn first_of(v: Value) -> Value = match v {
   Array(items) => if items.len() > 0 { items.at(0) } else { Null }
@@ -824,7 +828,7 @@ fn first_of(v: Value) -> Value = match v {
 }
 
 // The items of an array, after its `[`.
-fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
+fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error] {
   // (One byte is looked at before `skip_run` is called: between the items of
   // an array, most often numbers, there is seldom a space.)
   var i = if byte(b, start) > 32 { start } else { skip_run(b, start) }
@@ -835,7 +839,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
       return Ok(Parsed { value: Array([]), next: i + 1 })
     }
     if c == 123 {
-      return objects(b, i, depth, Null)
+      return objects(b, i, depth, valid, Null)
     }
   }
   var items: Array[Value] = []
@@ -852,7 +856,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
       items = items.push(x)
       at = end
     } else {
-      let Parsed { value: x, next: end } = element(b, i, depth)?
+      let Parsed { value: x, next: end } = element(b, i, depth, valid)?
       items = items.push(x)
       at = end
     }
@@ -881,7 +885,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 // The items of an array whose first is the object at `from`. Each object is
 // read with the item before it as what it may resemble, and the first with
 // `like`. (Apart from `array`, so that one of numbers pays nothing for it.)
-fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error] {
+fn objects(b: Bytes, from: Int, depth: Int, valid: Bool, like: Value) -> Result[Parsed, Error] {
   var i = from
   var items: Array[Value] = []
   // (The byte at `i`, so that it is read once.)
@@ -893,11 +897,11 @@ fn objects(b: Bytes, from: Int, depth: Int, like: Value) -> Result[Parsed, Error
     // made, and no variable holds the value.)
     var at = i
     if first == 123 {
-      let Parsed { value: x, next: end } = nested_item(b, i, depth, items, like)?
+      let Parsed { value: x, next: end } = nested_item(b, i, depth, valid, items, like)?
       items = items.push(x)
       at = end
     } else {
-      let Parsed { value: x, next: end } = element(b, i, depth)?
+      let Parsed { value: x, next: end } = element(b, i, depth, valid)?
       items = items.push(x)
       at = end
     }
@@ -932,7 +936,7 @@ fn room_like(like: Array[(String, Value)]) -> Array[(String, Value)] {
 }
 
 // The fields of an object, after its `{`.
-fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Result[Parsed, Error] {
+fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Value)]) -> Result[Parsed, Error] {
   // (An object written over lines has a line's end and an indent before each
   // field. The line's end is passed here, and an indent with one call; a line
   // without one makes no call.)
@@ -981,7 +985,7 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
       like.at(next - 1).0
     } else {
       // (Taken apart where it is read, as a value is.)
-      let Text { text: read, next: end } = quoted(b, i + 1)?
+      let Text { text: read, next: end } = quoted(b, i + 1, valid)?
       name_end = end
       read
     }
@@ -1031,11 +1035,11 @@ fn object(b: Bytes, start: Int, depth: Int, like: Array[(String, Value)]) -> Res
     // made, and no variable holds the value.)
     var at = i
     if opens(first) {
-      let Parsed { value: x, next: end } = nested_field(b, i, depth, like, if known >= 0 { next - 1 } else { -1 }, fields)?
+      let Parsed { value: x, next: end } = nested_field(b, i, depth, valid, like, if known >= 0 { next - 1 } else { -1 }, fields)?
       fields = fields.push((name, x))
       at = end
     } else {
-      let Parsed { value: x, next: end } = element(b, i, depth)?
+      let Parsed { value: x, next: end } = element(b, i, depth, valid)?
       fields = fields.push((name, x))
       at = end
     }
@@ -1373,7 +1377,7 @@ fn named_empty(fields: Array[(String, Value)]) -> Bool {
 }
 
 // A string, after its opening quote.
-fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
+fn quoted(b: Bytes, start: Int, valid: Bool) -> Result[Text, Error]
   requires 1 <= start && start <= b.len()
 {
   // Without escapes, the text is the bytes as they are: `i` is at the
@@ -1388,6 +1392,12 @@ fn quoted(b: Bytes, start: Int) -> Result[Text, Error]
   let i = if byte(b, a) >= 128 { b.raw_scan(a, 34, 92, 32, 256) } else { a }
   let c = byte(b, i)
   if c == 34 {
+    // The text was a `String`: from one quote to the next, what is between
+    // them starts and ends where characters do (a quote is one byte, never
+    // part of another character's), so it is UTF-8 as it is.
+    if valid {
+      return Ok(Text { text: b.raw_string_range(start, i), next: i + 1 })
+    }
     return match b.decode_utf8_range(start, i) {
       Some(s) => Ok(Text { text: s, next: i + 1 })
       None => syntax(b, start, "the string is not UTF-8")
@@ -2185,7 +2195,7 @@ pub trait FromJson {
   /// for its error. So it may give up on anything it does not expect, and it
   /// must not read what `from_json` refuses. `depth` is how deep `at` is.
   /// `derives` writes it for a struct; for other types it reads a `Value`.
-  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Self]] = match element(b, at, depth) {
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Self]] = match element(b, at, depth, false) {
     Ok(Parsed { value: v, next: end }) => match Self.from_json(v) {
       Ok(x) => Some(Got { value: x, next: end })
       Err(_) => None
@@ -2246,7 +2256,7 @@ pub fn field_name(b: Bytes, i: Int) -> Option[Got[String]] {
   if byte(b, i) != 34 {
     return None
   }
-  match quoted(b, i + 1) {
+  match quoted(b, i + 1, false) {
     Ok(Text { text: t, next: end }) => {
       let j = skip(b, end)
       if byte(b, j) != 58 {
@@ -2405,7 +2415,7 @@ fn pass(b: Bytes, i: Int, depth: Int, limit: Int) -> Int {
         let bit = 1.shift_left(h.bit_and(63))
         let seen = if h < 64 { low } else { high }
         if names.len() >= 1024 || b.raw_scan(j + 1, 34, 92, 32, 256) != e - 1 {
-          return match element(b, i, depth) {
+          return match element(b, i, depth, false) {
             Ok(Parsed { value: _, next: at }) => at
             Err(_) => -1
           }
@@ -3325,7 +3335,7 @@ impl FromJson for String {
     if byte(b, at) != 34 {
       None
     } else {
-      match quoted(b, at + 1) {
+      match quoted(b, at + 1, false) {
         Ok(Text { text: t, next: end }) => Some(Got { value: t, next: end })
         Err(_) => None
       }

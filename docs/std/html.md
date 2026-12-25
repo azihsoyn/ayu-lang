@@ -736,6 +736,48 @@ fn html.placed_told[S, C](p: html.Page[S], page: html.Html[C], get: fn(S) -> Opt
 
 `placed_at`, where the part may tell the page `p` something.
 
+### content
+
+```ayu fragment
+fn html.content[S, C](p: html.Page[S], now: C, nodes: Array[html.Html[S]]) -> Array[html.Html[C]]
+```
+
+`nodes`, markup of the page `p`, as what the part `now` shows in its own
+(`<Card>...</Card>`): an event of it leaves the part as it is, and has the
+page be what it gives. (Written by the compiler, as those below.)
+
+### content_one
+
+```ayu fragment
+fn html.content_one[S, C](p: html.Page[S], now: C, nodes: Array[html.Html[S]]) -> html.Html[C]
+```
+
+`content`, of one.
+
+### still
+
+```ayu fragment
+fn html.still[S, C](now: C, nodes: Array[html.Html[S]]) -> Array[html.Html[C]]
+```
+
+`content`, where it is only drawn.
+
+### still_one
+
+```ayu fragment
+fn html.still_one[S, C](now: C, nodes: Array[html.Html[S]]) -> html.Html[C]
+```
+
+`still`, of one.
+
+### unit
+
+```ayu fragment
+fn html.unit[C](page: html.Html[C]) -> html.Html[()]
+```
+
+A part's page in one that hears nothing.
+
 ### if_key
 
 ```ayu fragment
@@ -883,6 +925,16 @@ fn html.children[M](parts: Array[Array[html.Html[M]]]) -> Array[html.Html[M]]
 ```
 
 The parts of a body, one after another.
+
+### places
+
+```ayu fragment
+fn html.places[M](parts: Array[Array[html.Html[M]]]) -> Array[html.Html[M]]
+```
+
+What is between a part's tags, one after another. One that is not there
+now (`$if`) keeps its place with an empty text, so that those after it are
+not taken for others.
 
 ### each
 

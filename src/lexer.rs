@@ -486,9 +486,6 @@ fn markup_tag(
     }
     let component = is_component(&tag);
     if rest.first() == Some(&b'>') {
-        if component {
-            return Err(at.error(format!("a part's tag has no content: write it <{tag} />")));
-        }
         if VOID_ELEMENTS.contains(&tag.as_str()) {
             return Err(at.error(format!("<{tag}> has no content: write it <{tag} ... />")));
         }

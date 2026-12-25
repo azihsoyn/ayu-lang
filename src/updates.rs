@@ -784,6 +784,7 @@ pub(crate) fn asks(items: &[Item], loaded: &[Item]) -> bool {
         "std/browser.window_size",
         "std/browser.events",
         crate::tags::TELL,
+        crate::tags::CONTENT,
     ];
     items.iter().chain(loaded).any(|i| match i {
         Item::Fn(f) => {

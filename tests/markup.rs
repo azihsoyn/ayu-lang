@@ -284,7 +284,11 @@ fn mistakes_are_errors() {
     let cases = [
         ("close", "<ul><li>a</ul>", "expected </li>, found </ul>"),
         ("void", "<p><input></p>", "write it <input ... />"),
-        ("upper", "<Card></Card>", "a part's tag has no content"),
+        (
+            "upper",
+            "<Card></Card>",
+            "<Card>: there is no part of this name",
+        ),
         ("class", "<p className=\"x\">a</p>", "lowercase: class"),
         (
             "svg_tag",

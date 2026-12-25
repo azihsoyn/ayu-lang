@@ -5510,7 +5510,7 @@ impl Page {
   as for a `$for`'s row, it says which: `<Counter ${right} />`, `<Row ${r} />`. The
   attributes are the parameters of `view`, by name, all of them. A package's part is
   `<ui.Counter />`. The tag is the call, `${self.left.view("Left")}`, which can still be
-  written. A tag has no content of its own yet (`<Card>...</Card>`) *(later)*.
+  written. What is between `<Card>` and `</Card>` is a parameter too, `content` (below).
 
   Only in markup can `self.` be left out: elsewhere `self.with_n(1)` says that what is
   given is another value, and nothing is changed. A name bound in the markup itself
@@ -5587,6 +5587,56 @@ impl Page {
   as it is, `up=${up}`, and it still tells the page that wrote it. A function that gives
   nothing, `${fn(_o) {}}`, hears it and changes nothing. An event that only tells,
   `onclick=${oncancel()}`, leaves the part as it is.
+
+  **What is between a part's tags** goes to the parameter `content` of its `view`, which
+  shows it where it writes `${content}`:
+
+```ayu
+import "std/html"
+
+struct Fold derives With { open: Bool }
+
+impl Fold {
+  fn view(self, title: String, content: Array[html.Html[Fold]]) -> html.Html[Fold] =
+    <section>
+      <button onclick=${with_open(!open)}>${title}</button>
+      $if open { <div>${content}</div> }
+    </section>
+}
+
+struct Card {}
+
+impl Card {
+  fn view(self, footer: html.Html[Card], content: html.Html[Card]) -> html.Html[Card] =
+    <article>${content}<footer>${footer}</footer></article>
+}
+
+struct Page derives With { n: Int, fold: Fold }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <Fold title="Orders">
+        ${n} orders
+        <button onclick=${with_n(n + 1)}>Add</button>
+      </Fold>
+      <Card footer=${<small>${n} in all</small>}><p>Hello</p></Card>
+    </main>
+}
+```
+
+  It is the page's markup: `n` is the page's, an event in it gives the page's next value
+  and leaves the part as it is, and what it asks of the server comes back to the page,
+  though the part no longer shows it. An `html.Html[Fold]` is one element or one text, an
+  `Array` of them any number; several where one is taken do not compile. Any
+  parameter of these types is given markup in the same way, `footer=${<p>...</p>}`, so a
+  part has as many places as it has parameters. A tag with content whose part takes none,
+  and one without for a part that takes it, do not compile. Markup given to a part is
+  drawn from its value and compared with what was there, not updated by code of its own.
+  A part's own value is not given to the content.
+
+  A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
+  needs no field in it.
 
   **A part's `key`** says which one is shown where one place shows several in turn:
   `key=${e.order.id}`, worked out from the part. The answer to what one key asked goes

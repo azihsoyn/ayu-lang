@@ -3373,7 +3373,8 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
 
 // `<Counter />`, `<Row \${r} name="x" to=\${a} />`, after its tag: the call
 // `<Counter` of which one it shows (a list of one, or of none) and each
-// attribute under its label. `selfhost/typeck/tags.ayu` makes it the call of
+// attribute under its label, and what is between `<Card>` and `</Card>` under
+// `content`, as a list of parts. `selfhost/typeck/tags.ayu` makes it the call of
 // its `view`, once the types are known.
 fn markup_component(c: Cx, i: Int, tag: String, s: Span) -> Result[(Expr, Int), ParseError] {
   let name = match tag.split(".").to_list() {
@@ -3409,6 +3410,19 @@ fn markup_component(c: Cx, i: Int, tag: String, s: Span) -> Result[(Expr, Int), 
         }
         args = args.push(ex(ELabelled(attr, value), here))
         j = k
+      },
+      lexer.Mark(m) if m == "tag_end" => {
+        let plain = Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth, in_each: c.in_each, form_text: false }
+        let (parts, k) = markup_parts(plain, j + 1)?
+        match tok(c, k) {
+          lexer.TagClose(_) => (),
+          _ => return fail(s, "<${tag}> is not closed"),
+        }
+        if !parts.is_empty() {
+          args = args.push(ex(ELabelled("content", ex(ECall("?parts", parts.to_list()), here)), here))
+        }
+        j = k
+        break
       },
       _ => return fail(here, "<${tag}> is not closed"),
     }

@@ -1099,7 +1099,7 @@ pub fn g_trees[M](hs: Array[html.Html[M]], at: String) with Dom {
 pub fn g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String, parent: String, i: Int) with Dom {
   match (a, b) {
     (html.Text(x), html.Text(y)) => g_text(x, y, parent, i)
-    (html.Element(t0, a0, c0), html.Element(t1, a1, c1)) if t0 == t1 && c0.len() == c1.len() && a0.len() == a1.len() && alike(a0, a1) => {
+    (html.Element(t0, a0, c0), html.Element(t1, a1, c1)) if t0 == t1 && a0.len() == a1.len() && alike(a0, a1) => {
       var k = 0
       for x in a0 {
         match (x, a1.at(k)) {
@@ -1108,10 +1108,20 @@ pub fn g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String
         }
         k = k + 1
       }
-      k = 0
-      for x in c0 {
-        g_tree_patch(x, c1.at(k), join_at(at, "${k}"), "", at, k)
-        k = k + 1
+      // Those at the same place are kept, with what a person typed in them;
+      // what is more or fewer is at the end.
+      let kept = if c0.len() < c1.len() { c0.len() } else { c1.len() }
+      for k in 0..kept {
+        g_tree_patch(c0.at(k), c1.at(k), join_at(at, "${k}"), "", at, k)
+      }
+      if c0.len() != c1.len() {
+        op_open("splice", at)
+        dom_attr("removed", places_from(kept, c0.len()))
+        dom_attr("added", places_from(kept, c1.len()))
+        for k in kept..c1.len() {
+          g_tree(c1.at(k), join_at(at, "${k}"), "")
+        }
+        dom_close()
       }
     }
     _ => {
@@ -1120,6 +1130,15 @@ pub fn g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String
       dom_close()
     }
   }
+}
+
+// The places from `from` to before `to`, as `splice` reads them.
+fn places_from(from: Int, to: Int) -> String {
+  var out: Array[String] = []
+  for i in from..to {
+    out = out.push("${i}")
+  }
+  out.join(" ")
 }
 
 // Whether both have the same attributes and events, whatever their values.

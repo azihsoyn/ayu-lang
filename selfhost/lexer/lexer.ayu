@@ -1037,9 +1037,6 @@ fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   }
   let component = is_component(tag)
   if at(b, m.i) == code('>') {
-    if component {
-      return fail(m.line, m.col, "a part's tag has no content: write it <${tag} />")
-    }
     if void_element(tag) {
       return fail(m.line, m.col, "<${tag}> has no content: write it <${tag} ... />")
     }

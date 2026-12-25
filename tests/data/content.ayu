@@ -1,0 +1,113 @@
+import "std/browser"
+import "std/html"
+import "std/http"
+
+// What a page puts between a part's tags (SPEC §10.4): `Fold` holds whether it
+// is open, `Card` nothing, and what is in them is the page's.
+
+fn look() -> http.Endpoint[(), Int] = http.get("/look")
+
+fn put() -> http.Endpoint[http.Body[Int], Int] = http.post("/put")
+
+struct Fold derives With { open: Bool, seen: Int }
+
+impl Fold {
+  fn view(self, title: String, content: Array[html.Html[Fold]], footer: html.Html[Fold]) -> html.Html[Fold] =
+    <section>
+      <button onclick=${with_open(!open)}>${title} ${seen}</button>
+      $if open { <div>${content}</div> }
+      ${footer}
+    </section>
+}
+
+struct Card {}
+
+impl Card {
+  fn view(self, title: String, content: html.Html[Card]) -> html.Html[Card] = <article><h2>${title}</h2>${content}</article>
+}
+
+struct Counter derives With { n: Int }
+
+impl Counter {
+  fn ask(self) -> Counter with Dom {
+    browser.fetch(look(), (), fn(now: Counter, r: Result[Int, http.Error]) -> Counter { now.with_n(now.n + r.unwrap_or(0)) })
+    self
+  }
+
+  fn view(self) -> html.Html[Counter] = <span><button onclick=${with_n(n + 1)}>count ${n}</button><button onclick=${ask()}>look</button></span>
+}
+
+// Gives what it is given to a part in it.
+struct Wrap derives With { fold: Fold, n: Int }
+
+impl Wrap {
+  fn view(self, content: Array[html.Html[Wrap]]) -> html.Html[Wrap] =
+    <div><Fold title="wrap" footer=${<button onclick=${with_n(n + 1)}>own ${n}</button>}>${content}</Fold></div>
+}
+
+struct Row derives With { id: Int, n: Int, fold: Fold }
+
+struct Page derives With { n: Int, text: String, fold: Fold, counter: Counter, wrap: Wrap, rows: Array[Row] }
+
+impl Page {
+  fn new() -> Page = Page { n: 0, text: "", fold: Fold { open: true, seen: 0 }, counter: Counter { n: 0 }, wrap: Wrap { fold: Fold { open: true, seen: 0 }, n: 0 }, rows: [1, 2].map(fn(i: Int) { Row { id: i, n: 0, fold: Fold { open: i == 1, seen: i } } }) }
+
+  fn row(self, id: Int) -> Page = self.with_rows(self.rows.map(fn(r: Row) { if r.id == id { r.with_n(r.n + 1) } else { r } }))
+
+  fn ask(self) -> Page with Dom {
+    browser.fetch(put(), http.Body(self.n), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with_n(now.n + r.unwrap_or(0)) })
+    self
+  }
+
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <p id="said">n ${n} text ${text} count ${counter.n} rows ${rows.map(fn(r: Row) { "${r.n}" }).join(",")}</p>
+      <Fold ${fold} title="top" footer=${<p>all ${n}</p>}>
+        text
+        <button onclick=${with_n(n + 1)}>add</button>
+        <button onclick=${ask()}>ask</button>
+        <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} onkeydown=${fn(e) { with_text(e.key) }} />
+        <Counter />
+        <Card title="card"><button onclick=${with_n(n + 100)}>hundred</button></Card>
+        $if n > 1 { <b>many</b> }
+      </Fold>
+      <Wrap><button onclick=${with_n(n + 10)}>ten</button></Wrap>
+      $for r in rows key r.id {
+        <Fold ${r.fold} title="row" footer=${<button onclick=${row(r.id)}>foot ${r.id}</button>}><i>${r.n}</i></Fold>
+      }
+    </main>
+}
+
+fn page() -> browser.Trial[Page] with Dom = browser.trial(Page.new(), Page.view, fn(p, _u) { p }, "/")
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page.new(), Page.view, fn(p, _u) { p })
+
+test "what is in a part changes the page, and the part itself" with Dom {
+  let t = page().click("add").click("hundred").click("count 0").fill("text", "hi")
+  assert_eq(t.value().n, 101)
+  assert_eq(t.value().counter.n, 1)
+  assert_eq(t.value().text, "hi")
+  assert_eq(t.value().fold.open, true)
+  let t = t.click("top 0")
+  assert_eq(t.value().fold.open, false)
+  assert_eq(t.value().n, 101)
+}
+
+test "in a row, and with an answer that comes when the part is closed" with Dom {
+  assert_eq(page().click("foot 2").value().rows.map(fn(r: Row) { r.n }), [0, 1])
+  assert_eq(page().click("ask").click("top 0").answer(put(), Ok(7)).value().n, 7)
+}
+
+test "what is given on to a part in it, and a part in it that asks" with Dom {
+  let t = page().click("ten").click("own 0").click("wrap 0").value()
+  assert_eq((t.n, t.wrap.n, t.wrap.fold.open), (10, 1, false))
+  assert_eq(page().click("look").click("count 0").answer(look(), Ok(5)).value().counter.n, 6)
+  // (The part has left the page with what holds it.)
+  assert_eq(page().click("look").click("top 0").value().fold.open, false)
+}
+
+fn still() -> html.Html[()] = <main><Card title="a"><p>b</p></Card></main>
+
+test "a page that hears nothing" {
+  assert_eq(html.render(still()), "<main><article><h2>a</h2><p>b</p></article></main>")
+}

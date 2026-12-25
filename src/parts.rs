@@ -971,6 +971,41 @@ impl Gen<'_> {
         found
     }
 
+    /// `a`, an argument of a page; where it is what the part tells its holder,
+    /// one that hears nothing, and where it is what the holder puts in the
+    /// part, that as it is drawn.
+    fn unheard(&self, a: Expr) -> Expr {
+        let span = a.span;
+        match a.kind {
+            ExprKind::Labelled(l, x) => {
+                let x = Box::new(self.unheard(*x));
+                ex(ExprKind::Labelled(l, x), span)
+            }
+            ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
+            ExprKind::Call(n, mut xs) if n == crate::tags::CONTENT => {
+                // (Of the page's type, so that parts in it are placed.)
+                let nodes = ex(
+                    ExprKind::Call("std/html.nodes".into(), vec![xs.remove(0)]),
+                    span,
+                );
+                let mut t = self.ret.clone();
+                if let TypeExpr::Named(_, _, s) = &t {
+                    t = TypeExpr::Named("Array".into(), vec![t.clone()], *s);
+                }
+                let whole = ExprKind::Lambda {
+                    params: Vec::new(),
+                    ret: Some(t),
+                    effects: Vec::new(),
+                    body: Box::new(nodes),
+                };
+                let made = ex(ExprKind::Apply(Box::new(ex(whole, span)), Vec::new()), span);
+                let by = still(&xs[0]);
+                ex(ExprKind::Call(by.into(), vec![xs.remove(1), made]), span)
+            }
+            kind => Expr { kind, span },
+        }
+    }
+
     /// The nodes of a hole, of any kind, where their type is said.
     fn nodes(&self, e: &Expr) -> Expr {
         let mut t = self.ret.clone();
@@ -990,7 +1025,7 @@ impl Gen<'_> {
         let draws = name != "said";
         let args = args
             .into_iter()
-            .map(|a| if draws { unheard(a) } else { a })
+            .map(|a| if draws { self.unheard(a) } else { a })
             .collect();
         let kind = match &call.kind {
             ExprKind::Method(obj, m, _) => ExprKind::Method(
@@ -2239,12 +2274,13 @@ impl Kept {
     }
 }
 
-/// `a`, an argument of a page; where it is what the part tells its holder,
-/// one that hears nothing.
-fn unheard(a: Expr) -> Expr {
-    match a.kind {
-        ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
-        kind => Expr { kind, ..a },
+/// The function that gives a part the markup its holder puts in it, only to be
+/// drawn: one element (`one`), or an array.
+pub(crate) fn still(one: &Expr) -> &'static str {
+    if matches!(one.kind, ExprKind::Bool(true)) {
+        "std/html.still_one"
+    } else {
+        "std/html.still"
     }
 }
 

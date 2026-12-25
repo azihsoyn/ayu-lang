@@ -4869,6 +4869,9 @@ enum PlaceStep {
     /// Here, if the part's key (of the part, named so) is what the variable
     /// `?k{n}` holds: `<Edit ${e} key=${e.id} />`. The key, as it is written.
     Keyed(String, Expr, Expr, usize),
+    /// A part without fields (`<Card />`), which the page's value does not
+    /// hold: what is made of it changes nothing.
+    Made(String, Expr),
 }
 
 /// What the variable of a `$for` over a page's elements is taken from, for
@@ -4941,6 +4944,7 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
             ))
         }
         PlaceStep::Keyed(..) => put_at(from, rest, new, span),
+        PlaceStep::Made(..) => from,
         PlaceStep::Field(f) => {
             let inner = ex(ExprKind::Field(Box::new(from.clone()), f.clone()));
             let inner = put_at(inner, rest, new, span);
@@ -4987,10 +4991,11 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
     }
 }
 
-/// Whether `a`, an argument of a part's `view`, is `?tell` (`tags::TELL`).
+/// Whether `a`, an argument of a part's `view`, tells the page something: it is
+/// `?tell` (`tags::TELL`), or `?content`, whose events do.
 fn is_tell(a: &Expr) -> bool {
     match &a.kind {
-        ExprKind::Call(n, _) => n == crate::tags::TELL,
+        ExprKind::Call(n, _) => n == crate::tags::TELL || n == crate::tags::CONTENT,
         ExprKind::Labelled(_, x) => is_tell(x),
         _ => false,
     }
@@ -5049,6 +5054,7 @@ fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
             let found = ex(ExprKind::Call("std/html.row_at".into(), vec![from, of, k]));
             ex(ExprKind::Match(Box::new(found), arms))
         }
+        PlaceStep::Made(_, part) => ex(ExprKind::Ctor("Some".into(), vec![part.clone()])),
         PlaceStep::Keyed(name, key, _, n) => {
             let of = ex(ExprKind::Lambda {
                 params: vec![(name.clone(), None, span)],
@@ -5116,6 +5122,7 @@ fn place_name(steps: &[PlaceStep], span: Span) -> Expr {
         }
         match s {
             PlaceStep::Field(f) => text.push_str(f),
+            PlaceStep::Made(of, _) => text.push_str(of),
             PlaceStep::Case(c, i, _) => text.push_str(&format!("{c}.{i}")),
             PlaceStep::Row(_, _, n) | PlaceStep::Keyed(_, _, _, n) => {
                 let before = ex(ExprKind::Str(std::mem::take(&mut text)));
@@ -6551,7 +6558,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ExprKind::Method(obj, _, args) = &arg.kind else {
             return Ok(None);
         };
-        if args.iter().any(is_tell) {
+        if args.iter().any(is_tell) && page != Types::UNIT {
             return self.placed_told(callee, arg, page, &elems, span);
         }
         let (obj, key) = match &obj.kind {
@@ -6559,7 +6566,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             _ => (&**obj, None),
         };
         let told = self.told.take();
-        let Some((root, mut steps)) = self.place_of(obj, &elems) else {
+        let made = match &obj.kind {
+            ExprKind::StructLit(of, fields) if fields.is_empty() => {
+                Some((0, vec![PlaceStep::Made(of.clone(), obj.clone())]))
+            }
+            _ => None,
+        };
+        // A page that hears nothing holds no value to change.
+        if made.is_some() && page == Types::UNIT {
+            let value = self.expr(arg)?;
+            let still = call("std/html.unit", vec![var("?part")]);
+            let still = if callee.is_empty() {
+                still
+            } else {
+                call(callee, vec![still])
+            };
+            return Ok(Some(self.with_part(value, &still)?));
+        }
+        let Some((root, mut steps)) = made.or_else(|| self.place_of(obj, &elems)) else {
             self.row_without_way(obj, arg, &elems, span)?;
             return Ok(None);
         };
@@ -6723,7 +6747,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let page = self.name(page);
             return self.err(
                 span,
-                format!("this part tells its page something, and it is placed where no parameter is the page's {page}"),
+                format!("what this part tells its page, or the events of what is put in it, change the page's value, and it is placed where no parameter is the page's {page}"),
             );
         };
         let ExprKind::Method(obj, view, args) = &arg.kind else {
@@ -6739,6 +6763,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let x = match &x.kind {
                 ExprKind::Call(n, xs) if n == crate::tags::TELL => {
                     self.tells(&xs[0], &xs[1], page, &holder, &level)?
+                }
+                ExprKind::Call(n, xs) if n == crate::tags::CONTENT => {
+                    self.content(&xs[0], &xs[1], &xs[2], page, &level)?
                 }
                 _ => x.clone(),
             };
@@ -6779,6 +6806,56 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 Some(Box::new(placed)),
             ),
         }))
+    }
+
+    /// What a part is given for `x`, markup of the page that holds `part`: its
+    /// events tell the page `level` what they give.
+    fn content(
+        &mut self,
+        x: &Expr,
+        one: &Expr,
+        part: &Expr,
+        page: Ty,
+        level: &str,
+    ) -> Result<Expr, CompileError> {
+        let span = x.span;
+        let ex = |kind| Expr { kind, span };
+        let by = if matches!(one.kind, ExprKind::Bool(true)) {
+            self.one_node(x, Some(page))?;
+            "std/html.content_one"
+        } else {
+            "std/html.content"
+        };
+        let nodes = ex(ExprKind::Call("std/html.nodes".into(), vec![x.clone()]));
+        let level = ex(ExprKind::Var(level.to_string()));
+        Ok(ex(ExprKind::Call(
+            by.into(),
+            vec![level, part.clone(), nodes],
+        )))
+    }
+
+    /// Refuses an array where a part takes one element, of the page `page`.
+    fn one_node(&mut self, x: &Expr, page: Option<Ty>) -> Result<(), CompileError> {
+        let closures = self.closures.len();
+        let ty = self.expr(x)?.ty;
+        self.closures.truncate(closures);
+        let ty = self.zonk(ty);
+        if matches!(self.types.kind(ty), TyKind::Adt(ARRAY, _)) {
+            return self.err(
+                x.span,
+                "this part takes one element here, and this is an array of them: put them in one element".to_string(),
+            );
+        }
+        // (Markup without an event is the page's too: left open, what draws it
+        // would be compiled once more, for no page.)
+        if let TyKind::Adt(_, args) = self.types.kind(ty)
+            && let Some(of) = args.first().copied()
+            && let Some(page) = page
+            && matches!(self.types.kind(of), TyKind::Var(_))
+        {
+            self.unify(of, page);
+        }
+        Ok(())
     }
 
     /// The function a part is given for `x`, which the page wrote.
@@ -10456,6 +10533,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html".to_string(),
                 );
             }
+            // Markup put in a part whose page is drawn, and heard by no one
+            // (`html.render(<Card>...</Card>)`).
+            ExprKind::Call(name, args) if name == crate::tags::CONTENT => {
+                if matches!(args[1].kind, ExprKind::Bool(true)) {
+                    self.one_node(&args[0], None)?;
+                }
+                let ex = |kind| Expr { kind, span };
+                let nodes = ex(ExprKind::Call(
+                    "std/html.nodes".into(),
+                    vec![args[0].clone()],
+                ));
+                return self.expr(&ex(ExprKind::Call(
+                    crate::parts::still(&args[1]).into(),
+                    vec![args[2].clone(), nodes],
+                )));
+            }
             // (See `place_tails`.)
             ExprKind::Call(name, args) if name == "?placed" => {
                 return match self.placed("", &args[0], span)? {
@@ -11581,11 +11674,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .iter()
                     .any(|p| matches!(self.types.kind(*p), TyKind::Fn(_, r, _) if *r == to)),
                 TyKind::Var(_) | TyKind::Never => false,
-                // (A test's page, or an app: they hold what they ask.)
+                // (A test's page, or an app: they hold what they ask. And what
+                // is drawn is no part: it may be given what is put in it.)
                 TyKind::Adt(i, _)
                     if matches!(
                         self.g.adts[*i].name.as_str(),
-                        "std/browser.Trial" | "std/browser.App"
+                        "std/browser.Trial" | "std/browser.App" | "std/html.Html"
                     ) =>
                 {
                     false

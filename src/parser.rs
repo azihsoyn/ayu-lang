@@ -3816,7 +3816,8 @@ impl Parser<'_> {
 
     /// `<Counter />`, `<Row ${r} name="x" to=${a} />`, after its tag: the call
     /// `<Counter` of which one it shows (a list of one, or of none) and each
-    /// attribute under its label. `crate::tags` makes it the call of its
+    /// attribute under its label, and what is between `<Card>` and `</Card>`
+    /// under `content`, as a list of parts. `crate::tags` makes it the call of its
     /// `view`, once the types are known.
     fn markup_component(&mut self, tag: &str, span: Span) -> PResult<Expr> {
         let name = match tag.split_once('.') {
@@ -3838,6 +3839,27 @@ impl Parser<'_> {
             let at = self.span();
             match self.bump().tok {
                 Tok::SelfClose => break,
+                Tok::TagEnd => {
+                    let html = self.html_path(span)?;
+                    let saved = std::mem::replace(&mut self.form_text, false);
+                    let parts = self.markup_parts(&html);
+                    self.form_text = saved;
+                    let parts = parts?;
+                    if !matches!(self.bump().tok, Tok::MarkupClose(_)) {
+                        return Err(CompileError::new(span, format!("<{tag}> is not closed")));
+                    }
+                    if !parts.is_empty() {
+                        let parts = Expr {
+                            kind: ExprKind::Call("?parts".to_string(), parts),
+                            span: at,
+                        };
+                        args.push(Expr {
+                            kind: ExprKind::Labelled("content".to_string(), Box::new(parts)),
+                            span: at,
+                        });
+                    }
+                    break;
+                }
                 Tok::HoleOpen => {
                     if !shown.is_empty() || !args.is_empty() {
                         return Err(CompileError::new(

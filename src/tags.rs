@@ -476,7 +476,11 @@ impl Names<'_> {
                     _ => unreachable!("an attribute"),
                 })
         };
-        let args = in_order(&shown, params, args, span)?;
+        let args = in_order(&shown, params, args, span)?
+            .into_iter()
+            .zip(params)
+            .map(|(a, p)| inside(a, p, &ty, &shown, &value))
+            .collect::<Res<Vec<_>>>()?;
         let at = |kind| Expr { kind, span };
         let shown_value = match key {
             Some(k) => at(ExprKind::Call(KEY.into(), vec![value.clone(), k])),
@@ -527,6 +531,15 @@ impl Names<'_> {
                 });
                 return Ok(Expr {
                     kind: ExprKind::Field(me, one.to_string()),
+                    span,
+                });
+            }
+            // One without fields has nothing for the page to hold.
+            [] if self.known.fields.get(ty).is_some_and(Vec::is_empty)
+                && !self.known.generic.contains(ty) =>
+            {
+                return Ok(Expr {
+                    kind: ExprKind::StructLit(ty.to_string(), Vec::new()),
                     span,
                 });
             }
@@ -602,6 +615,70 @@ pub const KEY: &str = "?key";
 /// that gives nothing (`onsaved: fn(Order) with Dom`): as `?tell(x, no)`, where
 /// `x` is what the page wrote, and `no` hears nothing.
 pub const TELL: &str = "?tell";
+
+/// Markup that a tag's parameter of the type `html.Html[Card]`, or an array of
+/// them, is given (`<Card>...</Card>`, `footer=${<p>...</p>}`): as
+/// `?content(x, one, card)`, where `x` is of the page that wrote it.
+pub const CONTENT: &str = "?content";
+
+/// `a`, what the parameter `p` of the `view` of `ty` is given for `part`.
+fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
+    let page = |t: &TypeExpr| {
+        matches!(t, TypeExpr::Named(n, of, _) if n == "std/html.Html"
+            && matches!(of.as_slice(), [TypeExpr::Named(m, _, _)] if m == ty || m == "Self"))
+    };
+    let one = page(&p.ty);
+    let some =
+        matches!(&p.ty, TypeExpr::Named(n, of, _) if n == "Array" && of.len() == 1 && page(&of[0]));
+    let span = a.span;
+    let at = |kind| Expr { kind, span };
+    let (label, x) = match a.kind {
+        ExprKind::Labelled(l, x) => (Some(l), *x),
+        kind => (None, Expr { kind, span }),
+    };
+    let x = match x.kind {
+        ExprKind::Call(n, mut parts) if n == "?parts" => {
+            if !one && !some {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "<{tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[{tag}]`, or as an `Array` of them"
+                    ),
+                ));
+            }
+            let several = CompileError::new(
+                span,
+                format!(
+                    "<{tag}>: its `content` is one element or one text, an `html.Html[{tag}]`: put what is here in one element, or have `view` take an `Array[html.Html[{tag}]]`"
+                ),
+            );
+            if some {
+                let parts = at(ExprKind::List(parts));
+                at(ExprKind::Call("std/html.places".into(), vec![parts]))
+            } else if parts.len() != 1 {
+                return Err(several);
+            } else {
+                match parts.remove(0).kind {
+                    ExprKind::List(mut xs) if xs.len() == 1 => xs.remove(0),
+                    ExprKind::Call(n, mut xs) if n == "std/html.nodes" => xs.remove(0),
+                    ExprKind::Block(b) if b.tail.is_some() => at(ExprKind::Block(b)),
+                    _ => return Err(several),
+                }
+            }
+        }
+        kind => Expr { kind, span: x.span },
+    };
+    let x = if one || some {
+        let one = at(ExprKind::Bool(one));
+        at(ExprKind::Call(CONTENT.into(), vec![x, one, part.clone()]))
+    } else {
+        x
+    };
+    Ok(match label {
+        Some(l) => at(ExprKind::Labelled(l, Box::new(x))),
+        None => x,
+    })
+}
 
 fn told(p: &Param, mut value: Expr) -> Expr {
     let TypeExpr::Fn {

@@ -104,6 +104,7 @@ fn repository_pages() -> Vec<PathBuf> {
         "examples/counter.ayu",
         "examples/genui.ayu",
         "examples/todo",
+        "tests/data/content.ayu",
         "tests/data/events.ayu",
         "tests/data/tells.ayu",
         "tour/13-web-app.ayu",

@@ -1,0 +1,266 @@
+// What a page puts between a part's tags (SPEC §10.4): `<Fold>...</Fold>` is
+// the parameter `content` of its `view`, and its events are the page's.
+mod common;
+use common::*;
+use std::time::{Duration, Instant};
+
+const APP: &str = include_str!("data/content.ayu");
+
+fn dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ayu-content-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_trial_reaches_what_is_in_a_part() {
+    let dir = dir("trial");
+    let app = dir.join("content.ayu");
+    std::fs::write(&app, APP).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("4 passed"), "{out}{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The page's own code, `view` and the compiler in Ayu do the same, and the
+/// field a person types in stays the same element while what is beside it in
+/// the part comes and goes.
+#[test]
+fn the_page_does_what_the_trial_does() {
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import * as dom from "./dom.js";
+import { readFileSync } from "node:fs";
+const root = dom.mount();
+root.constructor.prototype.addEventListener = function (kind, f) { ((this.heard ??= {})[kind] ??= []).push(f); };
+globalThis.document = dom.document;
+const asked = [];
+const fetch = (url) => new Promise((resolve) => asked.push([url, (text) => resolve({
+  status: 200, ok: true,
+  headers: { get: () => "application/json" },
+  arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+  text: async () => text,
+})]));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+await start(readFileSync(new URL("./app.wasm", import.meta.url)), root, { fetch });
+const all = (n = root) => [n, ...n.childNodes.flatMap((c) => all(c))];
+const text = (n) => n.data ?? n.childNodes.map(text).join("");
+const input = () => all().find((n) => n.tag === "input");
+const fire = (target, type, extra = {}) => {
+  const e = { type, target, preventDefault() {}, ...extra };
+  for (let n = target; n; n = n.parentNode) for (const f of n.heard?.[type] ?? []) f(e);
+};
+const press = (name) => fire(all().find((n) => n.tag === "button" && text(n).startsWith(name)), "click");
+const answer = async (what, said) => {
+  asked.splice(asked.findIndex(([url]) => url.includes(what)), 1)[0][1](said);
+  await wait(10);
+};
+const say = () => console.log(all().filter((n) => ["p", "b", "i"].includes(n.tag)).map(text).join(" | "));
+const first = input();
+press("add"); say();
+press("add"); press("hundred"); press("count"); say();
+press("foot 2"); press("row 2"); press("row 1"); say();
+first.value = "hi"; fire(first, "input"); say();
+fire(first, "keydown", { key: "z" }); say();
+press("ten"); press("own"); press("wrap"); say();
+press("look"); await wait(1); await answer("look", "5"); say();
+console.log(first === input());
+press("ask"); await wait(1); press("top"); say();
+await answer("put", "7"); say();
+press("top"); say();
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = dir("page");
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, APP).unwrap();
+    for flags in [&[][..], &["--vdom"][..], &["--selfhost"][..]] {
+        let out = dir.join("web");
+        let _ = std::fs::remove_dir_all(&out);
+        let mut args = vec!["build", app.to_str().unwrap(), "--target", "web", "-o"];
+        args.push(out.to_str().unwrap());
+        args.extend(flags);
+        // (The compiler in Ayu is built once, where `tests/selfhost_build.rs`
+        // keeps it.)
+        let made = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(&args)
+            .env("AYU_HOME", std::env::temp_dir().join("ayu-selfhost-home"))
+            .env("AYU_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{flags:?}: {err}");
+        // (There where the page is updated by code of its own.)
+        assert_eq!(
+            out.join("updates.json").exists(),
+            flags != ["--vdom"],
+            "{flags:?}: {err}"
+        );
+        std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+        let run = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout)
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "n 1 text  count 0 rows 0,0 | all 1 | 0",
+                "n 102 text  count 1 rows 0,0 | many | all 102 | 0",
+                "n 102 text  count 1 rows 0,1 | many | all 102 | 1",
+                "n 102 text hi count 1 rows 0,1 | many | all 102 | 1",
+                "n 102 text z count 1 rows 0,1 | many | all 102 | 1",
+                "n 112 text z count 1 rows 0,1 | many | all 112 | 1",
+                "n 112 text z count 6 rows 0,1 | many | all 112 | 1",
+                "true",
+                "n 112 text z count 6 rows 0,1 | all 112 | 1",
+                "n 119 text z count 6 rows 0,1 | all 119 | 1",
+                "n 119 text z count 6 rows 0,1 | many | all 119 | 1",
+            ],
+            "{flags:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    // Parts nested deep, by the compiler in Ayu, which is built by now.
+    std::fs::write(&app, nested()).unwrap();
+    let began = Instant::now();
+    let made = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args([
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "--selfhost",
+        ])
+        .args(["-o", dir.join("deep").to_str().unwrap()])
+        .env("AYU_HOME", std::env::temp_dir().join("ayu-selfhost-home"))
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{err}");
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        began.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn what_a_part_cannot_show_does_not_compile() {
+    let dir = dir("refused");
+    let app = dir.join("app.ayu");
+    let page = |markup: &str| {
+        format!(
+            r#"import "std/html"
+struct Fold derives With {{ open: Bool }}
+impl Fold {{ fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <div>${{content}}</div> }}
+struct Many derives With {{ open: Bool }}
+impl Many {{ fn view(self, content: Array[html.Html[Many]]) -> html.Html[Many] = <div>${{content}}</div> }}
+struct Plain {{}}
+impl Plain {{ fn view(self) -> html.Html[Plain] = <hr /> }}
+struct Page derives With {{ n: Int, fold: Fold, many: Many, items: Array[Int] }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
+"#
+        )
+    };
+    let check = |src: &str| {
+        std::fs::write(&app, src).unwrap();
+        let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        (ok, err)
+    };
+    for fine in [
+        "<Fold><p>a</p></Fold>",
+        "<Fold>${n}</Fold>",
+        "<Plain />",
+        "<Many>a $if n > 1 { <b>x</b> } <Plain /></Many>",
+        "<Many content=${items.map(fn(i) { <p>${i}</p> })} />",
+        "<Fold><Many><Fold><button onclick=${with_n(1)}>x</button></Fold></Many></Fold>",
+    ] {
+        let (ok, err) = check(&page(fine));
+        assert!(ok, "{fine}: {err}");
+    }
+    let one = "its `content` is one element or one text";
+    for (markup, says) in [
+        ("<Fold><p>a</p><p>b</p></Fold>", one),
+        ("<Fold>$if n > 1 { <b>x</b> }</Fold>", one),
+        ("<Fold />", "<Fold> needs `content`"),
+        ("<Fold></Fold>", "<Fold> needs `content`"),
+        ("<Plain>x</Plain>", "<Plain> has no 'content'"),
+        (
+            "<Fold content=${[<p>a</p>]} />",
+            "this part takes one element here",
+        ),
+        (
+            "<Fold content=${<p>a</p>}>b</Fold>",
+            "<Fold> is given 'content' twice",
+        ),
+        (
+            "<Many><button onclick=${fold}>x</button></Many>",
+            "expected Array[std/html.Html[Page]]",
+        ),
+        ("<Fold><p>a</p></Many>", "expected </Fold>, found </Many>"),
+    ] {
+        let (ok, err) = check(&page(markup));
+        assert!(!ok && err.contains(says), "{markup}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A page of 24 parts, each in the one before.
+fn nested() -> String {
+    let markup = format!(
+        "{}<button onclick=${{with_n(n + 1)}}>${{n}}</button>{}",
+        "<Card>".repeat(24),
+        "</Card>".repeat(24)
+    );
+    format!(
+        r#"import "std/browser"
+import "std/html"
+struct Card {{}}
+impl Card {{ fn view(self, content: html.Html[Card]) -> html.Html[Card] = <div>${{content}}</div> }}
+struct Page derives With {{ n: Int }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0 }}, Page.view, fn(p, _u) {{ p }})
+test "deep" with Dom {{
+  assert_eq(browser.trial(Page {{ n: 0 }}, Page.view, fn(p, _u) {{ p }}, "/").click("0").value().n, 1)
+}}
+fn still() -> html.Html[()] = <main>{}</main>
+"#,
+        markup.replace("<button onclick=${with_n(n + 1)}>${n}</button>", "a")
+    )
+}
+
+/// Parts within parts are checked once each, not twice at each level: 24 of
+/// them would take hours. (The compiler in Ayu's are in the test above.)
+#[test]
+fn parts_nested_deep_are_checked_once() {
+    let dir = dir("nested");
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, nested()).unwrap();
+    let out = dir.join("web");
+    let (app, out) = (app.to_str().unwrap(), out.to_str().unwrap());
+    let began = Instant::now();
+    for args in [
+        &["test", app][..],
+        &["build", app, "--target", "web", "-o", out],
+    ] {
+        let (ok, said, err) = ayu_cli(args);
+        assert!(ok, "{args:?}: {said}{err}");
+    }
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        began.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

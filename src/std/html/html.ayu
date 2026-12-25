@@ -616,6 +616,63 @@ pub fn placed_told[S, C](p: Page[S], page: Html[C], get: fn(S) -> Option[C], set
   })
 }
 
+/// `nodes`, markup of the page `p`, as what the part `now` shows in its own
+/// (`<Card>...</Card>`): an event of it leaves the part as it is, and has the
+/// page be what it gives. (Written by the compiler, as those below.)
+pub fn content[S, C](p: Page[S], now: C, nodes: Array[Html[S]]) -> Array[Html[C]] =
+  nodes.map(fn(h: Html[S]) -> Html[C] {
+    put_in(h, fn(make: fn() -> S with Dom) -> C with Dom {
+      tell(p, fn(_: S) -> S with Dom { make() })
+      now
+    })
+  })
+
+/// `content`, of one.
+pub fn content_one[S, C](p: Page[S], now: C, nodes: Array[Html[S]]) -> Html[C] = first_of(content(p, now, nodes))
+
+/// `content`, where it is only drawn.
+pub fn still[S, C](now: C, nodes: Array[Html[S]]) -> Array[Html[C]] = nodes.map(fn(h: Html[S]) -> Html[C] { put_in(h, fn(_: fn() -> S with Dom) -> C with Dom { now }) })
+
+/// `still`, of one.
+pub fn still_one[S, C](now: C, nodes: Array[Html[S]]) -> Html[C] = first_of(still(now, nodes))
+
+/// What an element holds, and nothing for a text.
+pub fn held[M](h: Html[M]) -> Array[Html[M]] = match h {
+  Element(_, _, inner) => inner
+  Text(_) => []
+}
+
+/// A part's page in one that hears nothing.
+pub fn unit[C](page: Html[C]) -> Html[()] = page.map(fn(_: C) {})
+
+fn first_of[C](nodes: Array[Html[C]]) -> Html[C] = nodes.get(0).unwrap_or(Text(""))
+
+// `h`, whose events give what `run` makes of what works out theirs: nothing is
+// worked out before the event happens.
+fn put_in[S, C](h: Html[S], run: fn(fn() -> S with Dom) -> C with Dom) -> Html[C] = match h {
+  Text(s) => Text(s)
+  Element(tag, attrs, inner) => Element(tag, attrs.map(fn(a: Attr[S]) -> Attr[C] { put_attr(a, run) }), inner.map(fn(c: Html[S]) -> Html[C] { put_in(c, run) }))
+}
+
+fn put_attr[S, C](a: Attr[S], run: fn(fn() -> S with Dom) -> C with Dom) -> Attr[C] {
+  let heard = fn(event: String, key: String, make: fn(String) -> S with Dom) -> Attr[C] {
+    Do(event, key, fn(said: String) -> C with Dom { run(fn() -> S with Dom { make(said) }) })
+  }
+  match a {
+    Prop(name, value) => Prop(name, value)
+    Key(k) => Key(k)
+    On(event, x) => heard(event, "", fn(_: String) -> S { x })
+    Late(event, make) => heard(event, "", fn(_: String) -> S { make() })
+    OnKey(key, x) => heard("keydown", key, fn(_: String) -> S { x })
+    OnEvent(event, make) => heard(event, "", make)
+    OnInput(make) => heard("input", "", make)
+    OnCheck(make) => heard("change", "", fn(said: String) -> S { make(said == "true") })
+    OnFile(make) => heard("change:files", "", fn(said: String) -> S with Dom { of_file(said, make) })
+    OnForm(make) => heard("submit", "", make)
+    Do(event, key, make) => heard(event, key, make)
+  }
+}
+
 // Runs `make`, of a part of the page `p`: what it gives, and what it told `p`.
 fn hearing[R, S, C](p: Page[S], make: fn() -> R with Dom, get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> (R, Array[fn() with Dom]) with Dom {
   let outer: Array[Asked[S]] = dom_unpark()
@@ -791,6 +848,12 @@ pub fn children[M](parts: Array[Array[Html[M]]]) -> Array[Html[M]] {
   }
   out
 }
+
+/// What is between a part's tags, one after another. One that is not there
+/// now (`$if`) keeps its place with an empty text, so that those after it are
+/// not taken for others.
+pub fn places[M](parts: Array[Array[Html[M]]]) -> Array[Html[M]] =
+  children(parts.map(fn(p: Array[Html[M]]) -> Array[Html[M]] { if p.is_empty() { [Text("")] } else { p } }))
 
 /// `$for x in xs { ... }`: the body for each element, one after another.
 pub fn each[T, M](xs: Array[T], body: fn(T) -> Array[Html[M]]) -> Array[Html[M]] {

@@ -408,10 +408,28 @@ fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {
 }
 
 // `a`, an argument of a page; where it is what the part tells its holder, one
-// that hears nothing.
-fn unheard(a: parser.Expr) -> parser.Expr = match a.kind {
+// that hears nothing, and where it is what the holder puts in the part, that
+// as it is drawn.
+fn unheard(g: Gen, a: parser.Expr) -> parser.Expr = match a.kind {
+  parser.ELabelled(l, x) => at(parser.ELabelled(l, unheard(g, x)), a.span),
   parser.ECall("?tell", Cons(_, Cons(no, _))) => no,
+  parser.ECall("?content", Cons(x, Cons(one, Cons(part, _)))) => {
+    // (In an element of the page's type, given by a function that says so:
+    // there the type checker places the parts in it.)
+    let s = a.span
+    let nodes = at(parser.ECall("std/html.nodes", Cons(x, Nil)), s)
+    let held = at(parser.ECtor("std/html.Element", [at(parser.EStr(""), s), at(parser.EList(Nil), s), nodes].to_list()), s)
+    let drawn = at(parser.EApply(at(parser.ELambda(Nil, Some(g.ret), Nil, held), s), Nil), s)
+    at(parser.ECall(still(one), [part, at(parser.ECall("std/html.held", Cons(drawn, Nil)), s)].to_list()), s)
+  },
   _ => a,
+}
+
+// The function that gives a part the markup its holder puts in it, only to be
+// drawn: one element (`one`), or an array.
+fn still(one: parser.Expr) -> String = match one.kind {
+  parser.EBool(true) => "std/html.still_one",
+  _ => "std/html.still",
 }
 
 // The part that `<Edit ${e} key=${k} />` shows.
@@ -424,7 +442,7 @@ fn unkeyed(e: parser.Expr) -> parser.Expr = match e.kind {
 fn beside_call(g: Gen, call: parser.Expr, name: String, given: List[parser.Expr], new: Bool) -> parser.Expr {
   // Drawing a page tells its holder nothing, and shows no key.
   let draws = name != "said"
-  let args = if draws { given.map(unheard) } else { given }
+  let args = if draws { given.map(fn(a: parser.Expr) -> parser.Expr { unheard(g, a) }) } else { given }
   let kind = match call.kind {
     parser.EMethod(obj, m, _) => parser.EMethod(new_if(g, if draws { unkeyed(obj) } else { obj }, new), "${m}__${name}", args),
     // (The slot's own function for the new page draws it.)

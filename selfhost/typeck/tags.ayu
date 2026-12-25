@@ -349,7 +349,10 @@ fn part_shown(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] {
   let own_key = params.any(fn(p: parser.Param) -> Bool { p.name == "key" })
   let key = if own_key { None } else { given.find(is_key) }
   let attrs = if own_key { given } else { without_first(given, is_key) }
-  let args = in_order(shown, params, attrs, s)?
+  var args: List[parser.Expr] = Nil
+  for x in in_order(shown, params, attrs, s)?.zip(params).reverse() {
+    args = Cons(inside(x.0, x.1, ty, shown, of)?, args)
+  }
   let part = match key {
     Some(k) => match k.kind {
       parser.ELabelled(_, x) => at(parser.ECall("?key", [of, x].to_list()), s),
@@ -396,6 +399,8 @@ fn only_field(n: Seen, ty: String, shown: String, s: parser.Span) -> Result[pars
   let me = short_name(n.me)
   let why = match fields {
     Cons(one, Nil) => return Ok(at(parser.EField(self_at(s), one), s)),
+    // One without fields has nothing for the page to hold.
+    Nil if !n.known.generic.contains(ty) && n.known.fields.get(ty).map(fn(fs: List[parser.Field]) -> Bool { fs.is_empty() }) == Some(true) => return Ok(at(parser.EStruct(ty, Nil), s)),
     Nil => if n.method { "${me} has no field of type ${shown}" } else { "there is no `self` here to have one" },
     Cons(first, _) => {
       let names = fields.map(fn(f: String) -> String { "`${f}`" }).join(", ")
@@ -453,6 +458,54 @@ fn told(p: parser.Param, value: parser.Expr) -> parser.Expr = match p.ty {
     at(parser.ECall("?tell", [said, no].to_list()), s)
   },
   _ => value,
+}
+
+// `a`, what the parameter `p` of the `view` of `ty` is given for `part`: markup
+// that a parameter of the type `html.Html[Card]`, or an array of them, is given
+// (`<Card>...</Card>`, `footer=\${<p>...</p>}`) is `?content(x, one, card)`,
+// where `x` is of the page that wrote it.
+fn inside(a: parser.Expr, p: parser.Param, ty: String, tag: String, part: parser.Expr) -> Result[parser.Expr, LoadError] {
+  let s = a.span
+  let page = fn(t: parser.TypeExpr) -> Bool {
+    match t {
+      parser.TNamed("std/html.Html", Cons(parser.TNamed(m, _, _), Nil), _) => m == ty || m == "Self",
+      _ => false,
+    }
+  }
+  let one = page(p.ty)
+  let some = match p.ty {
+    parser.TNamed("Array", Cons(t, Nil), _) => page(t),
+    _ => false,
+  }
+  let (label, x) = match a.kind {
+    parser.ELabelled(l, x) => (Some(l), x),
+    _ => (None, a),
+  }
+  let written = match x.kind {
+    parser.ECall("?parts", _) if !one && !some => return load_fail(s, "<${tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[${tag}]`, or as an `Array` of them"),
+    parser.ECall("?parts", parts) if some => at(parser.ECall("std/html.places", Cons(at(parser.EList(parts), s), Nil)), s),
+    parser.ECall("?parts", parts) => match only_node(parts) {
+      Some(node) => node,
+      None => return load_fail(s, "<${tag}>: its `content` is one element or one text, an `html.Html[${tag}]`: put what is here in one element, or have `view` take an `Array[html.Html[${tag}]]`"),
+    },
+    _ => x,
+  }
+  let given = if one || some { at(parser.ECall("?content", [written, at(parser.EBool(one), s), part].to_list()), s) } else { written }
+  Ok(match label {
+    Some(l) => at(parser.ELabelled(l, given), s),
+    None => given,
+  })
+}
+
+// The one element that `parts`, what is between two tags, is.
+fn only_node(parts: List[parser.Expr]) -> Option[parser.Expr] = match parts {
+  Cons(p, Nil) => match p.kind {
+    parser.EList(Cons(x, Nil)) => Some(x),
+    parser.ECall("std/html.nodes", Cons(x, _)) => Some(x),
+    parser.EBlock(b) if b.tail.is_some() => Some(p),
+    _ => None,
+  },
+  _ => None,
 }
 
 // `own` with the types of `params`, where they say none.

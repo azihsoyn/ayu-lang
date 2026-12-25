@@ -216,7 +216,7 @@ fn what_is_not_clear_does_not_compile() {
         ),
         (
             &[("<Counter />", "<Counter>a</Counter>")],
-            "a part's tag has no content",
+            "<Counter> has no 'content': `view` of Counter takes nothing",
         ),
         // A name from outside the markup, away from its use.
         (

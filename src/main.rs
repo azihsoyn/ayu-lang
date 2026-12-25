@@ -739,6 +739,8 @@ fn real_main() -> Result<()> {
             // `--mutate [--in-diff [<rev>]]`.
             let mut mutate = false;
             let mut in_diff: Option<Option<String>> = None;
+            // `--selfhost`: the tests built by the compiler written in Ayu.
+            let mut selfhost = false;
             // `--trace[=<file>]`: the traced runs, for Perfetto.
             let mut trace_file: Option<String> = None;
             let mut it = args[1..].iter().peekable();
@@ -766,6 +768,7 @@ fn real_main() -> Result<()> {
                 match a.as_str() {
                     "--json" => json = true,
                     "--mutate" => mutate = true,
+                    "--selfhost" => selfhost = true,
                     "--trace" => trace_file = Some("trace.json".to_string()),
                     _ if a.starts_with("--trace=") => {
                         trace_file = Some(a["--trace=".len()..].to_string())
@@ -829,9 +832,13 @@ fn real_main() -> Result<()> {
                 &std::collections::hash_map::RandomState::new(),
                 "ayu test",
             );
+            if selfhost && mutate {
+                bail!("--mutate plants its mutants with this compiler: run it without --selfhost");
+            }
             // A test kept as passed is not run, and so not traced: with
-            // --trace or an OTLP endpoint, every test runs.
-            let kept = if trace_file.is_some() || otlp.is_some() {
+            // --trace or an OTLP endpoint, every test runs. Nor is one that
+            // passed as this compiler built it kept for the Ayu one's.
+            let kept = if trace_file.is_some() || otlp.is_some() || selfhost {
                 None
             } else {
                 ayu::testcache::passes(&options).map(std::sync::Arc::new)
@@ -870,18 +877,36 @@ fn real_main() -> Result<()> {
                 }
                 None => None,
             };
+            // With --selfhost, every module first, one at a time: the Ayu
+            // compiler runs in this process, in its own directory, which no
+            // test running meanwhile may see as its own.
+            let mut selfhosted = std::collections::HashMap::new();
+            if selfhost {
+                for unit in &units {
+                    if !selfhosted.contains_key(&unit.path) {
+                        let built = build_selfhost_tests(&unit.path).map_err(|e| format!("{e:#}"));
+                        selfhosted.insert(unit.path.clone(), built);
+                    }
+                }
+            }
             let mut unaffected = 0;
             let (mut passed, mut failed, mut broken, mut shown) = (0, 0, 0, 0);
             ayu::testplan::run_ordered(
                 &units,
                 shared.limit(),
                 |unit| {
-                    let kept = ayu::testcache::dir();
+                    // (The module kept is this compiler's.)
+                    let kept = ayu::testcache::dir().filter(|_| !selfhost);
                     let wasm = match kept
                         .as_deref()
                         .and_then(|d| ayu::testcache::get(d, &unit.path))
                     {
                         Some(wasm) => wasm,
+                        None if selfhost => match selfhosted.get(&unit.path) {
+                            Some(Ok(wasm)) => wasm.clone(),
+                            Some(Err(e)) => bail!("{e}"),
+                            None => bail!("the compiler written in Ayu built no tests for this"),
+                        },
                         None => {
                             let _job = shared.take();
                             let mut files = Vec::new();
@@ -2449,6 +2474,16 @@ fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec
     let (ends, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
     let wasm = ayu::selfhost::module_of(printed).map_err(|e| selfhost_error(input, e))?;
     selfhost_limits(input, ends, wasm)
+}
+
+/// `ayu test --selfhost`: the tests of `path` (a program or a package)
+/// built by the compiler written in Ayu, as [`ayu::generate_tests`] builds
+/// them here: with trace points, and run by the host's scheduler.
+fn build_selfhost_tests(path: &Path) -> Result<Vec<u8>> {
+    let input = path.to_string_lossy();
+    let printed = run_selfhost(&input, &["--ends", "--tests", "--trace"])?;
+    let (_, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(&input, e))?;
+    ayu::selfhost::module_of(printed).map_err(|e| selfhost_error(&input, e))
 }
 
 /// `ayu build --selfhost --target web`: the module of the page, smaller,

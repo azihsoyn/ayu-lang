@@ -944,6 +944,9 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
       },
       _ => {},
     },
+    // (See `placed_part`, which reads both where a part is put back.)
+    Cons(part, _) if name == "?key" => return expr(fx, st, part),
+    _ if name == "?tell" => return wrong(s, "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html"),
     // (See `place_tails`.)
     Cons(arg, Nil) if name == "?placed" => return match placed_part(fx, st, "", arg, s)? {
       (after, Some(done)) => Ok((after, done)),
@@ -953,7 +956,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   }
   // Whether two values are one: numbers and text by what they are, anything
   // else by where it is kept (std/browser's, for the code `src/parts.rs` writes).
-  if name == "std/browser.g_same" || name == "g_same" && fx.sig.decl.package == "std/browser" {
+  if name == "std/browser.g_same" || name == "g_same" && (fx.sig.decl.package == "std/browser" || fx.sig.decl.package == "std/html") {
     match args {
       Cons(a, Cons(b, Nil)) => {
         let (after_l, lhs) = expr(fx, st, a)?

@@ -524,7 +524,109 @@ pub fn placed[S, C](whole: S, page: Html[C], set: fn(S, C) -> S) -> Html[S] = pa
 /// `placed`, where `get` finds the part again when an answer to what its
 /// events asked comes, at the place named `at` (see `Asked`).
 pub fn placed_at[S, C](whole: S, page: Html[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Html[S] =
-  carried(page, fn(c: C) -> S { set(whole, c) }, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(a: Asked[C]) -> Asked[S] { asked_in(a, get, set, at) }) })
+  carried(page, fn(c: C) -> S { set(whole, c) }, fn(make: fn() -> C with Dom) -> S with Dom {
+    set(whole, asking_apart(make, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(a: Asked[C]) -> Asked[S] { asked_in(a, get, set, at) }) }))
+  })
+
+/// Which page is told, where a part calls what the page gave it
+/// (`<Edit onsaved=${fn(o) { saved(o) }} />`): one for each time a part is
+/// placed. (Made by the compiler, as `tell` and `placed_told` are used.)
+pub struct Page[S] { whole: S, mark: fn() with Dom }
+
+// What the host holds while a page is told something: what the page asked
+// already, and its value.
+struct Held[S] { asked: Array[Asked[S]], now: S }
+
+/// The page whose value is `whole`.
+pub fn page_of[S](whole: S) -> Page[S] = Page { whole: whole, mark: fn() with Dom { dom_park(whole) } }
+
+/// Has `p`'s value be what `op` gives of it, once the part's own next value
+/// is in it.
+pub fn tell[S](p: Page[S], op: fn(S) -> S with Dom) with Dom {
+  let asked: Array[Asked[()]] = dom_unpark()
+  let run = fn() with Dom {
+    let held: Held[S] = dom_unpark()
+    dom_park(held.asked)
+    let next = op(held.now)
+    let asked: Array[Asked[S]] = dom_unpark()
+    dom_park(Held { asked: asked, now: next })
+  }
+  dom_park(asked.push(Asked { what: Told(p.mark, run), name: "", answer: fn(_: (), _: Reply) -> Option[()] { None }, here: fn(_: ()) -> Bool { true } }))
+}
+
+/// `placed_at`, where the part may tell the page `p` something.
+pub fn placed_told[S, C](p: Page[S], page: Html[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Html[S] {
+  let whole = p.whole
+  carried(page, fn(c: C) -> S { set(whole, c) }, fn(make: fn() -> C with Dom) -> S with Dom {
+    let (c, told) = hearing(p, make, get, set, at)
+    done_after(set(whole, c), told)
+  })
+}
+
+// Runs `make`, of a part of the page `p`: what it gives, and what it told `p`.
+fn hearing[R, S, C](p: Page[S], make: fn() -> R with Dom, get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> (R, Array[fn() with Dom]) with Dom {
+  let outer: Array[Asked[S]] = dom_unpark()
+  let none: Array[Asked[C]] = []
+  dom_park(none)
+  let r = make()
+  let mine: Array[Asked[C]] = dom_unpark()
+  var asked = outer
+  var told: Array[fn() with Dom] = []
+  for a in mine {
+    match a.what {
+      Told(mark, run) if same_page(mark, p.mark) => {
+        told = told.push(run)
+      }
+      _ => {
+        asked = asked.push(asked_told(p, a, get, set, at))
+      }
+    }
+  }
+  dom_park(asked)
+  (r, told)
+}
+
+fn same_page(a: fn() with Dom, b: fn() with Dom) -> Bool = g_same(a, b)
+
+// `asked_in`, where the answer may have the part tell the page `p`.
+fn asked_told[S, C](p: Page[S], a: Asked[C], get: fn(S) -> Option[C], set: fn(S, C) -> S, at: String) -> Asked[S] {
+  let answer = a.answer
+  let plain = asked_in(a, get, set, at)
+  Asked {
+    what: plain.what,
+    name: plain.name,
+    here: plain.here,
+    answer: fn(s: S, reply: Reply) -> Option[S] with Dom {
+      match get(s) {
+        Some(c) => match hearing(p, fn() -> Option[C] with Dom { answer(c, reply) }, get, set, at) {
+          (Some(next), told) => Some(done_after(set(s, next), told))
+          (None, _) => None
+        }
+        None => None
+      }
+    },
+  }
+}
+
+// `now` after each of `told`, in order.
+fn done_after[S](now: S, told: Array[fn() with Dom]) -> S with Dom {
+  var now = now
+  for run in told {
+    let asked: Array[Asked[S]] = dom_unpark()
+    dom_park(Held { asked: asked, now: now })
+    run()
+    let held: Held[S] = dom_unpark()
+    dom_park(held.asked)
+    now = held.now
+  }
+  now
+}
+
+/// `x`, where its key is `k`. (Used by the compiler, for a part's `key`.)
+pub fn if_key[C, K: KeyValue + Eq](x: Option[C], key: fn(C) -> K, k: K) -> Option[C] = match x {
+  Some(c) if key(c) == k => Some(c)
+  _ => None
+}
 
 /// `on_typed`, where `whole` puts what `make` gives in the page's value.
 pub fn typed_in[A, S, T: Typed](make: fn(T) -> A, whole: fn(A) -> S) -> Attr[S] = OnInput(fn(text: String) -> S { whole(make(T.of_text(text))) })
@@ -720,7 +822,7 @@ impl[M] Html[M] {
   /// The same page, whose events give what `f` makes of what they gave. What its
   /// events ask of the server is not sent: `f` gives no way back for the
   /// answer (a part placed by its field has one, `placed`).
-  pub fn map[N](self, f: fn(M) -> N) -> Html[N] = carried(self, f, fn(_: Array[Asked[M]]) -> Array[Asked[N]] { [] })
+  pub fn map[N](self, f: fn(M) -> N) -> Html[N] = carried(self, f, fn(make: fn() -> M with Dom) -> N with Dom { f(asking_apart(make, fn(_: Array[Asked[M]]) -> Array[Asked[N]] { [] })) })
 }
 
 /// What an event asked of the page's server, not sent yet: std/browser's
@@ -748,6 +850,9 @@ pub enum Want {
   Job(Int, fn() -> (fn() with Dom) with Net, Spawn, Clock)
   // So many milliseconds.
   Wait(Int)
+  // Nothing: what a part told the page that holds it (`tell`), and which
+  // page. It is done as soon as the part's own next value is in that page's.
+  Told(fn() with Dom, fn() with Dom)
 }
 
 /// What comes back for an `Asked`. (Made by std/browser.)
@@ -810,12 +915,12 @@ pub fn asked_on[S, C](whole: S, make: fn() -> C with Dom, get: fn(S) -> Option[C
   asking_apart(make, fn(xs: Array[Asked[C]]) -> Array[Asked[S]] { xs.map(fn(a: Asked[C]) -> Asked[S] { asked_in(a, get, set, at) }) })
 }
 
-fn carried[M, N](h: Html[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> Html[N] = match h {
+fn carried[M, N](h: Html[M], f: fn(M) -> N, run: fn(fn() -> M with Dom) -> N with Dom) -> Html[N] = match h {
   Text(s) => Text(s)
-  Element(tag, attrs, children) => Element(tag, attrs.map(fn(a: Attr[M]) -> Attr[N] { mapped(a, f, lift) }), children.map(fn(c: Html[M]) -> Html[N] { carried(c, f, lift) }))
+  Element(tag, attrs, children) => Element(tag, attrs.map(fn(a: Attr[M]) -> Attr[N] { mapped(a, f, run) }), children.map(fn(c: Html[M]) -> Html[N] { carried(c, f, run) }))
 }
 
-fn mapped[M, N](a: Attr[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[Asked[N]]) -> Attr[N] = match a {
+fn mapped[M, N](a: Attr[M], f: fn(M) -> N, run: fn(fn() -> M with Dom) -> N with Dom) -> Attr[N] = match a {
   Prop(name, value) => Prop(name, value)
   Key(k) => Key(k)
   On(event, msg) => On(event, f(msg))
@@ -825,7 +930,7 @@ fn mapped[M, N](a: Attr[M], f: fn(M) -> N, lift: fn(Array[Asked[M]]) -> Array[As
   OnCheck(make) => OnCheck(fn(on: Bool) -> N { f(make(on)) })
   OnFile(make) => OnFile(fn(x: File) -> N { f(make(x)) })
   OnForm(make) => OnForm(fn(s: String) -> N { f(make(s)) })
-  Do(event, key, make) => Do(event, key, fn(s: String) -> N with Dom { f(asking_apart(fn() -> M with Dom { make(s) }, lift)) })
+  Do(event, key, make) => Do(event, key, fn(s: String) -> N with Dom { run(fn() -> M with Dom { make(s) }) })
 }
 
 // ------------------------------------------------------------ HTML text

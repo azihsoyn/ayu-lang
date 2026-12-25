@@ -340,8 +340,24 @@ fn part_shown(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] {
     Cons(v, _) => (v, is_field_of(n, v, ty)),
     Nil => (only_field(n, ty, shown, s)?, true),
   }
-  let args = in_order(shown, params, given, s)?
-  let call = at(parser.EMethod(of, "view", args), s)
+  let is_key = fn(a: parser.Expr) -> Bool {
+    match a.kind {
+      parser.ELabelled("key", _) => true,
+      _ => false,
+    }
+  }
+  let own_key = params.any(fn(p: parser.Param) -> Bool { p.name == "key" })
+  let key = if own_key { None } else { given.find(is_key) }
+  let attrs = if own_key { given } else { without_first(given, is_key) }
+  let args = in_order(shown, params, attrs, s)?
+  let part = match key {
+    Some(k) => match k.kind {
+      parser.ELabelled(_, x) => at(parser.ECall("?key", [of, x].to_list()), s),
+      _ => of,
+    },
+    None => of,
+  }
+  let call = at(parser.EMethod(part, "view", args), s)
   let placed = if hole { at(parser.ECall("std/html.nodes", Cons(call, Nil)), s) } else { call }
   if sure || n.known.generic.contains(ty) {
     return Ok(placed)
@@ -410,9 +426,37 @@ fn in_order(tag: String, params: List[parser.Param], given: List[parser.Expr], s
   var out: Array[parser.Expr] = []
   for p in params {
     match by_name.get(p.name) {
-      Some((value, where_)) => { out = out.push(if p.labelled { at(parser.ELabelled(p.name, value), where_) } else { value }) },
+      Some((value, where_)) => { out = out.push(if p.labelled { at(parser.ELabelled(p.name, told(p, value)), where_) } else { told(p, value) }) },
       None => return load_fail(s, "<${tag}> needs `${p.name}`: ${p.name}=\${...}"),
     }
   }
   Ok(out.to_list())
+}
+
+fn without_first(xs: List[parser.Expr], is: fn(parser.Expr) -> Bool) -> List[parser.Expr] = match xs {
+  Cons(x, rest) => if is(x) { rest } else { Cons(x, without_first(rest, is)) },
+  Nil => Nil,
+}
+
+// What a part tells its page by calling a parameter of its `view`, a function
+// that gives nothing (`onsaved: fn(Order) with Dom`): as `?tell(x, no)`, where
+// `x` is what the page wrote, and `no` hears nothing.
+fn told(p: parser.Param, value: parser.Expr) -> parser.Expr = match p.ty {
+  parser.TFn(params, None, effects, _) if effects.any(fn(e: parser.Name) -> Bool { e.text == "Dom" }) => {
+    let s = value.span
+    let said = match value.kind {
+      parser.ELambda(own, ret, effs, body) => at(parser.ELambda(typed_as(own, params), ret, effs, body), s),
+      _ => value,
+    }
+    let takes = params.enumerate().map(fn(x: (Int, parser.TypeExpr)) -> parser.LambdaParam { parser.LambdaParam { name: "?a${x.0}", ty: Some(x.1), span: s } })
+    let no = at(parser.ELambda(takes, None, Nil, at(parser.EBlock(parser.Block { stmts: Nil, tail: None, span: s }), s)), s)
+    at(parser.ECall("?tell", [said, no].to_list()), s)
+  },
+  _ => value,
+}
+
+// `own` with the types of `params`, where they say none.
+fn typed_as(own: List[parser.LambdaParam], params: List[parser.TypeExpr]) -> List[parser.LambdaParam] = match (own, params) {
+  (Cons(p, more), Cons(t, rest)) => Cons(parser.LambdaParam { name: p.name, ty: p.ty.or(Some(t)), span: p.span }, typed_as(more, rest)),
+  _ => own,
 }

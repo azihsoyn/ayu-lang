@@ -286,11 +286,6 @@ fn real_main() -> Result<()> {
             if web && exe {
                 bail!("--exe and --target web do not go together\n{USAGE}");
             }
-            if selfhost && verify && web {
-                bail!(
-                    "--selfhost does not build a verified page yet: --verify with --target web is this compiler's\n{USAGE}"
-                );
-            }
             if !updates && !web {
                 bail!("--vdom goes with --target web\n{USAGE}");
             }
@@ -332,7 +327,15 @@ fn real_main() -> Result<()> {
             };
             if selfhost && web {
                 let debug = debug == Some(true);
-                let (wasm, lean, report) = build_selfhost_page(input, updates, debug)?;
+                // (With `--verify`, what this compiler's verifier proves of
+                // the page as it builds it, which the Ayu one leaves out.)
+                let proved = if verify {
+                    Some(Proved::of_page(input, updates)?)
+                } else {
+                    None
+                };
+                let proved = proved.as_ref().map(|p| p.path.as_path());
+                let (wasm, lean, report) = build_selfhost_page(input, updates, debug, proved)?;
                 return write_page(input, &output, wasm, debug, lean, report);
             }
             if selfhost {
@@ -2522,14 +2525,19 @@ fn build_selfhost_page(
     input: &str,
     updates: bool,
     debug: bool,
+    proved: Option<&Path>,
 ) -> Result<(Vec<u8>, bool, Option<String>)> {
-    let mut flags = vec!["--compact", "--ends"];
+    let mut flags = vec!["--compact".to_string(), "--ends".to_string()];
     if debug {
-        flags.push("--count-copies");
+        flags.push("--count-copies".to_string());
     }
     if updates {
-        flags.push("--page");
+        flags.push("--page".to_string());
     }
+    if let Some(p) = proved {
+        flags.push(format!("--proved={}", p.display()));
+    }
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     let printed = run_selfhost(input, &flags)?;
     let (ends, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
     let (wasm, lean, report) = if updates {
@@ -2551,6 +2559,16 @@ struct Proved {
 }
 
 impl Proved {
+    /// What is proved of a page (`--target web`): of the program as it is
+    /// built for one, updated by code of its own unless `--vdom`, so that
+    /// each check is counted where both compilers write it.
+    fn of_page(input: &str, updates: bool) -> Result<Proved> {
+        ayu::updates::derive_pages(updates);
+        let proved = Proved::of(input);
+        ayu::updates::derive_pages(false);
+        proved
+    }
+
     fn of(input: &str) -> Result<Proved> {
         let mut files = Vec::new();
         let mut outcome = Ok(String::new());

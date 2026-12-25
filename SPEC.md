@@ -11003,11 +11003,11 @@ shows what makes the language different. The features are then deepened afterwar
        its code is written;
      - started: `ayu build --selfhost` builds a module with it, with `--exe` an
        executable (§12.9) and with `--target web` a page (§10.4), `ayu run
-       --selfhost` runs the module it builds, `ayu test --selfhost` the tests it
-       builds and `ayu bench --selfhost` its benches; with `--verify`, the
-       Rust compiler's verifier proves the program's checks and the Ayu one leaves out
-       those of the program's own functions (§7.1), as `ayu.proofs` lists those of the
-       standard packages. `ayu` carries its sources,
+       --selfhost` runs the module it builds, also for a recording (§12.8), `ayu test
+       --selfhost` the tests it builds and `ayu bench --selfhost` its benches; with
+       `--verify`, the Rust compiler's verifier proves the program's checks, of a page
+       as it is built for one, and the Ayu one leaves out those of the program's own
+       functions (§7.1), as `ayu.proofs` lists those of the standard packages. `ayu` carries its sources,
        builds it once with the Rust compiler into `$AYU_HOME/selfhost/`, and runs it. What
        the module says to the host (the limits of `ayu.toml`, how `main` ends) is written
        by `ayu` itself, after the Ayu compiler, and not by it: the limits come from the
@@ -11017,7 +11017,7 @@ shows what makes the language different. The features are then deepened afterwar
        checker's. The Rust compiler stays the one
        `ayu` runs by default until the Ayu one's modules are as fast, which
        `tools/selfhost/compare.py` measures on `bench/programs`;
-     - remaining: a verified page, and being the compiler that `ayu` runs.
+     - remaining: being the compiler that `ayu` runs.
 
 ## 15. Open questions
 

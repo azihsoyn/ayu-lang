@@ -11,6 +11,21 @@ import "wasm"
 
 fn numbers(b: Bytes) -> String = b.fold([], fn(all: Array[String], n: Int) -> Array[String] { all.push("${n}") }).join(" ")
 
+// How the program's `main` ends, as `entry::Ends::of_program` says in
+// `src/entry.rs`: `result` where `main` returns a `Result` (the package
+// added `ayu_main_status` for it), `int` where the main package's `main`
+// takes nothing and returns an `Int`, else `none`.
+fn ends_of(g: typeck.Globals) -> String {
+  let named = fn(s: typeck.FnSig, name: String) -> Bool { s.decl.name == name && s.decl.owner.is_none() && s.decl.package == "" && s.decl.test_name.is_none() }
+  if g.sigs.any(fn(s: typeck.FnSig) -> Bool { named(s, "ayu_main_status") }) {
+    "result"
+  } else if g.sigs.any(fn(s: typeck.FnSig) -> Bool { named(s, "main") && s.decl.generics.is_empty() && s.params.is_empty() && s.ret == typeck.TyInt }) {
+    "int"
+  } else {
+    "none"
+  }
+}
+
 fn module_of(p: ir.Program, how: Build) -> Result[Bytes, String] with Fs {
   if !needs_zones(p) {
     return generate(p, None, how)
@@ -49,6 +64,9 @@ pub fn main() with Stdio, Fs, Env {
   let page = args().contains("--page")
   // (After `--proved=<file>`, without the checks of the program's own that
   // the file lists as proved: `ayu build --verify`.)
+  // (After `--ends`, a line `ends int`, `ends result` or `ends none` before
+  // each module: how its `main` ends, which `ayu` tells the host.)
+  let ends = args().contains("--ends")
   let proved = match args().find(fn(a: String) -> Bool { a.starts_with("--proved=") }) {
     Some(a) => match read_file(a.substring(9, a.len())) {
       Ok(text) => Some(text),
@@ -64,12 +82,19 @@ pub fn main() with Stdio, Fs, Env {
     } else {
       typeck.built_at(path, prelude, loaded).map(fn(x: (typeck.Globals, Array[typeck.Linked])) -> ((typeck.Globals, Array[typeck.Linked]), Bool, Option[String]) { (x, false, None) })
     }
+    let ended = match built {
+      Ok(((g, _), _, _)) => ends_of(g),
+      Err(_) => "none",
+    }
     let made = match built {
       Ok(((g, linked), lean, report)) => module_of(ir.numbered(ir.without_dead_arms(perceus.optimize_with(built_for(ir.lower(g, linked), kept), true))), how).map(fn(bytes: Bytes) -> (Bytes, Bool, Option[String]) { (bytes, lean, report) }),
       Err(e) => Err(e),
     }
     match made {
       Ok((bytes, lean, report)) => {
+        if ends {
+          print("ends ${ended}")
+        }
         print(numbers(bytes))
         if page {
           print(if lean { "lean" } else { "parts" })

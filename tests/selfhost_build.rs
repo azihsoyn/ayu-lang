@@ -120,6 +120,19 @@ fn says_how_main_ends() {
     );
 }
 
+/// A `main` that returns a `Result` ends with status 1 and its error, as
+/// the Ayu compiler said (`--ends`): `ayu` does not check the program again
+/// for it.
+#[test]
+fn says_a_result_main_ends_with_its_error() {
+    let main = "pub fn main() -> Result[(), String] with Stdio {\n  print(\"before\")\n  Err(\"no luck\")\n}\n";
+    let p = Project::new("result", MANIFEST, main);
+    let (ok, out, err) = p.built_and_run(&["--selfhost"], "self.wasm");
+    assert!(!ok);
+    assert_eq!(out, "before\n");
+    assert!(err.contains("no luck"), "{err}");
+}
+
 /// The host holds the module to the `[fs]` of the program's `ayu.toml`.
 #[test]
 fn is_held_to_the_programs_limits() {

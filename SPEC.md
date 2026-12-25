@@ -10894,7 +10894,9 @@ shows what makes the language different. The features are then deepened afterwar
        the module says to the host (the limits of `ayu.toml`, how `main` ends) is written
        by `ayu` itself, after the Ayu compiler, and not by it: the limits come from the
        project's `ayu.toml`, which `ayu` reads and checks whichever compiler it runs, so
-       that one place grants them. The Rust compiler stays the one
+       that one place grants them. How `main` ends is the Ayu compiler's to say (`--ends`),
+       and which function is whose, where a module has lists of its own, the Rust
+       checker's. The Rust compiler stays the one
        `ayu` runs by default until the Ayu one's modules are as fast, which
        `tools/selfhost/compare.py` measures on `bench/programs`;
      - remaining: a verified page, and being the compiler that `ayu` runs.

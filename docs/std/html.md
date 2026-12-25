@@ -786,6 +786,14 @@ fn html.unit[C](page: html.Html[C]) -> html.Html[()]
 
 A part's page in one that hears nothing.
 
+### first_of
+
+```ayu fragment
+fn html.first_of[C](nodes: Array[html.Html[C]]) -> html.Html[C]
+```
+
+The first of `nodes`, an empty text where there is none.
+
 ### if_key
 
 ```ayu fragment

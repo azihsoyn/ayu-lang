@@ -773,6 +773,17 @@ Needs `Dom`.
 
 Changes what differs between `a`, drawn at `at`, and `b`.
 
+### g_nodes_patch
+
+```ayu fragment
+fn browser.g_nodes_patch[M](a: Array[html.Html[M]], b: Array[html.Html[M]], at: String, parent: String, i: Int) with Dom
+```
+
+Needs `Dom`.
+
+Changes what differs between `a`, drawn at `at` as children of `parent`
+from the `i`th on, and `b`.
+
 ### g_tree_at
 
 ```ayu fragment

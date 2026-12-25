@@ -645,7 +645,8 @@ pub fn held[M](h: Html[M]) -> Array[Html[M]] = match h {
 /// A part's page in one that hears nothing.
 pub fn unit[C](page: Html[C]) -> Html[()] = page.map(fn(_: C) {})
 
-fn first_of[C](nodes: Array[Html[C]]) -> Html[C] = nodes.get(0).unwrap_or(Text(""))
+/// The first of `nodes`, an empty text where there is none.
+pub fn first_of[C](nodes: Array[Html[C]]) -> Html[C] = nodes.get(0).unwrap_or(Text(""))
 
 // `h`, whose events give what `run` makes of what works out theirs: nothing is
 // worked out before the event happens.

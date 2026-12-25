@@ -83,6 +83,9 @@ enum Given {
   GValue(parser.Expr)
   // `fn(x) { page }`, and the number of its own address.
   GPage(List[parser.LambdaParam], Node, Int, parser.Span)
+  // `<Fold>...</Fold>`: markup of this page's own that the part, the last,
+  // shows in its place (`slotted` in `pages.ayu`).
+  GContent(Node, Int, parser.Span, parser.Expr)
   // A parameter that gives a page, handed on.
   GSlot(String, parser.Span)
 }
@@ -142,6 +145,7 @@ fn page_call(g: Gen, e: parser.Expr) -> Option[List[Bool]] {
 // given on, or one of those chosen by an `if`, a `match` or a block.
 fn gives_a_page(g: Gen, e: parser.Expr) -> Bool = match e.kind {
   parser.ELambda(_, _, _, _) => true,
+  parser.ECall("?content", _) => true,
   parser.EVar(n) => g.slots.contains(n),
   parser.EBlock(b) => b.tail.map(fn(t: parser.Expr) -> Bool { gives_a_page(g, t) }).unwrap_or(false),
   parser.EIf(_, then, other) => then.tail.map(fn(t: parser.Expr) -> Bool { gives_a_page(g, t) }).unwrap_or(false) || other.map(fn(o: parser.Expr) -> Bool { gives_a_page(g, o) }).unwrap_or(false),
@@ -210,6 +214,13 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
           parser.EVar(n) if now.slots.contains(n) => {
             given = given.push(GSlot(n, a.span))
           },
+          parser.ECall("?content", Cons(x, Cons(one, Cons(part, _)))) => {
+            let d = now.depth + 1
+            now = with_sites(now, now.sites, d, now.choices)
+            let (next, n) = if takes_one(one) { read_content(now, x)? } else { read_inside(now, x)? }
+            now = next
+            given = given.push(GContent(n, d, a.span, part))
+          },
           _ => return Err("a function that gives a page, worked out"),
         }
       }
@@ -220,20 +231,123 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
   read_tree(g, e)
 }
 
+// What is between a part's tags, one element or one text.
+fn read_content(g: Gen, x: parser.Expr) -> Result[(Gen, Node), String] {
+  let nodes = parser.ECall("std/html.nodes", [x].to_list())
+  let part = match x.kind {
+    parser.ECtor("std/html.Text", _) => parser.EList([x].to_list()),
+    _ if as_markup(x).is_some() => parser.EList([x].to_list()),
+    parser.EBlock(b) => parser.EBlock(b),
+    _ => nodes,
+  }
+  // (One that may be a text or a page is patched by its element, and this
+  // has none.)
+  let first = fn(g1: Gen) -> Result[(Gen, Node), String] {
+    read_tree(g1, at(parser.ECall("std/html.first_of", [at(nodes, x.span)].to_list()), x.span))
+  }
+  match read_part(g, at(part, x.span))? {
+    (g1, Some(NHole(_, _, false))) => first(g1),
+    (g1, None) => first(g1),
+    (g1, Some(n)) => Ok((g1, n)),
+  }
+}
+
+// What is between a part's tags, one after another: the children of an
+// element that the part draws, so one of no name here.
+fn read_inside(g: Gen, x: parser.Expr) -> Result[(Gen, Node), String] {
+  let parts = match x.kind {
+    parser.ECall("std/html.places", Cons(ps, _)) => match ps.kind {
+      parser.EList(ps) => ps,
+      _ => return Err("what is in a part is worked out"),
+    },
+    _ => [at(parser.ECall("std/html.nodes", [x].to_list()), x.span)].to_list(),
+  }
+  let (g1, site) = site_of(g)
+  var now = g1
+  var rows: Option[Kids] = None
+  match parts {
+    Cons(only, Nil) => match only.kind {
+      parser.ECall("std/html.each", Cons(list, Cons(lambda, Nil))) => {
+        let (next, read) = read_each(now, list, lambda)?
+        now = if read.is_none() { with_sites(next, now.sites, next.depth, next.choices) } else { next }
+        rows = read
+      },
+      _ => {},
+    },
+    _ => {},
+  }
+  let kids = match rows {
+    Some(k) => k,
+    None => {
+      var kids: Array[Node] = []
+      for p in parts {
+        let before = now.sites
+        let (next, read) = read_part(now, p)?
+        now = next
+        kids = kids.push(match read {
+          Some(n) => n,
+          // (Compared with those before it, one by one.)
+          None => {
+            let (after, _) = read_tree(with_sites(now, before, now.depth, now.choices), p)?
+            let (last, hole) = site_of(after)
+            now = last
+            NHole(hole, p, false)
+          },
+        })
+      }
+      KSome(kids.to_list())
+    },
+  }
+  Ok((now, NElement(Elem { site: site, tag: "", statics: Nil, events: Nil, attrs: Nil, kids: kids })))
+}
+
 fn is_plain_let(s: parser.Stmt) -> Bool = match s {
   parser.SLet(l) => !l.mutable,
   _ => false,
 }
 
-fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
-  let uses = walked_any(e, fn(x: parser.Expr) -> Bool {
-    match x.kind {
-      parser.EVar(n) => g.slots.contains(n),
-      parser.ECall(n, _) => g.slots.contains(n),
+fn uses_slot(g: Gen, e: parser.Expr) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
+  match x.kind {
+    parser.EVar(n) => g.slots.contains(n),
+    parser.ECall(n, _) => g.slots.contains(n),
+    _ => false,
+  }
+})
+
+// Whether a page this function is given is used in `n` elsewhere than where a
+// page is shown: in a `let`, or given to a function as a value. (A tree is
+// refused as it is read.)
+fn loose_slot(g: Gen, n: Node) -> Bool = match n {
+  NElement(el) => el.attrs.any(fn(a: parser.Expr) -> Bool { uses_slot(g, a) }) || el.events.any(fn(e: (String, parser.Expr)) -> Bool { uses_slot(g, e.1) }) || match el.kids {
+    KSome(ks) => ks.any(fn(k: Node) -> Bool { loose_slot(g, k) }),
+    KLoop(r) => uses_slot(g, r.list) || r.key.map(fn(k: parser.Expr) -> Bool { uses_slot(g, k) }).unwrap_or(false) || loose_slot(g, r.row),
+  },
+  NMatch(on, arms, _, _) => uses_slot(g, on) || arms.any(fn(a: NodeArm) -> Bool { a.guard.map(fn(x: parser.Expr) -> Bool { uses_slot(g, x) }).unwrap_or(false) || loose_slot(g, a.node) }),
+  NIf(c, a, b, _, _) => uses_slot(g, c) || loose_slot(g, a) || loose_slot(g, b),
+  NLets(lets, inner, _) => loose_slot(g, inner) || lets.any(fn(s: parser.Stmt) -> Bool {
+    match s {
+      parser.SLet(l) => uses_slot(g, l.value),
       _ => false,
     }
-  })
-  if uses {
+  }),
+  NCall(_, call, args, _) => match call.kind {
+    parser.EMethod(obj, _, _) => uses_slot(g, obj),
+    _ => false,
+  } || args.any(fn(a: Given) -> Bool {
+    match a {
+      GValue(e) => uses_slot(g, e),
+      GPage(_, pn, _, _) => loose_slot(g, pn),
+      GContent(pn, _, _, _) => loose_slot(g, pn),
+      GSlot(_, _) => false,
+    }
+  }),
+  NHole(_, e, _) => uses_slot(g, e),
+  NTree(_, e) => uses_slot(g, e),
+  _ => false,
+}
+
+fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
+  if uses_slot(g, e) {
     return Err("a function that gives a page, used in a page drawn from its value")
   }
   let (g1, site) = site_of(g)

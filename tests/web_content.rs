@@ -264,3 +264,88 @@ fn parts_nested_deep_are_checked_once() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Typing beside a part does not draw what is in the part again, though the
+/// buttons there read the whole page when they are pressed.
+#[test]
+fn what_is_in_a_part_is_not_drawn_for_a_change_elsewhere() {
+    const SRC: &str = r#"
+import "std/browser"
+import "std/html"
+
+struct Fold derives With { open: Bool }
+
+impl Fold {
+  fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <div>${content}</div>
+}
+
+struct Page derives With { text: String, fold: Fold, rows: Array[Int] }
+
+impl Page {
+  fn drop(self, r: Int) -> Page = self.with_rows(self.rows.filter(fn(x: Int) -> Bool { x != r }))
+
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <input aria-label="text" value=${text} oninput=${fn(s: String) { with_text(s) }} />
+      <p>${text}</p>
+      <Fold><ul>$for r in rows key r { <li>${r} <button onclick=${drop(r)}>drop</button></li> }</ul></Fold>
+    </main>
+}
+
+fn first() -> Page {
+  var rows: Array[Int] = []
+  for i in 0..2000 {
+    rows = rows.push(i)
+  }
+  Page { text: "", fold: Fold { open: true }, rows: rows }
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })
+"#;
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), null);
+const middle = (f) => {
+  const t = [];
+  for (let i = 0; i < 15; i++) { const a = performance.now(); f(i); t.push(performance.now() - a); }
+  return t.sort((a, b) => a - b)[7];
+};
+const typed = middle((i) => app.dispatch(0, `t${i}`));
+const dropped = middle(() => app.dispatch(1));
+console.log(app.html().includes("<p>t14</p>"), app.html().match(/<li/g).length, typed * 4 < dropped);
+console.error(typed, dropped);
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = dir("typing");
+    let (app, out) = (dir.join("app.ayu"), dir.join("web"));
+    std::fs::write(&app, SRC).unwrap();
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+    let run = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "true 1985 true",
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

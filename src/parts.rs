@@ -409,6 +409,20 @@ const EVENTS: [(&str, &str); 6] = [
     ("std/html.on_form", "submit"),
 ];
 
+/// Whether `e` is what markup hears an event by, of a kind that is said there
+/// (`onclick=${x}`), so only what it gives can differ.
+fn is_event(e: &Expr) -> bool {
+    let (ExprKind::Ctor(c, xs) | ExprKind::Call(c, xs)) = &e.kind else {
+        return false;
+    };
+    match c.as_str() {
+        "std/html.On" | "std/html.on_key_event" | "std/html.on_pointer_event" => {
+            matches!(xs.first().map(|x| &x.kind), Some(ExprKind::Str(_)))
+        }
+        _ => EVENTS.iter().any(|(n, _)| n == c),
+    }
+}
+
 impl Gen<'_> {
     fn site(&mut self) -> usize {
         self.sites += 1;
@@ -776,7 +790,9 @@ impl Gen<'_> {
     /// The values read in `e`, as variables and fields of them.
     fn paths(&self, e: &Expr, inner: &HashSet<String>, out: &mut BTreeMap<String, Expr>) {
         let e = unkeyed(e);
-        if matches!(&e.kind, ExprKind::Call(n, _) if n == crate::tags::TELL) {
+        // (What an event gives is worked out when it happens, by `said`: it
+        // changes nothing of what is shown.)
+        if matches!(&e.kind, ExprKind::Call(n, _) if n == crate::tags::TELL) || is_event(e) {
             return;
         }
         let mut root = e;

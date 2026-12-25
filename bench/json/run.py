@@ -53,10 +53,30 @@ ENTRANTS = [
         "note": "Its strings stay in the text, which has to be kept; the others copy them out. "
         "It writes into the text it reads; the copy made for that is not in its time.",
     },
+    {
+        "id": "simdjson-dom",
+        "name": "simdjson DOM",
+        "language": "C++",
+        "build": "cpp",
+        "source": "bench/json/langs/cpp-simdjson",
+        "note": "Its tree and decoded strings stay in one parser, used again for each text, so a "
+        "tree is of use until the parser reads the next one; the others make a tree of its own "
+        "each time. It reads a padded copy of the text, made once, outside its time.",
+    },
+    {
+        "id": "simdjson-ondemand",
+        "name": "simdjson On-Demand",
+        "language": "C++",
+        "build": "cpp",
+        "source": "bench/json/langs/cpp-simdjson",
+        "note": "It makes no tree: each value is read in the text where the count asks for it, and "
+        "every number and literal is read, so the whole text is checked. One parser, used again; "
+        "the padded copy of the text is made once, outside its time.",
+    },
     {"id": "node", "name": "node", "language": "JavaScript", "source": "bench/json/langs/node"},
     {"id": "go", "name": "go", "language": "Go", "source": "bench/json/langs/go"},
 ]
-BUILDS = {"rust": "lto = true, codegen-units = 1, mimalloc"}
+BUILDS = {"rust": "lto = true, codegen-units = 1, mimalloc", "cpp": "-O3 -std=c++17 -DNDEBUG"}
 
 # The file each benchmark reads; the two without one make their orders.
 FILES = {
@@ -138,6 +158,18 @@ def prepare():
         ["simd-json"],
         [("simd-json-owned", ["owned"]), ("simd-json-borrowed", ["borrowed"])],
     )
+    cpp = LANGS / "cpp-simdjson"
+    if shutil.which(os.environ.get("CXX", "c++")):
+        if build(["./build.sh"], cpp):
+            versions["simdjson"] = re.search(r"v([\d.]+)", (cpp / "build.sh").read_text())[1]
+            versions["c++"] = version(output([os.environ.get("CXX", "c++"), "--version"]) or "0.0")
+            program = str(cpp / "target/ayu-bench-simdjson-cpp")
+            columns.append(("simdjson-dom", [program, "dom"], cpp))
+            columns.append(("simdjson-ondemand", [program, "ondemand"], cpp))
+        else:
+            missing["simdjson-dom"] = missing["simdjson-ondemand"] = "its program did not build"
+    else:
+        missing["simdjson-dom"] = missing["simdjson-ondemand"] = "no C++ compiler is installed"
     if node := output(["node", "--version"]):
         versions["node"] = version(node)
         columns.append(("node", ["node", "main.mjs"], LANGS / "node"))

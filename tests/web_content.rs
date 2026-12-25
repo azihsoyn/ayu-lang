@@ -129,6 +129,29 @@ press("top"); say();
             String::from_utf8_lossy(&run.stderr)
         );
     }
+    // Parts nested deep, by the compiler in Ayu, which is built by now.
+    std::fs::write(&app, nested()).unwrap();
+    let began = Instant::now();
+    let made = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args([
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "--selfhost",
+        ])
+        .args(["-o", dir.join("deep").to_str().unwrap()])
+        .env("AYU_HOME", std::env::temp_dir().join("ayu-selfhost-home"))
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "{err}");
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "{:?}",
+        began.elapsed()
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -193,18 +216,14 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Parts within parts are checked once each, not twice at each level: 24 of
-/// them would take hours.
-#[test]
-fn parts_nested_deep_are_checked_once() {
-    let dir = dir("nested");
-    let app = dir.join("app.ayu");
+/// A page of 24 parts, each in the one before.
+fn nested() -> String {
     let markup = format!(
         "{}<button onclick=${{with_n(n + 1)}}>${{n}}</button>{}",
         "<Card>".repeat(24),
         "</Card>".repeat(24)
     );
-    let src = format!(
+    format!(
         r#"import "std/browser"
 import "std/html"
 struct Card {{}}
@@ -218,8 +237,16 @@ test "deep" with Dom {{
 fn still() -> html.Html[()] = <main>{}</main>
 "#,
         markup.replace("<button onclick=${with_n(n + 1)}>${n}</button>", "a")
-    );
-    std::fs::write(&app, src).unwrap();
+    )
+}
+
+/// Parts within parts are checked once each, not twice at each level: 24 of
+/// them would take hours. (The compiler in Ayu's are in the test above.)
+#[test]
+fn parts_nested_deep_are_checked_once() {
+    let dir = dir("nested");
+    let app = dir.join("app.ayu");
+    std::fs::write(&app, nested()).unwrap();
     let out = dir.join("web");
     let (app, out) = (app.to_str().unwrap(), out.to_str().unwrap());
     let began = Instant::now();

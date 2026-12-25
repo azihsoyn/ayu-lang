@@ -34,12 +34,18 @@
 //! move), a write read back at once (`local.tee`), and a test of a test
 //! (`i32.lt_s; i32.eqz` is `i32.ge_s`).
 
+use std::collections::HashMap;
+
 use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasmparser::{FunctionBody, Operator, Parser, Payload, ValType};
 
-/// Bits of liveness (instructions × locals) above which a function is
-/// left as it is.
-const MAX_BITS: usize = 1 << 27;
+/// The most words of bits, a bit for each local at the start of each basic
+/// block, a function may take before it is left as it is (128 MB).
+const MAX_WORDS: usize = 1 << 24;
+
+/// The most locals of a function that is not left as it is: a bit for each
+/// pair of them (128 MB).
+const MAX_LOCALS: usize = 1 << 15;
 
 /// `module` with the locals of each function coalesced; `module` itself if
 /// it cannot be read (the pass changes nothing it does not understand).
@@ -148,68 +154,39 @@ fn coalesce(
     if constants {
         ops = reachable(constants_known(ops, &types, params)?);
     }
-    let len = ops.len();
-    if len.saturating_mul(n) > MAX_BITS || n > 1 << 14 {
+    if n > MAX_LOCALS {
         return None;
     }
     let local = |i: u32| (i as usize).checked_sub(params);
-    let mut steps = {
-        let (steps, ends, elses) = flow(&ops, params)?;
-        match known_empty_left_out(&ops, &steps, &ends, &elses, params, n) {
-            Some(kept) => {
-                ops = kept;
-                flow(&ops, params)?.0
-            }
-            None => steps,
-        }
-    };
-    let len = ops.len();
-    // Liveness, backwards until nothing changes: what is live before each
-    // instruction.
-    let words = n.div_ceil(64);
-    let mut live_in = vec![0u64; len * words];
-    let mut out_buf = vec![0u64; words];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in (0..len).rev() {
-            out_buf.iter_mut().for_each(|w| *w = 0);
-            for &s in &steps[i].next {
-                for w in 0..words {
-                    out_buf[w] |= live_in[s * words + w];
-                }
-            }
-            if let Some(d) = steps[i].defs {
-                out_buf[d / 64] &= !(1 << (d % 64));
-            }
-            if let Some(u) = steps[i].uses {
-                out_buf[u / 64] |= 1 << (u % 64);
-            }
-            let here = &mut live_in[i * words..(i + 1) * words];
-            if here != out_buf.as_slice() {
-                here.copy_from_slice(&out_buf);
-                changed = true;
-            }
-        }
+    let (mut steps, ends, elses) = flow(&ops, params)?;
+    let mut blocks = Blocks::of(&steps);
+    if let Some(kept) = known_empty_left_out(&ops, &steps, &blocks, &ends, &elses, params, n)? {
+        ops = kept;
+        steps = flow(&ops, params)?.0;
+        blocks = Blocks::of(&steps);
     }
+    let live = Live::of(blocks, &steps, n)?;
+    let len = ops.len();
+    // Whether the local each instruction reads or writes is read after it.
+    let mut read_after = vec![false; len];
+    live.each_backwards(&steps, |i, after| {
+        let own = steps[i].uses.or(steps[i].defs);
+        read_after[i] = own.is_some_and(|x| has(after, x));
+    });
     // Writes that nothing reads, with the constant or the local written; and
     // a write read back at once and never again, which leaves the value where
     // it is.
     let mut skip = vec![false; len];
+    let mut written: Vec<Option<usize>> = steps.iter().map(|s| s.defs).collect();
+    let mut read: Vec<Option<usize>> = steps.iter().map(|s| s.uses).collect();
     for i in 1..len {
-        let Some(x) = steps[i].defs else { continue };
-        let read_after = |at: usize| {
-            steps[at]
-                .next
-                .iter()
-                .any(|&s| live_in[s * words + x / 64] >> (x % 64) & 1 == 1)
-        };
+        let Some(x) = written[i] else { continue };
         if matches!(ops[i], Operator::LocalTee { .. }) {
-            if !read_after(i) {
-                steps[i].defs = None;
+            if !read_after[i] {
+                written[i] = None;
                 skip[i] = true;
             }
-        } else if !read_after(i) {
+        } else if !read_after[i] {
             if !skip[i - 1]
                 && matches!(
                     ops[i - 1],
@@ -220,87 +197,81 @@ fn coalesce(
                         | Operator::F64Const { .. }
                 )
             {
-                steps[i - 1].uses = None;
-                steps[i].defs = None;
+                read[i - 1] = None;
+                written[i] = None;
                 skip[i - 1] = true;
                 skip[i] = true;
             }
-        } else if i + 1 < len && steps[i + 1].uses == Some(x) && !read_after(i + 1) {
-            steps[i].defs = None;
-            steps[i + 1].uses = None;
+        } else if i + 1 < len && read[i + 1] == Some(x) && !read_after[i + 1] {
+            written[i] = None;
+            read[i + 1] = None;
             skip[i] = true;
             skip[i + 1] = true;
         }
     }
     // A local written interferes with every other live after the write.
-    let mut adj = vec![0u64; n * words];
+    let words = n.div_ceil(64);
+    let mut beside = vec![0u64; n * words];
     let mut used = vec![0u32; n];
-    for step in &steps {
-        if let Some(u) = step.uses {
+    live.each_backwards(&steps, |i, after| {
+        if let Some(u) = read[i] {
             used[u] += 1;
         }
-        let Some(d) = step.defs else { continue };
+        let Some(d) = written[i] else { return };
         used[d] += 1;
-        out_buf.iter_mut().for_each(|w| *w = 0);
-        for &s in &step.next {
-            for w in 0..words {
-                out_buf[w] |= live_in[s * words + w];
-            }
+        let row = &mut beside[d * words..(d + 1) * words];
+        // (A copy and what it copies hold the same value.)
+        let copied = steps[i].copy_of.map(|y| (y, has(row, y)));
+        add(row, after);
+        if let Some((y, false)) = copied {
+            remove(row, y);
         }
-        for (w, &word) in out_buf.iter().enumerate() {
-            let mut bits = word;
-            while bits != 0 {
-                let b = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let y = w * 64 + b;
-                // (A copy and what it copies hold the same value.)
-                if y != d && y < n && step.copy_of != Some(y) {
-                    adj[d * words + y / 64] |= 1 << (y % 64);
-                    adj[y * words + d / 64] |= 1 << (d % 64);
-                }
-            }
-        }
+    });
+    // Each beside those written while it is live, too.
+    let mut row = vec![0u64; words];
+    for x in 0..n {
+        row.copy_from_slice(&beside[x * words..(x + 1) * words]);
+        each(&row, |y| insert(&mut beside[y * words..(y + 1) * words], x));
     }
     // Each local, in order of first use, takes the first shared local of
     // its type that none of those already in it interferes with.
     // A copy takes, if it can, the local of what it copies (or of a copy
     // of it), so that the copy is no longer there.
     let mut copies: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for s in &steps {
-        if let (Some(x), Some(y)) = (s.defs, s.copy_of)
+    for (s, x) in steps.iter().zip(&written) {
+        if let (Some(x), Some(y)) = (*x, s.copy_of)
             && x != y
         {
             copies[x].push(y);
             copies[y].push(x);
         }
     }
-    let mut colors: Vec<(ValType, Vec<u64>, u32)> = Vec::new();
+    let mut colors: Vec<(ValType, u32)> = Vec::new();
     let mut color_of = vec![usize::MAX; n];
-    for s in &steps {
-        for x in s.uses.iter().chain(s.defs.iter()) {
-            if color_of[*x] == usize::MAX {
-                let row = &adj[*x * words..(*x + 1) * words];
-                let fits = |c: usize| {
-                    let (t, members, _) = &colors[c];
-                    *t == types[*x] && members.iter().zip(row).all(|(m, a)| m & a == 0)
-                };
-                let found = copies[*x]
-                    .iter()
-                    .map(|y| color_of[*y])
-                    .find(|c| *c != usize::MAX && fits(*c))
-                    .or_else(|| (0..colors.len()).find(|c| fits(*c)));
-                let c = match found {
-                    Some(c) => c,
-                    None => {
-                        colors.push((types[*x], vec![0u64; words], 0));
-                        colors.len() - 1
-                    }
-                };
-                colors[c].1[*x / 64] |= 1 << (*x % 64);
-                colors[c].2 += used[*x];
-                color_of[*x] = c;
-            }
+    // The local that each shared one was last found not to fit.
+    let mut taken: Vec<usize> = Vec::new();
+    for x in read.iter().zip(&written).flat_map(|(r, w)| r.or(*w)) {
+        if color_of[x] != usize::MAX {
+            continue;
         }
+        each(&beside[x * words..(x + 1) * words], |y| {
+            if y != x && color_of[y] != usize::MAX {
+                taken[color_of[y]] = x;
+            }
+        });
+        let fits = |c: usize| colors[c].0 == types[x] && taken[c] != x;
+        let found = copies[x]
+            .iter()
+            .map(|y| color_of[*y])
+            .find(|c| *c != usize::MAX && fits(*c))
+            .or_else(|| (0..colors.len()).find(|c| fits(*c)));
+        let c = found.unwrap_or_else(|| {
+            colors.push((types[x], 0));
+            taken.push(usize::MAX);
+            colors.len() - 1
+        });
+        colors[c].1 += used[x];
+        color_of[x] = c;
     }
     // The most used first, so that they have indices of one byte; when all
     // fit in one byte, by type, so that they are declared in few groups.
@@ -309,11 +280,11 @@ fn coalesce(
         by.sort_by_key(|c| {
             (
                 val_type_order(colors[*c].0),
-                std::cmp::Reverse(colors[*c].2),
+                std::cmp::Reverse(colors[*c].1),
             )
         });
     } else {
-        by.sort_by_key(|c| std::cmp::Reverse(colors[*c].2));
+        by.sort_by_key(|c| std::cmp::Reverse(colors[*c].1));
     }
     let mut index_of = vec![0u32; colors.len()];
     for (k, c) in by.iter().enumerate() {
@@ -357,6 +328,169 @@ fn coalesce(
         f.instruction(&RoundtripReencoder.instruction(op).ok()?);
     }
     Some(f)
+}
+
+// Sets of locals, as bits.
+
+fn has(set: &[u64], x: usize) -> bool {
+    set[x / 64] >> (x % 64) & 1 == 1
+}
+
+fn insert(set: &mut [u64], x: usize) {
+    set[x / 64] |= 1 << (x % 64);
+}
+
+fn remove(set: &mut [u64], x: usize) {
+    set[x / 64] &= !(1 << (x % 64));
+}
+
+/// Adds what is in `from` to `to`; whether any of it is new there.
+fn add(to: &mut [u64], from: &[u64]) -> bool {
+    let mut new = 0;
+    for (t, f) in to.iter_mut().zip(from) {
+        new |= f & !*t;
+        *t |= f;
+    }
+    new != 0
+}
+
+fn each(set: &[u64], mut f: impl FnMut(usize)) {
+    for (w, word) in set.iter().enumerate() {
+        let mut bits = *word;
+        while bits != 0 {
+            f(w * 64 + bits.trailing_zeros() as usize);
+            bits &= bits - 1;
+        }
+    }
+}
+
+/// The basic blocks of a function.
+struct Blocks {
+    /// The first instruction of each block, and the end of the last.
+    starts: Vec<usize>,
+    /// The blocks each block goes on to.
+    next: Vec<Vec<usize>>,
+}
+
+impl Blocks {
+    fn of(steps: &[Step]) -> Blocks {
+        let len = steps.len();
+        // A block starts where control comes in from elsewhere than the
+        // instruction before, or may go elsewhere after it.
+        let mut leads = vec![false; len];
+        for (i, step) in steps.iter().enumerate() {
+            if step.next != [i + 1] {
+                step.next.iter().for_each(|s| leads[*s] = true);
+                if i + 1 < len {
+                    leads[i + 1] = true;
+                }
+            }
+        }
+        if let Some(first) = leads.first_mut() {
+            *first = true;
+        }
+        let mut starts: Vec<usize> = (0..len).filter(|i| leads[*i]).collect();
+        let count = starts.len();
+        starts.push(len);
+        let mut block_of = vec![0; len];
+        for b in 0..count {
+            block_of[starts[b]..starts[b + 1]].fill(b);
+        }
+        let next = (0..count)
+            .map(|b| {
+                let last = &steps[starts[b + 1] - 1];
+                last.next.iter().map(|s| block_of[*s]).collect()
+            })
+            .collect();
+        Blocks { starts, next }
+    }
+
+    fn len(&self) -> usize {
+        self.next.len()
+    }
+
+    /// The instructions of block `b`.
+    fn range(&self, b: usize) -> std::ops::Range<usize> {
+        self.starts[b]..self.starts[b + 1]
+    }
+}
+
+/// Where each local is live: read later before it is written. It is kept for
+/// the start of each basic block, and followed back within one.
+struct Live {
+    blocks: Blocks,
+    words: usize,
+    /// The locals live at the start of each block, `words` words for each.
+    at_start: Vec<u64>,
+}
+
+impl Live {
+    /// `None` if it takes more than [`MAX_WORDS`].
+    fn of(blocks: Blocks, steps: &[Step], n: usize) -> Option<Live> {
+        let words = n.div_ceil(64);
+        if blocks.len() * words > MAX_WORDS {
+            return None;
+        }
+        let mut live = Live {
+            at_start: vec![0; blocks.len() * words],
+            blocks,
+            words,
+        };
+        // From the last block to the first until nothing changes: only what is
+        // live at the start of a loop is not known when the end of the loop
+        // is gone through.
+        let mut loops = vec![false; live.blocks.len()];
+        for (b, next) in live.blocks.next.iter().enumerate() {
+            next.iter()
+                .filter(|s| **s <= b)
+                .for_each(|s| loops[*s] = true);
+        }
+        let mut now = vec![0; words];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..live.blocks.len()).rev() {
+                live.at_end(b, &mut now);
+                for i in live.blocks.range(b).rev() {
+                    before(&steps[i], &mut now);
+                }
+                let more = add(&mut live.at_start[b * words..(b + 1) * words], &now);
+                changed |= more && loops[b];
+            }
+        }
+        Some(live)
+    }
+
+    /// Makes `now` the locals live at the end of block `b`.
+    fn at_end(&self, b: usize, now: &mut [u64]) {
+        now.fill(0);
+        for s in &self.blocks.next[b] {
+            add(now, &self.at_start[s * self.words..(s + 1) * self.words]);
+        }
+    }
+
+    /// Calls `f` with each instruction, the last of a block first, and the
+    /// locals live after it.
+    fn each_backwards(&self, steps: &[Step], mut f: impl FnMut(usize, &[u64])) {
+        let mut now = vec![0; self.words];
+        for b in 0..self.blocks.len() {
+            self.at_end(b, &mut now);
+            for i in self.blocks.range(b).rev() {
+                f(i, &now);
+                before(&steps[i], &mut now);
+            }
+        }
+    }
+}
+
+/// Makes of the locals live after `step` those live before it.
+fn before(step: &Step, live: &mut [u64]) {
+    if let Some(x) = step.defs {
+        remove(live, x);
+    }
+    if let Some(x) = step.uses {
+        insert(live, x);
+    }
 }
 
 /// A constant a local holds.
@@ -915,52 +1049,74 @@ fn flow(ops: &[Operator<'_>], params: usize) -> Option<(Vec<Step>, Vec<usize>, V
 /// `ops` without each `if` (with no `else`) on a local that holds zero there
 /// for certain: the test the code makes before it drops what a local owns,
 /// where on every way there the local has not been written, or was moved
-/// from (and zeroed). `None` if there is none.
+/// from (and zeroed). `Some(None)` if there is none, `None` if the code is not
+/// as expected.
 fn known_empty_left_out<'a>(
     ops: &[Operator<'a>],
     steps: &[Step],
+    blocks: &Blocks,
     ends: &[usize],
     elses: &[usize],
     params: usize,
     n: usize,
-) -> Option<Vec<Operator<'a>>> {
+) -> Option<Option<Vec<Operator<'a>>>> {
     let len = ops.len();
-    let words = n.div_ceil(64);
     let local = |i: u32| (i as usize).checked_sub(params);
-    let bit = |set: &[u64], x: usize| set[x / 64] >> (x % 64) & 1 == 1;
-    // The locals that hold zero for certain before each instruction, forward
-    // until nothing changes: every local starts at zero, and where ways meet
-    // a local is zero if it is on each.
-    let mut zero = vec![u64::MAX; len * words];
-    let mut out = vec![0u64; words];
+    // The locals that may hold something else than zero, as bits, followed
+    // forward: every local starts at zero, and where ways meet a local may
+    // hold what it may on any. A block's are kept from the first way into it
+    // until it is gone through, as all its ways in come before it; only for
+    // one that a loop comes back to are they kept from round to round, until
+    // a round brings nothing new to those.
+    let words = n.div_ceil(64);
+    let step = |now: &mut [u64], i: usize| {
+        let Some(d) = steps[i].defs else { return };
+        // What is written: a zero, or a local that holds one. (The
+        // instruction before a write is the only way to it.)
+        let zeroed = match i.checked_sub(1).map(|p| &ops[p]) {
+            Some(Operator::I32Const { value: 0 } | Operator::I64Const { value: 0 }) => true,
+            Some(Operator::LocalGet { local_index }) => {
+                local(*local_index).is_some_and(|y| !has(now, y))
+            }
+            _ => false,
+        };
+        if zeroed {
+            remove(now, d)
+        } else {
+            insert(now, d)
+        }
+    };
+    // Whether each instruction reads a local that holds zero for certain, as
+    // of the last round.
+    let mut reads_zero = vec![false; len];
+    let mut at_loops: HashMap<usize, Vec<u64>> = HashMap::new();
+    let mut at_start: Vec<Option<Vec<u64>>> = vec![None; blocks.len()];
     let mut changed = true;
     while changed {
         changed = false;
-        for i in 0..len {
-            out.copy_from_slice(&zero[i * words..(i + 1) * words]);
-            if let Some(d) = steps[i].defs {
-                // What is written: a zero, or a local that holds one. (The
-                // instruction before a write is the only way to it.)
-                let zeroed = match i.checked_sub(1).map(|p| &ops[p]) {
-                    Some(Operator::I32Const { value: 0 } | Operator::I64Const { value: 0 }) => true,
-                    Some(Operator::LocalGet { local_index }) => {
-                        local(*local_index).is_some_and(|y| bit(&out, y))
-                    }
-                    _ => false,
-                };
-                if zeroed {
-                    out[d / 64] |= 1 << (d % 64);
-                } else {
-                    out[d / 64] &= !(1 << (d % 64));
-                }
+        for b in 0..blocks.len() {
+            let mut now = at_start[b].take().unwrap_or_else(|| vec![0; words]);
+            if let Some(held) = at_loops.get(&b) {
+                add(&mut now, held);
             }
-            for &s in &steps[i].next {
-                for w in 0..words {
-                    let was = zero[s * words + w];
-                    if was & out[w] != was {
-                        zero[s * words + w] = was & out[w];
-                        changed = true;
+            for i in blocks.range(b) {
+                reads_zero[i] = steps[i].uses.is_some_and(|x| !has(&now, x));
+                step(&mut now, i);
+            }
+            let (back, on): (Vec<usize>, Vec<usize>) =
+                blocks.next[b].iter().partition(|s| **s <= b);
+            for s in back {
+                changed |= add(at_loops.entry(s).or_insert_with(|| vec![0; words]), &now);
+            }
+            if let Some((last, others)) = on.split_last() {
+                for s in others {
+                    add(at_start[*s].get_or_insert_with(|| vec![0; words]), &now);
+                }
+                match &mut at_start[*last] {
+                    Some(held) => {
+                        add(held, &now);
                     }
+                    none => *none = Some(now),
                 }
             }
         }
@@ -970,14 +1126,13 @@ fn known_empty_left_out<'a>(
     let mut i = 0;
     while i + 1 < len {
         if let (
-            Operator::LocalGet { local_index },
+            Operator::LocalGet { .. },
             Operator::If {
                 blockty: wasmparser::BlockType::Empty,
             },
         ) = (&ops[i], &ops[i + 1])
             && elses[i + 1] == usize::MAX
-            && let Some(x) = local(*local_index)
-            && bit(&zero[i * words..(i + 1) * words], x)
+            && reads_zero[i]
         {
             let end = ends[i + 1];
             if end == usize::MAX {
@@ -991,15 +1146,15 @@ fn known_empty_left_out<'a>(
         i += 1;
     }
     if !any {
-        return None;
+        return Some(None);
     }
-    Some(
+    Some(Some(
         ops.iter()
             .zip(left_out)
             .filter(|(_, out)| !out)
             .map(|(op, _)| op.clone())
             .collect(),
-    )
+    ))
 }
 
 fn val_type_order(t: ValType) -> u8 {
@@ -1010,5 +1165,200 @@ fn val_type_order(t: ValType) -> u8 {
         ValType::F64 => 3,
         ValType::V128 => 4,
         ValType::Ref(_) => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Numbers in no order, the same in each run (xorshift).
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    /// Where each local is live is what following every instruction, for
+    /// every local, until nothing changes says.
+    #[test]
+    fn live_is_what_every_instruction_says() {
+        let mut random = Random(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..2_000 {
+            let (len, n) = (1 + random.below(40), 1 + random.below(6));
+            let steps: Vec<Step> = (0..len)
+                .map(|i| {
+                    let x = random.below(n);
+                    let kind = random.below(3);
+                    let mut next: Vec<usize> = Vec::new();
+                    if i + 1 < len && random.below(8) != 0 {
+                        next.push(i + 1);
+                    }
+                    if random.below(5) == 0 {
+                        next.push(random.below(len));
+                    }
+                    Step {
+                        uses: (kind == 0).then_some(x),
+                        defs: (kind == 1).then_some(x),
+                        copy_of: None,
+                        next,
+                    }
+                })
+                .collect();
+            let mut before = vec![vec![false; n]; len];
+            let after = |before: &Vec<Vec<bool>>, i: usize, x: usize| {
+                steps[i].next.iter().any(|s| before[*s][x])
+            };
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for i in (0..len).rev() {
+                    for x in 0..n {
+                        let is = steps[i].uses == Some(x)
+                            || steps[i].defs != Some(x) && after(&before, i, x);
+                        changed |= is != before[i][x];
+                        before[i][x] = is;
+                    }
+                }
+            }
+            let live = Live::of(Blocks::of(&steps), &steps, n).unwrap();
+            let mut seen = vec![false; len];
+            live.each_backwards(&steps, |i, now| {
+                seen[i] = true;
+                for x in 0..n {
+                    assert_eq!(has(now, x), after(&before, i, x), "local {x} after {i}");
+                }
+            });
+            assert!(seen.iter().all(|s| *s));
+        }
+    }
+
+    /// A function of `n` locals, each read right after it is written, that
+    /// may leave after each and drops all of them there, as code generation
+    /// makes a page's. Returns the module.
+    fn many_locals(n: u32) -> Vec<u8> {
+        use wasm_encoder::*;
+        let mut types = TypeSection::new();
+        types.ty().function([ValType::I32], [ValType::I32]);
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+        let mut exports = ExportSection::new();
+        exports.export("f", ExportKind::Func, 0);
+        let mut globals = GlobalSection::new();
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        let mut f = Function::new([(n, ValType::I32)]);
+        // Adds to the global what the locals up to `x` hold, and zeroes them.
+        let drop_all = |f: &mut Function, near: u32| {
+            for y in (1..=n).step_by(1 + (n / 8) as usize).chain([near]) {
+                f.instructions().local_get(y).if_(BlockType::Empty);
+                f.instructions()
+                    .global_get(0)
+                    .local_get(y)
+                    .i32_add()
+                    .global_set(0)
+                    .i32_const(0)
+                    .local_set(y)
+                    .end();
+            }
+            f.instructions().global_get(0);
+        };
+        for x in 1..=n {
+            f.instructions()
+                .local_get(0)
+                .i32_const(x as i32)
+                .i32_add()
+                .local_set(x);
+            f.instructions()
+                .local_get(0)
+                .i32_const(x as i32)
+                .i32_eq()
+                .if_(BlockType::Empty);
+            drop_all(&mut f, x);
+            f.instructions().return_().end();
+            // Moved from.
+            f.instructions()
+                .global_get(0)
+                .local_get(x)
+                .i32_xor()
+                .global_set(0)
+                .i32_const(0)
+                .local_set(x);
+        }
+        drop_all(&mut f, 1);
+        f.instructions().end();
+        let mut code = CodeSection::new();
+        code.function(&f);
+        let mut module = Module::new();
+        module
+            .section(&types)
+            .section(&functions)
+            .section(&globals)
+            .section(&exports)
+            .section(&code);
+        module.finish()
+    }
+
+    fn locals_of(module: &[u8]) -> u32 {
+        Parser::new(0)
+            .parse_all(module)
+            .filter_map(|p| match p.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .flat_map(|b| b.get_locals_reader().unwrap().into_iter())
+            .map(|l| l.unwrap().0)
+            .sum()
+    }
+
+    /// What is made of it does what it did, wherever it leaves.
+    #[cfg(feature = "runner")]
+    #[test]
+    fn a_function_does_what_it_did() {
+        use greent_wasmtime::wasmtime::{Engine, Instance, Module, Store};
+        let engine = Engine::default();
+        let module = many_locals(50);
+        let results = |module: &[u8]| -> Vec<i32> {
+            let module = Module::new(&engine, module).unwrap();
+            (-2..53)
+                .map(|x| {
+                    let mut store = Store::new(&engine, ());
+                    let instance = Instance::new(&mut store, &module, &[]).unwrap();
+                    let f = instance
+                        .get_typed_func::<i32, i32>(&mut store, "f")
+                        .unwrap();
+                    f.call(&mut store, x).unwrap()
+                })
+                .collect()
+        };
+        let was = results(&module);
+        assert!(was.iter().any(|r| *r != was[0]));
+        assert_eq!(results(&coalesce_locals(&module)), was);
+        assert_eq!(results(&page_code_shortened(&module)), was);
+    }
+
+    /// A function too large to look at each instruction with each local
+    /// (V8 takes gigabytes for one that keeps its thousands of locals)
+    /// comes down to a few, as a small one does.
+    #[test]
+    fn a_large_function_has_few_locals() {
+        for n in [50, 8_000] {
+            let module = many_locals(n);
+            for out in [coalesce_locals(&module), page_code_shortened(&module)] {
+                assert!(locals_of(&out) <= 3, "{n}: {}", locals_of(&out));
+                assert!(out.len() < module.len() / 2, "{n}: {}", out.len());
+            }
+        }
     }
 }

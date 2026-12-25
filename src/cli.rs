@@ -33,8 +33,8 @@ usage:
                                                  what the program computes is the same)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
           [--selfhost]                          (built by the compiler written in Ayu, as
-                                                 `ayu build --selfhost` builds it; not with
-                                                 --sample, --counts or --record)
+                                                 `ayu build --selfhost` builds it, or for
+                                                 --record; not with --sample or --counts)
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)

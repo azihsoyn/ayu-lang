@@ -58,6 +58,10 @@ struct Whole {
   compact: Bool
   // Its trace points, in a module built with them.
   traced: Option[Traced]
+  // The calls whose answers a recording seals, and the host's function that
+  // tells it (`sealed.ayu`).
+  sealed: Map[String, Bool]
+  seal: Int
 }
 
 // One function's, where the code being written is.
@@ -365,6 +369,23 @@ fn expr(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code {
   if e.ty == typeck.TyNever { out.unreachable() } else { out }
 }
 
+fn call_node(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.Code = match frame_of(cx, g) {
+  Some(first) => {
+    let given = in_place(cx, c, e, g, xs, first)
+    if cx.w.pairs.at(g) { boxed(cx, given, e.ty) } else { given }
+  },
+  None => {
+    let called = call(cx, c, e, target(cx, g, xs), xs)
+    if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { adopted(cx, called, e.ty) }
+  },
+}
+
+// Whether `e` is a call whose answers a recording seals.
+fn sealed_here(cx: Cx, e: ir.Expr) -> Bool = !cx.w.sealed.is_empty() && match e.kind {
+  ir.ECall(_, _) => is_sealed(cx.w.sealed, cx.f, e.span),
+  _ => false,
+}
+
 // `e` for what it does.
 fn statement(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = if has_value(e.ty) { drop_value(cx, expr(cx, c, e), e.ty) } else { expr(cx, c, e) }
 
@@ -389,16 +410,11 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     }
   },
   ir.ESet(i, x) => assign(cx, c, i, x),
-  ir.ECall(g, xs) => match frame_of(cx, g) {
-    Some(first) => {
-      let given = in_place(cx, c, e, g, xs, first)
-      if cx.w.pairs.at(g) { boxed(cx, given, e.ty) } else { given }
-    },
-    None => {
-      let called = call(cx, c, e, target(cx, g, xs), xs)
-      if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { adopted(cx, called, e.ty) }
-    },
-  },
+  // The recorder is told when a sealed call starts and when it ends. It
+  // comes back here: its body goes to no `match`'s arms, and it is no jump
+  // to the function's start.
+  ir.ECall(g, xs) if sealed_here(cx, e) => call_node(cx, c.i32_const(1).call(cx.w.seal), e, g, xs).i32_const(0).call(cx.w.seal),
+  ir.ECall(g, xs) => call_node(cx, c, e, g, xs),
   ir.EBuiltin(name, xs) => host_call(cx, c, e, name, xs),
   ir.ESpawn(g, tmp, xs) => spawned(cx, c, g, tmp, xs),
   ir.ETask(name, tmps, xs) => task_node(cx, c, e, name, tmps.to_array(), xs.to_array()),

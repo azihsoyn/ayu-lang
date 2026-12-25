@@ -344,11 +344,11 @@ fn real_main() -> Result<()> {
                     None
                 };
                 let proved = proved.as_ref().map(|p| p.path.as_path());
-                let wasm = build_selfhost(input, trace, proved)?;
+                let wasm = build_selfhost(input, trace, false, proved)?;
                 if exe {
                     // (For greent, as below: the program without trace points.)
                     let untraced = if trace {
-                        Some(build_selfhost(input, false, proved)?)
+                        Some(build_selfhost(input, false, false, proved)?)
                     } else {
                         None
                     };
@@ -1650,12 +1650,11 @@ fn real_main() -> Result<()> {
                     "--counts runs a module of its own: run it without --sample, --trace, --profile, --record and OTEL_EXPORTER_OTLP_ENDPOINT"
                 );
             }
-            // The Ayu compiler writes trace points, but not the lines a
-            // sample or a count is taken by, nor a recording's hooks.
-            if selfhost && (sample_file.is_some() || counts || record.is_some() || built.is_some())
-            {
+            // The Ayu compiler writes trace points and a recording's hooks,
+            // but not the lines a sample or a count is taken by.
+            if selfhost && (sample_file.is_some() || counts || built.is_some()) {
                 bail!(
-                    "--selfhost runs the program as the compiler written in Ayu builds it, which writes no lines for --sample or --counts and no hooks for --record: run it without those"
+                    "--selfhost runs the program as the compiler written in Ayu builds it, which writes no lines for --sample or --counts: run it without those"
                 );
             }
             if sample_file.is_some() && !CAN_SAMPLE {
@@ -1718,6 +1717,7 @@ fn real_main() -> Result<()> {
                         build_selfhost(
                             input,
                             options.trace,
+                            options.record,
                             proved.as_ref().map(|p| p.path.as_path()),
                         )?
                     }
@@ -2475,11 +2475,21 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// `ayu check --verify` proves are left out.
 /// `ayu build --selfhost` and `ayu run --selfhost`: `input` built by the compiler written in Ayu
 /// (`src/selfhost.rs`), which this one builds the first time, and which
-/// runs as `ayu run` runs a program, in release mode.
-fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec<u8>> {
+/// runs as `ayu run` runs a program, in release mode. With `record`, for a
+/// recording: with its hooks, and with what the program makes a `Secret` or
+/// a `PII` sealed in it (`selfhost/codegen/sealed.ayu`).
+fn build_selfhost(
+    input: &str,
+    trace: bool,
+    record: bool,
+    proved: Option<&Path>,
+) -> Result<Vec<u8>> {
     let mut flags = vec!["--ends".to_string()];
     if trace {
         flags.push("--trace".to_string());
+    }
+    if record {
+        flags.push("--record".to_string());
     }
     if let Some(p) = proved {
         flags.push(format!("--proved={}", p.display()));

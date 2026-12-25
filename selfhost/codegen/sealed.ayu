@@ -1,0 +1,189 @@
+// Which calls read a value that the program makes a `Secret` or a `PII`
+// (SPEC §12.8, "Secrets"; `src/sealed.rs`): a recording keeps only a
+// fingerprint of what the capability calls made inside them answered. A
+// recording build tells the recorder when each starts and ends,
+// `ayu:replay.seal(1)` and `seal(0)`.
+//
+// The calls are those with capabilities whose value reaches `Secret.new` or
+// `PII.new` (through variables, `match`, `if`, blocks and the operations of
+// the value), and those with capabilities whose result holds a `Secret` or a
+// `PII` anywhere in its type (what a decoder of `std/db` or `std/config`
+// gives). It errs toward sealing, as the Rust compiler does.
+//
+// A call is known by its function and where it is written: a span says no
+// file, and the functions of a package may be in several.
+import "ir"
+import "parser"
+import "typeck"
+
+fn seal_key(f: Int, s: parser.Span) -> String = "${f} ${s.line}:${s.col}"
+
+// Whether the call at `s` in function `f` is sealed.
+fn is_sealed(sealed: Map[String, Bool], f: Int, s: parser.Span) -> Bool = !sealed.is_empty() && sealed.contains(seal_key(f, s))
+
+// The capabilities of a call of `f`, variables (`with e`) too.
+fn has_capabilities(p: ir.Program, f: ir.Fn) -> Bool = match declared(p, f) {
+  Some(d) if !f.closure => !d.effects.is_empty(),
+  _ => false,
+}
+
+// The functions `Secret.new` and `PII.new`, by their numbers in `sigs`.
+fn wrappers(g: typeck.Globals) -> Map[Int, Bool] = g.adts.enumerate().fold(Map.new(), fn(m: Map[Int, Bool], x: (Int, typeck.AdtDef)) -> Map[Int, Bool] {
+  if is_hidden_adt(g, x.0) {
+    g.methods.get_or("${x.1.name} new", Nil).fold(m, fn(n: Map[Int, Bool], i: Int) -> Map[Int, Bool] { n.insert(i, true) })
+  } else {
+    m
+  }
+})
+
+// Whether `f` is one of `wrappers`.
+fn wraps(made: Map[Int, Bool], f: ir.Fn) -> Bool = !f.closure && match before(before(f.name, "["), "#").to_int() {
+  Some(n) => made.contains(n),
+  None => false,
+}
+
+fn is_hidden_adt(g: typeck.Globals, a: Int) -> Bool {
+  let name = g.adts.at(a).name
+  let plain = if name.starts_with("prelude:") { name.substring(8, name.len()) } else { name }
+  plain == "Secret" || plain == "PII"
+}
+
+// Whether a value of type `t` holds a `Secret` or a `PII`: in a field, a
+// variant, or a type argument.
+fn holds_hidden(g: typeck.Globals, t: typeck.Ty) -> Bool {
+  var work: List[typeck.Ty] = Cons(t, Nil)
+  var seen: Map[String, Bool] = Map.new()
+  while true {
+    match work {
+      Nil => return false,
+      Cons(x, rest) => {
+        work = rest
+        match x {
+          typeck.TyAdt(a, args) => {
+            let key = key_of(x)
+            if !seen.contains(key) {
+              seen = seen.insert(key, true)
+              if is_hidden_adt(g, a) {
+                return true
+              }
+              for arg in args {
+                work = Cons(arg, work)
+              }
+              let fields = match g.adts.at(a).kind {
+                typeck.KStruct(fs) => fs.map(fn(f: (String, typeck.Ty)) -> typeck.Ty { f.1 }),
+                typeck.KEnum(vs) => vs.fold(Nil, fn(all: List[typeck.Ty], v: typeck.VariantDef) -> List[typeck.Ty] { v.fields.fold(all, fn(xs: List[typeck.Ty], f: typeck.Ty) -> List[typeck.Ty] { Cons(f, xs) }) }),
+                _ => Nil,
+              }
+              for f in fields {
+                work = Cons(typeck.with_args(f, args), work)
+              }
+            }
+          },
+          _ => {},
+        }
+      },
+    }
+  }
+  false
+}
+
+// The sealed calls of the program, by `seal_key`; empty for one that makes
+// no `Secret` or `PII` from such a call.
+fn sealed_calls(p: ir.Program) -> Map[String, Bool] {
+  let made = wrappers(p.globals)
+  var sealed: Map[String, Bool] = Map.new()
+  for (i, f) in p.funcs.enumerate() {
+    // (The prelude's own bodies run for their callers: not looked into, as in
+    // the Rust compiler. A standard package's are.)
+    if !in_prelude(p, f) {
+      sealed = seal_wrapped(p, made, i, f, sealed)
+      sealed = seal_typed(p, i, f.body, sealed)
+    }
+  }
+  sealed
+}
+
+// The calls with capabilities in `e` whose result holds a `Secret` or a
+// `PII`.
+fn seal_typed(p: ir.Program, i: Int, e: ir.Expr, sealed: Map[String, Bool]) -> Map[String, Bool] = ir.each(e, sealed, fn(now: Map[String, Bool], x: ir.Expr) -> Map[String, Bool] {
+  match x.kind {
+    ir.ECall(g, _) if has_capabilities(p, p.funcs.at(g)) && holds_hidden(p.globals, x.ty) => now.insert(seal_key(i, x.span), true),
+    _ => now,
+  }
+})
+
+// Of each local of `f`, the expressions that give it its value: an
+// assignment, or the scrutinee of a `match` whose pattern binds it.
+fn settings_of(f: ir.Fn) -> Map[Int, List[ir.Expr]] = ir.each(f.body, Map.new(), fn(now: Map[Int, List[ir.Expr]], x: ir.Expr) -> Map[Int, List[ir.Expr]] {
+  let add = fn(m: Map[Int, List[ir.Expr]], l: Int, v: ir.Expr) -> Map[Int, List[ir.Expr]] { m.insert(l, Cons(v, m.get_or(l, Nil))) }
+  match x.kind {
+    ir.ESet(l, v) => add(now, l, v),
+    ir.EMatch(scrut, l, arms, _) => arms.fold(add(now, l, scrut), fn(m: Map[Int, List[ir.Expr]], a: ir.Arm) -> Map[Int, List[ir.Expr]] {
+      ir.binds(a.pat).fold(m, fn(n: Map[Int, List[ir.Expr]], b: Int) -> Map[Int, List[ir.Expr]] { add(n, b, scrut) })
+    }),
+    _ => now,
+  }
+})
+
+// The calls whose value reaches a `Secret.new` or a `PII.new` in `f`.
+fn seal_wrapped(p: ir.Program, made: Map[Int, Bool], i: Int, f: ir.Fn, sealed: Map[String, Bool]) -> Map[String, Bool] {
+  let wrapped = ir.each(f.body, Nil, fn(now: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] {
+    match x.kind {
+      ir.ECall(g, args) if wraps(made, p.funcs.at(g)) => args.fold(now, fn(xs: List[ir.Expr], a: ir.Expr) -> List[ir.Expr] { Cons(a, xs) }),
+      _ => now,
+    }
+  })
+  if wrapped.is_empty() {
+    return sealed
+  }
+  let sets = settings_of(f)
+  var st = Sources { sealed: sealed, locals: Map.new(), more: wrapped }
+  while true {
+    match st.more {
+      Nil => return st.sealed,
+      Cons(v, rest) => st = sources(p, i, sets, v, Sources { sealed: st.sealed, locals: st.locals, more: rest }),
+    }
+  }
+  st.sealed
+}
+
+struct Sources {
+  sealed: Map[String, Bool]
+  // The locals whose settings are looked at already.
+  locals: Map[Int, Bool]
+  // What is still to be looked at.
+  more: List[ir.Expr]
+}
+
+// Where the value of `e` comes from: a call with capabilities is sealed, a
+// local's settings are looked at next, and the rest is looked into.
+fn sources(p: ir.Program, i: Int, sets: Map[Int, List[ir.Expr]], e: ir.Expr, st: Sources) -> Sources = match e.kind {
+  ir.ELocal(l) => from_local(sets, l, st),
+  ir.EMove(l) => from_local(sets, l, st),
+  ir.ECall(g, args) => if has_capabilities(p, p.funcs.at(g)) {
+    Sources { sealed: st.sealed.insert(seal_key(i, e.span), true), locals: st.locals, more: st.more }
+  } else {
+    args.fold(st, fn(now: Sources, a: ir.Expr) -> Sources { sources(p, i, sets, a, now) })
+  },
+  // What a block, an `if` or a `match` yields: their last expressions, and
+  // for a `match` what it looked at.
+  ir.EBlock(_, Some(last)) => sources(p, i, sets, last, st),
+  ir.EIf(_, yes, no) => {
+    let after = sources(p, i, sets, yes, st)
+    match no {
+      Some(n) => sources(p, i, sets, n, after),
+      None => after,
+    }
+  },
+  ir.EMatch(scrut, _, arms, _) => arms.fold(sources(p, i, sets, scrut, st), fn(now: Sources, a: ir.Arm) -> Sources { sources(p, i, sets, a.body, now) }),
+  ir.EBlock(_, None) | ir.EWhile(_, _) | ir.ESet(_, _) | ir.EReturn(_) => st,
+  _ => ir.over(e, st, fn(now: Sources, x: ir.Expr) -> Sources { sources(p, i, sets, x, now) }),
+}
+
+// The settings of local `l`, to be looked at next, if they are not already.
+fn from_local(sets: Map[Int, List[ir.Expr]], l: Int, st: Sources) -> Sources = if st.locals.contains(l) {
+  st
+} else {
+  let more = sets.get_or(l, Nil).fold(st.more, fn(xs: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, xs) })
+  Sources { sealed: st.sealed, locals: st.locals.insert(l, true), more: more }
+}

@@ -1,4 +1,4 @@
-//! `ayu build --selfhost` (SPEC §14, step 15): a module built by the
+//! `ayu build --selfhost` and `ayu run --selfhost` (SPEC §14, step 15): a module built by the
 //! compiler written in Ayu runs as the one this compiler builds does, and
 //! the host holds it to the same limits.
 
@@ -142,6 +142,28 @@ fn is_held_to_the_programs_limits() {
     let (ok, out, err) = p.built_and_run(&["--selfhost"], "self.wasm");
     assert!(ok, "{err}");
     assert_eq!(out, "ok a\nsecret.txt is outside [fs] read (data)\n");
+}
+
+/// `ayu run --selfhost` runs the module the Ayu compiler builds, with the
+/// program's arguments and its limits, as `ayu build --selfhost` and a run
+/// of that would; and says which of `run`'s flags it does not take.
+#[test]
+fn runs_with_ayu_run() {
+    let toml = format!("{MANIFEST}\n[fs]\nread = [\"data\"]\n");
+    let main = "pub fn main() -> Int with Stdio, Fs, Env {\n  print(\"${args()} ${read_file(\"secret.txt\").is_err()}\")\n  3\n}\n";
+    let p = Project::new("run", &toml, main);
+    let ours = p.ayu(&["run", "--selfhost", "main.ayu", "--", "x", "y"]);
+    let rust = p.ayu(&["run", "main.ayu", "--", "x", "y"]);
+    assert_eq!(said(ours.clone()), said(rust), "{}", ours.2);
+    assert_eq!(ours.1, "[\"x\", \"y\"] true\n", "{}", ours.2);
+    for flag in ["--sample", "--counts", "--record"] {
+        let (ok, _, err) = p.ayu(&["run", "--selfhost", flag, "main.ayu"]);
+        assert!(!ok);
+        assert!(
+            err.contains("--selfhost runs the program as"),
+            "{flag}: {err}"
+        );
+    }
 }
 
 /// What it does not build: a verified page.

@@ -490,34 +490,216 @@ impl Iv {
 #[derive(Clone, Debug, PartialEq)]
 struct State {
     live: bool,
-    vars: HashMap<u32, Iv>,
+    vars: Vars,
+}
+
+/// How many locals a leaf of [`Vars`] holds, and links a branch, as a power
+/// of 2.
+const FAN_BITS: u32 = 3;
+const FAN: usize = 1 << FAN_BITS;
+
+/// The interval of each local, [`TOP`] where nothing is known: a tree by the
+/// local's number whose copies share what neither changed since. A branch of
+/// the program starts from a copy and changes a few locals, so joining two
+/// costs what they changed, not what is known (a function of a page has
+/// thousands of locals and as many branches).
+#[derive(Clone, Debug, Default)]
+struct Vars {
+    /// How many levels of branches are above the leaves.
+    height: u32,
+    root: Link,
+}
+
+/// `None` knows nothing of the locals under it.
+type Link = Option<Rc<VarNode>>;
+
+#[derive(Clone, Debug)]
+enum VarNode {
+    Leaf([Iv; FAN]),
+    Branch([Link; FAN]),
+}
+
+impl Vars {
+    /// Whether a tree of this height has a place for `l`.
+    fn holds(&self, l: u32) -> bool {
+        l.checked_shr((self.height + 1) * FAN_BITS).unwrap_or(0) == 0
+    }
+
+    fn slot(l: u32, height: u32) -> usize {
+        (l >> (height * FAN_BITS)) as usize % FAN
+    }
+
+    fn get(&self, l: u32) -> Iv {
+        if !self.holds(l) {
+            return TOP;
+        }
+        let (mut link, mut height) = (&self.root, self.height);
+        loop {
+            match link.as_deref() {
+                None => return TOP,
+                Some(VarNode::Leaf(ivs)) => return ivs[Vars::slot(l, 0)],
+                Some(VarNode::Branch(links)) => {
+                    link = &links[Vars::slot(l, height)];
+                    height -= 1;
+                }
+            }
+        }
+    }
+
+    fn set(&mut self, l: u32, iv: Iv) {
+        // What is as it was stays shared.
+        if self.get(l) == iv {
+            return;
+        }
+        while !self.holds(l) {
+            self.raise();
+        }
+        let (mut link, mut height) = (&mut self.root, self.height);
+        loop {
+            let node = link.get_or_insert_with(|| {
+                Rc::new(if height == 0 {
+                    VarNode::Leaf([TOP; FAN])
+                } else {
+                    VarNode::Branch(Default::default())
+                })
+            });
+            match Rc::make_mut(node) {
+                VarNode::Leaf(ivs) => {
+                    ivs[Vars::slot(l, 0)] = iv;
+                    return;
+                }
+                VarNode::Branch(links) => {
+                    link = &mut links[Vars::slot(l, height)];
+                    height -= 1;
+                }
+            }
+        }
+    }
+
+    /// The same, one level higher.
+    fn raise(&mut self) {
+        if let Some(root) = self.root.take() {
+            let mut links: [Link; FAN] = Default::default();
+            links[0] = Some(root);
+            self.root = Some(Rc::new(VarNode::Branch(links)));
+        }
+        self.height += 1;
+    }
+
+    /// The two at one height.
+    fn level(&self, other: &Vars) -> (Vars, Vars) {
+        let (mut a, mut b) = (self.clone(), other.clone());
+        while a.height < b.height {
+            a.raise();
+        }
+        while b.height < a.height {
+            b.raise();
+        }
+        (a, b)
+    }
+
+    /// `each` of both intervals of every local. `each` gives `x` for `x`
+    /// twice and [`TOP`] for any and [`TOP`]; `alone` is what it makes of
+    /// the second where the first knows nothing.
+    fn zip(&self, other: &Vars, each: fn(Iv, Iv) -> Iv, alone: fn(&Link) -> Link) -> Vars {
+        let (a, b) = self.level(other);
+        Vars {
+            height: a.height,
+            root: zip_links(&a.root, &b.root, each, alone),
+        }
+    }
+}
+
+impl PartialEq for Vars {
+    fn eq(&self, other: &Vars) -> bool {
+        let (a, b) = self.level(other);
+        same_links(&a.root, &b.root)
+    }
+}
+
+fn zip_links(a: &Link, b: &Link, each: fn(Iv, Iv) -> Iv, alone: fn(&Link) -> Link) -> Link {
+    let (Some(x), Some(y)) = (a, b) else {
+        return if b.is_none() { None } else { alone(b) };
+    };
+    if Rc::ptr_eq(x, y) {
+        return b.clone();
+    }
+    match (&**x, &**y) {
+        (VarNode::Leaf(xs), VarNode::Leaf(ys)) => {
+            let out: [Iv; FAN] = std::array::from_fn(|i| each(xs[i], ys[i]));
+            // One that is as it was is shared, for the next join to pass over.
+            if out == *ys {
+                b.clone()
+            } else if out == *xs {
+                a.clone()
+            } else {
+                Some(Rc::new(VarNode::Leaf(out)))
+            }
+        }
+        (VarNode::Branch(xs), VarNode::Branch(ys)) => {
+            let out: [Link; FAN] = std::array::from_fn(|i| zip_links(&xs[i], &ys[i], each, alone));
+            let as_in = |links: &[Link; FAN]| out.iter().zip(links).all(|(o, l)| is_same(o, l));
+            if as_in(ys) {
+                b.clone()
+            } else if as_in(xs) {
+                a.clone()
+            } else {
+                Some(Rc::new(VarNode::Branch(out)))
+            }
+        }
+        _ => unreachable!("the two trees have one height"),
+    }
+}
+
+/// Whether two links are to one node, or both to none.
+fn is_same(a: &Link, b: &Link) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn same_links(a: &Link, b: &Link) -> bool {
+    if is_same(a, b) {
+        return true;
+    }
+    match (a.as_deref(), b.as_deref()) {
+        (Some(VarNode::Leaf(xs)), Some(VarNode::Leaf(ys))) => xs == ys,
+        (Some(VarNode::Branch(xs)), Some(VarNode::Branch(ys))) => {
+            xs.iter().zip(ys).all(|(x, y)| same_links(x, y))
+        }
+        (Some(VarNode::Leaf(xs)), None) | (None, Some(VarNode::Leaf(xs))) => {
+            xs.iter().all(|x| *x == TOP)
+        }
+        (Some(VarNode::Branch(xs)), None) | (None, Some(VarNode::Branch(xs))) => {
+            xs.iter().all(|x| same_links(x, &None))
+        }
+        _ => unreachable!("the two trees have one height"),
+    }
 }
 
 impl State {
     fn top() -> State {
         State {
             live: true,
-            vars: HashMap::new(),
+            vars: Vars::default(),
         }
     }
 
     fn dead() -> State {
         State {
             live: false,
-            vars: HashMap::new(),
+            vars: Vars::default(),
         }
     }
 
     fn get(&self, l: u32) -> Iv {
-        self.vars.get(&l).copied().unwrap_or(TOP)
+        self.vars.get(l)
     }
 
     fn set(&mut self, l: u32, iv: Iv) {
-        if iv == TOP {
-            self.vars.remove(&l);
-        } else {
-            self.vars.insert(l, iv);
-        }
+        self.vars.set(l, iv);
     }
 
     /// Narrows `l` to `iv`; no value left means the point is not reached.
@@ -536,16 +718,10 @@ impl State {
         if !other.live {
             return self.clone();
         }
-        let mut vars = HashMap::new();
-        for (l, a) in &self.vars {
-            if let Some(b) = other.vars.get(l) {
-                let h = a.hull(*b);
-                if h != TOP {
-                    vars.insert(*l, h);
-                }
-            }
+        State {
+            live: true,
+            vars: self.vars.zip(&other.vars, Iv::hull, |_| None),
         }
-        State { live: true, vars }
     }
 
     /// `next` (which contains `self`), with each bound that moved since
@@ -554,22 +730,22 @@ impl State {
         if !self.live {
             return next.clone();
         }
-        let mut out = next.clone();
-        for (l, n) in &next.vars {
-            let o = self.get(*l);
-            let w = Iv {
-                lo: if n.lo < o.lo { i64::MIN } else { n.lo },
-                hi: if n.hi > o.hi { i64::MAX } else { n.hi },
-            };
-            out.set(*l, w);
+        let taken = |o: Iv, n: Iv| Iv {
+            lo: if n.lo < o.lo { i64::MIN } else { n.lo },
+            hi: if n.hi > o.hi { i64::MAX } else { n.hi },
+        };
+        State {
+            live: next.live,
+            vars: self.vars.zip(&next.vars, taken, Link::clone),
         }
-        out
     }
 
     /// Forgets the locals in `ls`.
     fn forget(&self, ls: &HashSet<u32>) -> State {
         let mut out = self.clone();
-        out.vars.retain(|l, _| !ls.contains(l));
+        for l in ls {
+            out.set(*l, TOP);
+        }
         out
     }
 }
@@ -842,7 +1018,7 @@ impl<'p> Analysis<'p> {
                     if self.follows(*l, v.ty) {
                         st.set(*l, iv);
                     } else {
-                        st.vars.remove(l);
+                        st.set(*l, TOP);
                     }
                 }
                 TOP
@@ -959,7 +1135,7 @@ impl<'p> Analysis<'p> {
                         }
                         TPat::Bind(l) if scrut.ty == Types::INT && self.tracked(*l) => a.set(*l, s),
                         TPat::Bind(l) => {
-                            a.vars.remove(l);
+                            a.set(*l, TOP);
                         }
                         // An `Int` field of the object the scrutinee is.
                         TPat::Ctor { fields, .. } => {
@@ -971,7 +1147,7 @@ impl<'p> Analysis<'p> {
                                     let known = carrier(self.types, scrut.ty) && s.lo <= s.hi;
                                     a.set(*l, if known { s } else { TOP });
                                 } else if let TPat::Bind(l) = p {
-                                    a.vars.remove(l);
+                                    a.set(*l, TOP);
                                 }
                             }
                         }
@@ -1243,7 +1419,7 @@ impl<'p> Analysis<'p> {
             .into_iter()
             .filter(|l| self.tracked(*l))
             .filter_map(|l| {
-                let iv = entry.vars.get(&l)?;
+                let iv = entry.get(l);
                 (iv.hi < RUN_STEPS).then(|| (l, iv.hi + (RUN_STEPS - 1)))
             })
             .collect();
@@ -1261,10 +1437,9 @@ impl<'p> Analysis<'p> {
             };
             let mut next = next;
             for &(l, cap) in &caps {
-                if let Some(iv) = next.vars.get_mut(&l)
-                    && iv.hi > cap
-                {
-                    iv.hi = cap;
+                let iv = next.get(l);
+                if iv != TOP && iv.hi > cap {
+                    next.set(l, Iv { hi: cap, ..iv });
                 }
             }
             if next == head {
@@ -1885,4 +2060,70 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
         go(c, &mut out);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [`State`] with its tree does what one with a plain map does, whatever
+    /// the order of the changes, the copies and the joins.
+    #[test]
+    fn states_are_as_with_a_plain_map() {
+        type Plain = HashMap<u32, Iv>;
+        let mut seed = 1u64;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let known = |m: &Plain, l: u32| m.get(&l).copied().unwrap_or(TOP);
+        let locals = [0, 1, 7, 8, 9, 63, 64, 500, 511, 512, 40_000, u32::MAX];
+        let mut all = vec![(State::top(), Plain::new()); 4];
+        for _ in 0..20_000 {
+            let (i, j) = (next(4) as usize, next(4) as usize);
+            let l = locals[next(locals.len() as u64) as usize];
+            match next(8) {
+                0 => all[i] = all[j].clone(),
+                1 | 2 => {
+                    let wide = next(2) == 0;
+                    let ((a, x), (b, y)) = (&all[i], &all[j]);
+                    let mut plain = Plain::new();
+                    for l in locals {
+                        let (o, h) = (known(x, l), known(x, l).hull(known(y, l)));
+                        let iv = Iv {
+                            lo: if wide && h.lo < o.lo { i64::MIN } else { h.lo },
+                            hi: if wide && h.hi > o.hi { i64::MAX } else { h.hi },
+                        };
+                        plain.insert(l, iv);
+                    }
+                    let joined = a.join(b);
+                    let state = if wide { a.widen(&joined) } else { joined };
+                    all[i] = (state, plain);
+                }
+                3 => {
+                    let ls = HashSet::from([l, locals[j]]);
+                    all[i].0 = all[i].0.forget(&ls);
+                    all[i].1.retain(|l, _| !ls.contains(l));
+                }
+                _ => {
+                    let lo = next(5) as i64;
+                    let iv = Iv {
+                        lo,
+                        hi: lo + next(5) as i64,
+                    };
+                    all[i].0.set(l, iv);
+                    all[i].1.insert(l, iv);
+                }
+            }
+            for l in locals {
+                assert_eq!(all[i].0.get(l), known(&all[i].1, l), "local {l}");
+            }
+            let same = locals
+                .iter()
+                .all(|l| known(&all[i].1, *l) == known(&all[j].1, *l));
+            assert_eq!(all[i].0 == all[j].0, same);
+        }
+    }
 }

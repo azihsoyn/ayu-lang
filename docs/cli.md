@@ -111,6 +111,9 @@ ayu test [path[:line]...] [--name S] [--affected [REV]] [-j N] [--json] [--seed 
                                                default; --trace writes what each test's
                                                first run and failing run did, for
                                                Perfetto, to trace.json by default)
+        [--selfhost]                          (the tests built by the compiler written in
+                                               Ayu; every test runs, none kept as passed;
+                                               not with --mutate)
 ```
 
 ## ayu bench

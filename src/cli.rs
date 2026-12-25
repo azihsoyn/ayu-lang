@@ -86,6 +86,9 @@ usage:
                                                  default; --trace writes what each test's
                                                  first run and failing run did, for
                                                  Perfetto, to trace.json by default)
+          [--selfhost]                          (the tests built by the compiler written in
+                                                 Ayu; every test runs, none kept as passed;
+                                                 not with --mutate)
   ayu bench <program> [--json] [--time MS] [--samples N] [filter]
           [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
                                                  time, objects and bytes of one run of each

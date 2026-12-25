@@ -1,4 +1,4 @@
-//! `ayu build --selfhost` and `ayu run --selfhost` (SPEC §14, step 15): a module built by the
+//! `ayu build`, `ayu run` and `ayu test` with `--selfhost` (SPEC §14, step 15): a module built by the
 //! compiler written in Ayu runs as the one this compiler builds does, and
 //! the host holds it to the same limits.
 
@@ -164,6 +164,32 @@ fn runs_with_ayu_run() {
             "{flag}: {err}"
         );
     }
+}
+
+/// `ayu test --selfhost` runs the tests the Ayu compiler builds: those that
+/// pass and those that fail, cases and tasks too, as `ayu test` says of the
+/// ones this compiler builds.
+#[test]
+fn runs_the_tests_with_ayu_test() {
+    let main = "fn double(n: Int) -> Int = n * 2\n\npub fn main() with Stdio {\n  print(\"${double(2)}\")\n}\n\ntest \"doubles\" {\n  assert_eq(double(3), 6)\n}\n\ntest \"is wrong\" {\n  assert_eq(double(3), 7)\n}\n\ntest \"by cases\" {\n  each case {\n    run case(2)\n  }\n  case \"two\" (n: Int) {\n    assert_eq(double(n), 4)\n  }\n}\n\ntest \"in a task\" with Spawn {\n  let t = spawn double(5)\n  assert_eq(t.join().unwrap_or(0), 10)\n}\n";
+    let p = Project::new("tests", MANIFEST, main);
+    let summary = |out: &str| {
+        let mut lines: Vec<String> = out
+            .lines()
+            .filter(|l| l.starts_with("ok") || l.starts_with("FAIL") || l.contains("passed"))
+            .map(|l| l.split(" (").next().unwrap_or(l).to_string())
+            .collect();
+        lines.sort();
+        lines
+    };
+    let ours = p.ayu(&["test", "--selfhost", "main.ayu"]);
+    let rust = p.ayu(&["test", "main.ayu"]);
+    assert!(!ours.0 && !rust.0, "{}", ours.2);
+    assert_eq!(summary(&ours.1), summary(&rust.1), "{}\n{}", ours.1, ours.2);
+    assert!(ours.1.contains("3 passed, 1 failed"), "{}", ours.1);
+    let (ok, _, err) = p.ayu(&["test", "--selfhost", "--mutate", "main.ayu"]);
+    assert!(!ok);
+    assert!(err.contains("without --selfhost"), "{err}");
 }
 
 /// What it does not build: a verified page.

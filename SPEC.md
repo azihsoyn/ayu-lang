@@ -7062,6 +7062,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu test [path[:line]...] [--name S] [--affected [<rev>]] [-j N] [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release] [--mutate [--in-diff [<rev>]]] [--trace[=<file>]]` | Run tests (§12.2, §8.5): of the programs and packages under the paths, or the project; `N` at once, packages and their tests; a debug run unless `--release` (§12.12) |
 | `ayu test --trace[=<file>]` | Write what the tests' runs did, for Perfetto (§12.7) |
 | `ayu test --affected [<rev>]` | Run only the tests whose code differs from `<rev>`'s, and the new ones (§12.2) |
+| `ayu test --selfhost` | Run the tests as the compiler written in Ayu builds them, every one of them, none kept as passed; not with `--mutate` (§14, step 15) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
@@ -10996,8 +10997,9 @@ shows what makes the language different. The features are then deepened afterwar
        a function's loop; and the elements of a page that may show a `PII`, marked before
        its code is written;
      - started: `ayu build --selfhost` builds a module with it, with `--exe` an
-       executable (§12.9) and with `--target web` a page (§10.4), and `ayu run
-       --selfhost` runs the module it builds; with `--verify`, the
+       executable (§12.9) and with `--target web` a page (§10.4), `ayu run
+       --selfhost` runs the module it builds, and `ayu test --selfhost` the tests it
+       builds; with `--verify`, the
        Rust compiler's verifier proves the program's checks and the Ayu one leaves out
        those of the program's own functions (§7.1), as `ayu.proofs` lists those of the
        standard packages. `ayu` carries its sources,

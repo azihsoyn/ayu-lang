@@ -573,6 +573,63 @@ impl Gen<'_> {
         self.tree(e)
     }
 
+    fn uses_slot(&self, e: &Expr) -> bool {
+        let mut uses = false;
+        e.clone().walk_mut(&mut |x| {
+            uses |= matches!(&x.kind, ExprKind::Var(n) | ExprKind::Call(n, _) if self.slots.contains(n));
+        });
+        uses
+    }
+
+    /// Whether a page this function is given is used in `n` elsewhere than
+    /// where a page is shown: in a `let`, or given to a function as a value.
+    /// (A tree is refused as it is read.)
+    fn loose_slot(&self, n: &Node) -> bool {
+        let lets = |lets: &[Stmt]| {
+            lets.iter()
+                .any(|s| matches!(s, Stmt::Let { value, .. } if self.uses_slot(value)))
+        };
+        match n {
+            Node::Element {
+                events,
+                attrs,
+                kids,
+                ..
+            } => {
+                attrs.iter().any(|a| self.uses_slot(a))
+                    || events.iter().any(|(_, e)| self.uses_slot(e))
+                    || match kids {
+                        Kids::Some(ks) => ks.iter().any(|k| self.loose_slot(k)),
+                        Kids::Loop { list, key, row, .. } => {
+                            self.uses_slot(list)
+                                || key.as_ref().is_some_and(|k| self.uses_slot(k))
+                                || self.loose_slot(row)
+                        }
+                    }
+            }
+            Node::Match(on, arms, _, _) => {
+                self.uses_slot(on)
+                    || arms.iter().any(|(_, guard, n)| {
+                        guard.as_ref().is_some_and(|g| self.uses_slot(g)) || self.loose_slot(n)
+                    })
+            }
+            Node::If(c, a, b, _, _) => {
+                self.uses_slot(c) || self.loose_slot(a) || self.loose_slot(b)
+            }
+            Node::Lets(all, n, _) => lets(all) || self.loose_slot(n),
+            Node::Call { call, args, .. } => {
+                matches!(&call.kind, ExprKind::Method(obj, _, _) if self.uses_slot(obj))
+                    || args.iter().any(|a| match a {
+                        Given::Value(e) => self.uses_slot(e),
+                        Given::Page(_, n, _, _) | Given::Content(n, ..) => self.loose_slot(n),
+                        Given::Slot(..) => false,
+                    })
+            }
+            Node::Hole(_, e, _) | Node::Tree(_, e) => self.uses_slot(e),
+            Node::Nothing | Node::Text(_) => false,
+        }
+    }
+
     /// What is between a part's tags, one element or one text.
     fn content(&mut self, x: &Expr) -> Res<Node> {
         let nodes = ExprKind::Call("std/html.nodes".into(), vec![x.clone()]);
@@ -650,11 +707,7 @@ impl Gen<'_> {
     }
 
     fn tree(&mut self, e: &Expr) -> Res<Node> {
-        let mut uses = false;
-        e.clone().walk_mut(&mut |x| {
-            uses |= matches!(&x.kind, ExprKind::Var(n) | ExprKind::Call(n, _) if self.slots.contains(n));
-        });
-        if uses {
+        if self.uses_slot(e) {
             return Err("a function that gives a page, used in a page drawn from its value".into());
         }
         Ok(Node::Tree(self.site(), e.clone()))
@@ -2626,6 +2679,9 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
         g.names.extend(k.lets.names.iter().cloned());
     }
     let node = g.read(kept.map_or(&f.body, |k| &k.lets.tail), false)?;
+    if g.loose_slot(&node) {
+        return Err("a function that gives a page, used as a value".into());
+    }
     let param = |name: &str, ty: TypeExpr| crate::ast::Param {
         name: name.into(),
         ty,
@@ -3044,7 +3100,9 @@ fn contents(fns: &[&FnDecl]) -> HashSet<ContentAt> {
             f.body.clone().walk_mut(&mut |x| match &x.kind {
                 ExprKind::Var(v) if *v == p.name => all += 1,
                 ExprKind::Call(..) if !many && is_it(x) => shown += 1,
-                ExprKind::Call(_, xs) if many && xs.len() == 3 && alone(&xs[2]) => shown += 1,
+                ExprKind::Call(c, xs) if many && c == "std/html.element" && alone(&xs[2]) => {
+                    shown += 1
+                }
                 ExprKind::Call(c, xs) if many && c == PLACES && alone(&xs[0]) => shown += 1,
                 _ => {}
             });
@@ -3075,7 +3133,7 @@ fn contents(fns: &[&FnDecl]) -> HashSet<ContentAt> {
 }
 
 /// The functions that give pages, as the package `pkg` names them.
-fn table_of(mine: &[FnDecl], theirs: &[FnDecl], pkg: &str) -> Res<Pages> {
+fn table_of(mine: &[FnDecl], theirs: &[FnDecl], pkg: &str) -> Pages {
     let mut fns: HashMap<String, Vec<Slots>> = HashMap::new();
     for f in mine.iter().chain(theirs) {
         let key = match &f.owner {
@@ -3091,7 +3149,18 @@ fn table_of(mine: &[FnDecl], theirs: &[FnDecl], pkg: &str) -> Res<Pages> {
         }
         fns.entry(key).or_default().push(s);
     }
-    Ok(Pages { fns })
+    Pages { fns }
+}
+
+/// [`table_of`] of each package that has one of them, made once.
+fn tables(mine: &[FnDecl], theirs: &[FnDecl]) -> HashMap<String, Pages> {
+    let mut all = HashMap::new();
+    for f in mine.iter().chain(theirs) {
+        if !all.contains_key(&f.package) {
+            all.insert(f.package.clone(), table_of(mine, theirs, &f.package));
+        }
+    }
+    all
 }
 
 /// The type of the app's value, the functions written for the program and for
@@ -3117,18 +3186,18 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
     let mut at = contents(&mine.iter().chain(&theirs).collect::<Vec<_>>());
     loop {
         let (a, b) = (slotted(&mine, &at), slotted(&theirs, &at));
-        let bad = a.iter().chain(&b).find(|f| {
-            !at.is_empty()
-                && table_of(&a, &b, &f.package)
-                    .and_then(|t| beside(f, &t, None, false))
-                    .is_err()
-        });
+        let named = tables(&a, &b);
+        let bad = a
+            .iter()
+            .chain(&b)
+            .find(|f| !at.is_empty() && beside(f, &named[&f.package], None, false).is_err());
         let Some(bad) = bad else {
             (mine, theirs) = (a, b);
             break;
         };
-        // (Shown where the page is drawn from its value; or the page has no
-        // code of its own for another reason, or for what it puts in a part.)
+        // (Its content is drawn from its value. Where what fails takes none,
+        // no content is a function: the page has no code of its own for
+        // another reason, or has it only so.)
         let own = method_of(bad).filter(|(m, n)| at.iter().any(|x| x.0 == *m && x.1 == *n));
         at.retain(|x| own.as_ref().is_some_and(|(m, n)| x.0 != *m || x.1 != *n));
     }
@@ -3136,7 +3205,7 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
         return Err("`view` is not a function of the program".into());
     };
     let state = root.params[0].ty.clone();
-    let table = |pkg: &str| table_of(&mine, &theirs, pkg);
+    let named = tables(&mine, &theirs);
     let mut said = (Vec::new(), Vec::new());
     let kept: Vec<Option<Kept>> = mine
         .iter()
@@ -3159,13 +3228,13 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
     }
     let mut ours = Vec::new();
     for (f, k) in mine.iter().zip(kept) {
-        let fns = beside(f, &table(&f.package)?, k.as_ref(), drops)?;
+        let fns = beside(f, &named[&f.package], k.as_ref(), drops)?;
         ours.extend(fns.into_iter().map(Item::Fn));
         ours.extend(k.into_iter().flat_map(|k| k.lets.fns));
     }
     let mut out = Vec::new();
     for f in &theirs {
-        let fns = beside(f, &table(&f.package)?, None, drops)?;
+        let fns = beside(f, &named[&f.package], None, drops)?;
         out.extend(fns.into_iter().map(Item::Fn));
     }
     Ok((state, ours, out, said))

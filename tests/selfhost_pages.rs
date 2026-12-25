@@ -173,6 +173,26 @@ impl Page {
   fn view(self) -> html.Html[Page] = <main><Fold>${n}</Fold><Bold said="a"><i>${n}</i></Bold></main>
 }
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 }, bold: Bold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
+        // Given to a function as a value, and named by a `let`.
+        r#"import "std/browser"
+import "std/html"
+fn wrap[M](kids: Array[Array[html.Html[M]]]) -> html.Html[M] = html.Element("p", [], html.children(kids))
+struct Fold derives With { n: Int }
+impl Fold {
+  fn view(self, content: Array[html.Html[Fold]]) -> html.Html[Fold] = <div>${wrap([html.nodes(content)])}</div>
+}
+struct Bold derives With { n: Int }
+impl Bold {
+  fn view(self, said: String, content: html.Html[Bold]) -> html.Html[Bold] {
+    let it = html.nodes(content)
+    <b>${said}${it}</b>
+  }
+}
+struct Page derives With { n: Int, fold: Fold, bold: Bold }
+impl Page {
+  fn view(self) -> html.Html[Page] = <main><Fold>${n}</Fold><Bold said="a"><i>${n}</i></Bold></main>
+}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { n: 0, fold: Fold { n: 0 }, bold: Bold { n: 0 } }, Page.view, fn(p, _u) { p })"#,
         // A part beside markup in a branch, with no element around the two.
         r#"import "std/browser"
 import "std/html"

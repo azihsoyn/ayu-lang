@@ -346,6 +346,104 @@ console.error(kept);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A part that gives its content to a function, puts it beside something
+/// else there, or names it, shows it as it is now.
+#[test]
+fn content_used_as_a_value_is_shown_as_it_is() {
+    const DRIVE: &str = r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./app.wasm", import.meta.url)), null);
+const text = () => app.html().replace(/<[^>]*>/g, " ").trim().split(/\s+/).join(" ");
+const all = [text()];
+for (let i = 0; i < 2; i++) { app.dispatch(0); all.push(text()); }
+console.log(all.join(" | "));
+"#;
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    let dir = dir("value");
+    let (app, out) = (dir.join("app.ayu"), dir.join("web"));
+    let one = "html.Html[Fold]";
+    let several = "Array[html.Html[Fold]]";
+    for (takes, body, shown) in [
+        (
+            several,
+            "<div>${wrap([html.nodes(content)])}</div>",
+            "head add 0 | head add odd 1 | head add 2",
+        ),
+        (
+            one,
+            "<div>${wrap([html.nodes(content)])}</div>",
+            "head add 0 | head add 1 | head add 2",
+        ),
+        (
+            one,
+            "{\n    let it = html.nodes(content)\n    <div>${it}</div>\n  }",
+            "add 0 | add 1 | add 2",
+        ),
+    ] {
+        let odd = if takes == several {
+            "<button onclick=${with_n(n + 1)}>add</button>$if n % 2 == 1 { <b>odd</b> }<i>${n}</i>"
+        } else {
+            "<button onclick=${with_n(n + 1)}>add ${n}</button>"
+        };
+        std::fs::write(
+            &app,
+            format!(
+                r#"
+import "std/browser"
+import "std/html"
+
+fn wrap[M](kids: Array[Array[html.Html[M]]]) -> html.Html[M] =
+  html.Element("p", [], [html.Text("head ")].concat(html.children(kids)))
+
+struct Fold derives With {{ n: Int }}
+
+impl Fold {{
+  fn view(self, content: {takes}) -> html.Html[Fold] = {body}
+}}
+
+struct Page derives With {{ n: Int, fold: Fold }}
+
+impl Page {{
+  fn view(self) -> html.Html[Page] = <main><Fold>{odd}</Fold></main>
+}}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, fold: Fold {{ n: 0 }} }}, Page.view, fn(p, _u) {{ p }})
+"#
+            ),
+        )
+        .unwrap();
+        let (ok, _, err) = ayu_cli(&[
+            "build",
+            app.to_str().unwrap(),
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(ok, "{body}: {err}");
+        std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
+        let run = std::process::Command::new("node")
+            .arg(out.join("drive.mjs"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            shown,
+            "{body}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Neither typing beside a part nor a change to one of the rows in it draws
 /// all that is in the part again.
 #[test]

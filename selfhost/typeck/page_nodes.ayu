@@ -306,15 +306,48 @@ fn is_plain_let(s: parser.Stmt) -> Bool = match s {
   _ => false,
 }
 
-fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
-  let uses = walked_any(e, fn(x: parser.Expr) -> Bool {
-    match x.kind {
-      parser.EVar(n) => g.slots.contains(n),
-      parser.ECall(n, _) => g.slots.contains(n),
+fn uses_slot(g: Gen, e: parser.Expr) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
+  match x.kind {
+    parser.EVar(n) => g.slots.contains(n),
+    parser.ECall(n, _) => g.slots.contains(n),
+    _ => false,
+  }
+})
+
+// Whether a page this function is given is used in `n` elsewhere than where a
+// page is shown: in a `let`, or given to a function as a value. (A tree is
+// refused as it is read.)
+fn loose_slot(g: Gen, n: Node) -> Bool = match n {
+  NElement(el) => el.attrs.any(fn(a: parser.Expr) -> Bool { uses_slot(g, a) }) || el.events.any(fn(e: (String, parser.Expr)) -> Bool { uses_slot(g, e.1) }) || match el.kids {
+    KSome(ks) => ks.any(fn(k: Node) -> Bool { loose_slot(g, k) }),
+    KLoop(r) => uses_slot(g, r.list) || r.key.map(fn(k: parser.Expr) -> Bool { uses_slot(g, k) }).unwrap_or(false) || loose_slot(g, r.row),
+  },
+  NMatch(on, arms, _, _) => uses_slot(g, on) || arms.any(fn(a: NodeArm) -> Bool { a.guard.map(fn(x: parser.Expr) -> Bool { uses_slot(g, x) }).unwrap_or(false) || loose_slot(g, a.node) }),
+  NIf(c, a, b, _, _) => uses_slot(g, c) || loose_slot(g, a) || loose_slot(g, b),
+  NLets(lets, inner, _) => loose_slot(g, inner) || lets.any(fn(s: parser.Stmt) -> Bool {
+    match s {
+      parser.SLet(l) => uses_slot(g, l.value),
       _ => false,
     }
-  })
-  if uses {
+  }),
+  NCall(_, call, args, _) => match call.kind {
+    parser.EMethod(obj, _, _) => uses_slot(g, obj),
+    _ => false,
+  } || args.any(fn(a: Given) -> Bool {
+    match a {
+      GValue(e) => uses_slot(g, e),
+      GPage(_, pn, _, _) => loose_slot(g, pn),
+      GContent(pn, _, _, _) => loose_slot(g, pn),
+      GSlot(_, _) => false,
+    }
+  }),
+  NHole(_, e, _) => uses_slot(g, e),
+  NTree(_, e) => uses_slot(g, e),
+  _ => false,
+}
+
+fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
+  if uses_slot(g, e) {
     return Err("a function that gives a page, used in a page drawn from its value")
   }
   let (g1, site) = site_of(g)

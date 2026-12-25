@@ -299,7 +299,7 @@ fn shows_whole(f: parser.FnDecl, p: parser.Param, many: Bool) -> Bool {
   let shown = walked_count(f.body, fn(x: parser.Expr) -> Bool {
     match x.kind {
       _ if !many => is_it(x),
-      parser.ECall(_, Cons(_, Cons(_, Cons(kids, Nil)))) => alone(kids),
+      parser.ECall("std/html.element", Cons(_, Cons(_, Cons(kids, _)))) => alone(kids),
       parser.ECall("std/html.places", Cons(parts, _)) => alone(parts),
       _ => false,
     }
@@ -382,10 +382,12 @@ fn all_slotted(mine: Array[parser.FnDecl], theirs: Array[parser.FnDecl], places:
   let a = slotted(mine, places)
   let b = slotted(theirs, places)
   let all = a.concat(b)
-  match all.find(fn(f: parser.FnDecl) -> Bool { beside(f, pages_named(all, f.package), None, false).is_err() }) {
+  let named = pages_by_package(all)
+  match all.find(fn(f: parser.FnDecl) -> Bool { beside(f, named.get(f.package).unwrap_or(Map.new()), None, false).is_err() }) {
     None => (a, b),
-    // (Shown where the page is drawn from its value; or the page has no code
-    // of its own for another reason, or for what it puts in a part.)
+    // (Its content is drawn from its value. Where what fails takes none, no
+    // content is a function: the page has no code of its own for another
+    // reason, or has it only so.)
     Some(bad) => all_slotted(mine, theirs, match part_method(bad) {
       Some((m, n)) if places.any(fn(x: ContentAt) -> Bool { x.method == m && x.arity == n }) => places.filter(fn(x: ContentAt) -> Bool { x.method != m || x.arity != n }),
       _ => [],
@@ -437,12 +439,13 @@ fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: Stri
     }
     i = i + 1
   }
+  let named = pages_by_package(mine.concat(theirs))
   var ours: Array[parser.Item] = []
   i = 0
   for f in mine {
     let k = kept.get(i).unwrap_or(None)
     i = i + 1
-    match beside(f, pages_named(mine.concat(theirs), f.package), k, drops) {
+    match beside(f, named.get(f.package).unwrap_or(Map.new()), k, drops) {
       Ok(fns) => {
         ours = ours.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
       },
@@ -457,7 +460,7 @@ fn page_written(items: List[parser.Item], loaded: Array[parser.Item], view: Stri
   }
   var out: Array[parser.Item] = []
   for f in theirs {
-    match beside(f, pages_named(mine.concat(theirs), f.package), None, drops) {
+    match beside(f, named.get(f.package).unwrap_or(Map.new()), None, drops) {
       Ok(fns) => {
         out = out.concat(fns.map(fn(d: parser.FnDecl) -> parser.Item { parser.FnItem(d) }).to_array())
       },
@@ -478,6 +481,17 @@ fn slots_of(f: parser.FnDecl) -> List[Bool] {
     (true, Cons(_, rest)) => rest,
     _ => all,
   }
+}
+
+// `pages_named` of each package that has one of them, made once.
+fn pages_by_package(all: Array[parser.FnDecl]) -> Map[String, Map[String, List[List[Bool]]]] {
+  var out: Map[String, Map[String, List[List[Bool]]]] = Map.new()
+  for f in all {
+    if !out.contains(f.package) {
+      out = out.insert(f.package, pages_named(all, f.package))
+    }
+  }
+  out
 }
 
 // The functions that give a page, as the package `pkg` names them.

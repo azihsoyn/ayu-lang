@@ -1470,6 +1470,9 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], kept: Option[(
     Some((_, k)) => k.tail,
     None => f.body,
   }, false)?
+  if loose_slot(g, node) {
+    return Err("a function that gives a page, used as a value")
+  }
   let state = match f.params {
     Cons(p, _) => p.name,
     Nil => "",

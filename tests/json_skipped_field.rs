@@ -5,7 +5,9 @@
 //! that their own `parse` refuses. Here each file of JSONTestSuite
 //! (https://github.com/nst/JSONTestSuite, MIT License, in
 //! `tests/json_test_suite/`) is put as such a field's value, and `json.read`
-//! must read the document exactly where `json.parse_bytes` does.
+//! must read the document exactly where `json.parse_bytes` does: also
+//! after 300 bytes of an array, where std/json asks the host to check the
+//! rest (`json_value_end`, `src/runtime/jsonskip.rs`).
 
 mod common;
 use common::*;
@@ -56,6 +58,16 @@ pub fn main() with Stdio {
         let all: Result[Array[Kept], json.Error] = json.read_bytes(first.concat(text).concat(last))
         let parsed = json.parse_bytes(first.concat(text).concat(last)).is_ok()
         print(if parsed == all.is_ok() { "" } else { "${c.0} in an array: parse ${parsed}, read ${all.is_ok()}" })
+        let far = "{\"x\":[1,\"@PAD@\",".to_bytes()
+        let end = "],\"a\":3}".to_bytes()
+        let text3 = far.concat(text).concat(end)
+        let late: Result[Kept, json.Error] = json.read_bytes(text3)
+        let parsed3 = json.parse_bytes(text3).is_ok()
+        let a = match late {
+          Ok(k) => k.a
+          Err(_) => 3
+        }
+        print(if parsed3 == late.is_ok() && a == 3 { "" } else { "${c.0} after 300 bytes: parse ${parsed3}, read ${late.is_ok()}, a ${a}" })
       }
       Err(_) => print("${c.0}: not base64")
     }
@@ -80,11 +92,12 @@ fn a_skipped_field_is_checked_as_parse_checks_it() {
         .map(|(name, data)| format!("    (\"{name}\", \"{}\"),\n", base64(data)))
         .collect();
     let program = format!(
-        "{PROGRAM}\nfn cases() -> Array[(String, String)] = [\n{}]\n",
+        "{}\nfn cases() -> Array[(String, String)] = [\n{}]\n",
+        PROGRAM.replace("@PAD@", &"p".repeat(300)),
         cases.concat()
     );
     let out: Vec<String> = printed(&program).iter().map(|v| v.to_string()).collect();
-    assert_eq!(out.len(), 2 * files.len(), "two lines for each file");
+    assert_eq!(out.len(), 3 * files.len(), "three lines for each file");
     let wrong: Vec<&String> = out.iter().filter(|l| !l.is_empty()).collect();
     assert!(
         wrong.is_empty(),
@@ -128,6 +141,56 @@ pub fn main() with Stdio {
         out,
         [
             "false false",
+            "false false",
+            "false false",
+            "false false",
+            "false false",
+            "true true",
+            "true true"
+        ]
+    );
+}
+
+/// The same, past where std/json asks the host to check a skipped value
+/// (`json_value_end`): a name twice, written with an escape, and among more
+/// names than the host compares.
+#[test]
+fn a_name_twice_far_in_a_skipped_value_is_refused() {
+    let pad = "p".repeat(300);
+    let many: Vec<String> = (0..300).map(|k| format!("\\\"k{k}\\\":1")).collect();
+    let many = many.join(",");
+    let program = format!(
+        r#"
+import "std/json"
+
+struct Kept derives Json {{
+  a: Int
+}}
+
+fn kept(text: String) -> Bool {{
+  let r: Result[Kept, json.Error] = json.read(text)
+  r.is_ok()
+}}
+
+pub fn main() with Stdio {{
+  let texts = [
+    "{{\"a\":1,\"x\":[\"{pad}\",{{\"b\":1,\"b\":2}}]}}",
+    "{{\"a\":1,\"x\":[\"{pad}\",{{\"b\":1,\"\\u0062\":2}}]}}",
+    "{{\"a\":1,\"x\":[\"{pad}\",{{\"y\":{{\"long name here\":1,\"long name here\":2}}}}]}}",
+    "{{\"a\":1,\"x\":[\"{pad}\",{{{many},\"k7\":2}}]}}",
+    "{{\"a\":1,\"x\":[\"{pad}\",{{{many}}}]}}",
+    "{{\"a\":1,\"x\":[\"{pad}\",{{\"b\":1,\"bb\":2,\"b \":3}}]}}",
+  ]
+  for t in texts {{
+    print("${{kept(t)}} ${{json.parse(t).is_ok()}}")
+  }}
+}}
+"#
+    );
+    let out: Vec<String> = printed(&program).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
             "false false",
             "false false",
             "false false",

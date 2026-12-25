@@ -67,6 +67,8 @@ fn own_host_fn(fx: Fx, name: String) -> Option[HostFn] {
     fx.sig.decl.package == "std/signal"
   } else if name.starts_with("term_") || name == "crc32_update" {
     in_std(fx)
+  } else if name == "json_value_end" {
+    fx.sig.decl.package == "std/json"
   } else {
     fx.in_prelude
   }
@@ -128,6 +130,7 @@ fn reserved_host_fn(name: String) -> Option[HostFn] {
     "rsa_sign" => f("RsaSign", [b, b], TyInt, ""),
     "crypto_take" => f("CryptoTake", [TyInt], b, ""),
     "crc32_update" => f("Crc32Update", [TyInt, b, TyInt, TyInt], TyInt, ""),
+    "json_value_end" => f("JsonValueEnd", [b, TyInt, TyInt], TyInt, ""),
     "log_level" => f("LogLevel", [], TyInt, ""),
     "hash_seed" => f("HashSeed", [], TyInt, ""),
     "tz_data" => f("TzData", [], b, ""),

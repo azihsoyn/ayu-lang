@@ -38,7 +38,7 @@ fn host_name(name: String) -> Option[(String, String)] {
     "TraceEnable" | "TraceSample" | "TraceFlags" | "TraceRatio" => ("ayu:log", snake(name)),
     "RsaVerify" => ("ayu:crypto", "rsa_verify_sha256"),
     "EcdsaVerify" => ("ayu:crypto", "ecdsa_p256_verify_sha256"),
-    "RsaSign" | "CryptoTake" | "Crc32Update" => ("ayu:crypto", snake(name)),
+    "RsaSign" | "CryptoTake" | "Crc32Update" | "JsonValueEnd" => ("ayu:crypto", snake(name)),
     // For tasks: a deadline's time, whether it has passed, a thread, and what
     // wakes every thread that waits.
     "ClockDeadline" | "ClockPassed" => after_prefix(name, "Clock", "ayu:clock"),

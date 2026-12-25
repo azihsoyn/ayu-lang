@@ -77,6 +77,7 @@ mod greent;
 mod hooks;
 mod http;
 mod inputs;
+mod jsonskip;
 #[cfg(feature = "runner")]
 pub mod kept;
 mod log;
@@ -1083,6 +1084,7 @@ impl Runner {
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;
         crypto::link(&mut linker)?;
+        jsonskip::link(&mut linker)?;
         bench::link(&mut linker)?;
         scale::link(&mut linker)?;
         counting::link(&mut linker)?;

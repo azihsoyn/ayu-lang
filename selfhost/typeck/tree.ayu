@@ -184,3 +184,22 @@ fn with_body(f: parser.FnDecl, body: parser.Expr) -> parser.FnDecl = parser.FnDe
   body: body,
   span: f.span,
 }
+
+fn with_params(f: parser.FnDecl, params: List[parser.Param]) -> parser.FnDecl = parser.FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: f.attrs,
+  body: f.body,
+  span: f.span,
+}

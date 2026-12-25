@@ -1132,6 +1132,24 @@ pub fn g_tree_patch[M](a: html.Html[M], b: html.Html[M], at: String, key: String
   }
 }
 
+/// Changes what differs between `a`, drawn at `at` as children of `parent`
+/// from the `i`th on, and `b`.
+pub fn g_nodes_patch[M](a: Array[html.Html[M]], b: Array[html.Html[M]], at: String, parent: String, i: Int) with Dom {
+  let kept = if a.len() < b.len() { a.len() } else { b.len() }
+  for k in 0..kept {
+    g_tree_patch(a.at(k), b.at(k), join_at(at, "${k}"), "", parent, i + k)
+  }
+  if a.len() != b.len() {
+    op_open("splice", parent)
+    dom_attr("removed", places_from(i + kept, i + a.len()))
+    dom_attr("added", places_from(i + kept, i + b.len()))
+    for k in kept..b.len() {
+      g_tree(b.at(k), join_at(at, "${k}"), "")
+    }
+    dom_close()
+  }
+}
+
 // The places from `from` to before `to`, as `splice` reads them.
 fn places_from(from: Int, to: Int) -> String {
   var out: Array[String] = []

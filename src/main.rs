@@ -1569,6 +1569,7 @@ fn real_main() -> Result<()> {
             let mut perf_map = false;
             let mut record = None;
             let mut verify = false;
+            let mut selfhost = false;
             let mut debug = None;
             // `ayu dev`'s own, and so not in the usage: the module it built of
             // the program (`dev::build_server`).
@@ -1582,6 +1583,7 @@ fn real_main() -> Result<()> {
                     Some(("--built", file)) if !replaying => built = Some(file.to_string()),
                     None if f == "--perf-map" => perf_map = true,
                     None if f == "--verify" && !replaying => verify = true,
+                    None if f == "--selfhost" && !replaying => selfhost = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
                     None if f == "--sample" && !replaying => {
@@ -1606,6 +1608,14 @@ fn real_main() -> Result<()> {
             if counts && (tracing || record.is_some() || sample_file.is_some()) {
                 bail!(
                     "--counts runs a module of its own: run it without --sample, --trace, --profile, --record and OTEL_EXPORTER_OTLP_ENDPOINT"
+                );
+            }
+            // The Ayu compiler writes trace points, but not the lines a
+            // sample or a count is taken by, nor a recording's hooks.
+            if selfhost && (sample_file.is_some() || counts || record.is_some() || built.is_some())
+            {
+                bail!(
+                    "--selfhost runs the program as the compiler written in Ayu builds it, which writes no lines for --sample or --counts and no hooks for --record: run it without those"
                 );
             }
             if sample_file.is_some() && !CAN_SAMPLE {
@@ -1659,6 +1669,18 @@ fn real_main() -> Result<()> {
                 };
                 let wasm = match &built {
                     Some(file) => std::fs::read(file).with_context(|| format!("reading {file}"))?,
+                    None if selfhost => {
+                        let proved = if verify {
+                            Some(Proved::of(input)?)
+                        } else {
+                            None
+                        };
+                        build_selfhost(
+                            input,
+                            options.trace,
+                            proved.as_ref().map(|p| p.path.as_path()),
+                        )?
+                    }
                     None => compile_file(input, options, verify)?,
                 };
                 match record {
@@ -2411,7 +2433,7 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 
 /// Compiles the program at `path`. With `verify`, the contract checks that
 /// `ayu check --verify` proves are left out.
-/// `ayu build --selfhost`: `input` built by the compiler written in Ayu
+/// `ayu build --selfhost` and `ayu run --selfhost`: `input` built by the compiler written in Ayu
 /// (`src/selfhost.rs`), which this one builds the first time, and which
 /// runs as `ayu run` runs a program, in release mode.
 fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec<u8>> {

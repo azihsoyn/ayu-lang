@@ -37,6 +37,9 @@ ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [
                                                line show a Detailed value's detailed text;
                                                what the program computes is the same)
         [--record[=file.ayurec]]              (record the run, to replay it exactly)
+        [--selfhost]                          (built by the compiler written in Ayu, as
+                                               `ayu build --selfhost` builds it; not with
+                                               --sample, --counts or --record)
         [-- program args...]                  (what `args()` returns)
 ```
 

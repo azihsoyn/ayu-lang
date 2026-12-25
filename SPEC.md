@@ -7045,7 +7045,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | Command | Purpose |
 | --- | --- |
 | `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--selfhost` builds the module, or the executable's or the page's, with the compiler written in Ayu in place of this one (§14, step 15); `--obj` emits a relocatable object *(stage 2)* |
-| `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12) |
+| `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release] [--selfhost]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12); `--selfhost` runs the module the compiler written in Ayu builds, as `ayu build --selfhost` does, but not sampled, counted or recorded (§14, step 15) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run; `--against <program>` replays recorded runs on another version of the program |
@@ -10996,7 +10996,8 @@ shows what makes the language different. The features are then deepened afterwar
        a function's loop; and the elements of a page that may show a `PII`, marked before
        its code is written;
      - started: `ayu build --selfhost` builds a module with it, with `--exe` an
-       executable (§12.9) and with `--target web` a page (§10.4); with `--verify`, the
+       executable (§12.9) and with `--target web` a page (§10.4), and `ayu run
+       --selfhost` runs the module it builds; with `--verify`, the
        Rust compiler's verifier proves the program's checks and the Ayu one leaves out
        those of the program's own functions (§7.1), as `ayu.proofs` lists those of the
        standard packages. `ayu` carries its sources,

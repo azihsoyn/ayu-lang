@@ -15,7 +15,17 @@ pub const URL_ATTRS: [&str; 6] = ["href", "xlink:href", "src", "data", "action",
 
 /// The words of Ayu's own in markup, which HTML does not have: written after
 /// `ayu:` (`ayu:oncheck=${Toggled}`), so that none reads as HTML's.
-const OWN_ATTRS: [&str; 3] = ["oncheck", "onfile", "onform"];
+const OWN_ATTRS: [&str; 4] = ["oncheck", "onfile", "onform", "prevent"];
+
+/// The function of `std/html` that reads what the event `ev` says, for one
+/// that says more than that it happened.
+fn event_value(ev: &str) -> Option<&'static str> {
+    match ev {
+        "keydown" | "keyup" => Some("on_key_event"),
+        "pointerdown" | "pointermove" | "pointerup" => Some("on_pointer_event"),
+        _ => None,
+    }
+}
 
 /// The body of a trait method that has none: a hole no program can write.
 pub const TRAIT_NO_BODY: &str = " required";
@@ -3892,7 +3902,7 @@ impl Parser<'_> {
             return Err(CompileError::new(
                 span,
                 format!(
-                    "markup has no '{name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile` and `ayu:onform`"
+                    "markup has no '{name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`"
                 ),
             ));
         }
@@ -3939,6 +3949,16 @@ impl Parser<'_> {
                 }
                 Some(ev) if ev == "file" => {
                     some(at(ExprKind::Ctor(format!("{html}.OnFile"), vec![value])))
+                }
+                // `onkeydown=${fn(e) { ... }}`: what the event says.
+                Some(ev)
+                    if let Some(of) = event_value(&ev)
+                        && matches!(&value.kind, ExprKind::Lambda { params, .. } if params.len() == 1) =>
+                {
+                    some(at(ExprKind::Call(
+                        format!("{html}.{of}"),
+                        vec![mk(ExprKind::Str(ev)), value],
+                    )))
                 }
                 // `onkeydown=${html.key("Enter", Add)}`: which key, and its message.
                 Some(ev) if ev == "keydown" => some(at(ExprKind::Call(

@@ -894,6 +894,10 @@ fn draw_attrs[M](attrs: Array[html.Attr[M]], next: Int) -> Int with Dom {
         dom_on("change:files", after)
         after = after + 1
       }
+      html.OnEvent(event, _) => {
+        dom_on(event, after)
+        after = after + 1
+      }
       html.Do(event, key, _) => {
         dom_on(if event == "keydown" { "keydown:${key}" } else { event }, after)
         after = after + 1
@@ -955,10 +959,24 @@ fn sent_of[M](a: html.Attr[M], said: String) -> Option[M] with Dom = match a {
   html.OnCheck(f) => Some(f(said == "true"))
   html.OnForm(f) => Some(f(said))
   html.OnKey(_, m) => Some(m)
+  html.OnEvent(_, f) => Some(f(said))
   html.OnFile(f) => Some(html.of_file(said, f))
   html.Do(_, _, f) => Some(f(said))
   html.Prop(_, _) => None
   html.Key(_) => None
+}
+
+// What ayu.js says of a key written `Ctrl+Enter` (`html.key_event`).
+fn held_with(key: String) -> String {
+  var held = ""
+  var left = key
+  for (name, letter) in [("Ctrl+", "c"), ("Alt+", "a"), ("Shift+", "s"), ("Meta+", "m")] {
+    if left.starts_with(name) && left.len() > name.len() {
+      held = "${held}${letter}"
+      left = left.substring(name.len(), left.len())
+    }
+  }
+  "${held}\n${left}"
 }
 
 // Whether `a` listens to `event`, which says `said`.
@@ -969,6 +987,7 @@ fn hears[M](a: html.Attr[M], event: String, said: String) -> Bool = match a {
   html.OnCheck(_) => event == "change"
   html.OnForm(_) => event == "submit"
   html.OnKey(k, _) => event == "keydown" && k == said
+  html.OnEvent(e, _) => e == event
   html.OnFile(_) => event == "change:files"
   html.Do(e, k, _) => e == event && (k == "" || k == said)
   html.Prop(_, _) => false
@@ -1061,6 +1080,7 @@ fn listens[M](a: html.Attr[M]) -> String = match a {
   html.OnInput(_) => "input"
   html.OnForm(_) => "submit"
   html.OnKey(_, _) => "keydown"
+  html.OnEvent(e, _) => e
   html.OnFile(_) => "change:files"
   html.Do(e, _, _) => e
   _ => "change"
@@ -1424,7 +1444,9 @@ impl[S] Trial[S] {
   pub fn check(self, name: String, on: Bool) -> Trial[S] with Dom = self.fill(name, "${on}")
 
   /// Presses `key` on the page: what the page listens to anywhere
-  /// (`page_key`), or else the first element that listens to it.
+  /// (`page_key`), or else the first element that listens to it. One that
+  /// hears every key (`onkeydown=${fn(e) { ... }}`) is told what is held with
+  /// it, as `Ctrl+Enter`.
   pub fn press(self, key: String) -> Trial[S] with Dom {
     let view = self.view
     let all = all_of(view(self.state))
@@ -1434,7 +1456,11 @@ impl[S] Trial[S] {
         match h {
           html.Element(_, attrs, _) => match attrs.find(fn(a: html.Attr[S]) -> Bool { hears(a, "keydown", key) }) {
             Some(a) => return self.after_step(fn(_: S) -> Option[S] with Dom { sent_of(a, key) })
-            None => {}
+            // `Ctrl+Enter`, to one that hears every key.
+            None => match listening_to(h, "keydown:event") {
+              Some(a) => return self.after_step(fn(_: S) -> Option[S] with Dom { sent_of(a, held_with(key)) })
+              None => {}
+            }
           }
           html.Text(_) => {}
         }
@@ -1446,6 +1472,46 @@ impl[S] Trial[S] {
       t = t.told("key ${key}", i, "")
     }
     t
+  }
+
+  /// Presses the pointer on the element named `name` (by its `aria-label`, its
+  /// text or its `id`) at `from`, moves it to `to` and lets it go. Both are
+  /// `(x, y)` from the element's top left; `to` may be outside it.
+  ///
+  ///   page.drag("Width", (50, 3), (300, 3))
+  pub fn drag(self, name: String, from: (Int, Int), to: (Int, Int)) -> Trial[S] with Dom =
+    self.pointed(name, [("pointerdown:event", "p\n${from.0} ${from.1}"), ("pointermove:event", "p\n${to.0} ${to.1}"), ("pointerup:event", "\n${to.0} ${to.1}")])
+
+  /// Moves the pointer over the element named `name`, with nothing pressed, to
+  /// `at`, `(x, y)` from its top left.
+  pub fn hover(self, name: String, at: (Int, Int)) -> Trial[S] with Dom = self.pointed(name, [("pointermove:event", "\n${at.0} ${at.1}")])
+
+  // The element is found once, by its name, and then by its place among those
+  // that hear a pointer: its text may change as it is dragged.
+  fn pointed(self, name: String, events: Array[(String, String)]) -> Trial[S] with Dom {
+    let first = self.view
+    let found = pointable(first(self.state))
+    match named(found, name) {
+      Some(h) => {
+        let id = accessible_name(h)
+        let place = found.enumerate().find(fn(p: (Int, html.Html[S])) -> Bool { accessible_name(p.1) == id && said(p.1, "id") == said(h, "id") }).map(fn(p: (Int, html.Html[S])) -> Int { p.0 }).unwrap_or(0)
+        var t = self
+        for (event, what) in events {
+          let view = t.view
+          match pointable(view(t.state)).get(place) {
+            Some(now) => match listening_to(now, event) {
+              Some(a) => {
+                t = t.after_step(fn(_: S) -> Option[S] with Dom { sent_of(a, what) })
+              }
+              None => {}
+            }
+            None => {}
+          }
+        }
+        t
+      }
+      None => nothing(self, "that hears a pointer", name, found)
+    }
   }
 
   /// Lets `ms` milliseconds pass: the timers that run out (`after`,
@@ -1682,6 +1748,10 @@ fn listening_to[M](h: html.Html[M], event: String) -> Option[html.Attr[M]] = mat
 fn clickable[M](h: html.Html[M]) -> Bool =
   !disabled(h) && (["button", "a"].contains(tag_of(h)) || listening_to(h, "click").is_some() || tag_of(h) == "input" && said(h, "type") == Some("submit"))
 
+// The elements of `page` that hear a pointer.
+fn pointable[M](page: html.Html[M]) -> Array[html.Html[M]] =
+  all_of(page).filter(fn(h: html.Html[M]) -> Bool { ["pointerdown:event", "pointermove:event", "pointerup:event"].any(fn(e: String) -> Bool { listening_to(h, e).is_some() }) })
+
 fn disabled[M](h: html.Html[M]) -> Bool = said(h, "disabled").is_some()
 
 // The form of `page` that the button `h` sends.
@@ -1822,6 +1892,7 @@ fn ways[S](t: Trial[S], texts: Array[String]) -> Array[(String, Trial[S])] with 
             html.OnCheck(_) => "change"
             html.OnForm(_) => "submit"
             html.OnKey(_, _) => "keydown"
+            html.OnEvent(e, _) => e
             html.Do(e, _, _) => e
             _ => ""
           }
@@ -1850,6 +1921,11 @@ fn ways[S](t: Trial[S], texts: Array[String]) -> Array[(String, Trial[S])] with 
                 _ => ""
               }
               out = out.push(way("press ${key} in ${name}", a, key))
+            }
+            "keydown:event" => {
+              for key in ["Enter", "Escape", "ArrowDown", "ArrowUp"] {
+                out = out.push(way("press ${key} in ${name}", a, "\n${key}"))
+              }
             }
             "ayu:heard" => {
               let what = said(h, "ayu:listen").unwrap_or("")

@@ -273,7 +273,8 @@ fn a_form_of_a_type_that_is_not_read_is_an_error() {
 /// refused with the word that is meant, and so is any other name under `ayu:`.
 #[test]
 fn a_word_of_ayus_own_is_written_with_its_prefix() {
-    let own = "Ayu's own attributes are `ayu:oncheck`, `ayu:onfile` and `ayu:onform`";
+    let own =
+        "Ayu's own attributes are `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`";
     for (word, says) in [
         ("onform", "written `ayu:onform=${...}`"),
         ("oncheck", "written `ayu:oncheck=${...}`"),

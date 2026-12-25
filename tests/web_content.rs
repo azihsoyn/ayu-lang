@@ -216,6 +216,53 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A call of std/html's that is given too few arguments is an error of the
+/// program, where a page's own code is written too.
+#[test]
+fn a_call_given_too_few_is_an_error() {
+    let dir = dir("few");
+    let (app, out) = (dir.join("app.ayu"), dir.join("web"));
+    for takes in ["html.Html[Fold]", "Array[html.Html[Fold]]"] {
+        for (shown, says) in [
+            ("html.element(\"p\", [])", "std/html.element"),
+            ("<p>${html.element(\"p\", [])}</p>", "std/html.element"),
+            ("<p>${html.nodes()}${content}</p>", "std/html.nodes"),
+            ("html.element(\"p\", [], [html.nodes()])", "std/html.nodes"),
+            (
+                "html.element(\"p\", [], [html.children()])",
+                "std/html.children",
+            ),
+        ] {
+            let src = format!(
+                r#"
+import "std/browser"
+import "std/html"
+struct Fold derives With {{ n: Int }}
+impl Fold {{ fn view(self, content: {takes}) -> html.Html[Fold] = {shown} }}
+struct Page derives With {{ n: Int, fold: Fold }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main><Fold>${{n}}</Fold></main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, fold: Fold {{ n: 0 }} }}, Page.view, fn(p, _u) {{ p }})
+"#
+            );
+            std::fs::write(&app, src).unwrap();
+            let (ok, _, err) = ayu_cli(&[
+                "build",
+                app.to_str().unwrap(),
+                "--target",
+                "web",
+                "-o",
+                out.to_str().unwrap(),
+            ]);
+            let said = format!("'{says}' takes ");
+            assert!(
+                !ok && err.contains(&said) && !err.contains("panicked"),
+                "{takes}: {shown}: {err}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A page of 24 parts, each in the one before.
 fn nested() -> String {
     let markup = format!(

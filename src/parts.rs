@@ -729,6 +729,9 @@ impl Gen<'_> {
         let ExprKind::Call(_, args) = &e.kind else {
             unreachable!("markup")
         };
+        if args.len() != 3 {
+            return Ok(None);
+        }
         let (ExprKind::Str(tag), ExprKind::List(list), ExprKind::List(parts)) =
             (&args[0].kind, &args[1].kind, &args[2].kind)
         else {
@@ -816,12 +819,15 @@ impl Gen<'_> {
                 },
                 _ => self.read(&xs[0], false)?,
             },
-            ExprKind::Call(c, xs) if c == "std/html.children" => match &xs[0].kind {
+            ExprKind::Call(c, xs) if c == "std/html.children" && xs.len() == 1 => match &xs[0].kind
+            {
                 ExprKind::List(ps) if ps.is_empty() => Node::Nothing,
                 ExprKind::List(ps) if ps.len() == 1 => return self.part(&ps[0]),
                 _ => return Ok(None),
             },
             // (What a page listens to is always one element.)
+            // (A call that is given too few is refused by the type checker.)
+            ExprKind::Call(c, xs) if c == "std/html.nodes" && xs.is_empty() => return Ok(None),
             ExprKind::Call(c, xs) if c == "std/html.nodes" && crate::typeck::listens(&xs[0]) => {
                 let e = ex(ExprKind::Call(LISTENER.into(), vec![xs[0].clone()]), p.span);
                 Node::Tree(self.site(), e)
@@ -1128,7 +1134,7 @@ impl Gen<'_> {
     fn places(&self, e: &Expr) -> bool {
         let mut found = false;
         e.clone().walk_mut(&mut |x| {
-            found |= matches!(&x.kind, ExprKind::Call(n, xs) if n == "std/html.nodes"
+            found |= matches!(&x.kind, ExprKind::Call(n, xs) if n == "std/html.nodes" && !xs.is_empty()
                 && matches!(xs[0].kind, ExprKind::Method(..)) && self.page_call(&xs[0]).is_some());
         });
         found
@@ -3091,7 +3097,7 @@ fn contents(fns: &[&FnDecl]) -> HashSet<ContentAt> {
             };
             let is_it = |x: &Expr| {
                 matches!(&x.kind, ExprKind::Call(c, xs) if c == "std/html.nodes"
-                    && matches!(&xs[0].kind, ExprKind::Var(v) if *v == p.name))
+                    && matches!(xs.first().map(|x| &x.kind), Some(ExprKind::Var(v)) if *v == p.name))
             };
             let alone = |x: &Expr| matches!(&x.kind, ExprKind::List(xs) if matches!(xs.as_slice(), [only] if is_it(only)));
             let (mut all, mut shown) = (0, 0);
@@ -3100,10 +3106,14 @@ fn contents(fns: &[&FnDecl]) -> HashSet<ContentAt> {
             f.body.clone().walk_mut(&mut |x| match &x.kind {
                 ExprKind::Var(v) if *v == p.name => all += 1,
                 ExprKind::Call(..) if !many && is_it(x) => shown += 1,
-                ExprKind::Call(c, xs) if many && c == "std/html.element" && alone(&xs[2]) => {
+                ExprKind::Call(c, xs)
+                    if many && c == "std/html.element" && xs.get(2).is_some_and(alone) =>
+                {
                     shown += 1
                 }
-                ExprKind::Call(c, xs) if many && c == PLACES && alone(&xs[0]) => shown += 1,
+                ExprKind::Call(c, xs) if many && c == PLACES && xs.first().is_some_and(alone) => {
+                    shown += 1
+                }
                 _ => {}
             });
             if all == shown && !inner.contains(&p.name) {

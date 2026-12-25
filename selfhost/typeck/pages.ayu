@@ -152,7 +152,7 @@ fn gives_param(param: String, body: parser.Expr) -> Bool = match plain_of(body).
 // `browser.fetch`, `browser.go` or their like, hears the page's JavaScript or
 // keeps its value over a reload (`updates::asks`).
 fn asks(items: List[parser.Item], loaded: Array[parser.Item]) -> Bool {
-  let fns = ["std/browser.fetch", "std/browser.run", "std/browser.after", "std/browser.debounce", "std/browser.go", "std/browser.replace", "std/browser.focus", "std/browser.scroll_to", "std/browser.reset", "std/browser.download", "std/browser.to_js", "std/browser.every", "std/browser.page_key", "std/browser.window_size", "std/browser.events"]
+  let fns = ["std/browser.fetch", "std/browser.run", "std/browser.after", "std/browser.debounce", "std/browser.go", "std/browser.replace", "std/browser.focus", "std/browser.scroll_to", "std/browser.reset", "std/browser.download", "std/browser.to_js", "std/browser.every", "std/browser.page_key", "std/browser.window_size", "std/browser.events", "?tell"]
   let methods = ["js", "keep_on_reload"]
   items.to_array().concat(loaded).any(fn(it: parser.Item) -> Bool {
     match it {

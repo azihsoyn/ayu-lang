@@ -466,13 +466,23 @@ impl Names<'_> {
             }
             None => (self.only(&ty, &shown, span)?, true),
         };
+        let key = if params.iter().any(|p| p.name == "key") {
+            None
+        } else {
+            args.iter()
+                .position(|a| matches!(&a.kind, ExprKind::Labelled(n, _) if n == "key"))
+                .map(|i| match args.remove(i).kind {
+                    ExprKind::Labelled(_, k) => *k,
+                    _ => unreachable!("an attribute"),
+                })
+        };
         let args = in_order(&shown, params, args, span)?;
         let at = |kind| Expr { kind, span };
-        let mut call = at(ExprKind::Method(
-            Box::new(value.clone()),
-            "view".into(),
-            args,
-        ));
+        let shown_value = match key {
+            Some(k) => at(ExprKind::Call(KEY.into(), vec![value.clone(), k])),
+            None => value.clone(),
+        };
+        let mut call = at(ExprKind::Method(Box::new(shown_value), "view".into(), args));
         if hole {
             call = at(ExprKind::Call("std/html.nodes".into(), vec![call]));
         }
@@ -572,16 +582,60 @@ fn in_order(tag: &str, params: &[Param], given: Vec<Expr>, span: Span) -> Res<Ve
         .iter()
         .map(|p| match by_name.remove(&p.name) {
             Some((value, at)) if p.labelled => Ok(Expr {
-                kind: ExprKind::Labelled(p.name.clone(), Box::new(value)),
+                kind: ExprKind::Labelled(p.name.clone(), Box::new(told(p, value))),
                 span: at,
             }),
-            Some((value, _)) => Ok(value),
+            Some((value, _)) => Ok(told(p, value)),
             None => Err(CompileError::new(
                 span,
                 format!("<{tag}> needs `{0}`: {0}=${{...}}", p.name),
             )),
         })
         .collect()
+}
+
+/// `<Edit ${e} key=${e.id} />`: the part shown, and what tells it apart from
+/// another of its type in the same place, as `?key(e, e.id)`.
+pub const KEY: &str = "?key";
+
+/// What a part tells its page by calling a parameter of its `view`, a function
+/// that gives nothing (`onsaved: fn(Order) with Dom`): as `?tell(x, no)`, where
+/// `x` is what the page wrote, and `no` hears nothing.
+pub const TELL: &str = "?tell";
+
+fn told(p: &Param, mut value: Expr) -> Expr {
+    let TypeExpr::Fn {
+        params,
+        ret: None,
+        effects,
+        ..
+    } = &p.ty
+    else {
+        return value;
+    };
+    if !effects.iter().any(|(e, _)| e == "Dom") {
+        return value;
+    }
+    let span = value.span;
+    if let ExprKind::Lambda { params: own, .. } = &mut value.kind {
+        for (own, t) in own.iter_mut().zip(params) {
+            own.1.get_or_insert_with(|| t.clone());
+        }
+    }
+    let at = |kind| Expr { kind, span };
+    let no = at(ExprKind::Lambda {
+        params: (params.iter().enumerate())
+            .map(|(i, t)| (format!("?a{i}"), Some(t.clone()), span))
+            .collect(),
+        ret: None,
+        effects: Vec::new(),
+        body: Box::new(at(ExprKind::Block(Block {
+            stmts: Vec::new(),
+            tail: None,
+            span,
+        }))),
+    });
+    at(ExprKind::Call(TELL.into(), vec![value, no]))
 }
 
 /// The names a pattern binds.

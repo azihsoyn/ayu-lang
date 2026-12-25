@@ -766,6 +766,10 @@ impl Gen<'_> {
 
     /// The values read in `e`, as variables and fields of them.
     fn paths(&self, e: &Expr, inner: &HashSet<String>, out: &mut BTreeMap<String, Expr>) {
+        let e = unkeyed(e);
+        if matches!(&e.kind, ExprKind::Call(n, _) if n == crate::tags::TELL) {
+            return;
+        }
         let mut root = e;
         let mut text = String::new();
         while let ExprKind::Field(x, f) = &root.kind {
@@ -928,7 +932,34 @@ impl Gen<'_> {
         if matches!(&e.kind, ExprKind::Call(n, _) if n == LISTENER) {
             return e.clone();
         }
+        // What a part placed in it gives back is put back in this page's
+        // value, which the type checker does where a function gives a page
+        // (`typeck::placed`); this one draws, so the page is one within it.
+        if self.places(e) {
+            let page = ExprKind::Lambda {
+                params: Vec::new(),
+                ret: Some(self.ret.clone()),
+                effects: Vec::new(),
+                body: Box::new(e.clone()),
+            };
+            let mut out = q(
+                "let ayu_page = ayu_hole(0)\nayu_page()",
+                &[&ex(page, e.span)],
+            );
+            out.span = e.span;
+            return out;
+        }
         of_type(e.clone(), self.ret.clone())
+    }
+
+    /// Whether a part's page is placed in `e`, markup drawn from its value.
+    fn places(&self, e: &Expr) -> bool {
+        let mut found = false;
+        e.clone().walk_mut(&mut |x| {
+            found |= matches!(&x.kind, ExprKind::Call(n, xs) if n == "std/html.nodes"
+                && matches!(xs[0].kind, ExprKind::Method(..)) && self.page_call(&xs[0]).is_some());
+        });
+        found
     }
 
     /// The nodes of a hole, of any kind, where their type is said.
@@ -946,9 +977,15 @@ impl Gen<'_> {
 
     /// A call of the function beside a page's, `name`, with `args`.
     fn beside(&self, call: &Expr, name: &str, args: Vec<Expr>, new: bool) -> Expr {
+        // Drawing a page tells its holder nothing, and shows no key.
+        let draws = name != "said";
+        let args = args
+            .into_iter()
+            .map(|a| if draws { unheard(a) } else { a })
+            .collect();
         let kind = match &call.kind {
             ExprKind::Method(obj, m, _) => ExprKind::Method(
-                Box::new(self.new_if(obj, new)),
+                Box::new(self.new_if(if draws { unkeyed(obj) } else { obj }, new)),
                 format!("{m}__{name}"),
                 args,
             ),
@@ -2190,6 +2227,23 @@ impl Kept {
             arms.iter_mut().for_each(|a| renamed_pattern(&mut a.pat));
         }
         out
+    }
+}
+
+/// `a`, an argument of a page; where it is what the part tells its holder,
+/// one that hears nothing.
+fn unheard(a: Expr) -> Expr {
+    match a.kind {
+        ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
+        kind => Expr { kind, ..a },
+    }
+}
+
+/// The part that `<Edit ${e} key=${k} />` shows.
+fn unkeyed(e: &Expr) -> &Expr {
+    match &e.kind {
+        ExprKind::Call(n, xs) if n == crate::tags::KEY => &xs[0],
+        _ => e,
     }
 }
 

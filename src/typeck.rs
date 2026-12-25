@@ -732,6 +732,10 @@ impl Builtin {
     /// Whether the host only reads the builtin's arguments: the caller keeps
     /// its references and drops them after the call.
     pub fn borrows(self) -> bool {
+        // (The page's host keeps what it is given, and gives it back.)
+        if self == Builtin::DomPark {
+            return false;
+        }
         matches!(
             self.effect(),
             Some(
@@ -4861,6 +4865,9 @@ enum PlaceStep {
     /// The element of an array with the key that the variable `?k{n}` holds:
     /// the element's name in its loop, its key there, and `n`.
     Row(String, Expr, usize),
+    /// Here, if the part's key (of the part, named so) is what the variable
+    /// `?k{n}` holds: `<Edit ${e} key=${e.id} />`. The key, as it is written.
+    Keyed(String, Expr, Expr, usize),
 }
 
 /// What the variable of a `$for` over a page's elements is taken from, for
@@ -4932,6 +4939,7 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
                 vec![from, of, k, put],
             ))
         }
+        PlaceStep::Keyed(..) => put_at(from, rest, new, span),
         PlaceStep::Field(f) => {
             let inner = ex(ExprKind::Field(Box::new(from.clone()), f.clone()));
             let inner = put_at(inner, rest, new, span);
@@ -4978,6 +4986,36 @@ fn put_at(from: Expr, steps: &[PlaceStep], new: Expr, span: Span) -> Expr {
     }
 }
 
+/// Whether `a`, an argument of a part's `view`, is `?tell` (`tags::TELL`).
+fn is_tell(a: &Expr) -> bool {
+    match &a.kind {
+        ExprKind::Call(n, _) => n == crate::tags::TELL,
+        ExprKind::Labelled(_, x) => is_tell(x),
+        _ => false,
+    }
+}
+
+/// The key `k` of the part `of`, of any part named `?of`: `e.order.id` as
+/// `?of.order.id`. `None` where it does not read `of`.
+fn key_of_part(of: &Expr, k: &Expr) -> Option<Expr> {
+    fn path(e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Var(v) => Some(v.clone()),
+            ExprKind::Field(x, f) => Some(format!("{}.{f}", path(x)?)),
+            _ => None,
+        }
+    }
+    let of = path(of)?;
+    let (mut k, mut found) = (k.clone(), false);
+    k.walk_mut(&mut |x| {
+        if path(x).as_ref() == Some(&of) {
+            x.kind = ExprKind::Var("?of".into());
+            found = true;
+        }
+    });
+    found.then_some(k)
+}
+
 /// What is at the end of `steps` in `from`, as an `Option`: `None` where a
 /// variant on the way is another.
 fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
@@ -5009,6 +5047,19 @@ fn get_at(from: Expr, steps: &[PlaceStep], span: Span) -> Expr {
             ];
             let found = ex(ExprKind::Call("std/html.row_at".into(), vec![from, of, k]));
             ex(ExprKind::Match(Box::new(found), arms))
+        }
+        PlaceStep::Keyed(name, key, _, n) => {
+            let of = ex(ExprKind::Lambda {
+                params: vec![(name.clone(), None, span)],
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(key.clone()),
+            });
+            let k = ex(ExprKind::Var(format!("?k{n}")));
+            ex(ExprKind::Call(
+                "std/html.if_key".into(),
+                vec![get_at(from, rest, span), of, k],
+            ))
         }
         PlaceStep::Field(f) => get_at(ex(ExprKind::Field(Box::new(from), f.clone())), rest, span),
         PlaceStep::Case(ctor, i, n) => {
@@ -5065,7 +5116,7 @@ fn place_name(steps: &[PlaceStep], span: Span) -> Expr {
         match s {
             PlaceStep::Field(f) => text.push_str(f),
             PlaceStep::Case(c, i, _) => text.push_str(&format!("{c}.{i}")),
-            PlaceStep::Row(_, _, n) => {
+            PlaceStep::Row(_, _, n) | PlaceStep::Keyed(_, _, _, n) => {
                 let before = ex(ExprKind::Str(std::mem::take(&mut text)));
                 let before = match out {
                     Some(o) => add(o, before),
@@ -5125,6 +5176,8 @@ struct FnChecker<'g, 'a> {
     /// in (how many enclose it), and whether it calls something that needs
     /// `Dom`, which makes it run when the event happens (`html.Do`).
     event_probe: Option<(usize, bool)>,
+    /// The variable that holds the page a part placed now may tell (`placed_told`).
+    told: Option<String>,
     /// The variables that stand for what a struct's capability variable is
     /// (`Routes[_]`), with the least it must be (the capabilities of the
     /// functions put in it) and where those were last added. One that
@@ -5197,6 +5250,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             float_literals: HashSet::new(),
             taken_from: Vec::new(),
             event_probe: None,
+            told: None,
             eff_vars: HashMap::new(),
             call_expected: None,
             var_origins: Vec::new(),
@@ -6496,10 +6550,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ExprKind::Method(obj, _, args) = &arg.kind else {
             return Ok(None);
         };
-        let Some((root, steps)) = self.place_of(obj, &elems) else {
+        if args.iter().any(is_tell) {
+            return self.placed_told(callee, arg, page, &elems, span);
+        }
+        let (obj, key) = match &obj.kind {
+            ExprKind::Call(n, xs) if n == crate::tags::KEY => (&xs[0], Some(&xs[1])),
+            _ => (&**obj, None),
+        };
+        let told = self.told.take();
+        let Some((root, mut steps)) = self.place_of(obj, &elems) else {
             self.row_without_way(obj, arg, &elems, span)?;
             return Ok(None);
         };
+        if let Some(k) = key {
+            let Some(own) = key_of_part(obj, k) else {
+                return self.err(
+                    k.span,
+                    "a part's `key` is worked out from the part it shows, as in `<Edit ${e} key=${e.id} />`".to_string(),
+                );
+            };
+            steps.push(PlaceStep::Keyed("?of".into(), own, k.clone(), steps.len()));
+        }
         if steps.is_empty() {
             return Ok(None);
         }
@@ -6600,10 +6671,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let (at, steps) = &places[0];
             let get = lambda(&["?s"], get_at(elem("?s", *at), steps, span));
             let at = place_name(steps, span);
-            call(
-                "std/html.placed_at",
-                vec![whole, var("?part"), get, set(0), at],
-            )
+            let (by, whole) = match told {
+                Some(page) => ("std/html.placed_told", var(&page)),
+                None => ("std/html.placed_at", whole),
+            };
+            call(by, vec![whole, var("?part"), get, set(0), at])
         } else {
             call("std/html.placed", vec![whole, var("?part"), set(0)])
         };
@@ -6612,7 +6684,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .iter()
             .flat_map(|(_, steps)| steps)
             .filter_map(|s| match s {
-                PlaceStep::Row(_, key, n) => Some(Stmt::Let {
+                PlaceStep::Row(_, key, n) | PlaceStep::Keyed(_, _, key, n) => Some(Stmt::Let {
                     name: format!("?k{n}"),
                     mutable: false,
                     ty: None,
@@ -6631,6 +6703,154 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }));
         }
         Ok(Some(self.with_part(value, &put)?))
+    }
+
+    /// `placed`, where `arg` gives the part functions to tell its page
+    /// something with (`?tell`, see `tags::TELL`): each that gives the page's
+    /// next value has the page be that, of the value it has when it is told.
+    fn placed_told(
+        &mut self,
+        callee: &str,
+        arg: &Expr,
+        page: Ty,
+        elems: &[Ty],
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        let holder = self.holders(elems, span).remove(0);
+        let Some(holder) = holder.filter(|_| elems.len() == 1) else {
+            let page = self.name(page);
+            return self.err(
+                span,
+                format!("this part tells its page something, and it is placed where no parameter is the page's {page}"),
+            );
+        };
+        let ExprKind::Method(obj, view, args) = &arg.kind else {
+            unreachable!("a part's page")
+        };
+        let level = format!("?page{}", self.outer.len());
+        let mut given = Vec::new();
+        for a in args {
+            let (label, x) = match &a.kind {
+                ExprKind::Labelled(l, x) => (Some(l), &**x),
+                _ => (None, a),
+            };
+            let x = match &x.kind {
+                ExprKind::Call(n, xs) if n == crate::tags::TELL => {
+                    self.tells(&xs[0], &xs[1], page, &holder, &level)?
+                }
+                _ => x.clone(),
+            };
+            given.push(match label {
+                Some(l) => ex(ExprKind::Labelled(l.clone(), Box::new(x))),
+                None => x,
+            });
+        }
+        let arg = Expr {
+            kind: ExprKind::Method(obj.clone(), view.clone(), given),
+            span: arg.span,
+        };
+        let of = self.expr(&ex(ExprKind::Call(
+            "std/html.page_of".into(),
+            vec![ex(ExprKind::Var(holder))],
+        )))?;
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare(&level, of.ty, false, span);
+        self.told = Some(level);
+        let placed = self.placed(callee, &arg, span);
+        self.told = None;
+        self.cur.scopes.pop();
+        let Some(placed) = placed? else {
+            return self.err(
+                span,
+                "this part tells its page something, and is no part of the page's value: show one of the page's fields".to_string(),
+            );
+        };
+        Ok(Some(TExpr {
+            ty: placed.ty,
+            span: placed.span,
+            kind: TExprKind::Block(
+                vec![TExpr {
+                    kind: TExprKind::SetLocal(tmp, Box::new(of)),
+                    ty: Types::UNIT,
+                    span,
+                }],
+                Some(Box::new(placed)),
+            ),
+        }))
+    }
+
+    /// The function a part is given for `x`, which the page wrote.
+    fn tells(
+        &mut self,
+        x: &Expr,
+        no: &Expr,
+        page: Ty,
+        holder: &str,
+        level: &str,
+    ) -> Result<Expr, CompileError> {
+        let span = x.span;
+        let ex = |kind| Expr { kind, span };
+        let closures = self.closures.len();
+        // (Not run here: what it needs `Dom` for happens when it is told.)
+        let probe = match &x.kind {
+            ExprKind::Lambda { .. } => x.clone(),
+            _ => ex(ExprKind::Lambda {
+                params: Vec::new(),
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(x.clone()),
+            }),
+        };
+        let ty = self.expr(&probe)?.ty;
+        self.closures.truncate(closures);
+        let ty = self.zonk(ty);
+        let TyKind::Fn(_, gives, _) = self.types.kind(ty).clone() else {
+            unreachable!("a function")
+        };
+        let gives = self.zonk(gives);
+        // One that gives nothing, or a function given on.
+        if gives == Types::UNIT {
+            return Ok(probe);
+        }
+        if gives != page {
+            if !matches!(x.kind, ExprKind::Lambda { .. })
+                && matches!(self.types.kind(gives), TyKind::Fn(..))
+            {
+                return Ok(x.clone());
+            }
+            let (gives, page) = (self.name(gives), self.name(page));
+            return self.err(
+                span,
+                format!("what a part tells its page gives the page's value after it, a {page}, and this gives a {gives}"),
+            );
+        }
+        let (ExprKind::Lambda { params, body, .. }, ExprKind::Lambda { params: takes, .. }) =
+            (probe.kind, &no.kind)
+        else {
+            unreachable!("functions")
+        };
+        let params = if matches!(x.kind, ExprKind::Lambda { .. }) {
+            params
+        } else {
+            takes.clone()
+        };
+        let op = ex(ExprKind::Lambda {
+            params: vec![(holder.to_string(), None, span)],
+            ret: None,
+            effects: Vec::new(),
+            body,
+        });
+        let tell = ex(ExprKind::Call(
+            "std/html.tell".into(),
+            vec![ex(ExprKind::Var(level.to_string())), op],
+        ));
+        Ok(ex(ExprKind::Lambda {
+            params,
+            ret: None,
+            effects: Vec::new(),
+            body: Box::new(tell),
+        }))
     }
 
     /// `${browser.every(1000, Clock.tick)}` in a page: what it hears makes the
@@ -10185,7 +10405,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             // anything else by where it is kept.
             ExprKind::Call(name, args)
                 if (name == "std/browser.g_same"
-                    || (name == "g_same" && self.decl.package == "std/browser"))
+                    || (name == "g_same"
+                        && matches!(self.decl.package.as_str(), "std/browser" | "std/html")))
                     && args.len() == 2 =>
             {
                 let (l, r) = (self.expr(&args[0])?, self.expr(&args[1])?);
@@ -10223,6 +10444,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let each = self.expr(e);
                 self.taken_from.pop();
                 return each;
+            }
+            // (See `placed`, which reads both where a part is put back.)
+            ExprKind::Call(name, args) if name == crate::tags::KEY => {
+                return self.expr(&args[0]);
+            }
+            ExprKind::Call(name, _) if name == crate::tags::TELL => {
+                return self.err(
+                    span,
+                    "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html".to_string(),
+                );
             }
             // (See `place_tails`.)
             ExprKind::Call(name, args) if name == "?placed" => {
@@ -11066,6 +11297,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let closures = self.closures.len();
         let outer = self.event_probe.replace((self.outer.len() + depth, false));
         let first = self.expr(e);
+        // `onclick=${oncancel()}`, which gives nothing: the part stays as it is.
+        if name == "std/html.On"
+            && let Ok(t) = &first
+            && self.html_message(t.ty, "Attr") == Some(Types::UNIT)
+            && let Some(page) = self.page_of()
+            && page != Types::UNIT
+            && let elems = self.elements_of(page)
+            && let Some(now) = self
+                .holders(&elems, span)
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+            && now.len() == 1
+        {
+            self.event_probe = outer;
+            self.closures.truncate(closures);
+            let stays = Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![Stmt::Expr(args[1].clone())],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Var(now[0].clone()),
+                        span,
+                    })),
+                    span,
+                }),
+                span,
+            };
+            return self.expr(&Expr {
+                kind: ExprKind::Ctor("std/html.On".into(), vec![args[0].clone(), stays]),
+                span,
+            });
+        }
         let used = std::mem::replace(&mut self.event_probe, outer).is_some_and(|(_, u)| u);
         // Nor is a value worked out before anyone asks: a page of 10,000 rows,
         // each with a button that gives the list without the row, would make

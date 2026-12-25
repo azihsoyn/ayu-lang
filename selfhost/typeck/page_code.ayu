@@ -229,7 +229,12 @@ fn new_if(g: Gen, e: parser.Expr, new: Bool) -> parser.Expr = if new { renewed(g
 // ---------------------------------------------------------------- reads
 
 // The values read in `e`, as variables and fields of them, by their text.
-fn paths_of(g: Gen, e: parser.Expr, inner: Map[String, Bool], out: Map[String, parser.Expr]) -> Map[String, parser.Expr] {
+fn paths_of(g: Gen, e0: parser.Expr, inner: Map[String, Bool], out: Map[String, parser.Expr]) -> Map[String, parser.Expr] {
+  let e = unkeyed(e0)
+  match e.kind {
+    parser.ECall("?tell", _) => return out,
+    _ => {},
+  }
   var root = e
   var text = ""
   var going = true
@@ -372,8 +377,26 @@ fn same_in(g: Gen, paths: Map[String, parser.Expr], s: parser.Span) -> parser.Ex
 fn typed(g: Gen, e: parser.Expr) -> parser.Expr = match e.kind {
   // (A listener's is the type checker's to say: see `listening`.)
   parser.ECall(n, _) if n == listener_name() => e,
+  // What a part placed in it gives back is put back in this page's value,
+  // which the type checker does where a function gives a page; this one draws,
+  // so the page is one within it.
+  _ if places_part(g, e) => {
+    let page = at(parser.ELambda(Nil, Some(g.ret), Nil, e), e.span)
+    at(q("let ayu_page = ayu_hole(0)\nayu_page()", [page]).kind, e.span)
+  },
   _ => of_type(e, g.ret),
 }
+
+// Whether a part's page is placed in `e`, markup drawn from its value.
+fn places_part(g: Gen, e: parser.Expr) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
+  match x.kind {
+    parser.ECall("std/html.nodes", Cons(y, _)) => match y.kind {
+      parser.EMethod(_, _, _) => page_call(g, y).is_some(),
+      _ => false,
+    },
+    _ => false,
+  }
+})
 
 // The nodes of a hole, of any kind, where their type is said.
 fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {
@@ -384,10 +407,26 @@ fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {
   of_type(at(parser.ECall("std/html.nodes", [e].to_list()), e.span), t)
 }
 
+// `a`, an argument of a page; where it is what the part tells its holder, one
+// that hears nothing.
+fn unheard(a: parser.Expr) -> parser.Expr = match a.kind {
+  parser.ECall("?tell", Cons(_, Cons(no, _))) => no,
+  _ => a,
+}
+
+// The part that `<Edit ${e} key=${k} />` shows.
+fn unkeyed(e: parser.Expr) -> parser.Expr = match e.kind {
+  parser.ECall("?key", Cons(x, _)) => x,
+  _ => e,
+}
+
 // A call of the function beside a page's, `name`, with `args`.
-fn beside_call(g: Gen, call: parser.Expr, name: String, args: List[parser.Expr], new: Bool) -> parser.Expr {
+fn beside_call(g: Gen, call: parser.Expr, name: String, given: List[parser.Expr], new: Bool) -> parser.Expr {
+  // Drawing a page tells its holder nothing, and shows no key.
+  let draws = name != "said"
+  let args = if draws { given.map(unheard) } else { given }
   let kind = match call.kind {
-    parser.EMethod(obj, m, _) => parser.EMethod(new_if(g, obj, new), "${m}__${name}", args),
+    parser.EMethod(obj, m, _) => parser.EMethod(new_if(g, if draws { unkeyed(obj) } else { obj }, new), "${m}__${name}", args),
     // (The slot's own function for the new page draws it.)
     parser.ECall(n, _) if g.slots.contains(n) => parser.ECall(if name == "create" && new { new_name(n) } else { n }, args),
     parser.ECall(n, _) => parser.ECall("${n}__${name}", args),

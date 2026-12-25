@@ -1,0 +1,160 @@
+// Parts that tell the page that holds them (SPEC §10.4), for `tests/web_tells.rs`.
+
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+
+fn look() -> http.Endpoint[(), Int] = http.get("/look")
+
+fn put() -> http.Endpoint[http.Body[Int], Int] = http.post("/put")
+
+// Tells the part that holds it (`on`), or what holds that (`up`).
+struct Leaf derives With {
+  id: Int
+  n: Int
+}
+
+impl Leaf {
+  fn told(self, to: fn(Int) with Dom) -> Leaf with Dom {
+    to(self.n)
+    self.with_n(self.n + 1)
+  }
+
+  fn later(self, to: fn(Int) with Dom) -> Leaf with Dom {
+    browser.fetch(put(), http.Body(self.n), fn(now: Leaf, r: Result[Int, http.Error]) -> Leaf with Dom {
+      to(r.unwrap_or(0))
+      now.with_n(now.n + 100)
+    })
+    self
+  }
+
+  fn view(self, on: fn(Int) with Dom, up: fn(Int) with Dom) -> html.Html[Leaf] =
+    <p>
+      ${n}
+      <button onclick=${told(on)}>mid</button>
+      <button onclick=${told(up)}>top</button>
+      <button onclick=${later(up)}>later</button>
+      <button onclick=${on(7)}>only</button>
+    </p>
+}
+
+struct Mid derives With {
+  sum: Int
+  leaves: Array[Leaf]
+}
+
+impl Mid {
+  fn view(self, up: fn(Int) with Dom) -> html.Html[Mid] =
+    <div>
+      mid ${sum}
+      <ul>$for l in leaves key l.id { <li><Leaf ${l} on=${fn(k) { with_sum(sum + k) }} up=${up} /></li> }</ul>
+    </div>
+}
+
+struct Edit derives With {
+  id: Int
+  said: String
+}
+
+impl Edit {
+  fn save(self, onsaved: fn(Int) with Dom) -> Edit with Dom {
+    browser.fetch(put(), http.Body(self.id), fn(now: Edit, r: Result[Int, http.Error]) -> Edit with Dom {
+      match r {
+        Ok(k) => {
+          onsaved(k)
+          now
+        }
+        Err(e) => now.with_said(e.message)
+      }
+    })
+    self.with_said("saving")
+  }
+
+  fn view(self, onsaved: fn(Int) with Dom, onclose: fn() with Dom) -> html.Html[Edit] =
+    <p>
+      edit ${id} ${said}
+      <button onclick=${save(onsaved)}>save</button>
+      <button onclick=${onclose()}>close</button>
+    </p>
+}
+
+struct Page derives With {
+  sum: Int
+  asked: Int
+  mid: Mid
+  edit: Option[Edit]
+}
+
+impl Page {
+  fn new() -> Page = Page {
+    sum: 0
+    asked: 0
+    mid: Mid { sum: 0, leaves: [1, 2].map(fn(i: Int) { Leaf { id: i, n: i * 10 } }) }
+    edit: None
+  }
+
+  // What the page does when it is told may ask the server too.
+  fn add(self, k: Int) -> Page with Dom {
+    browser.fetch(look(), (), fn(p: Page, r: Result[Int, http.Error]) { p.with_asked(p.asked + r.unwrap_or(0)) })
+    self.with_sum(self.sum + k)
+  }
+
+  fn saved(self, k: Int) -> Page = self.with_sum(self.sum + k).with_edit(None)
+
+  fn open(self, id: Int) -> Page = self.with_edit(Some(Edit { id: id, said: "" }))
+
+  fn view(self) -> html.Html[Page] =
+    <main>
+      top ${sum} asked ${asked}
+      <button onclick=${open(1)}>edit 1</button>
+      <button onclick=${open(2)}>edit 2</button>
+      <Mid up=${fn(k) { add(k) }} />
+      $match edit {
+        Some(e) => { <Edit ${e} key=${e.id} onsaved=${fn(k) { saved(k) }} onclose=${with_edit(None)} /> }
+        None => {}
+      }
+    </main>
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page.new(), Page.view, fn(p, _u) { p })
+
+fn page() -> browser.Trial[Page] with Dom = browser.trial(Page.new(), Page.view, fn(p: Page, _u) { p }, "/")
+
+test "each part hears what is told it, and no other" with Dom {
+  let t = page().click("mid")
+  assert_eq(t.value().mid.sum, 10)
+  assert_eq(t.value().mid.leaves.at(0).n, 11)
+  assert_eq(t.value().sum, 0)
+  let u = t.click("top").answer(look(), Ok(5))
+  assert_eq(u.value().sum, 11)
+  assert_eq(u.value().asked, 5)
+  assert_eq(u.value().mid.sum, 10)
+  assert_eq(u.value().mid.leaves.at(0).n, 12)
+}
+
+// React's stale closure: a callback kept while a request waits sees the page
+// of the render that made it.
+test "the page told is the one there is when it is told" with Dom {
+  let t = page().click("later").click("top").click("mid").click("only").answer(put(), Ok(1000))
+  assert_eq(t.value().sum, 1010)
+  assert_eq(t.value().mid.sum, 18)
+  assert_eq(t.value().mid.leaves.at(0).n, 112)
+}
+
+test "a part that only tells stays as it is" with Dom {
+  let t = page().click("edit 1").click("close")
+  assert(t.value().edit.is_none())
+}
+
+// React's component without a `key`: the state of one row's form shown in
+// another's.
+test "another key is another part" with Dom {
+  let t = page().click("edit 1").click("save").click("edit 2")
+  let u = t.answer(put(), Err(http.error(503, "busy")))
+  assert_eq(u.value().edit.map(fn(e: Edit) { e.said }), Some(""))
+  assert_eq(t.answer(put(), Ok(9)).value().sum, 0)
+  let same = page().click("edit 1").click("save").answer(put(), Ok(9))
+  assert_eq(same.value().sum, 9)
+  assert(same.value().edit.is_none())
+}

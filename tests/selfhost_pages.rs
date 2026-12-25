@@ -104,6 +104,7 @@ fn repository_pages() -> Vec<PathBuf> {
         "examples/counter.ayu",
         "examples/genui.ayu",
         "examples/todo",
+        "tests/data/tells.ayu",
         "tour/13-web-app.ayu",
         "tour/27-commands.ayu",
         "tour/28-subscriptions.ayu",
@@ -137,6 +138,20 @@ fn pages_agree_on_edge_cases() {
         "import \"std/browser\"\nimport \"std/html\"\nfn view(n: Int, m: Int) -> html.Html[Int] = <p>${n}</p>\npub fn main() -> browser.App = browser.page_app(0, view, fn(a, b) { a })",
         // A type's operation, of a type that takes arguments.
         "import \"std/browser\"\nimport \"std/html\"\nstruct M[T] { n: T }\nimpl M[T] { fn view(self) -> html.Html[M[T]] = <p>x</p> }\npub fn main() -> browser.App = browser.page_app(M { n: 0 }, M.view, fn(a, b) { a })",
+        // A part beside markup in a branch, with no element around the two.
+        r#"import "std/browser"
+import "std/html"
+struct Edit derives With { n: Int }
+impl Edit { fn view(self) -> html.Html[Edit] = <p><button onclick=${with_n(n + 1)}>+</button></p> }
+struct Page derives With { open: Option[Edit], other: Edit, on: Bool }
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <p>$match open { Some(e) => { <Edit ${e} /> <button onclick=${with_open(None)}>close</button> } None => {} }</p>
+      <p>$if on { <Edit ${other} /> <b>on</b> }</p>
+    </main>
+}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { open: None, other: Edit { n: 0 }, on: true }, Page.view, fn(p, _u) { p })"#,
         // A loop with a key.
         r#"import "std/browser"
 import "std/html"

@@ -131,7 +131,7 @@ fn lent_by_caller(f: ir.Fn) -> Array[Bool] {
 // "after" here: it must be the caller's. And one that is compiled for a
 // closure goes on with that one.
 fn jumps(cx: Cx, at: Forward, e: ir.Expr) -> Bool = match e.kind {
-  ir.ECall(g, xs) if g == cx.f => xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool {
+  ir.ECall(g, xs) if g == cx.f && !sealed_here(cx, e) => xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool {
     let v = variable(x.1)
     let there = !marked(cx.borrowed, x.0) || v.map(fn(i: Int) -> Bool { marked(at.lent, i) }).unwrap_or(false)
     there && (body_of(cx.bodies, x.0).is_none() || v == Some(x.0))

@@ -77,3 +77,30 @@ fn other_modules_have_no_hooks() {
     let alone = "pub fn main() with Stdio { print(1) }";
     assert!(!hooks(&recorded_by_selfhost("alone", alone)));
 }
+
+/// Whether a module imports `ayu:replay.seal`: a recording build marks a
+/// call whose answers it seals.
+fn seals(wasm: &[u8]) -> bool {
+    imports(wasm)
+        .iter()
+        .any(|(m, n)| m == "ayu:replay" && n == "seal")
+}
+
+/// A recording build seals the calls whose value the program makes a
+/// `Secret` or a `PII`, through variables and a `match`, and those whose
+/// result holds one; a program that makes neither imports nothing for it.
+#[test]
+fn calls_made_secrets_are_sealed() {
+    let read = "fn key() -> Secret[String] with Env = Secret.new(env_var(\"API_KEY\").unwrap_or(\"\"))\npub fn main() with Stdio, Env {\n  print(key().expose().len())\n}\n";
+    let matched = "fn load() -> Int with Fs {\n  let text = match read_file(\"key.txt\") {\n    Ok(t) => t.trim(),\n    Err(_) => \"none\",\n  }\n  let k = PII.new(text)\n  k.expose().len()\n}\npub fn main() with Fs, Stdio {\n  print(load())\n}\n";
+    let held = "struct Login { name: String, token: Option[Secret[String]] }\nfn login() -> Login with Env = Login { name: \"a\", token: None }\nfn logins() -> List[Login] with Env = [login()].to_list()\npub fn main() with Stdio, Env {\n  print(logins().len())\n}\n";
+    for (name, src) in [("read", read), ("matched", matched), ("held", held)] {
+        let wasm = recorded_by_selfhost(name, src);
+        wasmparser::validate(&wasm).expect("generated module must validate");
+        assert!(seals(&wasm), "{name}");
+        // Only a recording build says so.
+        assert!(!seals(&by_selfhost(name, src)), "{name}");
+    }
+    let fixed = "fn key() -> Secret[String] = Secret.new(\"fixed\")\npub fn main() with Stdio, Env {\n  print(\"${key().expose().len()} ${env_var(\"REGION\").unwrap_or(\"\")}\")\n}\n";
+    assert!(!seals(&recorded_by_selfhost("fixed", fixed)));
+}

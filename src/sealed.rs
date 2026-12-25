@@ -74,46 +74,56 @@ fn typed(program: &TProgram, holds: &mut Holds, e: &TExpr, sealed: &mut HashSet<
 struct Holds<'a> {
     types: crate::types::Types,
     adts: &'a [crate::typeck::AdtDef],
-    /// Ty -> whether it holds one; `false` while it is being looked at, so
-    /// that a recursive type ends.
+    /// Ty -> whether it holds one, for each type looked at to the end.
     known: HashMap<crate::types::Ty, bool>,
 }
 
 impl Holds<'_> {
+    /// Whether `ty` holds one: whether one is among all that it holds,
+    /// looked for through each type once. (A type that is still being
+    /// looked at must not be taken to hold none: one it holds may hold it
+    /// back, `B { a: Option[A] }` in `A { b: B, s: Secret[String] }`.)
     fn secret(&mut self, ty: crate::types::Ty) -> bool {
         use crate::typeck::AdtKind;
         use crate::types::TyKind;
         if let Some(k) = self.known.get(&ty) {
             return *k;
         }
-        self.known.insert(ty, false);
-        let found = match self.types.kind(ty).clone() {
-            TyKind::Adt(a, args) => {
+        let mut seen = HashSet::new();
+        let mut work = vec![ty];
+        let mut found = false;
+        while let Some(t) = work.pop() {
+            if !seen.insert(t) || self.known.get(&t) == Some(&false) {
+                continue;
+            }
+            if self.known.get(&t) == Some(&true) {
+                found = true;
+                break;
+            }
+            if let TyKind::Adt(a, args) = self.types.kind(t).clone() {
                 let def = &self.adts[a];
                 let name = def
                     .name
                     .strip_prefix(crate::PRELUDE_PREFIX)
                     .unwrap_or(&def.name);
                 if name == "Secret" || name == "PII" {
-                    true
-                } else {
-                    let fields: Vec<_> = match &def.kind {
-                        AdtKind::Struct { fields } => fields.iter().map(|(_, t)| *t).collect(),
-                        AdtKind::Enum { variants } => variants
-                            .iter()
-                            .flat_map(|v| v.fields.iter().copied())
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    args.iter().any(|t| self.secret(*t))
-                        || fields.into_iter().any(|f| {
-                            let f = self.types.subst(f, &args);
-                            self.secret(f)
-                        })
+                    found = true;
+                    break;
+                }
+                let fields: Vec<_> = match &def.kind {
+                    AdtKind::Struct { fields } => fields.iter().map(|(_, t)| *t).collect(),
+                    AdtKind::Enum { variants } => variants
+                        .iter()
+                        .flat_map(|v| v.fields.iter().copied())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                work.extend(args.iter().copied());
+                for f in fields {
+                    work.push(self.types.subst(f, &args));
                 }
             }
-            _ => false,
-        };
+        }
         self.known.insert(ty, found);
         found
     }
@@ -231,5 +241,18 @@ fn bound(p: &TPat, out: &mut Vec<u32>) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A type that holds a `Secret` through a type that holds it back
+    /// (`B` holds `Option[A]`, and `A` a `Secret`) is found to hold one,
+    /// whichever is asked about first.
+    #[test]
+    fn a_secret_held_through_a_cycle_is_found() {
+        let src = "struct A { b: B, s: Secret[String] }\nstruct B { a: Option[A] }\nfn first() -> Option[A] with Env = None\nfn second() -> Option[B] with Env = None\npub fn main() with Env {\n  let x = first()\n  let y = second()\n}\n";
+        let typed = crate::check(src).unwrap();
+        assert_eq!(super::calls(&typed).len(), 2);
     }
 }

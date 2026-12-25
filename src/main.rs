@@ -628,6 +628,8 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut options = ayu::runtime::BenchOptions::default();
             let (mut save, mut compare) = (None, None);
+            // `--selfhost`: the benches built by the compiler written in Ayu.
+            let mut selfhost = false;
             let mut rest = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
@@ -652,6 +654,7 @@ fn real_main() -> Result<()> {
                     }
                     "--save" => save = Some(value("--save", "a directory")?),
                     "--compare" => compare = Some(value("--compare", "a directory")?),
+                    "--selfhost" => selfhost = true,
                     _ => rest.push(a.as_str()),
                 }
             }
@@ -665,8 +668,17 @@ fn real_main() -> Result<()> {
                     "--save keeps this module and --compare measures against a saved one: give one of them"
                 );
             }
-            let typed = load_to_compile(input, ayu::Mode::Bench)?;
-            let wasm = ayu::generate_benches(&typed);
+            // (With --selfhost, this compiler's check of the program is
+            // made only for a trace, below.)
+            let typed = if selfhost {
+                None
+            } else {
+                Some(load_to_compile(input, ayu::Mode::Bench)?)
+            };
+            let wasm = match &typed {
+                Some(typed) => ayu::generate_benches(typed),
+                None => build_selfhost_benches(input, false)?,
+            };
             if ayu::runtime::bench_names(&wasm).is_empty() {
                 bail!("{input} has no `bench \"name\" {{ ... }}` block");
             }
@@ -703,7 +715,10 @@ fn real_main() -> Result<()> {
                 export_bench_metrics(&url, Path::new(input), &results);
             }
             if let Some(url) = ayu::trace::otlp_endpoint() {
-                let traced = ayu::generate(&typed);
+                let traced = match &typed {
+                    Some(typed) => ayu::generate(typed),
+                    None => build_selfhost_benches(input, true)?,
+                };
                 export_bench_trace(&url, Path::new(input), &traced, &results, options.hash_seed);
             }
             if json {
@@ -2474,6 +2489,19 @@ fn build_selfhost(input: &str, trace: bool, proved: Option<&Path>) -> Result<Vec
     let (ends, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
     let wasm = ayu::selfhost::module_of(printed).map_err(|e| selfhost_error(input, e))?;
     selfhost_limits(input, ends, wasm)
+}
+
+/// `ayu bench --selfhost`: the benches of `input` built by the compiler
+/// written in Ayu, as [`ayu::generate_benches`] builds them here, or with
+/// trace points (`trace`) for a trace of one round, as [`ayu::generate`].
+fn build_selfhost_benches(input: &str, trace: bool) -> Result<Vec<u8>> {
+    let mut flags = vec!["--ends", "--benches"];
+    if trace {
+        flags.push("--trace");
+    }
+    let printed = run_selfhost(input, &flags)?;
+    let (_, printed) = ayu::selfhost::ends_of(&printed).map_err(|e| selfhost_error(input, e))?;
+    ayu::selfhost::module_of(printed).map_err(|e| selfhost_error(input, e))
 }
 
 /// `ayu test --selfhost`: the tests of `path` (a program or a package)

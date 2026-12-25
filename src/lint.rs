@@ -866,7 +866,7 @@ impl Cx<'_> {
                             let written = match held(value).map(|x| &x.kind) {
                                 Some(TExprKind::Str(s)) => !s.is_empty(),
                                 Some(TExprKind::ArrayOp(ArrayOp::FromString, s, _)) => {
-                                    s.first().and_then(&held).is_some_and(text)
+                                    s.first().and_then(held).is_some_and(text)
                                 }
                                 _ => false,
                             };
@@ -887,7 +887,7 @@ impl Cx<'_> {
                                 return;
                             };
                             let empty = name_of(key) == Some("Secret.new")
-                                && match made.first().and_then(&held).map(|x| &x.kind) {
+                                && match made.first().and_then(held).map(|x| &x.kind) {
                                     Some(TExprKind::ArrayOp(ArrayOp::New, _, _)) => true,
                                     Some(TExprKind::ArrayOp(ArrayOp::FromString, s, _)) => {
                                         matches!(s.first().map(|x| &x.kind), Some(TExprKind::Str(s)) if s.is_empty())

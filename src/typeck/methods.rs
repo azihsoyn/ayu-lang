@@ -1049,58 +1049,6 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every network builtin called on a value is in the table, and the
-    /// table's network methods are builtins.
-    #[test]
-    fn network_methods_are_builtins() {
-        for b in Builtin::ALL {
-            let on = match b.receiver() {
-                Some(Types::LISTENER) => R::Listener,
-                Some(Types::CONN) => R::Conn,
-                _ => continue,
-            };
-            assert!(
-                METHODS
-                    .iter()
-                    .any(|m| m.on == on && m.name == b.source_name() && m.op == Op::Net),
-                "{b:?} is not in METHODS"
-            );
-        }
-        for m in METHODS.iter().filter(|m| m.op == Op::Net) {
-            let ty = if m.on == R::Listener {
-                Types::LISTENER
-            } else {
-                Types::CONN
-            };
-            assert!(
-                Builtin::ALL
-                    .into_iter()
-                    .any(|b| b.receiver() == Some(ty) && b.source_name() == m.name),
-                "{} is not a builtin",
-                m.name
-            );
-        }
-    }
-
-    /// Only public methods are shown, and they are shown with parentheses.
-    #[test]
-    fn shown_methods_are_public() {
-        for m in METHODS {
-            assert_eq!(
-                m.access == Access::Public,
-                !m.shown.is_empty(),
-                "{}",
-                m.name
-            );
-            assert!(m.shown.is_empty() || m.shown.ends_with(')'), "{}", m.shown);
-        }
-    }
-}
-
 /// A method that values of a type have: for `ayu lsp`'s completion, the
 /// prelude's reference, and the error that lists a type's methods.
 #[derive(Debug, Clone, PartialEq)]
@@ -1249,5 +1197,57 @@ pub(crate) fn hidden_to(decl: &FnDecl) -> Option<String> {
         Some("prelude".to_string())
     } else {
         Some(decl.package.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every network builtin called on a value is in the table, and the
+    /// table's network methods are builtins.
+    #[test]
+    fn network_methods_are_builtins() {
+        for b in Builtin::ALL {
+            let on = match b.receiver() {
+                Some(Types::LISTENER) => R::Listener,
+                Some(Types::CONN) => R::Conn,
+                _ => continue,
+            };
+            assert!(
+                METHODS
+                    .iter()
+                    .any(|m| m.on == on && m.name == b.source_name() && m.op == Op::Net),
+                "{b:?} is not in METHODS"
+            );
+        }
+        for m in METHODS.iter().filter(|m| m.op == Op::Net) {
+            let ty = if m.on == R::Listener {
+                Types::LISTENER
+            } else {
+                Types::CONN
+            };
+            assert!(
+                Builtin::ALL
+                    .into_iter()
+                    .any(|b| b.receiver() == Some(ty) && b.source_name() == m.name),
+                "{} is not a builtin",
+                m.name
+            );
+        }
+    }
+
+    /// Only public methods are shown, and they are shown with parentheses.
+    #[test]
+    fn shown_methods_are_public() {
+        for m in METHODS {
+            assert_eq!(
+                m.access == Access::Public,
+                !m.shown.is_empty(),
+                "{}",
+                m.name
+            );
+            assert!(m.shown.is_empty() || m.shown.ends_with(')'), "{}", m.shown);
+        }
     }
 }

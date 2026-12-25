@@ -64,6 +64,32 @@ fn only_field(fields: List[(typeck.TPat, typeck.Ty)], y: Int) -> Option[Int] {
   found
 }
 
+// Puts a field matched on (`match e.kind { ... }`) in a variable first:
+// `{ t = e.kind; match t { ... } }`, so that `borrow` can borrow the field,
+// and the parts the arms bind with it, when `e` is borrowed.
+fn match_fields(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  let (now, x) = ir.rewrite(e, locals, match_fields)
+  match x.kind {
+    ir.EMatch(scrut, local, arms, reuse) if is_field_of_local(scrut) => {
+      let t = now.len()
+      let set = ir.Expr { id: 0, kind: ir.ESet(t, scrut), ty: typeck.TyUnit, span: x.span }
+      let read = ir.Expr { id: 0, kind: ir.ELocal(t), ty: scrut.ty, span: scrut.span }
+      let m = with_kind(x, ir.EMatch(read, local, arms, reuse))
+      (now.push(scrut.ty), ir.Expr { id: 0, kind: ir.EBlock(Cons(set, Nil), Some(m)), ty: x.ty, span: x.span })
+    },
+    _ => (now, x),
+  }
+}
+
+// Whether `e` is a field of a variable, or a field of one, and so on.
+fn is_field_of_local(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELoad(x, _, false) => match x.kind {
+    ir.ELocal(_) => true,
+    _ => is_field_of_local(x),
+  },
+  _ => false,
+}
+
 // ---------------------------------------------------------------- operands
 
 // The operands of `e`, in the order they run, where some of them may have to

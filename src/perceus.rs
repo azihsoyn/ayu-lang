@@ -141,6 +141,60 @@ fn read_fields(e: &mut TExpr) {
     };
 }
 
+/// Puts a field matched on (`match e.kind { ... }`) in a variable first:
+/// `{ t = e.kind; match t { ... } }`. Then, when `e` is borrowed, [`borrow`]
+/// can borrow the field too, as it does any variable assigned from a
+/// borrowed one, and the parts the arms bind with it: the match reads them
+/// without a reference, where it added one to the field and to each part
+/// bound, and dropped the field again. (A tree walk that matches on each
+/// node's kind did that for every node.)
+fn match_fields(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32) {
+    for_each_child(e, &mut |c| match_fields(c, new_local));
+    let TExprKind::Match { scrut, .. } = &e.kind else {
+        return;
+    };
+    let mut root = &**scrut;
+    while let TExprKind::Load {
+        obj, take: false, ..
+    } = &root.kind
+    {
+        root = obj;
+    }
+    if !matches!(scrut.kind, TExprKind::Load { .. }) || !matches!(root.kind, TExprKind::Local(_)) {
+        return;
+    }
+    let (ty, span) = (e.ty, e.span);
+    let unit = TExpr {
+        kind: TExprKind::Unit,
+        ty: Types::UNIT,
+        span,
+    };
+    let mut m = std::mem::replace(e, unit);
+    let TExprKind::Match { scrut, .. } = &mut m.kind else {
+        unreachable!("a match")
+    };
+    let (fty, fspan) = (scrut.ty, scrut.span);
+    let t = new_local(fty);
+    let field = std::mem::replace(
+        &mut **scrut,
+        TExpr {
+            kind: TExprKind::Local(t),
+            ty: fty,
+            span: fspan,
+        },
+    );
+    let set = TExpr {
+        kind: TExprKind::SetLocal(t, Box::new(field)),
+        ty: Types::UNIT,
+        span,
+    };
+    *e = TExpr {
+        kind: TExprKind::Block(vec![set], Some(Box::new(m))),
+        ty,
+        span,
+    };
+}
+
 /// Borrows what can be borrowed, then turns last uses into moves, in every
 /// function of the program.
 pub fn optimize(prog: &mut TProgram) {
@@ -150,6 +204,13 @@ pub fn optimize(prog: &mut TProgram) {
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
             read_fields(c);
         }
+        let first = f.params.len() as u32;
+        let locals = &mut f.locals;
+        let mut new_local = |ty| {
+            locals.push(ty);
+            first + locals.len() as u32 - 1
+        };
+        match_fields(&mut f.body, &mut new_local);
     }
     borrow(prog);
     if prog.regions {

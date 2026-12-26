@@ -78,6 +78,10 @@ fn exports_of(p: ir.Program, f: ir.Fn, at: Int) -> List[(String, wasm.Exported)]
 fn case_lines(p: ir.Program, fs: Array[ir.Fn]) -> String = fs.map(fn(f: ir.Fn) -> String { case_line(p, f).unwrap_or("") }).join("")
 
 fn case_line(p: ir.Program, f: ir.Fn) -> Option[String] {
+  // (A closure in it is no case of its own.)
+  if f.closure {
+    return None
+  }
   let m = mark_of(p, f)?
   if m.kind != "case" {
     return None

@@ -1324,7 +1324,6 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         str_base,
         why: None,
         unboxed: &unboxed,
-        inline: &inline,
         ub_blocks,
         all_owners: &all_owners,
         chan_ub,
@@ -7301,8 +7300,6 @@ struct Ctx<'a> {
     marks: Option<&'a crate::lines::Marks>,
     /// Which functions return without the cell (see [`unboxed_variants`]).
     unboxed: &'a [bool],
-    /// Which functions are expanded where they are called (see [`inlinable`]).
-    inline: &'a [bool],
     /// Whether the function being emitted is one of them.
     ret_unboxed: bool,
     /// The types of blocks that give a tag and 0, 1 or 2 fields.

@@ -8,7 +8,7 @@
 //! another size with the marks, by 28 bytes at most. No other code has a `nop`.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use wasm_encoder::InstructionSink;
 
@@ -16,6 +16,14 @@ pub const SECTION: &str = "ayu:lines";
 
 /// What the compiler could not leave out, by line (see [`Remark`]).
 pub const REMARKS: &str = "ayu:remarks";
+
+/// Why each check that is made could not be left out: what the range
+/// analysis found its operands may be (see [`Lines::why`]).
+pub const WHY: &str = "ayu:why";
+
+/// What the operands of a check's operation may be, each `(lo, hi)`, as
+/// [`crate::range::Ranges::operands`] gives them.
+pub type Operands = Vec<(i64, i64)>;
 
 /// Something a line costs each time it runs, or no longer does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -55,6 +63,8 @@ pub struct Marks {
     prelude: Cell<bool>,
     /// By the number of the line.
     remarks: RefCell<BTreeSet<(u32, Remark)>>,
+    /// By the check's site, the hull of its operands where it is made.
+    whys: RefCell<BTreeMap<u32, Operands>>,
     /// Whether remarks are left out (see [`Marks::unsaid`]).
     quiet: Cell<bool>,
 }
@@ -123,6 +133,42 @@ impl Marks {
         }
     }
 
+    /// Notes that the check of `site` is made where its operation's
+    /// operands are in `operands`. A site made in more than one place (a
+    /// generic function's instances, a call expanded in place) has the
+    /// hull of them all.
+    pub fn why(&self, site: u32, operands: Operands) {
+        if self.at.get() == 0 || self.quiet.get() {
+            return;
+        }
+        let mut whys = self.whys.borrow_mut();
+        match whys.get_mut(&site) {
+            Some(old) if old.len() == operands.len() => {
+                for (o, n) in old.iter_mut().zip(&operands) {
+                    *o = (o.0.min(n.0), o.1.max(n.1));
+                }
+            }
+            Some(_) => {}
+            None => {
+                whys.insert(site, operands);
+            }
+        }
+    }
+
+    /// A line for each site [`Marks::why`] was told of: the site, then
+    /// each operand's `lo` and `hi`.
+    pub fn whys(&self) -> Vec<u8> {
+        let mut out = String::new();
+        for (site, operands) in self.whys.borrow().iter() {
+            out += &site.to_string();
+            for (lo, hi) in operands {
+                out += &format!("\t{lo}\t{hi}");
+            }
+            out += "\n";
+        }
+        out.into_bytes()
+    }
+
     /// Runs `write`, of whose code no remark is made.
     pub fn unsaid(&self, write: impl FnOnce()) {
         let before = self.quiet.replace(true);
@@ -161,6 +207,7 @@ pub struct Lines {
     starts: Vec<(u32, u32)>,
     lines: Vec<(Line, u32)>,
     remarks: Vec<(u32, Remark)>,
+    whys: HashMap<u32, Operands>,
 }
 
 impl Lines {
@@ -168,6 +215,7 @@ impl Lines {
         let mut starts = Vec::new();
         let mut lines = None;
         let mut remarks = Vec::new();
+        let mut whys = HashMap::new();
         for payload in wasmparser::Parser::new(0).parse_all(wasm) {
             match payload.ok()? {
                 wasmparser::Payload::CodeSectionEntry(body) => {
@@ -204,6 +252,17 @@ impl Lines {
                         remarks.push((at.parse().ok()?, remark));
                     }
                 }
+                wasmparser::Payload::CustomSection(c) if c.name() == WHY => {
+                    for l in std::str::from_utf8(c.data()).ok()?.lines() {
+                        let mut f = l.split('\t').map(|n| n.parse::<i64>().ok());
+                        let site = u32::try_from(f.next()??).ok()?;
+                        let mut operands = Vec::new();
+                        while let Some(lo) = f.next() {
+                            operands.push((lo?, f.next()??));
+                        }
+                        whys.insert(site, operands);
+                    }
+                }
                 _ => {}
             }
         }
@@ -211,6 +270,7 @@ impl Lines {
             starts,
             lines: lines?,
             remarks,
+            whys,
         })
     }
 
@@ -218,6 +278,13 @@ impl Lines {
     /// expanded in, the innermost first.
     pub fn remarks(&self) -> impl Iterator<Item = (Vec<Line>, Remark)> + '_ {
         self.remarks.iter().map(|(id, r)| (self.of(*id), *r))
+    }
+
+    /// What the range analysis found the operands of the operation checked
+    /// at `site` may be, where the check is made: why it is (see
+    /// [`crate::range::Ranges::operands`]).
+    pub fn why(&self, site: u32) -> Option<&[(i64, i64)]> {
+        self.whys.get(&site).map(|o| o.as_slice())
     }
 
     /// The lines of the instruction at `offset` in the module: its own, then

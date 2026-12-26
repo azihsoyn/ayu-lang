@@ -82,6 +82,9 @@ struct Known {
     passed: HashMap<usize, Vec<Iv>>,
     /// Which arms of an `if` are reached: the first, the second.
     arms: HashMap<usize, (bool, bool)>,
+    /// The intervals of the operands of each operation followed, for
+    /// saying why a check is left in (see [`Ranges::operands`]).
+    seen: HashMap<usize, Vec<Iv>>,
 }
 
 /// What cannot happen at one operation.
@@ -144,17 +147,23 @@ impl Ranges {
             }
         }
         let mut proved = HashMap::new();
+        let mut seen = HashMap::new();
         for f in found.into_iter().flatten() {
             proved.extend(f.proved);
+            seen.extend(f.seen);
         }
         // What was proved knowing the arguments each function is given is
         // true as well: an operation is safe when either pass shows it.
-        let (more, passed, arms) = given(types, funcs, live, checked, &returns, &fills);
+        let (more, passed, arms, more_seen) = given(types, funcs, live, checked, &returns, &fills);
         for (at, p) in more {
             let q = proved.entry(at).or_insert(p);
             q.overflow |= p.overflow;
             q.zero |= p.zero;
             q.unsigned |= p.unsigned;
+        }
+        // Both passes' intervals hold, so where an operand is does too.
+        for (at, ivs) in more_seen {
+            narrow_seen(&mut seen, at, ivs);
         }
         Ranges {
             all: Rc::new(Everywhere {
@@ -162,6 +171,7 @@ impl Ranges {
                     proved,
                     passed,
                     arms,
+                    seen,
                 },
                 returns,
                 fills,
@@ -199,6 +209,7 @@ impl Ranges {
                     proved: found.proved,
                     passed: found.passed,
                     arms: found.arms,
+                    seen: found.seen,
                 }
             }
             None => Known::default(),
@@ -262,6 +273,42 @@ impl Ranges {
     /// constant (no correction for a negative dividend).
     pub fn unsigned_division(&self, e: &TExpr) -> bool {
         self.proof(e, |p| p.unsigned)
+    }
+
+    /// What the analysis found its operands may be, where `e` runs: of an
+    /// `Int` `+`, `-`, `*`, `/` or `%` its two operands, of a unary `-` its
+    /// one, of a shift the shifted value and the amount, and of an
+    /// element's read or `set` the array's length and the index, each as
+    /// `(lo, hi)`. `None` for an operation it did not follow (in code it
+    /// found is not reached, or in a function too big for it).
+    pub fn operands(&self, e: &TExpr) -> Option<Vec<(i64, i64)>> {
+        let mut seen: HashMap<usize, Vec<Iv>> = HashMap::new();
+        for k in [&self.all.known, &self.here] {
+            if let Some(ivs) = k.seen.get(&addr(e)) {
+                narrow_seen(&mut seen, addr(e), ivs.clone());
+            }
+        }
+        let ivs = seen.remove(&addr(e))?;
+        Some(ivs.iter().map(|iv| (iv.lo, iv.hi)).collect())
+    }
+}
+
+/// Notes that the operands of the operation at `at` are in `ivs` as well as
+/// in what `seen` has for it: in both, as both are true.
+fn narrow_seen(seen: &mut HashMap<usize, Vec<Iv>>, at: usize, ivs: Vec<Iv>) {
+    match seen.get_mut(&at) {
+        Some(old) if old.len() == ivs.len() => {
+            for (o, n) in old.iter_mut().zip(&ivs) {
+                // Two passes may disagree only on code one of them did not
+                // reach; then the other's is the one to say.
+                if let Some(m) = o.meet(*n) {
+                    *o = m;
+                }
+            }
+        }
+        _ => {
+            seen.insert(at, ivs);
+        }
     }
 }
 
@@ -372,13 +419,14 @@ fn given(
         }
         found[i] = Some(out);
     }
-    let (mut proved, mut passed, mut arms) = Given::default();
+    let (mut proved, mut passed, mut arms, mut seen) = Given::default();
     for f in found.into_iter().flatten() {
         proved.extend(f.proved);
         passed.extend(f.passed);
         arms.extend(f.arms);
+        seen.extend(f.seen);
     }
-    (proved, passed, arms)
+    (proved, passed, arms, seen)
 }
 
 /// The findings of [`given`], as [`Known`] has them.
@@ -386,6 +434,7 @@ type Given = (
     HashMap<usize, Proof>,
     HashMap<usize, Vec<Iv>>,
     HashMap<usize, (bool, bool)>,
+    HashMap<usize, Vec<Iv>>,
 );
 
 /// Whether `c` only compares `Int` variables and literals.
@@ -778,6 +827,8 @@ struct Analysis<'p> {
     /// are still growing.
     record: bool,
     proved: HashMap<usize, Proof>,
+    /// See [`Known::seen`].
+    seen: HashMap<usize, Vec<Iv>>,
     /// Each enclosing loop's states at its `break`s and `continue`s.
     loops: Vec<(State, State)>,
     /// The locals each expression writes, as they are asked for.
@@ -793,6 +844,8 @@ const RETURN_ROUNDS: usize = 3;
 /// What following a function found.
 struct Found {
     proved: HashMap<usize, Proof>,
+    /// See [`Known::seen`].
+    seen: HashMap<usize, Vec<Iv>>,
     returned: Iv,
     /// The functions it calls whose interval it read.
     calls: HashSet<usize>,
@@ -893,6 +946,7 @@ impl<'p> Analysis<'p> {
             checked,
             record: true,
             proved: HashMap::new(),
+            seen: HashMap::new(),
             loops: Vec::new(),
             writes: HashMap::new(),
             steps: 0,
@@ -919,6 +973,7 @@ impl<'p> Analysis<'p> {
         if a.steps > STEPS {
             return Found {
                 proved: HashMap::new(),
+                seen: HashMap::new(),
                 returned: TOP,
                 calls: a.calls,
                 passed: HashMap::new(),
@@ -934,6 +989,7 @@ impl<'p> Analysis<'p> {
             };
         Found {
             proved: a.proved,
+            seen: a.seen,
             returned,
             calls: a.calls,
             passed: a.passed,
@@ -962,6 +1018,24 @@ impl<'p> Analysis<'p> {
         p.overflow &= overflow;
         p.zero &= zero;
         p.unsigned &= unsigned;
+    }
+
+    /// Notes that the operands of `e` are in `ivs` in this pass: with what
+    /// other passes found, in the hull of them all.
+    fn saw(&mut self, e: &TExpr, ivs: &[Iv]) {
+        if !self.record || ivs.iter().any(|iv| iv.lo > iv.hi) {
+            return;
+        }
+        match self.seen.get_mut(&addr(e)) {
+            Some(old) => {
+                for (o, n) in old.iter_mut().zip(ivs) {
+                    *o = o.hull(*n);
+                }
+            }
+            None => {
+                self.seen.insert(addr(e), ivs.to_vec());
+            }
+        }
     }
 
     fn tracked(&self, l: u32) -> bool {
@@ -1030,6 +1104,7 @@ impl<'p> Analysis<'p> {
                 }
                 let o = negation(a);
                 self.found(e, o.no_overflow, true);
+                self.saw(e, &[a]);
                 self.result(self.checked_value(e, &o), st)
             }
             TExprKind::Unary(_, x) => {
@@ -1244,6 +1319,7 @@ impl<'p> Analysis<'p> {
                     TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Set(_), ..) => {
                         let n = len(ivs[0]);
                         self.found(e, n != TOP && ivs[1].lo >= 0 && ivs[1].hi < n.lo, true);
+                        self.saw(e, &[n.meet(LENGTH).unwrap_or(LENGTH), ivs[1]]);
                         if matches!(e.kind, TExprKind::ArrayOp(ArrayOp::Set(_), ..)) {
                             n
                         } else {
@@ -1264,6 +1340,7 @@ impl<'p> Analysis<'p> {
                         // A shift by an amount that cannot be outside 0 to
                         // 63 needs no check; past one that has, it is not.
                         self.found(e, ivs[1].lo >= 0 && ivs[1].hi <= 63, true);
+                        self.saw(e, &ivs[..2]);
                         match ivs[1].meet(SHIFT) {
                             Some(n) => shifted(*op, ivs[0], n),
                             None => TOP,
@@ -1387,6 +1464,7 @@ impl<'p> Analysis<'p> {
         };
         let unsigned = matches!(op, BinOp::Div | BinOp::Rem) && a.lo >= 0 && b.lo >= 1;
         self.found_unsigned(e, o.no_overflow, o.nonzero, unsigned);
+        self.saw(e, &[a, b]);
         // `MIN / -1` with no check traps in Wasm, and `MIN % -1` is 0.
         let value = match op {
             BinOp::Div | BinOp::Rem => o.value,

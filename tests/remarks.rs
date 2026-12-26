@@ -240,7 +240,7 @@ fn the_command_prints_the_programs_lines() {
     let (file, plain) = (file.to_str().unwrap(), plain.to_str().unwrap());
     let (ok, said) = ayu(&["check", "--costs", file]);
     assert!(ok, "{said}");
-    let want = "main.ayu:5  let ys = xs.set(i, 1)\n    checked each time: 0 <= index < len()\n    copies the whole array: it is still used after\n";
+    let want = "main.ayu:5  let ys = xs.set(i, 1)\n    checked each time: 0 <= index < len()\n      why: the index is 2, the array may be of any length: nothing before it says the index is below the length\n    copies the whole array: it is still used after\n";
     assert!(said.contains(want), "{said}");
     assert!(
         said.contains("    a loop: the last call of itself takes no stack\n"),
@@ -255,4 +255,57 @@ fn the_command_prints_the_programs_lines() {
         "{said}"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Under a check that the range analysis could not prove, what it found the
+/// operands may be, which a condition before it would have to narrow.
+const WHY: &str = r#"pub fn first(xs: Array[Int], i: Int) -> Int = xs.at(i)
+
+pub fn get(xs: Array[Int], i: Int) -> Int = if i >= 0 { xs.at(i) } else { 0 }
+
+pub fn twice(n: Int) -> Int = n * 2
+
+pub fn small(n: Int) -> Int = if n < 100 { n * 3 } else { 0 }
+
+pub fn half(n: Int, d: Int) -> Int = if d > 0 { n / d } else { n.shift_left(d) }
+
+pub fn sum(xs: Array[Int]) -> Int {
+  var s = 0
+  for i in 0..xs.len() {
+    s = s + xs.at(i)
+  }
+  s
+}
+
+pub fn neg(n: Int) -> Int = if n <= 0 { -n } else { 0 }
+
+pub fn main() with Stdio {
+  let xs = [1, 2, 3]
+  print("${first(xs, 0)} ${get(xs, 1)} ${twice(2)} ${small(3)} ${half(4, 2)} ${sum(xs)} ${neg(-1)}")
+}
+"#;
+
+#[test]
+fn a_check_left_in_says_why() {
+    let dir = std::env::temp_dir().join(format!("ayu-why-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, WHY).unwrap();
+    let (ok, said) = ayu(&["check", "--costs", file.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(ok, "{said}");
+    for want in [
+        "main.ayu:1  pub fn first(xs: Array[Int], i: Int) -> Int = xs.at(i)\n    checked each time: 0 <= index < len()\n      why: the index may be anything, the array may be of any length: nothing before it says the index is not negative\n",
+        "      why: the index is at least 0, the array may be of any length: nothing before it says the index is below the length\n",
+        "    checked each time: `*` may overflow\n      why: the left operand may be anything, the right is 2\n",
+        "      why: the left operand is at most 99, the right is 3\n",
+        // A positive divisor cannot be 0, nor give `MIN / -1`.
+        "main.ayu:9  pub fn half(n: Int, d: Int) -> Int = if d > 0 { n / d } else { n.shift_left(d) }\n    checked each time: the shift may be outside 0 to 63\n      why: the amount is at most 0\n",
+        "main.ayu:14  s = s + xs.at(i)\n    checked each time: `+` may overflow\n      why: the left operand may be anything, the right may be anything\n",
+        "    checked each time: `-` may overflow\n      why: the operand is at most 0\n",
+    ] {
+        assert!(said.contains(want), "{want}\nnot in:\n{said}");
+    }
+    // The loop's read needs no check, and so has no why.
+    assert_eq!(said.matches("why:").count(), 7, "{said}");
 }

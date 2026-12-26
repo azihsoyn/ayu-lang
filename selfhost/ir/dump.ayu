@@ -41,6 +41,7 @@ fn dump(p: Program, e: Expr) -> String {
     ECaseRun(i, j, x) => ("case_run", " ${i} ${j}${opt(x)}"),
     ECaseValue => ("case_value", ""),
     EBench(op, xs) => ("bench", " ${op}${all(xs)}"),
+    EMock(op, k, xs) => ("mock", " ${op} ${k}${all(xs)}"),
     EStr(t) => ("str", " ${typeck.one_line(t)}"),
     ELocal(i) => ("local", " ${i}"),
     EMove(i) => ("move", " ${i}"),

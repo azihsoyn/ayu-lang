@@ -64,7 +64,7 @@ fn with_web(st: St, web: Web) -> St =
 
 // `fx` where `match` has taken `taken` out of a value.
 fn taking(fx: Fx, taken: List[Taken]) -> Fx =
-  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance, mock_real: fx.mock_real }
 
 fn depth(st: St) -> Int = st.cx.outer.len()
 

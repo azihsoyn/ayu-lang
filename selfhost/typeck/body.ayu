@@ -74,6 +74,9 @@ pub enum TKind {
   XCaseValue
   // What `measure` asks of the host: "Start", "Keep" or "Stop".
   XBench(String, List[TExpr])
+  // A mock's slot (`mock.ayu`): "Set" it, "Get" its closure, or ask
+  // whether it "IsSet".
+  XMock(String, Int, List[TExpr])
   // The value, the local it is kept in, and the arms.
   XMatch(TExpr, Int, List[TArm])
   // The closure of that number, the local it is kept in, and the variables
@@ -126,6 +129,9 @@ struct Fx {
   in_prelude: Bool
   // Set where a generic function is checked with the types of a call.
   instance: Option[Instance]
+  // In a `mock`'s replacement: the function it replaces, which a call
+  // there calls for real (`mock.ayu`).
+  mock_real: Option[Int]
 }
 
 struct Local {
@@ -1007,6 +1013,9 @@ fn named_call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: O
     Some(v) => return call_value(fx, looked, TExpr { kind: XLocal(v.index), ty: v.ty, span: s }, name, args, s),
     None => {},
   }
+  if name == "mock" && find_fn(fx, name).is_none() {
+    return mock_call(fx, looked, args, s)
+  }
   let fi = match find_fn(fx, name) {
     Some(fi) => fi,
     None => return host_call(fx, st, name, args, s),
@@ -1428,13 +1437,16 @@ fn secret_hint(fx: Fx, t: Ty) -> Option[String] = match t {
 
 // The function of signature `sig`: the types of its locals, the parameters
 // first, what its type variables are, and its body.
-fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, instance: Option[Instance]) -> Result[Checked, Stop] {
+fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, fi: Int, declared: FnSig, instance: Option[Instance]) -> Result[Checked, Stop] {
   let d = declared.decl
+  // A function a test mocks has `mock_guard`'s body; its own is the real
+  // one's, the instance of one type argument.
+  let guard = if instance.is_none() { g.mocks.get(fi) } else { None }
   let sig = match instance {
     Some(i) => sig_in(declared, i.targs),
     None => declared,
   }
-  let fx = Fx { g: g, sig: sig, ret: sig.ret, rets: Nil, taken: Nil, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from, in_prelude: in_prelude, instance: instance }
+  let fx = Fx { g: g, sig: sig, ret: sig.ret, rets: Nil, taken: Nil, within: None, in_contract: false, outside: None, origins: None, prelude_from: prelude_from, in_prelude: in_prelude, instance: instance, mock_real: None }
   var st = St { measured: false, named: Map.new(), origins: [], scopes: Cons(Map.new(), Nil), locals: [], loops: 0, vars: [], companions: Map.new(), bounded: [], templates: [], least: Map.new(), web: no_web(), cx: no_closure() }
   var types = sig.params
   for p in d.params {
@@ -1456,7 +1468,9 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, declared: FnSig, in
   if is_const(d) {
     constant_expr(fx, d.body)?
   }
-  let (checked, body) = if is_extern(d.body) {
+  let (checked, body) = if guard.is_some() {
+    mock_guard(fx, st, fi, guard.unwrap_or(0), d.body.span)
+  } else if is_extern(d.body) {
     check_extern(fx)?
     (st, TExpr { kind: XUnit, ty: sig.ret, span: d.body.span })
   } else {
@@ -1562,7 +1576,7 @@ pub fn dump_bodies(g: Globals, prelude_from: Int, all: Bool) -> String {
     match g.sigs.get(i) {
       Some(sig) => if (all || sig.decl.package == "") && !sig.decl.owner.map(fn(o: parser.Owner) -> Bool { o.required }).unwrap_or(false) {
         let at = "fn ${i}@${sig.decl.span.line}:${sig.decl.span.col}"
-        out = out.push(match check_fn(g, prelude_from, i >= prelude_from && !of_a_trait(sig), sig, None) {
+        out = out.push(match check_fn(g, prelude_from, i >= prelude_from && !of_a_trait(sig), i, sig, None) {
           Ok(c) => "${at} ${dump_checked(g, c)}",
           Err(Wrong(e)) => "${at} error ${e.span.line}:${e.span.col}: ${e.message}",
           Err(Todo(what)) => "${at} todo ${what}",
@@ -1600,6 +1614,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XCaseRun(i, j, x) => ("case_run", " ${i} ${j}${opt(x)}"),
     XCaseValue => ("case_value", ""),
     XBench(op, xs) => ("bench", " ${op}${all(xs)}"),
+    XMock(op, k, xs) => ("mock", " ${op} ${k}${all(xs)}"),
     XStr(t) => ("str", " ${one_line(t)}"),
     XLocal(i) => ("local", " ${i}"),
     XSet(i, x) => ("set", " ${i} ${dump(g, vars, x)}"),

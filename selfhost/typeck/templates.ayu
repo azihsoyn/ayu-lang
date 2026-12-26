@@ -544,7 +544,7 @@ fn deferred(fx: Fx, st: St, callee: Int, targs: List[Ty], s: parser.Span) -> St 
 fn has_bounds(sig: FnSig) -> Bool = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
 
 fn with_origins(fx: Fx, origins: Option[List[parser.Expr]]) -> Fx =
-  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: fx.taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+  Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: fx.taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance, mock_real: fx.mock_real }
 
 // Which type each literal makes, and that its holes fit it.
 fn check_templates(fx: Fx, st: St) -> Result[St, Stop] {

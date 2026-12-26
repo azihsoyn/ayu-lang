@@ -390,6 +390,15 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             children.extend(xs.iter().map(Some));
             ("bench", format!(" {op:?}"))
         }
+        TExprKind::Mock(op, xs) => {
+            children.extend(xs.iter().map(Some));
+            let (name, k) = match op {
+                MockOp::Set(k) => ("Set", k),
+                MockOp::Get(k) => ("Get", k),
+                MockOp::IsSet(k) => ("IsSet", k),
+            };
+            ("mock", format!(" {name} {k}"))
+        }
         TExprKind::Str(s) => {
             let s = s.replace('\\', "\\\\").replace('\n', "\\n");
             ("str", format!(" {}", s.replace('\r', "\\r")))

@@ -134,6 +134,8 @@ pub struct Globals {
   ways: Map[String, Array[ImplDef]]
   // The capabilities the program declares, as they are shown, by index.
   caps: Array[String]
+  // The functions a test mocks, each with its slot (`mock.ayu`).
+  mocks: Map[Int, Int]
 }
 
 // An impl of a trait: its type parameters, the type and the trait's
@@ -854,6 +856,7 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
     impls: Map.new(),
     ways: Map.new(),
     caps: caps,
+    mocks: Map.new(),
   }
   link_impls(g, p)
 }
@@ -1283,6 +1286,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     impls: impls,
     ways: ways,
     caps: g.caps,
+    mocks: g.mocks,
   })
 }
 

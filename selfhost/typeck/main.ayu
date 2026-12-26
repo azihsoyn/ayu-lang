@@ -151,7 +151,7 @@ fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: 
     Ok(items) => items,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
-  let g = declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?
+  let g = with_mocks(declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?, items, prelude_starts(items), testing)
   let listed = if leave_out { with_program(listed_for(g), proved) } else { none_listed() }
   let all = match link(g, prelude_starts(items), listed) {
     Ok(all) => all,
@@ -169,7 +169,7 @@ fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: 
   if !lacks_marks(items, at) {
     return Ok((g, if testing { all.map(compared) } else { all }))
   }
-  let again = declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?
+  let again = with_mocks(declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?, items, prelude_starts(items), testing)
   match link(again, prelude_starts(items), listed) {
     Ok(all) => Ok((again, if testing { all.map(compared) } else { all })),
     Err(s) => Err(stop_text(s)),

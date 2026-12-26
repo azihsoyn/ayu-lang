@@ -493,6 +493,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EDebug => c.global_get(cx.w.debug),
   ir.EHole(_) => fail(cx, c, e),
   ir.EBench(op, xs) => bench_part(cx, c, op, xs),
+  ir.EMock(op, k, xs) => mock_part(cx, c, op, k, xs, e.ty),
   ir.ECaseRun(_, i, value) => run_case(cx, c, i, value),
   // The case's own reference to the value that `run case` keeps.
   ir.ECaseValue => match case_cell(cx.w, e.ty) {

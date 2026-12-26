@@ -165,6 +165,10 @@ fn closure_requires(fx: Fx, st: St, w: Within, needed: List[Int], callee: String
     let all = effects_named(fx, union(allowed, missing))
     if w.written {
       wrong(s, "calling '${callee}' needs the capability ${more}, which this closure's header does not allow; change its clause to `with ${all}`")
+    } else if fx.mock_real.is_some() {
+      let n = fx.g.sigs.at(fx.mock_real.unwrap_or(0)).decl.name
+      let target = if n.starts_with(prefix()) { n.substring(prefix().len(), n.len()) } else { n }
+      wrong(s, "calling '${callee}' needs the capability ${more}, which '${target}' does not have: what replaces a function may do only what it may")
     } else {
       wrong(s, "calling '${callee}' needs the capability ${more}, which this closure's type does not allow; add `with ${all}` to the function type it is passed as")
     }
@@ -456,7 +460,7 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     let (after, _) = declare_local(inner, p.name, t, false, p.span)
     inner = after
   }
-  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, rets: Cons(fx.ret, fx.rets), taken: fx.taken, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance }
+  let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, rets: Cons(fx.ret, fx.rets), taken: fx.taken, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance, mock_real: fx.mock_real }
   let (checked, b) = expr(inside, inner, body)?
   let done = sends_checked(inside, expect(inside, checked, rty, b, body.span)?, rty)?
   let needs = match allowed {

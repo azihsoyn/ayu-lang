@@ -56,6 +56,8 @@ pub enum Node {
   ECaseRun(Int, Int, Option[Expr])
   ECaseValue
   EBench(String, List[Expr])
+  // A mock's slot: "Set", "Get" or "IsSet" (`typeck/mock.ayu`).
+  EMock(String, Int, List[Expr])
   // The value, the local it is kept in, the arms, and the local that keeps
   // the memory of a value no one else holds for a new one of its size.
   EMatch(Expr, Int, List[Arm], Option[Int])
@@ -233,6 +235,10 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
       let (a, ys) = each_of(xs, st, f)
       (a, EBench(op, ys))
     },
+    EMock(op, k, xs) => {
+      let (a, ys) = each_of(xs, st, f)
+      (a, EMock(op, k, ys))
+    },
     EMatch(x, tmp, arms, reuse) => {
       let (a, y) = f(st, x)
       var now = a
@@ -288,6 +294,7 @@ fn children[S](e: Expr, st: S, f: fn(S, Expr) -> S, deep: Bool) -> S = match e.k
   ESpawn(_, _, xs) => children_of(xs, st, f, deep),
   ETask(_, _, xs) => children_of(xs, st, f, deep),
   EBench(_, xs) => children_of(xs, st, f, deep),
+  EMock(_, _, xs) => children_of(xs, st, f, deep),
   EClosure(_, _, xs) => children_of(xs, st, f, deep),
   EBinary(_, l, r) => child(r, child(l, st, f, deep), f, deep),
   EWhile(c, body) => child(body, child(c, st, f, deep), f, deep),

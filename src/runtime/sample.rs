@@ -34,6 +34,11 @@ struct Buffer {
     code: Range<usize>,
     /// `MOST` samples of `DEPTH` offsets into the code, plus one; 0 is none.
     frames: Box<[AtomicUsize]>,
+    /// Each sample's return address of a function without a frame record
+    /// (see [`return_address`]), as an offset plus one; 0 if not in the
+    /// code. Whether the interrupted function is one is known only after
+    /// the run, so it is kept for every sample.
+    leaf: Box<[AtomicUsize]>,
     taken: AtomicUsize,
     /// Samples that found the thread outside the compiled code.
     outside: AtomicUsize,
@@ -71,29 +76,30 @@ impl Drop for Sampled {
     }
 }
 
-/// The interrupted instruction's address and the frame pointer.
+/// The interrupted instruction's address, the frame pointer, and the link
+/// register (aarch64) or the stack pointer (x86-64).
 ///
 /// # Safety
 ///
 /// `context` is what the kernel gave a handler installed with `SA_SIGINFO`.
-unsafe fn registers(context: *mut libc::c_void) -> (usize, usize) {
+unsafe fn registers(context: *mut libc::c_void) -> (usize, usize, usize) {
     let context = context.cast::<libc::ucontext_t>();
     // Safety: the caller's.
     unsafe {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
             let s = &(*(*context).uc_mcontext).__ss;
-            (s.__pc as usize, s.__fp as usize)
+            (s.__pc as usize, s.__fp as usize, s.__lr as usize)
         }
         #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
         {
             let s = &(*(*context).uc_mcontext).__ss;
-            (s.__rip as usize, s.__rbp as usize)
+            (s.__rip as usize, s.__rbp as usize, s.__rsp as usize)
         }
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         {
             let m = &(*context).uc_mcontext;
-            (m.pc as usize, m.regs[29] as usize)
+            (m.pc as usize, m.regs[29] as usize, m.regs[30] as usize)
         }
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         {
@@ -101,8 +107,32 @@ unsafe fn registers(context: *mut libc::c_void) -> (usize, usize) {
             (
                 r[libc::REG_RIP as usize] as usize,
                 r[libc::REG_RBP as usize] as usize,
+                r[libc::REG_RSP as usize] as usize,
             )
         }
+    }
+}
+
+/// Where a function that keeps no frame record (it calls nothing and uses
+/// no stack) returns to, from what [`registers`] gave as its third: the
+/// link register on aarch64, the top of the stack on x86-64. In any other
+/// function it may be something else, so it is used only for those.
+///
+/// # Safety
+///
+/// `register` is the third of [`registers`] of an interrupted thread.
+unsafe fn return_address(register: usize) -> usize {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if register == 0 || !register.is_multiple_of(align_of::<usize>()) {
+            return 0;
+        }
+        // Safety: the interrupted thread's stack pointer, in its stack.
+        unsafe { *(register as *const usize) }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        register
     }
 }
 
@@ -111,7 +141,7 @@ unsafe fn registers(context: *mut libc::c_void) -> (usize, usize) {
 extern "C" fn on_signal(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut libc::c_void) {
     let Some(b) = BUFFER.get() else { return };
     // Safety: the kernel's own argument.
-    let (mut pc, mut fp) = unsafe { registers(context) };
+    let (mut pc, mut fp, ra) = unsafe { registers(context) };
     if !b.code.contains(&pc) {
         // Waiting, or in the runtime: the host's code need not keep frame
         // pointers, so the line that called it is not looked for.
@@ -121,6 +151,11 @@ extern "C" fn on_signal(_: libc::c_int, _: *mut libc::siginfo_t, context: *mut l
     let n = b.taken.fetch_add(1, Ordering::Relaxed);
     if n >= MOST {
         return;
+    }
+    // Safety: `ra` is the interrupted thread's, as `return_address` needs.
+    let leaf = unsafe { return_address(ra) };
+    if b.code.contains(&leaf) {
+        b.leaf[n].store(leaf - b.code.start + 1, Ordering::Relaxed);
     }
     for k in 0..DEPTH {
         b.frames[n * DEPTH + k].store(pc - b.code.start + 1, Ordering::Relaxed);
@@ -182,17 +217,28 @@ pub fn run(
         .address_map()
         .map(Iterator::collect)
         .unwrap_or_default();
+    // Each function's offset, length, name, and whether it keeps no frame
+    // record.
     let mut functions: Vec<_> = module
         .functions()
-        .map(|f| (f.offset, f.len, f.name.unwrap_or_default()))
+        .map(|f| {
+            (
+                f.offset,
+                f.len,
+                f.name.unwrap_or_default(),
+                f.leaf_without_frame,
+            )
+        })
         .collect();
     functions.sort();
-    let frame = |at: usize| {
+    let function_at = |at: usize| {
         let i = functions.partition_point(|f| f.0 <= at);
-        let function = i
-            .checked_sub(1)
+        i.checked_sub(1)
             .map(|i| &functions[i])
-            .filter(|f| at < f.0 + f.1);
+            .filter(|f| at < f.0 + f.1)
+    };
+    let frame = |at: usize| {
+        let function = function_at(at);
         let name = function.map_or("?".to_string(), |f| f.2.clone());
         let offset = function.and_then(|f| wasm_offset(&map, f.0..f.0 + f.1, at));
         let lines = match (&lines, offset) {
@@ -203,7 +249,18 @@ pub fn run(
     };
     let stacks = addresses
         .iter()
-        .map(|s| {
+        .map(|(s, leaf)| {
+            // In a function without a frame record, the frame pointer is its
+            // caller's, so the walk went past the caller: it is put back from
+            // where the function returns to.
+            let mut s = s.clone();
+            let frameless = s
+                .first()
+                .and_then(|&at| function_at(at))
+                .is_some_and(|f| f.3);
+            if let (true, Some(back)) = (frameless, leaf) {
+                s.insert(1, back - 1);
+            }
             let calls = s.iter().map(|&at| frame(at));
             // The way in from the host is code of the engine's, not a call.
             calls.filter(|(name, _)| name != "?").collect()
@@ -230,17 +287,23 @@ fn wasm_offset(map: &[(usize, Option<u32>)], function: Range<usize>, at: usize) 
     before.or_else(|| map.get(next..end)?.iter().find_map(|m| m.1))
 }
 
+/// What a sample found: the offsets into the code of its calls, the
+/// innermost first, and where a function without a frame record would
+/// return to (see [`return_address`]), if that is in the code.
+type Stack = (Vec<usize>, Option<usize>);
+
 /// Runs `f`, its threads sampled each `every`, with compiled code at `code`:
-/// what it gave, the offsets into the code of each sample, how many were
-/// outside it, and how many were not kept.
+/// what it gave, each sample's [`Stack`], how many were outside the code,
+/// and how many were not kept.
 fn sampled<R>(
     code: Range<usize>,
     every: Duration,
     f: impl FnOnce() -> R,
-) -> (R, Vec<Vec<usize>>, usize, usize) {
+) -> (R, Vec<Stack>, usize, usize) {
     let b = BUFFER.get_or_init(|| Buffer {
         code,
         frames: (0..MOST * DEPTH).map(|_| AtomicUsize::new(0)).collect(),
+        leaf: (0..MOST).map(|_| AtomicUsize::new(0)).collect(),
         taken: AtomicUsize::new(0),
         outside: AtomicUsize::new(0),
     });
@@ -280,12 +343,14 @@ fn sampled<R>(
     let taken = b.taken.load(Ordering::Relaxed);
     let stacks = (0..taken.min(MOST))
         .map(|n| {
-            b.frames[n * DEPTH..(n + 1) * DEPTH]
+            let calls = b.frames[n * DEPTH..(n + 1) * DEPTH]
                 .iter()
                 .map(|a| a.load(Ordering::Relaxed))
                 .take_while(|&a| a != 0)
                 .map(|a| a - 1)
-                .collect()
+                .collect();
+            let leaf = b.leaf[n].load(Ordering::Relaxed).checked_sub(1);
+            (calls, leaf)
         })
         .collect();
     (

@@ -1,6 +1,7 @@
 //! What `ayu check --costs` prints (SPEC §12.7): what each line of a program
-//! still costs when it runs that the compiler could not leave out, and which
-//! functions that call themselves became loops.
+//! still costs when it runs that the compiler could not leave out, with why
+//! for a check the range analysis could not prove, and which functions that
+//! call themselves became loops.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -19,7 +20,7 @@ pub fn report(sources: &Sources, sites: &[Site], wasm: &[u8]) -> String {
         let Some(line) = at.first().filter(|l| sources.ours(l)) else {
             continue;
         };
-        let Some(says) = says(remark, sites) else {
+        let Some(says) = says(remark, sites, &lines) else {
             continue;
         };
         // A generic function is compiled for each of its types.
@@ -44,17 +45,17 @@ pub fn report(sources: &Sources, sites: &[Site], wasm: &[u8]) -> String {
 
 /// The remark in words, or `None` for what the program asks for itself (an
 /// `assert`, a hole).
-fn says(remark: Remark, sites: &[Site]) -> Option<String> {
-    let site = match remark {
+fn says(remark: Remark, sites: &[Site], lines: &Lines) -> Option<String> {
+    let (id, site) = match remark {
         Remark::Copy => {
             return Some("copies the whole array: it is still used after".into());
         }
         Remark::Loop => {
             return Some("a loop: the last call of itself takes no stack".into());
         }
-        Remark::Check(site) => sites.get((site as usize).checked_sub(1)?)?,
+        Remark::Check(id) => (id, sites.get((id as usize).checked_sub(1)?)?),
     };
-    match site.kind {
+    let said = match site.kind {
         SiteKind::Requires | SiteKind::Ensures | SiteKind::Invariant | SiteKind::Decreases => {
             Some(format!("checked each time: {}", site.text))
         }
@@ -62,5 +63,59 @@ fn says(remark: Remark, sites: &[Site]) -> Option<String> {
         SiteKind::Divide => Some("checked each time: the divisor may be 0".into()),
         SiteKind::Shift => Some("checked each time: the shift may be outside 0 to 63".into()),
         _ => None,
+    }?;
+    Some(match lines.why(id).and_then(|o| why(site.kind, o)) {
+        Some(why) => format!("{said}\n      {why}"),
+        None => said,
+    })
+}
+
+/// Why the check of an operation of `kind` is made, from what the range
+/// analysis found its operands may be: of a bounds check (a `Requires` of
+/// `at` or `set`) the array's length and the index, of an `Int` operation
+/// its operands.
+fn why(kind: SiteKind, operands: &[(i64, i64)]) -> Option<String> {
+    let said = match (kind, operands) {
+        (SiteKind::Requires, &[len, index]) => {
+            let missing = if index.0 < 0 {
+                "nothing before it says the index is not negative"
+            } else {
+                "nothing before it says the index is below the length"
+            };
+            format!(
+                "the index {}, the array {}: {missing}",
+                values(index),
+                length(len)
+            )
+        }
+        (SiteKind::Overflow, &[x]) => format!("the operand {}", values(x)),
+        (SiteKind::Overflow, &[l, r]) => {
+            format!("the left operand {}, the right {}", values(l), values(r))
+        }
+        (SiteKind::Divide, &[_, r]) => format!("the divisor {}", values(r)),
+        (SiteKind::Shift, &[_, n]) => format!("the amount {}", values(n)),
+        _ => return None,
+    };
+    Some(format!("why: {said}"))
+}
+
+/// What an `Int` in `lo..=hi` may be, in words.
+fn values((lo, hi): (i64, i64)) -> String {
+    match (lo, hi) {
+        (i64::MIN, i64::MAX) => "may be anything".into(),
+        (i64::MIN, hi) => format!("is at most {hi}"),
+        (lo, i64::MAX) => format!("is at least {lo}"),
+        (lo, hi) if lo == hi => format!("is {lo}"),
+        (lo, hi) => format!("is {lo} to {hi}"),
+    }
+}
+
+/// How long an array of a length in `lo..=hi` is, in words.
+fn length((lo, hi): (i64, i64)) -> String {
+    match (lo, hi) {
+        (0, hi) if hi >= u32::MAX as i64 => "may be of any length".into(),
+        (lo, hi) if hi >= u32::MAX as i64 => format!("is at least {lo} long"),
+        (lo, hi) if lo == hi => format!("is {lo} long"),
+        (lo, hi) => format!("is {lo} to {hi} long"),
     }
 }

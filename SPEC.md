@@ -8297,6 +8297,26 @@ main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n 
 
 - The notes are made where the code is written, so they say what is in the module. A test
   compares the copies with those counted in a run.
+- **Why a check is left in.** Under a check of an index or of an `Int` operation that the
+  range analysis (§4) could not prove, a `why:` line says what it found the operands may be
+  where the check is made, which is what a condition before it would have to narrow:
+
+  ```text
+  main.ayu:1  pub fn get(xs: Array[Int], i: Int) -> Int = if i >= 0 { xs.at(i) } else { 0 }
+      checked each time: 0 <= index < len()
+        why: the index is at least 0, the array may be of any length: nothing before it says the index is below the length
+  main.ayu:2  pub fn twice(n: Int) -> Int = n * 2
+      checked each time: `*` may overflow
+        why: the left operand may be anything, the right is 2
+  ```
+
+  An `if`, a `match` guard, a `requires` or a loop's range that bounds the index or the
+  operands lets the compiler leave the check out (`for i in 0..xs.len()` needs none for
+  `xs.at(i)`). The values are those of every place the check is made: a generic function's
+  instances, and each call of a small function that is written in its caller's place. A check
+  the analysis did not follow (in a function too big for it) has no `why:`. *(later)* Saying
+  where a bound was lost (a parameter of a `pub` function, a loop that grows a variable, a
+  call whose result is not known), and the same for a call that is not written in place.
 - A copy is told where it is certain: the array is used again after the change. An array
   that something else may hold is copied only if it is held when the line runs, which the
   report does not say. *(later)*

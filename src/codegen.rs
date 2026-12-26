@@ -2406,6 +2406,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name: crate::lines::REMARKS.into(),
             data: marks.remarks().into(),
         });
+        module.section(&CustomSection {
+            name: crate::lines::WHY.into(),
+            data: marks.whys().into(),
+        });
     }
     // Of the program's sites, those no code written uses are idle too: the
     // sites of functions not compiled, and of checks left out.
@@ -7920,8 +7924,30 @@ impl Ctx<'_> {
         let site = arith_site(self.arith, self.ranges, kind, e);
         if let Some(site) = site {
             self.site(site);
+            self.why_kept(site, e);
         }
         site
+    }
+
+    /// The site of the bounds check of `e`, an element's read, unless it
+    /// needs none (see [`Ctx::is_inside`]).
+    fn bounds_site(&self, e: &TExpr, site: u32) -> Option<u32> {
+        if self.is_inside(e) {
+            return None;
+        }
+        self.why_kept(site, e);
+        Some(site)
+    }
+
+    /// Notes, in a module with its lines, what the range analysis found
+    /// the operands of `e` may be, whose check of `site` is made: why it
+    /// could not leave the check out (`ayu check --costs`, SPEC §12.7).
+    fn why_kept(&self, site: u32, e: &TExpr) {
+        if let Some(marks) = self.marks
+            && let Some(operands) = self.ranges.operands(e)
+        {
+            marks.why(site, operands);
+        }
     }
 
     /// `l / r` or `l % r` on Ints: a divisor of 0 fails at the division's
@@ -10017,7 +10043,7 @@ impl Ctx<'_> {
                 s.local_set(ta);
                 self.expr(s, &args[1]);
                 s.local_set(ti);
-                if !self.is_inside(e) {
+                if self.bounds_site(e, *site).is_some() {
                     self.array_bounds(s, ta, ti, *site, self.kept_len(&args[0]));
                 }
                 self.array_slot(s, ta, ti, bytes);
@@ -10191,7 +10217,7 @@ impl Ctx<'_> {
     fn lend_element(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
-                let site = (!self.is_inside(e)).then_some(*site);
+                let site = self.bounds_site(e, *site);
                 self.array_get(s, site, args, tmps, e.ty, false);
             }
             TExprKind::Load { obj, offset, .. } => {
@@ -10244,7 +10270,7 @@ impl Ctx<'_> {
     fn lend_arg(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
             TExprKind::ArrayOp(ArrayOp::Get(site), xs, tmps) => {
-                let site = (!self.is_inside(e)).then_some(*site);
+                let site = self.bounds_site(e, *site);
                 self.array_get(s, site, xs, tmps, e.ty, false);
             }
             _ => self.lend(s, e),
@@ -11438,11 +11464,15 @@ impl Ctx<'_> {
                 }
             }
             TExprKind::ArrayOp(ArrayOp::Get(site), args, tmps) => {
-                let site = (!self.is_inside(e)).then_some(*site);
+                let site = self.bounds_site(e, *site);
                 self.array_get(s, site, args, tmps, e.ty, true);
             }
             TExprKind::ArrayOp(op, args, tmps) => {
-                self.array_op(s, *op, args, tmps, e.ty, self.ranges.in_bounds(e))
+                let in_bounds = self.ranges.in_bounds(e);
+                if !in_bounds && let ArrayOp::Set(site) = op {
+                    self.why_kept(*site, e);
+                }
+                self.array_op(s, *op, args, tmps, e.ty, in_bounds)
             }
             TExprKind::TaskSettle(x) => {
                 let release = self.borrow(s, x);

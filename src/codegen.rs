@@ -69,7 +69,7 @@ mod tail_cons;
 
 use crate::ast::{BinOp, UnOp};
 use crate::layout::BESIDE_TAG;
-use crate::lines::Remark;
+use crate::lines::{Refused, Remark};
 use crate::range::Ranges;
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types, WORD_FLOAT, WORD_INT, WORD_NAN};
@@ -1231,6 +1231,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .any(|f| crate::owners::unit(f).is_some_and(|u| !u.is_empty()))
         .then(|| program.funcs.iter().map(crate::owners::unit).collect());
     let no_slots = HashMap::new();
+    let no_refused = HashMap::new();
     let no_lens = HashMap::new();
     let no_shells = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program
@@ -1269,6 +1270,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         marks: marks.as_ref(),
         funcs: &program.funcs,
         inline_slots: &no_slots,
+        refused: &no_refused,
         inline_base: None,
         labels: &base_labels,
         first_closure,
@@ -1470,6 +1472,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // The arguments of each call that is expanded in place.
         let next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         let mut inline_slots = HashMap::new();
+        let mut refused = HashMap::new();
         let first_slot = next;
         let mut expanded = Expanded {
             program,
@@ -1481,6 +1484,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             next,
             locals: &mut locals,
             slots: &mut inline_slots,
+            refused: &mut refused,
         };
         expanded.find(&f.body);
         for (_, e) in f.requires.iter().chain(&f.ensures) {
@@ -1494,6 +1498,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
         }
         let next = expanded.next;
+        // A call refused in one place it is found and expanded in another
+        // is expanded in all.
+        refused.retain(|call, _| !inline_slots.contains_key(call));
         // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
         let why = match (&why_gen, why_imports) {
             (Some(sites), Some(imports)) if why_instrumented(f) => {
@@ -1582,6 +1589,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             scratch,
             ret: f.ret,
             inline_slots: &inline_slots,
+            refused: &refused,
             len_loops: &len_loops,
             shells: &shells,
             why,
@@ -7296,6 +7304,9 @@ struct Ctx<'a> {
     /// [`inlinable`]), by the call's address: the first of the Wasm locals
     /// that hold its arguments.
     inline_slots: &'a HashMap<*const TExpr, u32>,
+    /// The calls of a function small enough to be expanded in place that
+    /// are not, and why (see [`Expanded::find`]).
+    refused: &'a HashMap<*const TExpr, Refused>,
     /// Inside a body expanded in place: the Wasm local of its parameter 0.
     inline_base: Option<u32>,
     /// The `ayu why` instrumentation, in a function it instruments.
@@ -13186,6 +13197,11 @@ impl Ctx<'_> {
         args: &[TExpr],
         arms: Option<[u32; ARMS_MAX]>,
     ) {
+        if let Callee::Func(g) = callee
+            && let Some(why) = self.refused.get(&(e as *const TExpr))
+        {
+            self.remark(Remark::Call(g as u32, *why));
+        }
         // A call whose answers a recording seals: the recorder is told when
         // it starts and when it ends. It returns here, as a sealed call is
         // never one whose body goes to a `match`'s arms (see `threaded`).
@@ -17728,8 +17744,8 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
 const INLINE_BODY: u32 = 160;
 /// How deep expansions go inside one another, and the most locals they
 /// may add to one function.
-const INLINE_DEPTH: usize = 3;
-const INLINE_LOCALS: u32 = 256;
+pub const INLINE_DEPTH: usize = 3;
+pub const INLINE_LOCALS: u32 = 256;
 
 /// The locals a function gets for the calls expanded in it.
 struct Expanded<'a> {
@@ -17748,6 +17764,9 @@ struct Expanded<'a> {
     /// For each call expanded, the first of its locals: the callee's
     /// parameters, then its variables.
     slots: &'a mut HashMap<*const TExpr, u32>,
+    /// The calls of a function that is small enough that are not expanded,
+    /// and why, for `ayu check --costs` to say.
+    refused: &'a mut HashMap<*const TExpr, Refused>,
 }
 
 impl Expanded<'_> {
@@ -17766,13 +17785,20 @@ impl Expanded<'_> {
             let crosses = self
                 .units
                 .is_some_and(|u| u[g].is_some() && u[g] != u[self.within[0]]);
-            if !self.inline[g]
-                || crosses
-                || self.slots.contains_key(&call)
-                || self.within.contains(&g)
-                || self.within.len() > INLINE_DEPTH
-                || self.next - self.first + wanted > INLINE_LOCALS
-            {
+            if !self.inline[g] || self.slots.contains_key(&call) || self.within.contains(&g) {
+                continue;
+            }
+            let why = if crosses {
+                Some(Refused::Dependency)
+            } else if self.within.len() > INLINE_DEPTH {
+                Some(Refused::Deep)
+            } else if self.next - self.first + wanted > INLINE_LOCALS {
+                Some(Refused::Locals)
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                self.refused.insert(call, why);
                 continue;
             }
             self.slots.insert(call, self.next);

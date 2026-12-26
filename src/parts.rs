@@ -389,16 +389,20 @@ enum Kids {
     },
 }
 
+/// A parameter of a function written in a page.
+type Taken = (String, Option<TypeExpr>, Span);
+
 /// An argument of a page's function.
 // (Made once a build and read three times: not worth boxing.)
 #[allow(clippy::large_enum_variant)]
 enum Given {
     Value(Expr),
     /// `fn(x) { page }`, and the number of its own address.
-    Page(Vec<(String, Option<TypeExpr>, Span)>, Node, usize, Span),
+    Page(Vec<Taken>, Node, usize, Span),
     /// `<Fold>...</Fold>`: markup of this page's own that the part, the last,
-    /// shows in its place ([`slotted`]).
-    Content(Node, usize, Span, Expr),
+    /// shows in its place ([`slotted`]), for what it gives where that is a
+    /// function (`<Search>${fn(u) { ... }}</Search>`).
+    Content(Vec<Taken>, Node, usize, Span, Expr),
     /// A parameter that gives a page, handed on.
     Slot(String, Span),
 }
@@ -541,6 +545,16 @@ impl Gen<'_> {
             for (a, s) in args.into_iter().zip(slots) {
                 given.push(match (&a.kind, s) {
                     (_, false) => Given::Value(a),
+                    // (Markup of this page's, for what the part gives it.)
+                    (ExprKind::Lambda { params, body, .. }, true)
+                        if let ExprKind::Call(n, xs) = &body.kind
+                            && n == crate::tags::CONTENT =>
+                    {
+                        self.depth += 1;
+                        let d = self.depth;
+                        let node = self.content(&xs[0])?;
+                        Given::Content(params.clone(), node, d, a.span, xs[2].clone())
+                    }
                     (ExprKind::Lambda { params, body, .. }, true) => {
                         self.depth += 1;
                         let d = self.depth;
@@ -558,7 +572,7 @@ impl Gen<'_> {
                         } else {
                             self.inside(&xs[0])?
                         };
-                        Given::Content(node, d, a.span, xs[2].clone())
+                        Given::Content(Vec::new(), node, d, a.span, xs[2].clone())
                     }
                     _ => return Err("a function that gives a page, worked out".into()),
                 });
@@ -621,7 +635,7 @@ impl Gen<'_> {
                 matches!(&call.kind, ExprKind::Method(obj, _, _) if self.uses_slot(obj))
                     || args.iter().any(|a| match a {
                         Given::Value(e) => self.uses_slot(e),
-                        Given::Page(_, n, _, _) | Given::Content(n, ..) => self.loose_slot(n),
+                        Given::Page(_, n, _, _) | Given::Content(_, n, ..) => self.loose_slot(n),
                         Given::Slot(..) => false,
                     })
             }
@@ -1065,12 +1079,11 @@ impl Gen<'_> {
                 for a in args {
                     match a {
                         Given::Value(e) => self.paths(e, inner, out),
-                        Given::Page(params, n, _, _) => {
+                        Given::Page(params, n, ..) | Given::Content(params, n, ..) => {
                             let mut inner = inner.clone();
                             inner.extend(params.iter().map(|p| p.0.clone()));
                             self.node_paths(n, &inner, out);
                         }
-                        Given::Content(n, ..) => self.node_paths(n, inner, out),
                         Given::Slot(..) => {}
                     }
                 }
@@ -1151,6 +1164,21 @@ impl Gen<'_> {
                 ex(ExprKind::Labelled(l, x), span)
             }
             ExprKind::Call(n, mut xs) if n == crate::tags::TELL => xs.remove(1),
+            ExprKind::Lambda {
+                params,
+                ret,
+                effects,
+                body,
+            } if matches!(&body.kind, ExprKind::Call(n, _) if n == crate::tags::CONTENT) => {
+                let body = Box::new(self.unheard(*body));
+                let lambda = ExprKind::Lambda {
+                    params,
+                    ret,
+                    effects,
+                    body,
+                };
+                ex(lambda, span)
+            }
             ExprKind::Call(n, mut xs) if n == crate::tags::CONTENT => {
                 // (In an element of the page's type, given by a function that
                 // says so: there the type checker places the parts in it.)
@@ -1388,10 +1416,9 @@ impl Gen<'_> {
                 for a in args {
                     given.push(match a {
                         Given::Value(e) => self.new_if(e, new),
-                        Given::Page(params, n, d, span) => {
+                        Given::Page(params, n, d, span) | Given::Content(params, n, d, span, _) => {
                             self.page_create(params, n, *d, *span, new)
                         }
-                        Given::Content(n, d, span, _) => self.page_create(&[], n, *d, *span, new),
                         Given::Slot(n, span) => ex(
                             ExprKind::Var(if new { new_name(n) } else { n.clone() }),
                             *span,
@@ -1462,14 +1489,7 @@ impl Gen<'_> {
         )
     }
 
-    fn page_create(
-        &self,
-        params: &[(String, Option<TypeExpr>, Span)],
-        n: &Node,
-        d: usize,
-        span: Span,
-        new: bool,
-    ) -> Expr {
+    fn page_create(&self, params: &[Taken], n: &Node, d: usize, span: Span, new: bool) -> Expr {
         let mut params = params.to_vec();
         if new {
             params.iter_mut().for_each(|p| p.0 = new_name(&p.0));
@@ -2158,11 +2178,7 @@ impl Gen<'_> {
                             old.push(e.clone());
                             new.push(self.renewed(e));
                         }
-                        Given::Content(n, d, span, _) => {
-                            old.push(self.page_patch(&[], n, *d, *span));
-                            new.push(self.page_create(&[], n, *d, *span, true));
-                        }
-                        Given::Page(params, n, d, span) => {
+                        Given::Page(params, n, d, span) | Given::Content(params, n, d, span, _) => {
                             old.push(self.page_patch(params, n, *d, *span));
                             new.push(self.page_create(params, n, *d, *span, true));
                         }
@@ -2210,7 +2226,7 @@ impl Gen<'_> {
                 matches!(&call.kind, ExprKind::Call(n, _) if self.slots.contains(n))
                     || args.iter().any(|a| match a {
                         Given::Value(_) => false,
-                        Given::Page(_, n, _, _) | Given::Content(n, ..) => self.has_slot(n),
+                        Given::Page(_, n, _, _) | Given::Content(_, n, ..) => self.has_slot(n),
                         Given::Slot(..) => true,
                     })
             }
@@ -2218,13 +2234,7 @@ impl Gen<'_> {
         }
     }
 
-    fn page_patch(
-        &self,
-        params: &[(String, Option<TypeExpr>, Span)],
-        n: &Node,
-        d: usize,
-        span: Span,
-    ) -> Expr {
+    fn page_patch(&self, params: &[Taken], n: &Node, d: usize, span: Span) -> Expr {
         let mut all = params.to_vec();
         all.extend(params.iter().map(|(n, t, s)| (new_name(n), t.clone(), *s)));
         for x in ["ayu_at", "ayu_key", "ayu_parent"] {
@@ -2403,7 +2413,7 @@ impl Gen<'_> {
                 for a in args {
                     given.push(match a {
                         Given::Value(e) => e.clone(),
-                        Given::Content(n, d, span, part) => {
+                        Given::Content(params, n, d, span, part) => {
                             let v = |n: &str| ex(ExprKind::Var(format!("{n}{d}")), *span);
                             // (By a function that says it is of this page: the
                             // one around it is of the part's.)
@@ -2419,10 +2429,11 @@ impl Gen<'_> {
                                 crate::tags::CONTENT.into(),
                                 vec![ex(own, *span), one, part.clone()],
                             );
-                            let params = vec![
+                            let mut params = params.clone();
+                            params.extend([
                                 (format!("ayu_segs{d}"), Some(strings(*span)), *span),
                                 (format!("ayu_at{d}"), Some(named("String", *span)), *span),
-                            ];
+                            ]);
                             ex(
                                 ExprKind::Lambda {
                                     params,

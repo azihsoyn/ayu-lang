@@ -463,7 +463,8 @@ fn told(p: parser.Param, value: parser.Expr) -> parser.Expr = match p.ty {
 // `a`, what the parameter `p` of the `view` of `ty` is given for `part`: markup
 // that a parameter of the type `html.Html[Card]`, or an array of them, is given
 // (`<Card>...</Card>`, `footer=\${<p>...</p>}`) is `?content(x, one, card)`,
-// where `x` is of the page that wrote it.
+// where `x` is of the page that wrote it. A parameter that is a function giving
+// such markup (`fn(User) -> html.Html[Card]`) is given one that gives that.
 fn inside(a: parser.Expr, p: parser.Param, ty: String, tag: String, part: parser.Expr) -> Result[parser.Expr, LoadError] {
   let s = a.span
   let page = fn(t: parser.TypeExpr) -> Bool {
@@ -477,24 +478,123 @@ fn inside(a: parser.Expr, p: parser.Param, ty: String, tag: String, part: parser
     parser.TNamed("Array", Cons(t, Nil), _) => page(t),
     _ => false,
   }
+  // What the part gives a function that gives markup, `content: fn(User) -> ...`.
+  let takes = match p.ty {
+    parser.TFn(params, Some(r), _, _) if page(r) => Some(params.len()),
+    _ => None,
+  }
   let (label, x) = match a.kind {
     parser.ELabelled(l, x) => (Some(l), x),
     _ => (None, a),
   }
   let written = match x.kind {
-    parser.ECall("?parts", _) if !one && !some => return load_fail(s, "<${tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[${tag}]`, or as an `Array` of them"),
-    parser.ECall("?parts", parts) if some => at(parser.ECall("std/html.places", Cons(at(parser.EList(parts), s), Nil)), s),
+    parser.ECall("?parts", parts) if takes.is_some() => match parts.map(fn(x: parser.Expr) -> parser.ExprKind { x.kind }) {
+      Cons(parser.ECall("std/html.nodes", Cons(f, _)), Nil) => f,
+      _ => return no_function(tag, p, s),
+    },
+    parser.ECall("?parts", _) if !one && !some => return load_fail(s, "<${tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[${tag}]`, as an `Array` of them, or as a function that gives one"),
+    parser.ECall("?parts", parts) if some => match parts.fold(None, fn(f: Option[parser.Span], x: parser.Expr) -> Option[parser.Span] { f.or(only_function(x)) }) {
+      Some(at_) => return not_a_function(tag, p, at_),
+      None => at(parser.ECall("std/html.places", Cons(at(parser.EList(parts), s), Nil)), s),
+    },
     parser.ECall("?parts", parts) => match only_node(parts) {
       Some(node) => node,
       None => return load_fail(s, "<${tag}>: its `content` is one element or one text, an `html.Html[${tag}]`: put what is here in one element, or have `view` take an `Array[html.Html[${tag}]]`"),
     },
     _ => x,
   }
-  let given = if one || some { at(parser.ECall("?content", [written, at(parser.EBool(one), s), part].to_list()), s) } else { written }
+  if takes.is_some() && is_written_markup(written) {
+    return no_function(tag, p, written.span)
+  }
+  match (written.kind, takes) {
+    (parser.ELambda(_, _, _, _), _) if one || some => return not_a_function(tag, p, written.span),
+    (parser.ELambda(params, _, _, _), Some(n)) if n != params.len() => {
+      let gives = if n == 1 { "1 value" } else { "${n} values" }
+      return load_fail(written.span, "<${tag}>: `view` of ${tag} gives `${p.name}` ${gives}, and this function takes ${params.len()}")
+    },
+    _ => {},
+  }
+  let given = if takes.is_some() { given_to(written, takes.unwrap_or(0), part) } else if one || some { at(parser.ECall("?content", [written, at(parser.EBool(one), s), part].to_list()), s) } else { written }
   Ok(match label {
     Some(l) => at(parser.ELabelled(l, given), s),
     None => given,
   })
+}
+
+fn counted[T](n: Int, f: fn(Int) -> T) -> Array[T] {
+  var out: Array[T] = []
+  for i in 0..n {
+    out = out.push(f(i))
+  }
+  out
+}
+
+// Where the function is that `x`, one of what is between two tags, only is.
+fn only_function(x: parser.Expr) -> Option[parser.Span] = match x.kind {
+  parser.ECall(_, Cons(f, Nil)) => match f.kind {
+    parser.ELambda(_, _, _, _) => Some(f.span),
+    _ => None,
+  },
+  _ => None,
+}
+
+fn not_a_function(tag: String, p: parser.Param, s: parser.Span) -> Result[parser.Expr, LoadError] =
+  load_fail(s, "<${tag}>: `${p.name}` is markup, not a function: `view` of ${tag} gives it nothing")
+
+fn no_function(tag: String, p: parser.Param, s: parser.Span) -> Result[parser.Expr, LoadError] {
+  let n = match p.ty {
+    parser.TFn(params, _, _, _) => params.len(),
+    _ => 0,
+  }
+  let names = if n == 1 { "x" } else { counted(n, fn(i: Int) -> String { "x${i + 1}" }).to_list().join(", ") }
+  load_fail(s, "<${tag}>: `${p.name}` is a function, which `view` of ${tag} calls to have one element: write `\${fn(${names}) { <p>...</p> }}`")
+}
+
+// `x`, a function of the page that gives markup for the `n` things `part` gives
+// it: one that gives `?content` of that markup.
+fn given_to(x: parser.Expr, n: Int, part: parser.Expr) -> parser.Expr {
+  let s = x.span
+  let (params, shown) = match x.kind {
+    parser.ELambda(own, ret, effects, body) => {
+      // (What it says it gives, and what it returns early, is of the page's,
+      // and the function around it gives the part's.)
+      let returns = walked_any(body, fn(e: parser.Expr) -> Bool {
+        match e.kind {
+          parser.EReturn(_) => true,
+          _ => false,
+        }
+      })
+      let whole = if returns || ret.is_some() || !effects.is_empty() {
+        at(parser.EApply(at(parser.ELambda(Nil, ret, effects, body), s), Nil), s)
+      } else {
+        match body.kind {
+          parser.EBlock(b) if b.stmts.is_empty() => b.tail.unwrap_or(body),
+          _ => body,
+        }
+      }
+      // A name that `part` is read by is one of the markup's only.
+      var lets: Array[parser.Stmt] = []
+      var params: Array[parser.LambdaParam] = []
+      for (i, p) in own.enumerate() {
+        if walked_any(part, fn(e: parser.Expr) -> Bool { is_var_named(e, p.name) }) {
+          lets = lets.push(parser.SLet(parser.LetStmt { name: p.name, mutable: false, ty: None, value: at(parser.EVar("?c${i}"), s), span: p.span }))
+          params = params.push(parser.LambdaParam { name: "?c${i}", ty: p.ty, span: p.span })
+        } else {
+          params = params.push(p)
+        }
+      }
+      (params.to_list(), if lets.is_empty() { whole } else { at(parser.EBlock(parser.Block { stmts: lets.to_list(), tail: Some(whole), span: s }), s) })
+    },
+    kind => {
+      let params = counted(n, fn(i: Int) -> parser.LambdaParam { parser.LambdaParam { name: "?c${i}", ty: None, span: s } }).to_list()
+      let args = params.map(fn(p: parser.LambdaParam) -> parser.Expr { at(parser.EVar(p.name), s) })
+      (params, at(match kind {
+        parser.EVar(f) => parser.ECall(f, args),
+        _ => parser.EApply(x, args),
+      }, s))
+    },
+  }
+  at(parser.ELambda(params, None, Nil, at(parser.ECall("?content", [shown, at(parser.EBool(true), s), part].to_list()), s)), s)
 }
 
 // The one element that `parts`, what is between two tags, is.

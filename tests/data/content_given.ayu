@@ -1,0 +1,122 @@
+import "std/browser"
+import "std/html"
+import "std/http"
+
+// What a part gives the markup between its tags (SPEC §10.4): `Search` finds
+// the users, and the page says what one of them looks like.
+
+fn look() -> http.Endpoint[(), Int] = http.get("/look")
+
+struct User derives Eq { id: Int, name: String }
+
+struct Search derives With { id: Int, word: String }
+
+impl Search {
+  fn view[T](self, all: Array[T], name: fn(T) -> String, content: fn(T, Int) -> html.Html[Search], empty: fn() -> html.Html[Search]) -> html.Html[Search] {
+    let found = all.filter(fn(x: T) -> Bool { name(x).contains(self.word) })
+    <section>
+      <input aria-label="find ${id}" value=${word} oninput=${fn(s: String) { with(word: s) }} />
+      <button onclick=${with(word: if word == "" { "a" } else { "" })}>find ${id}</button>
+      <ul>$for x in found key name(x) { <li>${content(x, found.len())}</li> }</ul>
+      $if found.is_empty() { ${empty()} }
+    </section>
+  }
+}
+
+// Gives what it is given to a part in it.
+struct Boxed derives With { search: Search, open: Bool }
+
+impl Boxed {
+  fn view(self, all: Array[User], content: fn(User, Int) -> html.Html[Boxed]) -> html.Html[Boxed] =
+    <div>
+      <button onclick=${with(open: !open)}>box</button>
+      $if open {
+        <Search all=${all} name=${fn(u: User) -> String { u.name }} empty=${fn() { <i>none in the box</i> }}>${content}</Search>
+      }
+    </div>
+}
+
+struct Page derives With { users: Array[User], searches: Array[Search], boxed: Boxed, chosen: String, n: Int, note: String }
+
+fn person(u: User) -> String = u.name
+
+impl Page {
+  fn new() -> Page =
+    Page {
+      users: [User { id: 1, name: "anna" }, User { id: 2, name: "bob" }, User { id: 3, name: "carl" }],
+      searches: [Search { id: 1, word: "" }, Search { id: 2, word: "b" }],
+      boxed: Boxed { search: Search { id: 9, word: "" }, open: true },
+      chosen: "",
+      n: 0,
+      note: "",
+    }
+
+  fn ask(self) -> Page with Dom {
+    browser.fetch(look(), (), fn(now: Page, r: Result[Int, http.Error]) -> Page { now.with(n: now.n + r.unwrap_or(0)) })
+    self
+  }
+
+  fn drop(self, id: Int) -> Page = self.with(users: self.users.filter(fn(u: User) -> Bool { u.id != id }))
+
+  fn card(self, u: User) -> html.Html[Page] = <button onclick=${with(chosen: "card ${u.name}")}>card ${u.name}</button>
+
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <p>${chosen} ${n} ${note}</p>
+      <button onclick=${with(users: users.reverse())}>turn</button>
+      <button onclick=${with(users: users.push(User { id: 10 + users.len(), name: "a${users.len()}" }))}>more</button>
+      $for u in searches key u.id {
+        <Search ${u} all=${users} name=${person} empty=${fn() { <b>nobody, ${n}</b> }}>
+          ${fn(u, of) {
+              let mark = if chosen == u.name { "*" } else { "" }
+              if u.id == 2 {
+                return <i>${u.name} of ${of} <button onclick=${with(n: n + 1)}>count</button></i>
+              }
+              <span>
+                ${mark}
+                <button onclick=${with(chosen: u.name)}>choose ${u.name}</button>
+                <button onclick=${drop(u.id)}>drop ${u.name}</button>
+              </span>
+            }}
+        </Search>
+      }
+      <Boxed all=${users}>${fn(u, _of) { card(u) }}</Boxed>
+      <Search ${boxed.search} all=${[7, 8]} name=${fn(i: Int) -> String { "${i}" }} empty=${fn() { <b>no number</b> }}>
+        ${fn(i, of) {
+            <b>
+              $if n > i { over }
+              <button onclick=${with(n: n + i)}>add ${i}</button> ${of}
+              <button onclick=${ask()}>ask ${i}</button>
+              <input aria-label="note ${i}" value=${note} oninput=${fn(s: String) { with(note: s) }} />
+            </b>
+          }}
+      </Search>
+    </main>
+}
+
+fn page() -> browser.Trial[Page] with Dom = browser.trial(Page.new(), Page.view, fn(p, _u) { p }, "/")
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page.new(), Page.view, fn(p, _u) { p })
+
+test "a part finds, the page shows, and an event is the page's" with Dom {
+  let t = page().fill("find 1", "ar").click("choose carl")
+  assert_eq(t.value().chosen, "carl")
+  assert_eq(t.value().searches.map(fn(s: Search) { s.word }), ["ar", "b"])
+  assert(!t.text().contains("choose anna"))
+  assert(t.text().contains("bob of 1"))
+  assert_eq(t.click("drop carl").value().users.len(), 2)
+}
+
+test "what is given on, and a function of the page's own" with Dom {
+  let t = page().click("card anna")
+  assert_eq(t.value().chosen, "card anna")
+  assert_eq(t.click("box").value().boxed.open, false)
+  assert(t.fill("find 2", "zz").text().contains("nobody, 0"))
+}
+
+test "of any type, and an answer that comes when what asked is gone" with Dom {
+  let t = page().click("add 8").fill("note 7", "hi").click("ask 7").fill("find 9", "zz")
+  assert(t.text().contains("no number"))
+  let v = t.answer(look(), Ok(5)).value()
+  assert_eq((v.n, v.note), (13, "hi"))
+}

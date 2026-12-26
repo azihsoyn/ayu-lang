@@ -618,7 +618,9 @@ pub const TELL: &str = "?tell";
 
 /// Markup that a tag's parameter of the type `html.Html[Card]`, or an array of
 /// them, is given (`<Card>...</Card>`, `footer=${<p>...</p>}`): as
-/// `?content(x, one, card)`, where `x` is of the page that wrote it.
+/// `?content(x, one, card)`, where `x` is of the page that wrote it. A
+/// parameter that is a function giving such markup (`fn(User) -> html.Html[Card]`)
+/// is given one that gives that.
 pub const CONTENT: &str = "?content";
 
 /// `a`, what the parameter `p` of the `view` of `ty` is given for `part`.
@@ -630,6 +632,15 @@ fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
     let one = page(&p.ty);
     let some =
         matches!(&p.ty, TypeExpr::Named(n, of, _) if n == "Array" && of.len() == 1 && page(&of[0]));
+    // What the part gives a function that gives markup, `content: fn(User) -> ...`.
+    let takes = match &p.ty {
+        TypeExpr::Fn {
+            params,
+            ret: Some(r),
+            ..
+        } if page(r) => Some(params.len()),
+        _ => None,
+    };
     let span = a.span;
     let at = |kind| Expr { kind, span };
     let (label, x) = match a.kind {
@@ -638,11 +649,11 @@ fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
     };
     let x = match x.kind {
         ExprKind::Call(n, mut parts) if n == "?parts" => {
-            if !one && !some {
+            if !one && !some && takes.is_none() {
                 return Err(CompileError::new(
                     span,
                     format!(
-                        "<{tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[{tag}]`, or as an `Array` of them"
+                        "<{tag}>: what is between its tags is `content`, which `view` takes as an `html.Html[{tag}]`, as an `Array` of them, or as a function that gives one"
                     ),
                 ));
             }
@@ -652,7 +663,24 @@ fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
                     "<{tag}>: its `content` is one element or one text, an `html.Html[{tag}]`: put what is here in one element, or have `view` take an `Array[html.Html[{tag}]]`"
                 ),
             );
-            if some {
+            if takes.is_some() {
+                match parts.pop().map(|p| p.kind) {
+                    Some(ExprKind::Call(n, mut xs))
+                        if parts.is_empty() && n == "std/html.nodes" =>
+                    {
+                        xs.remove(0)
+                    }
+                    _ => return Err(no_function(tag, p, span)),
+                }
+            } else if some {
+                for x in &parts {
+                    if let ExprKind::Call(_, xs) = &x.kind
+                        && let [f] = xs.as_slice()
+                        && matches!(f.kind, ExprKind::Lambda { .. })
+                    {
+                        return Err(not_a_function(tag, p, f.span));
+                    }
+                }
                 let parts = at(ExprKind::List(parts));
                 at(ExprKind::Call("std/html.places".into(), vec![parts]))
             } else if parts.len() != 1 {
@@ -668,7 +696,32 @@ fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
         }
         kind => Expr { kind, span: x.span },
     };
-    let x = if one || some {
+    if takes.is_some() && is_markup(&x) {
+        return Err(no_function(tag, p, x.span));
+    }
+    if let ExprKind::Lambda { params, .. } = &x.kind {
+        if one || some {
+            return Err(not_a_function(tag, p, x.span));
+        }
+        if let Some(takes) = takes.filter(|n| *n != params.len()) {
+            let given = if takes == 1 {
+                "1 value"
+            } else {
+                &format!("{takes} values")
+            };
+            return Err(CompileError::new(
+                x.span,
+                format!(
+                    "<{tag}>: `view` of {tag} gives `{}` {given}, and this function takes {}",
+                    p.name,
+                    params.len()
+                ),
+            ));
+        }
+    }
+    let x = if let Some(n) = takes {
+        given_to(x, n, part)
+    } else if one || some {
         let one = at(ExprKind::Bool(one));
         at(ExprKind::Call(CONTENT.into(), vec![x, one, part.clone()]))
     } else {
@@ -677,6 +730,121 @@ fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
     Ok(match label {
         Some(l) => at(ExprKind::Labelled(l, Box::new(x))),
         None => x,
+    })
+}
+
+fn not_a_function(tag: &str, p: &Param, span: Span) -> CompileError {
+    CompileError::new(
+        span,
+        format!(
+            "<{tag}>: `{}` is markup, not a function: `view` of {tag} gives it nothing",
+            p.name
+        ),
+    )
+}
+
+fn no_function(tag: &str, p: &Param, span: Span) -> CompileError {
+    let names: Vec<String> = match &p.ty {
+        TypeExpr::Fn { params, .. } if params.len() == 1 => vec!["x".into()],
+        TypeExpr::Fn { params, .. } => (1..=params.len()).map(|i| format!("x{i}")).collect(),
+        _ => Vec::new(),
+    };
+    CompileError::new(
+        span,
+        format!(
+            "<{tag}>: `{}` is a function, which `view` of {tag} calls to have one element: write `${{fn({}) {{ <p>...</p> }}}}`",
+            p.name,
+            names.join(", ")
+        ),
+    )
+}
+
+/// `x`, a function of the page that gives markup for the `n` things `part`
+/// gives it: one that gives `?content` of that markup.
+fn given_to(x: Expr, n: usize, part: &Expr) -> Expr {
+    let span = x.span;
+    let at = |kind| Expr { kind, span };
+    let names = (0..n).map(|i| format!("?c{i}"));
+    let (params, shown) = match x.kind {
+        ExprKind::Lambda {
+            mut params,
+            ret,
+            effects,
+            body,
+        } => {
+            let mut read = HashSet::new();
+            part.clone().walk_mut(&mut |x| {
+                if let ExprKind::Var(v) = &x.kind {
+                    read.insert(v.clone());
+                }
+            });
+            let mut returns = false;
+            (*body).clone().walk_mut(&mut |x| {
+                returns |= matches!(x.kind, ExprKind::Return(_));
+            });
+            // (What it says it gives, and what it returns early, is of the
+            // page's, and the function around it gives the part's.)
+            let body = if returns || ret.is_some() || !effects.is_empty() {
+                let own = at(ExprKind::Lambda {
+                    params: Vec::new(),
+                    ret,
+                    effects,
+                    body,
+                });
+                at(ExprKind::Apply(Box::new(own), Vec::new()))
+            } else {
+                match body.kind {
+                    ExprKind::Block(Block {
+                        stmts,
+                        tail: Some(t),
+                        ..
+                    }) if stmts.is_empty() => *t,
+                    _ => *body,
+                }
+            };
+            // A name that `part` is read by is one of the markup's only.
+            let mut lets = Vec::new();
+            for (p, new) in params.iter_mut().zip(names) {
+                if read.contains(&p.0) {
+                    lets.push(Stmt::Let {
+                        name: std::mem::replace(&mut p.0, new.clone()),
+                        mutable: false,
+                        ty: None,
+                        value: at(ExprKind::Var(new)),
+                        span: p.2,
+                    });
+                }
+            }
+            let body = if lets.is_empty() {
+                body
+            } else {
+                at(ExprKind::Block(Block {
+                    stmts: lets,
+                    tail: Some(Box::new(body)),
+                    span,
+                }))
+            };
+            (params, body)
+        }
+        kind => {
+            let params: Vec<_> = names.map(|n| (n, None, span)).collect();
+            let args = (params.iter())
+                .map(|p| at(ExprKind::Var(p.0.clone())))
+                .collect();
+            let shown = match kind {
+                ExprKind::Var(f) => ExprKind::Call(f, args),
+                kind => ExprKind::Apply(Box::new(at(kind)), args),
+            };
+            (params, at(shown))
+        }
+    };
+    let one = at(ExprKind::Bool(true));
+    let content = ExprKind::Call(CONTENT.into(), vec![shown, one, part.clone()]);
+    at(ExprKind::Lambda {
+        params,
+        ret: None,
+        effects: Vec::new(),
+        body: Box::new(at(content)),
     })
 }
 

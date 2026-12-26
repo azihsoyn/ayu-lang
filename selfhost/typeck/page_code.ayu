@@ -370,7 +370,7 @@ fn node_paths(g: Gen, n: Node, inner: Map[String, Bool], out: Map[String, parser
       match a {
         GValue(e) => paths_of(g, e, inner, acc),
         GPage(params, pn, _, _) => node_paths(g, pn, params.fold(inner, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }), acc),
-        GContent(pn, _, _, _) => node_paths(g, pn, inner, acc),
+        GContent(params, pn, _, _, _) => node_paths(g, pn, params.fold(inner, fn(o: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { o.insert(p.name, true) }), acc),
         GSlot(_, _) => acc,
       }
     })
@@ -437,6 +437,10 @@ fn nodes_of(g: Gen, e: parser.Expr) -> parser.Expr {
 fn unheard(g: Gen, a: parser.Expr) -> parser.Expr = match a.kind {
   parser.ELabelled(l, x) => at(parser.ELabelled(l, unheard(g, x)), a.span),
   parser.ECall("?tell", Cons(_, Cons(no, _))) => no,
+  parser.ELambda(ps, ret, es, body) => match body.kind {
+    parser.ECall("?content", _) => at(parser.ELambda(ps, ret, es, unheard(g, body)), a.span),
+    _ => a,
+  },
   parser.ECall("?content", Cons(x, Cons(one, Cons(part, _)))) => {
     // (In an element of the page's type, given by a function that says so:
     // there the type checker places the parts in it.)
@@ -550,7 +554,7 @@ fn create(g: Gen, n: Node, p: Place, new: Bool) -> parser.Expr = match n {
       match a {
         GValue(e) => new_if(g, e, new),
         GPage(params, pn, d, s) => page_create(g, params, pn, d, s, new),
-        GContent(pn, d, s, _) => page_create(g, Nil, pn, d, s, new),
+        GContent(params, pn, d, s, _) => page_create(g, params, pn, d, s, new),
         GSlot(name, s) => var_named(if new { new_name(name) } else { name }, s),
       }
     })
@@ -1020,9 +1024,9 @@ fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
             old = old.push(page_patch(g, params, pn, d, ps))
             made = made.push(page_create(g, params, pn, d, ps, true))
           },
-          GContent(pn, d, ps, _) => {
-            old = old.push(page_patch(g, Nil, pn, d, ps))
-            made = made.push(page_create(g, Nil, pn, d, ps, true))
+          GContent(params, pn, d, ps, _) => {
+            old = old.push(page_patch(g, params, pn, d, ps))
+            made = made.push(page_create(g, params, pn, d, ps, true))
           },
           GSlot(name, ps) => {
             old = old.push(var_named(name, ps))
@@ -1064,7 +1068,7 @@ fn has_slot(g: Gen, n: Node) -> Bool = match n {
     match a {
       GValue(_) => false,
       GPage(_, pn, _, _) => has_slot(g, pn),
-      GContent(pn, _, _, _) => has_slot(g, pn),
+      GContent(_, pn, _, _, _) => has_slot(g, pn),
       GSlot(_, _) => true,
     }
   }),
@@ -1310,12 +1314,12 @@ fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
             let all = cat(params, [lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list())
             lambda_of(all, said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps)), true)
           },
-          GContent(pn, d, ps, part) => {
+          GContent(params, pn, d, ps, part) => {
             // (By a function that says it is of this page: the one around it
             // is of the part's.)
             let own = at(parser.ELambda(Nil, Some(g.ret), dom_effects(ps), said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps))), ps)
             let shown = at(parser.ECall("?content", [at(parser.EApply(own, Nil), ps), bool_at(true, ps), part].to_list()), ps)
-            at(parser.ELambda([lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list(), None, dom_effects(ps), shown), ps)
+            at(parser.ELambda(cat(params, [lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list()), None, dom_effects(ps), shown), ps)
           },
           GSlot(name, ps) => var_named(name, ps),
         }

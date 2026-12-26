@@ -1366,7 +1366,6 @@ fn compare_bodies(files: &[PathBuf], stage: &str) -> (Vec<String>, usize, BTreeM
     (diffs, same, waiting)
 }
 
-/// A program that imports every standard package.
 /// A program whose test mocks a function: compared as the Rust compiler
 /// lowers it for its tests, the target's body is the guard, and the real one
 /// an instance of its own.
@@ -1395,6 +1394,7 @@ test "t" with Net, Test {
 }
 "#;
 
+/// A program that imports every standard package.
 fn every_package() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/std");
     let mut packages: Vec<String> = std::fs::read_dir(root)
@@ -2443,6 +2443,8 @@ fn view(t: Table) -> html.Html[Table] = <ul>$for r in t.rows key r.id { ${r.view
         "fn gen_input(n: Int) -> Int = n\ntest \"a\" for x: Int { assert(gen_input(x) == x) }\ntest \"b\" {\n  each case { run case() }\n  case \"c\" for x: Int { assert(gen_input(x) == x) }\n}",
         // not done yet
         "fn f(xs: List[Int]) -> Int = xs.len()",
+        // a mocked function's body is its guard
+        MOCKED,
     ];
     let (diffs, same, waiting) =
         with_case_files("bodies", &cases, |files| compare_bodies(files, "bodies"));

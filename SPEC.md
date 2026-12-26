@@ -10813,10 +10813,11 @@ features = ["otel-development"]
   that names it and says what to add (to `[experimental] features` in `ayu.toml`, or,
   for syntax, `@experimental(name)` at the top of the file). A name the compiler does
   not know is an error too, and says which names it knows.
-- **A file can turn on syntax for itself** (implemented), with a line at its top, before
+- **A file can turn on a feature for itself** (implemented), with a line at its top, before
   its imports: `@experimental(name)`. It covers that file alone, so a program of one
   file, or one given as text (the playground, the tour), can use it without an
-  `ayu.toml`. Only a feature that is syntax may be turned on so; one that reaches the
+  `ayu.toml`. Only a feature that stays in the file may be turned on so (syntax, or
+  calls of a standard package's experimental API); one that reaches the
   whole program (names it exports) is turned on in `ayu.toml`. A dependency's files may
   not: what a dependency uses is in its `ayu.toml`, where the project that builds it must
   name it too (below). The line anywhere else, a name given twice, or one the compiler
@@ -10833,12 +10834,17 @@ features = ["otel-development"]
   (`src/experimental.rs`), as gated changes are (§13.7): its name, what it covers
   (syntax, a standard package's API, a command, names in what is exported such as
   OpenTelemetry's in development, §12.7), the release it came in and its state. `ayu
-  version --experimental` prints the list. *(later)* A declaration of a standard package
-  made part of one, in a form still to be decided (not `@experimental`, which turns one
-  on in a file).
+  version --experimental` prints the list.
+- **A standard package's API can be part of one** (implemented). The registry names the
+  declarations, by the name a program calls them with (`std/json.index`), and a call of
+  one in a file that has not turned the feature on is the error above. The
+  declaration's `///` comment says so. The package itself is written as any other: no
+  mark in its source, so the registry is the one list.
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
+  - `json_doc`: std/json's `Doc`, a JSON text read into a tape and walked without
+    making a tree, made by `json.index` and `json.index_bytes`.
   - Ended: `markup` (§10.4) and `updates` (§10.4, "Compiled updates") became stable in
     0.0.1.
 - **How one ends.** It becomes stable in a release, and from then on naming it in

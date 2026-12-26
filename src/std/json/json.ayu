@@ -4069,6 +4069,11 @@ fn scalar(t: String) -> Value = match parse(t) {
 /// A JSON text read into a tape: what `index` gives. Reading it makes no
 /// tree: its values are read at places (`root`, `first`, `next`, `get`)
 /// where a program asks, and a string is made only where one is asked for.
+///
+/// Experimental (SPEC §13.9): a file that calls `index` or `index_bytes`
+/// turns on `json_doc`, with `@experimental(json_doc)` at its top or in
+/// `ayu.toml`'s `[experimental] features`. It may change or go away in any
+/// release.
 pub struct Doc {
   text: Bytes
   // An entry is a kind in its low 4 bits and a number above them: 0 null,
@@ -4085,9 +4090,9 @@ pub struct Doc {
 /// The JSON text read into a `Doc`, checked as `parse` checks it, with the
 /// same errors: nested up to 200 deep, numbers, escapes, UTF-8, and no name
 /// twice in an object. It is found 64 bytes at a time (simdjson's first
-/// pass), and no tree is made.
+/// pass), and no tree is made. Experimental: `json_doc` (see `Doc`).
 ///
-/// ```ayu run
+/// ```ayu run experimental=json_doc
 /// import "std/json"
 ///
 /// pub fn main() with Stdio {
@@ -4104,7 +4109,7 @@ pub struct Doc {
 /// ```
 pub fn index(source: String) -> Result[Doc, Error] = index_text(source.to_bytes(), true)
 
-/// The same, of the bytes of a JSON text.
+/// The same, of the bytes of a JSON text. Experimental: `json_doc`.
 pub fn index_bytes(b: Bytes) -> Result[Doc, Error] = index_text(b, false)
 
 // The `Doc` of the text `b`. With `valid`, `b` is UTF-8 already (it was a
@@ -4359,7 +4364,7 @@ impl Doc {
   /// methods read the value at one. One that none of them gave reads as
   /// some value of the text or as none, never outside it.
   ///
-  /// ```ayu run
+  /// ```ayu run experimental=json_doc
   /// import "std/json"
   ///
   /// pub fn main() with Stdio {
@@ -4416,7 +4421,7 @@ impl Doc {
   /// The place after `p` in the array or object it is in; -1 if it is the
   /// last, or the whole text's.
   ///
-  /// ```ayu run
+  /// ```ayu run experimental=json_doc
   /// import "std/json"
   ///
   /// pub fn main() with Stdio {

@@ -2,6 +2,7 @@
 // instead of a tree, and counted the same way, at the Doc's places: one for
 // each value, and the bytes of each string and key. Read 20 MB's worth of
 // times over.
+@experimental(json_doc)
 import "std/json"
 
 // The runner puts the file's text here.

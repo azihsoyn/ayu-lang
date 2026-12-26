@@ -568,6 +568,11 @@ A JSON text read into a tape: what `index` gives. Reading it makes no
 tree: its values are read at places (`root`, `first`, `next`, `get`)
 where a program asks, and a string is made only where one is asked for.
 
+Experimental (SPEC §13.9): a file that calls `index` or `index_bytes`
+turns on `json_doc`, with `@experimental(json_doc)` at its top or in
+`ayu.toml`'s `[experimental] features`. It may change or go away in any
+release.
+
 ## Traits implemented
 
 - `impl Detailed for Error`
@@ -1121,9 +1126,9 @@ fn json.index(source: String) -> Result[json.Doc, json.Error]
 The JSON text read into a `Doc`, checked as `parse` checks it, with the
 same errors: nested up to 200 deep, numbers, escapes, UTF-8, and no name
 twice in an object. It is found 64 bytes at a time (simdjson's first
-pass), and no tree is made.
+pass), and no tree is made. Experimental: `json_doc` (see `Doc`).
 
-```ayu run
+```ayu run experimental=json_doc
 import "std/json"
 
 pub fn main() with Stdio {
@@ -1145,7 +1150,7 @@ Some(7)
 fn json.index_bytes(b: Bytes) -> Result[json.Doc, json.Error]
 ```
 
-The same, of the bytes of a JSON text.
+The same, of the bytes of a JSON text. Experimental: `json_doc`.
 
 ### Doc.root
 
@@ -1158,7 +1163,7 @@ The place of the whole text's value. A place is an `Int` that
 methods read the value at one. One that none of them gave reads as
 some value of the text or as none, never outside it.
 
-```ayu run
+```ayu run experimental=json_doc
 import "std/json"
 
 pub fn main() with Stdio {
@@ -1201,7 +1206,7 @@ fn json.Doc.next(self: json.Doc, p: Int) -> Int
 The place after `p` in the array or object it is in; -1 if it is the
 last, or the whole text's.
 
-```ayu run
+```ayu run experimental=json_doc
 import "std/json"
 
 pub fn main() with Stdio {

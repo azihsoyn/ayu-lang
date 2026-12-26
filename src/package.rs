@@ -63,6 +63,7 @@ pub fn load_versioned_with(
         },
         module_versions: HashMap::new(),
         module_features: Vec::new(),
+        features: features.clone(),
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -155,6 +156,7 @@ pub fn load_text_with(
         versions: Versions::default(),
         module_versions: HashMap::new(),
         module_features: Vec::new(),
+        features: Default::default(),
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
@@ -245,6 +247,8 @@ struct Loader<'a> {
     /// The experimental features each module turns on, by its path, which
     /// the project must turn on too (SPEC §13.9).
     module_features: Vec<(String, experimental::Enabled)>,
+    /// The experimental features the project turns on in its `ayu.toml`.
+    features: experimental::Enabled,
     /// The program was given as text: only standard packages can be imported.
     text: bool,
     /// Packages already loaded, by import path.
@@ -292,7 +296,19 @@ impl Loader<'_> {
                     "a module turns on experimental features in its ayu.toml, which the project that builds it names too; `@experimental(...)` is for a project's own files".to_string(),
                 ));
             }
-            experimental::in_a_file(&program.experimental)?;
+            let mut on = experimental::in_a_file(&program.experimental)?;
+            if !path.starts_with("std/") {
+                let module_on = match module {
+                    "" => Some(&self.features),
+                    m => self
+                        .module_features
+                        .iter()
+                        .find(|(p, _)| p == m)
+                        .map(|(_, e)| e),
+                };
+                on.0.extend(module_on.into_iter().flat_map(|e| e.0.iter().cloned()));
+                experimental::check_uses(&program.items, &on)?;
+            }
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }

@@ -7053,7 +7053,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release] [--selfhost]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12); `--selfhost` runs the module the compiler written in Ayu builds, as `ayu build --selfhost` does, or recorded, with what it makes a `Secret` or a `PII` sealed as here, but not sampled or counted (§14, step 15) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>] [--selfhost]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6); `--selfhost` builds both with the compiler written in Ayu (§14, step 15) |
-| `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run; `--against <program>` replays recorded runs on another version of the program |
+| `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run; `--against <program>` replays recorded runs on another version of the program (built by the compiler written in Ayu with `--selfhost`) |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [[<name>=]<url>]]...` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu check --costs` | Print which lines copy a whole array or make a check that the compiler could not leave out, and which recursions became loops (§12.7) |
@@ -8772,8 +8772,9 @@ the output differs from line 1
 
 **Regression replay.** `ayu replay <file.ayurec>... --against <program>` replays recorded
 runs of a program on another version of it: the recorded module faithfully, and next to
-it `<program>`, built as `ayu run --record` builds it, as a counterfactual replay with no
-answer changed (`--override` and `--inject` still apply). A recording of production is
+it `<program>`, built as `ayu run --record` builds it (with `--selfhost`, as `ayu run
+--selfhost --record` does), as a counterfactual replay with no answer changed
+(`--override` and `--inject` still apply). A recording of production is
 then evidence for a change: each recorded run is the same, or the first place it is not.
 
 ```text
@@ -11005,7 +11006,8 @@ shows what makes the language different. The features are then deepened afterwar
        executable (§12.9) and with `--target web` a page (§10.4), `ayu run
        --selfhost` runs the module it builds, also for a recording (§12.8), `ayu test
        --selfhost` the tests it builds, `ayu bench --selfhost` its benches and `ayu dev
-       --selfhost` what it serves; with `--verify`, the Rust compiler's verifier proves
+       --selfhost` what it serves, and `ayu replay --against --selfhost` replays
+       recordings on what it builds; with `--verify`, the Rust compiler's verifier proves
        the program's checks, of a page as it is built for one, and the Ayu one leaves
        out those of the program's own functions (§7.1), as `ayu.proofs` lists those of
        the standard packages. `ayu` carries its sources,

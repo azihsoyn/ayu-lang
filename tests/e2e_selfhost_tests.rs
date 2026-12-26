@@ -29,7 +29,11 @@ test "takes an object" with Test {
 }
 
 test "takes numbers" {
-  each case { run case((3, 2.5)) }
+  each case {
+    // (A closure here is no case of its own.)
+    let pair = fn(a: Int) -> (Int, Float) { (a, 2.5) }
+    run case(pair(3))
+  }
   case "both" (p: (Int, Float)) { assert_eq(p.0.to_float() + p.1, 5.5) }
   case "wrong" (p: (Int, Float)) { assert_eq(p.1, 2.0) }
 }

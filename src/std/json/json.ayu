@@ -4211,12 +4211,10 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
   // objects where a name may be there twice.
   let tape = b.raw_json_tape()
   let n = tape.len()
-  // How many entries the list of what is left has, in the last entry.
-  let left = if n >= 1 { tape.at(n - 1) } else { -1 }
-  if left < 0 || left > n - 2 {
+  let end = tape_end(tape)
+  if end < 1 {
     return None
   }
-  let end = n - 1 - left
   var t = tape
   var texts: Array[String] = []
   var floats: Array[Float] = []
@@ -4280,6 +4278,20 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
     }
   }
   Some(Doc { text: b, tape: t, texts: texts, floats: floats })
+}
+
+// Where the list of what the second pass left starts in `tape`: its last
+// entry says how many entries the list has. 0 if it says none that fits.
+fn tape_end(tape: Array[Int]) -> Int {
+  let n = tape.len()
+  if n < 2 {
+    return 0
+  }
+  let left = tape.at(n - 1)
+  if left < 0 || left > n - 2 {
+    return 0
+  }
+  n - 1 - left
 }
 
 // The entry after an array's or an object's entry `e` and all it holds.

@@ -320,8 +320,10 @@ proved: invariant 1 <= end && end <= k && t.len() == n: on entry (std/json:tape_
 proved: invariant 1 <= end && end <= k && t.len() == n: kept by each pass (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
-proved: 'std/json:quoted_in' requires 1 <= start && start <= b.len() (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
+proved: 'set' requires 0 <= index < len() (std/json:tape_of)
+proved: 'set' requires 0 <= index < len() (std/json:tape_of)
+proved: 'std/json:quoted_in' requires 1 <= start && start <= b.len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:tape_of)
@@ -425,4 +427,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 549 operation(s) do not overflow
+proved: 553 operation(s) do not overflow

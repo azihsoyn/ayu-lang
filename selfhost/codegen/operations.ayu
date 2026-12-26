@@ -256,6 +256,18 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let copied = copy_text(cx, past.i32_or().if_(wasm.NoValue).unreachable().end(), tb, tf, tt, ts)
     fetch(cx, if held { copied } else { drop_value(cx, fetch(cx, copied, tb), b.ty) }, ts)
   },
+  // What a JSON string's bytes stand for (see
+  // `bytes_json_unescape_function`), in a new string with room for them and
+  // 16 bytes more.
+  ("ArrayJsonUnescape", Cons(b, Cons(from, Cons(to, _)))) => {
+    let (tb, tf, tt, ts) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let held = lent_over(b, Cons(from, Cons(to, Nil)))
+    let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), from), tf), to), tt)
+    let past = fetch(cx, fetch(cx, fetch(cx, fetch(cx, given, tf), tt).i64_gt_u(), tt), tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u()
+    let room = fetch(cx, fetch(cx, past.i32_or().if_(wasm.NoValue).unreachable().end(), tt), tf).i64_sub().i32_wrap_i64().i32_const(str_bytes + 16).i32_add().call(runtime(cx, "alloc"))
+    let made = fetch(cx, fetch(cx, fetch(cx, fetch(cx, fetch(cx, put(cx, room, ts), ts), tb), tf), tt), ts).call(runtime(cx, "bytes_json_unescape")).i32_wrap_i64().i32_store(str_len)
+    fetch(cx, if held { made } else { drop_value(cx, fetch(cx, made, tb), b.ty) }, ts)
+  },
   ("ArrayScan", Cons(b, Cons(from, Cons(x, Cons(y, Cons(lo, Cons(hi, Nil))))))) if scans_text(x, y, lo, hi) => {
     let tb = tmps.at(0)
     let held = lent_over(b, [from, x, y, lo, hi].to_list())
@@ -414,4 +426,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "ArrayJsonUnescape", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

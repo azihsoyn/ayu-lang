@@ -458,6 +458,12 @@ const METHODS: &[Method] = &[
     private(R::Bytes, "raw_scan", Access::Std, Op::Array("scan")),
     private(
         R::Bytes,
+        "raw_json_unescape",
+        Access::Std,
+        Op::Array("json_unescape"),
+    ),
+    private(
+        R::Bytes,
         "raw_skip_space",
         Access::Std,
         Op::Array("skip_space"),

@@ -2040,6 +2040,112 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   (s, [t32, t32, t32, t32, t32, t32, t32, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128])
 }
 
+// `ayu.bytes_json_unescape(bytes, from, to, text) -> len`: what the bytes
+// from `from` to `to` of a JSON string stand for, its escapes read, written
+// into the new string `text` (room for `to - from + 16` bytes). It gives how
+// many bytes that is, or `to - from` where an escape is not one JSON has or
+// is half a surrogate pair.
+fn bytes_json_unescape_function() -> (wasm.Code, Array[Int]) {
+  let bytes = 0
+  let from = 1
+  let to = 2
+  let text = 3
+  let src = 4
+  let end = 5
+  let dst = 6
+  let start = 7
+  let m = 8
+  let c = 9
+  let h = 10
+  let low = 11
+  let v = 12
+  let backslash = 13
+  let fail = fn(x: wasm.Code) -> wasm.Code { x.local_get(to).local_get(from).i64_sub().return_() }
+  let past = fn(x: wasm.Code, n: Int) -> wasm.Code { x.local_get(src).i32_const(n).i32_add().local_get(end).i32_gt_u() }
+  let hex4 = fn(x: wasm.Code, at: Int, into: Int) -> wasm.Code {
+    var s = x.i32_const(0).local_set(into)
+    for k in [0, 1, 2, 3] {
+      s = s.local_get(src).i32_load8_u(at + k).local_tee(c).i32_const(48).i32_sub().local_tee(m)
+      s = s.i32_const(10).i32_ge_u().if_(wasm.NoValue)
+      // A letter, either case: `c | 32` is the small one.
+      s = s.local_get(c).i32_const(32).i32_or().i32_const(97).i32_sub().local_tee(m)
+      s = fail(s.i32_const(6).i32_ge_u().if_(wasm.NoValue)).end()
+      s = s.local_get(m).i32_const(10).i32_add().local_set(m).end()
+      s = s.local_get(into).i32_const(4).i32_shl().local_get(m).i32_or().local_set(into)
+    }
+    s
+  }
+  let step = fn(x: wasm.Code, at: Int, n: Int) -> wasm.Code { x.local_get(at).i32_const(n).i32_add().local_set(at) }
+  // The byte `h >> shift` would be after the first of a character's UTF-8.
+  let cont = fn(x: wasm.Code, at: Int, shift: Int) -> wasm.Code {
+    let y = x.local_get(dst).local_get(h)
+    let z = if shift > 0 { y.i32_const(shift).i32_shr_u() } else { y }
+    z.i32_const(63).i32_and().i32_const(128).i32_or().i32_store8(at)
+  }
+  let lead = fn(x: wasm.Code, shift: Int, mark: Int) -> wasm.Code { x.local_get(dst).local_get(h).i32_const(shift).i32_shr_u().i32_const(mark).i32_or().i32_store8(0) }
+  var s = wasm.no_code()
+  s = s.local_get(bytes).i32_const(arr_slots).i32_add().local_tee(src).local_get(to).i32_wrap_i64().i32_add().local_set(end)
+  s = s.local_get(src).local_get(from).i32_wrap_i64().i32_add().local_set(src)
+  s = s.local_get(text).i32_const(str_bytes).i32_add().local_tee(dst).local_set(start)
+  s = s.i32_const(92).i8x16_splat().local_set(backslash)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  // 16 bytes at a time, copied as they are up to a backslash.
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = past(s, 16).br_if(1)
+  s = s.local_get(dst).local_get(src).v128_load(0).local_tee(v).v128_store(0)
+  s = s.local_get(v).local_get(backslash).i8x16_eq().i8x16_bitmask().local_tee(m)
+  s = step(step(s.i32_eqz().if_(wasm.NoValue), src, 16), dst, 16).br(1).end()
+  s = s.local_get(m).i32_ctz().local_set(m)
+  s = s.local_get(src).local_get(m).i32_add().local_set(src)
+  s = s.local_get(dst).local_get(m).i32_add().local_set(dst)
+  s = s.end().end()
+  // At a backslash, or fewer than 16 bytes from the end.
+  s = s.local_get(src).local_get(end).i32_ge_u().br_if(1)
+  s = s.local_get(src).i32_load8_u(0).local_tee(c).i32_const(92).i32_ne().if_(wasm.NoValue)
+  s = step(step(s.local_get(dst).local_get(c).i32_store8(0), src, 1), dst, 1).br(1).end()
+  s = fail(past(s, 2).if_(wasm.NoValue)).end()
+  s = s.local_get(src).i32_load8_u(1).local_tee(c).i32_const(117).i32_eq().if_(wasm.NoValue)
+  s = fail(past(s, 6).if_(wasm.NoValue)).end()
+  s = hex4(s, 2, h)
+  // Half a surrogate pair: the first half, and then the second.
+  s = s.local_get(h).i32_const(55296).i32_sub().i32_const(2048).i32_lt_u().if_(wasm.NoValue)
+  s = past(s.local_get(h).i32_const(56320).i32_ge_u(), 12).i32_or()
+  s = s.local_get(src).i32_load8_u(6).i32_const(92).i32_ne().i32_or()
+  s = s.local_get(src).i32_load8_u(7).i32_const(117).i32_ne().i32_or()
+  s = fail(s.if_(wasm.NoValue)).end()
+  s = hex4(s, 8, low)
+  s = fail(s.local_get(low).i32_const(56320).i32_sub().local_tee(low).i32_const(1024).i32_ge_u().if_(wasm.NoValue)).end()
+  s = s.local_get(h).i32_const(55296).i32_sub().i32_const(10).i32_shl().local_get(low).i32_add().i32_const(65536).i32_add().local_set(h)
+  s = step(s, src, 12).else_()
+  s = step(s, src, 6).end()
+  // The character `h` in UTF-8.
+  s = s.local_get(h).i32_const(128).i32_lt_u().if_(wasm.NoValue)
+  s = step(s.local_get(dst).local_get(h).i32_store8(0), dst, 1).else_()
+  s = s.local_get(h).i32_const(2048).i32_lt_u().if_(wasm.NoValue)
+  s = step(cont(lead(s, 6, 192), 1, 0), dst, 2).else_()
+  s = s.local_get(h).i32_const(65536).i32_lt_u().if_(wasm.NoValue)
+  s = step(cont(cont(lead(s, 12, 224), 1, 6), 2, 0), dst, 3).else_()
+  s = step(cont(cont(cont(lead(s, 18, 240), 1, 12), 2, 6), 3, 0), dst, 4)
+  s = s.end().end().end()
+  s = s.else_()
+  // One letter: what it stands for into `h`, or fail.
+  s = s.i32_const(-1).local_set(h)
+  for each in [(98, 8), (102, 12), (110, 10), (114, 13), (116, 9)] {
+    let (letter, byte) = each
+    s = s.local_get(c).i32_const(letter).i32_eq().if_(wasm.NoValue).i32_const(byte).local_set(h).end()
+  }
+  s = s.local_get(c).i32_const(34).i32_eq().local_get(c).i32_const(92).i32_eq().i32_or().local_get(c).i32_const(47).i32_eq().i32_or()
+  s = s.if_(wasm.NoValue).local_get(c).local_set(h).end()
+  s = fail(s.local_get(h).i32_const(0).i32_lt_s().if_(wasm.NoValue)).end()
+  s = step(step(s.local_get(dst).local_get(h).i32_store8(0), dst, 1), src, 2)
+  s = s.end()
+  s = s.br(0).end().end()
+  s = s.local_get(dst).local_get(start).i32_sub().i64_extend_i32_u()
+  s = s.end()
+  let t32 = wasm.type_i32()
+  (s, [t32, t32, t32, t32, t32, t32, t32, t32, wasm.type_v128(), wasm.type_v128()])
+}
+
 // `ayu.bytes_json_tape(text, places, count, tape) -> len`: the second pass
 // of a JSON text, over the `count` places `ayu.bytes_json_places` found,
 // into the slots of the `Array[Int]` `tape` (room for `3 * count + 3210`):
@@ -2594,6 +2700,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("bytes_scan_text", [i, l, l], [l], bytes_scan_function(true))
     helper("bytes_json_places", [i, i], [l], bytes_json_places_function())
     helper("bytes_json_tape", [i, i, l, i], [l], bytes_json_tape_function())
+    helper("bytes_json_unescape", [i, l, l, i], [l], bytes_json_unescape_function())
   ]
   [helper("alloc", [i], [i], alloc)].concat(first).concat(rest)
 }

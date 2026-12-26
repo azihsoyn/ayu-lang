@@ -1753,6 +1753,17 @@ impl<'p> Cx<'p> {
                 self.known_of(&pc, &format!("(= {} {len})", byte_len(&s)));
                 s
             }
+            // No longer than the bytes: how long is not modelled.
+            ArrayOp::JsonUnescape => {
+                let s = self.new_const(STRING);
+                let (from, to) = (value(1), value(2));
+                self.approx = true;
+                self.known_of(
+                    &pc,
+                    &format!("(and (<= 0 {0}) (<= {0} (- {to} {from})))", byte_len(&s)),
+                );
+                s
+            }
             ArrayOp::RawStringRange => {
                 let s = self.new_const(STRING);
                 let (from, to) = (value(1), value(2));

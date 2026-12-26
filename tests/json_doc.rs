@@ -231,6 +231,31 @@ pub fn main() with Stdio {
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
 
+/// A string's escapes are read 16 bytes at a time: an escape, a surrogate
+/// pair or a backslash before a backslash that a block cuts in two is the
+/// way such readers go wrong, and so is one bad escape among good ones.
+#[test]
+fn escapes_cut_by_a_block_are_read_as_parse_reads_them() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let escapes = ["\\n", "\\\\", "\\\"", "\\/", "\\u0041", "\\u00e9", "\\u3042", "\\uFFFF", "\\ud83d\\ude00", "\\u0000", "\\x", "\\ud83d", "\\ude00", "\\ud83dx", "\\ud83d\\u0041", "\\u12G4", "\\u00", "é"]
+  var pad = 0
+  while pad < 40 {
+    let x = "x".repeat(pad)
+    for e in escapes {
+      same("[\"" + x + e + "\"]")
+      same("[\"" + x + e + "y" + "\\t" + x + e + "z".repeat(20) + "\"]")
+      same("{\"" + x + e + "\":1}")
+    }
+    pad = pad + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
 /// Control bytes in a string (a tab or a newline, which RFC 8259 does not
 /// allow unescaped), text that is not UTF-8 and escapes of lone surrogates,
 /// each where a block of the first pass begins and ends.

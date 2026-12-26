@@ -4912,10 +4912,13 @@ struct PendingClosure {
     span: Span,
 }
 
+/// Marks a part's page that is placed as in a hole ([`place_tails`]).
+pub(crate) const PLACED: &str = "?placed";
+
 /// Marks each method call that `e`, a page's function, may give as its page:
 /// a part's page there (`if open { a.b.view() } else { ... }`) is placed as in
 /// a hole.
-fn place_tails(e: &mut Expr) {
+pub(crate) fn place_tails(e: &mut Expr) {
     match &mut e.kind {
         ExprKind::Block(b) => b.tail.iter_mut().for_each(|t| place_tails(t)),
         ExprKind::If(_, then, els) => {
@@ -4926,7 +4929,27 @@ fn place_tails(e: &mut Expr) {
         ExprKind::Method(..) => {
             let span = e.span;
             let call = std::mem::replace(&mut e.kind, ExprKind::Unit);
-            e.kind = ExprKind::Call("?placed".into(), vec![Expr { kind: call, span }]);
+            e.kind = ExprKind::Call(PLACED.into(), vec![Expr { kind: call, span }]);
+        }
+        _ => {}
+    }
+}
+
+/// `place_tails` of markup that a page puts in a part, where that is worked out
+/// by a block, an `if` or a `match`, or by a function called there, which has
+/// what `return` gives too (`given_to` in `src/tags.rs`).
+pub(crate) fn place_given(e: &mut Expr) {
+    match &mut e.kind {
+        ExprKind::Block(_) | ExprKind::If(..) | ExprKind::Match(..) => place_tails(e),
+        ExprKind::Apply(f, args) if args.is_empty() => {
+            if let ExprKind::Lambda { body, .. } = &mut f.kind {
+                body.walk_mut(&mut |x| {
+                    if let ExprKind::Return(Some(x)) = &mut x.kind {
+                        place_tails(x);
+                    }
+                });
+                place_tails(body);
+            }
         }
         _ => {}
     }
@@ -5186,9 +5209,71 @@ fn put_in(xs: &[Expr], level: &str) -> Expr {
         kind: ExprKind::Var(level.to_string()),
         span,
     };
+    let mut x = xs[0].clone();
+    place_given(&mut x);
     Expr {
-        kind: ExprKind::Call(by.into(), vec![page, xs[2].clone(), put_nodes(&xs[0], one)]),
+        kind: ExprKind::Call(by.into(), vec![page, xs[2].clone(), put_nodes(&x, one)]),
         span,
+    }
+}
+
+/// Marks what the function gives that a page writes for a part: it is of the
+/// page around it, though the function gives the part's.
+const OF_PAGE: &str = "?of_page";
+
+/// Marks an expression in such a function: `?gives(e, names, lists)`, see
+/// [`given_in`].
+const GIVES: &str = "?gives";
+
+/// `e` in the function that a page writes for a part, with the names of what
+/// the part gives it (`params`, and what `src/tags.rs` calls them in `x`, the
+/// page's markup), and the lists of `args`, what the page gives the part, of
+/// the function `body`: where a part made of one is put back.
+pub(crate) fn given_in(
+    e: Expr,
+    params: &[(String, Option<TypeExpr>, Span)],
+    x: &Expr,
+    args: &[Expr],
+    body: &Expr,
+) -> Expr {
+    if params.is_empty() {
+        return e;
+    }
+    let span = e.span;
+    let ex = |kind| Expr { kind, span };
+    let mut names: Vec<String> = params.iter().map(|p| p.0.clone()).collect();
+    x.clone().walk_mut(&mut |e| {
+        if let ExprKind::Block(b) = &e.kind {
+            for s in &b.stmts {
+                if let Stmt::Let { name, value, .. } = s
+                    && matches!(&value.kind, ExprKind::Var(v) if v.starts_with("?c")
+                        && params.iter().any(|p| p.0 == *v))
+                {
+                    names.push(name.clone());
+                }
+            }
+        }
+    });
+    let names = names.into_iter().map(|n| ex(ExprKind::Var(n))).collect();
+    let lists = (args.iter())
+        .filter_map(|a| crate::rows::source(crate::rows::value(a), body))
+        .collect();
+    let all = vec![e, ex(ExprKind::List(names)), ex(ExprKind::List(lists))];
+    ex(ExprKind::Call(GIVES.into(), all))
+}
+
+/// What a name is taken from that a part gives the page's function: any of the
+/// lists the page gives the part ([`FnChecker::of_given`]).
+const GIVEN: &str = "?given";
+
+/// The variable `e` is read from through fields.
+fn root_name(mut e: &Expr) -> Option<&str> {
+    while let ExprKind::Field(of, _) = &e.kind {
+        e = of;
+    }
+    match &e.kind {
+        ExprKind::Var(v) => Some(v),
+        _ => None,
     }
 }
 
@@ -5209,17 +5294,10 @@ fn is_tell(a: &Expr) -> bool {
 /// The key `k` of the part `of`, of any part named `?of`: `e.order.id` as
 /// `?of.order.id`. `None` where it does not read `of`.
 fn key_of_part(of: &Expr, k: &Expr) -> Option<Expr> {
-    fn path(e: &Expr) -> Option<String> {
-        match &e.kind {
-            ExprKind::Var(v) => Some(v.clone()),
-            ExprKind::Field(x, f) => Some(format!("{}.{f}", path(x)?)),
-            _ => None,
-        }
-    }
-    let of = path(of)?;
+    let of = crate::rows::way(of)?;
     let (mut k, mut found) = (k.clone(), false);
     k.walk_mut(&mut |x| {
-        if path(x).as_ref() == Some(&of) {
+        if crate::rows::way(x).as_ref() == Some(&of) {
             x.kind = ExprKind::Var("?of".into());
             found = true;
         }
@@ -6529,7 +6607,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // function's it is in.
         let mut rets = vec![self.cur.ret];
         rets.extend(self.outer.iter().rev().map(|f| f.ret));
-        rets.into_iter().find_map(|r| self.html_message(r, "Html"))
+        let pages: Vec<Ty> = (rets.into_iter())
+            .filter_map(|r| self.html_message(r, "Html"))
+            .collect();
+        // (Nor is it known in one that has given `<p>...</p>` and no more.)
+        let known = pages.iter().find(|p| {
+            let p = self.zonk(**p);
+            !matches!(self.types.kind(p), TyKind::Var(_))
+        });
+        known.or(pages.first()).copied()
     }
 
     /// The types a page or a part gives back: a tuple's, or the one.
@@ -6622,6 +6708,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 self.place_of_row(&params[0].0, list, body, elems)
             }
+            ExprKind::Call(f, _) if f == GIVEN => None,
             ExprKind::Var(name) => {
                 let from = self.taken_from.iter().rev().find(|(n, _)| n == name);
                 if let Some((_, (mut of, ctor, i, n))) = from.cloned() {
@@ -6783,6 +6870,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         if args.iter().any(is_tell) && page != Types::UNIT {
             return self.placed_told(callee, arg, page, &elems, span);
+        }
+        if let Some((name, lists)) = self.given_by_part(obj) {
+            return self.of_given(callee, arg, &name, &lists, &elems, span);
         }
         let (obj, key) = match &obj.kind {
             ExprKind::Call(n, xs) if n == crate::tags::KEY => (&xs[0], Some(&xs[1])),
@@ -6953,6 +7043,168 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Ok(Some(self.with_part(value, &put)?))
     }
 
+    /// Where the part `obj` is of what another part gives the page's function
+    /// (`${fn(r) { <Row ${r} key=${r.id} /> }}`): the name it has there, and
+    /// the lists the page gives that part.
+    fn given_by_part(&self, obj: &Expr) -> Option<(String, Vec<Expr>)> {
+        let of = match &obj.kind {
+            ExprKind::Call(n, xs) if n == crate::tags::KEY => &xs[0],
+            _ => obj,
+        };
+        let name = root_name(of)?;
+        let (_, (from, ..)) = self.taken_from.iter().rev().find(|(n, _)| n == name)?;
+        match &from.kind {
+            ExprKind::Call(f, lists) if f == GIVEN => Some((name.to_string(), lists.clone())),
+            _ => None,
+        }
+    }
+
+    /// `placed`, where the part `arg` shows is of what another part gives,
+    /// `name`: what its events give is put back by its key in the one of
+    /// `lists` that holds such, as that of a row in a `$for` is.
+    fn of_given(
+        &mut self,
+        callee: &str,
+        arg: &Expr,
+        name: &str,
+        lists: &[Expr],
+        elems: &[Ty],
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let told = self.told.take();
+        let ExprKind::Method(keyed, view, args) = &arg.kind else {
+            unreachable!("a part's page")
+        };
+        let (obj, key) = match &keyed.kind {
+            ExprKind::Call(n, xs) if n == crate::tags::KEY => (&xs[0], Some(&xs[1])),
+            _ => (&**keyed, None),
+        };
+        let part = self.expr(obj)?.ty;
+        let part = self.zonk(part);
+        let page = self.expr(arg)?.ty;
+        // (Only a part that gives its own next value has to be put back.)
+        let own = match self.html_message(page, "Html") {
+            Some(m) => self.elements_of(m)[0] == part,
+            None => false,
+        };
+        if !own || elems.contains(&part) {
+            return Ok(None);
+        }
+        let t = self.name(part);
+        let Some(key) = key else {
+            let of = crate::rows::way(obj).unwrap_or_default();
+            return self.err(
+                span,
+                format!("this part gives the next {t}, which is put back by its key: write one, as in `<{t} ${{{of}}} key=${{{name}.id}} />`"),
+            );
+        };
+        let var = Expr {
+            kind: ExprKind::Var(name.to_string()),
+            span,
+        };
+        let whole = self.expr(&var)?.ty;
+        let whole = self.zonk(whole);
+        let (mut found, mut hidden): (Vec<(String, &Expr)>, bool) = (Vec::new(), false);
+        for l in lists {
+            if self.reads_through(l, name) {
+                hidden = true;
+                continue;
+            }
+            let Ok(x) = self.expr(l) else { continue };
+            let ty = self.zonk(x.ty);
+            let holds = match self.types.kind(ty).clone() {
+                TyKind::Adt(ARRAY, of) => self.zonk(of[0]) == whole,
+                _ => false,
+            };
+            let at = crate::rows::way(l).unwrap_or_default();
+            if holds
+                && found.iter().all(|(p, _)| *p != at)
+                && (self.place_of(l, elems)).is_some_and(|(_, steps)| !steps.is_empty())
+            {
+                found.push((at, l));
+            }
+        }
+        let list = match found.as_slice() {
+            [(_, l)] => (*l).clone(),
+            [] if hidden => {
+                return self.err(
+                    span,
+                    format!("this part gives the next {t}, and `{name}` is also what the list that holds it is read from: give the function's parameter another name"),
+                );
+            }
+            [] => {
+                return self.err(
+                    span,
+                    format!("this part gives the next {t}, and the page does not say where that is put back: beside this function, give a list in the page's value (`self.rows`), or what `filter`, `sort_by`, `sort`, `reverse`, `take` and `window` give of one"),
+                );
+            }
+            [(a, _), (b, _), ..] => {
+                return self.err(
+                    span,
+                    format!("this part gives the next {t}, and may be of `{a}` or of `{b}`, which the page gives beside this function: it does not say in which that is put back"),
+                );
+            }
+        };
+        let mut reads = false;
+        key.clone().walk_mut(&mut |x| {
+            reads |= matches!(&x.kind, ExprKind::Var(v) if v == name);
+        });
+        if !reads {
+            return self.err(
+                key.span,
+                format!("a part's `key` is worked out from the part it shows, as in `<{t} ${{{name}}} key=${{{name}.id}} />`"),
+            );
+        }
+        let of = Expr {
+            kind: ExprKind::Lambda {
+                params: vec![(name.to_string(), None, span)],
+                ret: None,
+                effects: Vec::new(),
+                body: Box::new(key.clone()),
+            },
+            span,
+        };
+        let row = Expr {
+            kind: ExprKind::Call("?row".into(), vec![list, of]),
+            span,
+        };
+        let arg = Expr {
+            kind: ExprKind::Method(Box::new(obj.clone()), view.clone(), args.clone()),
+            span: arg.span,
+        };
+        self.taken_from
+            .push((name.to_string(), (row, "Some".into(), 0, 1)));
+        self.told = told;
+        let placed = self.placed(callee, &arg, span);
+        self.taken_from.pop();
+        placed
+    }
+
+    /// Whether the way to `list` reads a variable `name`, of the list itself
+    /// or of a list around it whose row it is in.
+    fn reads_through(&self, list: &Expr, name: &str) -> bool {
+        let mut at = root_name(list).map(str::to_string);
+        let mut before = self.taken_from.len();
+        while let Some(n) = at {
+            if n == name {
+                return true;
+            }
+            let Some(i) = self.taken_from[..before].iter().rposition(|(m, _)| *m == n) else {
+                return false;
+            };
+            before = i;
+            at = match &self.taken_from[i].1.0.kind {
+                ExprKind::Call(f, xs) if f == "?row" => xs.first().and_then(root_name),
+                ExprKind::Call(f, xs) if f == "std/browser.g_row_in" => {
+                    xs.get(3).and_then(root_name)
+                }
+                _ => root_name(&self.taken_from[i].1.0),
+            }
+            .map(str::to_string);
+        }
+        false
+    }
+
     /// `placed`, where `arg` gives the part functions to tell its page
     /// something with (`?tell`, see `tags::TELL`): each that gives the page's
     /// next value has the page be that, of the value it has when it is told.
@@ -6988,6 +7240,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.tells(&xs[0], &xs[1], page, &holder, &level)?
                 }
                 ExprKind::Call(n, xs) if n == crate::tags::CONTENT => put_in(xs, &level),
+                // (What it is given may be of a list the page gives beside it.)
                 ExprKind::Lambda {
                     params,
                     ret,
@@ -7001,7 +7254,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             params: params.clone(),
                             ret: ret.clone(),
                             effects: effects.clone(),
-                            body: Box::new(put_in(xs, &level)),
+                            body: Box::new(ex(ExprKind::Call(
+                                OF_PAGE.into(),
+                                vec![given_in(
+                                    put_in(xs, &level),
+                                    params,
+                                    &xs[0],
+                                    args,
+                                    &self.decl.body,
+                                )],
+                            ))),
                         },
                         span: x.span,
                     }
@@ -10859,6 +11121,34 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.taken_from.pop();
                 return each;
             }
+            // What a page's function gives a part is of the page around it,
+            // though the function gives the part's.
+            ExprKind::Call(name, args) if name == OF_PAGE => {
+                let ret = std::mem::replace(&mut self.cur.ret, Types::UNIT);
+                let body = self.expr(&args[0]);
+                self.cur.ret = ret;
+                return body;
+            }
+            ExprKind::Call(name, args)
+                if name == GIVES
+                    && let [body, names, lists] = args.as_slice()
+                    && let (ExprKind::List(names), ExprKind::List(lists)) =
+                        (&names.kind, &lists.kind) =>
+            {
+                let known = self.taken_from.len();
+                for n in names {
+                    if let ExprKind::Var(n) = &n.kind {
+                        let of = Expr {
+                            kind: ExprKind::Call(GIVEN.into(), lists.clone()),
+                            span,
+                        };
+                        self.taken_from.push((n.clone(), (of, "Some".into(), 0, 1)));
+                    }
+                }
+                let body = self.expr(body);
+                self.taken_from.truncate(known);
+                return body;
+            }
             // (See `placed`, which reads both where a part is put back.)
             ExprKind::Call(name, args) if name == crate::tags::KEY || name == crate::rows::OF => {
                 return self.expr(&args[0]);
@@ -10884,7 +11174,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 return self.one_node(&args[0]);
             }
             // (See `place_tails`.)
-            ExprKind::Call(name, args) if name == "?placed" => {
+            ExprKind::Call(name, args) if name == PLACED => {
                 return match self.placed("", &args[0], span)? {
                     Some(e) => Ok(e),
                     None => self.expr(&args[0]),

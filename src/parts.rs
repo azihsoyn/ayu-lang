@@ -338,6 +338,9 @@ struct Gen<'a> {
     drops: bool,
     /// The function's body, for what its `let`s are.
     body: Expr,
+    /// The functions of this page's own around what is read, each given to a
+    /// part: what the part gives it, what it gives, and all that part is given.
+    given: Vec<(Vec<Taken>, Expr, Vec<Expr>)>,
 }
 
 /// A page's expression, read once and written three ways.
@@ -542,9 +545,10 @@ impl Gen<'_> {
             };
             let site = self.site();
             let mut given = Vec::new();
+            let beside = args.clone();
             for (a, s) in args.into_iter().zip(slots) {
                 given.push(match (&a.kind, s) {
-                    (_, false) => Given::Value(a),
+                    (_, false) => Given::Value(self.given_value(a, &beside)),
                     // (Markup of this page's, for what the part gives it.)
                     (ExprKind::Lambda { params, body, .. }, true)
                         if let ExprKind::Call(n, xs) = &body.kind
@@ -552,8 +556,11 @@ impl Gen<'_> {
                     {
                         self.depth += 1;
                         let d = self.depth;
-                        let node = self.content(&xs[0])?;
-                        Given::Content(params.clone(), node, d, a.span, xs[2].clone())
+                        let own = (params.clone(), xs[0].clone(), beside.clone());
+                        self.given.push(own);
+                        let node = self.content(&xs[0]);
+                        self.given.pop();
+                        Given::Content(params.clone(), node?, d, a.span, xs[2].clone())
                     }
                     (ExprKind::Lambda { params, body, .. }, true) => {
                         self.depth += 1;
@@ -646,18 +653,63 @@ impl Gen<'_> {
 
     /// What is between a part's tags, one element or one text.
     fn content(&mut self, x: &Expr) -> Res<Node> {
+        let mut x = plain(x);
+        // (A function called there, for its early `return`.)
+        let whole;
+        if let ExprKind::Apply(f, args) = &x.kind
+            && args.is_empty()
+            && let ExprKind::Lambda {
+                params,
+                ret: None,
+                effects,
+                body,
+            } = &f.kind
+            && params.is_empty()
+            && effects.is_empty()
+        {
+            whole = without_returns(body, &self.ret);
+            x = plain(&whole);
+        }
+        match &x.kind {
+            ExprKind::Match(on, arms) => {
+                let id = self.choice();
+                let arms = arms
+                    .iter()
+                    .map(|a| Ok((a.pat.clone(), a.guard.clone(), self.content(&a.body)?)))
+                    .collect::<Res<_>>()?;
+                return Ok(Node::Match((**on).clone(), arms, x.span, id));
+            }
+            ExprKind::If(c, then, Some(other)) => {
+                let id = self.choice();
+                let then = ex(ExprKind::Block(then.clone()), x.span);
+                let (a, b) = (self.content(&then)?, self.content(other)?);
+                let (a, b) = (Box::new(a), Box::new(b));
+                return Ok(Node::If((**c).clone(), a, b, x.span, id));
+            }
+            ExprKind::Block(b)
+                if let Some(tail) = &b.tail
+                    && b.stmts
+                        .iter()
+                        .all(|s| matches!(s, Stmt::Let { mutable: false, .. })) =>
+            {
+                let inner = Box::new(self.content(tail)?);
+                return Ok(Node::Lets(b.stmts.clone(), inner, x.span));
+            }
+            _ => {}
+        }
         let nodes = ExprKind::Call("std/html.nodes".into(), vec![x.clone()]);
         let part = match &x.kind {
             ExprKind::Ctor(c, _) if c == "std/html.Text" => ExprKind::List(vec![x.clone()]),
             _ if as_markup(x).is_some() => ExprKind::List(vec![x.clone()]),
-            ExprKind::Block(_) => x.kind.clone(),
             _ => nodes,
         };
         match self.part(&ex(part, x.span))? {
             // (One that may be a text or a page is patched by its element,
             // and this has none.)
             Some(Node::Hole(_, _, false)) | None => {
-                let nodes = ExprKind::Call("std/html.nodes".into(), vec![x.clone()]);
+                let mut shown = x.clone();
+                crate::typeck::place_given(&mut shown);
+                let nodes = ExprKind::Call("std/html.nodes".into(), vec![shown]);
                 let first = ExprKind::Call("std/html.first_of".into(), vec![ex(nodes, x.span)]);
                 self.tree(&ex(first, x.span))
             }
@@ -703,7 +755,7 @@ impl Gen<'_> {
                         None => {
                             self.sites = before;
                             self.tree(p)?;
-                            Node::Hole(self.site(), crate::rows::traced(p, &self.body), false)
+                            Node::Hole(self.site(), self.drawn(p), false)
                         }
                     });
                 }
@@ -724,7 +776,58 @@ impl Gen<'_> {
         if self.uses_slot(e) {
             return Err("a function that gives a page, used in a page drawn from its value".into());
         }
-        Ok(Node::Tree(self.site(), crate::rows::traced(e, &self.body)))
+        Ok(Node::Tree(self.site(), self.drawn(e)))
+    }
+
+    /// `a`, one of `beside`, all that a part is given, which takes it as a
+    /// value: as [`Gen::drawn`], where it is markup of this page's.
+    fn given_value(&mut self, a: Expr, beside: &[Expr]) -> Expr {
+        let span = a.span;
+        let kind = match a.kind {
+            ExprKind::Labelled(l, x) => {
+                ExprKind::Labelled(l, Box::new(self.given_value(*x, beside)))
+            }
+            ExprKind::Lambda {
+                params,
+                ret,
+                effects,
+                body,
+            } if matches!(&body.kind, ExprKind::Call(n, _) if n == crate::tags::CONTENT) => {
+                let own = (params.clone(), (*body).clone(), beside.to_vec());
+                self.given.push(own);
+                let body = Box::new(self.given_value(*body, beside));
+                self.given.pop();
+                ExprKind::Lambda {
+                    params,
+                    ret,
+                    effects,
+                    body,
+                }
+            }
+            ExprKind::Call(n, mut xs) if n == crate::tags::CONTENT && !self.given.is_empty() => {
+                let mut x = xs[0].clone();
+                crate::typeck::place_tails(&mut x);
+                crate::typeck::place_given(&mut x);
+                if self.places(&x) {
+                    xs[0] = self.drawn(&x);
+                }
+                ExprKind::Call(n, xs)
+            }
+            kind => kind,
+        };
+        ex(kind, span)
+    }
+
+    /// `e`, drawn from its value, for code that does not have this page's
+    /// `let`s and functions around it: where a part placed in it is put back.
+    fn drawn(&self, e: &Expr) -> Expr {
+        let mut e = crate::rows::traced(e, &self.body);
+        if self.places(&e) {
+            for (params, x, args) in self.given.iter().rev() {
+                e = crate::typeck::given_in(e, params, x, args, &self.body);
+            }
+        }
+        e
     }
 
     /// `name="text"`, an event and its name, or an attribute worked out.
@@ -856,7 +959,7 @@ impl Gen<'_> {
                     if !text {
                         self.tree(&xs[0])?;
                     }
-                    Node::Hole(self.site(), crate::rows::traced(&xs[0], &self.body), text)
+                    Node::Hole(self.site(), self.drawn(&xs[0]), text)
                 }
             }
             ExprKind::Match(on, arms) => {
@@ -1147,8 +1250,9 @@ impl Gen<'_> {
     fn places(&self, e: &Expr) -> bool {
         let mut found = false;
         e.clone().walk_mut(&mut |x| {
-            found |= matches!(&x.kind, ExprKind::Call(n, xs) if n == "std/html.nodes" && !xs.is_empty()
-                && matches!(xs[0].kind, ExprKind::Method(..)) && self.page_call(&xs[0]).is_some());
+            found |= matches!(&x.kind, ExprKind::Call(n, xs)
+                if (n == "std/html.nodes" || n == crate::typeck::PLACED) && !xs.is_empty()
+                    && matches!(xs[0].kind, ExprKind::Method(..)) && self.page_call(&xs[0]).is_some());
         });
         found
     }
@@ -2410,9 +2514,19 @@ impl Gen<'_> {
                 hole,
             } => {
                 let mut given = Vec::new();
+                // (Where a part made of what the content is given is put back:
+                // as this page has its `let`s, for its own code has not.)
+                let gives = (args.iter())
+                    .any(|a| matches!(a, Given::Content(params, ..) if !params.is_empty()));
                 for a in args {
                     given.push(match a {
-                        Given::Value(e) => e.clone(),
+                        Given::Value(e) => {
+                            let mut e = e.clone();
+                            if gives {
+                                crate::rows::say(&mut e, &self.body);
+                            }
+                            e
+                        }
                         Given::Content(params, n, d, span, part) => {
                             let v = |n: &str| ex(ExprKind::Var(format!("{n}{d}")), *span);
                             // (By a function that says it is of this page: the
@@ -2705,6 +2819,7 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
         choices: 0,
         drops,
         body: f.body.clone(),
+        given: Vec::new(),
     };
     if let Some(k) = kept {
         g.names.extend(k.lets.names.iter().cloned());

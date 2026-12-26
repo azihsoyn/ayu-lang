@@ -15,30 +15,40 @@ fn row_source(list: parser.Expr, body: parser.Expr) -> Option[parser.Expr] = hel
 
 // `e`, of the function `body`, for code that does not have the `let`s of
 // `body` as they are written: each list that a `$for` in `e` goes over by a
-// key says which one holds its elements, where a `let` does, as
+// key, or that a part is given beside a function it gives one's elements to,
+// says which one holds its elements, where a `let` does, as
 // `?of(shown, self.rows)`.
-fn traced(e: parser.Expr, body: parser.Expr) -> parser.Expr {
-  let by_key = fn(each: parser.Expr) -> Bool {
-    match each.kind {
-      parser.ELambda(_, _, _, page) => match page.kind {
-        parser.ECall("std/html.keyed", _) => true,
-        _ => false,
-      },
-      _ => false,
-    }
+fn traced(e: parser.Expr, body: parser.Expr) -> parser.Expr = walk_map(e, fn(x: parser.Expr) -> parser.Expr {
+  match x.kind {
+    parser.ECall("std/html.each", Cons(list, Cons(each, Nil))) if gives_call(each, "std/html.keyed") => at(parser.ECall("std/html.each", [saying(list, body), each].to_list()), x.span),
+    parser.EMethod(of, m, args) if args.any(fn(a: parser.Expr) -> Bool { gives_call(arg_value(a), "?content") }) => at(parser.EMethod(of, m, args.map(fn(a: parser.Expr) -> parser.Expr { saying(a, body) })), x.span),
+    _ => x,
   }
-  walk_map(e, fn(x: parser.Expr) -> parser.Expr {
-    match x.kind {
-      parser.ECall("std/html.each", Cons(list, Cons(each, Nil))) if by_key(each) => match row_source(list, body) {
-        Some(all) if held_by(list, Nil, 0).and_then(path_of) != path_of(all) => {
-          let said = at(parser.ECall("?of", [list, all].to_list()), list.span)
-          at(parser.ECall("std/html.each", [said, each].to_list()), x.span)
-        },
-        _ => x,
-      },
-      _ => x,
-    }
-  })
+})
+
+// Whether `f` is a function that gives a call of `of`.
+fn gives_call(f: parser.Expr, of: String) -> Bool = match f.kind {
+  parser.ELambda(_, _, _, page) => match page.kind {
+    parser.ECall(n, _) => n == of,
+    _ => false,
+  },
+  _ => false,
+}
+
+// What an argument gives, without its label.
+fn arg_value(a: parser.Expr) -> parser.Expr = match a.kind {
+  parser.ELabelled(_, x) => x,
+  _ => a,
+}
+
+// `list`, of the function `body`, saying which one holds its elements, where a
+// `let` of `body` does.
+fn saying(list: parser.Expr, body: parser.Expr) -> parser.Expr = match list.kind {
+  parser.ELabelled(l, x) => at(parser.ELabelled(l, saying(x, body)), list.span),
+  _ => match row_source(list, body) {
+    Some(all) if held_by(list, Nil, 0).and_then(path_of) != path_of(all) => at(parser.ECall("?of", [list, all].to_list()), list.span),
+    _ => list,
+  },
 }
 
 // Each `let` of a function, and its value; none for a `var`.

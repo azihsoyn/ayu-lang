@@ -952,6 +952,21 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
     },
     // (See `placed_part`, which reads both where a part is put back.)
     Cons(part, _) if name == "?key" || name == "?of" => return expr(fx, st, part),
+    // (See `given_in`.)
+    Cons(shown, Nil) if name == "?of_page" => return expr(of_page(fx), st, shown),
+    Cons(shown, Cons(names, Cons(lists, Nil))) if name == "?gives" => match (names.kind, lists.kind) {
+      (parser.EList(ns), parser.EList(ls)) => {
+        let from = at(parser.ECall("?given", ls), s)
+        let taken = ns.fold(fx.taken, fn(all: List[Taken], n: parser.Expr) -> List[Taken] {
+          match n.kind {
+            parser.EVar(v) => Cons(Taken { name: v, from: from, ctor: "Some", index: 0, count: 1 }, all),
+            _ => all,
+          }
+        })
+        return expr(taking(fx, taken), st, shown)
+      },
+      _ => {},
+    },
     _ if name == "?tell" => return wrong(s, "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html"),
     // Markup put in a part whose page is drawn, and heard by no one
     // (`html.render(<Card>...</Card>)`).

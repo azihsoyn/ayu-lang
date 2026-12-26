@@ -302,6 +302,13 @@ fn measure(t: String) -> (Int, String) with Stdio, Spawn {
 
 fn scaled(n: Int) -> Int with Stdio = digit(n) * 100000000000000000
 
+fn place(n: Int) -> Int with Stdio = if n < 0 { 0 } else { n % 10 }
+
+fn pick(n: Int) -> Int with Stdio {
+  let xs = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  xs.at(place(n))
+}
+
 fn count(n: Int) -> Int with Stdio
   ensures result >= 0
 {
@@ -378,6 +385,11 @@ test "out of the real range overflows loudly" with Stdio, Test {
   assert_eq(scaled(1), 0)
 }
 
+test "out of the real range is still checked as an index" with Stdio, Test {
+  mock(place, fn(n) { 1000 })
+  assert_eq(pick(1), 0)
+}
+
 test "keeps what the real one only reads" with Stdio, Spawn, Test {
   let ch: Chan[String] = chan(1)
   mock(size, fn(s) {
@@ -442,7 +454,7 @@ fn tests_agree() {
         ("inputs", INPUTS, 6),
         ("own", OWN, 6),
         ("helpers", HELPERS, 3),
-        ("mocks", MOCKS, 13),
+        ("mocks", MOCKS, 14),
     ] {
         let made = tests_by_selfhost(name, src);
         wasmparser::validate(&made).expect("generated module must validate");

@@ -371,12 +371,18 @@ pub fn main() with Stdio { print(send(1)) }
 
 /// What the compiler proves of a function's body is of the body that runs:
 /// a replacement outside the range of what the real function returns still
-/// has its overflow checked, and still keeps the function's contract.
+/// has its overflow and its index checked, and still keeps the function's
+/// contract.
 #[test]
 fn mocks_keep_the_checks_of_what_they_replace() {
     let src = "
 fn digit(n: Int) -> Int with Stdio = n % 10
 fn scaled(n: Int) -> Int with Stdio = digit(n) * 100000000000000000
+fn place(n: Int) -> Int with Stdio = if n < 0 { 0 } else { n % 10 }
+fn pick(n: Int) -> Int with Stdio {
+  let xs = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  xs.at(place(n))
+}
 fn count(n: Int) -> Int with Stdio
   ensures result >= 0
 {
@@ -386,11 +392,22 @@ test \"range\" with Stdio, Test {
   mock(digit, fn(n) { 1000 })
   let _ = scaled(1)
 }
+test \"index\" with Stdio, Test {
+  mock(place, fn(n) { 1000 })
+  let _ = pick(1)
+}
 test \"contract\" with Stdio, Test {
   mock(count, fn(n) { 0 - 1 })
   let _ = count(5)
 }";
     let f = failures(src);
     assert!(f[0].1.contains("integer overflow in `*`"), "{f:?}");
-    assert!(f[1].1.contains("'count' ensures result >= 0"), "{f:?}");
+    assert!(f[1].1.contains("'at' requires 0 <= index < len()"), "{f:?}");
+    assert!(f[2].1.contains("'count' ensures result >= 0"), "{f:?}");
+    // The real `place` is in 0..9, so a build without the mock leaves the
+    // index's check out: the test above stands for a check that was elided.
+    let real = src.split("test ").next().unwrap().to_string()
+        + "pub fn main() with Stdio { print(pick(7)) }\n";
+    let unbounded = real.replace("if n < 0 { 0 } else { n % 10 }", "n");
+    assert!(wasm(&real).len() < wasm(&unbounded).len());
 }

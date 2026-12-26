@@ -8,7 +8,10 @@ use super::*;
 /// With `all`, those of every package and the prelude's too.
 pub fn bodies(program: &Program, all: bool) -> Result<String, CompileError> {
     let mut types = Types::new();
-    let g = declare(program, &mut types)?;
+    let mut g = declare(program, &mut types)?;
+    // (With the slots of its mocks, as `check_versioned` gives them: a
+    // mocked function's body is its guard.)
+    (g.mocking, g.mocks) = find_mocks(program, &g);
     let (mut sites, mut holes) = (Sites::default(), Vec::new());
     let mut decided = Decided::new();
     let mut out = String::new();

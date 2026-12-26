@@ -296,7 +296,7 @@ fn reads_only(e: ir.Expr) -> Bool = match e.kind {
   ir.EOp(name, _, _) if name.starts_with("Str") => !ir.managed(e.ty) || copies(e),
   ir.EOp(name, _, _) if name.starts_with("Array") => match name {
     "ArrayLen" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayWord" | "ArrayGet" => !ir.managed(e.ty),
-    "ArrayFromString" | "ArrayRawString" | "ArrayRawStringRange" | "ArrayJsonPlaces" | "ArrayJsonTape" => copies(e),
+    "ArrayFromString" | "ArrayRawString" | "ArrayRawStringRange" | "ArrayJsonUnescape" | "ArrayJsonPlaces" | "ArrayJsonTape" => copies(e),
     _ => false,
   },
   ir.EBuiltin(_, _) => !ir.managed(e.ty),
@@ -307,7 +307,7 @@ fn reads_only(e: ir.Expr) -> Bool = match e.kind {
 // string never shares its bytes, and these copy them (see codegen).
 fn copies(e: ir.Expr) -> Bool = match e.kind {
   ir.EOp(name, _, _) if name.starts_with("Str") => e.ty == typeck.TyStr,
-  ir.EOp("ArrayFromString", _, _) | ir.EOp("ArrayRawString", _, _) | ir.EOp("ArrayRawStringRange", _, _) | ir.EOp("ArrayJsonPlaces", _, _) | ir.EOp("ArrayJsonTape", _, _) => true,
+  ir.EOp("ArrayFromString", _, _) | ir.EOp("ArrayRawString", _, _) | ir.EOp("ArrayRawStringRange", _, _) | ir.EOp("ArrayJsonUnescape", _, _) | ir.EOp("ArrayJsonPlaces", _, _) | ir.EOp("ArrayJsonTape", _, _) => true,
   _ => false,
 }
 

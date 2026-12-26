@@ -359,7 +359,7 @@ fn demote(cx: Demote, m: Mine, e: ir.Expr) -> Mine = match e.kind {
 
 // Whether the operation only looks at the array or the bytes it is given.
 pub fn looks_at_first(name: String) -> Bool = match name {
-  "ArrayLen" | "ArrayGet" | "ArrayRawStringRange" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayJsonPlaces" | "ArrayJsonTape" | "ArrayWord" => true,
+  "ArrayLen" | "ArrayGet" | "ArrayRawStringRange" | "ArrayJsonUnescape" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayJsonPlaces" | "ArrayJsonTape" | "ArrayWord" => true,
   _ => false,
 }
 

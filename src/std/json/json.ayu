@@ -4233,8 +4233,19 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
     if (kind == 12 || kind == 13) && (at < 1 || at >= b.len()) || kind == 14 && (at < 0 || at >= b.len()) {
       return None
     }
-    if kind == 12 || kind == 13 {
-      match quoted_in(b, at, valid, t.at(i + 1)) {
+    let room = t.at(i + 1)
+    // A string with an escape: its bytes as written are read at once, and
+    // only one that is not JSON goes the long way, to be refused there.
+    let quick = if (kind == 12 || kind == 13) && room > 0 && room <= b.len() - at {
+      b.raw_json_unescape(at, at + room)
+    } else {
+      ""
+    }
+    if quick.len() > 0 && quick.len() < room {
+      t = t.set(i, texts.len().shift_left(4).bit_or(kind - 2)).set(i + 1, quick.len())
+      texts = texts.push(quick)
+    } else if kind == 12 || kind == 13 {
+      match quoted_in(b, at, valid, room) {
         Ok(Text { text: s, next: _ }) => {
           t = t.set(i, texts.len().shift_left(4).bit_or(kind - 2)).set(i + 1, s.len())
           texts = texts.push(s)

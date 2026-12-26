@@ -1996,6 +1996,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::INT,
             ));
             codes.function(&bytes_json_tape_function());
+            functions.function(add_type(
+                &mut types,
+                &[Types::BOOL, Types::INT, Types::INT, Types::BOOL],
+                Types::INT,
+            ));
+            codes.function(&bytes_json_unescape_function());
         }
         for ty in &rc.marks {
             functions.function(held(&mut types, *ty));
@@ -2119,6 +2125,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.bytes_scan_text");
             name("ayu.bytes_json_places");
             name("ayu.bytes_json_tape");
+            name("ayu.bytes_json_unescape");
         }
         for ty in &rc.marks {
             name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
@@ -2835,6 +2842,7 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
         ("ayu.bytes_scan_text", bytes_scan_function(true)),
         ("ayu.bytes_json_places", bytes_json_places_function()),
         ("ayu.bytes_json_tape", bytes_json_tape_function()),
+        ("ayu.bytes_json_unescape", bytes_json_unescape_function()),
     ];
     let alloc = if threads {
         alloc_fast_function(ALLOC + 1 + ALLOC_SLOW, None)
@@ -5461,7 +5469,297 @@ fn bytes_json_tape_function() -> Function {
 
 /// How many functions a module with arrays has for them, from
 /// `ayu.array_alloc` on (those it does not call are left out at the end).
-const ARRAY_FUNCTIONS: u32 = 8;
+const ARRAY_FUNCTIONS: u32 = 9;
+
+/// `ayu.bytes_json_unescape(bytes, from, to, text) -> len`: what the bytes
+/// from `from` to `to` of a JSON string stand for, its escapes read, written
+/// into the new string `text` (room for `to - from + 16` bytes: 16 are
+/// copied at a time, and what an escape stands for is never longer than
+/// it). It gives how many bytes that is, or `to - from` where an escape is
+/// not one JSON has or is half a surrogate pair (a string with an escape is
+/// always shorter). The bytes are UTF-8 already, and have no quote or byte
+/// below a space but in an escape: the first pass saw to that.
+fn bytes_json_unescape_function() -> Function {
+    let ([bytes, from, to, text], mut l) = Locals::params();
+    let [src, end, dst, start, m, c, h, low] = [(); 8].map(|()| l.i32());
+    let [v, backslash] = [(); 2].map(|()| l.add(ValType::V128));
+    let mut f = l.function();
+    let mut s = f.instructions();
+    let fail = |s: &mut InstructionSink<'_>| {
+        s.local_get(to).local_get(from).i64_sub().return_();
+    };
+    // `src + n > end`, unsigned.
+    let past = |s: &mut InstructionSink<'_>, n: i32| {
+        s.local_get(src)
+            .i32_const(n)
+            .i32_add()
+            .local_get(end)
+            .i32_gt_u();
+    };
+    // The four hexadecimal digits at `src + at` into `into`, or fail.
+    let hex4 = |s: &mut InstructionSink<'_>, at: u32, into: u32| {
+        s.i32_const(0).local_set(into);
+        for k in 0..4 {
+            s.local_get(src).i32_load8_u(mem(at + k, 0)).local_tee(c);
+            s.i32_const(48).i32_sub().local_tee(m);
+            s.i32_const(10).i32_ge_u().if_(BlockType::Empty);
+            {
+                // A letter, either case: `c | 32` is the small one.
+                s.local_get(c)
+                    .i32_const(32)
+                    .i32_or()
+                    .i32_const(97)
+                    .i32_sub()
+                    .local_tee(m);
+                s.i32_const(6).i32_ge_u().if_(BlockType::Empty);
+                fail(s);
+                s.end();
+                s.local_get(m).i32_const(10).i32_add().local_set(m);
+            }
+            s.end();
+            s.local_get(into)
+                .i32_const(4)
+                .i32_shl()
+                .local_get(m)
+                .i32_or()
+                .local_set(into);
+        }
+    };
+    // Stores `value` at `dst + at`.
+    let put = |s: &mut InstructionSink<'_>, at: u32, value: &dyn Fn(&mut InstructionSink<'_>)| {
+        s.local_get(dst);
+        value(s);
+        s.i32_store8(mem(at, 0));
+    };
+    s.local_get(bytes)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .local_tee(src)
+        .local_get(to)
+        .i32_wrap_i64()
+        .i32_add()
+        .local_set(end);
+    s.local_get(src)
+        .local_get(from)
+        .i32_wrap_i64()
+        .i32_add()
+        .local_set(src);
+    s.local_get(text)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_tee(dst)
+        .local_set(start);
+    s.i32_const(92).i8x16_splat().local_set(backslash);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    {
+        // 16 bytes at a time, copied as they are up to a backslash.
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        {
+            past(&mut s, 16);
+            s.br_if(1);
+            s.local_get(dst)
+                .local_get(src)
+                .v128_load(mem(0, 0))
+                .local_tee(v)
+                .v128_store(mem(0, 0));
+            s.local_get(v)
+                .local_get(backslash)
+                .i8x16_eq()
+                .i8x16_bitmask()
+                .local_tee(m);
+            s.i32_eqz().if_(BlockType::Empty);
+            {
+                s.local_get(src).i32_const(16).i32_add().local_set(src);
+                s.local_get(dst).i32_const(16).i32_add().local_set(dst);
+                s.br(1);
+            }
+            s.end();
+            s.local_get(m).i32_ctz().local_set(m);
+            s.local_get(src).local_get(m).i32_add().local_set(src);
+            s.local_get(dst).local_get(m).i32_add().local_set(dst);
+        }
+        s.end().end();
+        // At a backslash, or fewer than 16 bytes from the end.
+        s.local_get(src).local_get(end).i32_ge_u().br_if(1);
+        s.local_get(src).i32_load8_u(mem(0, 0)).local_tee(c);
+        s.i32_const(92).i32_ne().if_(BlockType::Empty);
+        {
+            put(&mut s, 0, &|s| {
+                s.local_get(c);
+            });
+            s.local_get(src).i32_const(1).i32_add().local_set(src);
+            s.local_get(dst).i32_const(1).i32_add().local_set(dst);
+            s.br(1);
+        }
+        s.end();
+        past(&mut s, 2);
+        s.if_(BlockType::Empty);
+        fail(&mut s);
+        s.end();
+        s.local_get(src).i32_load8_u(mem(1, 0)).local_tee(c);
+        s.i32_const(117).i32_eq().if_(BlockType::Empty);
+        {
+            past(&mut s, 6);
+            s.if_(BlockType::Empty);
+            fail(&mut s);
+            s.end();
+            hex4(&mut s, 2, h);
+            // Half a surrogate pair: the first half, and then the second.
+            s.local_get(h)
+                .i32_const(0xD800)
+                .i32_sub()
+                .i32_const(0x800)
+                .i32_lt_u()
+                .if_(BlockType::Empty);
+            {
+                s.local_get(h).i32_const(0xDC00).i32_ge_u();
+                past(&mut s, 12);
+                s.i32_or();
+                s.local_get(src)
+                    .i32_load8_u(mem(6, 0))
+                    .i32_const(92)
+                    .i32_ne()
+                    .i32_or();
+                s.local_get(src)
+                    .i32_load8_u(mem(7, 0))
+                    .i32_const(117)
+                    .i32_ne()
+                    .i32_or();
+                s.if_(BlockType::Empty);
+                fail(&mut s);
+                s.end();
+                hex4(&mut s, 8, low);
+                s.local_get(low)
+                    .i32_const(0xDC00)
+                    .i32_sub()
+                    .local_tee(low)
+                    .i32_const(0x400)
+                    .i32_ge_u()
+                    .if_(BlockType::Empty);
+                fail(&mut s);
+                s.end();
+                s.local_get(h)
+                    .i32_const(0xD800)
+                    .i32_sub()
+                    .i32_const(10)
+                    .i32_shl()
+                    .local_get(low)
+                    .i32_add()
+                    .i32_const(0x10000)
+                    .i32_add()
+                    .local_set(h);
+                s.local_get(src).i32_const(12).i32_add().local_set(src);
+            }
+            s.else_();
+            s.local_get(src).i32_const(6).i32_add().local_set(src);
+            s.end();
+            // The character `h` in UTF-8.
+            let cont = |shift: i32| {
+                move |s: &mut InstructionSink<'_>| {
+                    s.local_get(h);
+                    if shift > 0 {
+                        s.i32_const(shift).i32_shr_u();
+                    }
+                    s.i32_const(63).i32_and().i32_const(128).i32_or();
+                }
+            };
+            s.local_get(h)
+                .i32_const(0x80)
+                .i32_lt_u()
+                .if_(BlockType::Empty);
+            {
+                put(&mut s, 0, &|s| {
+                    s.local_get(h);
+                });
+                s.local_get(dst).i32_const(1).i32_add().local_set(dst);
+            }
+            s.else_();
+            s.local_get(h)
+                .i32_const(0x800)
+                .i32_lt_u()
+                .if_(BlockType::Empty);
+            {
+                put(&mut s, 0, &|s| {
+                    s.local_get(h)
+                        .i32_const(6)
+                        .i32_shr_u()
+                        .i32_const(0xC0)
+                        .i32_or();
+                });
+                put(&mut s, 1, &cont(0));
+                s.local_get(dst).i32_const(2).i32_add().local_set(dst);
+            }
+            s.else_();
+            s.local_get(h)
+                .i32_const(0x10000)
+                .i32_lt_u()
+                .if_(BlockType::Empty);
+            {
+                put(&mut s, 0, &|s| {
+                    s.local_get(h)
+                        .i32_const(12)
+                        .i32_shr_u()
+                        .i32_const(0xE0)
+                        .i32_or();
+                });
+                put(&mut s, 1, &cont(6));
+                put(&mut s, 2, &cont(0));
+                s.local_get(dst).i32_const(3).i32_add().local_set(dst);
+            }
+            s.else_();
+            {
+                put(&mut s, 0, &|s| {
+                    s.local_get(h)
+                        .i32_const(18)
+                        .i32_shr_u()
+                        .i32_const(0xF0)
+                        .i32_or();
+                });
+                put(&mut s, 1, &cont(12));
+                put(&mut s, 2, &cont(6));
+                put(&mut s, 3, &cont(0));
+                s.local_get(dst).i32_const(4).i32_add().local_set(dst);
+            }
+            s.end().end().end();
+        }
+        s.else_();
+        {
+            // One letter: what it stands for into `h`, or fail.
+            s.i32_const(-1).local_set(h);
+            for (letter, byte) in [(98, 8), (102, 12), (110, 10), (114, 13), (116, 9)] {
+                s.local_get(c)
+                    .i32_const(letter)
+                    .i32_eq()
+                    .if_(BlockType::Empty);
+                s.i32_const(byte).local_set(h);
+                s.end();
+            }
+            s.local_get(c).i32_const(34).i32_eq();
+            s.local_get(c).i32_const(92).i32_eq().i32_or();
+            s.local_get(c).i32_const(47).i32_eq().i32_or();
+            s.if_(BlockType::Empty);
+            s.local_get(c).local_set(h);
+            s.end();
+            s.local_get(h).i32_const(0).i32_lt_s().if_(BlockType::Empty);
+            fail(&mut s);
+            s.end();
+            put(&mut s, 0, &|s| {
+                s.local_get(h);
+            });
+            s.local_get(dst).i32_const(1).i32_add().local_set(dst);
+            s.local_get(src).i32_const(2).i32_add().local_set(src);
+        }
+        s.end();
+        s.br(0);
+    }
+    s.end().end();
+    s.local_get(dst)
+        .local_get(start)
+        .i32_sub()
+        .i64_extend_i32_u();
+    s.end();
+    f
+}
 
 /// What ends a run of plain bytes in a JSON text: a quote, a backslash, and
 /// a byte below a space.
@@ -9776,6 +10074,60 @@ impl Ctx<'_> {
                     .unreachable()
                     .end();
                 self.copy_text(s, tb, tf, tt, ts);
+                if owned {
+                    s.local_get(tb);
+                    self.drop_value(s, args[0].ty);
+                }
+                s.local_get(ts);
+            }
+            // What a JSON string's bytes stand for (see
+            // `bytes_json_unescape_function`), in a new string with room for
+            // them and 16 bytes more.
+            ArrayOp::JsonUnescape => {
+                let (tb, tf, tt, ts) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                    self.local(tmps[3]),
+                );
+                let owned = !args[1..].iter().all(|x| self.lent_over(&args[0], x));
+                if owned {
+                    self.expr(s, &args[0]);
+                } else {
+                    self.lend(s, &args[0]);
+                }
+                s.local_set(tb);
+                self.expr(s, &args[1]);
+                s.local_set(tf);
+                self.expr(s, &args[2]);
+                s.local_set(tt);
+                // Unsigned, so a negative index is past the end too.
+                s.local_get(tf).local_get(tt).i64_gt_u();
+                s.local_get(tt)
+                    .local_get(tb)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i64_extend_i32_u()
+                    .i64_gt_u()
+                    .i32_or()
+                    .if_(BlockType::Empty)
+                    .unreachable()
+                    .end();
+                s.local_get(tt)
+                    .local_get(tf)
+                    .i64_sub()
+                    .i32_wrap_i64()
+                    .i32_const(STR_BYTES as i32 + 16)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_set(ts);
+                s.local_get(ts);
+                s.local_get(tb)
+                    .local_get(tf)
+                    .local_get(tt)
+                    .local_get(ts)
+                    .call(rc.array_own_index() + 7)
+                    .i32_wrap_i64()
+                    .i32_store(mem(STR_LEN, 2));
                 if owned {
                     s.local_get(tb);
                     self.drop_value(s, args[0].ty);

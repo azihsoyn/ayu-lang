@@ -481,6 +481,7 @@ impl<'a> Check<'a> {
                 ArrayOp::FromString
                 | ArrayOp::RawString
                 | ArrayOp::RawStringRange
+                | ArrayOp::JsonUnescape
                 | ArrayOp::JsonPlaces
                 | ArrayOp::JsonTape => self.copies(e),
                 _ => false,
@@ -500,6 +501,7 @@ impl<'a> Check<'a> {
                 ArrayOp::FromString
                 | ArrayOp::RawString
                 | ArrayOp::RawStringRange
+                | ArrayOp::JsonUnescape
                 | ArrayOp::JsonPlaces
                 | ArrayOp::JsonTape,
                 ..,

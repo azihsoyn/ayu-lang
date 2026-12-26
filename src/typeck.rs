@@ -1663,6 +1663,13 @@ pub enum ArrayOp {
     /// `raw_string_range(from, to)` on `Bytes`: those bytes, copied into a
     /// new string as they are; it traps unless `0 <= from <= to <= len()`.
     RawStringRange,
+    /// `raw_json_unescape(from, to)` on `Bytes`: what the bytes of a JSON
+    /// string from `from` to `to` (not its quotes) stand for, its escapes
+    /// read, in a new string; it traps unless `0 <= from <= to <= len()`.
+    /// Where an escape is not one JSON has, or is half a surrogate pair, the
+    /// string is `to - from` bytes long, which a string with an escape never
+    /// is (codegen's `bytes_json_unescape_function`).
+    JsonUnescape,
     /// `(b: Bytes, from, x, y, lo, hi) -> Int`: the index of the first byte
     /// at or after `from` that is `x` or `y`, or below `lo`, or `hi` or
     /// above; the length where there is none (std/json looks for a quote, a
@@ -9726,6 +9733,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "pop" | "?pop" => ArrayOp::Pop,
             "string" if bytes => ArrayOp::RawString,
             "string_range" if bytes => ArrayOp::RawStringRange,
+            "json_unescape" if bytes => ArrayOp::JsonUnescape,
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
             "utf8" if bytes => ArrayOp::Utf8,
@@ -9751,7 +9759,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
             ArrayOp::RawString => (vec![], Types::STRING),
-            ArrayOp::RawStringRange => (vec![Types::INT, Types::INT], Types::STRING),
+            ArrayOp::RawStringRange | ArrayOp::JsonUnescape => {
+                (vec![Types::INT, Types::INT], Types::STRING)
+            }
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
             ArrayOp::Utf8 => (vec![Types::INT, Types::INT], Types::BOOL),
@@ -9775,7 +9785,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
-            ArrayOp::RawStringRange => vec![ty, Types::INT, Types::INT, Types::STRING],
+            ArrayOp::RawStringRange | ArrayOp::JsonUnescape => {
+                vec![ty, Types::INT, Types::INT, Types::STRING]
+            }
             ArrayOp::Append(_) => vec![ty, ty, Types::INT, Types::INT],
             ArrayOp::AppendStr(_) => vec![ty, Types::STRING, Types::INT, Types::INT],
             ArrayOp::AppendWord(_) => vec![ty, Types::INT, Types::INT],

@@ -36,6 +36,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 | [ip.ayu](ip.ayu) | std/ip: IP addresses and ranges, read one way, for a list of who may come in. |
 | [json.ayu](json.ayu) | JSON with std/json: writing values, and reading text into typed values. |
 | [middleware.ayu](middleware.ayu) | Middleware with std/http: functions around a handler, for what every request needs (a log line, a header, a check of who asks). |
+| [mocks.ayu](mocks.ayu) | `mock` (SPEC §12.2): a test replaces a function that calls another service, to see what the program does when the service refuses, or takes the money and does not answer. |
 | [packages](packages/) | Packages: each import names a directory of the project (the one with ayu.toml), and `as` renames it. |
 | [page_policy.ayu](page_policy.ayu) | A page's policy with std/http: what a browser lets the pages of this server load, call and be shown in (Content-Security-Policy and others). |
 | [pages.ayu](pages.ayu) | A site's pages as a type (std/url, `derives Route`): each constructor is a page, at the path its `@route` gives. |

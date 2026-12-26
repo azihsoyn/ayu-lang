@@ -1154,8 +1154,8 @@
 /// - **Under `ayu test`** a call is `Unsupported`, at once: a test's time is virtual and
 /// its schedule the seed's (§8.5), and a call to the network would make its result
 /// depend on what answered. Code that calls a service is tested around the call (the
-/// handler of a server is a function, above), or recorded with `ayu run --record` and
-/// replayed; *(later)* test doubles for capabilities (§16).
+/// handler of a server is a function, above), with the program's own function that makes
+/// the call replaced by `mock` (§12.2), or recorded with `ayu run --record` and replayed.
 /// - **The capability is `Net`**, as for listening: a call to another service is what
 /// `Net` is for (§6.1), and one more capability would split the same thing in two.
 /// What a program does with `Net` is still known before it runs: the module imports

@@ -1,0 +1,72 @@
+// `mock` (SPEC §12.2): a test replaces a function that calls another
+// service, to see what the program does when the service refuses, or takes
+// the money and does not answer.
+//
+//   ayu test examples/mocks.ayu
+//
+// Run, it asks a payment service at http://localhost:9099; with none there,
+// nothing is sent and the order stays unpaid.
+
+import "std/http"
+
+enum PayError derives Eq, Show {
+  // The service said no: nothing was taken.
+  Declined
+  // Nothing was sent, so nothing was taken.
+  NotSent
+  // It was asked and gave no clear answer: it may have taken the money.
+  NoAnswer
+}
+
+enum Status derives Eq, Show {
+  Paid
+  Unpaid
+  // To be looked up at the service, and not charged again.
+  Unknown
+}
+
+struct Order { id: Int, yen: Int }
+
+// Takes the money. The service takes it once for a key, however often it is
+// asked (`Idempotency-Key`).
+fn charge(key: String, yen: Int) -> Result[(), PayError] with Net {
+  let req = http.request("POST", "http://localhost:9099/charges?yen=${yen}")
+    .with_header("Idempotency-Key", key)
+  match http.client().timeout(Duration.s(5)).send(req) {
+    Ok(res) if res.status == 200 => Ok(())
+    Ok(res) if res.status == 402 => Err(Declined)
+    Ok(_) => Err(NoAnswer)
+    Err(http.Invalid(_)) | Err(http.Unsupported(_)) | Err(http.Dns(_)) | Err(http.Connect(_)) | Err(http.Tls(_)) => Err(NotSent)
+    Err(_) => Err(NoAnswer)
+  }
+}
+
+fn pay(order: Order) -> Status with Net =
+  match charge("order-${order.id}", order.yen) {
+    Ok(_) => Paid
+    Err(Declined) | Err(NotSent) => Unpaid
+    Err(NoAnswer) => Unknown
+  }
+
+pub fn main() with Net, Stdio {
+  print("order 7: ${pay(Order { id: 7, yen: 1200 })}")
+}
+
+test "a payment asks for the order's amount, under the order's key" with Net, Test {
+  // An assertion in the replacement checks what the function was called with.
+  mock(charge, fn(key, yen) {
+    assert_eq((key, yen), ("order-7", 1200))
+    Ok(())
+  })
+  assert_eq(pay(Order { id: 7, yen: 1200 }), Paid)
+}
+
+test "a declined payment leaves the order unpaid" with Net, Test {
+  mock(charge, fn(key, yen) { Err(Declined) })
+  assert_eq(pay(Order { id: 7, yen: 1200 }), Unpaid)
+}
+
+test "a payment without an answer is not taken for a refusal" with Net, Test {
+  mock(charge, fn(key, yen) { Err(NoAnswer) })
+  assert_eq(pay(Order { id: 7, yen: 1200 }), Unknown)
+}

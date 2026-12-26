@@ -1,0 +1,61 @@
+// Mocks
+//
+// Test against the real thing where you can: a database in a container, a
+// server the test starts. Some things cannot be made to happen that way. A
+// mail service does not time out because a test asks it to.
+//
+// `mock(send_mail, fn(to, body) { ... })` replaces `send_mail` until the test
+// ends, wherever it is called from. `invite` below is not written for it: it
+// calls `send_mail` by name, and takes no argument to pass another one in.
+// The next test starts with the real function again. `mock` belongs to the
+// capability `Test`, so no program can call it outside its tests.
+//
+// A call of `send_mail` written inside its replacement calls the real one.
+// That is how the third test sends the mail and then loses the answer.
+//
+// A replacement has the type of what it replaces, and keeps its contract. If
+// `send_mail` promised `ensures`, a replacement that broke it would fail the
+// test, as the real function could never have returned that.
+//
+// Only a function that says a capability can be mocked. One without, such as
+// `greeting`, does the same in a test as anywhere else.
+//
+// Press **Test**. Then add a test of a mail that is `Refused`.
+
+enum MailError { Timeout, Refused }
+
+fn greeting(name: String) -> String = "Welcome, ${name}!"
+
+// Stands for a call to a mail service.
+fn send_mail(to: String, body: String) -> Result[(), MailError] with Stdio {
+  print("to ${to}: ${body}")
+  Ok(())
+}
+
+fn invite(name: String, to: String) -> String with Stdio =
+  match send_mail(to, greeting(name)) {
+    Ok(_) => "invited"
+    Err(Timeout) => "try again later"
+    Err(Refused) => "check the address"
+  }
+
+pub fn main() with Stdio {
+  print(invite("Aya", "aya@example.com"))
+}
+
+test "the real one" with Stdio {
+  assert_eq(invite("Aya", "aya@example.com"), "invited")
+}
+
+test "the mail service does not answer" with Stdio, Test {
+  mock(send_mail, fn(to, body) { Err(Timeout) })
+  assert_eq(invite("Aya", "aya@example.com"), "try again later")
+}
+
+test "the mail goes, and the answer is lost" with Stdio, Test {
+  mock(send_mail, fn(to, body) {
+    let _ = send_mail(to, body)
+    Err(Timeout)
+  })
+  assert_eq(invite("Aya", "aya@example.com"), "try again later")
+}

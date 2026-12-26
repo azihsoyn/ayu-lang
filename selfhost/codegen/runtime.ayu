@@ -2411,7 +2411,7 @@ fn bytes_json_tape_function() -> (wasm.Code, Array[Int]) {
     s = s.local_get(w2).i64_const(2147483648).i64_and().i64_eqz().if_(wasm.NoValue)
       s = s.local_get(scr).i64_load(24).i64_const(256).i64_and().i64_eqz()
       s = s.if_(wasm.NoValue)
-      // Its bits of the two filters, from a hash of its length and its
+      // Its bits of the filter, from a hash of its length and its
       // first and last 8 bytes (all of it, where it is shorter): the object
       // is listed where both were set already.
       s = s.local_get(base).local_get(off).i32_add().i64_load_unaligned(1)
@@ -2421,24 +2421,15 @@ fn bytes_json_tape_function() -> (wasm.Code, Array[Int]) {
       s = s.i64_const(0).local_get(k).i32_const(8).i32_ge_u().select_()
       s = s.i64_const(-7046029254386353131).i64_mul().i64_xor().local_get(k).i64_extend_i32_u().i64_xor()
       s = s.i64_const(-2960836687051489901).i64_mul().local_set(hh)
-      // The bit of a filter (32 or 64 bytes into `scr`) for the 8 bits of
-      // the hash from `shift`: set, and whether it was in `x` (the first)
-      // or left on the stack (the second).
-      let bit = fn(s0: wasm.Code, shift: Int, at: Int) -> wasm.Code {
-        var s = s0
-        s = s.local_get(hh).i64_const(shift).i64_shr_u().i32_wrap_i64().i32_const(255).i32_and().local_tee(q)
-        s = s.i32_const(6).i32_shr_u().i32_const(3).i32_shl().local_get(scr).i32_add().local_set(end)
-        s = s.i64_const(1).local_get(q).i64_extend_i32_u().i64_shl().local_set(v)
-        s = s.local_get(end).i64_load(at).local_get(v).i64_and()
-        if at == 32 {
-          s = s.local_set(x)
-        }
-        s = s.local_get(end).local_get(end).i64_load(at).local_get(v).i64_or().i64_store(at)
-        s
-      }
-      s = bit(s, 56, 32)
-      s = bit(s, 40, 64)
-      s = s.i64_eqz().i32_eqz().local_get(x).i64_eqz().i32_eqz().i32_and().if_(wasm.NoValue)
+      // Two bits of one 64-bit word of a 512-bit filter (32 bytes into
+      // `scr`), the word and the bits from the hash's top 15 bits: set, and
+      // the object listed where both were set already.
+      s = s.local_get(hh).i64_const(61).i64_shr_u().i32_wrap_i64().i32_const(3).i32_shl().local_get(scr).i32_add().local_set(end)
+      s = s.i64_const(1).local_get(hh).i64_const(55).i64_shr_u().i64_shl()
+      s = s.i64_const(1).local_get(hh).i64_const(49).i64_shr_u().i64_shl().i64_or().local_set(v)
+      s = s.local_get(end).i64_load(32).local_set(x)
+      s = s.local_get(end).local_get(x).local_get(v).i64_or().i64_store(32)
+      s = s.local_get(x).local_get(v).i64_and().local_get(v).i64_eq().if_(wasm.NoValue)
       s = mark(s)
       s = s.end()
       s = s.end()

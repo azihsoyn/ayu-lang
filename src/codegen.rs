@@ -4500,8 +4500,9 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 /// leaves to std/json it writes as 12 a string and 13 a name with an escape,
 /// 14 a number that may be out of range or a whole one of more than 18
 /// digits, and 15 any other number (where they start); all but 15, and
-/// each object where two names may be the same (by two 256-bit filters of
-/// a hash of their lengths and first and last 8 bytes, or a name with an escape), are
+/// each object where two names may be the same (by two bits in one word of
+/// a 512-bit filter, from a hash of their lengths and first and last 8
+/// bytes, or a name with an escape), are
 /// listed after the entries, and the last slot says how many. It gives how
 /// many slots that is, or -1 where the text is not JSON (std/json then asks
 /// `parse` what is wrong).
@@ -5248,7 +5249,7 @@ fn bytes_json_tape_function() -> Function {
                 .i64_and()
                 .i64_eqz();
             s.if_(BlockType::Empty);
-            // Its bits of the two filters, from a hash of its length and
+            // Its bits of the filter, from a hash of its length and
             // its first and last 8 bytes (all of it, where it is shorter):
             // the object is listed where both were set already. (Of a
             // single filter of its length and two bytes, names such as
@@ -5292,48 +5293,41 @@ fn bytes_json_tape_function() -> Function {
                 .i64_const(0xD6E8_FEB8_6659_FD93_u64 as i64)
                 .i64_mul()
                 .local_set(hh);
-            // The bit of a filter (32 or 64 bytes into `scr`) for the 8
-            // bits of the hash from `shift`: set, and whether it was in `x`
-            // (the first) or left on the stack (the second).
-            let bit = |s: &mut InstructionSink<'_>, shift: i64, at: u32| {
-                s.local_get(hh)
-                    .i64_const(shift)
-                    .i64_shr_u()
-                    .i32_wrap_i64()
-                    .i32_const(255)
-                    .i32_and()
-                    .local_tee(q)
-                    .i32_const(6)
-                    .i32_shr_u()
-                    .i32_const(3)
-                    .i32_shl()
-                    .local_get(scr)
-                    .i32_add()
-                    .local_set(end);
-                s.i64_const(1)
-                    .local_get(q)
-                    .i64_extend_i32_u()
-                    .i64_shl()
-                    .local_set(v);
-                s.local_get(end).i64_load(mem(at, 3)).local_get(v).i64_and();
-                if at == 32 {
-                    s.local_set(x);
-                }
-                s.local_get(end)
-                    .local_get(end)
-                    .i64_load(mem(at, 3))
-                    .local_get(v)
-                    .i64_or()
-                    .i64_store(mem(at, 3));
-            };
-            bit(&mut s, 56, 32);
-            bit(&mut s, 40, 64);
-            s.i64_eqz()
-                .i32_eqz()
+            // Two bits of one 64-bit word of a 512-bit filter (32 bytes
+            // into `scr`), the word and the bits from the hash's top 15
+            // bits: set, and the object listed where both were set already.
+            s.local_get(hh)
+                .i64_const(61)
+                .i64_shr_u()
+                .i32_wrap_i64()
+                .i32_const(3)
+                .i32_shl()
+                .local_get(scr)
+                .i32_add()
+                .local_set(end);
+            s.i64_const(1)
+                .local_get(hh)
+                .i64_const(55)
+                .i64_shr_u()
+                .i64_shl()
+                .i64_const(1)
+                .local_get(hh)
+                .i64_const(49)
+                .i64_shr_u()
+                .i64_shl()
+                .i64_or()
+                .local_set(v);
+            s.local_get(end).i64_load(mem(32, 3)).local_set(x);
+            s.local_get(end)
                 .local_get(x)
-                .i64_eqz()
-                .i32_eqz()
-                .i32_and()
+                .local_get(v)
+                .i64_or()
+                .i64_store(mem(32, 3));
+            s.local_get(x)
+                .local_get(v)
+                .i64_and()
+                .local_get(v)
+                .i64_eq()
                 .if_(BlockType::Empty);
             mark(&mut s);
             s.end();

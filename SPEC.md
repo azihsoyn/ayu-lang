@@ -2829,7 +2829,7 @@ Rules:
   cannot be declared, and a program declares at most 32. *(later)* The capability budgets
   of dependencies (§13.2) naming them.
 - **Custom effects with handlers**, in the style of algebraic effects in Koka or OCaml 5,
-  are waiting (§16, "Decided against"): capabilities and record and replay (§12.8) give
+  are waiting (§16, "Decided against"): `mock` (§12.2) and record and replay (§12.8) give
   the test doubles they would mostly be for.
 
 `pub` makes an item visible outside its module. A `pub` function in the root module is also
@@ -11150,8 +11150,9 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
   - This is not `ayu run --allow` (Decided against, below): that flag would repeat what
     the types already say, while a peer list (or a list of directories) says what they
     cannot, and it is part of the project, reviewed in its diff, not a flag at run time.
-- **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
-  For now record and replay (§12.8) and capabilities cover this.
+- **`mock`, the rest** (§12.2). Left out of the first version: mocking a function of the
+  standard library (a program mocks its own function around it), and a replacement for
+  only the nth call.
 
 **Verification and change**
 
@@ -11568,11 +11569,20 @@ an experimental flag first (§13.9).
   order it runs. Making a test database is not a feature of `std/db` either: a helper
   that creates and drops databases is one mistake away from dropping a real one, so a
   test writes it with `test_id()`, in plain sight.
+- Services a program declares and is given (layers and `provide`, as in Effect and Blood,
+  or a container that injects them), an interface for each dependency so that a test can
+  pass another one (Go), and a capability answered by the test in its header
+  (`test "..." with Clock = fixed(...), Net = fake(routes)`): each has the program written
+  for its tests, or adds syntax to learn, for what few tests need. Most tests run against
+  the real thing, a database in a container or a server the test starts. For what that
+  cannot be made to do, `mock(target, replacement)` (§12.2) replaces a function by its
+  name, with nothing in the program to prepare. The clock and the environment are the
+  run's own, and `start_at` and `set_env` set them.
 - Bitwise operators (`&`, `|`, `^`, `<<`, `>>`): bit operations on `Int` are methods
   (`bit_and`, `shift_left`, ..., §4), keeping the operator set small and `|` for patterns
   and `|>`.
 - Waiting, not planned now: algebraic effects and custom effects with handlers (§6.1;
-  capabilities and replay cover tests), retries in general (only those of idempotent
+  `mock` and replay cover tests), retries in general (only those of idempotent
   service calls are planned, under "Cloud native"), compile-time evaluation (`comptime`),
   which would bring back what §2 leaves out with user-defined macros, full
   resource-bound analysis (too large), and a cache per package (a whole build of 80,000

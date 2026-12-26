@@ -951,7 +951,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
       _ => {},
     },
     // (See `placed_part`, which reads both where a part is put back.)
-    Cons(part, _) if name == "?key" => return expr(fx, st, part),
+    Cons(part, _) if name == "?key" || name == "?of" => return expr(fx, st, part),
     _ if name == "?tell" => return wrong(s, "a part tells something to the page it is placed in: place it in a function that has the page's value as a parameter and gives its html.Html"),
     // Markup put in a part whose page is drawn, and heard by no one
     // (`html.render(<Card>...</Card>)`).

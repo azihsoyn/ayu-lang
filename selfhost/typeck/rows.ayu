@@ -13,6 +13,34 @@ fn keeps(method: String) -> Bool = ["filter", "reverse", "skip", "sort", "sort_b
 // in another way.
 fn row_source(list: parser.Expr, body: parser.Expr) -> Option[parser.Expr] = held_by(list, lets_in(body, Nil), 0)
 
+// `e`, of the function `body`, for code that does not have the `let`s of
+// `body` as they are written: each list that a `$for` in `e` goes over by a
+// key says which one holds its elements, where a `let` does, as
+// `?of(shown, self.rows)`.
+fn traced(e: parser.Expr, body: parser.Expr) -> parser.Expr {
+  let by_key = fn(each: parser.Expr) -> Bool {
+    match each.kind {
+      parser.ELambda(_, _, _, page) => match page.kind {
+        parser.ECall("std/html.keyed", _) => true,
+        _ => false,
+      },
+      _ => false,
+    }
+  }
+  walk_map(e, fn(x: parser.Expr) -> parser.Expr {
+    match x.kind {
+      parser.ECall("std/html.each", Cons(list, Cons(each, Nil))) if by_key(each) => match row_source(list, body) {
+        Some(all) if held_by(list, Nil, 0).and_then(path_of) != path_of(all) => {
+          let said = at(parser.ECall("?of", [list, all].to_list()), list.span)
+          at(parser.ECall("std/html.each", [said, each].to_list()), x.span)
+        },
+        _ => x,
+      },
+      _ => x,
+    }
+  })
+}
+
 // Each `let` of a function, and its value; none for a `var`.
 fn lets_in(e: parser.Expr, found: List[(String, Option[parser.Expr])]) -> List[(String, Option[parser.Expr])] {
   let of_block = fn(b: parser.Block) -> List[(String, Option[parser.Expr])] {
@@ -39,6 +67,7 @@ fn held_by(e: parser.Expr, lets: List[(String, Option[parser.Expr])], depth: Int
     return None
   }
   match e.kind {
+    parser.ECall("?of", Cons(_, Cons(all, _))) => Some(all),
     parser.EVar(n) => match lets.filter(fn(l: (String, Option[parser.Expr])) -> Bool { l.0 == n }) {
       Nil => Some(e),
       Cons((_, Some(value)), Nil) => held_by(value, lets, depth + 1),

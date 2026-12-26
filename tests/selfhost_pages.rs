@@ -1073,8 +1073,31 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main><button onclick=${{with(n:
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, pair: Pair {{ n: 0 }}, pairs: [], rows: [] }}, Page.view, fn(p, _u) {{ p }})"#
         )
     });
+    // Lists that a `let` names, looped over beside something else.
+    let loops = [
+        "let shown = rows.filter(fn(r: Row) -> Bool { r.id > 1 })\n<main><h1>rows</h1> $for r in shown key r.id { <Row ${r} /> }</main>",
+        "let few = rows.take(2)\nlet shown = few.reverse()\n<main><h1>rows</h1> $for r in shown key r.id { <p><Row ${r} /></p> }</main>",
+        "let shown = rows\n<main>$if shown.len() > 1 { many } $for r in shown.take(1) key r.id { <Row ${r} /> } $for r in rows key r.id { <Row ${r} /> }</main>",
+        "let shown = rows.map(fn(r: Row) -> Row { r })\n<main><h1>rows</h1> $for r in shown key r.id { <p>${r.id}</p> }</main>",
+    ]
+    .map(|body| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+struct Row derives With {{ id: Int }}
+impl Row {{ fn view(self) -> html.Html[Row] = <button onclick=${{with(id: id + 1)}}>${{id}}</button> }}
+struct Page derives With {{ rows: Array[Row] }}
+impl Page {{
+  fn view(self) -> html.Html[Page] {{
+    {body}
+  }}
+}}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [] }}, Page.view, fn(p, _u) {{ p }})"#
+        )
+    });
     let cases: Vec<&str> = cases
         .into_iter()
+        .chain(loops.iter().map(|s| &**s))
         .chain(given.iter().map(|s| &**s))
         .collect();
     let dir = std::env::temp_dir().join(format!("ayu-selfhost-pages-{}", std::process::id()));

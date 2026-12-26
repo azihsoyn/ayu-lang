@@ -190,9 +190,22 @@ console.log(out.join("\n"));
     }
     let dir = dir("page");
     let app = dir.join("app.ayu");
+    // The loop beside something else, so drawn from its value, of a list that
+    // a `let` names.
+    let beside = APP.replace(
+        "<ul>$for r in shown key r.id { ${r.view()} }</ul>",
+        "<div><h2>rows</h2> $for r in shown key r.id { ${r.view()} }</div>",
+    );
+    assert_ne!(beside, APP);
     for (what, src, flags) in [
         ("own code", APP.to_string(), &[][..]),
         ("by view", APP.to_string(), &["--vdom"][..]),
+        ("beside", beside.clone(), &[][..]),
+        (
+            "beside, by the compiler in Ayu",
+            beside,
+            &["--selfhost"][..],
+        ),
         // The part inside an element of the loop's own.
         (
             "wrapped",
@@ -205,8 +218,15 @@ console.log(out.join("\n"));
         let mut args = vec!["build", app.to_str().unwrap(), "--target", "web", "-o"];
         args.push(out.to_str().unwrap());
         args.extend(flags);
-        let (ok, _, err) = ayu_cli(&args);
-        assert!(ok, "{what}: {err}");
+        // (`--selfhost` keeps the compiler it builds there.)
+        let made = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(&args)
+            .env("AYU_HOME", std::env::temp_dir().join("ayu-selfhost-home"))
+            .env("AYU_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{what}: {err}");
         if flags.is_empty() {
             assert!(
                 err.contains("updates: the page is updated by its parts' own code"),

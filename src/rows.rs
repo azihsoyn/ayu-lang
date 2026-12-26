@@ -27,6 +27,43 @@ pub(crate) fn source(list: &Expr, body: &Expr) -> Option<Expr> {
     from(list, &lets, 0)
 }
 
+/// A list, and the one that holds its elements, as `?of(shown, self.rows)`:
+/// where the `let`s that say so are not beside it ([`traced`]).
+pub(crate) const OF: &str = "?of";
+
+/// `e`, of the function `body`, for code that does not have the `let`s of
+/// `body` as they are written: each list that a `$for` in `e` goes over by a
+/// key says which one holds its elements, where a `let` does.
+pub(crate) fn traced(e: &Expr, body: &Expr) -> Expr {
+    let mut e = e.clone();
+    e.walk_mut(&mut |x| {
+        if let ExprKind::Call(f, xs) = &mut x.kind
+            && f == "std/html.each"
+            && let [list, each] = xs.as_mut_slice()
+            && let ExprKind::Lambda { body: page, .. } = &each.kind
+            && matches!(&page.kind, ExprKind::Call(k, _) if k == "std/html.keyed")
+            && let Some(all) = source(list, body)
+            && from(list, &Vec::new(), 0).and_then(|l| way(&l)) != way(&all)
+        {
+            let span = list.span;
+            *list = Expr {
+                kind: ExprKind::Call(OF.into(), vec![list.clone(), all]),
+                span,
+            };
+        }
+    });
+    e
+}
+
+/// `self.rows`, as it is written.
+fn way(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(v) => Some(v.clone()),
+        ExprKind::Field(x, f) => Some(format!("{}.{f}", way(x)?)),
+        _ => None,
+    }
+}
+
 /// Each `let` of a function, and its value; none for a `var`.
 type Lets = Vec<(String, Option<Expr>)>;
 
@@ -50,6 +87,7 @@ fn from(e: &Expr, lets: &Lets, depth: usize) -> Option<Expr> {
         return None;
     }
     match &e.kind {
+        ExprKind::Call(f, xs) if f == OF => xs.get(1).cloned(),
         ExprKind::Var(n) => {
             let mut named = lets.iter().filter(|(l, _)| l == n);
             match (named.next(), named.next()) {

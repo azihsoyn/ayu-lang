@@ -703,7 +703,7 @@ impl Gen<'_> {
                         None => {
                             self.sites = before;
                             self.tree(p)?;
-                            Node::Hole(self.site(), p.clone(), false)
+                            Node::Hole(self.site(), crate::rows::traced(p, &self.body), false)
                         }
                     });
                 }
@@ -724,7 +724,7 @@ impl Gen<'_> {
         if self.uses_slot(e) {
             return Err("a function that gives a page, used in a page drawn from its value".into());
         }
-        Ok(Node::Tree(self.site(), e.clone()))
+        Ok(Node::Tree(self.site(), crate::rows::traced(e, &self.body)))
     }
 
     /// `name="text"`, an event and its name, or an attribute worked out.
@@ -856,7 +856,7 @@ impl Gen<'_> {
                     if !text {
                         self.tree(&xs[0])?;
                     }
-                    Node::Hole(self.site(), xs[0].clone(), text)
+                    Node::Hole(self.site(), crate::rows::traced(&xs[0], &self.body), text)
                 }
             }
             ExprKind::Match(on, arms) => {

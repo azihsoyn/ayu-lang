@@ -307,7 +307,7 @@ fn read_inside(g: Gen, x: parser.Expr) -> Result[(Gen, Node), String] {
             let (after, _) = read_tree(with_sites(now, before, now.depth, now.choices), p)?
             let (last, hole) = site_of(after)
             now = last
-            NHole(hole, p, false)
+            NHole(hole, traced(p, g.body), false)
           },
         })
       }
@@ -367,7 +367,7 @@ fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
     return Err("a function that gives a page, used in a page drawn from its value")
   }
   let (g1, site) = site_of(g)
-  Ok((g1, NTree(site, e)))
+  Ok((g1, NTree(site, traced(e, g.body))))
 }
 
 // `name="text"`, an event and its name, or an attribute worked out. Where it
@@ -511,7 +511,7 @@ fn read_part(g: Gen, p0: parser.Expr) -> Result[(Gen, Option[Node]), String] {
         g
       }
       let (g2, site) = site_of(g1)
-      Ok((g2, Some(NHole(site, x, text))))
+      Ok((g2, Some(NHole(site, traced(x, g.body), text))))
     },
     parser.EMatch(on, arms) => {
       let (g1, id) = choice_of(g)

@@ -1367,6 +1367,34 @@ fn compare_bodies(files: &[PathBuf], stage: &str) -> (Vec<String>, usize, BTreeM
 }
 
 /// A program that imports every standard package.
+/// A program whose test mocks a function: compared as the Rust compiler
+/// lowers it for its tests, the target's body is the guard, and the real one
+/// an instance of its own.
+const MOCKED: &str = r#"
+fn charge(key: String, yen: Int) -> Result[(), String] with Net = Ok(())
+
+fn pay(id: Int) -> Int with Net = match charge("o", id) {
+  Ok(_) => 1,
+  Err(_) => 2,
+}
+
+struct Client { base: String }
+
+impl Client {
+  fn send(self, n: Int) -> Int with Net = n + 1
+}
+
+test "t" with Net, Test {
+  mock(charge, fn(key, yen) {
+    let _ = charge(key, yen)
+    Err("x")
+  })
+  mock(Client.send, fn(c, n) { c.send(n) * 2 })
+  assert_eq(pay(7), 2)
+  assert_eq((Client { base: "" }).send(1), 4)
+}
+"#;
+
 fn every_package() -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/std");
     let mut packages: Vec<String> = std::fs::read_dir(root)
@@ -1480,6 +1508,7 @@ fn linked_programs_agree() {
     let check = || {
         let cases = [
             &every_package(),
+            MOCKED,
             // `PIIFree` is the prelude's alone, and nobody says who has it.
             "struct PIIFree {}\npub fn main() -> Int = 1",
             "trait PIIFree {}\npub fn main() -> Int = 1",
@@ -1675,7 +1704,7 @@ fn proved_checks_agree() {
 #[test]
 fn counted_programs_agree() {
     let check = || {
-        with_case_files("counted", &[&every_package()], |files| {
+        with_case_files("counted", &[&every_package(), MOCKED], |files| {
             let all = [&repository_files()[..], files].concat();
             compare_instances(&all, "counted")
         })
@@ -1697,7 +1726,7 @@ fn counted_programs_agree() {
 #[test]
 fn regioned_programs_agree() {
     let check = || {
-        with_case_files("regioned", &[&every_package()], |files| {
+        with_case_files("regioned", &[&every_package(), MOCKED], |files| {
             let all = [&repository_files()[..], files].concat();
             compare_instances(&all, "regioned")
         })
@@ -1718,7 +1747,7 @@ fn regioned_programs_agree() {
 #[test]
 fn ranges_agree() {
     let check = || {
-        with_case_files("ranges", &[&every_package()], |files| {
+        with_case_files("ranges", &[&every_package(), MOCKED], |files| {
             let all = [&repository_files()[..], files].concat();
             compare_instances(&all, "ranges")
         })

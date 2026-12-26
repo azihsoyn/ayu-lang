@@ -34,6 +34,38 @@ pub enum Remark {
     Copy,
     /// The function's call of itself is a jump back to its start.
     Loop,
+    /// A call of this function (the index of it in the program), small
+    /// enough to be written in place of its calls, is a call: why.
+    Call(u32, Refused),
+}
+
+/// Why a call of a function small enough to be written in its place is not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Refused {
+    /// It is in the body of calls written in place already as deep as
+    /// [`crate::codegen::INLINE_DEPTH`].
+    Deep,
+    /// With it, the function would need more than
+    /// [`crate::codegen::INLINE_LOCALS`] locals for the calls written in it.
+    Locals,
+    /// It is a dependency's, whose functions keep their own frame.
+    Dependency,
+}
+
+impl Refused {
+    fn code(self) -> &'static str {
+        match self {
+            Refused::Deep => "deep",
+            Refused::Locals => "locals",
+            Refused::Dependency => "dependency",
+        }
+    }
+
+    fn of(code: &str) -> Option<Refused> {
+        [Refused::Deep, Refused::Locals, Refused::Dependency]
+            .into_iter()
+            .find(|r| r.code() == code)
+    }
 }
 
 /// The file of a line of the prelude, whose lines are those of
@@ -184,6 +216,7 @@ impl Marks {
                 Remark::Check(site) => format!("{at}\tcheck\t{site}\n"),
                 Remark::Copy => format!("{at}\tcopy\t0\n"),
                 Remark::Loop => format!("{at}\tloop\t0\n"),
+                Remark::Call(f, why) => format!("{at}\tcall\t{f}\t{}\n", why.code()),
             };
         }
         out.into_bytes()
@@ -247,6 +280,7 @@ impl Lines {
                         let remark = match what {
                             "check" => Remark::Check(site.parse().ok()?),
                             "copy" => Remark::Copy,
+                            "call" => Remark::Call(site.parse().ok()?, Refused::of(f.next()?)?),
                             _ => Remark::Loop,
                         };
                         remarks.push((at.parse().ok()?, remark));

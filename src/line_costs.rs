@@ -1,26 +1,27 @@
 //! What `ayu check --costs` prints (SPEC §12.7): what each line of a program
 //! still costs when it runs that the compiler could not leave out, with why
 //! for a check the range analysis could not prove, and which functions that
-//! call themselves became loops.
+//! call themselves became loops, and which calls of small functions are
+//! not written in place, and why.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::hot_lines::Sources;
-use crate::lines::{Line, Lines, Remark};
-use crate::typeck::{Site, SiteKind};
+use crate::lines::{Line, Lines, Refused, Remark};
+use crate::typeck::{Site, SiteKind, TProgram};
 
 /// The report on the program whose module, built with its lines
 /// ([`crate::codegen::Options::lines`]), is `wasm`. Only the program's own
 /// lines are in it, not the standard library's.
-pub fn report(sources: &Sources, sites: &[Site], wasm: &[u8]) -> String {
+pub fn report(sources: &Sources, program: &TProgram, wasm: &[u8]) -> String {
     let mut by_line: BTreeMap<Line, Vec<String>> = BTreeMap::new();
     let lines = Lines::of_module(wasm).expect("a module with its lines");
     for (at, remark) in lines.remarks() {
         let Some(line) = at.first().filter(|l| sources.ours(l)) else {
             continue;
         };
-        let Some(says) = says(remark, sites, &lines) else {
+        let Some(says) = says(remark, program, &lines) else {
             continue;
         };
         // A generic function is compiled for each of its types.
@@ -45,13 +46,31 @@ pub fn report(sources: &Sources, sites: &[Site], wasm: &[u8]) -> String {
 
 /// The remark in words, or `None` for what the program asks for itself (an
 /// `assert`, a hole).
-fn says(remark: Remark, sites: &[Site], lines: &Lines) -> Option<String> {
+fn says(remark: Remark, program: &TProgram, lines: &Lines) -> Option<String> {
+    let sites: &[Site] = &program.sites;
     let (id, site) = match remark {
         Remark::Copy => {
             return Some("copies the whole array: it is still used after".into());
         }
         Remark::Loop => {
             return Some("a loop: the last call of itself takes no stack".into());
+        }
+        Remark::Call(f, why) => {
+            let name = &program.funcs.get(f as usize)?.name;
+            let not = format!("calls '{name}' without writing it in place");
+            return Some(match why {
+                Refused::Deep => format!(
+                    "{not} where this line is {} calls deep in others written in place, the most there are",
+                    crate::codegen::INLINE_DEPTH
+                ),
+                Refused::Locals => format!(
+                    "{not} where its variables would make more than {} in one function",
+                    crate::codegen::INLINE_LOCALS
+                ),
+                Refused::Dependency => {
+                    format!("{not}: it is a dependency's, whose functions keep their own frame")
+                }
+            });
         }
         Remark::Check(id) => (id, sites.get((id as usize).checked_sub(1)?)?),
     };

@@ -8316,7 +8316,25 @@ main.ayu:12  fn up(n: Int) -> List[Int] = if n == 0 { Nil } else { Cons(n, up(n 
   instances, and each call of a small function that is written in its caller's place. A check
   the analysis did not follow (in a function too big for it) has no `why:`. *(later)* Saying
   where a bound was lost (a parameter of a `pub` function, a loop that grows a variable, a
-  call whose result is not known), and the same for a call that is not written in place.
+  call whose result is not known).
+- **A call that is not written in place.** Wasmtime does not inline calls within a module, so
+  the compiler writes the body of a small function (arithmetic and choices of numbers, or a
+  few statements that end in a constructor) in place of its calls. A call of such a function
+  that it does not write in place is told, with why: the line is in 3 calls written in place
+  already, the function would have more than 256 variables with the bodies written in it, or
+  the function is a dependency's, which keeps its own frame:
+
+  ```text
+  main.ayu:3  fn b(n: Int) -> Int = a(n) + 1
+      calls 'a' without writing it in place where this line is 3 calls deep in others written in place, the most there are
+  ```
+
+  The line is told once, wherever it is: here `b` is written in place in `c`, `c` in `d`,
+  and `d` in `e`, so in `e` the call of `a` stays a call; in `b` itself, and where `b` is
+  written in place in `main`, it does not. A call of a function too big to be written in
+  place is not told: that is most calls. *(later)* Saying what keeps a function that is
+  almost small enough from being written in place (a loop, a closure, one statement too
+  many).
 - A copy is told where it is certain: the array is used again after the change. An array
   that something else may hold is copied only if it is held when the line runs, which the
   report does not say. *(later)*

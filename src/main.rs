@@ -507,10 +507,7 @@ fn real_main() -> Result<()> {
                 };
                 let wasm = ayu::generate_with(&program, options);
                 let sources = ayu::hot_lines::Sources::load(Path::new(input));
-                print!(
-                    "{}",
-                    ayu::line_costs::report(&sources, &program.sites, &wasm)
-                );
+                print!("{}", ayu::line_costs::report(&sources, &program, &wasm));
                 return Ok(());
             }
             let mut files = Vec::new();

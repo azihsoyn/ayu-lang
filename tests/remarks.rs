@@ -83,6 +83,7 @@ fn told(src: &str) -> Vec<(u32, String)> {
                 Remark::Check(s) => format!("check {}", program.sites[s as usize - 1].text),
                 Remark::Copy => "copy".into(),
                 Remark::Loop => "loop".into(),
+                Remark::Call(f, why) => format!("call {} {why:?}", program.funcs[f as usize].name),
             };
             Some((line, what))
         })
@@ -308,4 +309,41 @@ fn a_check_left_in_says_why() {
     }
     // The loop's read needs no check, and so has no why.
     assert_eq!(said.matches("why:").count(), 7, "{said}");
+}
+
+/// A call of a small function that is not written in place says why: here,
+/// where the line is in as many calls written in place as there may be.
+const DEEP: &str = r#"fn a(n: Int) -> Int = n + 1
+
+fn b(n: Int) -> Int = a(n) + 1
+
+fn c(n: Int) -> Int = b(n) + 1
+
+fn d(n: Int) -> Int = c(n) + 1
+
+pub fn e(n: Int) -> Int = d(n) + 1
+
+pub fn main() with Stdio {
+  print("${e(1)} ${b(2)}")
+}
+"#;
+
+#[test]
+fn a_call_not_written_in_place_says_why() {
+    let told = told(DEEP);
+    let calls: Vec<&(u32, String)> = told
+        .iter()
+        .filter(|(_, w)| w.starts_with("call "))
+        .collect();
+    // `b` written in `main` writes `a` in place; in `e`, four deep, it is a call.
+    assert_eq!(calls, [&(3, "call a Deep".to_string())], "{told:?}");
+    let dir = std::env::temp_dir().join(format!("ayu-deep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, DEEP).unwrap();
+    let (ok, said) = ayu(&["check", "--costs", file.to_str().unwrap()]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(ok, "{said}");
+    let want = "    calls 'a' without writing it in place where this line is 3 calls deep in others written in place, the most there are\n";
+    assert!(said.contains(want), "{said}");
 }

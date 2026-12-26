@@ -463,6 +463,18 @@ const METHODS: &[Method] = &[
         Op::Array("skip_space"),
     ),
     private(R::Bytes, "raw_utf8", Access::Std, Op::Array("utf8")),
+    private(
+        R::Bytes,
+        "raw_json_places",
+        Access::Std,
+        Op::Array("json_places"),
+    ),
+    private(
+        R::Bytes,
+        "raw_json_tape",
+        Access::Std,
+        Op::Array("json_tape"),
+    ),
     private(R::Bytes, "raw_append", Access::Std, Op::Array("append")),
     private(
         R::Bytes,

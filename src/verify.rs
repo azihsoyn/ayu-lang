@@ -1539,7 +1539,12 @@ impl<'p> Cx<'p> {
             returns.extend(v.returns);
             terms.push(v.term);
         }
-        let arr_ty = if matches!(op, ArrayOp::New | ArrayOp::FromString) {
+        // (Those that make an array of another type than their first
+        // argument's are modelled as that one.)
+        let arr_ty = if matches!(
+            op,
+            ArrayOp::New | ArrayOp::FromString | ArrayOp::JsonPlaces | ArrayOp::JsonTape
+        ) {
             ty
         } else {
             args[0].ty
@@ -1666,6 +1671,14 @@ impl<'p> Cx<'p> {
                     format!("(store {elems} {len} {})", value(1)),
                 );
                 self.widened(arr_ty, &sort, &a, b, &value(1), &format!("(<= 0 {len})"))
+            }
+            // The places of a JSON text: how many is not modelled.
+            ArrayOp::JsonPlaces | ArrayOp::JsonTape => {
+                self.approx = true;
+                let n = self.declare("Int");
+                self.facts.push(format!("(<= 0 {n})"));
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                mk(n, any)
             }
             // A string's UTF-8 bytes: as many as its byte length.
             ArrayOp::FromString => {

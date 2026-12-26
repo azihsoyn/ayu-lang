@@ -130,6 +130,8 @@ impl Code {
   pub fn i32_load(self, offset: Int) -> Code = Code { code: self.code.push(40) }.at_memory(offset, 2)
 
   pub fn i64_load(self, offset: Int) -> Code = Code { code: self.code.push(41) }.at_memory(offset, 3)
+  // An i64 that may be at any byte.
+  pub fn i64_load_unaligned(self, offset: Int) -> Code = Code { code: self.code.push(41) }.at_memory(offset, 0)
 
   pub fn f32_load(self, offset: Int) -> Code = Code { code: self.code.push(42) }.at_memory(offset, 2)
 
@@ -154,6 +156,12 @@ impl Code {
   pub fn i64_load32_s(self, offset: Int) -> Code = Code { code: self.code.push(52) }.at_memory(offset, 2)
 
   pub fn i64_load32_u(self, offset: Int) -> Code = Code { code: self.code.push(53) }.at_memory(offset, 2)
+
+  // Loads that say their address may be less aligned than the value is:
+  // `align` is its power of two.
+  pub fn i32_load_aligned(self, offset: Int, align: Int) -> Code = Code { code: self.code.push(40) }.at_memory(offset, align)
+
+  pub fn v128_load_aligned(self, offset: Int, align: Int) -> Code = Code { code: self.code.push(253).push(0) }.at_memory(offset, align)
 
   pub fn i32_store(self, offset: Int) -> Code = Code { code: self.code.push(54) }.at_memory(offset, 2)
 
@@ -446,6 +454,7 @@ impl Code {
   pub fn memory_grow(self) -> Code = Code { code: self.code.push(64).push(0) }
 
   pub fn i8x16_swizzle(self) -> Code = Code { code: self.code.push(253).push(14) }
+  pub fn i64x2_extract_lane(self, lane: Int) -> Code = Code { code: self.code.push(253).push(29).push(lane) }
 
   pub fn i8x16_splat(self) -> Code = Code { code: self.code.push(253).push(15) }
 
@@ -466,6 +475,10 @@ impl Code {
   pub fn v128_or(self) -> Code = Code { code: self.code.push(253).push(80) }
 
   pub fn v128_xor(self) -> Code = Code { code: self.code.push(253).push(81) }
+
+  // Each bit of the first operand where the third's is set, else the
+  // second's.
+  pub fn v128_bitselect(self) -> Code = Code { code: self.code.push(253).push(82) }
 
   pub fn v128_any_true(self) -> Code = Code { code: self.code.push(253).push(83) }
 

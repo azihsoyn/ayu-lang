@@ -30,6 +30,14 @@ MEASURED_WITH = {"node": "26.15.1", "rust": "1.100.1"}
 ENTRANTS = [
     {"id": "ayu", "name": "ayu", "language": "Ayu", "source": "bench/json/langs/ayu"},
     {
+        "id": "ayu-doc",
+        "name": "ayu json.Doc",
+        "language": "Ayu",
+        "source": "bench/json/langs/ayu/json_doc.ayu",
+        "note": "It makes no tree: `json.index` reads the text into a tape, and the count reads "
+        "it there. Only the files are read this way.",
+    },
+    {
         "id": "serde-json",
         "name": "serde_json",
         "language": "Rust",
@@ -140,7 +148,8 @@ def prepare():
     if not build([*cargo, "-p", "ayu-bench"], ROOT):
         sys.exit("the Ayu compiler did not build")
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-    columns = [("ayu", [str(ROOT / target / "release/ayu-bench"), "--json"], ROOT)]
+    bench = str(ROOT / target / "release/ayu-bench")
+    columns = [("ayu", [bench, "--json"], ROOT), ("ayu-doc", [bench, "--json", "--doc"], ROOT)]
 
     def rust(lang, program, packages, kinds):
         cwd = LANGS / lang
@@ -195,7 +204,7 @@ def measure(column, runs, names):
     text = subprocess.run(
         [*cmd, "--runs", str(runs), *names], cwd=cwd, check=True, stdout=subprocess.PIPE, text=True
     ).stdout
-    if name == "ayu":
+    if name.startswith("ayu"):
         return {b["name"]: (b["result"], b["run_ns"]) for b in json.loads(text)["benchmarks"]}
     rows = {}
     for line in text.splitlines():

@@ -48,6 +48,10 @@ pub struct Feature {
     /// what reaches a whole program (names it exports) is turned on in
     /// `ayu.toml`.
     pub in_a_file: bool,
+    /// The declarations of standard packages it is, by the name a program
+    /// calls them with (`std/json.index`): using one without turning the
+    /// feature on is an error, at the use.
+    pub declarations: &'static [&'static str],
 }
 
 /// `otel-development`: writes the OpenTelemetry names still in development
@@ -62,6 +66,10 @@ pub const MARKUP: &str = "markup";
 /// worked out by the compiler from `update` and `view` (SPEC §10.4).
 pub const UPDATES: &str = "updates";
 
+/// `json_doc`: std/json's `Doc`, a JSON text read into a tape and walked
+/// without making a tree, made by `json.index` and `json.index_bytes`.
+pub const JSON_DOC: &str = "json_doc";
+
 /// Every experimental feature, the ended ones included, oldest first.
 pub const FEATURES: &[Feature] = &[
     Feature {
@@ -71,6 +79,7 @@ pub const FEATURES: &[Feature] = &[
         since: "0.0.1",
         state: State::Experimental,
         in_a_file: false,
+        declarations: &[],
     },
     Feature {
         name: MARKUP,
@@ -79,6 +88,7 @@ pub const FEATURES: &[Feature] = &[
         since: "0.0.1",
         state: State::Stable { since: "0.0.1" },
         in_a_file: true,
+        declarations: &[],
     },
     Feature {
         name: UPDATES,
@@ -87,6 +97,18 @@ pub const FEATURES: &[Feature] = &[
         since: "0.0.1",
         state: State::Stable { since: "0.0.1" },
         in_a_file: false,
+        declarations: &[],
+    },
+    Feature {
+        name: JSON_DOC,
+        covers: "a standard package's API: std/json's `Doc`, a JSON text read into a tape \
+                 and walked without making a tree, made by `json.index` and \
+                 `json.index_bytes` (docs/std/json.md)",
+        since: "0.0.1",
+        state: State::Experimental,
+        // What a file calls is its own: it reaches no other file.
+        in_a_file: true,
+        declarations: &["std/json.index", "std/json.index_bytes"],
     },
 ];
 
@@ -262,6 +284,70 @@ impl Enabled {
     }
 }
 
+/// The first use in `items`, of a file that has the features `on`, of a
+/// standard declaration of an experimental feature it does not turn on: an
+/// error at the use that names the feature and says how to turn it on.
+pub fn check_uses(
+    items: &[crate::ast::Item],
+    on: &Enabled,
+) -> Result<(), crate::error::CompileError> {
+    use crate::ast::{Block, Expr, ExprKind, Item, Stmt};
+    let gated = |name: &str| {
+        FEATURES.iter().find(|f| {
+            f.state == State::Experimental && !on.has(f.name) && f.declarations.contains(&name)
+        })
+    };
+    let mut found: Option<(crate::error::Span, String, &Feature)> = None;
+    let mut look = |e: &Expr| {
+        if found.is_some() {
+            return;
+        }
+        if let ExprKind::Call(name, _) | ExprKind::Var(name) = &e.kind
+            && let Some(f) = gated(name)
+        {
+            found = Some((e.span, name.clone(), f));
+        }
+    };
+    let block = |b: &Block, look: &mut dyn FnMut(&Expr)| {
+        for s in &b.stmts {
+            match s {
+                Stmt::Let { value, .. } => crate::budget::walk(value, look),
+                Stmt::Expr(e) => crate::budget::walk(e, look),
+            }
+        }
+        if let Some(t) = &b.tail {
+            crate::budget::walk(t, look);
+        }
+    };
+    let function = |f: &crate::ast::FnDecl, look: &mut dyn FnMut(&Expr)| {
+        crate::budget::walk(&f.body, look);
+        for k in &f.contracts {
+            crate::budget::walk(&k.expr, look);
+        }
+        for c in &f.cases {
+            block(&c.body, look);
+        }
+    };
+    for item in items {
+        match item {
+            Item::Fn(f) => function(f, &mut look),
+            Item::Trait(t) => t.methods.iter().for_each(|f| function(f, &mut look)),
+            _ => {}
+        }
+    }
+    let Some((at, name, f)) = found else {
+        return Ok(());
+    };
+    let shown = name.rsplit_once('/').map_or(name.as_str(), |(_, n)| n);
+    Err(crate::error::CompileError::new(
+        at,
+        format!(
+            "'{shown}' is part of the experimental feature '{}', which may change or go away in any release; turn it on with `@experimental({})` at the top of this file, or in ayu.toml's [experimental] features",
+            f.name, f.name
+        ),
+    ))
+}
+
 /// The error for a dependency that uses features the project does not turn
 /// on, naming each with the dependencies that use it; `None` when the
 /// project turns on every one.
@@ -341,7 +427,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, json_doc"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

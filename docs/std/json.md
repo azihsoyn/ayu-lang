@@ -547,6 +547,32 @@ A Time whose JSON is whole milliseconds since 1970-01-01T00:00:00Z
 `currentTimeMillis` count them. `t.0` is the Time; what is written is
 rounded down to the millisecond.
 
+### Doc
+
+```ayu fragment
+pub struct Doc {
+  text: Bytes
+  // An entry is a kind in its low 4 bits and a number above them: 0 null,
+  // 1 true, 2 false, 3 an Int (the next entry is it), 4 a Float (the next
+  // is where in `floats`), 5 a string as it is in the text (the number is
+  // where; the next entry its length), 10 one with escapes (the number is
+  // where in `texts`), 6 and 11 a name the same ways, 8 an array and 9 an
+  // object (the number is the entry after them and all they hold).
+  tape: Array[Int]
+  texts: Array[String]
+  floats: Array[Float]
+}
+```
+
+A JSON text read into a tape: what `index` gives. Reading it makes no
+tree: its values are read at places (`root`, `first`, `next`, `get`)
+where a program asks, and a string is made only where one is asked for.
+
+Experimental (SPEC §13.9): a file that calls `index` or `index_bytes`
+turns on `json_doc`, with `@experimental(json_doc)` at its top or in
+`ayu.toml`'s `[experimental] features`. It may change or go away in any
+release.
+
 ## Traits implemented
 
 - `impl Detailed for Error`
@@ -1090,3 +1116,237 @@ fn json.path_item(path: String, index: Int) -> String
 ```
 
 The path of the item `index` of what is at `path`: `ids[2]`.
+
+### index
+
+```ayu fragment
+fn json.index(source: String) -> Result[json.Doc, json.Error]
+```
+
+The JSON text read into a `Doc`, checked as `parse` checks it, with the
+same errors: nested up to 200 deep, numbers, escapes, UTF-8, and no name
+twice in an object. It is found 64 bytes at a time (simdjson's first
+pass), and no tree is made. Experimental: `json_doc` (see `Doc`).
+
+```ayu run experimental=json_doc
+import "std/json"
+
+pub fn main() with Stdio {
+  match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+    Ok(doc) => {
+      print("${doc.as_int(doc.get(doc.root(), "id"))}")
+    }
+    Err(e) => print("${e}")
+  }
+}
+```
+```output
+Some(7)
+```
+
+### index_bytes
+
+```ayu fragment
+fn json.index_bytes(b: Bytes) -> Result[json.Doc, json.Error]
+```
+
+The same, of the bytes of a JSON text. Experimental: `json_doc`.
+
+### Doc.root
+
+```ayu fragment
+fn json.Doc.root(self: json.Doc) -> Int
+```
+
+The place of the whole text's value. A place is an `Int` that
+`root`, `first`, `next` and `get` give, and -1 is none; the other
+methods read the value at one. One that none of them gave reads as
+some value of the text or as none, never outside it.
+
+```ayu run experimental=json_doc
+import "std/json"
+
+pub fn main() with Stdio {
+  match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+    Ok(doc) => {
+      let root = doc.root()
+      print("${doc.as_int(doc.get(root, "id"))}")
+      var tag = doc.first(doc.get(root, "tags"))
+      while tag >= 0 {
+        print("${doc.as_string(tag)}")
+        tag = doc.next(tag)
+      }
+    }
+    Err(e) => print("${e}")
+  }
+}
+```
+```output
+Some(7)
+Some("a")
+Some("b")
+```
+
+### Doc.first
+
+```ayu fragment
+fn json.Doc.first(self: json.Doc, p: Int) -> Int
+```
+
+The place of the first item, if `p` is an array's, or of the first
+field's value, if it is an object's; -1 if it is neither or it is
+empty.
+
+### Doc.next
+
+```ayu fragment
+fn json.Doc.next(self: json.Doc, p: Int) -> Int
+```
+
+The place after `p` in the array or object it is in; -1 if it is the
+last, or the whole text's.
+
+```ayu run experimental=json_doc
+import "std/json"
+
+pub fn main() with Stdio {
+  match json.index("{\"a\": 1, \"b\": [2, 3]}") {
+    Ok(doc) => {
+      var field = doc.first(doc.root())
+      while field >= 0 {
+        print("${doc.name(field)}")
+        field = doc.next(field)
+      }
+    }
+    Err(e) => print("${e}")
+  }
+}
+```
+```output
+Some("a")
+Some("b")
+```
+
+### Doc.get
+
+```ayu fragment
+fn json.Doc.get(self: json.Doc, p: Int, name: String) -> Int
+```
+
+The place of the value of the field `name`, if `p` is an object's
+that has one; -1 if not.
+
+### Doc.name
+
+```ayu fragment
+fn json.Doc.name(self: json.Doc, p: Int) -> Option[String]
+```
+
+The name of the field whose value is at `p`, if it is one.
+
+### Doc.name_len
+
+```ayu fragment
+fn json.Doc.name_len(self: json.Doc, p: Int) -> Int
+```
+
+The length in bytes of the name of the field whose value is at `p`,
+without making it; 0 if it is not a field's value.
+
+### Doc.is_null
+
+```ayu fragment
+fn json.Doc.is_null(self: json.Doc, p: Int) -> Bool
+```
+
+Whether the value at `p` is `null`.
+
+### Doc.is_bool
+
+```ayu fragment
+fn json.Doc.is_bool(self: json.Doc, p: Int) -> Bool
+```
+
+Whether it is `true` or `false`.
+
+### Doc.is_number
+
+```ayu fragment
+fn json.Doc.is_number(self: json.Doc, p: Int) -> Bool
+```
+
+Whether it is a number.
+
+### Doc.is_string
+
+```ayu fragment
+fn json.Doc.is_string(self: json.Doc, p: Int) -> Bool
+```
+
+Whether it is a string.
+
+### Doc.is_array
+
+```ayu fragment
+fn json.Doc.is_array(self: json.Doc, p: Int) -> Bool
+```
+
+Whether it is an array.
+
+### Doc.is_object
+
+```ayu fragment
+fn json.Doc.is_object(self: json.Doc, p: Int) -> Bool
+```
+
+Whether it is an object.
+
+### Doc.as_bool
+
+```ayu fragment
+fn json.Doc.as_bool(self: json.Doc, p: Int) -> Option[Bool]
+```
+
+It, if it is `true` or `false`.
+
+### Doc.as_int
+
+```ayu fragment
+fn json.Doc.as_int(self: json.Doc, p: Int) -> Option[Int]
+```
+
+It, if it is a whole number that fits in an `Int`.
+
+### Doc.as_float
+
+```ayu fragment
+fn json.Doc.as_float(self: json.Doc, p: Int) -> Option[Float]
+```
+
+It, if it is a number: a whole one as the nearest `Float`.
+
+### Doc.as_string
+
+```ayu fragment
+fn json.Doc.as_string(self: json.Doc, p: Int) -> Option[String]
+```
+
+It, if it is a string.
+
+### Doc.text_len
+
+```ayu fragment
+fn json.Doc.text_len(self: json.Doc, p: Int) -> Int
+```
+
+The length in bytes of the string at `p`, without making it; 0 if it
+is not a string.
+
+### Doc.to_value
+
+```ayu fragment
+fn json.Doc.to_value(self: json.Doc, p: Int) -> json.Value
+```
+
+The value at `p` as a `Value`, a tree of it and all it holds; `Null`
+if `p` is none.

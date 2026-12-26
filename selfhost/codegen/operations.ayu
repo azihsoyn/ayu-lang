@@ -156,6 +156,33 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     }
     fetch(cx, fetch(cx, fetch(cx, full, ta), tn).i32_wrap_i64().i32_store(arr_len), ta)
   },
+  // The tape of a JSON text (see `bytes_json_tape_function`), by its
+  // places, which are freed; empty where it is not JSON.
+  ("ArrayJsonTape", Cons(b, _)) => {
+    let (tt, tp, tn, ta) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let held = lent_over(b, Nil)
+    let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
+    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
+    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tp), tt), tp).call(runtime(cx, "bytes_json_places")), tn)
+    let sized = fetch(cx, fetch(cx, found, tn).i64_const(3).i64_mul().i64_const(3210).i64_add().i64_const(0), tn).i64_const(0).i64_ge_s().select_().i32_const(3).call(runtime(cx, "array_alloc"))
+    let tape = put(cx, fetch(cx, fetch(cx, fetch(cx, fetch(cx, put(cx, sized, ta), tt), tp), tn), ta).call(runtime(cx, "bytes_json_tape")), tn)
+    let length = fetch(cx, fetch(cx, fetch(cx, tape, ta), tn).i32_wrap_i64().i32_const(0), tn).i64_const(0).i64_ge_s().select_().i32_store(arr_len)
+    let freed = drop_value(cx, fetch(cx, length, tp), b.ty)
+    fetch(cx, if held { freed } else { drop_value(cx, fetch(cx, freed, tt), b.ty) }, ta)
+  },
+  // The places of a JSON text, in new bytes with room for them (see
+  // `bytes_json_places_function`): four bytes each, then four more; none
+  // where the text has a control byte in a string.
+  ("ArrayJsonPlaces", Cons(b, _)) => {
+    let (tt, tb, tn) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let held = lent_over(b, Nil)
+    let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
+    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
+    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tb), tt), tb).call(runtime(cx, "bytes_json_places")), tn)
+    let length = fetch(cx, fetch(cx, found, tb).i32_const(0), tn).i32_wrap_i64().i32_const(4).i32_mul().i32_const(4).i32_add()
+    let sized = fetch(cx, length, tn).i64_const(0).i64_lt_s().select_().i32_store(arr_len)
+    fetch(cx, if held { sized } else { drop_value(cx, fetch(cx, sized, tt), b.ty) }, tb)
+  },
   // A string's bytes, in an array of their own.
   ("ArrayFromString", Cons(s, _)) => {
     let (ts, tb) = (tmps.at(0), tmps.at(1))
@@ -387,4 +414,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

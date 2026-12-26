@@ -1379,6 +1379,13 @@ fn named_empty(fields: Array[(String, Value)]) -> Bool {
 // A string, after its opening quote.
 fn quoted(b: Bytes, start: Int, valid: Bool) -> Result[Text, Error]
   requires 1 <= start && start <= b.len()
+  = quoted_in(b, start, valid, 0)
+
+// The same, where the string is known to be `room` bytes long as written
+// (0 if it is not known): what its escapes stand for is no longer, so the
+// bytes are made with that room at once.
+fn quoted_in(b: Bytes, start: Int, valid: Bool, room: Int) -> Result[Text, Error]
+  requires 1 <= start && start <= b.len()
 {
   // Without escapes, the text is the bytes as they are: `i` is at the
   // first quote, backslash or control character, or at the end, found 16
@@ -1404,7 +1411,7 @@ fn quoted(b: Bytes, start: Int, valid: Bool) -> Result[Text, Error]
     }
   }
   if c == 92 {
-    return escaped(b, start, i, i == a)
+    return escaped(b, start, i, i == a, valid, room)
   }
   if c == -1 {
     return syntax(b, start - 1, "the text ends inside a string")
@@ -1420,19 +1427,23 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
 // A string with escapes: `from` is its first escape, and `plain` says whether
 // all before it is ASCII. While that is so of what follows too, there is
 // nothing to check at the end: what an escape stands for is UTF-8.
-fn escaped(b: Bytes, start: Int, from: Int, plain: Bool) -> Result[Text, Error]
+fn escaped(b: Bytes, start: Int, from: Int, plain: Bool, valid: Bool, room: Int) -> Result[Text, Error]
   requires 1 <= start && start <= from && from <= b.len()
 {
-  // With room for more: most strings with an escape go on for a while after it.
-  var out = Bytes.with_capacity(from - start + 512).raw_append(b, start, from)
+  // With room for more: most strings with an escape go on for a while after
+  // it. Where its length is known, room for all of it.
+  var out = Bytes.with_capacity(if room > from - start && room <= b.len() { room } else { from - start + 512 }).raw_append(b, start, from)
   var i = from
-  var ascii = plain
+  // With `valid`, what is copied is cut at ASCII bytes of UTF-8 and what
+  // an escape stands for is a character (half a surrogate pair is
+  // refused), so the string is UTF-8 as it is, ASCII or not.
+  var ascii = plain && !valid
   while true
     invariant from <= i && i <= b.len()
   {
     let c = byte(b, i)
     if c == 34 {
-      if ascii {
+      if ascii || valid {
         return Ok(Text { text: out.raw_string_range(0, out.len()), next: i + 1 })
       }
       return utf8(b, start, out, i + 1)
@@ -4050,4 +4061,605 @@ fn scalar(t: String) -> Value = match parse(t) {
   Ok(Float(x)) => Float(x)
   Ok(Bool(b)) => Bool(b)
   _ => String(t)
+}
+
+// ------------------------------------------------------------ Doc
+
+/// A JSON text read into a tape: what `index` gives. Reading it makes no
+/// tree: its values are read at places (`root`, `first`, `next`, `get`)
+/// where a program asks, and a string is made only where one is asked for.
+///
+/// Experimental (SPEC §13.9): a file that calls `index` or `index_bytes`
+/// turns on `json_doc`, with `@experimental(json_doc)` at its top or in
+/// `ayu.toml`'s `[experimental] features`. It may change or go away in any
+/// release.
+pub struct Doc {
+  text: Bytes
+  // An entry is a kind in its low 4 bits and a number above them: 0 null,
+  // 1 true, 2 false, 3 an Int (the next entry is it), 4 a Float (the next
+  // is where in `floats`), 5 a string as it is in the text (the number is
+  // where; the next entry its length), 10 one with escapes (the number is
+  // where in `texts`), 6 and 11 a name the same ways, 8 an array and 9 an
+  // object (the number is the entry after them and all they hold).
+  tape: Array[Int]
+  texts: Array[String]
+  floats: Array[Float]
+}
+
+/// The JSON text read into a `Doc`, checked as `parse` checks it, with the
+/// same errors: nested up to 200 deep, numbers, escapes, UTF-8, and no name
+/// twice in an object. It is found 64 bytes at a time (simdjson's first
+/// pass), and no tree is made. Experimental: `json_doc` (see `Doc`).
+///
+/// ```ayu run experimental=json_doc
+/// import "std/json"
+///
+/// pub fn main() with Stdio {
+///   match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+///     Ok(doc) => {
+///       print("${doc.as_int(doc.get(doc.root(), "id"))}")
+///     }
+///     Err(e) => print("${e}")
+///   }
+/// }
+/// ```
+/// ```output
+/// Some(7)
+/// ```
+pub fn index(source: String) -> Result[Doc, Error] = index_text(source.to_bytes(), true)
+
+/// The same, of the bytes of a JSON text. Experimental: `json_doc`.
+pub fn index_bytes(b: Bytes) -> Result[Doc, Error] = index_text(b, false)
+
+// The `Doc` of the text `b`. With `valid`, `b` is UTF-8 already (it was a
+// `String`), so it is not checked again.
+fn index_text(b: Bytes, valid: Bool) -> Result[Doc, Error] {
+  match tape_of(b, valid) {
+    Some(d) => Ok(d)
+    // What is wrong is said by `parse`, so that the errors are the same.
+    None => match parse_bytes(b) {
+      Err(e) => Err(e)
+      Ok(_) => syntax(b, 0, "the text could not be indexed")
+    }
+  }
+}
+
+// A hash of the `len` bytes from `at`: their length and their first and
+// last 8, read a word at a time.
+fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
+  if at < 0 || len < 0 || len > b.len() - at {
+    return len
+  }
+  // (Near the end, the first word a byte at a time.)
+  var first = 0
+  if at + 8 <= b.len() {
+    first = b.raw_word(at)
+  } else {
+    var k = 0
+    while k < len && k < 8 {
+      first = first.bit_or(byte(b, at + k).shift_left(8 * k))
+      k = k + 1
+    }
+  }
+  let h = if len < 8 {
+    first.bit_and(1.shift_left(8 * len) - 1).bit_xor(len)
+  } else {
+    first.bit_xor(b.raw_word(at + len - 8).wrapping_mul(31)).bit_xor(len)
+  }
+  // The high bits of a product, which each bit below them changes.
+  h.wrapping_mul(-7046029254386353131).shift_right(40).bit_and(16777215)
+}
+
+// Whether the byte after a number or a word ends it.
+fn ends_value(c: Int) -> Bool =
+  c == -1 || c == 32 || c == 10 || c == 13 || c == 9 || c == 44 || c == 93 || c == 125 || c == 58 || c == 34 || c == 91 || c == 123
+
+// Whether names `i` and `j` of the tape are the same.
+fn same_name(b: Bytes, t: Array[Int], texts: Array[String], i: Int, j: Int) -> Bool {
+  if i < 0 || i >= t.len() - 1 || j < 0 || j >= t.len() - 1 {
+    return false
+  }
+  let n = t.at(i + 1)
+  if n != t.at(j + 1) {
+    return false
+  }
+  let x = t.at(i)
+  let y = t.at(j)
+  if x.bit_and(15) == 6 && y.bit_and(15) == 6 {
+    let p = x.shift_right(4)
+    let q = y.shift_right(4)
+    if n < 0 || p < 0 || q < 0 || n > b.len() - p || n > b.len() - q {
+      return false
+    }
+    var k = 0
+    while k < n {
+      if byte(b, p + k) != byte(b, q + k) {
+        return false
+      }
+      k = k + 1
+    }
+    return true
+  }
+  tape_text(b, t, texts, i) == tape_text(b, t, texts, j)
+}
+
+// The string or name at entry `i`.
+fn tape_text(b: Bytes, t: Array[Int], texts: Array[String], i: Int) -> String {
+  if i < 0 || i >= t.len() - 1 {
+    return ""
+  }
+  let e = t.at(i)
+  let k = e.bit_and(15)
+  let at = e.shift_right(4)
+  if k == 5 || k == 6 {
+    let n = t.at(i + 1)
+    if 0 <= at && 0 <= n && n <= b.len() - at { b.raw_string_range(at, at + n) } else { "" }
+  } else if 0 <= at && at < texts.len() {
+    texts.at(at)
+  } else {
+    ""
+  }
+}
+
+// The tape of the text, or None where it is not JSON (see `index_bytes`).
+fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
+  if !valid && !b.raw_utf8(0, b.len()) {
+    return None
+  }
+  // The tape as the compiler's second pass writes it (see `Doc`), then
+  // what it left: strings with escapes, numbers it does not read, and
+  // objects where a name may be there twice.
+  let tape = b.raw_json_tape()
+  let n = tape.len()
+  let end = tape_end(tape)
+  if end < 1 {
+    return None
+  }
+  var t = tape
+  var texts: Array[String] = []
+  var floats: Array[Float] = []
+  var objects = false
+  var k = end
+  while k < n - 1
+    invariant 1 <= end && end <= k && t.len() == n
+  {
+    let i = t.at(k)
+    if i < 0 || i >= end - 1 {
+      return None
+    }
+    let e = t.at(i)
+    let kind = e.bit_and(15)
+    let at = e.shift_right(4)
+    if (kind == 12 || kind == 13) && (at < 1 || at >= b.len()) || kind == 14 && (at < 0 || at >= b.len()) {
+      return None
+    }
+    if kind == 12 || kind == 13 {
+      match quoted_in(b, at, valid, t.at(i + 1)) {
+        Ok(Text { text: s, next: _ }) => {
+          t = t.set(i, texts.len().shift_left(4).bit_or(kind - 2)).set(i + 1, s.len())
+          texts = texts.push(s)
+        }
+        Err(_) => return None
+      }
+    } else if kind == 14 {
+      match number(b, at) {
+        Ok(Parsed { value: x, next: after }) => {
+          if !ends_value(byte(b, after)) {
+            return None
+          }
+          match x {
+            Int(v) => {
+              t = t.set(i, 3).set(i + 1, v)
+            }
+            Float(v) => {
+              t = t.set(i, 4).set(i + 1, floats.len())
+              floats = floats.push(v)
+            }
+            _ => return None
+          }
+        }
+        Err(_) => return None
+      }
+    } else {
+      objects = true
+    }
+    k = k + 1
+  }
+  if objects {
+    var k = end
+    while k < n - 1
+      invariant 1 <= end && end <= k && t.len() == n
+    {
+      let i = t.at(k)
+      if 0 <= i && i < end && t.at(i).bit_and(15) == 9 && !names_once(b, t, texts, i) {
+        return None
+      }
+      k = k + 1
+    }
+  }
+  Some(Doc { text: b, tape: t, texts: texts, floats: floats })
+}
+
+// Where the list of what the second pass left starts in `tape`: its last
+// entry says how many entries the list has. 0 if it says none that fits.
+fn tape_end(tape: Array[Int]) -> Int {
+  let n = tape.len()
+  if n < 2 {
+    return 0
+  }
+  let left = tape.at(n - 1)
+  if left < 0 || left > n - 2 {
+    return 0
+  }
+  n - 1 - left
+}
+
+// The entry after an array's or an object's entry `e` and all it holds.
+fn end_of(e: Int) -> Int = e.shift_right(4).bit_and(4294967295)
+
+// How many items or fields an array's or an object's entry `e` has.
+fn count_of(e: Int) -> Int = e.shift_right(36)
+
+// The entry after entry `i` and all it holds.
+fn entry_after(t: Array[Int], i: Int) -> Int {
+  if i < 0 || i >= t.len() {
+    return t.len()
+  }
+  let k = t.at(i).bit_and(15)
+  if k == 8 || k == 9 { end_of(t.at(i)) } else if k <= 2 { i + 1 } else { i + 2 }
+}
+
+// The number at `at`, which the second pass has checked.
+fn number_at(b: Bytes, at: Int) -> Value {
+  if at < 0 || at >= b.len() {
+    return Null
+  }
+  match number(b, at) {
+    Ok(Parsed { value: x, next: _ }) => x
+    Err(_) => Null
+  }
+}
+
+// Whether no name is twice in the object at entry `o`.
+fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
+  if o < 0 || o >= t.len() {
+    return true
+  }
+  let end = entry_after(t, o)
+  var names: Array[Int] = []
+  var plain = true
+  var i = o + 1
+  while 0 <= i && i < end && i < t.len() - 1 {
+    names = names.push(i)
+    if t.at(i).bit_and(15) != 6 {
+      plain = false
+    }
+    i = entry_after(t, i + 2)
+  }
+  let count = names.len()
+  if count <= 16 || !plain {
+    var x = 0
+    while x < count {
+      var y = x + 1
+      while y < count {
+        if same_name(b, t, texts, names.at(x), names.at(y)) {
+          return false
+        }
+        y = y + 1
+      }
+      x = x + 1
+    }
+    return true
+  }
+  // A table of them by a hash of their bytes.
+  var size = 64
+  while size < 2 * count {
+    size = 2 * size
+  }
+  var table = Array.filled(size, -1)
+  for at in names {
+    if at < 0 || at >= t.len() - 1 {
+      return true
+    }
+    let h = tape_name_hash(b, t.at(at).shift_right(4), t.at(at + 1))
+    let mask = table.len() - 1
+    var slot = h.bit_xor(h.shift_right(7)).bit_and(mask)
+    while 0 <= slot && slot <= mask && table.at(slot) >= 0 {
+      if same_name(b, t, texts, table.at(slot), at) {
+        return false
+      }
+      slot = (slot + 1).bit_and(mask)
+    }
+    if slot < 0 || slot > mask {
+      return true
+    }
+    table = table.set(slot, at)
+  }
+  true
+}
+
+// A place, as `root`, `first`, `next` and `get` give it: bit 0 whether it
+// is a field's value (its name two entries before it), bits 1 to 31 its
+// entry, and from bit 32 the entry after the array or object it is in.
+fn doc_place(at: Int, end: Int, named: Bool) -> Int = at.shift_left(1).bit_or(if named { 1 } else { 0 }).bit_or(end.shift_left(32))
+
+fn place_at(p: Int) -> Int = p.shift_right(1).bit_and(2147483647)
+
+impl Doc {
+  /// The place of the whole text's value. A place is an `Int` that
+  /// `root`, `first`, `next` and `get` give, and -1 is none; the other
+  /// methods read the value at one. One that none of them gave reads as
+  /// some value of the text or as none, never outside it.
+  ///
+  /// ```ayu run experimental=json_doc
+  /// import "std/json"
+  ///
+  /// pub fn main() with Stdio {
+  ///   match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+  ///     Ok(doc) => {
+  ///       let root = doc.root()
+  ///       print("${doc.as_int(doc.get(root, "id"))}")
+  ///       var tag = doc.first(doc.get(root, "tags"))
+  ///       while tag >= 0 {
+  ///         print("${doc.as_string(tag)}")
+  ///         tag = doc.next(tag)
+  ///       }
+  ///     }
+  ///     Err(e) => print("${e}")
+  ///   }
+  /// }
+  /// ```
+  /// ```output
+  /// Some(7)
+  /// Some("a")
+  /// Some("b")
+  /// ```
+  pub fn root(self) -> Int = doc_place(0, entry_after(self.tape, 0), false)
+
+  // The kind of the entry at place `p`, or -1.
+  fn kind(self, p: Int) -> Int {
+    let at = place_at(p)
+    if p < 0 || at >= self.tape.len() {
+      return -1
+    }
+    self.tape.at(at).bit_and(15)
+  }
+
+  /// The place of the first item, if `p` is an array's, or of the first
+  /// field's value, if it is an object's; -1 if it is neither or it is
+  /// empty.
+  pub fn first(self, p: Int) -> Int {
+    let at = place_at(p)
+    if p < 0 || at >= self.tape.len() {
+      return -1
+    }
+    let e = self.tape.at(at)
+    let k = e.bit_and(15)
+    let end = e.shift_right(4).bit_and(4294967295)
+    if k == 8 && at + 1 < end {
+      return doc_place(at + 1, end, false)
+    }
+    if k == 9 && at + 3 < end {
+      return doc_place(at + 3, end, true)
+    }
+    -1
+  }
+
+  /// The place after `p` in the array or object it is in; -1 if it is the
+  /// last, or the whole text's.
+  ///
+  /// ```ayu run experimental=json_doc
+  /// import "std/json"
+  ///
+  /// pub fn main() with Stdio {
+  ///   match json.index("{\"a\": 1, \"b\": [2, 3]}") {
+  ///     Ok(doc) => {
+  ///       var field = doc.first(doc.root())
+  ///       while field >= 0 {
+  ///         print("${doc.name(field)}")
+  ///         field = doc.next(field)
+  ///       }
+  ///     }
+  ///     Err(e) => print("${e}")
+  ///   }
+  /// }
+  /// ```
+  /// ```output
+  /// Some("a")
+  /// Some("b")
+  /// ```
+  pub fn next(self, p: Int) -> Int {
+    let at = place_at(p)
+    if p < 0 || at >= self.tape.len() {
+      return -1
+    }
+    let named = p.bit_and(1) == 1
+    let end = p.shift_right(32)
+    let e = self.tape.at(at)
+    let k = e.bit_and(15)
+    let after = if k == 8 || k == 9 { e.shift_right(4).bit_and(4294967295) } else if k <= 2 { at + 1 } else { at + 2 }
+    let i = after + if named { 2 } else { 0 }
+    if at < i && i < end { doc_place(i, end, named) } else { -1 }
+  }
+
+  /// The place of the value of the field `name`, if `p` is an object's
+  /// that has one; -1 if not.
+  pub fn get(self, p: Int, name: String) -> Int {
+    if self.kind(p) != 9 {
+      return -1
+    }
+    let at = place_at(p)
+    if at >= self.tape.len() {
+      return -1
+    }
+    let end = end_of(self.tape.at(at))
+    var i = at + 1
+    while i < end - 2 && end <= self.tape.len()
+      invariant 1 <= i
+    {
+      if self.tape.at(i + 1) == name.len() && tape_text(self.text, self.tape, self.texts, i) == name {
+        return doc_place(i + 2, end, true)
+      }
+      let j = entry_after(self.tape, i + 2)
+      if j <= i {
+        return -1
+      }
+      i = j
+    }
+    -1
+  }
+
+  /// The name of the field whose value is at `p`, if it is one.
+  pub fn name(self, p: Int) -> Option[String] {
+    let at = place_at(p)
+    if p < 0 || p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
+      return None
+    }
+    Some(tape_text(self.text, self.tape, self.texts, at - 2))
+  }
+
+  /// The length in bytes of the name of the field whose value is at `p`,
+  /// without making it; 0 if it is not a field's value.
+  pub fn name_len(self, p: Int) -> Int {
+    let at = place_at(p)
+    if p < 0 || p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
+      return 0
+    }
+    self.tape.at(at - 1)
+  }
+
+  /// Whether the value at `p` is `null`.
+  pub fn is_null(self, p: Int) -> Bool = self.kind(p) == 0
+
+  /// Whether it is `true` or `false`.
+  pub fn is_bool(self, p: Int) -> Bool {
+    let k = self.kind(p)
+    k == 1 || k == 2
+  }
+
+  /// Whether it is a number.
+  pub fn is_number(self, p: Int) -> Bool {
+    let k = self.kind(p)
+    k == 3 || k == 4 || k == 15
+  }
+
+  /// Whether it is a string.
+  pub fn is_string(self, p: Int) -> Bool {
+    let k = self.kind(p)
+    k == 5 || k == 10
+  }
+
+  /// Whether it is an array.
+  pub fn is_array(self, p: Int) -> Bool = self.kind(p) == 8
+
+  /// Whether it is an object.
+  pub fn is_object(self, p: Int) -> Bool = self.kind(p) == 9
+
+  /// It, if it is `true` or `false`.
+  pub fn as_bool(self, p: Int) -> Option[Bool] {
+    let k = self.kind(p)
+    if k == 1 { Some(true) } else if k == 2 { Some(false) } else { None }
+  }
+
+  /// It, if it is a whole number that fits in an `Int`.
+  pub fn as_int(self, p: Int) -> Option[Int] {
+    if self.kind(p) != 3 {
+      return None
+    }
+    let at = place_at(p)
+    if at + 1 < self.tape.len() { Some(self.tape.at(at + 1)) } else { None }
+  }
+
+  /// It, if it is a number: a whole one as the nearest `Float`.
+  pub fn as_float(self, p: Int) -> Option[Float] {
+    let k = self.kind(p)
+    let at = place_at(p)
+    if (k == 3 || k == 4) && at + 1 >= self.tape.len() {
+      return None
+    }
+    if k == 3 {
+      return Some(self.tape.at(at + 1).to_float())
+    }
+    if k == 4 {
+      let i = self.tape.at(at + 1)
+      if 0 <= i && i < self.floats.len() {
+        return Some(self.floats.at(i))
+      }
+    }
+    if k == 15 {
+      return match number_at(self.text, self.tape.at(at).shift_right(4)) {
+        Float(x) => Some(x)
+        Int(x) => Some(x.to_float())
+        _ => None
+      }
+    }
+    None
+  }
+
+  /// It, if it is a string.
+  pub fn as_string(self, p: Int) -> Option[String] =
+    if self.is_string(p) { Some(tape_text(self.text, self.tape, self.texts, place_at(p))) } else { None }
+
+  /// The length in bytes of the string at `p`, without making it; 0 if it
+  /// is not a string.
+  pub fn text_len(self, p: Int) -> Int {
+    let at = place_at(p)
+    if !self.is_string(p) || at + 1 >= self.tape.len() {
+      return 0
+    }
+    self.tape.at(at + 1)
+  }
+
+  /// The value at `p` as a `Value`, a tree of it and all it holds; `Null`
+  /// if `p` is none.
+  pub fn to_value(self, p: Int) -> Value =
+    if p < 0 { Null } else { value_at(self.text, self.tape, self.texts, self.floats, place_at(p)) }
+}
+
+fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float], i: Int) -> Value {
+  if i < 0 || i >= t.len() - 1 {
+    return Null
+  }
+  let e = t.at(i)
+  let k = e.bit_and(15)
+  if k == 9 {
+    let end = end_of(e)
+    var fs: Array[(String, Value)] = Array.with_capacity(count_of(e).min(end - i))
+    var j = i + 1
+    while j < end {
+      fs = fs.push((tape_text(b, t, texts, j), value_at(b, t, texts, floats, j + 2)))
+      j = entry_after(t, j + 2)
+    }
+    return Object(fs)
+  }
+  if k == 8 {
+    let end = end_of(e)
+    var xs: Array[Value] = Array.with_capacity(count_of(e).min(end - i))
+    var j = i + 1
+    while j < end {
+      xs = xs.push(value_at(b, t, texts, floats, j))
+      j = entry_after(t, j)
+    }
+    return Array(xs)
+  }
+  if k == 3 {
+    return Int(t.at(i + 1))
+  }
+  if k == 5 || k == 10 {
+    return String(tape_text(b, t, texts, i))
+  }
+  if k == 4 {
+    let f = t.at(i + 1)
+    return Float(if 0 <= f && f < floats.len() { floats.at(f) } else { 0.0 })
+  }
+  if k == 15 {
+    return number_at(b, e.shift_right(4))
+  }
+  if k == 1 {
+    return Bool(true)
+  }
+  if k == 2 {
+    return Bool(false)
+  }
+  Null
 }

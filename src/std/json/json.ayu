@@ -4063,7 +4063,6 @@ fn scalar(t: String) -> Value = match parse(t) {
   _ => String(t)
 }
 
-
 // ------------------------------------------------------------ Doc
 
 /// A JSON text read into a tape: what `index` gives. Reading it makes no
@@ -4210,28 +4209,32 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
   // The tape as the compiler's second pass writes it (see `Doc`), then
   // what it left: strings with escapes, numbers it does not read, and
   // objects where a name may be there twice.
-  var t = b.raw_json_tape()
-  let n = t.len()
-  if n < 1 {
+  let tape = b.raw_json_tape()
+  let n = tape.len()
+  // How many entries the list of what is left has, in the last entry.
+  let left = if n >= 1 { tape.at(n - 1) } else { -1 }
+  if left < 0 || left > n - 2 {
     return None
   }
-  let left = t.at(n - 1)
   let end = n - 1 - left
-  if left < 0 || end < 1 {
-    return None
-  }
+  var t = tape
   var texts: Array[String] = []
   var floats: Array[Float] = []
   var objects = false
   var k = end
-  while k < n - 1 {
+  while k < n - 1
+    invariant 1 <= end && end <= k && t.len() == n
+  {
     let i = t.at(k)
-    if i < 0 || i + 1 >= end {
+    if i < 0 || i >= end - 1 {
       return None
     }
     let e = t.at(i)
     let kind = e.bit_and(15)
     let at = e.shift_right(4)
+    if (kind == 12 || kind == 13) && (at < 1 || at >= b.len()) || kind == 14 && (at < 0 || at >= b.len()) {
+      return None
+    }
     if kind == 12 || kind == 13 {
       match quoted_in(b, at, valid, t.at(i + 1)) {
         Ok(Text { text: s, next: _ }) => {
@@ -4266,7 +4269,9 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
   }
   if objects {
     var k = end
-    while k < n - 1 {
+    while k < n - 1
+      invariant 1 <= end && end <= k && t.len() == n
+    {
       let i = t.at(k)
       if 0 <= i && i < end && t.at(i).bit_and(15) == 9 && !names_once(b, t, texts, i) {
         return None
@@ -4305,11 +4310,14 @@ fn number_at(b: Bytes, at: Int) -> Value {
 
 // Whether no name is twice in the object at entry `o`.
 fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
+  if o < 0 || o >= t.len() {
+    return true
+  }
   let end = entry_after(t, o)
   var names: Array[Int] = []
   var plain = true
   var i = o + 1
-  while i < end {
+  while 0 <= i && i < end && i < t.len() - 1 {
     names = names.push(i)
     if t.at(i).bit_and(15) != 6 {
       plain = false
@@ -4338,13 +4346,20 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
   }
   var table = Array.filled(size, -1)
   for at in names {
+    if at < 0 || at >= t.len() - 1 {
+      return true
+    }
     let h = tape_name_hash(b, t.at(at).shift_right(4), t.at(at + 1))
-    var slot = h.bit_xor(h.shift_right(7)).bit_and(size - 1)
-    while table.at(slot) >= 0 {
+    let mask = table.len() - 1
+    var slot = h.bit_xor(h.shift_right(7)).bit_and(mask)
+    while 0 <= slot && slot <= mask && table.at(slot) >= 0 {
       if same_name(b, t, texts, table.at(slot), at) {
         return false
       }
-      slot = (slot + 1).bit_and(size - 1)
+      slot = (slot + 1).bit_and(mask)
+    }
+    if slot < 0 || slot > mask {
+      return true
     }
     table = table.set(slot, at)
   }
@@ -4462,9 +4477,14 @@ impl Doc {
       return -1
     }
     let at = place_at(p)
+    if at >= self.tape.len() {
+      return -1
+    }
     let end = end_of(self.tape.at(at))
     var i = at + 1
-    while i + 2 < end && end <= self.tape.len() {
+    while i < end - 2 && end <= self.tape.len()
+      invariant 1 <= i
+    {
       if self.tape.at(i + 1) == name.len() && tape_text(self.text, self.tape, self.texts, i) == name {
         return doc_place(i + 2, end, true)
       }

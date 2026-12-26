@@ -11258,10 +11258,9 @@ impl Ctx<'_> {
                                 self.borrowed_params,
                                 self.types,
                             );
-                            // (One expanded where it is called is, in the
-                            // closure's body.)
+                            // (One expanded where it is called is also
+                            // compiled on its own, so it is called so too.)
                             !self.unboxed[h]
-                                && !self.inline[h]
                                 && args.iter().enumerate().all(|(k, a)| {
                                     !self.managed(a.ty)
                                         || borrowed.get(k) == Some(&true) && self.lendable(args, k)

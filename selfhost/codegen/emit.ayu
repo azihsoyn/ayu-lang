@@ -737,7 +737,7 @@ fn apply_known(cx: Cx, c: wasm.Code, g: Int, xs: List[ir.Expr]) -> wasm.Code {
     None => {},
   }
   match forwarded(f) {
-    Some(h) if lends && !cx.w.inline.at(h) && !cx.w.pairs.at(h) && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !ir.managed(x.1.ty) || marked(cx.w.lent.at(h), x.0) }) => lend_all(cx, c.drop(), xs).call(cx.w.at.at(h)),
+    Some(h) if lends && !cx.w.pairs.at(h) && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !ir.managed(x.1.ty) || marked(cx.w.lent.at(h), x.0) }) => lend_all(cx, c.drop(), xs).call(cx.w.at.at(h)),
     _ => all(cx, c, xs).call(cx.w.at.at(g)),
   }
 }

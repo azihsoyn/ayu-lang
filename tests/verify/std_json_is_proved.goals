@@ -317,39 +317,41 @@ proved: 'at' requires 0 <= index < len() (std/json:tape_text)
 proved: 'at' requires 0 <= index < len() (std/json:tape_text)
 proved: 'at' requires 0 <= index < len() (std/json:tape_text)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
-not checked: `-` does not overflow (std/json:tape_of): a loop's invariants could not be worked out in time
-not checked: `-` does not overflow (std/json:tape_of): a loop's invariants could not be worked out in time
-not checked: 'at' requires 0 <= index < len() (std/json:tape_of): a loop's invariants could not be worked out in time
-not checked: `+` does not overflow (std/json:tape_of): a loop's invariants could not be worked out in time
+might trap: `-` overflows (std/json:tape_of); a case found with calls the verifier reads only by their contracts, which may not be real: when b = an array of 6648 elements, valid = false
+proved: invariant 1 <= end && end <= k && t.len() == n: on entry (std/json:tape_of)
+proved: invariant 1 <= end && end <= k && t.len() == n: kept by each pass (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
-not checked: 'std/json:quoted_in' requires 1 <= start && start <= b.len() (std/json:tape_of): a loop's invariants could not be worked out in time
+proved: 'at' requires 0 <= index < len() (std/json:tape_of)
+proved: 'std/json:quoted_in' requires 1 <= start && start <= b.len() (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
-not checked: 'std/json:number' requires 0 <= start && start < b.len() (std/json:tape_of): a loop's invariants could not be worked out in time
+proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
 proved: 'set' requires 0 <= index < len() (std/json:tape_of)
+proved: invariant 1 <= end && end <= k && t.len() == n: on entry (std/json:tape_of)
+proved: invariant 1 <= end && end <= k && t.len() == n: kept by each pass (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:tape_of)
 proved: 'at' requires 0 <= index < len() (std/json:entry_after)
 proved: 'at' requires 0 <= index < len() (std/json:entry_after)
 proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:number_at)
-not checked: `+` does not overflow (std/json:names_once): a loop's invariants could not be worked out in time
-not checked: 'at' requires 0 <= index < len() (std/json:names_once): a loop's invariants could not be worked out in time
 proved: 'at' requires 0 <= index < len() (std/json:names_once)
 proved: 'at' requires 0 <= index < len() (std/json:names_once)
-not checked: 'at' requires 0 <= index < len() (std/json:names_once): a loop's invariants could not be worked out in time
-not checked: 'at' requires 0 <= index < len() (std/json:names_once): the solver could not decide it in time
-not checked: 'at' requires 0 <= index < len() (std/json:names_once): a loop's invariants could not be worked out in time
+proved: 'at' requires 0 <= index < len() (std/json:names_once)
+proved: 'at' requires 0 <= index < len() (std/json:names_once)
+proved: 'at' requires 0 <= index < len() (std/json:names_once)
+proved: 'at' requires 0 <= index < len() (std/json:names_once)
 proved: 'at' requires 0 <= index < len() (std/json:names_once)
 proved: 'set' requires 0 <= index < len() (std/json:names_once)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.kind)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.first)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.next)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.get)
-not checked: `+` does not overflow (std/json:Doc.get): the solver could not decide it in time
+proved: invariant 1 <= i: on entry (std/json:Doc.get)
+proved: invariant 1 <= i: kept by each pass (std/json:Doc.get)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.get)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.name_len)
 proved: 'at' requires 0 <= index < len() (std/json:Doc.as_int)
@@ -424,4 +426,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 541 operation(s) do not overflow
+proved: 549 operation(s) do not overflow

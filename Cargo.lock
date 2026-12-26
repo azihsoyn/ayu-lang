@@ -3015,7 +3015,7 @@ dependencies = [
 [[package]]
 name = "wasm-encoder"
 version = "0.264.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=9ba5f47dee6e5bf03dc857fd98aea511c69c645e#9ba5f47dee6e5bf03dc857fd98aea511c69c645e"
+source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=c242a6da145dd5476cd667be1a1be9f99651ea62#c242a6da145dd5476cd667be1a1be9f99651ea62"
 dependencies = [
  "leb128fmt",
  "wasmparser 0.264.0",
@@ -3049,7 +3049,7 @@ dependencies = [
 [[package]]
 name = "wasmparser"
 version = "0.264.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=9ba5f47dee6e5bf03dc857fd98aea511c69c645e#9ba5f47dee6e5bf03dc857fd98aea511c69c645e"
+source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=c242a6da145dd5476cd667be1a1be9f99651ea62#c242a6da145dd5476cd667be1a1be9f99651ea62"
 dependencies = [
  "bitflags",
  "hashbrown 0.17.2",
@@ -3061,7 +3061,7 @@ dependencies = [
 [[package]]
 name = "wasmprinter"
 version = "0.264.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=9ba5f47dee6e5bf03dc857fd98aea511c69c645e#9ba5f47dee6e5bf03dc857fd98aea511c69c645e"
+source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=c242a6da145dd5476cd667be1a1be9f99651ea62#c242a6da145dd5476cd667be1a1be9f99651ea62"
 dependencies = [
  "anyhow",
  "termcolor",
@@ -3424,7 +3424,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 [[package]]
 name = "wit-component"
 version = "0.264.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=9ba5f47dee6e5bf03dc857fd98aea511c69c645e#9ba5f47dee6e5bf03dc857fd98aea511c69c645e"
+source = "git+https://github.com/azihsoyn/greent-wasmtime-vendor?rev=c242a6da145dd5476cd667be1a1be9f99651ea62#c242a6da145dd5476cd667be1a1be9f99651ea62"
 dependencies = [
  "anyhow",
  "bitflags",

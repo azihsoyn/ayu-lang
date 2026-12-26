@@ -135,7 +135,7 @@ opt-level = 2
 # too (`git ls-tree <rev> vendor/wasmtime-src` in greent). They are 0.264;
 # Ayu's own wasm-encoder and wasmparser stay 0.263, which this does not touch.
 [patch.crates-io]
-wasm-encoder = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "9ba5f47dee6e5bf03dc857fd98aea511c69c645e" }
-wasmparser = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "9ba5f47dee6e5bf03dc857fd98aea511c69c645e" }
-wasmprinter = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "9ba5f47dee6e5bf03dc857fd98aea511c69c645e" }
-wit-component = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "9ba5f47dee6e5bf03dc857fd98aea511c69c645e" }
+wasm-encoder = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "c242a6da145dd5476cd667be1a1be9f99651ea62" }
+wasmparser = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "c242a6da145dd5476cd667be1a1be9f99651ea62" }
+wasmprinter = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "c242a6da145dd5476cd667be1a1be9f99651ea62" }
+wit-component = { git = "https://github.com/azihsoyn/greent-wasmtime-vendor", rev = "c242a6da145dd5476cd667be1a1be9f99651ea62" }

@@ -1,0 +1,333 @@
+//! `json.index` reads what `json.parse` reads and refuses what it refuses,
+//! with the same error, and a `Doc` read at its places gives the tree that
+//! `parse` makes. Its first two passes are not those of `parse` (64 bytes at
+//! a time, as simdjson finds a text's structure, then a tape), so each test
+//! is named for a way such parsers have been wrong elsewhere.
+
+mod common;
+use common::*;
+use std::path::Path;
+
+/// What the programs below share: `same(text)` prints a line where `index`
+/// and `parse` disagree on `text`, and nothing where they agree.
+const SAME: &str = r#"
+
+// The tree a `Doc` gives when it is gone through at its places.
+fn walk(d: json.Doc, p: Int) -> json.Value {
+  if d.is_array(p) || d.is_object(p) {
+    var xs: Array[json.Value] = []
+    var fs: Array[(String, json.Value)] = []
+    var e = d.first(p)
+    while e >= 0 {
+      match d.name(e) {
+        Some(name) => fs = fs.push((name, walk(d, e)))
+        None => xs = xs.push(walk(d, e))
+      }
+      e = d.next(e)
+    }
+    return if d.is_array(p) { json.Array(xs) } else { json.Object(fs) }
+  }
+  d.to_value(p)
+}
+
+fn same_bytes(b: Bytes, what: String) with Stdio {
+  let want = match json.parse_bytes(b) {
+    Ok(v) => "ok ${json.write(v)} ${json.write(v)}"
+    Err(e) => "err ${e}"
+  }
+  let got = match json.index_bytes(b) {
+    Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))}"
+    Err(e) => "err ${e}"
+  }
+  if want != got {
+    print("${what}: parse ${want.to_bytes().preview(100)} / index ${got.to_bytes().preview(100)}")
+  }
+  // A `String`, which `index` does not check for UTF-8 again, the same.
+  match b.decode_utf8() {
+    Some(s) => {
+      let text = match json.index(s) {
+        Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))}"
+        Err(e) => "err ${e}"
+      }
+      if text != got {
+        print("${what}: index_bytes ${got.to_bytes().preview(100)} / index ${text.to_bytes().preview(100)}")
+      }
+    }
+    None => ()
+  }
+}
+
+fn same(text: String) with Stdio = same_bytes(text.to_bytes(), text.to_bytes().preview(60))
+"#;
+
+fn disagreements(main: &str) -> Vec<String> {
+    disagreements_with("", main)
+}
+
+fn disagreements_with(imports: &str, main: &str) -> Vec<String> {
+    let program = format!("import \"std/json\"\n{imports}\n{SAME}\n{main}");
+    printed(&program).iter().map(|v| v.to_string()).collect()
+}
+
+fn base64(data: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= c.len() {
+                out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Nicolas Seriot's JSONTestSuite (https://github.com/nst/JSONTestSuite, MIT
+/// License; the files are in `tests/json_test_suite/`), where parsers have
+/// taken a trailing comma, a lone surrogate or a NUL in a string.
+#[test]
+fn json_test_suite_is_indexed_as_it_is_parsed() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/json_test_suite");
+    let mut cases = String::new();
+    let mut names: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    names.sort();
+    for path in &names {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let data = std::fs::read(path).unwrap();
+        cases.push_str(&format!("    (\"{name}\", \"{}\"),\n", base64(&data)));
+    }
+    let main = format!(
+        r#"
+fn cases() -> Array[(String, String)] = [
+{cases}]
+
+pub fn main() with Stdio {{
+  for c in cases() {{
+    match base64.decode(c.1) {{
+      Ok(b) => same_bytes(b, c.0)
+      Err(_) => print("${{c.0}}: not base64")
+    }}
+  }}
+}}
+"#
+    );
+    let lines = disagreements_with("import \"std/base64\"", &main);
+    assert_eq!(names.len(), 318);
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// CVE-2017-12635: CouchDB's two JSON parsers took different fields of an
+/// object with one name twice. simdjson's On Demand front end does not look
+/// for the same name twice at all. A `Doc` refuses it as `parse` does,
+/// spelled the same or with escapes, past the 16 names looked at one by one,
+/// with names that fall in one slot of the filters the second pass keeps,
+/// and with names alike in all the bytes their hash reads.
+#[test]
+fn a_name_twice_is_refused_by_index_as_by_parse() {
+    let lines = disagreements(
+        r#"
+fn object(n: Int, again: String) -> String {
+  var out = "{"
+  var i = 0
+  while i < n {
+    out = out + "\"k${i}\":${i},"
+    i = i + 1
+  }
+  out + again + "}"
+}
+
+pub fn main() with Stdio {
+  same("{\"a\":1,\"a\":2}")
+  same("{\"a\":1,\"\\u0061\":2}")
+  same("{\"\\u0061\":1,\"a\":2}")
+  same("{\"a\\nb\":1,\"a\\u000ab\":2}")
+  same("{\"a\":{\"a\":1},\"b\":{\"a\":1,\"a\":2}}")
+  for n in [1, 15, 16, 17, 127, 128, 129, 300] {
+    same(object(n, "\"k0\":0"))
+    same(object(n, "\"k${n - 1}\":0"))
+    same(object(n, "\"x\":0"))
+    same(object(n, "\"k\\u0030\":0"))
+  }
+  // Names of each length around the 8 bytes the filters' hash reads from
+  // each end, twice, alone and after many others.
+  for len in [0, 1, 7, 8, 9, 15, 16, 17, 24] {
+    let name = "q".repeat(len)
+    same("{\"" + name + "\":1,\"" + name + "\":2}")
+    same(object(40, "\"" + name + "\":0,\"" + name + "\":1"))
+  }
+  // Names alike in their length and their first and last 8 bytes.
+  same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh2ijklmnop\":2}")
+  same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh1ijklmnop\":2}")
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// Text that ends inside a string, a number, a name or an escape, at every
+/// length around the 64-byte blocks the first pass reads: parsers that read
+/// in blocks have read past a text's end, or taken what was there.
+#[test]
+fn a_text_cut_off_anywhere_is_refused_by_index_as_by_parse() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let whole = "{\"name\":\"a\\\"b\\u00e9\\ud83d\\ude00c\",\"n\":[1,-2.5e3,true,false,null,{}],\"long\":\"" + "x".repeat(70) + "\",\"last\":12345678901234567890}"
+  let b = whole.to_bytes()
+  var i = 0
+  while i <= b.len() {
+    same_bytes(b.subbytes(0, i), "the first ${i} bytes")
+    i = i + 1
+  }
+  var pad = 0
+  while pad < 70 {
+    same(" ".repeat(pad) + "\"abc")
+    same(" ".repeat(pad) + "[1,")
+    same(" ".repeat(pad) + "\"\\")
+    pad = pad + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// Control bytes in a string (a tab or a newline, which RFC 8259 does not
+/// allow unescaped), text that is not UTF-8 and escapes of lone surrogates,
+/// each where a block of the first pass begins and ends.
+#[test]
+fn bytes_a_string_may_not_hold_are_refused_by_index_as_by_parse() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  var pad = 0
+  while pad < 66 {
+    let p = "x".repeat(pad)
+    same("[\"" + p + "\t\"]")
+    same("[\"" + p + "\n\"]")
+    same("[\"" + p + "\\ud800\"]")
+    same("[\"" + p + "\\udc00\\ud800\"]")
+    same("[\"" + p + "\\ud83d\\ude00\"]")
+    var bad = ("[\"" + p).to_bytes()
+    same_bytes(bad.push(192).push(175).push(34).push(93), "an overlong slash after ${pad}")
+    same_bytes(("[\"" + p).to_bytes().push(237).push(160).push(128).push(34).push(93), "a surrogate in UTF-8 after ${pad}")
+    same_bytes(("[\"" + p).to_bytes().push(255).push(34).push(93), "0xFF after ${pad}")
+    pad = pad + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// Parsers that recurse have overflowed their stack on deep nesting
+/// (CVE-2020-36518 in jackson-databind, many others). `index` takes 200
+/// levels, as `parse` does, and refuses 201 with the same error.
+#[test]
+fn nesting_past_the_limit_is_refused_by_index_as_by_parse() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for n in [199, 200, 201, 202, 1000] {
+    same("[".repeat(n) + "]".repeat(n))
+    same("{\"a\":".repeat(n) + "1" + "}".repeat(n))
+    same("[{\"a\":".repeat(n / 2) + "1" + "}]".repeat(n / 2))
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// Numbers that parsers have read wrong: past an `Int` (taken as another
+/// whole number by wrapping), 19 digits and more, the smallest `Int`, past a
+/// `Float`'s range, and the forms RFC 8259 does not allow (`01`, `1.`, `.5`,
+/// `+1`, `1e`).
+#[test]
+fn numbers_are_read_by_index_as_by_parse() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let numbers = ["0", "-0", "1", "-1", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809", "1234567890123456789", "12345678901234567890", "999999999999999999", "1000000000000000000", "1e20", "1E400", "-1e400", "1e-400", "0.1", "2.5e-3", "1.7976931348623157e308", "4.9e-324", "123456789012345678901234567890", "1.0", "1e0", "01", "1.", ".5", "+1", "1e", "1e+", "-", "--1", "0x10", "1_000", "NaN", "Infinity"]
+  for n in numbers {
+    same(n)
+    same("[" + n + "]")
+    same("{\"n\":" + n + "}")
+    same("[" + n + "," + n + "]")
+  }
+  // Every count of digits around the eight the second pass reads at a
+  // time and the 18 it reads itself, whole and after a point, with a
+  // byte that is not a digit at each place, and at the text's end.
+  var digits = 1
+  while digits <= 21 {
+    let n = "9876543210987654321098".substring(0, digits)
+    for t in [n, "-" + n, "1." + n, "1." + n + "e5", n + "x", n + ".", "1." + n + "x"] {
+      same(t)
+      same("[" + t + "]")
+      same("[" + t + "," + t + "]")
+    }
+    digits = digits + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// A place is an `Int`, so a program can pass one that no method gave. It
+/// reads as some part of the text or as none, never outside it, and going
+/// on from it ends.
+#[test]
+fn a_place_no_method_gave_reads_inside_the_text() {
+    let out: Vec<String> = printed(
+        r#"
+import "std/json"
+
+pub fn main() with Stdio {
+  match json.index("{\"a\": [1, \"two\", 3.5, null], \"b\": {\"c\": true}}") {
+    Ok(d) => {
+      var p = -3
+      var ok = true
+      while p < 400 {
+        let v = d.to_value(p)
+        var q = d.first(p)
+        var steps = 0
+        while q >= 0 && steps < 100 {
+          q = d.next(q)
+          steps = steps + 1
+        }
+        ok = ok && steps < 100 && d.text_len(p) < 100
+        let _ = (d.name(p), d.as_int(p), d.as_float(p), d.as_string(p), d.get(p, "a"), json.write(v))
+        p = p + 1
+      }
+      for big in [1.shift_left(40), 1.shift_left(62), 0 - 1.shift_left(62)] {
+        let _ = json.write(d.to_value(big))
+        var q = big
+        var steps = 0
+        while q >= 0 && steps < 100 {
+          q = d.next(q)
+          steps = steps + 1
+        }
+        ok = ok && steps < 100
+      }
+      print("${ok}")
+    }
+    Err(e) => print("${e}")
+  }
+}
+"#,
+    )
+    .iter()
+    .map(|v| v.to_string())
+    .collect();
+    assert_eq!(out, ["true"]);
+}

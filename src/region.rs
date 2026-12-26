@@ -478,9 +478,11 @@ impl<'a> Check<'a> {
                 | ArrayOp::Utf8
                 | ArrayOp::Word(_)
                 | ArrayOp::Get(_) => !self.managed(e.ty),
-                ArrayOp::FromString | ArrayOp::RawString | ArrayOp::RawStringRange => {
-                    self.copies(e)
-                }
+                ArrayOp::FromString
+                | ArrayOp::RawString
+                | ArrayOp::RawStringRange
+                | ArrayOp::JsonPlaces
+                | ArrayOp::JsonTape => self.copies(e),
                 _ => false,
             },
             TExprKind::Call(Callee::Builtin(_), _) => !self.managed(e.ty),
@@ -495,7 +497,11 @@ impl<'a> Check<'a> {
         match &e.kind {
             TExprKind::StrOp(..) => self.prog.types.kind(e.ty) == &TyKind::Str,
             TExprKind::ArrayOp(
-                ArrayOp::FromString | ArrayOp::RawString | ArrayOp::RawStringRange,
+                ArrayOp::FromString
+                | ArrayOp::RawString
+                | ArrayOp::RawStringRange
+                | ArrayOp::JsonPlaces
+                | ArrayOp::JsonTape,
                 ..,
             ) => true,
             _ => false,

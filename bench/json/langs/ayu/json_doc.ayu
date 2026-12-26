@@ -1,0 +1,36 @@
+// The files of json_value.ayu read with `json.index` into a `json.Doc`
+// instead of a tree, and counted the same way, at the Doc's places: one for
+// each value, and the bytes of each string and key. Read 20 MB's worth of
+// times over.
+import "std/json"
+
+// The runner puts the file's text here.
+fn input() -> String = ""
+
+fn count(d: json.Doc, p: Int) -> Int {
+  if d.is_string(p) {
+    return 1 + d.text_len(p)
+  }
+  var n = 1
+  var e = d.first(p)
+  while e >= 0 {
+    n = n + d.name_len(e) + count(d, e)
+    e = d.next(e)
+  }
+  n
+}
+
+pub fn main() -> Int {
+  let text = input()
+  let rounds = if text.len() > 0 { 20000000 / text.len() + 1 } else { 1 }
+  var total = 0
+  var round = 0
+  while round < rounds {
+    match json.index(text) {
+      Ok(d) => total = total + count(d, d.root())
+      Err(_) => total = total - 1
+    }
+    round = round + 1
+  }
+  total
+}

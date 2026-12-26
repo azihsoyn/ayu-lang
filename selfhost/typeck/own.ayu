@@ -24,6 +24,8 @@ fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
     "Bytes raw_scan" => op("ArrayScan", [TyInt, TyInt, TyInt, TyInt, TyInt].to_list(), TyInt, one(t)),
     "Bytes raw_utf8" => op("ArrayUtf8", two(TyInt, TyInt), TyBool, one(t)),
     "Bytes raw_skip_space" => op("ArraySkipSpace", one(TyInt), TyInt, one(t)),
+    "Bytes raw_json_places" => op("ArrayJsonPlaces", Nil, t, [t, t, TyInt].to_list()),
+    "Bytes raw_json_tape" => op("ArrayJsonTape", Nil, TyAdt(array_index(), one(TyInt)), [t, t, TyInt, TyAdt(array_index(), one(TyInt))].to_list()),
     "Bytes raw_append" => op("ArrayAppend", range.to_list(), t, Cons(t, range.to_list())),
     "Bytes raw_append_str" => op("ArrayAppendStr", Cons(TyStr, two(TyInt, TyInt)), t, Cons(t, Cons(TyStr, two(TyInt, TyInt)))),
     "Bytes raw_word" => op("ArrayWord", one(TyInt), TyInt, two(t, TyInt)),

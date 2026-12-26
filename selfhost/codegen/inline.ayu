@@ -55,22 +55,31 @@ fn plain_size(e: ir.Expr, before: Int) -> Int {
   if plain { ir.over(e, before + 1, fn(n: Int, x: ir.Expr) -> Int { plain_size(x, n) }) } else { too_much }
 }
 
+// The fields read in place: an Int, a Float or a Bool.
+fn field_type(t: typeck.Ty) -> Bool = match t {
+  typeck.TyInt | typeck.TyFloat | typeck.TyBool => true,
+  _ => false,
+}
+
+// Whether `x` is a parameter the function only reads, or a field of one
+// (`self.doc.tape`): read where it is lent, it holds no reference.
+fn lent_path(x: ir.Expr, lent: Array[Bool]) -> Bool = match x.kind {
+  ir.ELocal(i) => i < lent.len() && lent.at(i),
+  ir.ELoad(y, _, false) => lent_path(y, lent),
+  _ => false,
+}
+
 // How many expressions `e` has, after `before` others.
 fn body_size(e: ir.Expr, me: Int, lent: Array[Bool], before: Int) -> Int {
   let size = before + 1
   if size > inline_body {
     return too_much
   }
-  let read = fn(x: ir.Expr) -> Bool {
-    match x.kind {
-      ir.ELocal(i) => i < lent.len() && lent.at(i),
-      _ => false,
-    }
-  }
-  let inside = fn(n: Int, x: ir.Expr) -> Int { if read(x) { n } else { body_size(x, me, lent, n) } }
+  let inside = fn(n: Int, x: ir.Expr) -> Int { if lent_path(x, lent) { n } else { body_size(x, me, lent, n) } }
   match e.kind {
-    ir.EOp("ArrayLen", _, Cons(a, _)) if read(a) => size,
-    ir.EOp("ArrayGet", _, Cons(a, rest)) if read(a) && number_type(e.ty) => rest.fold(size, inside),
+    ir.EOp("ArrayLen", _, Cons(a, _)) if lent_path(a, lent) => size,
+    ir.EOp("ArrayGet", _, Cons(a, rest)) if lent_path(a, lent) && number_type(e.ty) => rest.fold(size, inside),
+    ir.ELoad(x, _, false) if lent_path(x, lent) && field_type(e.ty) => size,
     _ if !number_type(e.ty) && e.ty != typeck.TyUnit && e.ty != typeck.TyNever => too_much,
     // (Not itself: expanded in itself, a recursive one only grows.)
     ir.ECall(g, xs) if g != me => xs.fold(size, inside),

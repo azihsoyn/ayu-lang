@@ -1675,6 +1675,16 @@ pub enum ArrayOp {
     /// `raw_utf8(from, to)`: whether those bytes are UTF-8 by themselves;
     /// false unless `0 <= from <= to <= len()`.
     Utf8,
+    /// `raw_json_places()`: the places of a JSON text, simdjson's first
+    /// pass (codegen's `bytes_json_places_function` says which), in new
+    /// bytes: four each, the lowest first (the offset, bit 31 set on a
+    /// closing quote whose string has a backslash), then four bytes more;
+    /// empty where a string has a byte below a space.
+    JsonPlaces,
+    /// `raw_json_tape()`: the tape of a JSON text in a new `Array[Int]`
+    /// (codegen's `bytes_json_tape_function` says what it holds); empty
+    /// where it is not JSON.
+    JsonTape,
     /// `(b: Bytes, i) -> Int`: the 8 bytes from `i`, the first lowest, read
     /// at once. It traps unless `0 <= i` and `i + 8 <= b.len()` (std/json
     /// reads 8 digits at a time with it). Its check is the site's, a goal
@@ -9719,6 +9729,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "scan" if bytes => ArrayOp::Scan,
             "skip_space" if bytes => ArrayOp::SkipSpace,
             "utf8" if bytes => ArrayOp::Utf8,
+            "json_places" if bytes => ArrayOp::JsonPlaces,
+            "json_tape" if bytes => ArrayOp::JsonTape,
             "word" if bytes => ArrayOp::Word(site("raw_word", "0 <= index && index + 8 <= len()")),
             "append" if bytes => {
                 ArrayOp::Append(site("raw_append", "0 <= from <= to <= other.len()"))
@@ -9743,6 +9755,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
             ArrayOp::Utf8 => (vec![Types::INT, Types::INT], Types::BOOL),
+            ArrayOp::JsonPlaces => (vec![], ty),
+            ArrayOp::JsonTape => (
+                vec![],
+                self.types.intern(TyKind::Adt(ARRAY, vec![Types::INT])),
+            ),
             ArrayOp::Word(_) => (vec![Types::INT], Types::INT),
             ArrayOp::Append(_) => (vec![ty, Types::INT, Types::INT], ty),
             ArrayOp::AppendStr(_) => (vec![Types::STRING, Types::INT, Types::INT], ty),
@@ -9770,6 +9787,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             | ArrayOp::SkipSpace
             | ArrayOp::Utf8 => vec![ty],
             ArrayOp::Word(_) => vec![ty, Types::INT],
+            ArrayOp::JsonPlaces => vec![ty, ty, Types::INT],
+            ArrayOp::JsonTape => vec![
+                ty,
+                ty,
+                Types::INT,
+                self.types.intern(TyKind::Adt(ARRAY, vec![Types::INT])),
+            ],
         };
         let tmps = tmp_types
             .into_iter()

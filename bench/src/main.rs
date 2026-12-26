@@ -4,7 +4,7 @@
 //! prints the times.
 //!
 //! ```text
-//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--trace] [name...]
+//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--trace] [--doc] [name...]
 //! cargo run --release -p ayu-bench -- --save DIR [--trace] [name...]
 //! cargo run --release -p ayu-bench -- --compare DIR [--runs N] [--trace] [name...]
 //! ```
@@ -35,6 +35,7 @@ use ayu::runtime::{RunOptions, Runner};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+#[derive(Clone, Copy)]
 struct Bench {
     name: &'static str,
     source: &'static str,
@@ -43,6 +44,7 @@ struct Bench {
     file: Option<&'static str>,
 }
 
+#[derive(Clone, Copy)]
 enum Native {
     Plain(fn() -> i64),
     /// Given the text of the benchmark's file.
@@ -113,6 +115,9 @@ const BENCHES: &[Bench] = &[
     json_file!("json_gosource", "golang_source.json"),
     json_file!("json_unicode", "string_unicode.json"),
 ];
+
+/// What `--doc` runs over the files instead of `json_value.ayu`.
+const JSON_DOC: &str = include_str!("../json/langs/ayu/json_doc.ayu");
 
 /// The line of a program that reads a file which the runner fills in.
 const INPUT: &str = "fn input() -> String = \"\"";
@@ -373,6 +378,9 @@ fn main() {
     let mut runs = 5;
     let mut json = false;
     let mut trace = false;
+    // The files read with `json.index` into a `json.Doc`, not into a tree,
+    // and the other benchmarks left out.
+    let mut doc = false;
     let mut save = None;
     let mut against = None;
     let mut only = Vec::new();
@@ -387,13 +395,14 @@ fn main() {
             }
             "--json" => json = true,
             "--trace" => trace = true,
+            "--doc" => doc = true,
             "--save" => save = Some(args.next().expect("--save takes a directory")),
             "--compare" => against = Some(args.next().expect("--compare takes a directory")),
             name if BENCHES.iter().any(|b| b.name == name) => only.push(a),
             other => {
                 let names: Vec<&str> = BENCHES.iter().map(|b| b.name).collect();
                 eprintln!(
-                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--trace] [--save DIR | --compare DIR] [{}]",
+                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--trace] [--doc] [--save DIR | --compare DIR] [{}]",
                     names.join(" | ")
                 );
                 std::process::exit(2);
@@ -403,8 +412,16 @@ fn main() {
     if cfg!(debug_assertions) {
         eprintln!("warning: a debug build; the times mean little (use `cargo run --release`)");
     }
+    let benches: Vec<Bench> = BENCHES
+        .iter()
+        .filter(|b| !doc || b.file.is_some())
+        .map(|b| Bench {
+            source: if doc { JSON_DOC } else { b.source },
+            ..*b
+        })
+        .collect();
     let chosen = || {
-        BENCHES
+        benches
             .iter()
             .filter(|b| only.is_empty() || only.iter().any(|n| n == b.name))
             .filter(|b| runs_here(b, !only.is_empty()))

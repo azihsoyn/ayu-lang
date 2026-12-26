@@ -854,6 +854,8 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             | ArrayOp::Scan
             | ArrayOp::SkipSpace
             | ArrayOp::Utf8
+            | ArrayOp::JsonPlaces
+            | ArrayOp::JsonTape
             | ArrayOp::Word(_),
             xs,
             _,
@@ -1562,6 +1564,8 @@ impl Pass<'_> {
                 | ArrayOp::Scan
                 | ArrayOp::SkipSpace
                 | ArrayOp::Utf8
+                | ArrayOp::JsonPlaces
+                | ArrayOp::JsonTape
                 | ArrayOp::Word(_),
                 xs,
                 _,

@@ -201,6 +201,35 @@ pub fn main() with Stdio {
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
 
+/// Which strings have a backslash is found 64 bytes at a time, with a carry
+/// from one block to the next. A string whose escape is missed is read as
+/// its raw text, so each case below is placed at every offset around a
+/// block's end. The cases are a backslash only in a string's first block,
+/// a string that closes on a block's last or first byte, a run of more than
+/// 64 backslashes, and strings side by side with and without escapes.
+#[test]
+fn escapes_are_found_wherever_a_block_ends() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  var pad = 0
+  while pad < 140 {
+    let sp = " ".repeat(pad)
+    same(sp + "[\"a\\nb\"]")
+    same(sp + "[\"\\n" + "x".repeat(150) + "\"]")
+    same(sp + "[\"" + "x".repeat(pad) + "\\t\",\"plain\",\"\\u0041\"]")
+    same(sp + "[\"" + "\\\\".repeat(70) + "\"]")
+    same(sp + "[\"" + "\\\\".repeat(33) + "\\\"\",\"y\"]")
+    same(sp + "{\"k\\\"\":\"v\",\"k2\":\"w\\/\"}")
+    same(sp + "[\"\",\"\\\\\",\"\"]")
+    pad = pad + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
 /// Control bytes in a string (a tab or a newline, which RFC 8259 does not
 /// allow unescaped), text that is not UTF-8 and escapes of lone surrogates,
 /// each where a block of the first pass begins and ends.

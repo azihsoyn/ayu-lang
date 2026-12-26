@@ -92,6 +92,8 @@ fn generic_trait_of(g: Globals, fi: Int) -> Option[Int] {
 // types are known.
 fn call_of(fx: Fx, fi: Int, targs: List[Ty], given: List[TExpr]) -> TKind = match generic_trait_of(fx.g, fi) {
   Some(ti) => XVia(ti, fi, targs, given),
+  // The real function a mock replaces, called in the replacement.
+  None if fx.mock_real.map(fn(m: Int) -> Bool { m == fi }).unwrap_or(false) && targs.is_empty() => XCall(fi, Cons(TyUnit, Nil), given),
   None => XCall(fi, targs, given),
 }
 
@@ -158,7 +160,7 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
     let sig = g.sigs.at(i)
     // (The prelude's are checked when they are called, below.)
     if !sig.decl.generics.is_empty() && !own(i) && !is_required(sig) {
-      let c = check_fn(g, prelude_from, own(i), sig, None)?
+      let c = check_fn(g, prelude_from, own(i), i, sig, None)?
       if !c.known.is_empty() {
         known = known.insert(i, c.known)
       }
@@ -177,13 +179,13 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
     k = k + 1
     if own(i) && !targs.is_empty() && !looked.contains(i) && !is_required(g.sigs.at(i)) {
       looked = looked.insert(i, true)
-      let c = check_fn(g, prelude_from, true, g.sigs.at(i), None)?
+      let c = check_fn(g, prelude_from, true, i, g.sigs.at(i), None)?
       if !c.known.is_empty() {
         known = known.insert(i, c.known)
       }
     }
     let instance = if targs.is_empty() { None } else { Some(Instance { targs: targs, known: known.get_or(i, Map.new()) }) }
-    let c = check_fn(g, prelude_from, own(i), g.sigs.at(i), instance)?
+    let c = check_fn(g, prelude_from, own(i), i, g.sigs.at(i), instance)?
     out = out.push(((i, targs), c))
     for of in c.calls {
       let grows = "too many generic instantiations (is a generic function calling itself with ever larger types?)"

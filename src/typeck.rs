@@ -1367,6 +1367,8 @@ pub struct TProgram {
     /// The program's own functions used in place of ones a `derives` writes,
     /// with another type than those (`derive::yielded`), for `ayu lint`.
     pub gave_way: Vec<crate::derive::GaveWay>,
+    /// How many functions the tests mock: each has a slot (see [`MockOp`]).
+    pub mocks: u32,
 }
 
 impl TProgram {
@@ -1766,6 +1768,23 @@ pub enum BenchOp {
     Release,
 }
 
+/// What a test's `mock(target, replacement)` (SPEC §12.2) compiles to. Each
+/// function a test names in a `mock` has a slot, a cell of the run's
+/// memory (shared by its threads) that holds the replacement, or 0; the
+/// function's own body is then only [`mock_guard`]'s: the replacement's
+/// call if the slot holds one, else the real function's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MockOp {
+    /// `(f) -> ()`: puts the closure `f` in the slot. The closure it held
+    /// stays alive for the rest of the run, as another thread may still
+    /// be calling it.
+    Set(u32),
+    /// `() -> fn(..)`: the slot's closure, a reference of its own.
+    Get(u32),
+    /// `() -> Bool`: whether the slot holds a closure.
+    IsSet(u32),
+}
+
 #[derive(Debug, Clone)]
 pub enum TExprKind {
     Int(i64),
@@ -1782,6 +1801,8 @@ pub enum TExprKind {
     Move(u32),
     SetLocal(u32, Box<TExpr>),
     Call(Callee, Vec<TExpr>),
+    /// A test's mocking of a function (see [`MockOp`]).
+    Mock(MockOp, Vec<TExpr>),
     /// Part of a `measure { ... }` (see [`BenchOp`]).
     Bench(BenchOp, Vec<TExpr>),
     Unary(UnOp, Box<TExpr>),
@@ -2158,6 +2179,13 @@ struct MethodSet {
 }
 
 struct Globals<'a> {
+    /// The functions the tests mock (`mock(f, ...)`, see [`MockOp`]), by
+    /// index into `sigs`, each with its slot.
+    mocks: HashMap<usize, u32>,
+    /// Whether the build has tests, and so mocks: `mock` in a function a
+    /// production build keeps (a test's helper, which nothing there calls)
+    /// does nothing.
+    mocking: bool,
     adts: Vec<AdtDef>,
     type_names: HashMap<String, usize>,
     /// Constructor name -> (enum index, variant index).
@@ -3234,6 +3262,8 @@ pub const BUILT_IN_TYPES: [&str; 14] = [
 /// traits, and which types implement them.
 fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, CompileError> {
     let mut g = Globals {
+        mocks: HashMap::new(),
+        mocking: false,
         adts: Vec::new(),
         type_names: HashMap::new(),
         ctors: HashMap::new(),
@@ -3745,6 +3775,78 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
     }
 }
 
+/// Whether the build has tests, and the functions they mock with
+/// `mock(f, ...)`, numbered in the order of the functions: found
+/// before any function is checked, as each target's body becomes
+/// [`mock_guard`]'s. What `mock` names that is no function to mock is
+/// left out here, for its check to say so.
+fn find_mocks(program: &Program, g: &Globals) -> (bool, HashMap<usize, u32>) {
+    let mut found = std::collections::BTreeSet::new();
+    let tests = program
+        .items
+        .iter()
+        .any(|i| matches!(i, Item::Fn(f) if f.test.is_some() && !f.is_bench()));
+    if !tests {
+        return (false, HashMap::new());
+    }
+    for item in &program.items {
+        let Item::Fn(f) = item else { continue };
+        if f.prelude {
+            continue;
+        }
+        let mut body = f.body.clone();
+        body.walk_mut(&mut |e| {
+            if let ExprKind::Call(name, args) = &e.kind
+                && name == "mock"
+                && g.find_fn(f, name).is_none()
+                && let Some(fi) = args.first().and_then(|t| mock_target(g, f, t))
+                && mockable(&g.sigs[fi]).is_ok()
+            {
+                found.insert(fi);
+            }
+        });
+    }
+    let slots = found.into_iter().enumerate().map(|(k, fi)| (fi, k as u32));
+    (true, slots.collect())
+}
+
+/// The function `t` names where `user` writes `mock(t, ...)`: a function
+/// (`send_mail`) or a type's (`Client.send`).
+fn mock_target(g: &Globals, user: &FnDecl, t: &Expr) -> Option<usize> {
+    match &t.kind {
+        ExprKind::Var(n) => g.find_fn(user, n),
+        ExprKind::Field(obj, name) => {
+            let ExprKind::Ctor(ty, none) = &obj.kind else {
+                return None;
+            };
+            if !none.is_empty() {
+                return None;
+            }
+            let &a = find(&g.type_names, &user.package, ty)?;
+            Some(g.methods.get(&(Head::Adt(a), name.clone()))?.pick())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a test may mock the function `sig`, or why not (SPEC §12.2).
+fn mockable(sig: &FnSig) -> Result<(), &'static str> {
+    let d = sig.decl;
+    if d.prelude || d.package.starts_with("std/") || d.package == "std" {
+        Err("is the standard library's, which a test does not mock")
+    } else if !d.generics.is_empty() || !d.effect_params.is_empty() {
+        Err("is generic, which a test does not mock")
+    } else if sig.effects.is_empty() {
+        Err(
+            "needs no capability: a test runs what it does as it is, and mocks only what reaches outside the program",
+        )
+    } else if d.test.is_some() {
+        Err("is a test")
+    } else {
+        Ok(())
+    }
+}
+
 pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileError> {
     check_versioned(program, files, Versions::default())
 }
@@ -3769,6 +3871,7 @@ pub fn check_versioned(
     let mut g = declare(program, &mut types)?;
     g.files = files.to_vec();
     g.versions = versions;
+    (g.mocking, g.mocks) = find_mocks(program, &g);
     check_health(&g, &mut types)?;
     check_newtypes(program, &g, &mut types)?;
     personal::check_pii_free_impls(&g)?;
@@ -3859,7 +3962,9 @@ pub fn check_versioned(
             shift_closures(&mut c.body, base);
         }
         all_closures.extend(closures);
-        if !args.is_empty() {
+        if !args.is_empty() && g.mocks.contains_key(&fi) && g.sigs[fi].decl.generics.is_empty() {
+            func.name += " (real)";
+        } else if !args.is_empty() {
             let shown: Vec<String> = args
                 .iter()
                 .map(|a| show(&types, &g.adts, &[], *a))
@@ -4026,6 +4131,7 @@ pub fn check_versioned(
         prelude_functions,
         proved_bounds: Default::default(),
         gave_way,
+        mocks: g.mocks.len() as u32,
     })
 }
 
@@ -4465,6 +4571,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         }
         TExprKind::Call(_, xs)
         | TExprKind::Bench(_, xs)
+        | TExprKind::Mock(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::List { items: xs, .. }
         | TExprKind::StrOp(_, xs)
@@ -4595,6 +4702,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         }
         TExprKind::Call(_, xs)
         | TExprKind::Bench(_, xs)
+        | TExprKind::Mock(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::List { items: xs, .. }
         | TExprKind::StrOp(_, xs)
@@ -5235,6 +5343,9 @@ struct FnChecker<'g, 'a> {
     in_contract: bool,
     /// A `bench` block's `measure` has been seen.
     measured: bool,
+    /// While checking a `mock`'s replacement: the function it replaces,
+    /// which a call there calls for real (see [`MockOp`]).
+    mock_real: Option<usize>,
     /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
     hole_list: Vec<PendingHole>,
     decl: &'a FnDecl,
@@ -5320,6 +5431,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             fi,
             in_contract: false,
             measured: false,
+            mock_real: None,
             hole_list: Vec::new(),
             decl: sig.decl,
             type_args,
@@ -5598,7 +5710,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Hole(h) => h.strip_prefix(crate::parser::EXTERN_BODY).map(String::from),
             _ => None,
         };
-        let mut body = if extern_module.is_some() {
+        let guard = self
+            .g
+            .mocks
+            .get(&self.fi)
+            .copied()
+            .filter(|_| self.concrete && self.type_args.is_empty());
+        let mut body = if let Some(k) = guard {
+            self.used_effects = self.effects;
+            self.mock_guard(k)
+        } else if extern_module.is_some() {
             self.check_extern()?;
             self.used_effects = self.effects;
             TExpr {
@@ -8787,6 +8908,108 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// instantiate, and infers what its bounds decide now, so that the rest
     /// of the body sees it (`x.hole()`, with `x: H` and `H: Hole[Part]`, is
     /// a `Part`); returns its index.
+    /// The body of a function a test mocks, in place of its own (see
+    /// [`MockOp`]): `if slot holds f { f(params) } else { real(params) }`,
+    /// where `real` is its own body, the function's instance of one type
+    /// argument. So whoever calls it, and however (by name, as a value, in
+    /// a task), the replacement runs while there is one; and what the
+    /// compiler works out of a function's body (the range of what it
+    /// returns, the arguments it only borrows) is of this one.
+    fn mock_guard(&mut self, k: u32) -> TExpr {
+        let span = self.decl.body.span;
+        let ret = self.cur.ret;
+        let params = self.params.clone();
+        let effects = self.g.sigs[self.fi].effects;
+        let fty = self.types.intern(TyKind::Fn(params.clone(), ret, effects));
+        let x = |kind, ty| TExpr { kind, ty, span };
+        let args = || -> Vec<TExpr> {
+            params
+                .iter()
+                .enumerate()
+                .map(|(i, t)| x(TExprKind::Local(i as u32), *t))
+                .collect()
+        };
+        let real = self.push_call(self.fi, vec![Types::UNIT], span);
+        let tmp = self.new_local(fty, None, span);
+        let replaced = TExprKind::CallClosure {
+            callee: Box::new(x(TExprKind::Mock(MockOp::Get(k), Vec::new()), fty)),
+            args: args(),
+            tmp,
+        };
+        x(
+            TExprKind::If(
+                Box::new(x(
+                    TExprKind::Mock(MockOp::IsSet(k), Vec::new()),
+                    Types::BOOL,
+                )),
+                Box::new(x(replaced, ret)),
+                Some(Box::new(x(
+                    TExprKind::Call(Callee::Pending(real), args()),
+                    ret,
+                ))),
+            ),
+            ret,
+        )
+    }
+
+    /// `mock(target, replacement)` (SPEC §12.2): from here to the end of
+    /// the test's run, a call of `target` calls `replacement`, which has
+    /// its type; a call of `target` written in `replacement` calls the
+    /// real one.
+    fn mock_call(&mut self, args: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let [target, replacement] = args else {
+            return self.err(
+                span,
+                "mock takes the function to replace and what replaces it: `mock(send_mail, fn(to, body) { ... })`",
+            );
+        };
+        self.require(Effects::one(Effect::Test), "mock", span)?;
+        if let ExprKind::Var(n) = &target.kind
+            && self.var_visible(n)
+        {
+            return self.err(
+                target.span,
+                format!("'{n}' is a variable: a test mocks a function it names, not one a variable holds"),
+            );
+        }
+        let Some(fi) = mock_target(self.g, self.decl, target).filter(|&fi| self.visible(fi)) else {
+            let what = match &target.kind {
+                ExprKind::Var(n) if Builtin::ALL.iter().any(|b| b.source_name() == n) => {
+                    format!("'{n}' is built into the language, which a test does not mock")
+                }
+                _ => "mock's first argument names the function to replace, the program's own or a `pub` one of another package: `mock(send_mail, ...)` or `mock(Client.send, ...)`".to_string(),
+            };
+            return self.err(target.span, what);
+        };
+        let sig = &self.g.sigs[fi];
+        if let Err(why) = mockable(sig) {
+            let name = prelude_name(&sig.decl.name).to_string();
+            return self.err(target.span, format!("'{name}' {why}"));
+        }
+        let fty = self
+            .types
+            .intern(TyKind::Fn(sig.params.clone(), sig.ret, sig.effects));
+        let outer = self.mock_real.replace(fi);
+        let checked = self.expr_with(replacement, Some(fty));
+        self.mock_real = outer;
+        let replacement_t = checked?;
+        self.expect(fty, &replacement_t, replacement.span)?;
+        let Some(&k) = self.g.mocks.get(&fi) else {
+            // In a build without tests, where nothing calls it.
+            debug_assert!(!self.g.mocking);
+            return Ok(TExpr {
+                kind: TExprKind::Block(Vec::new(), None),
+                ty: Types::UNIT,
+                span,
+            });
+        };
+        Ok(TExpr {
+            kind: TExprKind::Mock(MockOp::Set(k), vec![replacement_t]),
+            ty: Types::UNIT,
+            span,
+        })
+    }
+
     fn push_call(&mut self, fi: usize, targs: Vec<Ty>, span: Span) -> usize {
         if self.concrete
             && let Some(before) = self.decided.get(&(self.fi, span, fi)).cloned()
@@ -8796,6 +9019,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.unify(*t, b);
             }
         }
+        // The real function a mock replaces, called from the replacement:
+        // its instance of one type argument, which no other has.
+        let targs = if self.mock_real == Some(fi) && targs.is_empty() {
+            vec![Types::UNIT]
+        } else {
+            targs
+        };
         self.bound_fits(fi, &targs);
         self.pending.push((fi, targs, span));
         self.pending.len() - 1
@@ -10690,6 +10920,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     return self.call_closure(callee, name, args, span);
                 }
+                if name == "mock" && self.find_fn(name).is_none() {
+                    return self.mock_call(args, span);
+                }
                 if let Some(fi) = self.find_fn(name) {
                     let name = prelude_name(name);
                     if is_const(self.g.sigs[fi].decl) {
@@ -11844,6 +12077,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             format!("calling '{callee}' needs the capability {missing}, which this closure's header does not allow; change its clause to `with {}`", allowed.union(missing)),
+                        );
+                    }
+                    if !missing.is_empty()
+                        && let Some(fi) = self.mock_real
+                    {
+                        let target = prelude_name(&self.g.sigs[fi].decl.name);
+                        return self.err(
+                            span,
+                            format!("calling '{callee}' needs the capability {missing}, which '{target}' does not have: what replaces a function may do only what it may"),
                         );
                     }
                     if !missing.is_empty() {

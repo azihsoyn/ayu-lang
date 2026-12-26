@@ -305,3 +305,109 @@ pub fn main() with Stdio, Clock, Spawn {
     assert!(text.contains("left = (1767225600000000000, 1)"), "{text}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn mock_takes_only_what_a_test_may_replace() {
+    let head = "
+fn send(n: Int) -> Int with Stdio { n }
+fn send_more(n: Int) -> Int with Stdio, Fs { n }
+fn pure(n: Int) -> Int { n }
+fn same[T](x: T) -> T with Stdio { x }
+";
+    let err = |body: &str| {
+        check_err(&format!(
+            "{head}test \"t\" with Stdio, Test {{\n  {body}\n}}"
+        ))
+    };
+    for (body, says) in [
+        ("mock(pure, fn(n) { 1 })", "'pure' needs no capability"),
+        ("mock(same, fn(n) { 1 })", "'same' is generic"),
+        ("let f = send\n  mock(f, fn(n) { 1 })", "'f' is a variable"),
+        (
+            "mock(print, fn(n) { () })",
+            "'print' is built into the language",
+        ),
+        (
+            "mock(read_file, fn(p) { Ok(\"\") })",
+            "'read_file' is the standard library's",
+        ),
+        ("mock(send, fn(n) { \"x\" })", "expected Int, found String"),
+        (
+            "mock(send, fn(n) { send_more(n) })",
+            "which 'send' does not have",
+        ),
+        ("mock(send)", "mock takes the function to replace"),
+        (
+            "mock(nothing, fn(n) { 1 })",
+            "mock's first argument names the function",
+        ),
+    ] {
+        let e = err(body);
+        assert!(e.contains(says), "{body}: {e}");
+    }
+    let e = check_err(&format!(
+        "{head}test \"t\" with Stdio {{ mock(send, fn(n) {{ 1 }}) }}"
+    ));
+    assert!(
+        e.contains("calling 'mock' needs the capability Test"),
+        "{e}"
+    );
+}
+
+/// A production build leaves the tests out, and with them every `mock`:
+/// the program is built as it is without them, to the byte.
+#[test]
+fn mocks_leave_production_builds_as_they_are() {
+    let program = "
+fn send(n: Int) -> Int with Stdio { n }
+pub fn main() with Stdio { print(send(1)) }
+";
+    let tested = format!(
+        "{program}test \"t\" with Stdio, Test {{\n  mock(send, fn(n) {{ 2 }})\n  assert_eq(send(1), 2)\n}}\n"
+    );
+    assert_eq!(wasm(&tested), wasm(program));
+    assert_eq!(failures(&tested), []);
+}
+
+/// What the compiler proves of a function's body is of the body that runs:
+/// a replacement outside the range of what the real function returns still
+/// has its overflow and its index checked, and still keeps the function's
+/// contract.
+#[test]
+fn mocks_keep_the_checks_of_what_they_replace() {
+    let src = "
+fn digit(n: Int) -> Int with Stdio = n % 10
+fn scaled(n: Int) -> Int with Stdio = digit(n) * 100000000000000000
+fn place(n: Int) -> Int with Stdio = if n < 0 { 0 } else { n % 10 }
+fn pick(n: Int) -> Int with Stdio {
+  let xs = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  xs.at(place(n))
+}
+fn count(n: Int) -> Int with Stdio
+  ensures result >= 0
+{
+  if n < 0 { 0 } else { n }
+}
+test \"range\" with Stdio, Test {
+  mock(digit, fn(n) { 1000 })
+  let _ = scaled(1)
+}
+test \"index\" with Stdio, Test {
+  mock(place, fn(n) { 1000 })
+  let _ = pick(1)
+}
+test \"contract\" with Stdio, Test {
+  mock(count, fn(n) { 0 - 1 })
+  let _ = count(5)
+}";
+    let f = failures(src);
+    assert!(f[0].1.contains("integer overflow in `*`"), "{f:?}");
+    assert!(f[1].1.contains("'at' requires 0 <= index < len()"), "{f:?}");
+    assert!(f[2].1.contains("'count' ensures result >= 0"), "{f:?}");
+    // The real `place` is in 0..9, so a build without the mock leaves the
+    // index's check out: the test above stands for a check that was elided.
+    let real = src.split("test ").next().unwrap().to_string()
+        + "pub fn main() with Stdio { print(pick(7)) }\n";
+    let unbounded = real.replace("if n < 0 { 0 } else { n % 10 }", "n");
+    assert!(wasm(&real).len() < wasm(&unbounded).len());
+}

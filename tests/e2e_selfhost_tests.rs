@@ -257,6 +257,183 @@ test "a deadline" with Spawn, Clock {
 }
 "#;
 
+const MOCKS: &str = r#"
+enum MailError { Timeout, Refused }
+
+fn send_mail(to: String) -> Result[(), MailError] with Stdio {
+  print("sending to ${to}")
+  Ok(())
+}
+
+fn invite(to: String) -> String with Stdio {
+  match send_mail(to) {
+    Ok(_) => "sent",
+    Err(Timeout) => "retry later",
+    Err(Refused) => "refused",
+  }
+}
+
+struct Client { base: String }
+
+impl Client {
+  fn send(self, path: String) -> Result[String, String] with Stdio = Ok(self.base + path)
+  fn make(base: String) -> Client with Stdio = Client { base }
+}
+
+fn fetch(c: Client, p: String) -> String with Stdio = match c.send(p) {
+  Ok(s) => s,
+  Err(e) => "failed: " + e,
+}
+
+fn twice(n: Int) -> Int with Stdio = n * 2
+
+fn apply(f: fn(Int) -> Int with Stdio, n: Int) -> Int with Stdio = f(n)
+
+fn digit(n: Int) -> Int with Stdio = n % 10
+
+// Only reads its argument, which its caller then keeps.
+fn size(s: String) -> Int with Stdio, Spawn = s.len()
+
+fn measure(t: String) -> (Int, String) with Stdio, Spawn {
+  let s = t + "!"
+  let n = size(s)
+  (n, s)
+}
+
+fn scaled(n: Int) -> Int with Stdio = digit(n) * 100000000000000000
+
+fn place(n: Int) -> Int with Stdio = if n < 0 { 0 } else { n % 10 }
+
+fn pick(n: Int) -> Int with Stdio {
+  let xs = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+  xs.at(place(n))
+}
+
+fn count(n: Int) -> Int with Stdio
+  ensures result >= 0
+{
+  if n < 0 { 0 } else { n }
+}
+
+linear struct Tx { writes: Int }
+
+impl Tx {
+  fn put(self, n: Int) -> Result[Tx, String] with Stdio {
+    let Tx { writes } = self
+    Ok(Tx { writes: writes + n })
+  }
+  fn commit(self) -> Int with Stdio {
+    let Tx { writes } = self
+    writes
+  }
+}
+
+fn save(n: Int) -> Result[Int, String] with Stdio = match (Tx { writes: 0 }).put(n) {
+  Ok(tx) => Ok(tx.commit()),
+  Err(e) => Err(e),
+}
+
+test "replaced" with Stdio, Test {
+  mock(send_mail, fn(to) { Err(Timeout) })
+  assert_eq(invite("a"), "retry later")
+}
+
+test "real without a mock" with Stdio, Test {
+  assert_eq(invite("a"), "sent")
+}
+
+test "calls the real one" with Stdio, Test {
+  mock(send_mail, fn(to) {
+    let _ = send_mail(to + "!")
+    Err(Refused)
+  })
+  assert_eq(invite("b"), "refused")
+}
+
+test "replaced again" with Stdio, Test {
+  mock(send_mail, fn(to) { Err(Timeout) })
+  mock(send_mail, fn(to) { Err(Refused) })
+  assert_eq(invite("c"), "refused")
+}
+
+test "in a task" with Stdio, Spawn, Test {
+  mock(send_mail, fn(to) { Err(Timeout) })
+  let t = spawn invite("d")
+  assert_eq(t.join(), Ok("retry later"))
+}
+
+test "a method" with Stdio, Test {
+  mock(Client.send, fn(c, p) {
+    match c.send(p) {
+      Ok(s) => Ok(s + "!"),
+      Err(e) => Err(e),
+    }
+  })
+  assert_eq(fetch(Client { base: "x" }, "/a"), "x/a!")
+  mock(Client.make, fn(b) { Client { base: "made" } })
+  assert_eq(Client.make("real").base, "made")
+}
+
+test "as a value" with Stdio, Test {
+  mock(twice, fn(n) { n * 3 })
+  assert_eq(apply(twice, 2), 6)
+  assert_eq([1, 2].map(twice), [3, 6])
+}
+
+test "out of the real range overflows loudly" with Stdio, Test {
+  mock(digit, fn(n) { 1000 })
+  assert_eq(scaled(1), 0)
+}
+
+test "out of the real range is still checked as an index" with Stdio, Test {
+  mock(place, fn(n) { 1000 })
+  assert_eq(pick(1), 0)
+}
+
+test "keeps what the real one only reads" with Stdio, Spawn, Test {
+  let ch: Chan[String] = chan(1)
+  mock(size, fn(s) {
+    let _ = ch.send(s)
+    7
+  })
+  let (n, s) = measure("ab")
+  assert_eq(n, 7)
+  assert_eq(s, "ab!")
+  assert_eq(ch.recv(), Ok("ab!"))
+}
+
+test "the contract binds the replacement" with Stdio, Test {
+  mock(count, fn(n) { 0 - 1 })
+  assert_eq(count(5), 0 - 1)
+}
+
+test "a linear argument" with Stdio, Test {
+  mock(Tx.put, fn(tx, n) {
+    let _ = tx.commit()
+    Err("lost")
+  })
+  assert_eq(save(3), Err("lost"))
+  mock(Tx.put, fn(tx, n) { tx.put(n + 1) })
+  assert_eq(save(3), Ok(4))
+}
+
+test "cases" with Stdio, Test {
+  each case {
+    mock(twice, fn(n) { n + 10 })
+    run case(1)
+    assert_eq(twice(1), 11)
+  }
+  case "mocked" (n: Int) {
+    mock(send_mail, fn(to) { Err(Timeout) })
+    assert_eq(invite("e"), "retry later")
+  }
+  case "not carried over" (n: Int) {
+    assert_eq(invite("f"), "sent")
+    assert_eq(twice(n), 11)
+  }
+}
+"#;
+
 /// What each test says: its name, why it failed, what it printed and the
 /// inputs that were found for it.
 fn outcomes(module: &[u8]) -> Vec<String> {
@@ -277,6 +454,7 @@ fn tests_agree() {
         ("inputs", INPUTS, 6),
         ("own", OWN, 6),
         ("helpers", HELPERS, 3),
+        ("mocks", MOCKS, 14),
     ] {
         let made = tests_by_selfhost(name, src);
         wasmparser::validate(&made).expect("generated module must validate");

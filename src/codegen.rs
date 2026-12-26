@@ -9046,6 +9046,34 @@ impl Ctx<'_> {
                 }
             }
             TExprKind::Bench(op, args) => self.bench_op(s, *op, args),
+            TExprKind::Mock(op, args) => {
+                let slot = |k: u32| (self.strings.mocks + 4 * k) as i32;
+                match *op {
+                    // Atomic where threads share the slot.
+                    MockOp::Set(k) => {
+                        s.i32_const(slot(k));
+                        self.expr(s, &args[0]);
+                        if self.threaded {
+                            s.i32_atomic_store(mem(0, 2));
+                        } else {
+                            s.i32_store(mem(0, 2));
+                        }
+                    }
+                    MockOp::Get(k) | MockOp::IsSet(k) => {
+                        s.i32_const(slot(k));
+                        if self.threaded {
+                            s.i32_atomic_load(mem(0, 2));
+                        } else {
+                            s.i32_load(mem(0, 2));
+                        }
+                        if matches!(op, MockOp::Get(_)) {
+                            self.dup(s, e.ty);
+                        } else {
+                            s.i32_const(0).i32_ne();
+                        }
+                    }
+                }
+            }
             TExprKind::Int(n) => {
                 s.i64_const(*n);
             }
@@ -13392,7 +13420,8 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::StrOp(_, args)
         | TExprKind::Num(_, args)
         | TExprKind::ArrayOp(_, args, _)
-        | TExprKind::Bench(_, args) => any(args),
+        | TExprKind::Bench(_, args)
+        | TExprKind::Mock(_, args) => any(args),
         TExprKind::Alloc { fields, .. } | TExprKind::List { items: fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
@@ -13634,6 +13663,8 @@ struct Strings {
     tables: HashMap<usize, u32>,
     /// The segment, placed at [`STATIC_START`].
     data: Vec<u8>,
+    /// The address of the first mock slot (see `MockOp`), 4 bytes each.
+    mocks: u32,
     heap_start: i32,
     /// For `try_join`: the address of a table of the texts that describe
     /// failures (`failure_text`), indexed by site id; entry 0 is a general one.
@@ -14153,8 +14184,20 @@ impl Strings {
                 }
             }
         }
-        let heap_start = (STATIC_START as usize + data.len()) as i32;
+        // The slots of the functions tests mock (see `MockOp`): after the
+        // segment, which each thread writes again as it starts, and before
+        // the heap, so that they start as 0 and stay as a test sets them.
+        let mut mocks = STATIC_START + data.len() as u32;
+        if program.mocks > 0 {
+            mocks = mocks.next_multiple_of(8);
+        }
+        let heap_start = if program.mocks > 0 {
+            (mocks + 4 * program.mocks).next_multiple_of(8) as i32
+        } else {
+            mocks as i32
+        };
         Strings {
+            mocks,
             zones,
             statics,
             tables,

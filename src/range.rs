@@ -1353,6 +1353,7 @@ impl<'p> Analysis<'p> {
             | TExprKind::Load { .. }
             | TExprKind::ToStr(_)
             | TExprKind::Bench(..)
+            | TExprKind::Mock(..)
             | TExprKind::Close { .. }
             | TExprKind::Spawn { .. }
             | TExprKind::MakeClosure { .. }
@@ -1956,6 +1957,7 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::SetLocal(..)
             | TExprKind::Call(..)
             | TExprKind::Bench(..)
+            | TExprKind::Mock(..)
             | TExprKind::Unary(..)
             | TExprKind::Binary(..)
             | TExprKind::Load { .. }

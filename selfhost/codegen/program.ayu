@@ -495,7 +495,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let statics = constants_added(tables_added(told_failures, p, live), p, live)
   let of = fn(name: String) -> Int { named.get_or(name, 0) }
   let passed = if waits.deadlines { Some(host_number(hosts, "ClockPassed")) } else { None }
-  let rest = drops.shared.map(fn(s: (Int, Int)) -> Threads { Threads { waits: waits, passed: passed, task_drop: Some(s.1), heap_start: statics_start + statics.data.len() } })
+  let rest = drops.shared.map(fn(s: (Int, Int)) -> Threads { Threads { waits: waits, passed: passed, task_drop: Some(s.1), heap_start: heap_after(statics.data.len(), p.globals.mocks.len()) } })
   let asks = crew || rare.any(asks_level)
   // (After every other global.)
   let debugs = rare.any(reads_debug)
@@ -599,7 +599,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let started_at = w.known_at + again.len()
   let threads_known = if crew { [("ayu_task", wasm.ExportGlobal(task_global))].concat(starts.map(fn(f: wasm.Function) -> (String, wasm.Exported) { (f.name, wasm.ExportFunc(started_at)) })) } else { [] }
   let data = w.statics.data
-  let heap = statics_start + data.len()
+  let heap = heap_after(data.len(), p.globals.mocks.len())
   let i32_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i32(), changes: true, start: wasm.no_code().i32_const(n) } }
   let i64_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i64(), changes: true, start: wasm.no_code().i64_const(n) } }
   let roots = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).root }).fold([], fn(all: Array[(String, wasm.Exported)], i: Int) -> Array[(String, wasm.Exported)] { all.concat(exports_of(p, p.funcs.at(i), at.at(i)).to_array()) })

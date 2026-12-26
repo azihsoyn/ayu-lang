@@ -88,7 +88,7 @@ pub fn without_newtypes(g: Globals) -> Globals {
     }
     AdtDef { name: a.name, params: a.params, kind: kind }
   })
-  Globals { adts: adts, type_names: g.type_names, facts: g.facts, ctors: g.ctors, fn_names: g.fn_names, sigs: g.sigs, traits: g.traits, trait_names: g.trait_names, methods: g.methods, impls: g.impls, ways: g.ways, caps: g.caps }
+  Globals { adts: adts, type_names: g.type_names, facts: g.facts, ctors: g.ctors, fn_names: g.fn_names, sigs: g.sigs, traits: g.traits, trait_names: g.trait_names, methods: g.methods, impls: g.impls, ways: g.ways, caps: g.caps, mocks: g.mocks }
 }
 
 fn linked_type(k: Link, t: Ty) -> Ty = unwrapped(k, decided_type(k, t))
@@ -139,6 +139,7 @@ fn linked_expr(k: Link, e: TExpr) -> TExpr {
     XWhile(c, b) => XWhile(one(c), one(b)),
     XCaseRun(i, j, x) => XCaseRun(i, j, x.map(one)),
     XBench(op, xs) => XBench(op, all(xs)),
+    XMock(op, k, xs) => XMock(op, k, all(xs)),
     XMatch(x, tmp, arms) => {
       let t = decided_type(k, x.ty)
       XMatch(one(x), tmp, arms.map(fn(a: TArm) -> TArm { TArm { pat: linked_pat(k, a.pat, t), guard: a.guard.map(one), body: one(a.body) } }))

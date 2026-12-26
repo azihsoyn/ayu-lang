@@ -7339,6 +7339,53 @@ test "reads config" with Fs {          // tests declare their capabilities too
     that a test runs the same every time: keep it to setup whose result does not depend on
     who runs it, such as a template database each run copies.
   - `case_failed()`: in `each case`, after `run case`, whether the case failed.
+  - `mock(target, replacement)` (a first version): from the call until the test's run
+    (or the case's) ends, every call of `target` calls `replacement`, from wherever it is
+    called: by name, as a value, in a task. Calling it again replaces the replacement.
+    For what a real dependency cannot be made to do in a test (an outside API that fails,
+    a connection lost right after a write); the rest is tested against the real thing:
+
+    ```ayu
+    enum MailError { Timeout, Refused }
+
+    fn send_mail(to: String, body: String) -> Result[(), MailError] with Net = Ok(())
+
+    fn invite(to: String) -> String with Net = match send_mail(to, "Welcome") {
+      Ok(_) => "sent",
+      Err(Timeout) => "later",
+      Err(Refused) => "refused",
+    }
+
+    test "a mail that times out is sent later" with Net, Test {
+      mock(send_mail, fn(to, body) { Err(Timeout) })
+      assert_eq(invite("a@example.com"), "later")
+    }
+
+    test "a mail sent, then refused" with Net, Test {
+      // The inner call is the real one: the mail goes, then the answer is lost.
+      mock(send_mail, fn(to, body) {
+        let _ = send_mail(to, body)
+        Err(Refused)
+      })
+      assert_eq(invite("a@example.com"), "refused")
+    }
+    ```
+
+    - `target` is a function or a method written by name (`send_mail`, `Client.send`),
+      the program's own or a `pub` one of another package. It is not a variable, a
+      generic function, a builtin or one of the standard library's, and it says a
+      capability: one without does what it does in a test as in production.
+    - `replacement` has `target`'s type, and does only what `target` may: its
+      capabilities are among `target`'s. `target`'s contract holds for it, as for the
+      real one.
+    - A call of `target` written in `replacement`'s own code calls the real one. A
+      function `replacement` calls still calls `target` through the mock, so a helper
+      that calls it back runs without end.
+    - Only a build with tests has mocks: there each function a test mocks starts by
+      asking whether it is replaced, and what the compiler works out of its body (the
+      range of what it returns, the arguments it only reads) is of that start, so a
+      replacement outside the real function's range still has its operations checked.
+      A production build, and a test build without `mock`, are as they are without it.
 - **Generated inputs (implemented).** `test "name" for x: T, ...` takes inputs, which
   `ayu test` makes from their types and runs the test with, 100 of them:
 

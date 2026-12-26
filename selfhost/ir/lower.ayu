@@ -76,6 +76,7 @@ fn lower_expr(n: Names, e: typeck.TExpr) -> Expr {
     typeck.XCaseRun(i, j, x) => ECaseRun(i, j, x.map(one)),
     typeck.XCaseValue => ECaseValue,
     typeck.XBench(op, xs) => EBench(op, all(xs)),
+    typeck.XMock(op, k, xs) => EMock(op, k, all(xs)),
     typeck.XMatch(x, tmp, arms) => EMatch(one(x), tmp, arms.map(fn(a: typeck.TArm) -> Arm { Arm { pat: a.pat, guard: a.guard.map(one), body: one(a.body), restore: None } }), None),
     typeck.XClosure(i, tmp, xs) => EClosure(n.numbers.get_or("${n.within}#${i}", 0), tmp, all(xs)),
     typeck.XApply(f, tmp, xs) => EApply(one(f), tmp, all(xs)),

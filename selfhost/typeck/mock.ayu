@@ -1,0 +1,150 @@
+// A test's `mock(target, replacement)` (SPEC §12.2), as `src/typeck.rs`
+// checks it (`find_mocks`, `FnChecker::mock_call` and `mock_guard`).
+//
+// Each function a test names in a `mock` has a slot, numbered in the order
+// of the functions: a cell of the run's memory that holds the replacement,
+// or 0. The function's body is then only the guard, which calls the
+// replacement if the slot holds one and the real function otherwise: the
+// function's instance of one type argument, `()`, which no other call has.
+// A call of the target written in the replacement calls the real one.
+
+import "parser"
+
+// The functions the tests mock, each with its slot: in a build with tests
+// (`testing`), and none in another, where `mock` does nothing.
+fn with_mocks(g: Globals, items: List[parser.Item], prelude_from: Int, testing: Bool) -> Globals {
+  let tests = items.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => f.test_name.is_some() && !f.name.starts_with("bench "),
+      _ => false,
+    }
+  })
+  if !testing || !tests {
+    return g
+  }
+  var found: Map[Int, Bool] = Map.new()
+  for it in items {
+    match it {
+      parser.FnItem(f) => {
+        for t in mocks_named(f.body, []) {
+          match mock_target(g, f, t) {
+            Some(fi) if fi < prelude_from && mockable(g.sigs.at(fi)).is_none() => found = found.insert(fi, true),
+            _ => {},
+          }
+        }
+      },
+      _ => {},
+    }
+  }
+  var slots: Map[Int, Int] = Map.new()
+  for fi in found.keys().sort() {
+    slots = slots.insert(fi, slots.len())
+  }
+  Globals { adts: g.adts, type_names: g.type_names, facts: g.facts, ctors: g.ctors, fn_names: g.fn_names, sigs: g.sigs, traits: g.traits, trait_names: g.trait_names, methods: g.methods, impls: g.impls, ways: g.ways, caps: g.caps, mocks: slots }
+}
+
+// What each `mock(t, ...)` in `e` names, in the order they are written.
+fn mocks_named(e: parser.Expr, found: Array[parser.Expr]) -> Array[parser.Expr] {
+  let here = match e.kind {
+    parser.ECall(n, Cons(t, _)) if n == "mock" => found.push(t),
+    _ => found,
+  }
+  over_children(e, here, fn(s: Array[parser.Expr], x: parser.Expr) -> (Array[parser.Expr], parser.Expr) { (mocks_named(x, s), x) }).0
+}
+
+// The function `t` names where `user` writes `mock(t, ...)`: a function
+// (`send_mail`) or a type's (`Client.send`).
+fn mock_target(g: Globals, user: parser.FnDecl, t: parser.Expr) -> Option[Int] = match t.kind {
+  parser.EVar(n) => find(g.fn_names, user.package, n),
+  parser.EField(obj, name) => match obj.kind {
+    parser.ECtor(ty, Nil) => match find(g.type_names, user.package, ty) {
+      Some(a) => match g.methods.get("${g.adts.at(a).name} ${name}") {
+        Some(Cons(fi, Nil)) => Some(fi),
+        _ => None,
+      },
+      None => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+// Why a test may not mock the function `sig`, if it may not.
+fn mockable(sig: FnSig) -> Option[String] {
+  let d = sig.decl
+  if d.package.starts_with("std/") || d.package == "std" {
+    Some("is the standard library's, which a test does not mock")
+  } else if !d.generics.is_empty() || !d.effect_params.is_empty() {
+    Some("is generic, which a test does not mock")
+  } else if sig.effects.is_empty() {
+    Some("needs no capability: a test runs what it does as it is, and mocks only what reaches outside the program")
+  } else if d.test_name.is_some() {
+    Some("is a test")
+  } else {
+    None
+  }
+}
+
+// The index of the `Test` capability.
+fn test_capability() -> Int = capabilities().to_array().enumerate().find(fn(x: (Int, String)) -> Bool { x.1 == "Test" }).map(fn(x: (Int, String)) -> Int { x.0 }).unwrap_or(0)
+
+// `fx` while checking a replacement of `fi`.
+fn replacing(fx: Fx, fi: Option[Int]) -> Fx = Fx { g: fx.g, sig: fx.sig, ret: fx.ret, rets: fx.rets, taken: fx.taken, within: fx.within, in_contract: fx.in_contract, outside: fx.outside, origins: fx.origins, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance, mock_real: fi }
+
+// `mock(target, replacement)`: from here to the end of the test's run, a
+// call of `target` calls `replacement`, which has its type.
+fn mock_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (target, replacement) = match args {
+    Cons(t, Cons(r, Nil)) => (t, r),
+    _ => return wrong(s, "mock takes the function to replace and what replaces it: `mock(send_mail, fn(to, body) { ... })`"),
+  }
+  let required = require(fx, st, Cons(test_capability(), Nil), "mock", s)?
+  match target.kind {
+    parser.EVar(n) if visible(required, n) => return wrong(target.span, "'${n}' is a variable: a test mocks a function it names, not one a variable holds"),
+    _ => {},
+  }
+  let named = match mock_target(fx.g, fx.sig.decl, target) {
+    Some(fi) if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs.at(fi).decl.public => Some(fi),
+    _ => None,
+  }
+  let fi = match named {
+    Some(fi) => fi,
+    None => return match target.kind {
+      parser.EVar(n) if host_fn(n).is_some() || n == "print" || n == "eprint" || n == "sleep" => wrong(target.span, "'${n}' is built into the language, which a test does not mock"),
+      _ => wrong(target.span, "mock's first argument names the function to replace, the program's own or a `pub` one of another package: `mock(send_mail, ...)` or `mock(Client.send, ...)`"),
+    },
+  }
+  let sig = fx.g.sigs.at(fi)
+  let refused = if fi >= fx.prelude_from { Some("is the standard library's, which a test does not mock") } else { mockable(sig) }
+  match refused {
+    Some(why) => {
+      let n = sig.decl.name
+      let shown = if n.starts_with(prefix()) { n.substring(prefix().len(), n.len()) } else { n }
+      return wrong(target.span, "'${shown}' ${why}")
+    },
+    None => {},
+  }
+  let fty = TyFn(sig.params, sig.ret, sig.effects)
+  let (checked, value) = expr_with(replacing(fx, Some(fi)), required, replacement, Some(fty))?
+  let done = expect(fx, checked, fty, value, replacement.span)?
+  match fx.g.mocks.get(fi) {
+    Some(k) => Ok((done, TExpr { kind: XMock("Set", k, Cons(value, Nil)), ty: TyUnit, span: s })),
+    // In a build without tests, where nothing calls it.
+    None => Ok((done, TExpr { kind: XBlock(Nil, None), ty: TyUnit, span: s })),
+  }
+}
+
+// The body of the function `fi`, which a test mocks with slot `k`:
+// `if slot holds f { f(params) } else { real(params) }`.
+fn mock_guard(fx: Fx, st: St, fi: Int, k: Int, s: parser.Span) -> (St, TExpr) {
+  let fty = TyFn(fx.sig.params, fx.sig.ret, fx.sig.effects)
+  let x = fn(kind: TKind, t: Ty) -> TExpr { TExpr { kind: kind, ty: t, span: s } }
+  var args: Array[TExpr] = []
+  for t in fx.sig.params {
+    args = args.push(x(XLocal(args.len()), t))
+  }
+  let (after, tmp) = new_local(st, fty)
+  let replaced = x(XApply(x(XMock("Get", k, Nil), fty), tmp, args.to_list()), fx.sig.ret)
+  let real = x(XCall(fi, Cons(TyUnit, Nil), args.to_list()), fx.sig.ret)
+  (after, x(XIf(x(XMock("IsSet", k, Nil), TyBool), replaced, Some(real)), fx.sig.ret))
+}

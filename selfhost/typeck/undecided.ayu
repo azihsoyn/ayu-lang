@@ -170,6 +170,7 @@ fn inside_of(e: TExpr) -> List[TExpr] = match e.kind {
   XIf(c, t, f) => Cons(c, Cons(t, opt_list(f))),
   XWhile(c, b) => Cons(c, Cons(b, Nil)),
   XBench(_, xs) => xs,
+  XMock(_, _, xs) => xs,
   XMatch(x, _, arms) => Cons(x, arms.fold(Nil, fn(all: List[TExpr], a: TArm) -> List[TExpr] { cat(all, cat(opt_list(a.guard), Cons(a.body, Nil))) })),
   XClosure(_, _, xs) => xs,
   XApply(f, _, xs) => Cons(f, xs),

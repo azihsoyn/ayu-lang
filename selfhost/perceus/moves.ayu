@@ -215,6 +215,10 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       let (ys, live) = walk_all(p, xs, after, mark)
       (put(ir.EBench(op, ys)), live)
     },
+    ir.EMock(op, k, xs) => {
+      let (ys, live) = walk_all(p, xs, after, mark)
+      (put(ir.EMock(op, k, ys)), live)
+    },
     ir.EClosure(i, tmp, xs) => {
       let (ys, live) = walk_all(p, xs, after, mark)
       (put(ir.EClosure(i, tmp, ys)), live)

@@ -907,6 +907,10 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
     Some((d, _)) if d == depth(st) => return st,
     _ => {},
   }
+  // (What `page_code.ayu` writes keeps what a page worked out.)
+  if fi.map(fn(f: Int) -> Bool { fx.g.sigs.at(f).decl.name.split(".").last().unwrap_or("").starts_with("ayu_kept") }).unwrap_or(false) {
+    return st
+  }
   // (The value `done` or `op` gives, by its place in the parameters.)
   let gives = fn(i: Int) -> Option[Ty] {
     match params.get(i).map(fn(t: Ty) -> Ty { settled(st.vars, t) }) {

@@ -10860,7 +10860,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 return each;
             }
             // (See `placed`, which reads both where a part is put back.)
-            ExprKind::Call(name, args) if name == crate::tags::KEY => {
+            ExprKind::Call(name, args) if name == crate::tags::KEY || name == crate::rows::OF => {
                 return self.expr(&args[0]);
             }
             ExprKind::Call(name, _) if name == crate::tags::TELL => {

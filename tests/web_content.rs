@@ -20,6 +20,10 @@ fn a_trial_reaches_what_is_in_a_part() {
     std::fs::write(&app, APP).unwrap();
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
     assert!(ok && out.contains("4 passed"), "{out}{err}");
+    // (Where the part gives it something.)
+    std::fs::write(&app, include_str!("data/content_given.ayu")).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("3 passed"), "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -166,6 +170,8 @@ struct Fold derives With {{ open: Bool }}
 impl Fold {{ fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <div>${{content}}</div> }}
 struct Many derives With {{ open: Bool }}
 impl Many {{ fn view(self, content: Array[html.Html[Many]]) -> html.Html[Many] = <div>${{content}}</div> }}
+struct Each {{}}
+impl Each {{ fn view(self, content: fn(Int) -> html.Html[Each]) -> html.Html[Each] = <div>${{content(1)}}</div> }}
 struct Plain {{}}
 impl Plain {{ fn view(self) -> html.Html[Plain] = <hr /> }}
 struct Page derives With {{ n: Int, fold: Fold, many: Many, items: Array[Int] }}
@@ -182,6 +188,8 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
         "<Fold><p>a</p></Fold>",
         "<Fold>${n}</Fold>",
         "<Plain />",
+        "<Each>${fn(k) { <p>${k}</p> }}</Each>",
+        "<Each>${fn(k) { \"${k}\" }}</Each>",
         "<Many>a $if n > 1 { <b>x</b> } <Plain /></Many>",
         "<Many content=${items.map(fn(i) { <p>${i}</p> })} />",
         "<Fold><Many><Fold><button onclick=${with(n: 1)}>x</button></Fold></Many></Fold>",
@@ -190,6 +198,7 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
         assert!(ok, "{fine}: {err}");
     }
     let one = "its `content` is one element or one text";
+    let function = "<Each>: `content` is a function, which `view` of Each calls to have one element: write `${fn(x) { <p>...</p> }}`";
     for (markup, says) in [
         ("<Fold><p>a</p><p>b</p></Fold>", one),
         ("<Fold>$if n > 1 { <b>x</b> }</Fold>", one),
@@ -209,6 +218,31 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main>{markup}</main> }}
             "expected Array[std/html.Html[Page]]",
         ),
         ("<Fold><p>a</p></Many>", "expected </Fold>, found </Many>"),
+        // Markup where the part calls a function, and the other way around.
+        ("<Each><p>a</p></Each>", function),
+        ("<Each>a</Each>", function),
+        ("<Each>a ${fn(k) { <p>${k}</p> }}</Each>", function),
+        ("<Each content=${<p>a</p>} />", function),
+        (
+            "<Fold>${fn(k) { <p>${k}</p> }}</Fold>",
+            "<Fold>: `content` is markup, not a function: `view` of Fold gives it nothing",
+        ),
+        (
+            "<Many>${fn(k) { <p>${k}</p> }}</Many>",
+            "<Many>: `content` is markup, not a function: `view` of Many gives it nothing",
+        ),
+        (
+            "<Each>${fn() { <p>a</p> }}</Each>",
+            "<Each>: `view` of Each gives `content` 1 value, and this function takes 0",
+        ),
+        (
+            "<Each>${fn(k: String) { <p>${k}</p> }}</Each>",
+            "this parameter should have type Int, not String",
+        ),
+        (
+            "<Each>${fn(k) { <button onclick=${fold}>${k}</button> }}</Each>",
+            "expected Array[std/html.Html[Page]]",
+        ),
     ] {
         let (ok, err) = check(&page(markup));
         assert!(!ok && err.contains(says), "{markup}: {err}");
@@ -317,6 +351,19 @@ fn parts_nested_deep_are_checked_once() {
 /// types in.
 #[test]
 fn what_comes_and_goes_in_a_part_is_as_drawn_anew() {
+    as_drawn_anew("several", include_str!("data/content_several.ayu"), &[]);
+}
+
+/// So does what a part gives the markup, which may be of any of its rows, and
+/// the compiler in Ayu's page.
+#[test]
+fn what_a_part_gives_its_content_is_as_drawn_anew() {
+    let src = include_str!("data/content_given.ayu");
+    as_drawn_anew("given", src, &["--selfhost"]);
+}
+
+/// The page of `src`, built with `other` too where it says something.
+fn as_drawn_anew(name: &str, src: &str, other: &[&str]) {
     const DRIVE: &str = r#"
 import { start } from "./ayu.js";
 import * as dom from "./dom.js";
@@ -335,12 +382,14 @@ const fire = (target, type) => {
 let seed = 7;
 const some = (n) => (seed = (seed * 48271) % 2147483647) % n;
 const input = () => all().find((n) => n.tag === "input");
+const inputs = () => all().filter((n) => n.tag === "input");
 let kept = true;
 for (let i = 0; i < 200; i++) {
   const now = input();
   if (some(8) === 0 && now) {
-    now.value = `t${i}`;
-    fire(now, "input");
+    const typed = inputs()[some(inputs().length)];
+    typed.value = ["t", "b", "", "an", `${i}`][some(5)];
+    fire(typed, "input");
     console.log("type");
   } else {
     const buttons = all().filter((n) => n.tag === "button");
@@ -361,17 +410,28 @@ console.error(kept);
         eprintln!("node is not installed: not running the web app");
         return;
     }
-    let dir = dir("several");
+    let dir = dir(name);
     let app = dir.join("app.ayu");
-    std::fs::write(&app, include_str!("data/content_several.ayu")).unwrap();
+    std::fs::write(&app, src).unwrap();
     let run = |flags: &[&str]| {
-        let out = dir.join(format!("web{}", flags.len()));
+        let out = dir.join(format!("web{}", flags.concat()));
         let mut args = vec!["build", app.to_str().unwrap(), "--target", "web", "-o"];
         args.push(out.to_str().unwrap());
         args.extend(flags);
-        let (ok, _, err) = ayu_cli(&args);
-        assert!(ok, "{err}");
-        assert_eq!(out.join("updates.json").exists(), flags.is_empty(), "{err}");
+        // (See `the_page_does_what_the_trial_does`.)
+        let made = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(&args)
+            .env("AYU_HOME", std::env::temp_dir().join("ayu-selfhost-home"))
+            .env("AYU_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&made.stderr);
+        assert!(made.status.success(), "{err}");
+        assert_eq!(
+            out.join("updates.json").exists(),
+            flags != ["--vdom"],
+            "{err}"
+        );
         std::fs::write(out.join("drive.mjs"), DRIVE).unwrap();
         let run = std::process::Command::new("node")
             .arg(out.join("drive.mjs"))
@@ -390,6 +450,9 @@ console.error(kept);
         assert_eq!(a.next(), b.next(), "step {step}: {pressed}");
     }
     assert_eq!(kept, "true", "the field is another element");
+    if !other.is_empty() {
+        assert_eq!(run(other), (own, kept), "{other:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

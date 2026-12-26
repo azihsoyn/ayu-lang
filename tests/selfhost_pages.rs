@@ -105,6 +105,7 @@ fn repository_pages() -> Vec<PathBuf> {
         "examples/genui.ayu",
         "examples/todo",
         "tests/data/content.ayu",
+        "tests/data/content_given.ayu",
         "tests/data/content_several.ayu",
         "tests/data/events.ayu",
         "tests/data/tells.ayu",
@@ -1028,6 +1029,54 @@ fn first() -> Page = Page {
 
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _u) { p })"#,
     ];
+    // What a part gives its content, written in other ways, and refused.
+    let given = [
+        "<Each>${fn(k) { <p>${k}</p> }}</Each>",
+        "<Each>${fn(k: Int) -> html.Html[Page] { <p>${k}</p> }}</Each>",
+        "<Each>${fn(k) { if k > n { return <i>a</i> }\n <p>${k}</p> }}</Each>",
+        "<Each>${fn(k) { let m = k + n\n <p>${m}</p> }}</Each>",
+        "<Each>${fn(k) { \"${k}\" }}</Each>",
+        "<Each content=${fn(self) { <p>a</p> }} />",
+        "<Each>${row}</Each>",
+        "<Each>${rows.at(0)}</Each>",
+        "<Pair>${fn(a, b) { <p>${a} ${b}</p> }}</Pair>",
+        "$for a in pairs key a.n { <Pair ${a}>${fn(a, b) { <p>${a} ${b} ${n}</p> }}</Pair> }",
+        "<Each><p>a</p></Each>",
+        "<Each>a</Each>",
+        "<Each>a ${fn(k) { <p>${k}</p> }}</Each>",
+        "<Each content=${<p>a</p>} />",
+        "<Pair>a</Pair>",
+        "<Fold>${fn(k) { <p>${k}</p> }}</Fold>",
+        "<Many>${fn(k) { <p>${k}</p> }}</Many>",
+        "<Many>a ${fn(k) { <p>${k}</p> }}</Many>",
+        "<Each>${fn() { <p>a</p> }}</Each>",
+        "<Pair>${fn(a) { <p>a</p> }}</Pair>",
+        "<Plain>a</Plain>",
+    ]
+    .map(|markup| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+struct Fold {{}}
+impl Fold {{ fn view(self, content: html.Html[Fold]) -> html.Html[Fold] = <div>${{content}}</div> }}
+struct Many {{}}
+impl Many {{ fn view(self, content: Array[html.Html[Many]]) -> html.Html[Many] = <div>${{content}}</div> }}
+struct Each {{}}
+impl Each {{ fn view(self, content: fn(Int) -> html.Html[Each]) -> html.Html[Each] = <div>${{content(1)}}</div> }}
+struct Pair derives With {{ n: Int }}
+impl Pair {{ fn view(self, content: fn(Int, Int) -> html.Html[Pair]) -> html.Html[Pair] = <div><button onclick=${{with(n: n + 1)}}>+</button>${{content(n, 2)}}</div> }}
+struct Plain {{}}
+impl Plain {{ fn view(self, content: Int) -> html.Html[Plain] = <hr /> }}
+fn row(k: Int) -> html.Html[Page] = <p>${{k}}</p>
+struct Page derives With {{ n: Int, pair: Pair, pairs: Array[Pair], rows: Array[fn(Int) -> html.Html[Page]] }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main><button onclick=${{with(n: n + 1)}}>+</button>{markup}</main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ n: 0, pair: Pair {{ n: 0 }}, pairs: [], rows: [] }}, Page.view, fn(p, _u) {{ p }})"#
+        )
+    });
+    let cases: Vec<&str> = cases
+        .into_iter()
+        .chain(given.iter().map(|s| &**s))
+        .collect();
     let dir = std::env::temp_dir().join(format!("ayu-selfhost-pages-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let files: Vec<PathBuf> = cases

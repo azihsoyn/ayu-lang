@@ -84,8 +84,9 @@ enum Given {
   // `fn(x) { page }`, and the number of its own address.
   GPage(List[parser.LambdaParam], Node, Int, parser.Span)
   // `<Fold>...</Fold>`: markup of this page's own that the part, the last,
-  // shows in its place (`slotted` in `pages.ayu`).
-  GContent(Node, Int, parser.Span, parser.Expr)
+  // shows in its place (`slotted` in `pages.ayu`), for what it gives where
+  // that is a function (`<Search>${fn(u) { ... }}</Search>`).
+  GContent(List[parser.LambdaParam], Node, Int, parser.Span, parser.Expr)
   // A parameter that gives a page, handed on.
   GSlot(String, parser.Span)
 }
@@ -204,6 +205,15 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
           continue
         }
         match a.kind {
+          // (Markup of this page's, for what the part gives it.)
+          parser.ELambda(params, _, _, body) if content_in(body).is_some() => {
+            let (x, part) = content_in(body).unwrap_or((body, body))
+            let d = now.depth + 1
+            now = with_sites(now, now.sites, d, now.choices)
+            let (next, n) = read_content(now, x)?
+            now = next
+            given = given.push(GContent(params, n, d, a.span, part))
+          },
           parser.ELambda(params, _, _, body) => {
             let d = now.depth + 1
             now = with_sites(now, now.sites, d, now.choices)
@@ -219,7 +229,7 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
             now = with_sites(now, now.sites, d, now.choices)
             let (next, n) = if takes_one(one) { read_content(now, x)? } else { read_inside(now, x)? }
             now = next
-            given = given.push(GContent(n, d, a.span, part))
+            given = given.push(GContent(Nil, n, d, a.span, part))
           },
           _ => return Err("a function that gives a page, worked out"),
         }
@@ -229,6 +239,12 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
     None => {},
   }
   read_tree(g, e)
+}
+
+// The markup and the part of `?content(x, one, part)`.
+fn content_in(e: parser.Expr) -> Option[(parser.Expr, parser.Expr)] = match e.kind {
+  parser.ECall("?content", Cons(x, Cons(_, Cons(part, _)))) => Some((x, part)),
+  _ => None,
 }
 
 // What is between a part's tags, one element or one text.
@@ -337,7 +353,7 @@ fn loose_slot(g: Gen, n: Node) -> Bool = match n {
     match a {
       GValue(e) => uses_slot(g, e),
       GPage(_, pn, _, _) => loose_slot(g, pn),
-      GContent(pn, _, _, _) => loose_slot(g, pn),
+      GContent(_, pn, _, _, _) => loose_slot(g, pn),
       GSlot(_, _) => false,
     }
   }),

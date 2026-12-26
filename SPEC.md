@@ -5638,7 +5638,52 @@ impl Page {
   part has as many places as it has parameters. A tag with content whose part takes none,
   and one without for a part that takes it, do not compile. Markup given to a part is
   drawn from its value and compared with what was there, not updated by code of its own.
-  A part's own value is not given to the content.
+
+  **What the part gives its content.** A page reads the fields of a part it holds by
+  itself (`fold.open`). What only the part has, as one of the things it finds, it gives by
+  calling `content`, a function that gives markup:
+
+```ayu
+import "std/browser"
+import "std/html"
+
+struct User { id: Int, name: String }
+
+struct Search derives With { word: String }
+
+impl Search {
+  fn view(self, users: Array[User], content: fn(User) -> html.Html[Search]) -> html.Html[Search] =
+    <section>
+      <input aria-label="find" value=${word} oninput=${fn(s: String) { with(word: s) }} />
+      <ul>
+        $for u in users.filter(fn(u: User) -> Bool { u.name.contains(self.word) }) key u.id {
+          <li>${content(u)}</li>
+        }
+      </ul>
+    </section>
+}
+
+struct Page derives With { users: Array[User], search: Search, chosen: String }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <Search users=${users}>
+        ${fn(u) { <button onclick=${with(chosen: u.name)}>${u.name}</button> }}
+      </Search>
+      <p>Chosen: ${chosen}</p>
+    </main>
+}
+```
+
+  The function is the page's, as markup there is: `u` is what the part gives, of the type
+  `view` says, and an event in it gives the page's next value. It gives one element or one
+  text, and only draws. Any parameter of such a type is given one, `row=${fn(u) { ... }}`,
+  of as many values as it says, and a part gives one it has on to a part in it as it is,
+  `<Search users=${users}>${content}</Search>`. Markup where the part calls a function, a
+  function where it takes markup, and one of another number of values do not compile. What
+  is given is a value, not a place in the page's: a part made of it (`<Row ${u} />`) has
+  nowhere to be put back, and does not compile.
 
   A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
   needs no field in it.

@@ -444,7 +444,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-assembler-x64-meta",
 ]
@@ -452,7 +452,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-srcgen",
 ]
@@ -460,7 +460,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-entity",
  "wasmtime-internal-core",
@@ -469,7 +469,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "serde",
  "serde_derive",
@@ -479,7 +479,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64",
@@ -509,7 +509,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-assembler-x64-meta",
  "cranelift-codegen-shared",
@@ -521,12 +521,12 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 
 [[package]]
 name = "cranelift-control"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "arbitrary",
 ]
@@ -534,7 +534,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-bitset",
  "serde",
@@ -545,7 +545,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-codegen",
  "hashbrown 0.17.2",
@@ -556,12 +556,12 @@ dependencies = [
 [[package]]
 name = "cranelift-isle"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 
 [[package]]
 name = "cranelift-native"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-codegen",
  "libc",
@@ -572,7 +572,7 @@ dependencies = [
 [[package]]
 name = "cranelift-srcgen"
 version = "0.140.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 
 [[package]]
 name = "crc32fast"
@@ -935,7 +935,7 @@ dependencies = [
 [[package]]
 name = "greent-wasi"
 version = "0.1.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -952,7 +952,7 @@ dependencies = [
 [[package]]
 name = "greent-wasmtime"
 version = "0.1.0"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "anyhow",
  "crossbeam-deque",
@@ -2177,7 +2177,7 @@ checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
 [[package]]
 name = "pulley-interpreter"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-bitset",
  "pulley-macros",
@@ -2187,7 +2187,7 @@ dependencies = [
 [[package]]
 name = "pulley-macros"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3071,7 +3071,7 @@ dependencies = [
 [[package]]
 name = "wasmtime"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "addr2line",
  "async-trait",
@@ -3114,7 +3114,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-environ"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -3143,7 +3143,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-macro"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "anyhow",
  "proc-macro2",
@@ -3157,12 +3157,12 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-component-util"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 
 [[package]]
 name = "wasmtime-internal-core"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "anyhow",
  "hashbrown 0.17.2",
@@ -3173,7 +3173,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-cranelift"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-codegen",
  "cranelift-control",
@@ -3196,7 +3196,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-fiber"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cc",
  "libc",
@@ -3209,7 +3209,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-debug"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cc",
  "object",
@@ -3220,7 +3220,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-jit-icache-coherence"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "libc",
  "wasmtime-internal-core",
@@ -3230,7 +3230,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-unwinder"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "cranelift-codegen",
  "log",
@@ -3241,7 +3241,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-versioned-export-macros"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3251,7 +3251,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-wit-bindgen"
 version = "53.0.0-dev"
-source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=7f257a575c123f2dd4c31fdb0b84733964608382#7f257a575c123f2dd4c31fdb0b84733964608382"
+source = "git+https://github.com/azihsoyn/greent-wasmtime?rev=b121c276012e94f7710847253eab6f34ea395c8a#b121c276012e94f7710847253eab6f34ea395c8a"
 dependencies = [
  "anyhow",
  "bitflags",

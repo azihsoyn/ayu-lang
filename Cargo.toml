@@ -72,13 +72,13 @@ mimalloc = { version = "0.1", default-features = false, optional = true }
 # everything else too, so the binary has one Wasmtime. greent is not
 # published, so it is pinned to a commit. The `runner` feature adds profiling
 # (perf maps).
-greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "7f257a575c123f2dd4c31fdb0b84733964608382", default-features = false, optional = true }
+greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "b121c276012e94f7710847253eab6f34ea395c8a", default-features = false, optional = true }
 # Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
 # arm64 backend, so that `ayu build --exe` compiles for a runner of the other
 # architecture, for Wasmtime and for greent (`Program::precompile_for`). It is
 # the one in greent's patched Wasmtime. greent's `cross` feature would do the
 # same with every backend Cranelift has, which `ayu` does not need.
-cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "7f257a575c123f2dd4c31fdb0b84733964608382", optional = true, default-features = false, features = [
+cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "b121c276012e94f7710847253eab6f34ea395c8a", optional = true, default-features = false, features = [
     "x86",
     "arm64",
 ] }

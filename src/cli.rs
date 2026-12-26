@@ -55,10 +55,12 @@ usage:
                                                  unique[:<constraint>], ...; it stops at the
                                                  first call the recording has no answer for)
   ayu replay <file.ayurec>... --against <program> [--override ...] [--inject ...] [--json]
-                                                (replay each recorded run on another version
+          [--selfhost]                          (replay each recorded run on another version
                                                  of the program, with the recorded answers
                                                  only, next to a faithful replay; exit 1 if
-                                                 one ends otherwise than recorded)
+                                                 one ends otherwise than recorded; --selfhost:
+                                                 that version built by the compiler written
+                                                 in Ayu)
   ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json]
           [--program <program>]                 (why the variable bound on that line had its
                                                  value in the recorded run: the bindings,

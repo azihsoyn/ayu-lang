@@ -1,4 +1,4 @@
-//! `ayu build`, `ayu run`, `ayu test` and `ayu bench` with `--selfhost` (SPEC §14, step 15): a module built by the
+//! `ayu build`, `ayu run`, `ayu test`, `ayu bench` and `ayu replay --against` with `--selfhost` (SPEC §14, step 15): a module built by the
 //! compiler written in Ayu runs as the one this compiler builds does, and
 //! the host holds it to the same limits.
 
@@ -233,6 +233,48 @@ fn records_with_ayu_run_and_seals_secrets() {
     let (ok, out, err) = p.ayu(&["replay", "run.ayurec", "--override", "env.lookup#1=other"]);
     assert!(ok, "{err}");
     assert!(out.contains("region tokyo, key of 5 chars"), "{out}");
+}
+
+/// `ayu replay --against <program> --selfhost` replays a recording on the
+/// program the Ayu compiler builds: the same program ends as recorded, and
+/// a changed one is reported, with exit status 1.
+#[test]
+fn replays_a_recording_against_what_it_builds() {
+    let main = "pub fn main() with Stdio, Env {\n  print(\"region ${env_var(\"REGION\").unwrap_or(\"none\")}\")\n}\n";
+    let p = Project::new("against", MANIFEST, main);
+    let (ok, out, err) = p.ayu_with(
+        &["run", "main.ayu", "--record=run.ayurec"],
+        &[("REGION", "tokyo")],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "region tokyo\n");
+    let against = [
+        "replay",
+        "run.ayurec",
+        "--against",
+        "main.ayu",
+        "--selfhost",
+    ];
+    let (ok, out, err) = p.ayu(&against);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("region tokyo"), "{out}");
+    std::fs::write(p.0.join("main.ayu"), main.replace("region ", "area ")).unwrap();
+    let (ok, out, err) = p.ayu(&against);
+    assert!(!ok, "{out}{err}");
+    assert!(out.contains("area tokyo"), "{out}");
+    // Only with --against.
+    let (ok, _, err) = p.ayu(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "env.lookup#1=x",
+        "--selfhost",
+    ]);
+    assert!(!ok);
+    assert!(
+        err.contains("--selfhost builds the program --against names"),
+        "{err}"
+    );
 }
 
 /// `ayu bench --selfhost` measures the benches the Ayu compiler builds, and

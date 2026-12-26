@@ -1922,6 +1922,9 @@ fn counterfactual(args: &[String]) -> Result<()> {
     use ayu::counterfactual::Change;
     let mut changes = Vec::new();
     let (mut list, mut json, mut record, mut against) = (false, false, None, None);
+    // `--selfhost`: the program `--against` names built by the compiler
+    // written in Ayu.
+    let mut selfhost = false;
     let mut inputs: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1948,6 +1951,8 @@ fn counterfactual(args: &[String]) -> Result<()> {
             list = true;
         } else if a == "--json" {
             json = true;
+        } else if a == "--selfhost" {
+            selfhost = true;
         } else if a.starts_with("--") {
             bail!("unknown flag or argument {a}\n{USAGE}");
         } else {
@@ -1968,7 +1973,19 @@ fn counterfactual(args: &[String]) -> Result<()> {
         if inputs.is_empty() {
             bail!("{USAGE}");
         }
-        return against_program(program, &inputs, &changes, record.as_deref(), json);
+        return against_program(
+            program,
+            &inputs,
+            &changes,
+            record.as_deref(),
+            json,
+            selfhost,
+        );
+    }
+    if selfhost {
+        bail!(
+            "--selfhost builds the program --against names: replay a recording against one\n{USAGE}"
+        );
     }
     let input = inputs.pop().context(USAGE)?;
     if list {
@@ -2021,15 +2038,20 @@ fn against_program(
     changes: &[ayu::counterfactual::Change],
     record: Option<&Path>,
     json: bool,
+    selfhost: bool,
 ) -> Result<()> {
     // With the hooks and trace points a recording's module has; a debug
     // recording is replayed in debug mode on the same module.
-    let options = codegen::Options {
-        record: true,
-        trace: true,
-        ..codegen::Options::default()
+    let module = if selfhost {
+        build_selfhost(program, true, true, None)?
+    } else {
+        let options = codegen::Options {
+            record: true,
+            trace: true,
+            ..codegen::Options::default()
+        };
+        compile_file(program, options, false)?
     };
-    let module = compile_file(program, options, false)?;
     let mut differ = 0;
     for recording in recordings {
         let report = ayu::counterfactual::run_against(

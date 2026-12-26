@@ -102,19 +102,23 @@ fn bodies_at(path: String, prelude: parser.Program, stage: String) -> String wit
 
 // The program at `path` as the later stages take it, with its declarations,
 // or the error that stops it as it is printed.
-pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, false, "")
+//
+// It is compared with the Rust compiler's program lowered for its tests
+// (`tests/selfhost.rs`), so a `mock` in a test has its slot here as in a
+// build with tests; what a build makes code of is `built_at`'s.
+pub fn linked_at(path: String, prelude: parser.Program) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, false, "", true)
 
 // The same without the checks of the standard packages that the verifier has
 // proved: what a build makes code of.
-pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true, "")
+pub fn built_at(path: String, prelude: parser.Program, how: Build) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, how, true, "", false)
 
 // The same without the checks of its own that the verifier has proved too,
 // which `proved` lists (`std_proofs::program_proved`): what `ayu build
 // --verify` makes code of.
-pub fn verified_at(path: String, prelude: parser.Program, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, true, proved)
+pub fn verified_at(path: String, prelude: parser.Program, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs = linked_with(path, prelude, Plain, true, proved, false)
 
-fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs = match load(path) {
-  Ok(p) => linked_of(p, prelude, how, leave_out, proved),
+fn linked_with(path: String, prelude: parser.Program, how: Build, leave_out: Bool, proved: String, as_tested: Bool) -> Result[(Globals, Array[Linked]), String] with Fs = match load(path) {
+  Ok(p) => linked_of(p, prelude, how, leave_out, proved, as_tested),
   Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
 }
 
@@ -133,12 +137,14 @@ pub fn page_built_at(path: String, prelude: parser.Program, proved: String) -> R
         _ => false,
       }
     })
-    Ok((linked_of(p, prelude, Plain, true, proved)?, lean, report.map(report_json)))
+    Ok((linked_of(p, prelude, Plain, true, proved, false)?, lean, report.map(report_json)))
   },
   Err(e) => Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
 }
 
-fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: Bool, proved: String) -> Result[(Globals, Array[Linked]), String] with Fs {
+// `as_tested`: whether the program is only printed, to be compared with the
+// Rust compiler's lowered for its tests, whose mocks it then has.
+fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: Bool, proved: String, as_tested: Bool) -> Result[(Globals, Array[Linked]), String] with Fs {
   match duplicate_test(p) {
     Some(e) => return Err("error ${e.line}:${e.col}: ${e.message}"),
     None => {},
@@ -151,7 +157,7 @@ fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: 
     Ok(items) => items,
     Err(e) => return Err("error ${e.span.line}:${e.span.col}: ${e.message}"),
   }
-  let g = with_mocks(declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?, items, prelude_starts(items), testing)
+  let g = with_mocks(declare_whole(parser.Program { experimental: p.experimental, imports: p.imports, items: items }, prelude)?, items, prelude_starts(items), testing || as_tested)
   let listed = if leave_out { with_program(listed_for(g), proved) } else { none_listed() }
   let all = match link(g, prelude_starts(items), listed) {
     Ok(all) => all,
@@ -169,7 +175,7 @@ fn linked_of(p: parser.Program, prelude: parser.Program, how: Build, leave_out: 
   if !lacks_marks(items, at) {
     return Ok((g, if testing { all.map(compared) } else { all }))
   }
-  let again = with_mocks(declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?, items, prelude_starts(items), testing)
+  let again = with_mocks(declare_all(parser.Program { experimental: p.experimental, imports: p.imports, items: marked(items, at) }, prelude)?, items, prelude_starts(items), testing || as_tested)
   match link(again, prelude_starts(items), listed) {
     Ok(all) => Ok((again, if testing { all.map(compared) } else { all })),
     Err(s) => Err(stop_text(s)),
@@ -256,6 +262,8 @@ fn checked_bodies(p: parser.Program, prelude: parser.Program, stage: String) -> 
   match found {
     Ok(g) => {
       let prelude_from = prelude_starts(p.items)
+      // (As the Rust compiler's lowered for its tests, with their mocks.)
+      let g = with_mocks(g, p.items, prelude_from, true)
       match stage {
         "instances" => dump_instances(g, prelude_from),
         "linked" => dump_linked(g, prelude_from, none_listed()),

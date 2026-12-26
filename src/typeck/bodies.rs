@@ -101,7 +101,10 @@ fn dump_checked(
 /// [`check_versioned`] does.
 pub fn instances(program: &Program) -> Result<String, CompileError> {
     let mut types = Types::new();
-    let g = declare(program, &mut types)?;
+    let mut g = declare(program, &mut types)?;
+    // (With the slots of its mocks, as `check_versioned` gives them, so that
+    // a mocked function's real instance is listed where the check has it.)
+    (g.mocking, g.mocks) = find_mocks(program, &g);
     let (mut sites, mut holes) = (Sites::default(), Vec::new());
     let mut decided = Decided::new();
     let mut check = |types: &mut Types, i: usize, args: Vec<Ty>, concrete: bool| {

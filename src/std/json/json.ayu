@@ -4427,6 +4427,10 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
 // entry, and from bit 32 the entry after the array or object it is in.
 fn doc_place(at: Int, end: Int, named: Bool) -> Int = at.shift_left(1).bit_or(if named { 1 } else { 0 }).bit_or(end.shift_left(32))
 
+// The entry of place `p`. Of -1, none, it is 2^31 - 1, past the end of any
+// tape (a tape has fewer entries than Wasm's 4 GB has 8-byte words), so a
+// method that checks the entry against the tape's length needs no check
+// of its own for -1.
 fn place_at(p: Int) -> Int = p.shift_right(1).bit_and(2147483647)
 
 impl Doc {
@@ -4463,7 +4467,7 @@ impl Doc {
   // The kind of the entry at place `p`, or -1.
   fn kind(self, p: Int) -> Int {
     let at = place_at(p)
-    if p < 0 || at >= self.tape.len() {
+    if at >= self.tape.len() {
       return -1
     }
     self.tape.at(at).bit_and(15)
@@ -4474,7 +4478,7 @@ impl Doc {
   /// empty.
   pub fn first(self, p: Int) -> Int {
     let at = place_at(p)
-    if p < 0 || at >= self.tape.len() {
+    if at >= self.tape.len() {
       return -1
     }
     let e = self.tape.at(at)
@@ -4514,7 +4518,7 @@ impl Doc {
   /// ```
   pub fn next(self, p: Int) -> Int {
     let at = place_at(p)
-    if p < 0 || at >= self.tape.len() {
+    if at >= self.tape.len() {
       return -1
     }
     let named = p.bit_and(1) == 1
@@ -4556,7 +4560,7 @@ impl Doc {
   /// The name of the field whose value is at `p`, if it is one.
   pub fn name(self, p: Int) -> Option[String] {
     let at = place_at(p)
-    if p < 0 || p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
+    if p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
       return None
     }
     Some(tape_text(self.text, self.tape, self.texts, at - 2))
@@ -4566,7 +4570,7 @@ impl Doc {
   /// without making it; 0 if it is not a field's value.
   pub fn name_len(self, p: Int) -> Int {
     let at = place_at(p)
-    if p < 0 || p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
+    if p.bit_and(1) == 0 || at < 2 || at >= self.tape.len() {
       return 0
     }
     self.tape.at(at - 1)

@@ -1108,6 +1108,9 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [] 
         "<p>a</p> $for g in groups key g.id { <Each all=${g.rows}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }",
         "<Each all=${rows}>${fn(r) { <Each all=${rows}>${fn(x) { <p>${x.id} <Row ${r} key=${r.id} /></p> }}</Each> }}</Each>",
         "<Each all=${rows}>${fn(r) { <Row ${r} /> }}</Each>",
+        "<Each all=${rows.map(fn(r: Row) -> Row { r })}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each>",
+        "$for r in groups key r.id { <Each all=${if r.id > 1 { r.rows } else { rows }}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }",
+        "<Each all=${if rows.is_empty() { rows } else { shown }}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each>",
     ]
     .map(|markup| {
         format!(

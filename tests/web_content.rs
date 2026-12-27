@@ -416,8 +416,6 @@ impl Page {{
         format!("<Each all=${{rows}} more=${{[]}}>{row}</Each>"),
         // One list, given twice.
         format!("<Each all=${{shown}} more=${{rows.take(1)}}>{row}</Each>"),
-        // One in the page's value, and one that is not.
-        format!("<Each all=${{rows}} more=${{[Row {{ id: 9, open: false }}]}}>{row}</Each>"),
         format!(
             "$for g in groups key g.id {{ <Each all=${{g.rows}} more=${{[]}}>{row}</Each> }}"
         ),
@@ -442,13 +440,27 @@ impl Page {{
             format!("<Each all=${{rows}} more=${{other}}>{row}</Each>"),
             "may be of `self.rows` or of `self.other`",
         ),
+        // One in the page's value, and one that is not.
+        (
+            format!("<Each all=${{rows}} more=${{[Row {{ id: 9, open: false }}]}}>{row}</Each>"),
+            "may be of `self.rows` or of another list",
+        ),
+        (
+            format!("<Each all=${{rows}} more=${{if rows.is_empty() {{ rows }} else {{ other }}}}>{row}</Each>"),
+            "may be of `self.rows` or of another list",
+        ),
+        // (What is returned early is the page's; `?` has nothing to give.)
+        (
+            "<Each all=${rows} more=${[]}>${fn(r) { let k = Some(r.id)?\n <p>${k}</p> }}</Each>".into(),
+            "so the function must return an Option",
+        ),
         (
             format!("<Each all=${{rows.map(fn(r: Row) -> Row {{ r }})}} more=${{[]}}>{row}</Each>"),
             "the page does not say where that is put back",
         ),
         (
             "$for r in groups key r.id { <Each all=${r.rows} more=${[]}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }".into(),
-            "`r` is also what the list that holds it is read from",
+            "`r` is also what the page gives beside this function",
         ),
     ] {
         let (ok, err) = check(&refused);

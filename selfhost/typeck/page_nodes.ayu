@@ -346,7 +346,7 @@ fn given_value(g: Gen, a: parser.Expr, args: List[parser.Expr]) -> parser.Expr =
 // and functions around it: where a part placed in it is put back.
 fn drawn(g: Gen, e: parser.Expr) -> parser.Expr {
   let known = traced(e, g.body)
-  if places_part(g, known) { g.given.fold(known, fn(x: parser.Expr, w: WrittenFor) -> parser.Expr { given_in(x, w.params, w.shown, w.args, g.body) }) } else { known }
+  if places_part(g, known) { g.given.fold(known, fn(x: parser.Expr, w: WrittenFor) -> parser.Expr { given_in(x, w.params, w.shown, w.args, g.body, Nil) }) } else { known }
 }
 
 // What is between a part's tags, one after another: the children of an

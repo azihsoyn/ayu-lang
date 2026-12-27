@@ -5221,6 +5221,26 @@ fn put_in(xs: &[Expr], level: &str) -> Expr {
 /// page around it, though the function gives the part's.
 const OF_PAGE: &str = "?of_page";
 
+/// Those of `args`, what the page gives a part, that may give a list worked out
+/// in a way [`crate::rows::source`] does not follow, for [`FnChecker::of_given`]
+/// to see whether one holds what the part gives.
+fn worked_out(args: &[Expr], body: &Expr) -> Vec<Expr> {
+    (args.iter().map(crate::rows::value))
+        .filter(|a| match &a.kind {
+            ExprKind::List(xs) => !xs.is_empty(),
+            ExprKind::Call(f, _) => !f.starts_with('?') && !f.starts_with("std/html."),
+            ExprKind::If(..)
+            | ExprKind::Match(..)
+            | ExprKind::Block(_)
+            | ExprKind::Method(..)
+            | ExprKind::Apply(..) => true,
+            _ => false,
+        })
+        .filter(|a| crate::rows::source(a, body).is_none())
+        .cloned()
+        .collect()
+}
+
 /// Marks an expression in such a function: `?gives(e, names, lists)`, see
 /// [`given_in`].
 const GIVES: &str = "?gives";
@@ -5228,13 +5248,15 @@ const GIVES: &str = "?gives";
 /// `e` in the function that a page writes for a part, with the names of what
 /// the part gives it (`params`, and what `src/tags.rs` calls them in `x`, the
 /// page's markup), and the lists of `args`, what the page gives the part, of
-/// the function `body`: where a part made of one is put back.
+/// the function `body`: where a part made of one is put back. `also` are lists
+/// whose place is not known ([`worked_out`]).
 pub(crate) fn given_in(
     e: Expr,
     params: &[(String, Option<TypeExpr>, Span)],
     x: &Expr,
     args: &[Expr],
     body: &Expr,
+    also: Vec<Expr>,
 ) -> Expr {
     if params.is_empty() {
         return e;
@@ -5257,6 +5279,7 @@ pub(crate) fn given_in(
     let names = names.into_iter().map(|n| ex(ExprKind::Var(n))).collect();
     let lists = (args.iter())
         .filter_map(|a| crate::rows::source(crate::rows::value(a), body))
+        .chain(also)
         .collect();
     let all = vec![e, ex(ExprKind::List(names)), ex(ExprKind::List(lists))];
     ex(ExprKind::Call(GIVES.into(), all))
@@ -7104,34 +7127,62 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let whole = self.expr(&var)?.ty;
         let whole = self.zonk(whole);
-        let (mut found, mut hidden): (Vec<(String, &Expr)>, bool) = (Vec::new(), false);
+        let mut found: Vec<(String, &Expr)> = Vec::new();
+        let (mut hidden, mut other) = (false, false);
         for l in lists {
-            if self.reads_through(l, name) {
+            // (One of `worked_out` has no way.)
+            let at = crate::rows::way(l);
+            let mut reads = self.reads_through(l, name);
+            if at.is_none() {
+                l.clone().walk_mut(&mut |x| match &x.kind {
+                    ExprKind::Var(v) => reads |= v == name,
+                    // (A closure's parameter of that name is its own.)
+                    ExprKind::Lambda { params, .. } if params.iter().any(|p| p.0 == name) => {
+                        x.kind = ExprKind::Unit;
+                    }
+                    _ => {}
+                });
+            }
+            if reads {
                 hidden = true;
                 continue;
             }
-            let Ok(x) = self.expr(l) else { continue };
+            let x = match self.expr(l) {
+                Ok(x) => x,
+                Err(e) if at.is_none() => return Err(e),
+                Err(_) => continue,
+            };
             let ty = self.zonk(x.ty);
             let holds = match self.types.kind(ty).clone() {
                 TyKind::Adt(ARRAY, of) => self.zonk(of[0]) == whole,
                 _ => false,
             };
-            let at = crate::rows::way(l).unwrap_or_default();
-            if holds
-                && found.iter().all(|(p, _)| *p != at)
-                && (self.place_of(l, elems)).is_some_and(|(_, steps)| !steps.is_empty())
-            {
-                found.push((at, l));
+            if !holds {
+                continue;
+            }
+            match at {
+                Some(at) if self.place_of(l, elems).is_some_and(|(_, s)| !s.is_empty()) => {
+                    if found.iter().all(|(p, _)| *p != at) {
+                        found.push((at, l));
+                    }
+                }
+                _ => other = true,
             }
         }
+        if hidden {
+            return self.err(
+                span,
+                format!("this part gives the next {t}, and `{name}` is also what the page gives beside this function: give the function's parameter another name"),
+            );
+        }
         let list = match found.as_slice() {
-            [(_, l)] => (*l).clone(),
-            [] if hidden => {
+            [(a, _)] if other => {
                 return self.err(
                     span,
-                    format!("this part gives the next {t}, and `{name}` is also what the list that holds it is read from: give the function's parameter another name"),
+                    format!("this part gives the next {t}, and may be of `{a}` or of another list the page gives beside this function, which is not one in the page's value: it does not say in which that is put back"),
                 );
             }
+            [(_, l)] => (*l).clone(),
             [] => {
                 return self.err(
                     span,
@@ -7262,6 +7313,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                     &xs[0],
                                     args,
                                     &self.decl.body,
+                                    worked_out(args, &self.decl.body),
                                 )],
                             ))),
                         },

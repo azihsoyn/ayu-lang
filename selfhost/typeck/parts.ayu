@@ -569,8 +569,12 @@ fn of_given(fx: Fx, st: St, callee: String, arg: parser.Expr, name: String, list
   var now = named
   var found: Array[(String, parser.Expr)] = []
   var hidden = false
+  var other = false
   for l in lists {
-    if reads_through(fx.taken, l, name) {
+    // (One of `lists_worked_out` has no way.)
+    let way = path_of(l)
+    let reads = reads_through(fx.taken, l, name) || way.is_none() && reads_outside(l, name)
+    if reads {
       hidden = true
       continue
     }
@@ -581,22 +585,29 @@ fn of_given(fx: Fx, st: St, callee: String, arg: parser.Expr, name: String, list
           TyAdt(a, Cons(of, _)) => a == array_index() && settled(now.vars, of) == whole,
           _ => false,
         }
-        let way = path_of(l).unwrap_or("")
-        if holds && !found.any(fn(f: (String, parser.Expr)) -> Bool { f.0 == way }) {
+        if holds {
           let (seen, at_place) = way_to(fx, now, l, elems)
           now = seen
-          match at_place {
-            Some((_, steps)) if !steps.is_empty() => found = found.push((way, l)),
-            _ => {},
+          match (way, at_place) {
+            (Some(w), Some((_, steps))) if !steps.is_empty() => {
+              if !found.any(fn(f: (String, parser.Expr)) -> Bool { f.0 == w }) {
+                found = found.push((w, l))
+              }
+            },
+            _ => other = true,
           }
         }
       },
+      Err(e) if way.is_none() => return Err(e),
       Err(_) => {},
     }
   }
+  if hidden {
+    return wrong(s, "this part gives the next ${t}, and `${name}` is also what the page gives beside this function: give the function's parameter another name")
+  }
   let list = match found {
+    [(a, _)] if other => return wrong(s, "this part gives the next ${t}, and may be of `${a}` or of another list the page gives beside this function, which is not one in the page's value: it does not say in which that is put back"),
     [(_, l)] => l,
-    [] if hidden => return wrong(s, "this part gives the next ${t}, and `${name}` is also what the list that holds it is read from: give the function's parameter another name"),
     [] => return wrong(s, "this part gives the next ${t}, and the page does not say where that is put back: beside this function, give a list in the page's value (`self.rows`), or what `filter`, `sort_by`, `sort`, `reverse`, `take` and `window` give of one"),
     _ => return wrong(s, "this part gives the next ${t}, and may be of `${found.at(0).0}` or of `${found.at(1).0}`, which the page gives beside this function: it does not say in which that is put back"),
   }
@@ -615,6 +626,13 @@ fn of_given(fx: Fx, st: St, callee: String, arg: parser.Expr, name: String, list
   Ok((after, placed))
 }
 
+// Whether `e` reads a variable `name` that is not a parameter of a closure in it.
+fn reads_outside(e: parser.Expr, name: String) -> Bool = match e.kind {
+  parser.EVar(v) => v == name,
+  parser.ELambda(ps, _, _, _) if ps.any(fn(p: parser.LambdaParam) -> Bool { p.name == name }) => false,
+  _ => walk_children(e).any(fn(c: parser.Expr) -> Bool { reads_outside(c, name) }),
+}
+
 // Whether the way to `list` reads a variable `name`, of the list itself or of
 // a list around it whose row it is in.
 fn reads_through(taken: List[Taken], list: parser.Expr, name: String) -> Bool = match root_of(list).kind {
@@ -631,11 +649,30 @@ fn reads_through(taken: List[Taken], list: parser.Expr, name: String) -> Bool = 
   _ => false,
 }
 
+// Those of `args`, what the page gives a part, that may give a list worked out
+// in a way `row_source` does not follow, for `of_given` to see whether one holds
+// what the part gives.
+fn lists_worked_out(args: List[parser.Expr], body: parser.Expr) -> List[parser.Expr] =
+  args.map(arg_value).filter(fn(a: parser.Expr) -> Bool {
+    let may = match a.kind {
+      parser.EList(xs) => !xs.is_empty(),
+      parser.ECall(f, _) => !f.starts_with("?") && !f.starts_with("std/html."),
+      parser.EIf(_, _, _) => true,
+      parser.EMatch(_, _) => true,
+      parser.EBlock(_) => true,
+      parser.EMethod(_, _, _) => true,
+      parser.EApply(_, _) => true,
+      _ => false,
+    }
+    may && row_source(a, body).is_none()
+  })
+
 // `e` in the function that a page writes for a part, with the names of what
 // the part gives it (`params`, and what `tags.ayu` calls them in `x`, the
 // page's markup), and the lists of `args`, what the page gives the part, of the
-// function `body`: where a part made of one is put back.
-fn given_in(e: parser.Expr, params: List[parser.LambdaParam], x: parser.Expr, args: List[parser.Expr], body: parser.Expr) -> parser.Expr {
+// function `body`: where a part made of one is put back. `also` are lists whose
+// place is not known (`lists_worked_out`).
+fn given_in(e: parser.Expr, params: List[parser.LambdaParam], x: parser.Expr, args: List[parser.Expr], body: parser.Expr, also: List[parser.Expr]) -> parser.Expr {
   if params.is_empty() {
     return e
   }
@@ -647,7 +684,7 @@ fn given_in(e: parser.Expr, params: List[parser.LambdaParam], x: parser.Expr, ar
       None => all,
     }
   })
-  call_at(e.span, "?gives", [e, at(parser.EList(names), e.span), at(parser.EList(lists.to_list()), e.span)])
+  call_at(e.span, "?gives", [e, at(parser.EList(names), e.span), at(parser.EList(cat(lists.to_list(), also)), e.span)])
 }
 
 // The names that a `let` in `x` gives those of `own` that `tags.ayu` made.
@@ -766,7 +803,7 @@ fn placed_told(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Ty, elems
         f
       },
       parser.ELambda(ps, ret, es, body) if is_content(body) => {
-        let put = given_in(put_in(body, level), ps, content_in(body).map(fn(c: (parser.Expr, parser.Expr)) -> parser.Expr { c.0 }).unwrap_or(body), args, fx.sig.decl.body)
+        let put = given_in(put_in(body, level), ps, content_in(body).map(fn(c: (parser.Expr, parser.Expr)) -> parser.Expr { c.0 }).unwrap_or(body), args, fx.sig.decl.body, lists_worked_out(args, fx.sig.decl.body))
         at(parser.ELambda(ps, ret, es, call_at(put.span, "?of_page", [put])), x.span)
       },
       _ => put_in(x, level),

@@ -5731,7 +5731,9 @@ impl Page {
   of a part in a list's row (below): in the list the page gives beside the function
   (`rows=${rows}`), in the element with the same key. That list is a field of the page's
   value, or what `filter` and the like give of one. Without a `key`, without such a list, or
-  with two that hold elements of the type, it does not compile.
+  with two that hold elements of the type (`rows=${rows} more=${other}`, or one worked out
+  in another way beside it), it does not compile. What is put back is what the part gave,
+  changed: a part that gives an altered copy of an element puts that copy back.
 
   A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
   needs no field in it.

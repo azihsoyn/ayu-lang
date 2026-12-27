@@ -824,7 +824,7 @@ impl Gen<'_> {
         let mut e = crate::rows::traced(e, &self.body);
         if self.places(&e) {
             for (params, x, args) in self.given.iter().rev() {
-                e = crate::typeck::given_in(e, params, x, args, &self.body);
+                e = crate::typeck::given_in(e, params, x, args, &self.body, Vec::new());
             }
         }
         e

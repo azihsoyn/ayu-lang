@@ -247,6 +247,27 @@ pub fn main() with Stdio {
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
 
+/// A run of plain blocks must not lose the earlier escape, swallow
+/// the closing quote, or hide an unescaped control byte in any lane.
+#[test]
+fn plain_blocks_inside_a_string_preserve_escapes_and_stop_at_controls() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for offset in 0..64 {
+    let prefix = "[\"\\n" + "x".repeat(384 + offset)
+    same(prefix + "\",true]")
+    same(prefix + "\\\"more\",null]")
+    same(prefix + "\n" + "x".repeat(64) + "more\"]")
+    same(prefix + "\\u0041" + "y".repeat(64) + "\"]")
+    same(prefix)
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
 /// A string's escapes are read 16 bytes at a time: an escape, a surrogate
 /// pair or a backslash before a backslash that a block cuts in two is the
 /// way such readers go wrong, and so is one bad escape among good ones.

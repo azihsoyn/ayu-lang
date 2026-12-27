@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "090866c4e384bdc1"
+hash = "d93ff84602cc3e3b"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -490,6 +490,8 @@ proved = [
   { fn = "std/json:name_hash", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:name_hash", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:name_hash", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:name_once", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:name_once", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:named", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:named", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:named_before", kind = "overflow", nth = 0, check = "+" },
@@ -855,12 +857,15 @@ proved = [
   { fn = "std/json:tape_of", kind = "overflow", nth = 5, check = "+" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 6, check = "+" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/json:tape_of", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 4, check = "-" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 5, check = "-" },
+  { fn = "std/json:tape_of", kind = "overflow", nth = 6, check = "-" },
+  { fn = "std/json:tape_of", kind = "overflow", nth = 7, check = "-" },
   { fn = "std/json:tape_of", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:tape_of", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:tape_of", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },

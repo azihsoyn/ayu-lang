@@ -58,6 +58,18 @@ count is made at its places. The others all make a tree (simd-json's borrowed on
 its strings in the text), so this column is what a program gains by not making one, not
 the same work done faster. Its result is the same number as the others'.
 
+To measure how much of the time goes to navigating the tree, compare
+`--doc` with [a linear scan](langs/ayu/json_doc_linear.ayu) of the same
+`Doc`. Both times include indexing. The scan relies on the internal tape
+layout and ignores parent boundaries. It is only for this experiment and
+stays out of the comparison table. With the files fetched, run from the
+repository root. The second command checks that the counts agree.
+
+```sh
+cargo run --release -p ayu-bench -- --doc --save target/json-doc
+cargo run --release -p ayu-bench -- --doc-linear --compare target/json-doc
+```
+
 ## How they are written
 
 Each is the plain use of its library, as

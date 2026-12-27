@@ -3154,6 +3154,12 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     checks instead (`AYU_CHECK_PRELUDE=1`, in CI), on each function's edge cases. A closure
     is a value the verifier can pass along (to `map`, say) but not call.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
+  - `AYU_SMT_CACHE=<dir>` keeps the solver's `sat` and `unsat` answers in that directory,
+    keyed by the solver's version and the whole script, and answers a script asked before
+    from there. One script has one answer, so it changes how long verifying takes, not what
+    it finds. The scripts are the same from run to run (the locals are joined in a fixed
+    order), so writing the standard packages' proofs again after a small change mostly
+    reads answers.
   - The proved overflow goals are counted, not listed. A function gets them only when it
     has another goal (an `ensures`, an `assert`, an `invariant`, a callee's `requires`, an
     index of `at` or `set`), so plain arithmetic with nothing to prove adds no lines.

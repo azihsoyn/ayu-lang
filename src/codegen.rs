@@ -6697,12 +6697,13 @@ fn bytes_json_places_function() -> Function {
     // The places, eight a round without a branch on each; past the last,
     // `ctz` of nothing is 64, and those are written over or left past the
     // end. w moves on by the count.
+    s.block(BlockType::Empty);
+    s.local_get(all).i64_eqz().br_if(0);
     s.local_get(all).i64_popcnt().local_set(x);
     s.local_get(all).local_set(links);
     s.local_get(w).local_set(block_w);
     s.local_get(p).local_get(base).i32_sub().local_set(start_p);
-    s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(all).i64_eqz().br_if(1);
+    s.loop_(BlockType::Empty);
     for k in 0..8 {
         s.local_get(w);
         s.local_get(all)
@@ -6719,8 +6720,8 @@ fn bytes_json_places_function() -> Function {
             .local_set(all);
     }
     s.local_get(w).i32_const(32).i32_add().local_set(w);
-    s.br(0);
-    s.end().end();
+    s.local_get(all).i64_eqz().i32_eqz().br_if(0);
+    s.end();
     // Bit 31 of the closing quotes of strings with a backslash, which are
     // few: each is the place after as many as `all` has below it.
     s.block(BlockType::Empty).loop_(BlockType::Empty);
@@ -6761,7 +6762,37 @@ fn bytes_json_places_function() -> Function {
         .i32_add()
         .local_set(w);
     s.local_get(p).i32_const(64).i32_add().local_set(p);
+    s.br(1);
+    s.end();
+    // A block entirely inside a string has no places. Skip further
+    // plain blocks while the string continues. A backslash at the end
+    // of this block needs the usual escape processing in the next one.
+    s.local_get(p).i32_const(64).i32_add().local_set(p);
+    s.local_get(prev_in).i64_eqz().br_if(0);
+    s.local_get(prev_escaped).i64_eqz().i32_eqz().br_if(0);
+    s.loop_(BlockType::Empty);
+    s.local_get(end)
+        .local_get(p)
+        .i32_sub()
+        .i32_const(64)
+        .i32_lt_s()
+        .br_if(1);
+    for (k, &v) in vs.iter().enumerate() {
+        s.local_get(p).v128_load(mem(16 * k as u32, 0)).local_tee(v);
+        splat(&mut s, b' ');
+        s.i8x16_lt_u().local_get(v);
+        splat(&mut s, b'"');
+        s.i8x16_eq().v128_or().local_get(v);
+        splat(&mut s, b'\\');
+        s.i8x16_eq().v128_or();
+        if k != 0 {
+            s.v128_or();
+        }
+    }
+    s.v128_any_true().br_if(1);
+    s.local_get(p).i32_const(64).i32_add().local_set(p);
     s.br(0);
+    s.end();
     s.end().end();
     s.local_get(w)
         .local_get(start)

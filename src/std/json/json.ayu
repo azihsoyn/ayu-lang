@@ -4136,7 +4136,11 @@ fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
     first = b.raw_word(at)
   } else {
     var k = 0
-    while k < len && k < 8 {
+    // (Said, so that the solver proves the shift's bounds at once, not
+    // only when it has the time.)
+    while k < len && k < 8
+      invariant 0 <= k && k <= 8
+    {
       first = first.bit_or(byte(b, at + k).shift_left(8 * k))
       k = k + 1
     }

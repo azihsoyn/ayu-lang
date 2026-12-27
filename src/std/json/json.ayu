@@ -4224,6 +4224,13 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
     invariant 1 <= end && end <= k && t.len() == n
   {
     let i = t.at(k)
+    if i >= 4294967296 {
+      // A name whose bits of its object's filter were set already, and
+      // one more than its object's entry from bit 32: looked at below.
+      objects = true
+      k = k + 1
+      continue
+    }
     if i < 0 || i >= end - 1 {
       return None
     }
@@ -4278,11 +4285,24 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
   }
   if objects {
     var k = end
+    // The object of more than 128 names last looked at whole.
+    var whole = -1
     while k < n - 1
       invariant 1 <= end && end <= k && t.len() == n
     {
       let i = t.at(k)
-      if 0 <= i && i < end && t.at(i).bit_and(15) == 9 && !names_once(b, t, texts, i) {
+      if i >= 4294967296 {
+        let o = i.shift_right(32) - 1
+        let at = i.bit_and(4294967295)
+        if at - o > 512 {
+          if o != whole && !names_once(b, t, texts, o) {
+            return None
+          }
+          whole = o
+        } else if !name_once(b, t, texts, o, at) {
+          return None
+        }
+      } else if 0 <= i && i < end && t.at(i).bit_and(15) == 9 && !names_once(b, t, texts, i) {
         return None
       }
       k = k + 1
@@ -4329,6 +4349,19 @@ fn number_at(b: Bytes, at: Int) -> Value {
     Ok(Parsed { value: x, next: _ }) => x
     Err(_) => Null
   }
+}
+
+// Whether no name before the one at entry `at` of the object at entry `o`
+// is the same.
+fn name_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int, at: Int) -> Bool {
+  var i = o + 1
+  while 0 <= i && i < at && i < t.len() - 1 {
+    if same_name(b, t, texts, i, at) {
+      return false
+    }
+    i = entry_after(t, i + 2)
+  }
+  true
 }
 
 // Whether no name is twice in the object at entry `o`.

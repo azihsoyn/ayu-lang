@@ -168,6 +168,22 @@ pub fn main() with Stdio {
   // Names alike in their length and their first and last 8 bytes.
   same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh2ijklmnop\":2}")
   same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh1ijklmnop\":2}")
+  // A name the second pass's filter flags is looked for among the names
+  // before it in its object only: a name twice on either side of an inner
+  // object or array, an inner object's names, which are not the outer
+  // one's, and objects past the 128 names looked at one by one.
+  same("{\"a\":1,\"b\":{\"x\":1,\"y\":2},\"a\":2}")
+  same("{\"a\":1,\"b\":[{\"a\":1},{\"c\":2}],\"a\":3}")
+  same("{\"x\":{\"a\":1},\"a\":2}")
+  same("{\"x\":[{\"a\":1,\"b\":2}],\"a\":2,\"b\":3}")
+  same("[{\"a\":1},{\"a\":2},{\"b\":{\"a\":3},\"a\":4}]")
+  same("{\"o\":" + object(40, "\"k0\":0") + ",\"p\":" + object(40, "\"x\":0") + "}")
+  same("{\"o\":" + object(40, "\"x\":0") + ",\"k1\":1," + "\"k1\":2}")
+  for n in [17, 40, 129] {
+    let rest = object(n, "\"in\":0")
+    same("{\"in\":" + object(n, "\"x\":0") + "," + rest.substring(1, rest.len()))
+    same("[" + object(n, "\"x\":0") + "," + object(n, "\"k3\":0") + "]")
+  }
 }
 "#,
     );

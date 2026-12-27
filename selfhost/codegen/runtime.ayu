@@ -2518,7 +2518,7 @@ fn bytes_json_tape_function() -> (wasm.Code, Array[Int]) {
   s = s.local_get(scr).i64_load(24).i64_const(256).i64_and().i64_eqz()
   s = s.if_(wasm.NoValue)
   // Its bits of the filter, from a hash of its length and its
-  // first and last 8 bytes (all of it, where it is shorter): the object
+  // first and last 8 bytes (all of it, where it is shorter): the name
   // is listed where both were set already.
   s = s.local_get(base).local_get(off).i32_add().i64_load_unaligned(1)
   s = s.i64_const(-1).i64_const(1).local_get(k).i64_extend_i32_u().i64_const(3).i64_shl().i64_shl().i64_const(1).i64_sub()
@@ -2529,14 +2529,23 @@ fn bytes_json_tape_function() -> (wasm.Code, Array[Int]) {
   s = s.i64_const(-2960836687051489901).i64_mul().local_set(hh)
   // Two bits of one 64-bit word of a 512-bit filter (32 bytes into
   // `scr`), the word and the bits from the hash's top 15 bits: set, and
-  // the object listed where both were set already.
+  // the name listed where both were set already.
   s = s.local_get(hh).i64_const(61).i64_shr_u().i32_wrap_i64().i32_const(3).i32_shl().local_get(scr).i32_add().local_set(end)
   s = s.i64_const(1).local_get(hh).i64_const(55).i64_shr_u().i64_shl()
   s = s.i64_const(1).local_get(hh).i64_const(49).i64_shr_u().i64_shl().i64_or().local_set(v)
   s = s.local_get(end).i64_load(32).local_set(x)
   s = s.local_get(end).local_get(x).local_get(v).i64_or().i64_store(32)
   s = s.local_get(x).local_get(v).i64_and().local_get(v).i64_eq().if_(wasm.NoValue)
+  // Both were set: the name listed, with one more than its object's entry
+  // from bit 32, for std/json to look among the names before it; past 128
+  // names, the object, once.
+  s = s.local_get(scr).i64_load(24).i64_const(8388608).i64_gt_u().if_(wasm.NoValue)
   s = mark(s)
+  s = s.else_()
+  s = s.local_get(fx).i32_const(8).i32_sub().local_tee(fx)
+  s = index(s)
+  s = s.local_get(scr).i64_load(0).i64_const(1).i64_add().i64_const(32).i64_shl().i64_or().i64_store(0)
+  s = s.end()
   s = s.end()
   s = s.end()
   s = s.else_()

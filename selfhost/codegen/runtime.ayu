@@ -2004,19 +2004,20 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   // The places, eight a round without a branch on each; past the last,
   // `ctz` of nothing is 64, and those are written over or left past the
   // end. w moves on by the count.
+  s = s.block(wasm.NoValue)
+  s = s.local_get(all).i64_eqz().br_if(0)
   s = s.local_get(all).i64_popcnt().local_set(x)
   s = s.local_get(all).local_set(links)
   s = s.local_get(w).local_set(block_w)
   s = s.local_get(p).local_get(base).i32_sub().local_set(start_p)
-  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
-  s = s.local_get(all).i64_eqz().br_if(1)
+  s = s.loop_(wasm.NoValue)
   for k in 0..8 {
     s = s.local_get(w).local_get(all).i64_ctz().i32_wrap_i64().local_get(start_p).i32_add().i32_store(4 * k)
     s = s.local_get(all).local_get(all).i64_const(1).i64_sub().i64_and().local_set(all)
   }
   s = s.local_get(w).i32_const(32).i32_add().local_set(w)
-  s = s.br(0)
-  s = s.end().end()
+  s = s.local_get(all).i64_eqz().i32_eqz().br_if(0)
+  s = s.end()
   // Bit 31 of the closing quotes of strings with a backslash, which are
   // few: each is the place after as many as `all` has below it.
   s = s.block(wasm.NoValue).loop_(wasm.NoValue)
@@ -2028,7 +2029,29 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   s = s.end().end()
   s = s.local_get(block_w).local_get(x).i32_wrap_i64().i32_const(4).i32_mul().i32_add().local_set(w)
   s = s.local_get(p).i32_const(64).i32_add().local_set(p)
+  s = s.br(1)
+  s = s.end()
+  // Skip plain blocks inside a string. A trailing backslash needs the
+  // usual escape processing in the next block.
+  s = s.local_get(p).i32_const(64).i32_add().local_set(p)
+  s = s.local_get(prev_in).i64_eqz().br_if(0)
+  s = s.local_get(prev_escaped).i64_eqz().i32_eqz().br_if(0)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(end).local_get(p).i32_sub().i32_const(64).i32_lt_s().br_if(1)
+  for k in 0..vs.len() {
+    let v = vs.at(k)
+    s = s.local_get(p).v128_load_aligned(16 * k, 0).local_tee(v)
+    s = splat(s, 32).i8x16_lt_u().local_get(v)
+    s = splat(s, 34).i8x16_eq().v128_or().local_get(v)
+    s = splat(s, 92).i8x16_eq().v128_or()
+    if k != 0 {
+      s = s.v128_or()
+    }
+  }
+  s = s.v128_any_true().br_if(1)
+  s = s.local_get(p).i32_const(64).i32_add().local_set(p)
   s = s.br(0)
+  s = s.end()
   s = s.end().end()
   s = s.local_get(w).local_get(start).i32_sub().i32_const(2).i32_shr_u().i64_extend_i32_u()
   s = s.end()

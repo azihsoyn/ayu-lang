@@ -6329,11 +6329,10 @@ fn bytes_json_places_function() -> Function {
     let [prev_escaped, prev_in, prev_other, carry_bs] = [(); 4].map(|()| l.i64());
     let [x, y, inside, all, flagged, links, bs_all] = [(); 7].map(|()| l.i64());
     let vs = [(); 4].map(|()| l.add(ValType::V128));
-    let lower = l.add(ValType::V128);
     let sv = [(); 4].map(|()| l.add(ValType::V128));
     let qv = [(); 4].map(|()| l.add(ValType::V128));
     let nv = [(); 4].map(|()| l.add(ValType::V128));
-    let [weights, qt] = [(); 2].map(|()| l.add(ValType::V128));
+    let weights = l.add(ValType::V128);
     let mut f = l.function();
     let mut s = f.instructions();
     let splat = |s: &mut InstructionSink<'_>, b: u8| {
@@ -6427,40 +6426,31 @@ fn bytes_json_places_function() -> Function {
         s.local_set(v);
     }
     s.end();
-    // Each byte's class, by its low and its high four bits looked up in
-    // two tables and the two and-ed (simdjson's `classify`; these tables
-    // are its idea, made again): 1 `,`, 2 `:`, 4 `[ ] { }`, 8 a tab, a line
-    // feed or a return, 16 a space, 0 anything else.
-    const LOW: [u8; 16] = [16, 0, 0, 0, 0, 0, 0, 0, 0, 8, 10, 4, 1, 12, 0, 0];
-    const HIGH: [u8; 16] = [8, 0, 17, 2, 0, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0];
+    // Each byte's class (simdjson's `classify` on ARM, made again): a
+    // structural byte is the one entry of `OPS` that `(v + 3) >> 4` picks
+    // which equals it, and a space is ' ' or the one of tab, line feed and
+    // return `SPACES` has at its own value (a lookup past 15 gives 0).
+    // `notother` gets the structural bytes and the quotes after the masks
+    // are made (below).
+    const OPS: [u8; 16] = [
+        128, 0, b',', b':', 0, b'[', b']', b'{', b'}', 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const SPACES: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0];
     for (k, &v) in vs.iter().enumerate() {
-        s.v128_const(i128::from_le_bytes(LOW)).local_get(v);
-        splat(&mut s, 15);
-        s.v128_and().i8x16_swizzle();
-        s.v128_const(i128::from_le_bytes(HIGH))
-            .local_get(v)
-            .i32_const(4)
-            .i8x16_shr_u()
-            .i8x16_swizzle()
-            .v128_and()
-            .local_tee(lower);
-        // Structural.
-        splat(&mut s, 7);
-        s.v128_and();
-        splat(&mut s, 0);
-        s.i8x16_gt_u()
-            .local_get(weights)
-            .v128_and()
-            .local_set(sv[k]);
+        s.local_get(v);
+        s.v128_const(i128::from_le_bytes(OPS)).local_get(v);
+        splat(&mut s, 3);
+        s.i8x16_add().i32_const(4).i8x16_shr_u().i8x16_swizzle();
+        s.i8x16_eq().local_get(weights).v128_and().local_set(sv[k]);
         s.local_get(v);
         splat(&mut s, b'"');
-        s.i8x16_eq().local_tee(qt);
-        s.local_get(weights).v128_and().local_set(qv[k]);
-        // Not part of a number or a word: structural, a space or a quote.
-        s.local_get(lower);
-        splat(&mut s, 0);
-        s.i8x16_gt_u()
-            .local_get(qt)
+        s.i8x16_eq().local_get(weights).v128_and().local_set(qv[k]);
+        s.local_get(v);
+        splat(&mut s, b' ');
+        s.i8x16_eq();
+        s.v128_const(i128::from_le_bytes(SPACES))
+            .local_get(v)
+            .i8x16_swizzle()
             .v128_or()
             .local_get(weights)
             .v128_and()
@@ -6486,6 +6476,12 @@ fn bytes_json_places_function() -> Function {
         pairs(&mut s, m[0], m[0]);
         s.i64x2_extract_lane(0).local_set(into);
     }
+    s.local_get(notother)
+        .local_get(structural)
+        .i64_or()
+        .local_get(quote)
+        .i64_or()
+        .local_set(notother);
     // Backslashes, and bytes below a space (line ends and tabs, in most
     // texts), the same way.
     for (byte, into) in [(b'\\', bs), (b' ', ctrl)] {

@@ -27,7 +27,14 @@ fn walk(d: json.Doc, p: Int) -> json.Value {
     }
     return if d.is_array(p) { json.Array(xs) } else { json.Object(fs) }
   }
-  d.to_value(p)
+  let v = d.to_value(p)
+  match v {
+    json.Float(_) => match d.as_float(p) {
+      Some(x) => json.Float(x)
+      None => json.Null
+    }
+    _ => v
+  }
 }
 
 fn same_bytes(b: Bytes, what: String) with Stdio {
@@ -350,6 +357,10 @@ fn numbers_are_read_by_index_as_by_parse() {
         r#"
 pub fn main() with Stdio {
   let numbers = ["0", "-0", "1", "-1", "9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809", "1234567890123456789", "12345678901234567890", "999999999999999999", "1000000000000000000", "1e20", "1E400", "-1e400", "1e-400", "0.1", "2.5e-3", "1.7976931348623157e308", "4.9e-324", "123456789012345678901234567890", "1.0", "1e0", "01", "1.", ".5", "+1", "1e", "1e+", "-", "--1", "0x10", "1_000", "NaN", "Infinity"]
+  // Leave room for two full words after the point, including at 2^53.
+  for n in ["-0.0", "9.007199254740991", "9.007199254740992", "9.007199254740993", "-0.1234567890123456", "1000.123456789012345", "1234567.12345678E-3"] {
+    same(n + "                  ")
+  }
   for n in numbers {
     same(n)
     same("[" + n + "]")

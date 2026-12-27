@@ -4355,6 +4355,54 @@ fn number_at(b: Bytes, at: Int) -> Value {
   }
 }
 
+// Read a plain decimal straight into a Float. The index has checked the
+// syntax, and the caller needs neither a Value nor the next position.
+fn indexed_float(b: Bytes, at: Int) -> Option[Float] {
+  if at < 0 || at >= b.len() {
+    return None
+  }
+  let negative = b.at(at) == 45
+  let first = if negative { at + 1 } else { at }
+  if first + 8 <= b.len() {
+    let w = b.raw_word(first)
+    let whole = digit_run(w)
+    let point = first + whole
+    if whole > 0 && whole < 8 && byte(b, point) == 46 && point + 9 <= b.len() {
+      let part = b.raw_word(point + 1)
+      let k = digit_run(part)
+      var places = k
+      var m = digits_of(w, whole)
+      if k > 0 && k < 8 {
+        m = m * ten_to(k) + digits_of(part, k)
+      } else if k == 8 {
+        m = m * 100000000 + digits_of(part, 8)
+        if m < 100000000000 && point + 17 <= b.len() {
+          let tail = b.raw_word(point + 9)
+          let rest = digit_run(tail)
+          if rest > 0 && rest < 8 {
+            m = m * ten_to(rest) + digits_of(tail, rest)
+            places = places + rest
+          } else if rest == 8 && m < 10000000000 {
+            m = m * 100000000 + digits_of(tail, 8)
+            places = 16
+          }
+        }
+      }
+      let c = byte(b, point + 1 + places)
+      if places > 0 && places <= 16 && !is_digit(c) && c != 101 && c != 69 {
+        // Through 2^53 the mantissa and the divisor are both exact.
+        let x = if m <= 9007199254740992 { m.to_float() / float_ten_to(places) } else { decimal_value(b, first, m, 18, 0, false, places, 0) }
+        return Some(if negative { -x } else { x })
+      }
+    }
+  }
+  match number_at(b, at) {
+    Float(x) => Some(x)
+    Int(x) => Some(x.to_float())
+    _ => None
+  }
+}
+
 // Whether no name before the one at entry `at` of the object at entry `o`
 // is the same.
 fn name_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int, at: Int) -> Bool {
@@ -4639,11 +4687,7 @@ impl Doc {
       }
     }
     if k == 15 {
-      return match number_at(self.text, self.tape.at(at).shift_right(4)) {
-        Float(x) => Some(x)
-        Int(x) => Some(x.to_float())
-        _ => None
-      }
+      return indexed_float(self.text, self.tape.at(at).shift_right(4))
     }
     None
   }

@@ -1390,21 +1390,15 @@ fn quoted_in(b: Bytes, start: Int, valid: Bool, room: Int) -> Result[Text, Error
   // Without escapes, the text is the bytes as they are: `i` is at the
   // first quote, backslash or control character, or at the end, found 16
   // bytes at a time.
-  // First as far as a byte that is not ASCII: a string of ASCII to its
-  // quote is copied as it is, with nothing to check.
-  let a = b.raw_scan(start, 34, 92, 32, 128)
+  // A String is already UTF-8. For Bytes, stop at the first non-ASCII
+  // byte so that only strings containing one need a UTF-8 check.
+  let a = b.raw_scan(start, 34, 92, 32, if valid { 256 } else { 128 })
   if byte(b, a) == 34 {
     return Ok(Text { text: b.raw_string_range(start, a), next: a + 1 })
   }
   let i = if byte(b, a) >= 128 { b.raw_scan(a, 34, 92, 32, 256) } else { a }
   let c = byte(b, i)
   if c == 34 {
-    // The text was a `String`: from one quote to the next, what is between
-    // them starts and ends where characters do (a quote is one byte, never
-    // part of another character's), so it is UTF-8 as it is.
-    if valid {
-      return Ok(Text { text: b.raw_string_range(start, i), next: i + 1 })
-    }
     return match b.decode_utf8_range(start, i) {
       Some(s) => Ok(Text { text: s, next: i + 1 })
       None => syntax(b, start, "the string is not UTF-8")
@@ -1424,12 +1418,52 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
   None => syntax(b, start, "the string is not UTF-8")
 }
 
+// Find the closing quote after the first backslash. An odd run of
+// backslashes escapes a quote. Leave control bytes and missing quotes
+// to the reader that reports the error at its original position.
+fn escaped_end(b: Bytes, from: Int) -> Int
+  requires 0 <= from && from < b.len()
+{
+  var i = from
+  while i < b.len()
+    invariant from <= i && i <= b.len()
+  {
+    let end = b.raw_scan(i, 34, 34, 32, 256)
+    if end < i || end >= b.len() || b.at(end) != 34 {
+      return -1
+    }
+    var j = end
+    while j > i && b.at(j - 1) == 92
+      invariant i <= j && j <= end
+    {
+      j = j - 1
+    }
+    if (end - j).bit_and(1) == 0 {
+      return end
+    }
+    i = end + 1
+  }
+  -1
+}
+
 // A string with escapes: `from` is its first escape, and `plain` says whether
 // all before it is ASCII. While that is so of what follows too, there is
 // nothing to check at the end: what an escape stands for is UTF-8.
 fn escaped(b: Bytes, start: Int, from: Int, plain: Bool, valid: Bool, room: Int) -> Result[Text, Error]
   requires 1 <= start && start <= from && from <= b.len()
 {
+  // For a String the bytes are already UTF-8. Decode straight into
+  // the result, as index does. A valid escape always shortens the text.
+  // On failure use the ordinary reader below for the precise diagnostic.
+  if valid && room == 0 && from < b.len() {
+    let end = escaped_end(b, from)
+    if from < end && end < b.len() {
+      let text = b.raw_json_unescape(start, end)
+      if text.len() > 0 && text.len() < end - start {
+        return Ok(Text { text: text, next: end + 1 })
+      }
+    }
+  }
   // With room for more: most strings with an escape go on for a while after
   // it. Where its length is known, room for all of it.
   var out = Bytes.with_capacity(if room > from - start && room <= b.len() { room } else { from - start + 512 }).raw_append(b, start, from)

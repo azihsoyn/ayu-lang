@@ -47,6 +47,18 @@ test "runs of every length between escapes" {
   }
 }
 
+test "only an odd run of backslashes escapes a quote" {
+  for pairs in 0..36 {
+    let slashes = "\\\\".repeat(pairs)
+    let want = "\\".repeat(pairs)
+    let prefix = "\"鮎\\n" + slashes
+    assert_eq(read_back(prefix + "\""), Some("鮎\n" + want))
+    assert_eq(read_back(prefix + "\\\"x\""), Some("鮎\n" + want + "\"x"))
+    assert(fails(prefix + "\\\"x", "the text ends inside a string"))
+    assert(fails(prefix + "\\\"x\n\"", "a control character in a string"))
+  }
+}
+
 test "what ends a run" {
   for n in 0..36 {
     let r = run(n, "a")
@@ -62,7 +74,7 @@ test "what ends a run" {
 #[test]
 fn a_string_with_escapes_is_read_in_runs() {
     let results = tests(PROGRAM);
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 3);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

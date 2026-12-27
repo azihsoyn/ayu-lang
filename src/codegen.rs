@@ -6237,7 +6237,73 @@ fn bytes_utf8_function() -> Function {
             .i32_add()
             .local_set(at);
     }
+    // The checks of the 16 bytes in `v` after the 16 in `prev`. Nothing
+    // is wrong in 16 bytes of ASCII after 16 of ASCII (a top bit tells).
+    let check = |s: &mut InstructionSink<'_>| {
+        s.local_get(v).local_get(prev).v128_or();
+        table(s, [0x80; 16]);
+        s.v128_and().v128_any_true();
+        s.if_(BlockType::Empty);
+        {
+            back(s, 1);
+            s.local_set(before);
+            table(s, utf8_wrong::FIRST_HIGH);
+            s.local_get(before)
+                .i32_const(4)
+                .i8x16_shr_u()
+                .i8x16_swizzle();
+            table(s, utf8_wrong::FIRST_LOW);
+            s.local_get(before);
+            table(s, [15; 16]);
+            s.v128_and().i8x16_swizzle().v128_and();
+            table(s, utf8_wrong::SECOND_HIGH);
+            s.local_get(v).i32_const(4).i8x16_shr_u().i8x16_swizzle();
+            s.v128_and();
+            // The top bit where the byte two before is E0 or above, or the one
+            // three before F0 or above: there, and only there, two bytes in a
+            // row that only follow are right.
+            back(s, 2);
+            table(s, [0xe0 - 0x80; 16]);
+            s.i8x16_sub_sat_u();
+            back(s, 3);
+            table(s, [0xf0 - 0x80; 16]);
+            s.i8x16_sub_sat_u().v128_or();
+            table(s, [0x80; 16]);
+            s.v128_and().v128_xor();
+            s.local_get(wrong).v128_or().local_set(wrong);
+        }
+        s.end();
+        s.local_get(v).local_set(prev);
+    };
     s.loop_(BlockType::Empty);
+    // 64 bytes at a time while there are 64, all skipped where they are
+    // ASCII after ASCII.
+    s.block(BlockType::Empty);
+    {
+        s.local_get(end)
+            .local_get(i)
+            .i32_sub()
+            .i32_const(64)
+            .i32_lt_u()
+            .br_if(0);
+        s.local_get(prev);
+        for k in 0..4 {
+            s.local_get(i).v128_load(mem(16 * k, 0)).v128_or();
+        }
+        table(&mut s, [0x80; 16]);
+        s.v128_and().v128_any_true();
+        s.if_(BlockType::Empty);
+        for k in 0..4 {
+            s.local_get(i).v128_load(mem(16 * k, 0)).local_set(v);
+            check(&mut s);
+        }
+        s.else_();
+        s.local_get(i).v128_load(mem(48, 0)).local_set(prev);
+        s.end();
+        s.local_get(i).i32_const(64).i32_add().local_set(i);
+        s.br(1);
+    }
+    s.end();
     s.local_get(end)
         .local_get(i)
         .i32_sub()
@@ -6266,39 +6332,7 @@ fn bytes_utf8_function() -> Function {
     s.local_get(i).v128_load(mem(0, 0));
     s.end();
     s.local_set(v);
-    // Nothing is wrong in 16 bytes of ASCII after 16 of ASCII.
-    s.local_get(v).local_get(prev).v128_or().i8x16_bitmask();
-    s.if_(BlockType::Empty);
-    {
-        back(&mut s, 1);
-        s.local_set(before);
-        table(&mut s, utf8_wrong::FIRST_HIGH);
-        s.local_get(before)
-            .i32_const(4)
-            .i8x16_shr_u()
-            .i8x16_swizzle();
-        table(&mut s, utf8_wrong::FIRST_LOW);
-        s.local_get(before);
-        table(&mut s, [15; 16]);
-        s.v128_and().i8x16_swizzle().v128_and();
-        table(&mut s, utf8_wrong::SECOND_HIGH);
-        s.local_get(v).i32_const(4).i8x16_shr_u().i8x16_swizzle();
-        s.v128_and();
-        // The top bit where the byte two before is E0 or above, or the one
-        // three before F0 or above: there, and only there, two bytes in a
-        // row that only follow are right.
-        back(&mut s, 2);
-        table(&mut s, [0xe0 - 0x80; 16]);
-        s.i8x16_sub_sat_u();
-        back(&mut s, 3);
-        table(&mut s, [0xf0 - 0x80; 16]);
-        s.i8x16_sub_sat_u().v128_or();
-        table(&mut s, [0x80; 16]);
-        s.v128_and().v128_xor();
-        s.local_get(wrong).v128_or().local_set(wrong);
-    }
-    s.end();
-    s.local_get(v).local_set(prev);
+    check(&mut s);
     s.local_get(i).i32_const(16).i32_add().local_set(i);
     s.local_get(last).i32_eqz().br_if(0);
     s.end();

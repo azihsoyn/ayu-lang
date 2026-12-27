@@ -273,8 +273,8 @@ const UTF8: &str = r#"
 fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
 
 // Texts put together from pieces: ASCII, characters of 2, 3 and 4 bytes,
-// and pieces that are not UTF-8, so that each kind falls at every place
-// around a multiple of 16. The sum says which were accepted, and how long.
+// runs of ASCII, and pieces that are not UTF-8, so that each kind falls at
+// every place around a multiple of 16 and of 64. The sum says which were accepted, and how long.
 pub fn decode(seed: Int, rounds: Int) -> Int {
   var state = seed
   var sum = 0
@@ -289,8 +289,16 @@ pub fn decode(seed: Int, rounds: Int) -> Int {
       let kind = (state / 65536) % 24
       state = draw(state)
       let r = state / 65536
-      if kind < 14 {
+      if kind < 13 {
         b = b.push(32 + r % 95)
+      } else if kind == 13 {
+        // A run of ASCII, so that whole blocks of 64 are skipped, and
+        // what comes before and after them falls at every place.
+        var j = 0
+        while j < 40 + r % 100 {
+          b = b.push(97 + j % 26)
+          j = j + 1
+        }
       } else if kind < 17 {
         b = b.push(194 + r % 30).push(128 + (r / 64) % 64)
       } else if kind < 19 {
@@ -330,8 +338,12 @@ fn decode_model(seed: i64, rounds: i64) -> i64 {
         for _ in 0..pieces {
             let kind = next(&mut state) % 24;
             let r = next(&mut state);
-            if kind < 14 {
+            if kind < 13 {
                 push(32 + r % 95);
+            } else if kind == 13 {
+                for j in 0..40 + r % 100 {
+                    push(97 + j % 26);
+                }
             } else if kind < 17 {
                 push(194 + r % 30);
                 push(128 + (r / 64) % 64);

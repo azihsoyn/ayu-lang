@@ -4518,11 +4518,13 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 /// 36 how many items or fields they have). What it
 /// leaves to std/json it writes as 12 a string and 13 a name with an escape,
 /// 14 a number that may be out of range or a whole one of more than 18
-/// digits, and 15 any other number (where they start); all but 15, and
-/// each object where two names may be the same (by two bits in one word of
-/// a 512-bit filter, from a hash of their lengths and first and last 8
-/// bytes, or a name with an escape), are
-/// listed after the entries, and the last slot says how many. It gives how
+/// digits, and 15 any other number (where they start); all but 15 are
+/// listed after the entries, and so is each name that may be the same as
+/// one before it in its object (its two bits in one word of a 512-bit
+/// filter, from a hash of its length and first and last 8 bytes, set
+/// already), with one more than its object's entry from bit 32, and each
+/// object with a name with an escape, or with such a name past its 128th.
+/// The last slot says how many. It gives how
 /// many slots that is, or -1 where the text is not JSON (std/json then asks
 /// `parse` what is wrong).
 fn bytes_json_tape_function() -> Function {
@@ -5270,7 +5272,7 @@ fn bytes_json_tape_function() -> Function {
             s.if_(BlockType::Empty);
             // Its bits of the filter, from a hash of its length and
             // its first and last 8 bytes (all of it, where it is shorter):
-            // the object is listed where both were set already. (Of a
+            // the name is listed where both were set already. (Of a
             // single filter of its length and two bytes, names such as
             // `min_t` and `max_t` were the same, and most objects of a tree
             // of them were checked again.)
@@ -5314,7 +5316,7 @@ fn bytes_json_tape_function() -> Function {
                 .local_set(hh);
             // Two bits of one 64-bit word of a 512-bit filter (32 bytes
             // into `scr`), the word and the bits from the hash's top 15
-            // bits: set, and the object listed where both were set already.
+            // bits: set, and the name listed where both were set already.
             s.local_get(hh)
                 .i64_const(61)
                 .i64_shr_u()
@@ -5348,7 +5350,27 @@ fn bytes_json_tape_function() -> Function {
                 .local_get(v)
                 .i64_eq()
                 .if_(BlockType::Empty);
+            // Both were set: the name listed, with one more than its
+            // object's entry from bit 32, for std/json to look among the
+            // names before it; past 128 names, the object, once.
+            s.local_get(scr)
+                .i64_load(mem(24, 3))
+                .i64_const(128 << 16)
+                .i64_gt_u()
+                .if_(BlockType::Empty);
             mark(&mut s);
+            s.else_();
+            s.local_get(fx).i32_const(8).i32_sub().local_tee(fx);
+            index(&mut s);
+            s.local_get(scr)
+                .i64_load(mem(0, 3))
+                .i64_const(1)
+                .i64_add()
+                .i64_const(32)
+                .i64_shl()
+                .i64_or()
+                .i64_store(mem(0, 3));
+            s.end();
             s.end();
             s.end();
         }

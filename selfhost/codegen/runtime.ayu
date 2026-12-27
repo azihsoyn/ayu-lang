@@ -1834,11 +1834,10 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   let (x, y, inside, all, flagged, links) = (18, 19, 20, 21, 22, 23)
   let bs_all = 24
   let vs = [25, 26, 27, 28]
-  let lower = 29
-  let sv = [30, 31, 32, 33]
-  let qv = [34, 35, 36, 37]
-  let nv = [38, 39, 40, 41]
-  let (weights, qt) = (42, 43)
+  let sv = [29, 30, 31, 32]
+  let qv = [33, 34, 35, 36]
+  let nv = [37, 38, 39, 40]
+  let weights = 41
   var s = wasm.no_code()
   let splat = fn(s0: wasm.Code, b: Int) -> wasm.Code {
     var s = s0
@@ -1887,29 +1886,27 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
     s = s.local_set(v)
   }
   s = s.end()
-  // Each byte's class, by its low and its high four bits looked up in two
-  // tables and the two and-ed (simdjson's `classify`; these tables are its
-  // idea, made again): 1 `,`, 2 `:`, 4 `[ ] { }`, 8 a tab, a line feed or a
-  // return, 16 a space, 0 anything else.
+  // Each byte's class (simdjson's `classify` on ARM, made again): a
+  // structural byte is the one entry of the first table that `(v + 3) >> 4`
+  // picks which equals it, and a space is ' ' or the one of tab, line feed
+  // and return the second table has at its own value (a lookup past 15
+  // gives 0). `notother` gets the structural bytes and the quotes after the
+  // masks are made (below).
   for k in 0..vs.len() {
     let v = vs.at(k)
-    s = s.v128_const(16, 13198502266880).local_get(v)
-    s = splat(s, 15)
-    s = s.v128_and().i8x16_swizzle()
-    s = s.v128_const(288234774232891400, 0).local_get(v).i32_const(4).i8x16_shr_u().i8x16_swizzle().v128_and().local_tee(lower)
-    // Structural.
-    s = splat(s, 7)
-    s = s.v128_and()
-    s = splat(s, 0)
-    s = s.i8x16_gt_u().local_get(weights).v128_and().local_set(sv.at(k))
+    s = s.local_get(v)
+    s = s.v128_const(8889361296033316992, 125).local_get(v)
+    s = splat(s, 3)
+    s = s.i8x16_add().i32_const(4).i8x16_shr_u().i8x16_swizzle()
+    s = s.i8x16_eq().local_get(weights).v128_and().local_set(sv.at(k))
     s = s.local_get(v)
     s = splat(s, 34)
-    s = s.i8x16_eq().local_tee(qt)
-    s = s.local_get(weights).v128_and().local_set(qv.at(k))
-    // Not part of a number or a word: structural, a space or a quote.
-    s = s.local_get(lower)
-    s = splat(s, 0)
-    s = s.i8x16_gt_u().local_get(qt).v128_or().local_get(weights).v128_and().local_set(nv.at(k))
+    s = s.i8x16_eq().local_get(weights).v128_and().local_set(qv.at(k))
+    s = s.local_get(v)
+    s = splat(s, 32)
+    s = s.i8x16_eq()
+    s = s.v128_const(0, 280375481859840).local_get(v).i8x16_swizzle()
+    s = s.v128_or().local_get(weights).v128_and().local_set(nv.at(k))
   }
   // The bytes of each lane pair of `a` then of `b`, added.
   let evens = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30]
@@ -1932,6 +1929,7 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   s = tree(s, sv, structural)
   s = tree(s, qv, quote)
   s = tree(s, nv, notother)
+  s = s.local_get(notother).local_get(structural).i64_or().local_get(quote).i64_or().local_set(notother)
   // Backslashes, and bytes below a space (line ends and tabs, in most
   // texts), the same way.
   for (byte, into) in [(92, bs), (32, ctrl)] {
@@ -2037,7 +2035,7 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   let t32 = wasm.type_i32()
   let t64 = wasm.type_i64()
   let t128 = wasm.type_v128()
-  (s, [t32, t32, t32, t32, t32, t32, t32, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128])
+  (s, [t32, t32, t32, t32, t32, t32, t32, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128])
 }
 
 // `ayu.bytes_json_unescape(bytes, from, to, text) -> len`: what the bytes

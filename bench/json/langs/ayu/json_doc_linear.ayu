@@ -1,0 +1,50 @@
+// Measure the cost of walking a Doc without tracking parents or siblings.
+// This experiment depends on the tape layout in std/json (Doc and tape_end).
+@experimental(json_doc)
+import "std/json"
+
+// The runner puts the file's text here.
+fn input() -> String = ""
+
+// The final slot counts the auxiliary slots after the entries. Null,
+// booleans and containers use one slot. Other entries use two. Names
+// contribute only their byte length, strings add one for the value too.
+fn count(d: json.Doc) -> Int {
+  let t = d.tape
+  let last = t.len() - 1
+  let end = last - t.at(last)
+  var i = 0
+  var total = 0
+  while i < end {
+    let k = t.at(i).bit_and(15)
+    if k <= 2 || k == 8 || k == 9 {
+      total = total + 1
+      i = i + 1
+    } else {
+      if k == 6 || k == 11 {
+        total = total + t.at(i + 1)
+      } else if k == 5 || k == 10 {
+        total = total + 1 + t.at(i + 1)
+      } else {
+        total = total + 1
+      }
+      i = i + 2
+    }
+  }
+  total
+}
+
+pub fn main() -> Int {
+  let text = input()
+  let rounds = if text.len() > 0 { 20000000 / text.len() + 1 } else { 1 }
+  var total = 0
+  var round = 0
+  while round < rounds {
+    match json.index(text) {
+      Ok(d) => total = total + count(d)
+      Err(_) => total = total - 1
+    }
+    round = round + 1
+  }
+  total
+}

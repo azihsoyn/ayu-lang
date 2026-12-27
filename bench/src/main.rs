@@ -4,7 +4,7 @@
 //! prints the times.
 //!
 //! ```text
-//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--trace] [--doc] [name...]
+//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--trace] [--doc | --doc-linear] [name...]
 //! cargo run --release -p ayu-bench -- --save DIR [--trace] [name...]
 //! cargo run --release -p ayu-bench -- --compare DIR [--runs N] [--trace] [name...]
 //! ```
@@ -118,6 +118,8 @@ const BENCHES: &[Bench] = &[
 
 /// What `--doc` runs over the files instead of `json_value.ayu`.
 const JSON_DOC: &str = include_str!("../json/langs/ayu/json_doc.ayu");
+
+const JSON_DOC_LINEAR: &str = include_str!("../json/langs/ayu/json_doc_linear.ayu");
 
 /// The line of a program that reads a file which the runner fills in.
 const INPUT: &str = "fn input() -> String = \"\"";
@@ -380,7 +382,7 @@ fn main() {
     let mut trace = false;
     // The files read with `json.index` into a `json.Doc`, not into a tree,
     // and the other benchmarks left out.
-    let mut doc = false;
+    let mut doc = None;
     let mut save = None;
     let mut against = None;
     let mut only = Vec::new();
@@ -395,14 +397,15 @@ fn main() {
             }
             "--json" => json = true,
             "--trace" => trace = true,
-            "--doc" => doc = true,
+            "--doc" => doc = Some(JSON_DOC),
+            "--doc-linear" => doc = Some(JSON_DOC_LINEAR),
             "--save" => save = Some(args.next().expect("--save takes a directory")),
             "--compare" => against = Some(args.next().expect("--compare takes a directory")),
             name if BENCHES.iter().any(|b| b.name == name) => only.push(a),
             other => {
                 let names: Vec<&str> = BENCHES.iter().map(|b| b.name).collect();
                 eprintln!(
-                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--trace] [--doc] [--save DIR | --compare DIR] [{}]",
+                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--trace] [--doc | --doc-linear] [--save DIR | --compare DIR] [{}]",
                     names.join(" | ")
                 );
                 std::process::exit(2);
@@ -414,9 +417,9 @@ fn main() {
     }
     let benches: Vec<Bench> = BENCHES
         .iter()
-        .filter(|b| !doc || b.file.is_some())
+        .filter(|b| doc.is_none() || b.file.is_some())
         .map(|b| Bench {
-            source: if doc { JSON_DOC } else { b.source },
+            source: doc.unwrap_or(b.source),
             ..*b
         })
         .collect();
@@ -538,6 +541,23 @@ fn next_to(run: Duration, native: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn linear_walk_counts_decoded_bytes_and_skips_the_auxiliary_list() {
+        use super::*;
+        let text = r#"{"a":[null,true,false,1,1.5,"x",{}],"\u0062":"\u00e9"}"#;
+        let source = JSON_DOC_LINEAR
+            .replace(
+                INPUT,
+                &format!("fn input() -> String = \"{}\"", literal(text)),
+            )
+            .replace("20000000", "0");
+        let wasm = ayu::compile(&source).unwrap();
+        let runner = Runner::new(&wasm).unwrap();
+        let (value, _) = runner.call("main", &[], RunOptions::default()).unwrap();
+        // Ten values, two key bytes and three string bytes.
+        assert_eq!(value, Some(15));
+    }
+
     /// Every program compiles, runs, and agrees with its Rust version.
     #[test]
     fn programs_agree_with_rust() {

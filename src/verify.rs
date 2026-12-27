@@ -1098,7 +1098,7 @@ struct Cx<'p> {
     /// Uninterpreted functions declared, by function index.
     ufs: HashMap<usize, String>,
     /// Current value of each local.
-    env: HashMap<u32, String>,
+    env: BTreeMap<u32, String>,
     fresh: usize,
     goals: Vec<Pending>,
     /// Inside a contract clause: calls there are not goals.
@@ -1171,8 +1171,8 @@ struct Cx<'p> {
 /// follows it in the pass is not taken on that path), with the locals there.
 #[derive(Default)]
 struct Jumps {
-    breaks: Vec<(String, HashMap<u32, String>)>,
-    continues: Vec<(String, HashMap<u32, String>)>,
+    breaks: Vec<(String, BTreeMap<u32, String>)>,
+    continues: Vec<(String, BTreeMap<u32, String>)>,
 }
 
 /// The most expressions a callee's body may have for its calls to be read
@@ -1403,7 +1403,7 @@ impl<'p> Cx<'p> {
             entry: 0,
             defined: None,
             ufs: HashMap::new(),
-            env: HashMap::new(),
+            env: BTreeMap::new(),
             fresh: 0,
             goals: Vec::new(),
             in_contract: false,
@@ -2657,7 +2657,7 @@ impl<'p> Cx<'p> {
     fn merge(&mut self, branches: Vec<Branch>) -> Option<String> {
         let live: Vec<Branch> = branches.into_iter().filter(|b| !b.ends).collect();
         let (last, rest) = live.split_last()?;
-        let mut env = HashMap::new();
+        let mut env = BTreeMap::new();
         'locals: for (k, v) in &last.env {
             let mut acc = v.clone();
             let mut same = true;
@@ -3933,7 +3933,7 @@ impl<'p> Cx<'p> {
         if prologue.len() != captures.len() {
             return None;
         }
-        let mut captured: HashMap<u32, String> = HashMap::new();
+        let mut captured: BTreeMap<u32, String> = BTreeMap::new();
         for (stmt, c) in prologue.iter().zip(captures) {
             let K::SetLocal(inner, _) = &stmt.kind else {
                 return None;
@@ -4220,24 +4220,32 @@ impl<'p> Cx<'p> {
         if std::env::var_os("AYU_SMT_DUMP").is_some() {
             eprintln!("; {}\n{script}", g.what);
         }
-        let mut child = solver_command(solver)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                format!("could not run the SMT solver `{solver}` ({e}); install Z3 (`brew install z3`, `apt install z3`) or set AYU_SMT")
-            })?;
-        child
-            .stdin
-            .take()
-            .expect("piped stdin")
-            .write_all(script.as_bytes())
-            .map_err(|e| format!("writing to {solver}: {e}"))?;
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("running {solver}: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout);
+        let cached = solver_cache::get(solver, &script);
+        let (text, stderr) = match cached {
+            Some(text) => (text, String::new()),
+            None => {
+                let mut child = solver_command(solver)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .map_err(|e| {
+                        format!("could not run the SMT solver `{solver}` ({e}); install Z3 (`brew install z3`, `apt install z3`) or set AYU_SMT")
+                    })?;
+                child
+                    .stdin
+                    .take()
+                    .expect("piped stdin")
+                    .write_all(script.as_bytes())
+                    .map_err(|e| format!("writing to {solver}: {e}"))?;
+                let out = child
+                    .wait_with_output()
+                    .map_err(|e| format!("running {solver}: {e}"))?;
+                let text = String::from_utf8_lossy(&out.stdout).into_owned();
+                solver_cache::put(solver, &script, &text);
+                (text, String::from_utf8_lossy(&out.stderr).into_owned())
+            }
+        };
         let mut lines = text.lines();
         Ok(match lines.next().map(str::trim) {
             Some("unsat") => Outcome::Proved,
@@ -4256,7 +4264,7 @@ impl<'p> Cx<'p> {
             _ => Outcome::Unchecked(format!(
                 "the solver did not take it: {}{}",
                 text.lines().next().unwrap_or("").trim(),
-                String::from_utf8_lossy(&out.stderr).trim()
+                stderr.trim()
             )),
         })
     }
@@ -4407,7 +4415,7 @@ struct Branch {
     /// When it is taken.
     cond: String,
     /// The locals at its end.
-    env: HashMap<u32, String>,
+    env: BTreeMap<u32, String>,
     term: Option<String>,
     /// It does not finish (it returns).
     ends: bool,
@@ -4855,5 +4863,77 @@ fn requires_goal(func: &str, text: &str) -> String {
     match bare.strip_prefix(&crate::ast::invariant_fn("")) {
         Some(ty) => format!("'{ty}' invariant {text}"),
         None => format!("'{func}' requires {text}"),
+    }
+}
+
+/// The solver's answers kept on disk, when `AYU_SMT_CACHE` names a
+/// directory: a script asked before is answered from there instead of
+/// running the solver again. The solver is pinned (`tools/z3/VERSION`), and
+/// one script has one answer, so this changes how long verifying takes, not
+/// what it finds. Only `sat` and `unsat` are kept: an answer that ran out of
+/// time may not run out the next time. The key is the solver's version and
+/// the whole script.
+mod solver_cache {
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    fn dir() -> Option<PathBuf> {
+        std::env::var_os("AYU_SMT_CACHE").map(PathBuf::from)
+    }
+
+    fn version(solver: &str) -> String {
+        static VERSION: OnceLock<String> = OnceLock::new();
+        VERSION
+            .get_or_init(|| {
+                std::process::Command::new(solver)
+                    .arg("--version")
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default()
+            })
+            .clone()
+    }
+
+    fn path(solver: &str, script: &str) -> Option<PathBuf> {
+        let dir = dir()?;
+        let version = version(solver);
+        if version.is_empty() {
+            return None;
+        }
+        // Two 64-bit FNV-1a hashes, of different starts: 128 bits.
+        let fnv = |start: u64| {
+            version
+                .bytes()
+                .chain([0])
+                .chain(script.bytes())
+                .fold(start, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+        };
+        Some(dir.join(format!(
+            "{:016x}{:016x}",
+            fnv(0xcbf2_9ce4_8422_2325),
+            fnv(0x8422_2325_cbf2_9ce4)
+        )))
+    }
+
+    pub fn get(solver: &str, script: &str) -> Option<String> {
+        std::fs::read_to_string(path(solver, script)?).ok()
+    }
+
+    pub fn put(solver: &str, script: &str, answer: &str) {
+        let first = answer.lines().next().map(str::trim);
+        if !matches!(first, Some("sat") | Some("unsat")) {
+            return;
+        }
+        let Some(path) = path(solver, script) else {
+            return;
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // Written aside, then moved, so that a reader never sees half.
+        let part = path.with_extension(format!("part{}", std::process::id()));
+        if std::fs::write(&part, answer).is_ok() {
+            let _ = std::fs::rename(&part, &path);
+        }
     }
 }

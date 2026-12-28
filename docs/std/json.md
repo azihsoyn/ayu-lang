@@ -790,11 +790,17 @@ before (a name twice) or cannot be.
 ### other_field
 
 ```ayu fragment
-fn json.other_field(others: Array[String], name: String, b: Bytes, i: Int, depth: Int) -> Option[Int]
+fn json.other_field(seen: Array[Int], b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int]
 ```
 
-A value of a field that is not the type's, read to check it and left: the
-index after it. `None` if the name was among `others` (twice).
+A field that is not the type's, read to check it and left: the index
+after its value, which is at `at`. Its name is at `i` and ends at `end`,
+as `field_key` found it, and `seen` holds the same two indexes of each
+name of this object passed over before it. `None` if the name is one of
+those (it is there twice, which `parse` refuses), has an escape, or
+comes after 64 such names: the name is never made into text, and each is
+compared with those before it, so then `parse` and `from_json` read the
+text, and `parse` looks a name up in a table, not among all the others.
 
 ### after_field
 

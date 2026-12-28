@@ -856,6 +856,35 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
       let Parsed { value: x, next: end } = number(b, i)?
       items = items.push(x)
       at = end
+    } else if first == 91 && depth < max_depth() {
+      // Read a nested numeric array here. Its first values stay in
+      // locals until the closing bracket or the start of a longer tail.
+      let begin = i + 1
+      let d = byte(b, begin)
+      if d == 45 || is_digit(d) {
+        let Parsed { value: x, next: end } = number(b, begin)?
+        let second = if byte(b, end) == 44 { end + 1 } else { -1 }
+        let e = byte(b, second)
+        if e == 45 || is_digit(e) {
+          let Parsed { value: y, next: finish } = number(b, second)?
+          if byte(b, finish) == 93 {
+            items = items.push(Array([x, y]))
+            at = finish + 1
+          } else {
+            let Parsed { value: inner, next: after } = more_items(b, finish, depth + 1, valid, [x, y])?
+            items = items.push(inner)
+            at = after
+          }
+        } else {
+          let Parsed { value: inner, next: after } = more_items(b, end, depth + 1, valid, [x])?
+          items = items.push(inner)
+          at = after
+        }
+      } else {
+        let Parsed { value: inner, next: after } = array(b, begin, depth + 1, valid)?
+        items = items.push(inner)
+        at = after
+      }
     } else {
       let Parsed { value: x, next: end } = element(b, i, depth, valid)?
       items = items.push(x)
@@ -879,6 +908,20 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
       i = skip_run(b, i)
       first = byte(b, i)
     }
+  }
+  syntax(b, i, "expected ']'")
+}
+
+fn more_items(b: Bytes, start: Int, depth: Int, valid: Bool, prefix: Array[Value]) -> Result[Parsed, Error] {
+  var i = start
+  var items = prefix
+  while true {
+    if byte(b, i) <= 32 { i = skip_run(b, i) }
+    if byte(b, i) == 93 { return Ok(Parsed { value: Array(items), next: i + 1 }) }
+    if byte(b, i) != 44 { return syntax(b, i, "expected ',' or ']'") }
+    let Parsed { value: x, next: end } = element(b, skip(b, i + 1), depth, valid)?
+    items = items.push(x)
+    i = end
   }
   syntax(b, i, "expected ']'")
 }

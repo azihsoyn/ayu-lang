@@ -273,14 +273,16 @@ pub fn main() with Stdio {
     "{\"x\":{},\"id\":4,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[1],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
   ]
   for t in texts {
-    print(same(t))
+    print(same("${t}TAIL"))
   }
 }
 "#;
-    // (Each skipped value made longer than std/json's `near()`, so that
+    // (Each skipped value made longer than std/json's `near()`, and the text
+    // eight times longer than where it starts, with space after it, so that
     // `read` reads the text again by its places.)
     let pad = "p".repeat(200);
     let program = program
+        .replace("TAIL", &" ".repeat(8000))
         .replace(
             "\\\"x\\\":{\\\"",
             &format!("\\\"x\\\":{{\\\"pad\\\":\\\"{pad}\\\",\\\""),

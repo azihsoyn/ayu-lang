@@ -2484,7 +2484,8 @@ pub fn field_value[T: FromJson](now: Option[T], b: Bytes, p: Bytes, i: Int, dept
 ///
 /// `p` says how `read` reads: by the bytes when it is empty, and when it is
 /// `first_try()` by the bytes too, but `None` after a value longer than
-/// `near()` bytes, where `read` reads again by stage 1's places (with places,
+/// `near()` bytes that starts in the first eighth of `b`, where `read` reads
+/// again by stage 1's places (with places,
 /// the derived code calls `other_place` instead).
 pub fn other_field(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int] {
   if end < 0 || seen.len() >= 64 || maybe && named_before(b, seen, i + 1, end) {
@@ -2492,8 +2493,9 @@ pub fn other_field(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, en
   }
   let after = skip_value(b, at, depth)
   // (A large value is where the places pay: past `near()`, `read` reads
-  // again with them.)
-  if after < 0 || p.len() == 4 && after - at > near() { None } else { Some(after) }
+  // again with them. Only in the first eighth of the text: later, reading it
+  // all again costs more than the places save on what is left.)
+  if after < 0 || p.len() == 4 && after - at > near() && at < b.len() / 8 { None } else { Some(after) }
 }
 
 // What the `read_json_in` that `derives` writes reads with when it is given

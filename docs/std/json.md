@@ -813,7 +813,8 @@ table, not among all the others.
 
 `p` says how `read` reads: by the bytes when it is empty, and when it is
 `first_try()` by the bytes too, but `None` after a value longer than
-`near()` bytes, where `read` reads again by stage 1's places (with places,
+`near()` bytes that starts in the first eighth of `b`, where `read` reads
+again by stage 1's places (with places,
 the derived code calls `other_place` instead).
 
 ### read_by_bytes

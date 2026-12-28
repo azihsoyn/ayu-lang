@@ -138,3 +138,93 @@ pub fn main() -> Int {
 "#;
     assert_eq!(call(src, "main", &[]), Some(36 * (4 * 4 + 4)));
 }
+
+/// The four digits of a `\u` escape (`hex4` in
+/// `bytes_json_unescape_function`, and std/json's own reader): each byte
+/// value in each place, among three digits, is read as Rust reads it, by
+/// both readers. A byte between
+/// the digits and the letters (`:`, `@`, `` ` ``, `G`, `g`), or one with
+/// its top bit set (the first of a two-byte character, which also puts its
+/// second byte in the next place), must be refused there.
+#[test]
+fn each_byte_in_each_digit_of_a_u_escape() {
+    let src = r#"
+@experimental(json_doc)
+import "std/json"
+
+fn mix(h: Int, x: Int) -> Int = (h * 31 + x) % 1000000007
+
+fn text_hash(h: Int, s: String) -> Int {
+  var n = mix(h, 1)
+  let b = s.to_bytes()
+  for i in 0..b.len() { n = mix(n, b.at(i) + 2) }
+  n
+}
+
+pub fn main() -> Int {
+  var h = 0
+  for k in 0..4 {
+    for c in 0..256 {
+      var b = Bytes.new().push(34).push(92).push(117)
+      for j in 0..4 {
+        b = if j == k { b.push(c) } else { b.push(if j == 3 { 65 } else { 48 + j }) }
+      }
+      b = b.push(34)
+      h = match json.parse_bytes(b) {
+        Ok(json.String(s)) => text_hash(h, s)
+        _ => mix(h, 0)
+      }
+      h = match json.index_bytes(b) {
+        Ok(d) => match d.as_string(d.root()) {
+          Some(s) => text_hash(h, s)
+          None => mix(h, 0)
+        }
+        Err(_) => mix(h, 0)
+      }
+    }
+  }
+  h
+}
+"#;
+    let mix = |h: i64, x: i64| (h * 31 + x) % 1_000_000_007;
+    let mut h = 0i64;
+    let mut accepted = 0;
+    for k in 0..4 {
+        for c in 0..256u32 {
+            let digits: Vec<u32> = (0..4)
+                .map(|j| {
+                    if j == k {
+                        c
+                    } else if j == 3 {
+                        65
+                    } else {
+                        48 + j as u32
+                    }
+                })
+                .collect();
+            let value = digits.iter().try_fold(0u32, |v, &d| {
+                char::from_u32(d)
+                    .and_then(|ch| ch.to_digit(16))
+                    .map(|x| v * 16 + x)
+            });
+            let ch = value.and_then(char::from_u32);
+            for _reader in 0..2 {
+                h = match ch {
+                    Some(ch) => {
+                        let mut n = mix(h, 1);
+                        for b in ch.to_string().bytes() {
+                            n = mix(n, i64::from(b) + 2);
+                        }
+                        n
+                    }
+                    None => mix(h, 0),
+                };
+            }
+            accepted += i32::from(ch.is_some());
+        }
+    }
+    // 22 digits and letters in each place (`D12A` is below the
+    // surrogates).
+    assert_eq!(accepted, 4 * 22);
+    assert_eq!(call(src, "main", &[]), Some(h));
+}

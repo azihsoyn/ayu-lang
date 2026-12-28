@@ -53,6 +53,30 @@ fn still_right() -> Bool {
 
 fn broken() -> Array[String] = ["", ",", ":", "x", "\"", "\"\\", "\"\\u12", "\"a\" 1", "1 2", "-", "1e", "tru", "}", "]}", "{\"a\"", "{\"a\":", "{\"a\":1,", "{\"a\":1,\"a\":2}", "[1,", "[1}", "{]"]
 
+test "numeric prefixes keep their tail and count the inner array once" {
+  for text in ["[[],[[]]]", "[[1],[2,3],[-1.5,2.5],[1,2,3,4]]", "[[1,true],[1,2,null],[1,2,[3,4],{\"a\":0}]]"] {
+    match json.parse(text) {
+      Ok(v) => assert_eq(json.write(v), text)
+      Err(_) => assert(false)
+    }
+  }
+  match json.parse("[[1 , 2 ],[1,2 , 3 ],[1, 2],[ 1,2]]") {
+    Ok(v) => assert_eq(json.write(v), "[[1,2],[1,2,3],[1,2],[1,2]]")
+    Err(_) => assert(false)
+  }
+  assert_eq(why("[[1 2]]"), "1:5: expected ',' or ']'")
+  assert_eq(why("[[1,2"), "1:6: expected ',' or ']'")
+  assert_eq(why("[[1,2\n 3]]"), "2:2: expected ',' or ']'")
+  for bad in ["[[1,]]", "[[1,2,]]", "[[1 2]]", "[[1,2 3]]", "[[1,2e]]", "[[1,2", "[[01,2]]", "[[1,02]]"] {
+    assert(refused(bad))
+    assert(still_right())
+  }
+  for middle in ["[1,2]", "[1,2,3]"] {
+    assert(json.parse(run(199, "[") + middle + run(199, "]")).is_ok())
+    assert(why(run(200, "[") + middle + run(200, "]")).contains("nested deeper than 200 levels"))
+  }
+}
+
 test "arrays and objects that break at the bottom" {
   for depth in [1, 2, 7, 8, 9, 63, 64, 65, 198, 199] {
     for bad in broken() {
@@ -131,7 +155,7 @@ test "nested objects that are not as they are written" {
 #[test]
 fn nested_text_that_breaks_leaves_nothing_behind() {
     let results = tests(PROGRAM);
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), 6);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

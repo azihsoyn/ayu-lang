@@ -4286,6 +4286,16 @@ fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
 fn ends_value(c: Int) -> Bool =
   c == -1 || c == 32 || c == 10 || c == 13 || c == 9 || c == 44 || c == 93 || c == 125 || c == 58 || c == 34 || c == 91 || c == 123
 
+// Compare a name of the right length with the original bytes. Only
+// escaped names use the strings decoded while building the tape.
+fn tape_name_is(b: Bytes, texts: Array[String], entry: Int, name: String) -> Bool {
+  let at = entry.shift_right(4)
+  if entry.bit_and(15) == 6 {
+    return 0 <= at && at <= b.len() - name.len() && name_at(b, at, name)
+  }
+  entry.bit_and(15) == 11 && 0 <= at && at < texts.len() && texts.at(at) == name
+}
+
 // Whether names `i` and `j` of the tape are the same.
 fn same_name(b: Bytes, t: Array[Int], texts: Array[String], i: Int, j: Int) -> Bool {
   if i < 0 || i >= t.len() - 1 || j < 0 || j >= t.len() - 1 {
@@ -4312,7 +4322,10 @@ fn same_name(b: Bytes, t: Array[Int], texts: Array[String], i: Int, j: Int) -> B
     }
     return true
   }
-  tape_text(b, t, texts, i) == tape_text(b, t, texts, j)
+  if x.bit_and(15) == 6 {
+    return tape_name_is(b, texts, x, tape_text(b, t, texts, j))
+  }
+  tape_name_is(b, texts, y, tape_text(b, t, texts, i))
 }
 
 // The string or name at entry `i`.
@@ -4725,7 +4738,7 @@ impl Doc {
     while i < end - 2 && end <= self.tape.len()
       invariant 1 <= i
     {
-      if self.tape.at(i + 1) == name.len() && tape_text(self.text, self.tape, self.texts, i) == name {
+      if self.tape.at(i + 1) == name.len() && tape_name_is(self.text, self.texts, self.tape.at(i), name) {
         return doc_place(i + 2, end, true)
       }
       let j = entry_after(self.tape, i + 2)

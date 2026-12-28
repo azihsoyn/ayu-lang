@@ -392,6 +392,74 @@ pub fn main() with Stdio {
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
 
+#[test]
+fn doc_lookup_does_not_allocate_for_hits_or_misses() {
+    use ayu::runtime::{BenchOptions, run_benches};
+    let wasm = ayu::compile_benches(
+        r#"
+@experimental(json_doc)
+import "std/json"
+
+bench "lookup" {
+  let result = json.index("{\"aa\":1,\"ab\":2,\"\\u0061c\":3}")
+  measure {
+    match result {
+      Ok(d) => {
+        let p = d.root()
+        assert(d.get(p, "ab") >= 0)
+        assert(d.get(p, "ac") >= 0)
+        assert(d.get(p, "ad") == -1)
+      }
+      Err(_) => assert(false)
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let options = BenchOptions {
+        time: std::time::Duration::from_millis(30),
+        samples: 3,
+        ..BenchOptions::default()
+    };
+    let results = run_benches(&wasm, None, "", options).unwrap();
+    let r = results[0].now.as_ref().expect("measured");
+    assert_eq!((r.objects, r.bytes), (0.0, 0.0), "{r:?}");
+}
+
+#[test]
+fn lookup_compares_plain_and_decoded_names_of_the_same_length() {
+    let lines = disagreements(
+        r#"
+fn check(text: String, key: String, want: Int) with Stdio {
+  match json.index_bytes(text.to_bytes()) {
+    Ok(d) => {
+      let p = d.get(d.root(), key)
+      if (want < 0 && p != -1) || (want >= 0 && (d.as_int(p) != Some(want) || d.name(p) != Some(key))) {
+        print("wrong field")
+      }
+    }
+    Err(_) => print("unexpected error")
+  }
+}
+
+pub fn main() with Stdio {
+  check("{\"\":0}", "", 0)
+  check("{\"魚\":1,\"鮎\":2}", "鮎", 2)
+  check("{\"a\":1,\"\\u0062\":2}", "b", 2)
+  check("{\"\\u0062\":2,\"a\":1}", "a", 1)
+  for n in 0..33 {
+    let prefix = "x".repeat(n)
+    let text = "{\"" + prefix + "a\":[],\"" + prefix + "b\":2}"
+    check(text, prefix + "b", 2)
+    check(text, prefix + "c", -1)
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
 /// A place is an `Int`, so a program can pass one that no method gave. It
 /// reads as some part of the text or as none, never outside it, and going
 /// on from it ends.

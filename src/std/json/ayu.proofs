@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "1e0e928be0ab7363"
+hash = "0f8a26d4777cceb0"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -198,7 +198,14 @@ proved = [
   { fn = "std/json.object_end", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json.open_object", kind = "ensures", nth = 0, check = "is_opened(b, depth, result)" },
   { fn = "std/json.open_object", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json.other_field", kind = "invariant", nth = 0, check = "0 <= j" },
   { fn = "std/json.other_field", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json.other_field", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json.other_field", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json.other_field", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json.other_field", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json.other_field", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json.other_field", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json.put_text", kind = "requires", nth = 0, check = "'raw_append_str' 0 <= from <= to <= text.len()" },
   { fn = "std/json:Bool.read_json", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:Bool.read_json", kind = "overflow", nth = 1, check = "+" },
@@ -807,6 +814,13 @@ proved = [
   { fn = "std/json:same_name", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:same_name", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/json:same_name", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:same_run", kind = "invariant", nth = 0, check = "0 <= k" },
+  { fn = "std/json:same_run", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:same_run", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/json:same_run", kind = "overflow", nth = 2, check = "+" },
+  { fn = "std/json:same_run", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:same_run", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:same_run", kind = "requires", nth = 0, check = "0 <= x && 0 <= y && 0 <= n && x <= b.len() - n && y <= b.len() - n" },
   { fn = "std/json:same_whole", kind = "invariant", nth = 0, check = "0 <= e && e < 1000000" },
   { fn = "std/json:same_whole", kind = "invariant", nth = 0, check = "0 <= j && 0 <= before && before <= j" },
   { fn = "std/json:same_whole", kind = "overflow", nth = 0, check = "*" },

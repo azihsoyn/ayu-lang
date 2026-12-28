@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "0f8a26d4777cceb0"
+hash = "6b1ed0d61f14b324"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -232,6 +232,7 @@ proved = [
   { fn = "std/json:Doc.get", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:Doc.get", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Doc.get", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:Doc.get", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Doc.kind", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Doc.name", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:Doc.name_len", kind = "overflow", nth = 0, check = "-" },
@@ -902,6 +903,8 @@ proved = [
   { fn = "std/json:tape_name_hash", kind = "requires", nth = 1, check = "'raw_word' 0 <= index && index + 8 <= len()" },
   { fn = "std/json:tape_name_hash", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/json:tape_name_hash", kind = "shift", nth = 1, check = "shift_left" },
+  { fn = "std/json:tape_name_is", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:tape_name_is", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:tape_of", kind = "invariant", nth = 0, check = "1 <= end && end <= k && t.len() == n" },
   { fn = "std/json:tape_of", kind = "invariant", nth = 1, check = "1 <= end && end <= k && t.len() == n" },
   { fn = "std/json:tape_of", kind = "overflow", nth = 0, check = "+" },

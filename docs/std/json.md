@@ -790,17 +790,36 @@ before (a name twice) or cannot be.
 ### other_field
 
 ```ayu fragment
-fn json.other_field(seen: Array[Int], b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int]
+fn json.other_field(seen: Array[Int], maybe: Bool, b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int]
 ```
 
 A field that is not the type's, read to check it and left: the index
 after its value, which is at `at`. Its name is at `i` and ends at `end`,
-as `field_key` found it, and `seen` holds the same two indexes of each
-name of this object passed over before it. `None` if the name is one of
-those (it is there twice, which `parse` refuses), has an escape, or
-comes after 64 such names: the name is never made into text, and each is
-compared with those before it, so then `parse` and `from_json` read the
-text, and `parse` looks a name up in a table, not among all the others.
+as `field_key` found it. `seen` holds each name of this object passed
+over before it, as `seen_name` makes it, and `maybe` says whether one of
+them has its `key_bit`. `None` if the name is one of those (it is there
+twice, which `parse` refuses), has an escape, or comes after 64 such
+names: the name is never made into text, and is compared with those
+before it only where the bits say it may be one of them, so then
+`parse` and `from_json` read the text, and `parse` finds a name in a
+table, not among all the others.
+
+### key_bit
+
+```ayu fragment
+fn json.key_bit(b: Bytes, i: Int, end: Int) -> Int
+```
+
+One of 64 bits for the name at `i` ending at `end`, as `field_key` found
+it, chosen by its length and bytes (`other_field`).
+
+### seen_name
+
+```ayu fragment
+fn json.seen_name(i: Int, end: Int) -> Int
+```
+
+The name at `i` ending at `end` as `seen` in `other_field` holds it.
 
 ### after_field
 

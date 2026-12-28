@@ -1250,6 +1250,15 @@ fn json.Doc.name(self: json.Doc, p: Int) -> Option[String]
 
 The name of the field whose value is at `p`, if it is one.
 
+### Doc.name_is
+
+```ayu fragment
+fn json.Doc.name_is(self: json.Doc, p: Int, name: String) -> Bool
+```
+
+Whether the field whose value is at `p` has this name, without
+making a string. Returns false for a place outside an object field.
+
 ### Doc.name_len
 
 ```ayu fragment
@@ -1338,6 +1347,15 @@ fn json.Doc.as_string(self: json.Doc, p: Int) -> Option[String]
 ```
 
 It, if it is a string.
+
+### Doc.string_is
+
+```ayu fragment
+fn json.Doc.string_is(self: json.Doc, p: Int, text: String) -> Bool
+```
+
+Whether the value at `p` is a string equal to `text`, without
+making a string. Escapes compare by their decoded text.
 
 ### Doc.text_len
 

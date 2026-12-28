@@ -463,3 +463,47 @@ fn a_file_calls_index_only_with_json_doc_turned_on() {
         panic!("refused with the feature on: {e}")
     }
 }
+
+#[test]
+fn doc_compares_text_without_allocating() {
+    use ayu::runtime::{BenchOptions, run_benches};
+    let wasm = ayu::compile_benches(
+        r#"
+@experimental(json_doc)
+import "std/json"
+
+bench "compare" {
+  let result = json.index("{\"field\":\"value\",\"\\u0061\":\"\\u00e9\",\"\":\"\",\"n\":0}")
+  measure {
+    match result {
+      Ok(d) => {
+        let p = d.first(d.root())
+        assert(d.name_is(p, "field") && d.string_is(p, "value"))
+        assert(!d.name_is(p, "fielt") && !d.string_is(p, "valuf"))
+        assert(!d.name_is(p, "fiel") && !d.string_is(p, "valu"))
+        let q = d.next(p)
+        assert(d.name_is(q, "a") && d.string_is(q, "é"))
+        assert(!d.name_is(q, "b") && !d.string_is(q, "è"))
+        let r = d.next(q)
+        assert(d.name_is(r, "") && d.string_is(r, ""))
+        match d.name(r) { Some(s) => assert(s == ""), None => assert(false) }
+        match d.as_string(r) { Some(s) => assert(s == ""), None => assert(false) }
+        assert(!d.string_is(d.next(r), "") && !d.name_is(d.root(), ""))
+        assert(!d.name_is(-1, "") && !d.string_is(-1, ""))
+      }
+      Err(_) => assert(false)
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let options = BenchOptions {
+        time: std::time::Duration::from_millis(30),
+        samples: 3,
+        ..BenchOptions::default()
+    };
+    let results = run_benches(&wasm, None, "", options).unwrap();
+    let r = results[0].now.as_ref().expect("measured");
+    assert_eq!((r.objects, r.bytes), (0.0, 0.0), "{r:?}");
+}

@@ -222,3 +222,101 @@ fn such_calls_are_expanded_but_recursion_is_not() {
     assert!(calls.get("sum_to").is_some_and(|n| *n >= 1), "{calls:?}");
     assert!(size["sums"] < 25, "{size:?}");
 }
+
+/// A method that returns an `Option` and only reads `self` (lent, as
+/// `json.Doc.as_int` reads its tape) is expanded where `self` is the
+/// caller's variable: the body reads the variable without a reference, and
+/// a string it makes is the caller's to drop. Where `self` is passed for
+/// the last time it is moved, so the call stays a call, which drops it.
+/// Both builds give the same results, and many rounds take no more memory
+/// than a few: nothing is dropped twice or left behind.
+const LENT: &str = r#"
+struct Table { cells: Array[Int], names: Array[String], title: String }
+
+fn named(names: Array[String], i: Int) -> String =
+  if 0 <= i && i < names.len() { names.at(i) + "!" } else { "" }
+
+impl Table {
+  fn cell(self, i: Int) -> Option[Int] {
+    if i < 0 { return None }
+    if i < self.cells.len() { Some(self.cells.at(i)) } else { None }
+  }
+
+  fn name(self, i: Int) -> Option[String] =
+    if i >= 0 && i < self.cells.len() { Some(named(self.names, i)) } else { None }
+
+  fn titled(self, n: Int) -> Option[Int] =
+    if self.title.len() > n { Some(self.title.len()) } else { None }
+}
+
+fn table(n: Int) -> Table =
+  Table { cells: [n, n + 1, n + 2], names: ["a${n}", "b", "c"], title: "t${n}" }
+
+fn look(t: Table, i: Int) -> Int {
+  var sum = 0
+  match t.cell(i) {
+    Some(x) => sum = sum + x
+    None => sum = sum + 1000
+  }
+  match t.name(i) {
+    Some(s) => sum = sum + s.len() * 10
+    None => sum = sum + 2000
+  }
+  match t.titled(1) {
+    Some(x) => sum = sum + x * 100
+    None => {}
+  }
+  sum
+}
+
+// `t` is this function's, and passed for the last time: moved, not lent.
+fn last(n: Int, i: Int) -> Int {
+  let t = table(n)
+  match t.name(i) {
+    Some(s) => s.len()
+    None => -1
+  }
+}
+
+pub fn reads(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    let t = table(round % 7)
+    var i = -1
+    while i < 5 {
+      total = total + look(t, i)
+      i = i + 1
+    }
+    total = total + last(round % 3, round % 4)
+    round = round + 1
+  }
+  total
+}
+"#;
+
+#[test]
+fn a_lent_self_is_read_where_the_body_is_expanded() {
+    let (traced, plain) = (wasm(LENT), wasm_no_trace(LENT));
+    let run = |w: &[u8], n: i64| {
+        Runner::new(w)
+            .unwrap()
+            .call("reads", &[n], RunOptions::default())
+            .unwrap()
+    };
+    for n in [1, 7, 50] {
+        assert_eq!(run(&traced, n).0, run(&plain, n).0, "reads({n})");
+    }
+    // One round, by hand: for i = -1 and 3..4 no cell and no name; for
+    // 0..2 the cell, and a name of 3 bytes ("a0!") or 2 ("b!", "c!"); the
+    // title "t0" is longer than 1 each time; `last(0, 0)` is "a0!".
+    let one = 1000 + 2000 + 200;
+    let expected = 3 * one + (200 + 30) + (1 + 200 + 20) + (2 + 200 + 20) + 3;
+    assert_eq!(run(&plain, 1).0, Some(expected));
+    let pages = |n: i64| run(&plain, n).1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+    let (calls, _) = calls_of(&plain);
+    assert_eq!(calls.get("Table.cell"), None, "{calls:?}");
+    // Expanded in `look`, called in `last`.
+    assert_eq!(calls.get("Table.name"), Some(&1), "{calls:?}");
+}

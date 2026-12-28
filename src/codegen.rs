@@ -1485,6 +1485,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             locals: &mut locals,
             slots: &mut inline_slots,
             refused: &mut refused,
+            unboxed: &unboxed,
         };
         expanded.find(&f.body);
         for (_, e) in f.requires.iter().chain(&f.ensures) {
@@ -13667,8 +13668,15 @@ impl Ctx<'_> {
         if let Callee::Func(g) = callee
             && let Some(base) = self.expanded(e)
         {
+            // A parameter that is not a number gets the caller's variable,
+            // lent without a reference (see `Expanded::find`).
             for a in args {
-                self.expr(s, a);
+                match a.kind {
+                    TExprKind::Local(i) if self.managed(a.ty) => {
+                        s.local_get(self.local(i));
+                    }
+                    _ => self.expr(s, a),
+                }
             }
             for k in (0..args.len() as u32).rev() {
                 s.local_set(base + k);
@@ -18004,8 +18012,20 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     // and constructors, as in `let x = digit(a)?; let y = digit(b)?;
     // Ok(x * 10 + y)`. Nothing that belongs to the function it is written
     // in but its variables: no loop, closure, task or memory to reuse.
-    fn plain(e: &TExpr, size: &mut u32) -> bool {
+    fn plain(e: &TExpr, lent: &dyn Fn(u32) -> bool, size: &mut u32) -> bool {
         *size += 1;
+        match &e.kind {
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _)
+                if lent_path(&xs[0], lent) =>
+            {
+                return [Types::INT, Types::FLOAT, Types::BOOL].contains(&e.ty)
+                    && xs[1..].iter().all(|x| plain(x, lent, size));
+            }
+            TExprKind::Load {
+                obj, take: false, ..
+            } if lent_path(obj, lent) => return true,
+            _ => {}
+        }
         let ok = match &e.kind {
             TExprKind::Int(_)
             | TExprKind::Float(_)
@@ -18031,7 +18051,7 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
         };
         let mut all = ok;
         if ok {
-            for_each_child_ref(e, &mut |c| all &= plain(c, size));
+            for_each_child_ref(e, &mut |c| all &= plain(c, lent, size));
         }
         all
     }
@@ -18118,6 +18138,14 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     let mut size = 0;
     let params = f.params.len() as u32;
     let mut whole = 0;
+    // A parameter the function only reads, so its callers lend it.
+    let params_n = f.params.len();
+    let lent = |k: u32| (k as usize) < params_n && f.borrowed.get(k as usize) == Some(&true);
+    // A body of statements that returns without a cell may also read such
+    // a parameter: its length, a number in it, a field (`self.tape`), and
+    // pass these to a call, as `json.Doc.as_int` does. Where it is
+    // expanded, the caller lends its variable as to a call (see
+    // `Expanded::find`).
     if results
         && !f.closure
         && !f.export
@@ -18126,8 +18154,11 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
         && f.result_local.is_none()
         && f.requires.is_empty()
         && f.ensures.is_empty()
-        && f.params.iter().all(|t| scalar(*t))
-        && plain(&f.body, &mut whole)
+        && f.params
+            .iter()
+            .enumerate()
+            .all(|(k, t)| scalar(*t) || lent(k as u32))
+        && plain(&f.body, &lent, &mut whole)
         && whole <= INLINE_BODY
     {
         return true;
@@ -18135,9 +18166,6 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     // A body of statements of numbers that returns a number, with early
     // `return`s: `let x = digit(a); if x < 0 { return -1 }; x * 10 + y`.
     // Its variables are numbers too, so nothing in it holds a reference.
-    // A parameter the function only reads, so its callers lend it.
-    let params_n = f.params.len();
-    let lent = |k: u32| (k as usize) < params_n && f.borrowed.get(k as usize) == Some(&true);
     let mut statements = 0;
     if !results
         && !f.closure
@@ -18202,6 +18230,8 @@ struct Expanded<'a> {
     /// The calls of a function that is small enough that are not expanded,
     /// and why, for `ayu check --costs` to say.
     refused: &'a mut HashMap<*const TExpr, Refused>,
+    /// Which functions return without a cell (see [`unboxed_variants`]).
+    unboxed: &'a [bool],
 }
 
 impl Expanded<'_> {
@@ -18210,10 +18240,28 @@ impl Expanded<'_> {
     /// of locals however many times the body is expanded here, as no two
     /// of them run at once.
     fn find(&mut self, e: &TExpr) {
+        let program = self.program;
+        let unboxed = self.unboxed;
         let mut calls = Vec::new();
-        inline_calls(e, &mut |call, g| calls.push((call as *const TExpr, g)));
+        inline_calls(e, &mut |call, g| {
+            // A body that returns without a cell is given a parameter that
+            // is not a number only as the caller's variable, which it lends
+            // (see [`inlinable`]): the body may go straight to the arms of
+            // a `match`, past where a moved one would be dropped.
+            let lends = !unboxed[g]
+                || match &call.kind {
+                    TExprKind::Call(_, args) => {
+                        args.iter().zip(&program.funcs[g].params).all(|(a, t)| {
+                            !managed(self.tys, *t) || matches!(a.kind, TExprKind::Local(_))
+                        })
+                    }
+                    _ => false,
+                };
+            if lends {
+                calls.push((call as *const TExpr, g));
+            }
+        });
         for (call, g) in calls {
-            let program = self.program;
             let callee = &program.funcs[g];
             let wanted = (callee.params.len() + callee.locals.len()) as u32;
             // Another owner's function keeps its frame.

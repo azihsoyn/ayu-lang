@@ -138,3 +138,108 @@ fn names_that_differ_in_one_byte_spread_over_the_table() {
         assert!(a * 100 < b * 115, "{alike}: {a} instructions, {apart}: {b}");
     }
 }
+
+/// The same for a type that derives `Json`: a name it does not have is passed
+/// over without being made into text, and compared with those passed over
+/// before it, up to 64 of them; past that, `parse` reads the object. A name
+/// written with an escape is compared as text there too.
+const READ: &str = r#"
+import "std/json"
+
+struct One derives Json {
+  a: Int
+}
+
+fn plain(i: Int) -> String = "key${i}"
+
+fn colliding(i: Int) -> String = "a${i / 1000 % 10}${i / 100 % 10}m${i / 10 % 10}${i % 10}z"
+
+// `n` names, then the one at `again` once more unless it is -1, then `a`.
+fn object(n: Int, again: Int, name: fn(Int) -> String) -> String {
+  var out = "{"
+  for i in 0..n {
+    out = out + "\"${name(i)}\":[${i}],"
+  }
+  if again >= 0 {
+    out = out + "\"${name(again)}\":0,"
+  }
+  out + "\"a\":${n}}"
+}
+
+fn read_one(n: Int, again: Int, name: fn(Int) -> String) -> Result[One, json.Error] = json.read(object(n, again, name))
+
+fn whole(n: Int, name: fn(Int) -> String) -> Bool = match read_one(n, -1, name) {
+  Ok(o) => o.a == n
+  Err(_) => false
+}
+
+fn refused(n: Int, again: Int, name: fn(Int) -> String) -> Bool = match read_one(n, again, name) {
+  Ok(_) => false
+  Err(e) => "${e}".contains("the field \"${name(again)}\" is in this object twice")
+}
+
+fn sizes() -> Array[Int] = [1, 2, 7, 8, 9, 31, 32, 33, 63, 64, 65, 66, 127, 128, 129, 258]
+
+fn all_sizes(name: fn(Int) -> String) -> Bool {
+  var ok = true
+  for n in sizes() {
+    ok = ok && whole(n, name) && refused(n, 0, name) && refused(n, n / 2, name) && refused(n, n - 1, name)
+  }
+  ok
+}
+
+test "names a type does not have, spread or colliding" {
+  assert(all_sizes(plain))
+  assert(all_sizes(colliding))
+}
+
+test "names of one length that differ in a byte, and escapes" {
+  for (text, want) in [("{\"ab\":1,\"ba\":2,\"a\":6}", "6"), ("{\"\\u0078\":1,\"a\":4}", "4"), ("{\"x\":1,\"\\u0078\":2,\"a\":5}", "twice"), ("{\"\\u0078\":1,\"x\":2,\"a\":5}", "twice"), ("{\"\":1,\"\":2,\"a\":1}", "twice"), ("{\"\":1,\"b\":2,\"a\":3}", "3")] {
+    let r: Result[One, json.Error] = json.read(text)
+    let got = match r {
+      Ok(o) => "${o.a}"
+      Err(e) => if "${e}".contains("is in this object twice") { "twice" } else { "${e}" }
+    }
+    assert_eq(got, want)
+  }
+}
+"#;
+
+#[test]
+fn a_name_twice_is_refused_by_a_derived_read() {
+    let results = tests(READ);
+    assert_eq!(results.len(), 2);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}
+
+/// Reading an object of many names the type does not have takes time in
+/// proportion to them, not to their square: one comparison with each name
+/// before it would make a text of 100,000 names take minutes.
+const MANY: &str = r#"
+import "std/json"
+
+struct One derives Json {
+  a: Int
+}
+
+pub fn many(n: Int) -> Int {
+  var out = "{"
+  for i in 0..n {
+    out = out + "\"k${i}\":${i},"
+  }
+  let r: Result[One, json.Error] = json.read(out + "\"a\":1}")
+  match r {
+    Ok(o) => o.a
+    Err(_) => -1
+  }
+}
+"#;
+
+#[test]
+fn many_names_a_type_does_not_have_take_linear_time() {
+    let wasm = ayu::compile(MANY).expect("compiles");
+    let (a, b) = (work(&wasm, "many", 2000), work(&wasm, "many", 8000));
+    assert!(b < a * 6, "2000 names: {a} instructions, 8000: {b}");
+}

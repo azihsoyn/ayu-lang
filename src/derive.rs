@@ -84,7 +84,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     out += &json_in_order(s, keys);
     // (Made after that part, which most often returns: it has no use for it.)
     if !strict {
-        out += "    var others: Array[String] = []\n";
+        out += "    var seen: Array[Int] = []\n";
     }
     // Each `Got` is taken apart where it is read, and so never made: what
     // `read_json` returns is its two fields (see SPEC §9).
@@ -101,7 +101,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     out += if strict {
         "{\n        return None\n      }\n"
     } else {
-        "{\n        let json.Got { value: n, next: n_end } = json.field_name(b, i)?\n        let next = json.other_field(others, n, b, n_end, depth + 1)?\n        others = others.push(n)\n        i = json.after_field(b, next)?\n      }\n"
+        "{\n        let next = json.other_field(seen, b, i, k, k_end, depth + 1)?\n        seen = seen.push(i).push(k)\n        i = json.after_field(b, next)?\n      }\n"
     };
     let made: Vec<String> = s
         .fields

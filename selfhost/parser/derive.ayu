@@ -598,7 +598,7 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   })
   // (Made after the part that reads the fields in order, which most often
   // returns: it has no use for it.)
-  let others = if strict { "" } else { "    var others: Array[String] = []\n" }
+  let others = if strict { "" } else { "    var seen: Array[Int] = []\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
     // A name of another length is passed over without a call; one with an
@@ -608,7 +608,7 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let rest = if strict {
     "{\n        return None\n      }\n"
   } else {
-    "{\n        let json.Got { value: n, next: n_end } = json.field_name(b, i)?\n        let next = json.other_field(others, n, b, n_end, depth + 1)?\n        others = others.push(n)\n        i = json.after_field(b, next)?\n      }\n"
+    "{\n        let next = json.other_field(seen, b, i, k, k_end, depth + 1)?\n        seen = seen.push(i).push(k)\n        i = json.after_field(b, next)?\n      }\n"
   }
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }

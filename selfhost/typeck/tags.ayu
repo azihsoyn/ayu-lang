@@ -561,6 +561,7 @@ fn given_to(x: parser.Expr, n: Int, part: parser.Expr) -> parser.Expr {
       let returns = walked_any(body, fn(e: parser.Expr) -> Bool {
         match e.kind {
           parser.EReturn(_) => true,
+          parser.ETry(_) => true,
           _ => false,
         }
       })

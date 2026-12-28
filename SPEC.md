@@ -5687,9 +5687,53 @@ impl Page {
   text, and only draws. Any parameter of such a type is given one, `row=${fn(u) { ... }}`,
   of as many values as it says, and a part gives one it has on to a part in it as it is,
   `<Search users=${users}>${content}</Search>`. Markup where the part calls a function, a
-  function where it takes markup, and one of another number of values do not compile. What
-  is given is a value, not a place in the page's: a part made of it (`<Row ${u} />`) has
-  nowhere to be put back, and does not compile.
+  function where it takes markup, and one of another number of values do not compile.
+
+  What is given may be shown by a part of its own, with a `key`:
+
+```ayu
+import "std/browser"
+import "std/html"
+
+struct Row derives With { id: Int, name: String, open: Bool }
+
+impl Row {
+  fn view(self) -> html.Html[Row] =
+    <p>
+      <button onclick=${with(open: !open)}>${name}</button>
+      $if open { <b>details of ${name}</b> }
+    </p>
+}
+
+struct Search derives With { word: String }
+
+impl Search {
+  fn view(self, rows: Array[Row], content: fn(Row) -> html.Html[Search]) -> html.Html[Search] =
+    <section>
+      <input aria-label="find" value=${word} oninput=${fn(s: String) { with(word: s) }} />
+      <ul>
+        $for r in rows.filter(fn(r: Row) -> Bool { r.name.contains(self.word) }) key r.id {
+          <li>${content(r)}</li>
+        }
+      </ul>
+    </section>
+}
+
+struct Page derives With { rows: Array[Row], search: Search }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <Search rows=${rows}>${fn(r) { <Row ${r} key=${r.id} /> }}</Search>
+}
+```
+
+  What such a part's events give, and the answers to what it asked, are put back as those
+  of a part in a list's row (below): in the list the page gives beside the function
+  (`rows=${rows}`), in the element with the same key. That list is a field of the page's
+  value, or what `filter` and the like give of one. Without a `key`, without such a list, or
+  with two that hold elements of the type (`rows=${rows} more=${other}`, or one worked out
+  in another way beside it), it does not compile. What is put back is what the part gave,
+  changed: a part that gives an altered copy of an element puts that copy back.
 
   A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
   needs no field in it.

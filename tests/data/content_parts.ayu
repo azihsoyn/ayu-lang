@@ -1,0 +1,152 @@
+import "std/browser"
+import "std/html"
+import "std/http"
+
+// Parts in the function a page gives a part (SPEC §10.4): `Search` finds the
+// rows, and the page shows each by a part of its own, put back by its key.
+
+fn store() -> http.Endpoint[(), Int] = http.get("/save")
+
+struct Search derives With { id: Int, word: String }
+
+impl Search {
+  fn view[T](self, all: Array[T], name: fn(T) -> String, content: fn(T) -> html.Html[Search]) -> html.Html[Search] =
+    <section>
+      <input aria-label="find ${id}" value=${word} oninput=${fn(s: String) { with(word: s) }} />
+      <ul>$for x in all.filter(fn(x: T) -> Bool { name(x).contains(self.word) }) key name(x) { <li>${content(x)}</li> }</ul>
+    </section>
+}
+
+struct Box derives With { open: Bool }
+
+impl Box {
+  fn view(self, content: Array[html.Html[Box]]) -> html.Html[Box] =
+    <div><button onclick=${with(open: !open)}>box</button> $if open { <p>${content}</p> }</div>
+}
+
+struct Count derives With { n: Int }
+
+impl Count {
+  fn view(self, name: String) -> html.Html[Count] = <button onclick=${with(n: n + 1)}>${name} is ${n}</button>
+}
+
+struct Row derives With { id: Int, name: String, open: Bool, count: Count, saved: Int }
+
+impl Row {
+  fn save(self) -> Row with Dom {
+    browser.fetch(store(), (), fn(now: Row, r: Result[Int, http.Error]) -> Row { now.with(saved: now.saved + r.unwrap_or(0)) })
+    self
+  }
+
+  fn pick(self, onpick: fn(String) with Dom) -> Row with Dom {
+    onpick(self.name)
+    self.with(open: true)
+  }
+
+  fn view(self, onpick: fn(String) with Dom) -> html.Html[Row] =
+    <p>
+      <button onclick=${with(open: !open)}>open ${name}</button>
+      $if open { <b>details of ${name}</b> }
+      <button onclick=${pick(onpick)}>pick ${name}</button>
+      <button onclick=${save()}>save ${name}</button> ${saved}
+      <Count ${count} name="count ${name}" />
+    </p>
+}
+
+// Without fields: nothing to put back.
+struct Line {}
+
+impl Line {
+  fn pick(self, onpick: fn() with Dom) -> Line with Dom {
+    onpick()
+    self
+  }
+
+  fn view(self, text: String, onpick: fn() with Dom) -> html.Html[Line] = <i><button onclick=${pick(onpick)}>line ${text}</button></i>
+}
+
+struct Group derives With { id: Int, search: Search, rows: Array[Row] }
+
+struct Page derives With { rows: Array[Row], search: Search, lines: Search, tally: Search, groups: Array[Group], box: Box, count: Count, chosen: String }
+
+fn row(id: Int, name: String) -> Row = Row { id, name, open: false, count: Count { n: 0 }, saved: 0 }
+
+fn name_of(r: Row) -> String = r.name
+
+impl Page {
+  fn new() -> Page =
+    Page {
+      rows: [row(1, "anna"), row(2, "bob"), row(3, "carl")],
+      search: Search { id: 1, word: "" },
+      lines: Search { id: 2, word: "" },
+      tally: Search { id: 3, word: "" },
+      groups: [Group { id: 1, search: Search { id: 4, word: "" }, rows: [row(1, "dora")] }, Group { id: 2, search: Search { id: 5, word: "" }, rows: [row(1, "emil"), row(2, "fay")] }],
+      box: Box { open: true },
+      count: Count { n: 0 },
+      chosen: "",
+    }
+
+  fn view(self) -> html.Html[Page] {
+    let shown = self.rows.filter(fn(r: Row) -> Bool { r.id != 9 })
+    <main>
+      <p>chosen ${chosen}</p>
+      <button onclick=${with(rows: rows.reverse())}>turn</button>
+      <button onclick=${with(rows: rows.take(rows.len() - 1))}>drop</button>
+      <Search ${search} all=${shown} name=${name_of}>
+        ${fn(r) { <Row ${r} key=${r.id} onpick=${fn(s) { with(chosen: s) }} /> }}
+      </Search>
+      <Search ${lines} all=${rows} name=${name_of}>
+        ${fn(r) { <Line text=${r.name} onpick=${with(chosen: "line ${r.name}")} /> }}
+      </Search>
+      <Search ${tally} all=${rows} name=${name_of}>
+        ${fn(r) {
+            if r.id == 2 {
+              return <em>not bob</em>
+            }
+            <Box><Count ${r.count} key=${r.id} name="tally ${r.name}" /> <Count ${count} name="all from ${r.name}" /></Box>
+          }}
+      </Search>
+      <div>
+        $for r in groups key r.id {
+          <Search ${r.search} all=${r.rows} name=${name_of}>
+            ${fn(x) { <Row ${x} key=${x.id} onpick=${fn(s) { with(chosen: s) }} /> }}
+          </Search>
+        }
+      </div>
+    </main>
+  }
+}
+
+fn page() -> browser.Trial[Page] with Dom = browser.trial(Page.new(), Page.view, fn(p, _u) { p }, "/")
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page.new(), Page.view, fn(p, _u) { p })
+
+test "a row's own state is kept by its key, whatever the part finds" with Dom {
+  let t = page().click("open bob").fill("find 1", "carl").click("open carl").fill("find 1", "").click("turn")
+  assert_eq(t.value().rows.map(fn(r: Row) { (r.name, r.open) }), [("carl", true), ("bob", true), ("anna", false)])
+  assert_eq(t.value().search.word, "")
+}
+
+test "a row tells the page, and is itself changed" with Dom {
+  let v = page().click("pick bob").value()
+  assert_eq(v.chosen, "bob")
+  assert_eq(v.rows.map(fn(r: Row) { r.open }), [false, true, false])
+  assert_eq(page().click("line anna").value().chosen, "line anna")
+}
+
+test "an answer comes back to the row that asked, which has moved" with Dom {
+  let t = page().click("save carl").click("turn").fill("find 1", "zz").answer(store(), Ok(5))
+  assert_eq(t.value().rows.map(fn(r: Row) { r.saved }), [5, 0, 0])
+}
+
+test "a part of a row, a part in it, and a part of the page's" with Dom {
+  let t = page().click("count anna is 0").click("tally anna is 1").click("all from carl is 0")
+  assert_eq(t.value().rows.map(fn(r: Row) { r.count.n }), [2, 0, 0])
+  assert_eq(t.value().count.n, 1)
+}
+
+test "in a row of the page's own, by both keys" with Dom {
+  let v = page().click("open emil").click("pick fay").value()
+  assert_eq(v.groups.map(fn(g: Group) { g.rows.map(fn(r: Row) { r.open }) }), [[false], [true, true]])
+  assert_eq((v.chosen, v.rows.any(fn(r: Row) -> Bool { r.open })), ("fay", false))
+}

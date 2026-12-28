@@ -26,6 +26,16 @@ struct Gen {
   drops: Bool
   // The function's body, for what its `let`s are.
   body: parser.Expr
+  // The functions of this page's own around what is read, the nearest first.
+  given: List[WrittenFor]
+}
+
+// A function that a page writes for a part: what the part gives it, what it
+// gives, and all that the part is given.
+struct WrittenFor {
+  params: List[parser.LambdaParam]
+  shown: parser.Expr
+  args: List[parser.Expr]
 }
 
 // A page's expression, read once and written three ways.
@@ -105,6 +115,20 @@ fn with_sites(g: Gen, sites: Int, depth: Int, choices: Int) -> Gen = Gen {
   choices: choices,
   drops: g.drops,
   body: g.body,
+  given: g.given,
+}
+
+fn with_given(g: Gen, given: List[WrittenFor]) -> Gen = Gen {
+  pages: g.pages,
+  names: g.names,
+  slots: g.slots,
+  ret: g.ret,
+  sites: g.sites,
+  depth: g.depth,
+  choices: g.choices,
+  drops: g.drops,
+  body: g.body,
+  given: given,
 }
 
 // A new site, and `g` past it.
@@ -201,7 +225,7 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
       for pair in args.zip(slots) {
         let (a, s) = pair
         if !s {
-          given = given.push(GValue(a))
+          given = given.push(GValue(given_value(now, a, args)))
           continue
         }
         match a.kind {
@@ -210,8 +234,9 @@ fn read_node(g: Gen, e0: parser.Expr, hole: Bool) -> Result[(Gen, Node), String]
             let (x, part) = content_in(body).unwrap_or((body, body))
             let d = now.depth + 1
             now = with_sites(now, now.sites, d, now.choices)
-            let (next, n) = read_content(now, x)?
-            now = next
+            let around = now.given
+            let (next, n) = read_content(with_given(now, Cons(WrittenFor { params: params, shown: x, args: args }, around)), x)?
+            now = with_given(next, around)
             given = given.push(GContent(params, n, d, a.span, part))
           },
           parser.ELambda(params, _, _, body) => {
@@ -248,24 +273,80 @@ fn content_in(e: parser.Expr) -> Option[(parser.Expr, parser.Expr)] = match e.ki
 }
 
 // What is between a part's tags, one element or one text.
-fn read_content(g: Gen, x: parser.Expr) -> Result[(Gen, Node), String] {
-  let nodes = parser.ECall("std/html.nodes", [x].to_list())
+fn read_content(g: Gen, x0: parser.Expr) -> Result[(Gen, Node), String] {
+  let x = called_there(g, plain_of(x0))
+  match x.kind {
+    parser.EMatch(on, arms) => {
+      let (g1, id) = choice_of(g)
+      var now = g1
+      var out: Array[NodeArm] = []
+      for a in arms {
+        let (next, n) = read_content(now, a.body)?
+        now = next
+        out = out.push(NodeArm { pat: a.pat, guard: a.guard, node: n })
+      }
+      return Ok((now, NMatch(on, out.to_list(), x.span, id)))
+    },
+    parser.EIf(c, then, Some(other)) => {
+      let (g1, id) = choice_of(g)
+      let (g2, a) = read_content(g1, at(parser.EBlock(then), x.span))?
+      let (g3, b) = read_content(g2, other)?
+      return Ok((g3, NIf(c, a, b, x.span, id)))
+    },
+    parser.EBlock(b) if b.tail.is_some() && b.stmts.all(is_plain_let) => {
+      let (g1, inner) = read_content(g, b.tail.unwrap_or(x))?
+      return Ok((g1, NLets(b.stmts, inner, x.span)))
+    },
+    _ => {},
+  }
   let part = match x.kind {
     parser.ECtor("std/html.Text", _) => parser.EList([x].to_list()),
     _ if as_markup(x).is_some() => parser.EList([x].to_list()),
-    parser.EBlock(b) => parser.EBlock(b),
-    _ => nodes,
+    _ => parser.ECall("std/html.nodes", [x].to_list()),
   }
   // (One that may be a text or a page is patched by its element, and this
   // has none.)
   let first = fn(g1: Gen) -> Result[(Gen, Node), String] {
-    read_tree(g1, at(parser.ECall("std/html.first_of", [at(nodes, x.span)].to_list()), x.span))
+    let nodes = at(parser.ECall("std/html.nodes", [place_given(x)].to_list()), x.span)
+    read_tree(g1, at(parser.ECall("std/html.first_of", [nodes].to_list()), x.span))
   }
   match read_part(g, at(part, x.span))? {
     (g1, Some(NHole(_, _, false))) => first(g1),
     (g1, None) => first(g1),
     (g1, Some(n)) => Ok((g1, n)),
   }
+}
+
+// What a function called there gives (for its early `return`), as a page's
+// body does.
+fn called_there(g: Gen, x: parser.Expr) -> parser.Expr = match x.kind {
+  parser.EApply(f, Nil) => match f.kind {
+    parser.ELambda(Nil, None, Nil, body) => plain_of(without_returns(body, g.ret)),
+    _ => x,
+  },
+  _ => x,
+}
+
+// `a`, one of `args`, all that a part is given, which takes it as a value: as
+// `drawn`, where it is markup of this page's.
+fn given_value(g: Gen, a: parser.Expr, args: List[parser.Expr]) -> parser.Expr = match a.kind {
+  parser.ELabelled(l, x) => at(parser.ELabelled(l, given_value(g, x, args)), a.span),
+  parser.ELambda(ps, ret, es, body) if is_content(body) => {
+    let own = with_given(g, Cons(WrittenFor { params: ps, shown: body, args: args }, g.given))
+    at(parser.ELambda(ps, ret, es, given_value(own, body, args)), a.span)
+  },
+  parser.ECall("?content", Cons(x, rest)) if !g.given.is_empty() => {
+    let placed = place_given(place_tails(x))
+    if places_part(g, placed) { at(parser.ECall("?content", Cons(drawn(g, placed), rest)), a.span) } else { a }
+  },
+  _ => a,
+}
+
+// `e`, drawn from its value, for code that does not have this page's `let`s
+// and functions around it: where a part placed in it is put back.
+fn drawn(g: Gen, e: parser.Expr) -> parser.Expr {
+  let known = traced(e, g.body)
+  if places_part(g, known) { g.given.fold(known, fn(x: parser.Expr, w: WrittenFor) -> parser.Expr { given_in(x, w.params, w.shown, w.args, g.body, Nil) }) } else { known }
 }
 
 // What is between a part's tags, one after another: the children of an
@@ -307,7 +388,7 @@ fn read_inside(g: Gen, x: parser.Expr) -> Result[(Gen, Node), String] {
             let (after, _) = read_tree(with_sites(now, before, now.depth, now.choices), p)?
             let (last, hole) = site_of(after)
             now = last
-            NHole(hole, traced(p, g.body), false)
+            NHole(hole, drawn(g, p), false)
           },
         })
       }
@@ -367,7 +448,7 @@ fn read_tree(g: Gen, e: parser.Expr) -> Result[(Gen, Node), String] {
     return Err("a function that gives a page, used in a page drawn from its value")
   }
   let (g1, site) = site_of(g)
-  Ok((g1, NTree(site, traced(e, g.body))))
+  Ok((g1, NTree(site, drawn(g, e))))
 }
 
 // `name="text"`, an event and its name, or an attribute worked out. Where it
@@ -511,7 +592,7 @@ fn read_part(g: Gen, p0: parser.Expr) -> Result[(Gen, Option[Node]), String] {
         g
       }
       let (g2, site) = site_of(g1)
-      Ok((g2, Some(NHole(site, traced(x, g.body), text))))
+      Ok((g2, Some(NHole(site, drawn(g, x), text))))
     },
     parser.EMatch(on, arms) => {
       let (g1, id) = choice_of(g)

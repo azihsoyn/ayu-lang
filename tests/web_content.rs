@@ -24,6 +24,10 @@ fn a_trial_reaches_what_is_in_a_part() {
     std::fs::write(&app, include_str!("data/content_given.ayu")).unwrap();
     let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
     assert!(ok && out.contains("3 passed"), "{out}{err}");
+    // (Where a part is made of that.)
+    std::fs::write(&app, include_str!("data/content_parts.ayu")).unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("5 passed"), "{out}{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -360,6 +364,109 @@ fn what_comes_and_goes_in_a_part_is_as_drawn_anew() {
 fn what_a_part_gives_its_content_is_as_drawn_anew() {
     let src = include_str!("data/content_given.ayu");
     as_drawn_anew("given", src, &["--selfhost"]);
+}
+
+/// So do parts made of what a part gives, whose own values are put back in the
+/// page's list: each drawn by code of its own, and among other things in a
+/// page drawn from its value.
+#[test]
+fn a_part_made_of_what_a_part_gives_is_as_drawn_anew() {
+    let src = include_str!("data/content_parts.ayu");
+    as_drawn_anew("parts", src, &["--selfhost"]);
+    let beside = src.replace("<div>\n        $for", "$for");
+    let beside = beside.replace("        }\n      </div>", "        }");
+    assert_ne!(beside, src);
+    as_drawn_anew("parts-beside", &beside, &["--selfhost"]);
+}
+
+/// Such a part says by its key which one it is, and the page by the list it
+/// gives where that is.
+#[test]
+fn a_part_with_no_way_back_from_a_part_does_not_compile() {
+    let dir = dir("given-refused");
+    let app = dir.join("app.ayu");
+    let check = |gives: &str| {
+        let src = format!(
+            r#"import "std/html"
+struct Row derives With {{ id: Int, open: Bool }}
+impl Row {{ fn view(self) -> html.Html[Row] = <button onclick=${{with(open: !open)}}>${{id}}</button> }}
+struct Still {{ id: Int }}
+impl Still {{ fn view[M](self) -> html.Html[M] = <i>${{id}}</i> }}
+struct Each {{}}
+impl Each {{
+  fn view[T](self, all: Array[T], more: Array[T], content: fn(T) -> html.Html[Each]) -> html.Html[Each] =
+    <ul>$for x in all {{ <li>${{content(x)}}</li> }} $for x in more {{ <li>${{content(x)}}</li> }}</ul>
+}}
+struct Group derives With {{ id: Int, rows: Array[Row] }}
+struct Page derives With {{ rows: Array[Row], other: Array[Row], groups: Array[Group] }}
+impl Page {{
+  fn view(self) -> html.Html[Page] {{
+    let shown = self.rows.filter(fn(r: Row) -> Bool {{ r.open }})
+    <main>{gives}</main>
+  }}
+}}
+"#
+        );
+        std::fs::write(&app, src).unwrap();
+        let (ok, _, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        (ok, err)
+    };
+    let row = "${fn(r) { <Row ${r} key=${r.id} /> }}";
+    for fine in [
+        format!("<Each all=${{rows}} more=${{[]}}>{row}</Each>"),
+        // One list, given twice.
+        format!("<Each all=${{shown}} more=${{rows.take(1)}}>{row}</Each>"),
+        format!(
+            "$for g in groups key g.id {{ <Each all=${{g.rows}} more=${{[]}}>{row}</Each> }}"
+        ),
+        "<Each all=${rows} more=${[]}>${fn(r) { if r.open { <p>open</p> } else { <Row ${r} key=${r.id} /> } }}</Each>".into(),
+        "<Each all=${rows} more=${[]}>${fn(r) { let k = r.id\n <p>${k} <Row ${r} key=${r.id} /></p> }}</Each>".into(),
+        // One that gives no next value of its own needs no key.
+        "<Each all=${rows} more=${other}>${fn(r) { <p>${r.id}</p> }}</Each>".into(),
+    ] {
+        let (ok, err) = check(&fine);
+        assert!(ok, "{fine}: {err}");
+    }
+    for (refused, says) in [
+        (
+            "<Each all=${rows} more=${[]}>${fn(r) { <Row ${r} /> }}</Each>".to_string(),
+            "which is put back by its key: write one, as in `<Row ${r} key=${r.id} />`",
+        ),
+        (
+            "<Each all=${rows} more=${[]}>${fn(r) { <Row ${r} key=${1} /> }}</Each>".into(),
+            "a part's `key` is worked out from the part it shows, as in `<Row ${r} key=${r.id} />`",
+        ),
+        (
+            format!("<Each all=${{rows}} more=${{other}}>{row}</Each>"),
+            "may be of `self.rows` or of `self.other`",
+        ),
+        // One in the page's value, and one that is not.
+        (
+            format!("<Each all=${{rows}} more=${{[Row {{ id: 9, open: false }}]}}>{row}</Each>"),
+            "may be of `self.rows` or of another list",
+        ),
+        (
+            format!("<Each all=${{rows}} more=${{if rows.is_empty() {{ rows }} else {{ other }}}}>{row}</Each>"),
+            "may be of `self.rows` or of another list",
+        ),
+        // (What is returned early is the page's; `?` has nothing to give.)
+        (
+            "<Each all=${rows} more=${[]}>${fn(r) { let k = Some(r.id)?\n <p>${k}</p> }}</Each>".into(),
+            "so the function must return an Option",
+        ),
+        (
+            format!("<Each all=${{rows.map(fn(r: Row) -> Row {{ r }})}} more=${{[]}}>{row}</Each>"),
+            "the page does not say where that is put back",
+        ),
+        (
+            "$for r in groups key r.id { <Each all=${r.rows} more=${[]}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }".into(),
+            "`r` is also what the page gives beside this function",
+        ),
+    ] {
+        let (ok, err) = check(&refused);
+        assert!(!ok && err.contains(says), "{refused}: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The page of `src`, built with `other` too where it says something.

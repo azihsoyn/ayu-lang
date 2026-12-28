@@ -780,7 +780,7 @@ fn given_to(x: Expr, n: usize, part: &Expr) -> Expr {
             });
             let mut returns = false;
             (*body).clone().walk_mut(&mut |x| {
-                returns |= matches!(x.kind, ExprKind::Return(_));
+                returns |= matches!(x.kind, ExprKind::Return(_) | ExprKind::Try(_));
             });
             // (What it says it gives, and what it returns early, is of the
             // page's, and the function around it gives the part's.)

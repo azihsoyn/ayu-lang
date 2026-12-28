@@ -414,7 +414,7 @@ fn typed(g: Gen, e: parser.Expr) -> parser.Expr = match e.kind {
 // Whether a part's page is placed in `e`, markup drawn from its value.
 fn places_part(g: Gen, e: parser.Expr) -> Bool = walked_any(e, fn(x: parser.Expr) -> Bool {
   match x.kind {
-    parser.ECall("std/html.nodes", Cons(y, _)) => match y.kind {
+    parser.ECall(n, Cons(y, _)) if n == "std/html.nodes" || n == "?placed" => match y.kind {
       parser.EMethod(_, _, _) => page_call(g, y).is_some(),
       _ => false,
     },
@@ -1307,9 +1307,17 @@ fn said(g: Gen, n: Node, segs: parser.Expr, place: parser.Expr) -> parser.Expr {
     NIf(c, a, b, _, _) => q("if ayu_hole(0) {\nayu_hole(1)\n} else {\nayu_hole(2)\n}", [c, said(g, a, segs, place), said(g, b, segs, place)]),
     NLets(lets, inner, ls) => at(parser.EBlock(parser.Block { stmts: lets, tail: Some(said(g, inner, segs, place)), span: ls }), ls),
     NCall(site, call, args, hole) => {
+      // (Where a part made of what the content is given is put back: as this
+      // page has its `let`s, for its own code has not.)
+      let gives = args.any(fn(a: Given) -> Bool {
+        match a {
+          GContent(params, _, _, _, _) => !params.is_empty(),
+          _ => false,
+        }
+      })
       let given = args.map(fn(a: Given) -> parser.Expr {
         match a {
-          GValue(e) => e,
+          GValue(e) => if gives { saying(e, g.body) } else { e },
           GPage(params, pn, d, ps) => {
             let all = cat(params, [lparam("ayu_segs${d}", Some(strings_type(ps)), ps), lparam("ayu_at${d}", Some(named_type("String", ps)), ps)].to_list())
             lambda_of(all, said(g, pn, var_named("ayu_segs${d}", ps), var_named("ayu_at${d}", ps)), true)
@@ -1487,7 +1495,7 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], kept: Option[(
   let generics = kept_by(f.generics, keep)
   let bounds = kept_by(f.bounds, keep)
   let slot_names = f.params.filter(fn(p: parser.Param) -> Bool { is_slot(p.ty) }).fold(no_names(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, true) })
-  let g0 = Gen { pages: pages, names: names, slots: slot_names, ret: without_params(ret, gone), sites: 0, depth: 0, choices: 0, drops: drops, body: f.body }
+  let g0 = Gen { pages: pages, names: names, slots: slot_names, ret: without_params(ret, gone), sites: 0, depth: 0, choices: 0, drops: drops, body: f.body, given: Nil }
   let (g, node) = read_node(g0, match kept {
     Some((_, k)) => k.tail,
     None => f.body,

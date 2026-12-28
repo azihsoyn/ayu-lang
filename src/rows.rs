@@ -33,30 +33,60 @@ pub(crate) const OF: &str = "?of";
 
 /// `e`, of the function `body`, for code that does not have the `let`s of
 /// `body` as they are written: each list that a `$for` in `e` goes over by a
-/// key says which one holds its elements, where a `let` does.
+/// key, or that a part is given beside a function it gives one's elements to,
+/// says which one holds its elements, where a `let` does.
 pub(crate) fn traced(e: &Expr, body: &Expr) -> Expr {
     let mut e = e.clone();
     e.walk_mut(&mut |x| {
         if let ExprKind::Call(f, xs) = &mut x.kind
             && f == "std/html.each"
             && let [list, each] = xs.as_mut_slice()
-            && let ExprKind::Lambda { body: page, .. } = &each.kind
-            && matches!(&page.kind, ExprKind::Call(k, _) if k == "std/html.keyed")
-            && let Some(all) = source(list, body)
-            && from(list, &Vec::new(), 0).and_then(|l| way(&l)) != way(&all)
+            && gives(each, "std/html.keyed")
         {
-            let span = list.span;
-            *list = Expr {
-                kind: ExprKind::Call(OF.into(), vec![list.clone(), all]),
-                span,
-            };
+            say(list, body);
+        }
+        if let ExprKind::Method(_, _, args) = &mut x.kind
+            && args.iter().any(|a| gives(value(a), crate::tags::CONTENT))
+        {
+            args.iter_mut().for_each(|a| say(a, body));
         }
     });
     e
 }
 
+/// Whether `f` is a function that gives a call of `of`.
+fn gives(f: &Expr, of: &str) -> bool {
+    matches!(&f.kind, ExprKind::Lambda { body, .. }
+        if matches!(&body.kind, ExprKind::Call(n, _) if n == of))
+}
+
+/// What an argument gives, without its label.
+pub(crate) fn value(a: &Expr) -> &Expr {
+    match &a.kind {
+        ExprKind::Labelled(_, x) => x,
+        _ => a,
+    }
+}
+
+/// Has `list`, of the function `body`, say which one holds its elements, where
+/// a `let` of `body` does.
+pub(crate) fn say(list: &mut Expr, body: &Expr) {
+    if let ExprKind::Labelled(_, x) = &mut list.kind {
+        return say(x, body);
+    }
+    if let Some(all) = source(list, body)
+        && from(list, &Vec::new(), 0).and_then(|l| way(&l)) != way(&all)
+    {
+        let span = list.span;
+        *list = Expr {
+            kind: ExprKind::Call(OF.into(), vec![list.clone(), all]),
+            span,
+        };
+    }
+}
+
 /// `self.rows`, as it is written.
-fn way(e: &Expr) -> Option<String> {
+pub(crate) fn way(e: &Expr) -> Option<String> {
     match &e.kind {
         ExprKind::Var(v) => Some(v.clone()),
         ExprKind::Field(x, f) => Some(format!("{}.{f}", way(x)?)),

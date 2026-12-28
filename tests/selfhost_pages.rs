@@ -106,6 +106,7 @@ fn repository_pages() -> Vec<PathBuf> {
         "examples/todo",
         "tests/data/content.ayu",
         "tests/data/content_given.ayu",
+        "tests/data/content_parts.ayu",
         "tests/data/content_several.ayu",
         "tests/data/events.ayu",
         "tests/data/tells.ayu",
@@ -1095,8 +1096,44 @@ impl Page {{
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [] }}, Page.view, fn(p, _u) {{ p }})"#
         )
     });
+    // Parts made of what a part gives, however that is worked out.
+    let parts = [
+        "<Each all=${rows}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each>",
+        "<Each all=${shown}>${fn(r) { <p><Row ${r} key=${r.id} /></p> }}</Each>",
+        "<Each all=${shown}>${fn(r) { if r.id > 1 { <Row ${r} key=${r.id} /> } else { <p>one</p> } }}</Each>",
+        "<Each all=${shown}>${fn(r) { if r.id > 1 { return <Row ${r} key=${r.id} /> }\n <p>one</p> }}</Each>",
+        "<Each all=${shown}>${fn(r) { let k = r.id\n match k { 1 => <Row ${r} key=${r.id} />\n _ => <p>${k}</p> } }}</Each>",
+        "<Each all=${shown}>${fn(r) { match r.id { 1 => { return <Row ${r} key=${r.id} /> }\n _ => {} }\n <Row ${r} key=${r.id} /> }}</Each>",
+        "<Each all=${rows}>${fn(self) { <Row ${self} key=${self.id} /> }}</Each>",
+        "<p>a</p> $for g in groups key g.id { <Each all=${g.rows}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }",
+        "<Each all=${rows}>${fn(r) { <Each all=${rows}>${fn(x) { <p>${x.id} <Row ${r} key=${r.id} /></p> }}</Each> }}</Each>",
+        "<Each all=${rows}>${fn(r) { <Row ${r} /> }}</Each>",
+        "<Each all=${rows.map(fn(r: Row) -> Row { r })}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each>",
+        "$for r in groups key r.id { <Each all=${if r.id > 1 { r.rows } else { rows }}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each> }",
+        "<Each all=${if rows.is_empty() { rows } else { shown }}>${fn(r) { <Row ${r} key=${r.id} /> }}</Each>",
+    ]
+    .map(|markup| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+struct Row derives With {{ id: Int }}
+impl Row {{ fn view(self) -> html.Html[Row] = <button onclick=${{with(id: id + 1)}}>${{id}}</button> }}
+struct Each {{}}
+impl Each {{ fn view(self, all: Array[Row], content: fn(Row) -> html.Html[Each]) -> html.Html[Each] = <ul>$for x in all key x.id {{ <li>${{content(x)}}</li> }}</ul> }}
+struct Group derives With {{ id: Int, rows: Array[Row] }}
+struct Page derives With {{ rows: Array[Row], groups: Array[Group] }}
+impl Page {{
+  fn view(self) -> html.Html[Page] {{
+    let shown = self.rows.filter(fn(r: Row) -> Bool {{ r.id > 1 }})
+    <main>${{shown.len()}} {markup}</main>
+  }}
+}}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [], groups: [] }}, Page.view, fn(p, _u) {{ p }})"#
+        )
+    });
     let cases: Vec<&str> = cases
         .into_iter()
+        .chain(parts.iter().map(|s| &**s))
         .chain(loops.iter().map(|s| &**s))
         .chain(given.iter().map(|s| &**s))
         .collect();

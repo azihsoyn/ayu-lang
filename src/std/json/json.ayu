@@ -2308,6 +2308,13 @@ pub trait FromJson {
     }
     Err(_) => None
   }
+
+  /// `read_json`, given also how to pass over what the type does not have
+  /// (`p`, see `other_field`); with places, `at` and the index after are
+  /// places. `derives` writes it for a struct, and `Array` and `Option` hand
+  /// `p` on; for other types it is `read_json`.
+  fn read_json_in(b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Self]] =
+    if has_places(p) { read_at_place(b, p, at, depth) } else { Self.read_json(b, at, depth) }
 }
 
 /// What `read_json` read, and the index after it.
@@ -2317,13 +2324,27 @@ pub struct Got[T] {
 }
 
 // The JSON text `b` read as a `T`: straight, and else through a `Value`, which
-// gives the error.
-fn read_text[T: FromJson](b: Bytes) -> Result[T, Error] {
-  match T.read_json(b, skip(b, 0), 0) {
+// gives the error. Text (`is_text`, a `String`'s) is read first by its bytes
+// until a field the type does not have holds an object or an array, and then
+// again with stage 1's places, where such a value is passed over fastest.
+fn read_text[T: FromJson](b: Bytes, is_text: Bool) -> Result[T, Error] {
+  let first = if is_text { first_try() } else { Bytes.new() }
+  match T.read_json_in(b, first, skip(b, 0), 0) {
     Some(Got { value: v, next: at }) => if skip(b, at) == b.len() {
       return Ok(v)
     }
     None => {}
+  }
+  if is_text {
+    let p = b.raw_json_places()
+    if p.len() > 4 {
+      match T.read_json_in(b, p, 0, 0) {
+        Some(Got { value: v, next: k }) => if k == p.len() / 4 - 1 {
+          return Ok(v)
+        }
+        None => {}
+      }
+    }
   }
   let v = parse_bytes(b)?
   T.from_json(v)
@@ -2445,9 +2466,9 @@ fn name_at(b: Bytes, from: Int, name: String) -> Bool
 
 /// A field's value as a `T`, given what it is now: `None` if it was read
 /// before (a name twice) or cannot be.
-pub fn field_value[T: FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) -> Option[Got[T]] = match now {
+pub fn field_value[T: FromJson](now: Option[T], b: Bytes, p: Bytes, i: Int, depth: Int) -> Option[Got[T]] = match now {
   Some(_) => None
-  None => T.read_json(b, i, depth)
+  None => T.read_json_in(b, p, i, depth)
 }
 
 /// A field that is not the type's, read to check it and left: the index
@@ -2460,12 +2481,289 @@ pub fn field_value[T: FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) ->
 /// before it only where the bits say it may be one of them, so then
 /// `parse` and `from_json` read the text, and `parse` finds a name in a
 /// table, not among all the others.
-pub fn other_field(seen: Array[Int], maybe: Bool, b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int] {
+///
+/// `p` says how `read` reads: by the bytes when it is empty, and when it is
+/// `first_try()` by the bytes too, but `None` after a value longer than
+/// `near()` bytes, where `read` reads again by stage 1's places (with places,
+/// the derived code calls `other_place` instead).
+pub fn other_field(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int] {
   if end < 0 || seen.len() >= 64 || maybe && named_before(b, seen, i + 1, end) {
     return None
   }
   let after = skip_value(b, at, depth)
-  if after < 0 { None } else { Some(after) }
+  // (A large value is where the places pay: past `near()`, `read` reads
+  // again with them.)
+  if after < 0 || p.len() == 4 && after - at > near() { None } else { Some(after) }
+}
+
+// What the `read_json_in` that `derives` writes reads with when it is given
+// places (`p` longer than `first_try()`): each index is then a place, not a
+// byte, and an object's fields are found by them.
+
+/// `read_json` of a type that has `read_json_in` (what `derives` writes):
+/// the same, by the bytes.
+pub fn read_by_bytes[T: FromJson](b: Bytes, at: Int, depth: Int) -> Option[Got[T]] = T.read_json_in(b, Bytes.new(), at, depth)
+
+/// (Places.) Whether there are places in `p` to read by.
+pub fn has_places(p: Bytes) -> Bool = p.len() > 4
+
+/// (Places.) The place after the `{` of the object at place `k`.
+pub fn place_object(b: Bytes, p: Bytes, k: Int, depth: Int) -> Option[Int] =
+  if depth < max_depth() && byte(b, place_in(p, k)) == 123 { Some(k + 1) } else { None }
+
+/// (Places.) Whether the object ends at place `j`, at once after its `{`.
+pub fn place_empty(b: Bytes, p: Bytes, j: Int) -> Bool = byte(b, place_in(p, j)) == 125
+
+/// (Places.) Where the name at place `j` starts (its opening quote), where a
+/// colon follows it and it has no escape; its closing quote is place `j + 1`.
+pub fn place_key(b: Bytes, p: Bytes, j: Int) -> Option[Int] {
+  let o = place_in(p, j)
+  let w = raw_place(p, j + 1)
+  if byte(b, o) != 34 || w < 0 || w >= 2147483648 || byte(b, place_in(p, j + 2)) != 58 {
+    return None
+  }
+  Some(o)
+}
+
+/// (Places.) Where place `k` is in the text.
+pub fn place_offset(p: Bytes, k: Int) -> Int = place_in(p, k)
+
+/// (Places.) After a field's value, which ends before place `v`: the place
+/// of the next name, or, where the object ends, minus the place after it
+/// minus one.
+pub fn place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int] {
+  let x = byte(b, place_in(p, v))
+  if x == 44 {
+    Some(v + 1)
+  } else if x == 125 {
+    Some(-(v + 2))
+  } else {
+    None
+  }
+}
+
+/// (Places.) `other_field` for a value at place `k`: the place after it.
+pub fn other_place(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, k: Int, depth: Int) -> Option[Int] {
+  if seen.len() >= 64 || maybe && named_before(b, seen, i + 1, end) {
+    return None
+  }
+  let v = places_value_end(b, p, k, depth)
+  if v < 0 { None } else { Some(v) }
+}
+
+// (Places.) `read_json` for the value at place `k`: what it reads, and the
+// place after it. A number, literal or string ends before the next place; an
+// object or array, which `read_json` read some other way, is looked for.
+fn read_at_place[T: FromJson](b: Bytes, p: Bytes, k: Int, depth: Int) -> Option[Got[T]] {
+  let Got { value: v, next: end } = T.read_json(b, place_in(p, k), depth)?
+  let n = place_in(p, k + 1)
+  if n == end || skip(b, end) == n {
+    return Some(Got { value: v, next: k + 1 })
+  }
+  let m = place_in(p, k + 2)
+  if m >= 0 && (m == end || skip(b, end) == m) {
+    return Some(Got { value: v, next: k + 2 })
+  }
+  let s = skip(b, end)
+  let at = if s == b.len() { p.len() / 4 - 1 } else { place_of(p, s) }
+  if at < 0 { None } else { Some(Got { value: v, next: at }) }
+}
+
+/// The places `read` first reads with (see `other_field`).
+pub fn first_try() -> Bytes = Bytes.filled(4, 0)
+
+// Where place `k` of `p` is in the text: the offset stage 1 found, without
+// its bit for a string with a backslash; -1 past the places.
+fn place_in(p: Bytes, k: Int) -> Int =
+  if 0 <= k && k <= p.len() / 4 - 2 { p.raw_word(4 * k).bit_and(2147483647) } else { -1 }
+
+// Place `k` with that bit kept.
+fn raw_place(p: Bytes, k: Int) -> Int =
+  if 0 <= k && k <= p.len() / 4 - 2 { p.raw_word(4 * k).bit_and(4294967295) } else { -1 }
+
+// Which place is at offset `at`: the places are in order, so it is found by
+// halves; -1 if none is.
+fn place_of(p: Bytes, at: Int) -> Int {
+  var lo = 0
+  var hi = p.len() / 4 - 2
+  while lo <= hi {
+    let mid = (lo + hi) / 2
+    let o = place_in(p, mid)
+    if o == at {
+      return mid
+    }
+    if o < at {
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  -1
+}
+
+// The place after the value at place `k`, checked as `element` checks it,
+// with nothing made; -1 where `element` would fail, or where a name has an
+// escape (`read` then asks `parse`). Its UTF-8 is not checked: the text is a
+// `String`'s. A string without a backslash, as stage 1 marks them, needs no
+// more; a number or literal is read where it starts, and stage 1's next place
+// must follow it. An object's names set one bit of 128 each, as in `pass`;
+// only where one is set already are the names before it gathered, once, and
+// compared.
+fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
+  let i = place_in(p, k)
+  let c = byte(b, i)
+  if c == 34 {
+    let w = raw_place(p, k + 1)
+    if w < 0 {
+      return -1
+    }
+    return if w < 2147483648 || pass_string(b, i + 1) == w - 2147483648 + 1 { k + 2 } else { -1 }
+  }
+  if c == 123 || c == 91 {
+    if depth >= max_depth() {
+      return -1
+    }
+    let close = if c == 123 { 125 } else { 93 }
+    var j = k + 1
+    if byte(b, place_in(p, j)) == close {
+      return j + 1
+    }
+    var low = 0
+    var high = 0
+    var kept = false
+    var names: Array[Int] = []
+    while j >= 0 {
+      if c == 123 {
+        let o = place_in(p, j)
+        let w = raw_place(p, j + 1)
+        if byte(b, o) != 34 || w < 0 || w >= 2147483648 {
+          return -1
+        }
+        let h = name_bit(b, o + 1, w)
+        let bit = 1.shift_left(h.bit_and(63))
+        let set = if h < 64 { low } else { high }
+        if set.bit_and(bit) != 0 {
+          if !kept {
+            names = place_names(b, p, k + 1, j)
+            kept = true
+          }
+          if named_before(b, names, o + 1, w) {
+            return -1
+          }
+        }
+        if kept {
+          names = names.push(seen_name(o, w))
+        }
+        if h < 64 {
+          low = low.bit_or(bit)
+        } else {
+          high = high.bit_or(bit)
+        }
+        if byte(b, place_in(p, j + 2)) != 58 {
+          return -1
+        }
+        j = j + 3
+      }
+      let v = places_value_end(b, p, j, depth + 1)
+      if v < 0 {
+        return -1
+      }
+      let x = byte(b, place_in(p, v))
+      if x == close {
+        return v + 1
+      }
+      if x != 44 {
+        return -1
+      }
+      j = v + 1
+    }
+    return -1
+  }
+  let e = atom_end(b, i)
+  if e < 0 {
+    return -1
+  }
+  let n = place_in(p, k + 1)
+  if e == n || skip(b, e) == n || n < 0 && skip(b, e) == b.len() { k + 1 } else { -1 }
+}
+
+// Where the number or literal at `i` ends, checked as `pass` checks it; -1
+// where it is not one. A number of fewer than eight digits and no fraction
+// or exponent, and each literal, is told from one word.
+fn atom_end(b: Bytes, i: Int) -> Int {
+  if i >= 0 && i <= b.len() - 8 {
+    let w = b.raw_word(i)
+    let c = w.bit_and(255)
+    if c >= 49 && c <= 57 {
+      let k = digit_run(w)
+      if k < 8 {
+        let after = w.shift_right_unsigned(8 * k).bit_and(255)
+        if after != 46 && after != 101 && after != 69 {
+          return i + k
+        }
+      }
+    } else if w.bit_and(4294967295) == 1702195828 || w.bit_and(4294967295) == 1819047278 {
+      return i + 4
+    } else if w.bit_and(1099511627775) == 435728179558 {
+      return i + 5
+    }
+  }
+  let c = byte(b, i)
+  if c == 45 || is_digit(c) {
+    return match number(b, i) {
+      Ok(Parsed { value: _, next: e }) => e
+      Err(_) => -1
+    }
+  }
+  let w = element_word(b, i)
+  if w == 0 { -1 } else if w == 2 { i + 5 } else { i + 4 }
+}
+
+// The names of an object's fields from place `from` up to place `to`, each
+// as `seen_name` keeps it. Their values were checked already, so only
+// brackets are counted to pass them.
+fn place_names(b: Bytes, p: Bytes, from: Int, to: Int) -> Array[Int] {
+  var out: Array[Int] = []
+  var j = from
+  while 0 <= j && j < to {
+    out = out.push(seen_name(place_in(p, j), place_in(p, j + 1)))
+    let v = places_pass(b, p, j + 3)
+    if v < 0 {
+      return out
+    }
+    j = v + 1
+  }
+  out
+}
+
+// The place after the value at place `k`, by its brackets alone.
+fn places_pass(b: Bytes, p: Bytes, k: Int) -> Int {
+  let c = byte(b, place_in(p, k))
+  if c == 34 {
+    return k + 2
+  }
+  if c != 123 && c != 91 {
+    return k + 1
+  }
+  var d = 0
+  var j = k
+  while j >= 0 {
+    let x = byte(b, place_in(p, j))
+    if x == 123 || x == 91 {
+      d = d + 1
+    } else if x == 125 || x == 93 {
+      d = d - 1
+      if d == 0 {
+        return j + 1
+      }
+    } else if x == 34 {
+      j = j + 1
+    } else if x == -1 {
+      return -1
+    }
+    j = j + 1
+  }
+  -1
 }
 
 /// One of 64 bits for the name at `i` ending at `end`, as `field_key` found
@@ -2812,7 +3110,7 @@ pub fn held_shape[S, T: FromJson](get: fn(S) -> Option[T]) -> Shape {
 }
 
 /// Reads text as a `T`: `let todos: Array[Todo] = json.read(text)?`.
-pub fn read[T: FromJson](source: String) -> Result[T, Error] = read_text(source.to_bytes())
+pub fn read[T: FromJson](source: String) -> Result[T, Error] = read_text(source.to_bytes(), true)
 
 /// Partial JSON: what of a `T` the first part of its JSON says, as the rest
 /// is still on its way (a model's answer, streamed). Not a `T` with fields
@@ -3012,7 +3310,7 @@ fn trimmed(b: Bytes) -> Bytes {
 }
 
 /// As `read`, for text that is still bytes.
-pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] = read_text(b)
+pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] = read_text(b, false)
 
 /// An error of a `from_json` written by hand, for a value that is JSON of the
 /// right shape and still not a `T`: `return json.error("the end is before the
@@ -3820,35 +4118,63 @@ impl[T: FromJson] FromJson for Array[T] {
     other => expected("an array", other)
   }
 
-  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Array[T]]] {
-    if byte(b, at) != 91 || depth >= max_depth() {
-      return None
-    }
-    var i = skip(b, at + 1)
-    var items: Array[T] = []
-    if byte(b, i) == 93 {
-      return Some(Got { value: items, next: i + 1 })
-    }
-    while true {
-      let Got { value: v, next: at } = T.read_json(b, i, depth + 1)?
-      items = items.push(v)
-      i = skip(b, at)
-      let c = byte(b, i)
-      if c == 93 {
-        return Some(Got { value: items, next: i + 1 })
-      }
-      if c != 44 {
-        return None
-      }
-      i = skip(b, i + 1)
-    }
-    None
-  }
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Array[T]]] = read_items_in(b, Bytes.new(), at, depth)
+
+  fn read_json_in(b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Array[T]]] = read_items_in(b, p, at, depth)
 
   fn shape(of: Option[Array[T]]) -> Shape {
     let item: Option[T] = None
     Items(T.shape(item))
   }
+}
+
+// An array's items read straight from the text (`read_json_in`).
+fn read_items_in[T: FromJson](b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Array[T]]] {
+  if has_places(p) {
+    if byte(b, place_in(p, at)) != 91 || depth >= max_depth() {
+      return None
+    }
+    var j = at + 1
+    var got: Array[T] = []
+    if byte(b, place_in(p, j)) == 93 {
+      return Some(Got { value: got, next: j + 1 })
+    }
+    while j >= 0 {
+      let Got { value: v, next: e } = T.read_json_in(b, p, j, depth + 1)?
+      got = got.push(v)
+      let c = byte(b, place_in(p, e))
+      if c == 93 {
+        return Some(Got { value: got, next: e + 1 })
+      }
+      if c != 44 {
+        return None
+      }
+      j = e + 1
+    }
+    return None
+  }
+  if byte(b, at) != 91 || depth >= max_depth() {
+    return None
+  }
+  var i = skip(b, at + 1)
+  var items: Array[T] = []
+  if byte(b, i) == 93 {
+    return Some(Got { value: items, next: i + 1 })
+  }
+  while true {
+    let Got { value: v, next: at } = T.read_json_in(b, p, i, depth + 1)?
+    items = items.push(v)
+    i = skip(b, at)
+    let c = byte(b, i)
+    if c == 93 {
+      return Some(Got { value: items, next: i + 1 })
+    }
+    if c != 44 {
+      return None
+    }
+    i = skip(b, i + 1)
+  }
+  None
 }
 
 // A `List` is written and read as an `Array` is.
@@ -3913,21 +4239,28 @@ impl[T: FromJson] FromJson for Option[T] {
     }
   }
 
-  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Option[T]]] =
-    if element_word(b, at) == 3 {
-      Some(Got { value: None, next: at + 4 })
-    } else {
-      match T.read_json(b, at, depth) {
-        Some(Got { value: v, next: end }) => Some(Got { value: Some(v), next: end })
-        None => None
-      }
-    }
+  fn read_json(b: Bytes, at: Int, depth: Int) -> Option[Got[Option[T]]] = read_maybe_in(b, Bytes.new(), at, depth)
+
+  fn read_json_in(b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Option[T]]] = read_maybe_in(b, p, at, depth)
 
   fn shape(of: Option[Option[T]]) -> Shape {
     let inner: Option[T] = None
     Maybe(T.shape(inner))
   }
 }
+
+// An `Option` read straight from the text (`read_json_in`).
+fn read_maybe_in[T: FromJson](b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Option[T]]] =
+  if has_places(p) && element_word(b, place_in(p, at)) == 3 {
+    if skip(b, place_in(p, at) + 4) == place_in(p, at + 1) || place_in(p, at + 1) < 0 && skip(b, place_in(p, at) + 4) == b.len() { Some(Got { value: None, next: at + 1 }) } else { None }
+  } else if !has_places(p) && element_word(b, at) == 3 {
+    Some(Got { value: None, next: at + 4 })
+  } else {
+    match T.read_json_in(b, p, at, depth) {
+      Some(Got { value: v, next: end }) => Some(Got { value: Some(v), next: end })
+      None => None
+    }
+  }
 
 // An object with the map's keys as its field names, in their order.
 impl[T: ToJson] ToJson for Map[String, T] {

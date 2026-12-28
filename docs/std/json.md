@@ -461,6 +461,13 @@ pub trait FromJson {
     }
     Err(_) => None
   }
+
+  /// `read_json`, given also how to pass over what the type does not have
+  /// (`p`, see `other_field`); with places, `at` and the index after are
+  /// places. `derives` writes it for a struct, and `Array` and `Option` hand
+  /// `p` on; for other types it is `read_json`.
+  fn read_json_in(b: Bytes, p: Bytes, at: Int, depth: Int) -> Option[Got[Self]] =
+    if has_places(p) { read_at_place(b, p, at, depth) } else { Self.read_json(b, at, depth) }
 }
 ```
 
@@ -781,7 +788,7 @@ bytes compared as they are, or, with an escape, its text.
 ### field_value
 
 ```ayu fragment
-fn json.field_value[T: json.FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) -> Option[json.Got[T]]
+fn json.field_value[T: json.FromJson](now: Option[T], b: Bytes, p: Bytes, i: Int, depth: Int) -> Option[json.Got[T]]
 ```
 
 A field's value as a `T`, given what it is now: `None` if it was read
@@ -790,7 +797,7 @@ before (a name twice) or cannot be.
 ### other_field
 
 ```ayu fragment
-fn json.other_field(seen: Array[Int], maybe: Bool, b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int]
+fn json.other_field(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int]
 ```
 
 A field that is not the type's, read to check it and left: the index
@@ -803,6 +810,87 @@ names: the name is never made into text, and is compared with those
 before it only where the bits say it may be one of them, so then
 `parse` and `from_json` read the text, and `parse` finds a name in a
 table, not among all the others.
+
+`p` says how `read` reads: by the bytes when it is empty, and when it is
+`first_try()` by the bytes too, but `None` after a value longer than
+`near()` bytes, where `read` reads again by stage 1's places (with places,
+the derived code calls `other_place` instead).
+
+### read_by_bytes
+
+```ayu fragment
+fn json.read_by_bytes[T: json.FromJson](b: Bytes, at: Int, depth: Int) -> Option[json.Got[T]]
+```
+
+`read_json` of a type that has `read_json_in` (what `derives` writes):
+the same, by the bytes.
+
+### has_places
+
+```ayu fragment
+fn json.has_places(p: Bytes) -> Bool
+```
+
+(Places.) Whether there are places in `p` to read by.
+
+### place_object
+
+```ayu fragment
+fn json.place_object(b: Bytes, p: Bytes, k: Int, depth: Int) -> Option[Int]
+```
+
+(Places.) The place after the `{` of the object at place `k`.
+
+### place_empty
+
+```ayu fragment
+fn json.place_empty(b: Bytes, p: Bytes, j: Int) -> Bool
+```
+
+(Places.) Whether the object ends at place `j`, at once after its `{`.
+
+### place_key
+
+```ayu fragment
+fn json.place_key(b: Bytes, p: Bytes, j: Int) -> Option[Int]
+```
+
+(Places.) Where the name at place `j` starts (its opening quote), where a
+colon follows it and it has no escape; its closing quote is place `j + 1`.
+
+### place_offset
+
+```ayu fragment
+fn json.place_offset(p: Bytes, k: Int) -> Int
+```
+
+(Places.) Where place `k` is in the text.
+
+### place_after_field
+
+```ayu fragment
+fn json.place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int]
+```
+
+(Places.) After a field's value, which ends before place `v`: the place
+of the next name, or, where the object ends, minus the place after it
+minus one.
+
+### other_place
+
+```ayu fragment
+fn json.other_place(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, k: Int, depth: Int) -> Option[Int]
+```
+
+(Places.) `other_field` for a value at place `k`: the place after it.
+
+### first_try
+
+```ayu fragment
+fn json.first_try() -> Bytes
+```
+
+The places `read` first reads with (see `other_field`).
 
 ### key_bit
 

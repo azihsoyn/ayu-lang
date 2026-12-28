@@ -40,10 +40,23 @@ struct Kept derives Json {
   a: Int
 }
 
+// Read as text too, where it is UTF-8: `read` passes over a skipped object
+// or array by stage 1's places, `read_bytes` by the bytes.
+fn kept_text(b: Bytes) -> Result[Kept, json.Error] = match b.decode_utf8() {
+  Some(s) => json.read(s)
+  None => json.read_bytes(b)
+}
+
+fn all_text(b: Bytes) -> Result[Array[Kept], json.Error] = match b.decode_utf8() {
+  Some(s) => json.read(s)
+  None => json.read_bytes(b)
+}
+
 fn same(name: String, b: Bytes) -> String {
   let parsed = json.parse_bytes(b).is_ok()
   let read: Result[Kept, json.Error] = json.read_bytes(b)
-  if parsed == read.is_ok() { "" } else { "${name}: parse ${parsed}, read ${read.is_ok()}" }
+  let text = kept_text(b).is_ok()
+  if parsed == read.is_ok() && parsed == text { "" } else { "${name}: parse ${parsed}, read ${read.is_ok()}, as text ${text}" }
 }
 
 pub fn main() with Stdio {
@@ -57,17 +70,23 @@ pub fn main() with Stdio {
         let last = ",\"a\":2}]".to_bytes()
         let all: Result[Array[Kept], json.Error] = json.read_bytes(first.concat(text).concat(last))
         let parsed = json.parse_bytes(first.concat(text).concat(last)).is_ok()
-        print(if parsed == all.is_ok() { "" } else { "${c.0} in an array: parse ${parsed}, read ${all.is_ok()}" })
+        let all_t = all_text(first.concat(text).concat(last)).is_ok()
+        print(if parsed == all.is_ok() && parsed == all_t { "" } else { "${c.0} in an array: parse ${parsed}, read ${all.is_ok()}, as text ${all_t}" })
         let far = "{\"x\":[1,\"@PAD@\",".to_bytes()
         let end = "],\"a\":3}".to_bytes()
         let text3 = far.concat(text).concat(end)
         let late: Result[Kept, json.Error] = json.read_bytes(text3)
         let parsed3 = json.parse_bytes(text3).is_ok()
+        let late_t = kept_text(text3)
         let a = match late {
           Ok(k) => k.a
           Err(_) => 3
         }
-        print(if parsed3 == late.is_ok() && a == 3 { "" } else { "${c.0} after 300 bytes: parse ${parsed3}, read ${late.is_ok()}, a ${a}" })
+        let a_t = match late_t {
+          Ok(k) => k.a
+          Err(_) => 3
+        }
+        print(if parsed3 == late.is_ok() && parsed3 == late_t.is_ok() && a == 3 && a_t == 3 { "" } else { "${c.0} after 300 bytes: parse ${parsed3}, read ${late.is_ok()}, as text ${late_t.is_ok()}, a ${a} ${a_t}" })
       }
       Err(_) => print("${c.0}: not base64")
     }
@@ -197,6 +216,101 @@ pub fn main() with Stdio {{
             "false false",
             "true true",
             "true true"
+        ]
+    );
+}
+
+/// What `read` reads by stage 1's places, once a skipped field holds an
+/// object or array, is what `parse` and `from_json` read: nested types,
+/// arrays, `Option`, escapes, numbers of each kind and space anywhere, with
+/// the skipped value first, between the fields, last, or only deep inside.
+#[test]
+fn a_read_by_places_reads_what_parse_reads() {
+    let program = r#"
+import "std/json"
+
+struct Inner derives Json {
+  n: Int
+  s: String
+}
+
+struct Outer derives Json {
+  id: Int
+  name: String
+  ratio: Float
+  ok: Bool
+  tags: Array[String]
+  inner: Inner
+  maybe: Option[Inner]
+  list: Array[Inner]
+}
+
+fn same(text: String) -> String {
+  let read: Result[Outer, json.Error] = json.read(text)
+  let parsed: Result[Outer, json.Error] = match json.parse(text) {
+    Ok(v) => json.from(v)
+    Err(e) => Err(e)
+  }
+  match (read, parsed) {
+    (Ok(a), Ok(b)) => if json.write(a) == json.write(b) { "same" } else { "differ ${json.write(a)} ${json.write(b)}" }
+    (Err(_), Err(_)) => "both refuse"
+    _ => "one refuses"
+  }
+}
+
+pub fn main() with Stdio {
+  let texts = [
+    "{\"x\":{\"q\":[1,2]},\"id\":7,\"name\":\"a\\\"b\\u00e9\",\"ratio\":-1.5e3,\"ok\":true,\"tags\":[\"t\",\"u\"],\"inner\":{\"n\":-3,\"s\":\"\"},\"maybe\":null,\"list\":[]}",
+    " { \"id\" : 1 , \"x\" : [ ] , \"name\" : \"n\" , \"ratio\" : 2 , \"ok\" : false , \"tags\" : [ ] , \"inner\" : { \"n\" : 0 , \"y\" : { } , \"s\" : \"s\" } , \"maybe\" : { \"s\" : \"m\" , \"n\" : 12345678901 } , \"list\" : [ { \"n\" : 1 , \"s\" : \"l\" } ] } ",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":0.25,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[{\"n\":2,\"s\":\"t\",\"deep\":[{\"z\":null}]}],\"last\":{\"a\":[true,false,null,1e2]}}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":{\"a\":1,\"a\":2}}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[01]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[\"\\x\"]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":{}} x",
+    "{\"id\":1,\"id\":2,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":{}}",
+    "{\"x\":{},\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
+    "{\"x\":{},\"\\u0069d\":4,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
+    "{\"x\":{},\"id\":4,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[1],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
+  ]
+  for t in texts {
+    print(same(t))
+  }
+}
+"#;
+    // (Each skipped value made longer than std/json's `near()`, so that
+    // `read` reads the text again by its places.)
+    let pad = "p".repeat(200);
+    let program = program
+        .replace(
+            "\\\"x\\\":{\\\"",
+            &format!("\\\"x\\\":{{\\\"pad\\\":\\\"{pad}\\\",\\\""),
+        )
+        .replace(
+            "\\\"x\\\":{}",
+            &format!("\\\"x\\\":{{\\\"pad\\\":\\\"{pad}\\\"}}"),
+        )
+        .replace("\\\"x\\\":[", &format!("\\\"x\\\":[\\\"{pad}\\\","))
+        .replace("\\\"x\\\" : [ ]", &format!("\\\"x\\\" : [ \\\"{pad}\\\" ]"))
+        .replace(
+            "\\\"last\\\":{",
+            &format!("\\\"last\\\":{{\\\"pad\\\":\\\"{pad}\\\","),
+        );
+    assert_eq!(program.matches(&pad).count(), 11, "each text padded once");
+    let out: Vec<String> = printed(&program).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "same",
+            "same",
+            "same",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "same",
+            "both refuse"
         ]
     );
 }

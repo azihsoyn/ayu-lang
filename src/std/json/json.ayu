@@ -2452,48 +2452,28 @@ pub fn field_value[T: FromJson](now: Option[T], b: Bytes, i: Int, depth: Int) ->
 
 /// A field that is not the type's, read to check it and left: the index
 /// after its value, which is at `at`. Its name is at `i` and ends at `end`,
-/// as `field_key` found it, and `seen` holds the same two indexes of each
-/// name of this object passed over before it. `None` if the name is one of
-/// those (it is there twice, which `parse` refuses), has an escape, or
-/// comes after 64 such names: the name is never made into text, and each is
-/// compared with those before it, so then `parse` and `from_json` read the
-/// text, and `parse` looks a name up in a table, not among all the others.
-pub fn other_field(seen: Array[Int], b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int] {
-  // (`field_key` found both quotes within `b`; said again for the verifier.)
-  if end < 0 || seen.len() >= 128 || i < 0 || end < i || end > b.len() {
+/// as `field_key` found it. `seen` holds each name of this object passed
+/// over before it, as `seen_name` makes it, and `maybe` says whether one of
+/// them has its `key_bit`. `None` if the name is one of those (it is there
+/// twice, which `parse` refuses), has an escape, or comes after 64 such
+/// names: the name is never made into text, and is compared with those
+/// before it only where the bits say it may be one of them, so then
+/// `parse` and `from_json` read the text, and `parse` finds a name in a
+/// table, not among all the others.
+pub fn other_field(seen: Array[Int], maybe: Bool, b: Bytes, i: Int, end: Int, at: Int, depth: Int) -> Option[Int] {
+  if end < 0 || seen.len() >= 64 || maybe && named_before(b, seen, i + 1, end) {
     return None
-  }
-  let n = end - i
-  var j = 0
-  while j + 1 < seen.len()
-    invariant 0 <= j
-  {
-    let from = seen.at(j)
-    let to = seen.at(j + 1)
-    if 0 <= from && from <= to && to <= b.len() && to - from == n && same_run(b, from, i, n) {
-      return None
-    }
-    j = j + 2
   }
   let after = skip_value(b, at, depth)
   if after < 0 { None } else { Some(after) }
 }
 
-// Whether the `n` bytes from `x` are those from `y`.
-fn same_run(b: Bytes, x: Int, y: Int, n: Int) -> Bool
-  requires 0 <= x && 0 <= y && 0 <= n && x <= b.len() - n && y <= b.len() - n
-{
-  var k = 0
-  while k < n
-    invariant 0 <= k
-  {
-    if byte(b, x + k) != byte(b, y + k) {
-      return false
-    }
-    k = k + 1
-  }
-  true
-}
+/// One of 64 bits for the name at `i` ending at `end`, as `field_key` found
+/// it, chosen by its length and bytes (`other_field`).
+pub fn key_bit(b: Bytes, i: Int, end: Int) -> Int = 1.shift_left(name_bit(b, i + 1, end).bit_and(63))
+
+/// The name at `i` ending at `end` as `seen` in `other_field` holds it.
+pub fn seen_name(i: Int, end: Int) -> Int = (i + 1).bit_and(2147483647).shift_left(32).bit_or(end.bit_and(4294967295))
 
 // `pass`, with a large object or array checked by the host: the reader
 // here checks up to `near()` bytes of it, and the host the whole of it, 64

@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "8a37e543c5aa17d9"
+hash = "d4d6eb8a3a770833"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -354,12 +354,23 @@ proved = [
   { fn = "std/json:escaped", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:escaped", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:escaped", kind = "overflow", nth = 4, check = "+" },
+  { fn = "std/json:escaped", kind = "overflow", nth = 5, check = "+" },
   { fn = "std/json:escaped", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:escaped", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:escaped", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:escaped", kind = "overflow", nth = 3, check = "-" },
   { fn = "std/json:escaped", kind = "requires", nth = 0, check = "'raw_append' 0 <= from <= to <= other.len()" },
   { fn = "std/json:escaped", kind = "requires", nth = 1, check = "'raw_append' 0 <= from <= to <= other.len()" },
   { fn = "std/json:escaped", kind = "requires", nth = 0, check = "1 <= start && start <= from && from <= b.len()" },
+  { fn = "std/json:escaped_end", kind = "invariant", nth = 0, check = "from <= i && i <= b.len()" },
+  { fn = "std/json:escaped_end", kind = "invariant", nth = 0, check = "i <= j && j <= end" },
+  { fn = "std/json:escaped_end", kind = "overflow", nth = 0, check = "+" },
+  { fn = "std/json:escaped_end", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/json:escaped_end", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:escaped_end", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:escaped_end", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:escaped_end", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:escaped_end", kind = "requires", nth = 0, check = "0 <= from && from < b.len()" },
   { fn = "std/json:find", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:first_of", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:forms", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
@@ -700,7 +711,6 @@ proved = [
   { fn = "std/json:quoted", kind = "requires", nth = 0, check = "1 <= start && start <= b.len()" },
   { fn = "std/json:quoted_in", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:quoted_in", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/json:quoted_in", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:quoted_in", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:quoted_in", kind = "requires", nth = 0, check = "1 <= start && start <= b.len()" },
   { fn = "std/json:read_iso_duration", kind = "invariant", nth = 0, check = "0 <= frac && frac < scale && 1 <= scale && scale <= 10000000000" },

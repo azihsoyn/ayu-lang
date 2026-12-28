@@ -54,16 +54,19 @@ fn still_right() -> Bool {
 fn broken() -> Array[String] = ["", ",", ":", "x", "\"", "\"\\", "\"\\u12", "\"a\" 1", "1 2", "-", "1e", "tru", "}", "]}", "{\"a\"", "{\"a\":", "{\"a\":1,", "{\"a\":1,\"a\":2}", "[1,", "[1}", "{]"]
 
 test "numeric prefixes keep their tail and count the inner array once" {
-  for text in ["[[1],[2,3],[-1.5,2.5],[1,2,3,4]]", "[[1,true],[1,2,null],[1,2,[3,4],{\"a\":0}]]"] {
+  for text in ["[[],[[]]]", "[[1],[2,3],[-1.5,2.5],[1,2,3,4]]", "[[1,true],[1,2,null],[1,2,[3,4],{\"a\":0}]]"] {
     match json.parse(text) {
       Ok(v) => assert_eq(json.write(v), text)
       Err(_) => assert(false)
     }
   }
-  match json.parse("[[1 , 2 ],[1,2 , 3 ]]") {
-    Ok(v) => assert_eq(json.write(v), "[[1,2],[1,2,3]]")
+  match json.parse("[[1 , 2 ],[1,2 , 3 ],[1, 2],[ 1,2]]") {
+    Ok(v) => assert_eq(json.write(v), "[[1,2],[1,2,3],[1,2],[1,2]]")
     Err(_) => assert(false)
   }
+  assert_eq(why("[[1 2]]"), "1:5: expected ',' or ']'")
+  assert_eq(why("[[1,2"), "1:6: expected ',' or ']'")
+  assert_eq(why("[[1,2\n 3]]"), "2:2: expected ',' or ']'")
   for bad in ["[[1,]]", "[[1,2,]]", "[[1 2]]", "[[1,2 3]]", "[[1,2e]]", "[[1,2", "[[01,2]]", "[[1,02]]"] {
     assert(refused(bad))
     assert(still_right())

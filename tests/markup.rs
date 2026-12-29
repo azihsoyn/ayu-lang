@@ -448,10 +448,22 @@ fn type_errors_point_at_the_markup() {
             "<input oninput=${fn(t: String) -> Int { 1 }} />",
             "4:48: a message of type Int in markup whose messages are ()",
         ),
+        // An event that says nothing more, given a function: at the function,
+        // and not at the content beside it.
+        (
+            "change",
+            "<select onchange=${fn(t: String) { }}>${[<option>a</option>]}</select>",
+            "4:50: onchange takes a value, not a function (fn(String)): for what is chosen or typed, give the function to `oninput`, and for a checkbox, to `ayu:oncheck`",
+        ),
+        (
+            "blur",
+            "<input onblur=${g} />",
+            "4:47: onblur takes a value, not a function (fn(String)): it says only that it happened, so write what the function gives in its place",
+        ),
     ];
     for (name, markup, want) in cases {
         let src = format!(
-            "import \"std/html\"\n\nstruct S {{ a: Int }}\nfn f(s: S) -> html.Html[()] = {markup}\n\npub fn main() {{}}\n"
+            "import \"std/html\"\n\nstruct S {{ a: Int }}\nfn f(s: S) -> html.Html[()] = {markup}\nfn g(t: String) {{ }}\n\npub fn main() {{}}\n"
         );
         let err = error(name, &src);
         assert!(err.contains(want), "{name}: {err}");
@@ -775,7 +787,7 @@ fn what_a_person_cannot_do_is_an_error() {
         (
             "div",
             "<div onkeydown=${html.key(\"Enter\", A)}>a</div>",
-            "4:42: onkeydown on <div> needs a mouse",
+            "4:42: onkeydown on <div> needs a mouse: a keyboard does not reach a <div>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it; to hear a key wherever the focus is on the page, place `${browser.page_key(\"Escape\", op)}` in it",
         ),
         (
             "img",

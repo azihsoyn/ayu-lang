@@ -4892,7 +4892,11 @@ app's value at the start and each time the address changes ("Addresses", below).
   `ayu:oncheck=${f}` is `on_check(f)`, `ayu:onfile=${f}` is `on_file(f)`
   (`<input type="file" ayu:onfile=${f}>`), and `onkeydown=${html.key("Enter", m)}`
   is `on_key("Enter", m)`, the event's name as HTML has it and the key in the value.
-  (`onchange` is not the checkbox's word: on a `<select>` it means the value chosen.)
+  (`onchange` is not the checkbox's word: HTML has it on a `<select>` and a text input too.)
+  What is chosen in a `<select>` is given as what is typed in an input is:
+  `<select oninput=${fn(size) { with(size: size) }}>`. An event that says only that it
+  happened (`onclick`, `onchange`, `onblur`) takes a value, and a function given to one is
+  an error there, which names `oninput` and `ayu:oncheck` for `onchange`.
 - **What a key's or a pointer's event says.** `onkeydown`, `onkeyup`, `onpointerdown`,
   `onpointermove` and `onpointerup` take a function of it, as `oninput` takes one of the
   text:
@@ -5424,7 +5428,8 @@ pub fn main() with Stdio {
   `onkeydown`, `onkeyup`, `onkeypress`) is only on an element a keyboard reaches and a
   screen reader names (`a`, `button`, `input`, `select`, `textarea`, `summary`,
   `option`): `<li onclick=${...}>` is `onclick on <li> needs a mouse: ...; put the event
-  on a <button> (or an <a href>, an <input>) inside it`. An `<img>` has `alt`, which says
+  on a <button> (or an <a href>, an <input>) inside it`, and for a key it names
+  `browser.page_key`, which hears one wherever the focus is. An `<img>` has `alt`, which says
   what it shows, or `alt=""` for one that only decorates. *(later)* A name for every
   input, content rules (a `div` in a `p`), and the rest of §10.8's list.
 - **Markup without events.** Markup whose message type nothing decides (it has no event,
@@ -7686,6 +7691,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0018 | `tuple_case` | a test's `case` that takes a tuple (`case "x" (p: (String, Int))`): the case reads on its own, away from the `each case` that made the value, and `p.0`, `p.1` do not say what they are. Give it a struct, whose fields do (§12.2) | |
   | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn columns(n: Int) -> Int` beside `derives Row`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
   | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
+  | L0021 | `page_lets` | a function of a web app's page that works out all its `let`s again at every change (§10.4, "What a page works out first"), with why: the type of one is not seen, a statement is not a `let` of one name, or a name is given twice | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

@@ -115,7 +115,7 @@ fn is_test(line: String) -> Bool {
 }
 
 pub fn view(b: Bar) -> html.Html[Bar] {
-  let busy = b.running.is_some()
+  let busy: Bool = b.running.is_some()
   <div class="ayu-bar">
     <button type="button" class="ayu-run" title="Run (Ctrl+Enter)" disabled=${busy} onclick=${b.start(Running)}>Run</button>
     $if b.has_tests {

@@ -15,7 +15,7 @@
 
 use crate::ast::{Arm, Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind, Stmt, TypeExpr};
 use crate::error::Span;
-use crate::updates::{VOID, as_markup, escape_html, ex, fill, plain, rebinds};
+use crate::updates::{Redone, VOID, as_markup, escape_html, ex, fill, plain, rebinds};
 use crate::{lexer, parser};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -3329,6 +3329,39 @@ fn tables(mine: &[FnDecl], theirs: &[FnDecl]) -> HashMap<String, Pages> {
     all
 }
 
+/// The functions of a program that is a page (its `main` makes an app) which
+/// work out all their lets again at every change, and why: what `ayu lint`
+/// says of `items`, loaded as for any program (`page_lets`).
+pub(crate) fn lets_redone(items: Vec<Item>) -> Vec<(FnDecl, Redone)> {
+    let named = |n: &str| n.contains(['.', ':']);
+    let (loaded, mut mine): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| match i {
+        Item::Fn(f) => f.prelude || !f.package.is_empty(),
+        Item::Struct(s) => named(&s.name),
+        Item::Enum(e) => named(&e.name),
+        _ => false,
+    });
+    let app = mine.iter_mut().any(|i| match i {
+        Item::Fn(f) => f.name == "main" && find_app(&mut f.body).is_some(),
+        _ => false,
+    });
+    if !app {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in &mine {
+        let Item::Fn(f) = i else { continue };
+        let Some(ret) = f.ret.as_ref().filter(|t| is_page(t) && f.test.is_none()) else {
+            continue;
+        };
+        let mut page = f.clone();
+        page.body = without_returns(&f.body, ret);
+        let mut why = None;
+        crate::updates::keep_lets(&mine, &loaded, &page, "ayu_kept_", &mut why);
+        out.extend(why.map(|w| (page, w)));
+    }
+    out
+}
+
 /// The type of the app's value, the functions written for the program and for
 /// its packages, and what the build says of what they keep.
 type Written = (TypeExpr, Vec<Item>, Vec<Item>, (Vec<String>, Vec<String>));
@@ -3380,7 +3413,12 @@ fn written(items: &[Item], loaded: &[Item], view: &str) -> Res<Written> {
             let prefix = format!("ayu_kept{i}_");
             let mut why = None;
             let lets = crate::updates::keep_lets(items, loaded, f, &prefix, &mut why);
-            said.0.extend(why);
+            said.0.extend(why.map(|w| {
+                format!(
+                    "{}: its lets are worked out whole at every change: {} (line {})",
+                    w.page, w.reason, w.span.line
+                )
+            }));
             lets.map(|lets| Kept { prefix, lets })
         })
         .collect();

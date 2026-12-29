@@ -523,7 +523,22 @@ fn html.on_input[M](make: fn(String) -> M) -> html.Attr[M]
 ```
 
 What the input gives each time its text changes, made from the
-new text.
+new text; of a `<select>`, the value chosen. In markup, `oninput`:
+
+```ayu
+import "std/html"
+
+struct Search derives With { size: String }
+
+impl Search {
+  fn view(self) -> html.Html[Search] =
+    <select aria-label="Size" oninput=${fn(s) { with(size: s) }}>
+      $for s in ["S", "M", "L"] {
+        <option value=${s} selected=${s == size}>${s}</option>
+      }
+    </select>
+}
+```
 
 ### on_check
 

@@ -138,7 +138,22 @@ pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
 /// What the element gives when it is clicked.
 pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
 /// What the input gives each time its text changes, made from the
-/// new text.
+/// new text; of a `<select>`, the value chosen. In markup, `oninput`:
+///
+/// ```ayu
+/// import "std/html"
+///
+/// struct Search derives With { size: String }
+///
+/// impl Search {
+///   fn view(self) -> html.Html[Search] =
+///     <select aria-label="Size" oninput=${fn(s) { with(size: s) }}>
+///       $for s in ["S", "M", "L"] {
+///         <option value=${s} selected=${s == size}>${s}</option>
+///       }
+///     </select>
+/// }
+/// ```
 pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)
 
 /// A checkbox's change: `html.on_check(f)` gives `f(true)` when it is

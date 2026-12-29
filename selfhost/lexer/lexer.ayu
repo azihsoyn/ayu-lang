@@ -1450,7 +1450,11 @@ test "errors" {
 fn mixed_case(word: String) -> Option[String] {
   let b = word.to_bytes()
   if is_upper(b.at(0)) {
-    if word.contains("_") {
+    if word.contains("_") && !b.fold(false, fn(seen: Bool, c: Int) -> Bool { seen || is_lower(c) }) {
+      // `PER_PAGE`, a constant in many languages.
+      let snake = snake_case(word)
+      Some("`${word}` is not a name: a constant is written in snake_case, `${snake}`, and a type or a variant in UpperCamelCase, `${upper_camel_case(snake)}`")
+    } else if word.contains("_") {
       Some("`${word}` is not a name: one that starts with an upper-case letter is written in UpperCamelCase, without `_`: `${upper_camel_case(word)}`")
     } else {
       None

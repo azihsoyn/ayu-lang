@@ -176,6 +176,8 @@ struct Gen {
     /// worked out once for a state and are part of the environment,
     /// `((state, a), b)`, before any loop's element.
     let_types: Option<Vec<String>>,
+    /// The first of the lets whose type is not known.
+    unseen: Option<usize>,
     /// When `view`'s lets follow a list by its changes (see [`IncPlan`]):
     /// the environment's parts after the state, by name and type.
     env_slots: Option<Vec<(String, String)>>,
@@ -239,6 +241,7 @@ impl Gen {
             lets: Vec::new(),
             let_items: Vec::new(),
             let_types: None,
+            unseen: None,
             env_slots: None,
             inc_why: None,
         }
@@ -253,6 +256,9 @@ impl Gen {
                 .as_ref()
                 .and_then(type_text)
                 .or_else(|| g.infer_let(value));
+            if written.is_none() {
+                g.unseen.get_or_insert(g.lets.len());
+            }
             g.let_types = match (g.let_types.take(), written) {
                 (Some(mut ts), Some(t)) => {
                     ts.push(t);
@@ -1890,6 +1896,15 @@ impl Gen {
     }
 }
 
+/// Why a page's function works out all its lets again at every change.
+pub(crate) struct Redone {
+    /// The function, as `` `Page.view` ``.
+    pub page: String,
+    /// The let it is about, or the function.
+    pub span: Span,
+    pub reason: String,
+}
+
 /// The lets of a function of a page of parts, kept from one value to the
 /// next (see [`keep_lets`]).
 pub(crate) struct KeptLets {
@@ -1915,7 +1930,7 @@ pub(crate) fn keep_lets(
     loaded: &[Item],
     f: &FnDecl,
     prefix: &str,
-    why: &mut Option<String>,
+    why: &mut Option<Redone>,
 ) -> Option<KeptLets> {
     const STATE: &str = "ayu_st";
     let [state] = f.params.as_slice() else {
@@ -1941,10 +1956,12 @@ pub(crate) fn keep_lets(
         Some(o) => format!("`{state_type}.{}`", o.method),
         None => format!("`{}`", f.name),
     };
-    let mut not = |reason: String| {
-        *why = Some(format!(
-            "{page}: its lets are worked out whole at every change: {reason}"
-        ));
+    let mut not = |span: Span, reason: String| {
+        *why = Some(Redone {
+            page: page.clone(),
+            span,
+            reason,
+        });
     };
     let mut loops = Vec::new();
     let mut lets: Vec<(String, Option<TypeExpr>, Expr)> = Vec::new();
@@ -1957,12 +1974,15 @@ pub(crate) fn keep_lets(
             ..
         } = st
         else {
-            not("it has a statement that is not a `let` of one name".into());
+            not(
+                f.span,
+                "it has a statement that is not a `let` of one name".into(),
+            );
             return None;
         };
         // (A name given twice would be two of one name in what is kept.)
         if *name == state.name || lets.iter().any(|(n, ..)| n == name) {
-            not(format!("`{name}` names two values in it"));
+            not(value.span, format!("`{name}` names two values in it"));
             return None;
         }
         match loop_as_ops(items, name, value) {
@@ -1987,7 +2007,7 @@ pub(crate) fn keep_lets(
         .chain([&state.name])
         .find(|n| taken(n))
     {
-        not(format!("`{n}` names two values in it"));
+        not(f.span, format!("`{n}` names two values in it"));
         return None;
     }
     let renamed = |e: &mut Expr, from: &str, to: &str| {
@@ -2007,7 +2027,11 @@ pub(crate) fn keep_lets(
     g.read_lets(&lets);
     let types = g.let_types.clone().unwrap_or_default();
     if types.len() != lets.len() {
-        not("the type of one is not seen; write it, as in `let n: Int = ...`".into());
+        let (n, _, value) = &lets[g.unseen.unwrap_or(0)];
+        not(
+            value.span,
+            format!("the type of `{n}` is not seen; write it, as in `let n: Int = ...`"),
+        );
         return None;
     }
     let plan = match g.plan_inc(&tail) {

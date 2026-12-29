@@ -1401,6 +1401,14 @@ fn mixed_case(word: &str) -> Option<String> {
     let first = word.as_bytes()[0];
     if first.is_ascii_uppercase() {
         word.contains('_').then(|| {
+            // `PER_PAGE`, a constant in many languages.
+            if !word.bytes().any(|b| b.is_ascii_lowercase()) {
+                let snake = snake_case(word);
+                return format!(
+                    "`{word}` is not a name: a constant is written in snake_case, `{snake}`, and a type or a variant in UpperCamelCase, `{}`",
+                    upper_camel_case(&snake)
+                );
+            }
             format!(
                 "`{word}` is not a name: one that starts with an upper-case letter is written in UpperCamelCase, without `_`: `{}`",
                 upper_camel_case(word)

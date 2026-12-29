@@ -1044,11 +1044,14 @@ fn works(e: TExpr) -> Bool = match e.kind {
   _ => inside_of(e).any(works),
 }
 
-// Whether an event's attribute, `e`, gives nothing: an `Attr[()]`.
-fn gives_nothing(fx: Fx, st: St, e: TExpr) -> Bool = match settled(st.vars, e.ty) {
-  TyAdt(a, Cons(m, _)) => fx.g.adts.at(a).name == "std/html.Attr" && settled(st.vars, m) == TyUnit,
-  _ => false,
+// What an event's attribute, `e`, gives: the `M` of its `Attr[M]`.
+fn message_of(fx: Fx, st: St, e: TExpr) -> Option[Ty] = match settled(st.vars, e.ty) {
+  TyAdt(a, Cons(m, _)) if fx.g.adts.at(a).name == "std/html.Attr" => Some(settled(st.vars, m)),
+  _ => None,
 }
+
+// Whether an event's attribute, `e`, gives nothing: an `Attr[()]`.
+fn gives_nothing(fx: Fx, st: St, e: TExpr) -> Bool = message_of(fx, st, e) == Some(TyUnit)
 
 // An event's markup, `e`, which is `name(args)`: checked as it is, and, if it
 // calls something that needs `Dom`, or a value that a function works out,
@@ -1056,6 +1059,16 @@ fn gives_nothing(fx: Fx, st: St, e: TExpr) -> Bool = match settled(st.vars, e.ty
 fn event(fx: Fx, st: St, e: parser.Expr, name: String, args: List[parser.Expr], below: Int) -> Result[(St, TExpr), Stop] {
   let s = e.span
   let (after, first, used) = probing(st, depth(st) + below, fn(began: St) -> Result[(St, TExpr), Stop] { expr(fx, began, e) })?
+  match (args, message_of(fx, after, first)) {
+    (Cons(ev, Cons(x, _)), Some(TyFn(ps, r, es))) if name == "std/html.On" => match ev.kind {
+      parser.EStr(event) => {
+        let instead = if event == "change" { "for what is chosen or typed, give the function to `oninput`, and for a checkbox, to `ayu:oncheck`" } else { "it says only that it happened, so write what the function gives in its place" }
+        return wrong(x.span, "on${event} takes a value, not a function (${ty_named(fx, TyFn(ps, r, es))}): ${instead}")
+      },
+      _ => {},
+    },
+    _ => {},
+  }
   // `onclick=${oncancel()}`, which gives nothing: the part stays as it is.
   match (args, page_of(fx, after)) {
     (Cons(ev, Cons(x, _)), Some(page)) if name == "std/html.On" && gives_nothing(fx, after, first) && page != TyUnit => match holders(fx, after, elements_of(fx, after, page), s) {

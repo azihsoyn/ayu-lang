@@ -173,6 +173,56 @@ fn a_name_bound_in_markup_hides_selfs_and_lint_says_so() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Lets that a page works out again at every change are found by the lint, at
+/// the let, and not only once the page is built; a program that is no page
+/// has none.
+#[test]
+fn lets_worked_out_at_every_change_are_found_by_lint() {
+    let dir = dir("lets");
+    let app = dir.join("app.ayu");
+    let lint = |src: &str| {
+        std::fs::write(&app, src).unwrap();
+        let found = ayu::lint::lint(&app).unwrap();
+        found
+            .into_iter()
+            .filter(|f| f.rule.name == "page_lets")
+            .map(|f| format!("{}: {}", f.span.line, f.message))
+            .collect::<Vec<_>>()
+    };
+    let src = r#"import "std/browser"
+import "std/html"
+import "std/url"
+
+struct Page derives With { size: String, n: Int }
+
+impl Page {
+  fn view(self) -> html.Html[Page] {
+    let label: String = "size"
+    let odd = [self.size].map(fn(x: String) -> (String, Int) { (x, self.n) }).fold(0, fn(a: Int, b: (String, Int)) -> Int { a + b.1 })
+    <p>${label} ${odd}</p>
+  }
+}
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page { size: "", n: 0 }, Page.view, fn(p: Page, _: url.Url) -> Page with Dom { p })
+"#;
+    assert_eq!(
+        lint(src),
+        [
+            "10: `Page.view` works out all its lets again at every change of the page: the type of `odd` is not seen; write it, as in `let n: Int = ...`"
+        ]
+    );
+    assert_eq!(lint(&src.replace("let odd =", "let odd: Int =")), [""; 0]);
+    let allowed = src.replace("  fn view(self)", "  @allow(page_lets)\n  fn view(self)");
+    assert_eq!(lint(&allowed), [""; 0]);
+    let main = src.find("pub fn main").unwrap();
+    let no_page = format!(
+        "{}pub fn main() with Stdio {{ print(html.render(Page {{ size: \"\", n: 0 }}.view())) }}\n",
+        &src[..main]
+    );
+    assert_eq!(lint(&no_page), [""; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What does not say which value it shows, or which of two names it means.
 #[test]
 fn what_is_not_clear_does_not_compile() {

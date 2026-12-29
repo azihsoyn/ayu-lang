@@ -643,7 +643,31 @@ fn json_by_places(d: StructDecl, keys: List[String], strict: Bool, t: String) ->
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
   })
-  "    if json.has_places(p) {\n      var j = json.place_object(b, p, at, depth)?\n      if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n${slots.join("")}${others}      while j >= 0 {\n        let o = json.place_key(b, p, j)?\n        let e = json.place_offset(p, j + 1)\n        ${tests.join("")}${rest}      }\n      return Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -j - 1 })\n    }\n"
+  "    if json.has_places(p) {\n      var j = json.place_object(b, p, at, depth)?\n${slots.join("")}${places_in_order(d, keys)}${others}      while j >= 0 {\n        let o = json.place_key(b, p, j)?\n        let e = json.place_offset(p, j + 1)\n        ${tests.join("")}${rest}      }\n      return Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: -j - 1 })\n    }\n"
+}
+
+// `json_in_order` by the places: the fields in order, each name compared
+// where it is expected, and each value straight into a variable; from a name
+// that is not the next one, the loop of `json_by_places` reads on.
+fn places_in_order(d: StructDecl, keys: List[String]) -> String {
+  let empty = "      if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n"
+  if d.fields.len() == 0 || keys.any(fn(k: String) -> Bool { k.contains("\"") || k.contains("\\") || has_control(k) }) {
+    return empty
+  }
+  let made = d.fields.enumerate().map(fn(e: (Int, Field)) -> String { "${e.1.name}: g_${e.0}" })
+  let steps = d.fields.zip(keys).enumerate().map(fn(e: (Int, (Field, String))) -> String {
+    let (m, p) = e
+    let (f, k) = p
+    let at = if m == 0 { "json.place_key_at(b, p, j, \"${k}\")" } else { "json.place_next_key_at(b, p, e_${m - 1}, \"${k}\")" }
+    "      let k_${m} = ${at}\n      if k_${m} >= 0 {\n        let json.Got { value: g_${m}, next: e_${m} } = json.field_value(f_${f.name}, b, p, k_${m}, depth + 1)?\n"
+  })
+  let closes = d.fields.enumerate().map(fn(e: (Int, Field)) -> String {
+    let (m, f) = e
+    let other = if m == 0 { "if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n" } else { "{\n        j = json.place_after_field(b, p, e_${m - 1})?\n      }\n" }
+    "        f_${f.name} = Some(g_${m})\n      } else ${other}"
+  })
+  let last = d.fields.len() - 1
+  "${steps.join("")}        let end = json.place_object_end(b, p, e_${last})\n        if end >= 0 {\n          return Some(json.Got { value: ${d.name} { ${made.join(", ")} }, next: end })\n        }\n        j = json.place_after_field(b, p, e_${last})?\n${closes.reverse().join("")}"
 }
 
 // The part of `read_json` that reads the object as `write_json` writes it:

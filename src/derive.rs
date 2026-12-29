@@ -131,7 +131,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
 /// have by its places (`json.other_place`).
 fn json_by_places(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> String {
     let mut out = String::from(
-        "    if json.has_places(p) {\n      var j = json.place_object(b, p, at, depth)?\n      if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n",
+        "    if json.has_places(p) {\n      var j = json.place_object(b, p, at, depth)?\n",
     );
     for f in &s.fields {
         out += &match written_type(&f.ty, f.span) {
@@ -144,6 +144,7 @@ fn json_by_places(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> St
             ),
         };
     }
+    out += &places_in_order(s, keys);
     if !strict {
         out += "      var seen: Array[Int] = []\n      var heard = 0\n";
     }
@@ -176,6 +177,58 @@ fn json_by_places(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> St
         s.name,
         made.join(", ")
     );
+    out
+}
+
+/// `json_in_order` by the places: the fields in order, each name compared
+/// where it is expected, and each value straight into a variable; from a name
+/// that is not the next one, the loop of `json_by_places` reads on.
+fn places_in_order(s: &StructDecl, keys: &[String]) -> String {
+    let empty = "      if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n";
+    if s.fields.is_empty()
+        || keys
+            .iter()
+            .any(|k| k.bytes().any(|c| c == b'"' || c == b'\\' || c < 0x20))
+    {
+        return String::from(empty);
+    }
+    let made: Vec<String> = s
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(n, f)| format!("{}: g_{n}", f.name))
+        .collect();
+    let mut out = String::new();
+    for (n, (f, k)) in s.fields.iter().zip(keys).enumerate() {
+        let at = if n == 0 {
+            format!("json.place_key_at(b, p, j, \"{k}\")")
+        } else {
+            format!("json.place_next_key_at(b, p, e_{}, \"{k}\")", n - 1)
+        };
+        out += &format!(
+            "      let k_{n} = {at}\n      if k_{n} >= 0 {{\n        let json.Got {{ value: g_{n}, next: e_{n} }} = json.field_value(f_{0}, b, p, k_{n}, depth + 1)?\n",
+            f.name
+        );
+    }
+    let last = s.fields.len() - 1;
+    out += &format!(
+        "        let end = json.place_object_end(b, p, e_{last})\n        if end >= 0 {{\n          return Some(json.Got {{ value: {} {{ {} }}, next: end }})\n        }}\n        j = json.place_after_field(b, p, e_{last})?\n",
+        s.name,
+        made.join(", ")
+    );
+    for (n, f) in s.fields.iter().enumerate().rev() {
+        out += &format!("        f_{} = Some(g_{n})\n", f.name);
+        out += &if n == 0 {
+            String::from(
+                "      } else if json.place_empty(b, p, j) {\n        j = -(j + 2)\n      }\n",
+            )
+        } else {
+            format!(
+                "      }} else {{\n        j = json.place_after_field(b, p, e_{})?\n      }}\n",
+                n - 1
+            )
+        };
+    }
     out
 }
 

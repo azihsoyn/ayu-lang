@@ -877,6 +877,36 @@ fn json.place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int]
 of the next name, or, where the object ends, minus the place after it
 minus one.
 
+### place_key_at
+
+```ayu fragment
+fn json.place_key_at(b: Bytes, p: Bytes, j: Int, name: String) -> Int
+```
+
+(Places.) `key_at` by the places: the place of the value of the field
+at place `j` if its name is `name`, as it is written there without an
+escape, and -1 otherwise.
+
+### place_next_key_at
+
+```ayu fragment
+fn json.place_next_key_at(b: Bytes, p: Bytes, v: Int, name: String) -> Int
+```
+
+(Places.) `next_key_at` by the places: after a field's value, which ends
+before place `v`, the place of the next field's value, if a `,` and the
+name `name` follow, and -1 otherwise.
+
+### place_object_end
+
+```ayu fragment
+fn json.place_object_end(b: Bytes, p: Bytes, v: Int) -> Int
+```
+
+(Places.) `object_end` by the places: after the last field's value, which
+ends before place `v`, the place after the object's `}`, and -1 if it does
+not end there.
+
 ### other_place
 
 ```ayu fragment

@@ -2544,6 +2544,36 @@ pub fn place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int] {
   }
 }
 
+/// (Places.) `key_at` by the places: the place of the value of the field
+/// at place `j` if its name is `name`, as it is written there without an
+/// escape, and -1 otherwise.
+pub fn place_key_at(b: Bytes, p: Bytes, j: Int, name: String) -> Int {
+  if j < 0 || j >= p.len() {
+    return -1
+  }
+  let o = place_in(p, j)
+  let w = raw_place(p, j + 1)
+  let n = name.len()
+  // (`w` keeps the bit of a name with an escape, so such a name is not
+  // `o + n + 1`.)
+  if o < 0 || w != o + n + 1 || w >= b.len() || byte(b, o) != 34 || !name_at(b, o + 1, name) || byte(b, place_in(p, j + 2)) != 58 {
+    return -1
+  }
+  j + 3
+}
+
+/// (Places.) `next_key_at` by the places: after a field's value, which ends
+/// before place `v`, the place of the next field's value, if a `,` and the
+/// name `name` follow, and -1 otherwise.
+pub fn place_next_key_at(b: Bytes, p: Bytes, v: Int, name: String) -> Int =
+  if byte(b, place_in(p, v)) == 44 { place_key_at(b, p, v + 1, name) } else { -1 }
+
+/// (Places.) `object_end` by the places: after the last field's value, which
+/// ends before place `v`, the place after the object's `}`, and -1 if it does
+/// not end there.
+pub fn place_object_end(b: Bytes, p: Bytes, v: Int) -> Int =
+  if byte(b, place_in(p, v)) == 125 { v + 1 } else { -1 }
+
 /// (Places.) `other_field` for a value at place `k`: the place after it.
 pub fn other_place(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, k: Int, depth: Int) -> Option[Int] {
   if seen.len() >= 64 || maybe && named_before(b, seen, i + 1, end) {

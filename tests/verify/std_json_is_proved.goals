@@ -243,6 +243,7 @@ proved: 'raw_word' requires 0 <= index && index + 8 <= len() (std/json:name_at)
 proved: `shift_right_unsigned` shifts by 0 to 63 (std/json:name_at)
 proved: invariant 0 <= j: on entry (std/json:name_at)
 proved: invariant 0 <= j: kept by each pass (std/json:name_at)
+proved: 'std/json:name_at' requires 0 <= from && from <= b.len() - name.len() (std/json.place_key_at)
 proved: 'filled_bytes' requires 0 <= x && x <= 255 (std/json.first_try)
 proved: 'raw_word' requires 0 <= index && index + 8 <= len() (std/json:place_in)
 proved: 'raw_word' requires 0 <= index && index + 8 <= len() (std/json:raw_place)
@@ -465,4 +466,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 615 operation(s) do not overflow
+proved: 623 operation(s) do not overflow

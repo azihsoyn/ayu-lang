@@ -7817,6 +7817,10 @@ impl Ctx<'_> {
     /// module with threads, calls the allocator, and so does a module whose
     /// allocations are counted.
     fn alloc(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32) {
+        self.alloc_cell(s, size, tmp, false);
+    }
+
+    fn alloc_cell(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32, recursive: bool) {
         if self.threaded || self.counted || size > SMALL_MAX as u32 {
             s.i32_const(size as i32).call(self.alloc_index);
             return;
@@ -7840,7 +7844,43 @@ impl Ctx<'_> {
             .i32_store(mem(HDR_RC, 2));
         s.local_get(tmp);
         s.else_();
-        s.i32_const(size as i32).call(self.alloc_index);
+        if recursive && rounded <= PAGED_MAX as u32 && self.bench.is_none() {
+            // The free list is empty. Try the unused tail of the current
+            // page before asking the allocator to switch pages.
+            let slot = (PAGES + rounded / 2) as i32;
+            let stride = (HEADER + rounded) as i32;
+            s.block(BlockType::Result(ValType::I32));
+            s.block(BlockType::Empty);
+            s.i32_const(slot)
+                .i32_load(mem(0, 2))
+                .local_tee(tmp)
+                .i32_eqz()
+                .br_if(0);
+            s.local_get(tmp)
+                .i32_load(mem(PAGE_UNUSED, 2))
+                .local_get(tmp)
+                .i32_const(PAGE - stride)
+                .i32_add()
+                .i32_gt_u()
+                .br_if(0);
+            s.local_get(tmp)
+                .local_get(tmp)
+                .i32_load(mem(PAGE_UNUSED, 2))
+                .local_tee(tmp)
+                .i32_const(stride)
+                .i32_add()
+                .i32_store(mem(PAGE_UNUSED, 2));
+            s.local_get(tmp)
+                .i32_const(rounded as i32)
+                .i32_store(mem(HDR_SIZE, 2));
+            s.local_get(tmp).i32_const(1).i32_store(mem(HDR_RC, 2));
+            s.local_get(tmp).i32_const(HEADER as i32).i32_add().br(1);
+            s.end();
+            s.i32_const(size as i32).call(self.alloc_index);
+            s.end();
+        } else {
+            s.i32_const(size as i32).call(self.alloc_index);
+        }
         s.end();
     }
 
@@ -13686,6 +13726,9 @@ impl Ctx<'_> {
         let size = crate::layout::size(self.types, e.ty, header, parts());
         let at = |i| crate::layout::place(self.types, e.ty, header, parts(), i);
         let t = self.local(*tmp);
+        // Inline the page path only for directly recursive cells. Lists
+        // and trees build many at one site, amortizing the extra code.
+        let recursive = fields.iter().any(|f| f.ty == e.ty);
         let shell = self.shells.get(&(e as *const TExpr)).copied();
         match self.reuse {
             _ if let Some(x) = shell
@@ -13726,7 +13769,7 @@ impl Ctx<'_> {
                 }
                 s.local_get(x).i32_const(0).local_set(x);
                 s.else_();
-                self.alloc(s, size, t);
+                self.alloc_cell(s, size, t, recursive);
                 s.end();
             }
             Some((token, n)) if size == n => {
@@ -13734,12 +13777,12 @@ impl Ctx<'_> {
                 let token = self.local(token);
                 s.local_get(token).i32_eqz();
                 s.if_(BlockType::Result(ValType::I32));
-                self.alloc(s, size, t);
+                self.alloc_cell(s, size, t, recursive);
                 s.else_();
                 s.local_get(token).i32_const(0).local_set(token);
                 s.end();
             }
-            _ => self.alloc(s, size, t),
+            _ => self.alloc_cell(s, size, t, recursive),
         }
         s.local_set(self.local(*tmp));
         if let Some(tag) = tag {

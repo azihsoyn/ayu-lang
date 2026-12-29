@@ -1144,7 +1144,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     };
     // Reference counting (SPEC §9). With threads, counts change atomically.
     let rc_base = str_base + str_count;
-    let rc = Some(RcPlan::new(program, &live, rc_base, threaded)).filter(|r| !r.order.is_empty());
+    let rc = Some(RcPlan::new(program, &live, rc_base, threaded, options.why))
+        .filter(|r| !r.order.is_empty());
     let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
     // Functions that return a `Result` or an `Option` without its cell.
     // Not those something else calls: the host (exports, tests), a thread's
@@ -2784,6 +2785,7 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
         });
     }
     let rc = RcPlan {
+        pairs: Default::default(),
         types,
         order: Vec::new(),
         drops: HashMap::new(),
@@ -9516,7 +9518,19 @@ impl Ctx<'_> {
             }
             ArrayOp::New => {
                 self.expr(s, &args[0]);
-                s.i32_const(shift(info(ty).1)).call(rc.array_alloc_index());
+                if rc.pairs.contains(&info(ty).0) {
+                    // Keep the byte capacity within the allocator's limit.
+                    s.local_tee(self.rc_scratch + 4)
+                        .i64_const(ARR_MAX / 2)
+                        .i64_gt_s()
+                        .if_(BlockType::Empty)
+                        .unreachable()
+                        .end();
+                    s.local_get(self.rc_scratch + 4).i32_const(4);
+                } else {
+                    s.i32_const(shift(info(ty).1));
+                }
+                s.call(rc.array_alloc_index());
                 // A literal: each element written to its slot, then the
                 // length. Two or three instructions an element, so that a
                 // literal of 100,000 is a function the format allows.
@@ -9606,9 +9620,23 @@ impl Ctx<'_> {
                 let (ta, tx) = (self.local(tmps[0]), self.local(tmps[1]));
                 self.expr(s, &args[0]);
                 s.local_set(ta);
-                self.expr(s, &args[1]);
-                if self.vt(t).is_some() {
+                let pair = rc.pairs.contains(&t);
+                // Evaluate both fields before the copy-on-write check. Neither
+                // the grow helper nor the retain loop uses the arithmetic scratch.
+                let value = self.rc_scratch + 4;
+                if pair {
+                    let TExprKind::Alloc { fields, .. } = &args[1].kind else {
+                        unreachable!()
+                    };
+                    self.expr(s, &fields[0]);
                     s.local_set(tx);
+                    self.expr(s, &fields[1]);
+                    s.local_set(value);
+                } else {
+                    self.expr(s, &args[1]);
+                    if self.vt(t).is_some() {
+                        s.local_set(tx);
+                    }
                 }
                 if bytes == Slot::One && t == Types::INT {
                     self.byte_check(s, tx, site);
@@ -9651,17 +9679,35 @@ impl Ctx<'_> {
                         // The copy is of as many elements as the array says.
                         s.local_get(ta).local_get(n).i32_store(mem(ARR_LEN, 2));
                     }
+                    if pair {
+                        self.prepare_pair_copy(s, ta, n);
+                    }
                     s.local_get(ta)
                         .local_get(n)
                         .i32_const(1)
                         .i32_add()
-                        .i32_const(self.elem_kind(t))
-                        .i32_const(shift(bytes))
+                        .i32_const(if pair { 0 } else { self.elem_kind(t) })
+                        .i32_const(if pair { 4 } else { shift(bytes) })
                         .call(rc.array_own_index())
                         .local_set(ta)
                         .end();
                 }
-                if self.vt(t).is_some() {
+                if pair {
+                    let dst = self.rc_scratch;
+                    s.local_get(ta)
+                        .local_get(n)
+                        .i32_const(4)
+                        .i32_shl()
+                        .i32_add()
+                        .local_set(dst);
+                    s.local_get(dst).i32_const(0).i32_store(mem(ARR_SLOTS, 2));
+                    s.local_get(dst)
+                        .local_get(tx)
+                        .i32_store(mem(ARR_SLOTS + 4, 2));
+                    s.local_get(dst)
+                        .local_get(value)
+                        .i64_store(mem(ARR_SLOTS + 8, 3));
+                } else if self.vt(t).is_some() {
                     s.local_get(ta)
                         .local_get(n)
                         .i32_const(shift(bytes))
@@ -10403,6 +10449,67 @@ impl Ctx<'_> {
         s.end();
     }
 
+    /// Before array_own moves or copies inline pairs. The generic helper
+    /// sees raw slots and handles the array's own reference as usual.
+    fn prepare_pair_copy(&self, s: &mut InstructionSink<'_>, ta: u32, n: u32) {
+        // A grow doubles capacity. Refuse a size that would
+        // overflow the byte limit before shifting by four.
+        s.local_get(n)
+            .i32_const((ARR_MAX / 4) as i32)
+            .i32_gt_u()
+            .local_get(n)
+            .local_get(ta)
+            .i32_load(mem(ARR_CAP, 2))
+            .i32_ge_u()
+            .i32_and()
+            .if_(BlockType::Empty)
+            .unreachable()
+            .end();
+        // array_own copies raw slots. A shared array keeps
+        // its fields, so retain both fields for the copy.
+        let index = self.rc_scratch;
+        let rc = self.rc.expect("array ownership");
+        header_of(s, ta);
+        s.i32_load(mem(HDR_RC, 2))
+            .i32_const(1)
+            .i32_gt_s()
+            .if_(BlockType::Empty);
+        s.i32_const(0)
+            .local_set(index)
+            .block(BlockType::Empty)
+            .loop_(BlockType::Empty);
+        s.local_get(index).local_get(n).i32_ge_u().br_if(1);
+        for offset in [BESIDE_TAG, ENUM_HEADER] {
+            s.local_get(ta)
+                .local_get(index)
+                .i32_const(4)
+                .i32_shl()
+                .i32_add();
+            if offset == BESIDE_TAG {
+                s.i32_load(mem(ARR_SLOTS + BESIDE_TAG, 2))
+                    .call(rc.dup_index())
+                    .drop();
+            } else {
+                s.i64_load(mem(ARR_SLOTS + 8, 3)).local_tee(self.word + 2);
+                is_cell(s);
+                s.if_(BlockType::Empty)
+                    .local_get(self.word + 2)
+                    .i32_wrap_i64()
+                    .call(rc.dup_index())
+                    .drop()
+                    .end();
+            }
+        }
+        s.local_get(index)
+            .i32_const(1)
+            .i32_add()
+            .local_set(index)
+            .br(0)
+            .end()
+            .end()
+            .end();
+    }
+
     /// Makes local `ta` an array it owns alone, with room for one more
     /// element if `grow` (see `array_own_function`). The usual case, an
     /// array with a count of 1 and the room, is checked here and needs no
@@ -10493,13 +10600,26 @@ impl Ctx<'_> {
                 if self.bounds_site(e, *site).is_some() {
                     self.array_bounds(s, ta, ti, *site, self.kept_len(&args[0]));
                 }
-                self.array_slot(s, ta, ti, bytes);
-                self.elem_load(s, e.ty, bytes);
+                if self.rc.unwrap().pairs.contains(&e.ty) {
+                    s.local_get(ta)
+                        .local_get(ti)
+                        .i32_wrap_i64()
+                        .i32_const(4)
+                        .i32_shl()
+                        .i32_add()
+                        .i32_const(ARR_SLOTS as i32)
+                        .i32_add();
+                } else {
+                    self.array_slot(s, ta, ti, bytes);
+                    self.elem_load(s, e.ty, bytes);
+                }
             }
             _ => unreachable!("a borrowed variable is assigned a borrowed value"),
         }
     }
 
+    /// An owned read materializes a tuple before releasing the array.
+    /// A borrowed read addresses the tuple body in its slot.
     fn array_get(
         &self,
         s: &mut InstructionSink<'_>,
@@ -10525,10 +10645,39 @@ impl Ctx<'_> {
         if let Some(site) = site {
             self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
         }
-        self.array_slot(s, ta, ti, bytes);
-        self.elem_load(s, ty, bytes);
-        if dup {
-            self.dup(s, ty);
+        if self.rc.unwrap().pairs.contains(&ty) {
+            s.local_get(ta)
+                .local_get(ti)
+                .i32_wrap_i64()
+                .i32_const(4)
+                .i32_shl()
+                .i32_add()
+                .i32_const(ARR_SLOTS as i32)
+                .i32_add();
+            if dup {
+                let dst = self.rc_scratch + 1;
+                s.i64_extend_i32_u().local_set(ti);
+                self.alloc(s, 2 * SLOT, dst);
+                s.local_set(dst);
+                s.local_get(dst).i32_const(0).i32_store(mem(0, 2));
+                let TyKind::Adt(_, xs) = self.types.kind(ty) else {
+                    unreachable!()
+                };
+                for (j, field) in xs.iter().enumerate() {
+                    let offset = if j == 0 { BESIDE_TAG } else { ENUM_HEADER };
+                    s.local_get(dst).local_get(ti).i32_wrap_i64();
+                    self.load(s, *field, offset);
+                    self.dup(s, *field);
+                    self.store(s, *field, offset);
+                }
+                s.local_get(dst);
+            }
+        } else {
+            self.array_slot(s, ta, ti, bytes);
+            self.elem_load(s, ty, bytes);
+            if dup {
+                self.dup(s, ty);
+            }
         }
         if owned {
             s.local_get(ta);
@@ -12210,7 +12359,14 @@ impl Ctx<'_> {
                     .then(|| reserved_in(e, kept))
                     .flatten()
                     .filter(|_| inner.reserved == u32::MAX && counted.is_none());
-                if let Some(r) = reserve {
+                if let Some(r) = reserve.filter(|r| {
+                    let ty = self
+                        .params
+                        .get(r.array as usize)
+                        .copied()
+                        .unwrap_or_else(|| self.locals[r.array as usize - self.params.len()]);
+                    !self.rc.unwrap().pairs.contains(&self.array_info(ty).0)
+                }) {
                     let (a, len, at) = (self.local(r.array), r.len, self.local(r.at));
                     let end = |s: &mut InstructionSink<'_>| {
                         match r.end {
@@ -19365,6 +19521,10 @@ pub(crate) fn owners(types: &Types, f: &TFunc) -> Vec<bool> {
 /// drop function per managed type, and one per closure that drops its
 /// captured values.
 struct RcPlan {
+    /// Tuple element types stored directly in arrays throughout this module.
+    /// Each slot is a Tuple2 body without a reference-count header: tag
+    /// at 0, string at BESIDE_TAG and a tagged word at ENUM_HEADER.
+    pairs: HashSet<Ty>,
     /// A copy of the program's types, to which field types of generic ADTs
     /// may be added.
     types: Types,
@@ -19392,8 +19552,96 @@ struct RcPlan {
     marks: Vec<Ty>,
 }
 
+/// An inline pair can be lent for a field projection or a borrowed pattern. Any operation
+/// requiring the ordinary array layout rules out that element type across
+/// all live functions, including their contracts.
+fn inline_pairs(program: &TProgram, live: &[bool], types: &Types, order: &[Ty]) -> HashSet<Ty> {
+    let mut pairs = HashSet::new();
+    for &ty in order {
+        if let TyKind::Adt(a, xs) = types.kind(ty)
+            && program.adts[*a].name == "Tuple2"
+            && xs.len() == 2
+            && xs[0] == Types::STRING
+            && types.is_word(xs[1])
+        {
+            pairs.insert(ty);
+        }
+    }
+    fn check(
+        e: &TExpr,
+        types: &Types,
+        pairs: &mut HashSet<Ty>,
+        projection: bool,
+        borrowed: &[bool],
+    ) {
+        if pairs.is_empty() {
+            return;
+        }
+        if !projection
+            && matches!(e.kind, TExprKind::Local(i) | TExprKind::Move(i) if borrowed.get(i as usize) == Some(&true))
+        {
+            pairs.remove(&e.ty);
+        }
+        if let TExprKind::ArrayOp(op, args, _) = &e.kind {
+            let arr = if matches!(op, ArrayOp::New) {
+                e.ty
+            } else {
+                args[0].ty
+            };
+            if let TyKind::Adt(a, xs) = types.kind(arr)
+                && *a == ARRAY
+                && pairs.contains(&xs[0])
+            {
+                let ok = match op {
+                    ArrayOp::New => args.len() == 1,
+                    ArrayOp::Len | ArrayOp::Get(_) => true,
+                    ArrayOp::Push(_) => {
+                        matches!(&args[1].kind, TExprKind::Alloc { tag: Some(0), fields, .. } if fields.len() == 2)
+                    }
+                    _ => false,
+                };
+                if !ok {
+                    pairs.remove(&xs[0]);
+                }
+            }
+        }
+        for_each_child_ref(e, &mut |x| {
+            let field = match &e.kind {
+                TExprKind::Load { take: false, .. } => true,
+                TExprKind::Match {
+                    scrut,
+                    local,
+                    arms,
+                    reuse: None,
+                } if std::ptr::eq(x, &**scrut) => {
+                    crate::perceus::borrows_scrutinee(types, scrut, *local, arms, borrowed)
+                        && arms.iter().all(|arm| match arm.pat {
+                            TPat::Bind(i) => borrowed.get(i as usize) == Some(&true),
+                            _ => true,
+                        })
+                }
+                _ => false,
+            };
+            // A callee may retain its argument even if it was lent at the call.
+            if matches!(e.kind, TExprKind::Call(..))
+                && matches!(x.kind, TExprKind::ArrayOp(ArrayOp::Get(_), ..))
+            {
+                pairs.remove(&x.ty);
+            }
+            check(x, types, pairs, field, borrowed)
+        });
+    }
+    for (f, _) in program.funcs.iter().zip(live).filter(|(_, l)| **l) {
+        check(&f.body, types, &mut pairs, false, &f.borrowed);
+        for (_, c) in f.requires.iter().chain(&f.ensures) {
+            check(c, types, &mut pairs, false, &f.borrowed);
+        }
+    }
+    pairs
+}
+
 impl RcPlan {
-    fn new(program: &TProgram, live: &[bool], base: u32, atomic: bool) -> RcPlan {
+    fn new(program: &TProgram, live: &[bool], base: u32, atomic: bool, why: bool) -> RcPlan {
         let mut types = program.types.clone();
         let mut order = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -19537,7 +19785,13 @@ impl RcPlan {
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);
         }
+        let pairs = if why || atomic || !marked.is_empty() {
+            Default::default()
+        } else {
+            inline_pairs(program, live, &types, &order)
+        };
         RcPlan {
+            pairs,
             types,
             order,
             drops,
@@ -19913,10 +20167,25 @@ impl RcPlan {
                         .br_if(1);
                     s.local_get(object)
                         .local_get(kind)
-                        .i32_const(3)
+                        .i32_const(if self.pairs.contains(&args[0]) { 4 } else { 3 })
                         .i32_shl()
                         .i32_add();
-                    if let Some(fields) = self.dropped_inside(program, types, args[0]) {
+                    if self.pairs.contains(&args[0]) {
+                        let TyKind::Adt(_, xs) = types.kind(args[0]) else {
+                            unreachable!()
+                        };
+                        s.local_set(item);
+                        for (j, field) in xs.iter().enumerate() {
+                            s.local_get(item);
+                            self.drop_field(
+                                &mut s,
+                                types,
+                                *field,
+                                ARR_SLOTS + if j == 0 { BESIDE_TAG } else { ENUM_HEADER },
+                                [text, count, counter],
+                            );
+                        }
+                    } else if let Some(fields) = self.dropped_inside(program, types, args[0]) {
                         let scratch = [text, count, counter];
                         self.drop_element_inside(&mut s, types, &fields, [item, page], scratch);
                     } else {

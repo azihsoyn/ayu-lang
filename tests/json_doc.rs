@@ -1,6 +1,6 @@
 //! `json.index` reads what `json.parse` reads and refuses what it refuses,
 //! with the same error, and a `Doc` read at its places gives the tree that
-//! `parse` makes. Its first two passes are not those of `parse` (64 bytes at
+//! `parse` makes. The index and large string parser share two passes (64 bytes at
 //! a time, as simdjson finds a text's structure, then a tape), so each test
 //! is named for a way such parsers have been wrong elsewhere.
 
@@ -574,4 +574,48 @@ bench "compare" {
     let results = run_benches(&wasm, None, "", options).unwrap();
     let r = results[0].now.as_ref().expect("measured");
     assert_eq!((r.objects, r.bytes), (0.0, 0.0), "{r:?}");
+}
+
+#[test]
+fn large_string_parse_matches_recursive_byte_reader() {
+    let lines = disagreements(
+        r#"
+fn check_large(s: String) with Stdio {
+  let expected = match json.parse_bytes(s.to_bytes()) {
+    Ok(v) => json.write(v)
+    Err(e) => "error ${e}"
+  }
+  let actual = match json.parse(s) {
+    Ok(v) => json.write(v)
+    Err(e) => "error ${e}"
+  }
+  if actual != expected { print("parse differs at ${s.len()}") }
+}
+
+pub fn main() with Stdio {
+  for item in ["123456789.12", "\"\"", "{\"key\":true}"] {
+    let prefix = "[" + (item + ",").repeat(11000)
+    for tail in ["null]", "]"] {
+      let large = prefix + tail
+      check_large(large)
+    }
+  }
+  // A field in each sampled region, including across the size threshold.
+  for size in [32767, 32768, 32769] {
+    let start = "[" + "{\"name\":\"abcdefghijklmnopqrstuvwxyzabcdefghij\"},".repeat(660)
+    for end in ["null]", "{\"a\":0,\"a\":1}]", "1.0,]"] {
+      check_large(start + " ".repeat(size - start.len() - end.len()) + end)
+    }
+  }
+  for suffix in ["-0.0", "0.00000000000000001", "900719925474099.3", "99999999999999999.9", "999999999999999999.9", "-2.3e5", "[1,]", "{\"a\":0,\"a\":1}", "[1.0,2.5,3e-2]"] {
+    for size in [32767, 32768, 32769] {
+      let s = " ".repeat(size - suffix.len()) + suffix
+      check_large(s)
+      same(s)
+    }
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
 }

@@ -5301,8 +5301,32 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
     let end = end_of(e)
     var fs: Array[(String, Value)] = Array.with_capacity(count_of(e).min(end - i))
     var j = i + 1
-    while j < end {
-      fs = fs.push((tape_text(b, t, texts, j), value_at(b, t, texts, floats, j + 2)))
+    while j < end && j < t.len() - 1 {
+      let key = t.at(j)
+      let start = key.shift_right(4)
+      let n = t.at(j + 1)
+      let name = if key.bit_and(15) == 6 && 0 <= start && 0 < n && n <= b.len() - start {
+        b.raw_string_range(start, start + n)
+      } else {
+        tape_text(b, t, texts, j)
+      }
+      // Common two-slot values follow the name directly. Consume them
+      // here so the recursive reader and entry_after need not read them again.
+      if j < t.len() - 3 {
+        let v = t.at(j + 2)
+        let tag = v.bit_and(15)
+        if tag == 5 || tag == 10 {
+          fs = fs.push((name, String(tape_text(b, t, texts, j + 2))))
+          j = j + 4
+          continue
+        }
+        if tag == 3 {
+          fs = fs.push((name, Int(t.at(j + 3))))
+          j = j + 4
+          continue
+        }
+      }
+      fs = fs.push((name, value_at(b, t, texts, floats, j + 2)))
       j = entry_after(t, j + 2)
     }
     return Object(fs)

@@ -577,6 +577,23 @@ bench "compare" {
 }
 
 #[test]
+fn two_slot_fields_leave_the_next_name_at_the_right_place() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let fields = ["\"\" : \"\"", "\"a\" : -1", "\"\\u0062\" : \"line\\n\"", "\"日本語\" : \"語\"", "\"n\" : 9223372036854775807"]
+  for field in fields {
+    for next in ["null", "true", "false", "1.25", "[1,2]", "{\"k\":3}"] {
+      same("{" + field + ",\"next\":" + next + ",\"last\":42}")
+    }
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+#[test]
 fn large_string_parse_matches_recursive_byte_reader() {
     let lines = disagreements(
         r#"

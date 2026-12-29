@@ -738,6 +738,38 @@ fn block_type(types: &Types, ty: Ty) -> BlockType {
     }
 }
 
+/// Why a struct was made in new memory where the compiler had planned to
+/// use the memory of a variable's old value (see [`shells_in`]), for
+/// `ayu run --counts`. (The memory a `match` leaves to the allocations of
+/// an arm is not counted: an empty token there may only mean that another
+/// of them took it.)
+#[derive(Clone, Copy)]
+pub(crate) enum Missed {
+    /// Something else still held the old value.
+    Shared = 1,
+    /// The variable was empty: what it held had been given away.
+    Empty = 2,
+}
+
+/// The variable `e` reads a field of, when it is moved there (`move e`, or
+/// `(move e).a`).
+fn moved_root(e: &TExpr) -> Option<u32> {
+    match &e.kind {
+        TExprKind::Move(x) => Some(*x),
+        TExprKind::Load {
+            obj, take: false, ..
+        } => moved_root(obj),
+        _ => None,
+    }
+}
+
+/// Marks where memory was not used again, in a module that counts: `nop`,
+/// a 64-bit constant (which a line's mark never is) and `drop`, which
+/// [`crate::counts`] makes a call to the host.
+fn missed(s: &mut InstructionSink<'_>, why: Missed) {
+    s.nop().i64_const(why as i64).drop();
+}
+
 pub(crate) fn mem(offset: u32, align: u32) -> MemArg {
     MemArg {
         offset: offset as u64,
@@ -1334,6 +1366,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         inline_ret: None,
         len_loops: &no_lens,
         shells: &no_shells,
+        kept: None,
         lens: [(0, 0); LENS_MAX],
         lens_n: 0,
         owned: [0; OWNED_MAX],
@@ -1559,10 +1592,31 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         };
         let reuse_locals = reuse_locals(&f.body);
         let shells = if rc.is_some() && trace.is_none() {
-            shells_in(&f.body, owners, &|x: u32| match f.params.get(x as usize) {
-                Some(t) => *t,
-                None => f.locals[x as usize - f.params.len()],
-            })
+            let found = shells_in(
+                &f.body,
+                owners,
+                &|x: u32| match f.params.get(x as usize) {
+                    Some(t) => *t,
+                    None => f.locals[x as usize - f.params.len()],
+                },
+                tys,
+                &f.borrowed,
+                f.params.len(),
+            );
+            // A struct built of fields of the variable whose memory it
+            // takes has its fields worked out first, into locals of its own.
+            let mut shells = HashMap::new();
+            for (at, x, early) in found {
+                let first = early.map(|fields| {
+                    let first = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+                    for vt in fields {
+                        locals.push((1, vt));
+                    }
+                    first
+                });
+                shells.insert(at, (x, first));
+            }
+            shells
         } else {
             HashMap::new()
         };
@@ -1594,6 +1648,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             refused: &refused,
             len_loops: &len_loops,
             shells: &shells,
+            kept: None,
             why,
             ub,
             ret_unboxed: unboxed[i],
@@ -7724,7 +7779,17 @@ struct Ctx<'a> {
     /// The structs that may be built in the memory of a variable of the same
     /// type that nothing reads again: each `Alloc`'s address, and the
     /// variable (see [`shells_in`]).
-    shells: &'a HashMap<*const TExpr, u32>,
+    /// The structs that may take the memory of a variable (see
+    /// [`shells_in`]): the variable, and, for one built of the variable's
+    /// fields, the first of the locals its fields are worked out into.
+    shells: &'a HashMap<*const TExpr, (u32, Option<u32>)>,
+    /// The variable whose memory the struct being built takes, while its
+    /// fields are worked out (see [`Ctx::cell`]): a field of it read for the
+    /// last time (`e.span`, from `move e`) is taken out of it or lent, and
+    /// the variable stays, so that the check that follows finds it there,
+    /// rather than let go of already. (If it is not used again, it is let
+    /// go of with the function's other variables.)
+    kept: Option<u32>,
     /// The arrays whose lengths are in locals here, inside such loops: the
     /// Wasm local of each, and of its length.
     lens: [(u32, u32); LENS_MAX],
@@ -9145,7 +9210,7 @@ impl Ctx<'_> {
         }
         chain.push(at);
         chain.reverse();
-        let TExprKind::Local(var) = chain[0].kind else {
+        let (TExprKind::Local(var) | TExprKind::Move(var)) = chain[0].kind else {
             unreachable!("a field taken from a variable")
         };
         let var = self.local(var);
@@ -10796,6 +10861,7 @@ impl Ctx<'_> {
     fn lent(&self, e: &TExpr) -> bool {
         match &e.kind {
             TExprKind::Local(_) => true,
+            TExprKind::Move(i) => self.kept == Some(*i),
             TExprKind::Load {
                 obj, take: false, ..
             } => self.managed(e.ty) && self.lent(obj),
@@ -10916,7 +10982,7 @@ impl Ctx<'_> {
     /// Emits `e`, which [`Ctx::lent`] accepts, with no reference taken.
     fn lend(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
-            TExprKind::Local(i) => {
+            TExprKind::Local(i) | TExprKind::Move(i) => {
                 s.local_get(self.local(*i));
             }
             TExprKind::Load { obj, offset, .. } => {
@@ -12299,6 +12365,15 @@ impl Ctx<'_> {
                 offset,
                 take: true,
             } if self.managed(e.ty) => self.take_field(s, obj, self.load_place(obj, *offset), e.ty),
+            // Read for the last time from the variable kept for the struct
+            // being built in its memory: taken out of it, if it is the only
+            // reference on the way (as `take` does), so that what is done
+            // with the field (`w.op.push(op)`) finds it its own.
+            TExprKind::Load { obj, offset, .. }
+                if self.managed(e.ty) && self.kept.is_some() && self.kept == moved_root(obj) =>
+            {
+                self.take_field(s, obj, self.load_place(obj, *offset), e.ty)
+            }
             // A field of an array's element (`xs.at(i).name`): only the field
             // gets a reference. (`ayu why` follows the element's own read.)
             TExprKind::Load { obj, offset, .. } if self.why.is_none() && self.lent_element(obj) => {
@@ -13730,8 +13805,22 @@ impl Ctx<'_> {
         // and trees build many at one site, amortizing the extra code.
         let recursive = fields.iter().any(|f| f.ty == e.ty);
         let shell = self.shells.get(&(e as *const TExpr)).copied();
+        // Of a struct built of the fields of the variable whose memory it
+        // takes: the fields, worked out before the memory is taken.
+        let early = match shell {
+            Some((x, Some(first))) if !open && self.inline_base.is_none() => {
+                let mut inner = *self;
+                inner.kept = Some(x);
+                for (i, f) in fields.iter().enumerate() {
+                    inner.expr(s, f);
+                    s.local_set(first + i as u32);
+                }
+                Some(first)
+            }
+            _ => None,
+        };
         match self.reuse {
-            _ if let Some(x) = shell
+            _ if let Some((x, _)) = shell
                 && self.inline_base.is_none() =>
             {
                 // The memory of a variable of this type that nothing
@@ -13769,6 +13858,13 @@ impl Ctx<'_> {
                 }
                 s.local_get(x).i32_const(0).local_set(x);
                 s.else_();
+                if self.counted {
+                    s.local_get(x).if_(BlockType::Empty);
+                    missed(s, Missed::Shared);
+                    s.else_();
+                    missed(s, Missed::Empty);
+                    s.end();
+                }
                 self.alloc_cell(s, size, t, recursive);
                 s.end();
             }
@@ -13792,7 +13888,9 @@ impl Ctx<'_> {
         }
         for (i, f) in fields.iter().enumerate() {
             s.local_get(self.local(*tmp));
-            if open && i + 1 == fields.len() {
+            if let Some(first) = early {
+                s.local_get(first + i as u32);
+            } else if open && i + 1 == fields.len() {
                 self.empty(s, f.ty);
             } else {
                 self.expr(s, f);
@@ -19426,7 +19524,25 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty, bool)> {
 /// memory is the new struct's, in place of freeing it where the function
 /// returns and allocating again. The first such struct takes it; the
 /// variable is empty after, and the others allocate.
-fn shells_in(body: &TExpr, owners: &[bool], ty: &dyn Fn(u32) -> Ty) -> HashMap<*const TExpr, u32> {
+///
+/// A struct built of the variable's fields, `Mk { out: m.out, i: m.i + n,
+/// ... }`, in the statement that reads the variable last, may take the
+/// variable's memory too, when its fields hold every mention of the
+/// variable there (`perceus::rebuilt_in`), also one in a tuple or a
+/// variant (`(after, Expr { id: e.id, ... })`): its fields are worked
+/// out first, into locals of their own, which each such struct comes with
+/// (the value types of its fields).
+///
+/// In the order the body has them, so that the locals are the same in
+/// every build.
+fn shells_in(
+    body: &TExpr,
+    owners: &[bool],
+    ty: &dyn Fn(u32) -> Ty,
+    types: &Types,
+    borrowed: &[bool],
+    params: usize,
+) -> Vec<(*const TExpr, u32, Option<Vec<ValType>>)> {
     let top: Vec<&TExpr> = match &body.kind {
         TExprKind::Block(head, rest) => head.iter().chain(rest.as_deref()).collect(),
         _ => vec![body],
@@ -19459,20 +19575,79 @@ fn shells_in(body: &TExpr, owners: &[bool], ty: &dyn Fn(u32) -> Ty) -> HashMap<*
         }
         for_each_child_ref(e, &mut |c| allocs(c, out));
     }
-    let mut shells = HashMap::new();
+    let mut shells = Vec::new();
+    let mut taken = HashSet::new();
     for (k, stmt) in top.iter().enumerate() {
+        // A struct in the statement built of a variable read last here:
+        // first, as that variable holds a value until it is built, where
+        // one read last before may have been given away (`f(a)`).
+        for x in 0..owners.len() as u32 {
+            if !owners[x as usize] || last.get(&x) != Some(&k) {
+                continue;
+            }
+            if let Some(whole) = crate::perceus::rebuilt_in(stmt, x, ty(x))
+                && !taken.contains(&(whole as *const TExpr))
+                && !lent_after(whole, stmt, &top[k + 1..], borrowed, params)
+                && let TExprKind::Alloc { fields, .. } = &whole.kind
+                && let Some(vts) = fields
+                    .iter()
+                    .map(|f| val_type(types, f.ty))
+                    .collect::<Option<Vec<ValType>>>()
+            {
+                shells.push((whole as *const TExpr, x, Some(vts)));
+                taken.insert(whole as *const TExpr);
+            }
+        }
         let mut built = Vec::new();
         allocs(stmt, &mut built);
         for a in built {
+            if taken.contains(&(a as *const TExpr)) {
+                continue;
+            }
             let found = (0..owners.len() as u32).find(|&x| {
                 owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
             });
             if let Some(x) = found {
-                shells.insert(a as *const TExpr, x);
+                shells.push((a as *const TExpr, x, None));
+                taken.insert(a as *const TExpr);
             }
         }
     }
     shells
+}
+
+/// Whether a borrowed local other than a parameter is read after `built`,
+/// in `stmt` or in the statements `later`: it may be a part of the variable
+/// whose memory `built` takes, which lets go of what is left in its fields
+/// (`match e.kind { Pair(a, b) => ... }` lends `a` and `b` out of `e`). A
+/// parameter's value is the caller's, which holds it.
+fn lent_after(
+    built: &TExpr,
+    stmt: &TExpr,
+    later: &[&TExpr],
+    borrowed: &[bool],
+    params: usize,
+) -> bool {
+    fn walk(e: &TExpr, built: &TExpr, passed: &mut bool, out: &mut HashSet<u32>) {
+        if std::ptr::eq(e, built) {
+            *passed = true;
+            return;
+        }
+        if *passed
+            && let TExprKind::Local(x) | TExprKind::Move(x) | TExprKind::SetLocal(x, _) = e.kind
+        {
+            out.insert(x);
+        }
+        for_each_child_ref(e, &mut |c| walk(c, built, passed, out));
+    }
+    let mut read = HashSet::new();
+    let mut passed = false;
+    walk(stmt, built, &mut passed, &mut read);
+    for s in later {
+        walk(s, built, &mut passed, &mut read);
+    }
+    read.iter()
+        .any(|&x| x as usize >= params && borrowed.get(x as usize) == Some(&true))
 }
 
 fn len_loops_in(

@@ -329,6 +329,36 @@ fn maybe_child[S](x: Option[Expr], st: S, f: fn(S, Expr) -> S, deep: Bool) -> S 
   None => st,
 }
 
+// Whether there is a struct in `stmt`, a statement of a function's body, that
+// is built of the variable `x` of type `ty` and may take its memory: one of
+// that type with `x` in its fields, after which nothing in the statement
+// mentions `x` (what comes after it on the way to it, as the fields after it of
+// a tuple, says nothing of `x`), and that is not in a loop of the statement,
+// which would build it again. `(after, Expr { id: e.id, kind: kind, ... })` is
+// built of `e`, also in the `match e.kind` that `let (after, kind) = match
+// e.kind { ... }` puts it in (src/perceus.rs, `rebuilt_in`).
+pub fn rebuilt_in(stmt: Expr, x: Int, ty: typeck.Ty) -> Bool = match stmt.kind {
+  EAlloc(_, None, xs) if stmt.ty == ty && xs.any(fn(f: Expr) -> Bool { mentions(f, x) }) => true,
+  EWhile(_, _) => false,
+  ETask("each", _, _) => false,
+  // 0 until the struct is found, 1 after it, and 2 once what comes after it
+  // mentions `x` (an Int, where a tuple of an `Option` would be made for
+  // each expression looked into).
+  _ => children(stmt, 0, fn(now: Int, c: Expr) -> Int {
+    if now == 0 { if rebuilt_in(c, x, ty) { 1 } else { 0 } } else if now == 1 && mentions(c, x) { 2 } else { now }
+  }, false) == 1,
+}
+
+// Whether `e` names the variable `x`.
+fn mentions(e: Expr, x: Int) -> Bool = has(e, fn(y: Expr) -> Bool {
+  match y.kind {
+    ELocal(i) => i == x,
+    EMove(i) => i == x,
+    ESet(i, _) => i == x,
+    _ => false,
+  }
+})
+
 // Whether `f` holds of `e` or anything inside it.
 pub fn has(e: Expr, f: fn(Expr) -> Bool) -> Bool = f(e) || match e.kind {
   ESet(_, x) => has(x, f),

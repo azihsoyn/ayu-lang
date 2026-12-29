@@ -74,11 +74,33 @@ fn match_fields(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.E
       let t = now.len()
       let set = ir.Expr { id: 0, kind: ir.ESet(t, scrut), ty: typeck.TyUnit, span: x.span }
       let read = ir.Expr { id: 0, kind: ir.ELocal(t), ty: scrut.ty, span: scrut.span }
-      let m = with_kind(x, ir.EMatch(read, local, arms, reuse))
+      // The arms read `t` where they read the field again, if none gives
+      // the variable a new value (src/perceus.rs).
+      let v = root_of(scrut)
+      let sets_v = fn(y: ir.Expr) -> Bool { match y.kind { ir.ESet(i, _) => i == v, _ => false } }
+      let set_in = arms.any(fn(a: ir.Arm) -> Bool { ir.has(a.body, sets_v) || a.guard.map(fn(g: ir.Expr) -> Bool { ir.has(g, sets_v) }).unwrap_or(false) })
+      let again = fn(y: ir.Expr) -> ir.Expr { if same_field(y, scrut) { with_kind(y, ir.ELocal(t)) } else { y } }
+      let read_again = fn(y: ir.Expr) -> ir.Expr { if ir.has(y, fn(z: ir.Expr) -> Bool { same_field(z, scrut) }) { inside_out(y, again) } else { y } }
+      let arms_now = if set_in { arms } else { arms.map(fn(a: ir.Arm) -> ir.Arm { ir.Arm { pat: a.pat, guard: a.guard.map(read_again), body: read_again(a.body), restore: a.restore } }) }
+      let m = with_kind(x, ir.EMatch(read, local, arms_now, reuse))
       (now.push(scrut.ty), ir.Expr { id: 0, kind: ir.EBlock(Cons(set, Nil), Some(m)), ty: x.ty, span: x.span })
     },
     _ => (now, x),
   }
+}
+
+// The variable `e`, a field of one (or a field of one, and so on), is of.
+fn root_of(e: ir.Expr) -> Int = match e.kind {
+  ir.ELoad(x, _, _) => root_of(x),
+  ir.ELocal(i) => i,
+  _ => -1,
+}
+
+// Whether `a` and `b` read the same field of the same variable.
+fn same_field(a: ir.Expr, b: ir.Expr) -> Bool = match (a.kind, b.kind) {
+  (ir.ELoad(x, i, false), ir.ELoad(y, j, false)) => i == j && same_field(x, y),
+  (ir.ELocal(x), ir.ELocal(y)) => x == y,
+  _ => false,
 }
 
 // Whether `e` is a field of a variable, or a field of one, and so on.

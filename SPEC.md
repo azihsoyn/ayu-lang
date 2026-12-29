@@ -8382,6 +8382,19 @@ the program's lines, each with what it calls:
   count, are not in it, so the sum is not the memory in use. What the compiler does
   without (a value held in registers, an object used again in place) is not counted: it
   is not asked for.
+- A third table, when there is something in it, has the lines where a struct was made in
+  new memory although the compiler had planned to build it in the memory of a variable's
+  old value (`Expr { id: e.id, kind: k, ty: e.ty }`, of `e`): how many times the old value
+  was shared (something else still held it, as in `match e.kind { ... }` with `e` itself
+  passed on), and how many times it had been given away already. A line high in it says
+  where taking a value apart, rather than keeping it, would save an allocation each time:
+
+  ```text
+  where an old value's memory was not used again, each line by itself:
+          shared     given away
+          40,920              0  main.ayu:12  fn with_kind(e: Expr, kind: Node) -> Expr = Expr { id: e.id, kind: kind, ty: e.ty }
+  ```
+
 - The module counted has a call where a reference is added, so it runs slower than the
   one `ayu run` runs. `--counts` is refused with `--sample`, `--trace`, `--profile` and
   `--record`.

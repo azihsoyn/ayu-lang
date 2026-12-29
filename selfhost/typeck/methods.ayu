@@ -69,6 +69,9 @@ fn array_operation(name: String, t: Ty, elem: Ty) -> Option[Operation] = match n
   "at" => op("ArrayGet", one(TyInt), elem, two(t, TyInt)),
   // What `for` reads an element with.
   "?get" => op("ArrayGet?", one(TyInt), elem, two(t, TyInt)),
+  // The prelude's `raw_take`: read as `?get`, the element taken out of an
+  // array the function owns alone (src/typeck.rs, `ArrayOp::Take`).
+  "?take" => op("ArrayTake", one(TyInt), elem, two(t, TyInt)),
   "set" => op("ArraySet", two(TyInt, elem), t, Cons(t, two(TyInt, elem))),
   "push" => op("ArrayPush", one(elem), t, two(t, elem)),
   "pop" => op("ArrayPop", Nil, t, one(t)),

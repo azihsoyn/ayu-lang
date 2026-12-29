@@ -1075,9 +1075,10 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             }
         }
         // So can an array that `set`, `push` or `pop` is given, or bytes
-        // to add to.
+        // to add to, or one an element is taken out of.
         TExprKind::ArrayOp(
             op @ (ArrayOp::Set(_)
+            | ArrayOp::Take
             | ArrayOp::Push(_)
             | ArrayOp::Pop
             | ArrayOp::Append(_)

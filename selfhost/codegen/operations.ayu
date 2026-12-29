@@ -52,6 +52,21 @@ fn element_at(cx: Cx, c: wasm.Code, e: ir.Expr, own: Bool) -> wasm.Code = match 
   _ => c.unreachable(),
 }
 
+// The variable an element is taken out of, as src/codegen.rs's `array_take`
+// does: one of this function's own, not borrowed, whose elements are each one
+// object in a slot of its own.
+fn take_source(cx: Cx, a: ir.Expr) -> Option[Int] {
+  let (t, size) = elements(a.ty)
+  if !ir.managed(t) || ir.is_word(cx.w.drops.words, t) || size != 3 {
+    return None
+  }
+  match a.kind {
+    ir.ELocal(v) if !marked(cx.borrowed, v) => Some(v),
+    ir.EMove(v) if !marked(cx.borrowed, v) => Some(v),
+    _ => None,
+  }
+}
+
 // How `ayu.array_own` copies the elements: a reference more for each, or not
 // (2 where they are words, which may hold numbers).
 fn counted(cx: Cx, t: typeck.Ty) -> Int = if !ir.managed(t) { 0 } else if ir.is_word(cx.w.drops.words, t) { 2 } else { 1 }
@@ -79,6 +94,22 @@ fn byte_check(cx: Cx, c: wasm.Code, e: ir.Expr, tx: Int, t: typeck.Ty, size: Int
 fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: List[ir.Expr]) -> wasm.Code = match (name, xs) {
   _ if name == ir.unreachable_op => c.unreachable(),
   ("ArrayGet", _) => element_at(cx, c, e, true),
+  ("ArrayTake", Cons(a, Cons(i, _))) => match take_source(cx, a) {
+    Some(v) => {
+      let (t, size) = elements(a.ty)
+      let (ta, ti) = (tmps.at(0), tmps.at(1))
+      let now = bounds(cx, put(cx, expr(cx, put(cx, fetch(cx, c, v), ta), i), ti), e, ta, ti)
+      let one = alone(cx, fetch(cx, now, ta)).if_(wasm.OneValue(wasm.type_i32()))
+      let out = element_load(cx.w.drops.words, slot_of(cx, one, ta, ti, size), t, size)
+      let left = element_store(cx.w.drops.words, empty(cx, slot_of(cx, out, ta, ti, size), t), t, size, 0)
+      let shared = dup(cx, element_load(cx.w.drops.words, slot_of(cx, left.else_(), ta, ti, size), t, size), t).end()
+      match a.kind {
+        ir.EMove(_) => drop_value(cx, fetch(cx, shared, ta), a.ty),
+        _ => shared,
+      }
+    },
+    None => element_at(cx, c, e, true),
+  },
   ("ArrayLen", Cons(a, _)) if kept_len(cx, a).is_some() => c.local_get(kept_len(cx, a).unwrap_or(0)).i64_extend_i32_u(),
   ("ArrayLen", Cons(a, _)) => looking(cx, c, a, fn(now: wasm.Code) -> wasm.Code { now.i32_load(arr_len).i64_extend_i32_u() }),
   ("ArrayNew", Cons(n, Nil)) if is_zero(n) => c.i32_const(cx.w.statics.empty.get_or(0, 0)),
@@ -426,4 +457,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "ArrayJsonUnescape", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayTake", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "ArrayJsonUnescape", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

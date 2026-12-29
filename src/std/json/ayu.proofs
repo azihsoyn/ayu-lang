@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "4dfbd482287fffdc"
+hash = "4af7cacaf12b1287"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -1056,13 +1056,27 @@ proved = [
   { fn = "std/json:value_at", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/json:value_at", kind = "overflow", nth = 4, check = "+" },
   { fn = "std/json:value_at", kind = "overflow", nth = 5, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 6, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 7, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 8, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 10, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 11, check = "+" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 12, check = "+" },
   { fn = "std/json:value_at", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:value_at", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:value_at", kind = "overflow", nth = 2, check = "-" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 3, check = "-" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 4, check = "-" },
+  { fn = "std/json:value_at", kind = "overflow", nth = 5, check = "-" },
   { fn = "std/json:value_at", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:value_at", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:value_at", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/json:value_at", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:value_at", kind = "requires", nth = 4, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:value_at", kind = "requires", nth = 5, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:value_at", kind = "requires", nth = 6, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:value_at", kind = "requires", nth = 7, check = "'at' 0 <= index < len()" },
   { fn = "std/json:whole_chars", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:whole_chars", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:with_last", kind = "overflow", nth = 0, check = "*" },

@@ -7478,6 +7478,11 @@ fn free_listed(s: &mut InstructionSink<'_>, paged: bool, object: u32, list: u32,
         s.local_get(page).local_set(list);
     }
     s.end();
+    push_free_list(s, object, list);
+}
+
+/// Link the object through its first word, keeping the previous head.
+fn push_free_list(s: &mut InstructionSink<'_>, object: u32, list: u32) {
     s.local_get(object)
         .local_get(list)
         .i32_load(mem(0, 2))
@@ -7891,7 +7896,7 @@ impl Ctx<'_> {
         self.alloc_cell(s, size, tmp, false);
     }
 
-    fn alloc_cell(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32, recursive: bool) {
+    fn alloc_cell(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32, inline_page: bool) {
         if self.threaded || self.counted || size > SMALL_MAX as u32 {
             s.i32_const(size as i32).call(self.alloc_index);
             return;
@@ -7915,7 +7920,7 @@ impl Ctx<'_> {
             .i32_store(mem(HDR_RC, 2));
         s.local_get(tmp);
         s.else_();
-        if recursive && rounded <= PAGED_MAX as u32 && self.bench.is_none() {
+        if inline_page && rounded <= PAGED_MAX as u32 && self.bench.is_none() {
             // The free list is empty. Try the unused tail of the current
             // page before asking the allocator to switch pages.
             let slot = (PAGES + rounded / 2) as i32;
@@ -10442,7 +10447,10 @@ impl Ctx<'_> {
             .i64_extend_i32_u();
         s.i64_le_u().i32_and().if_(BlockType::Empty);
         {
-            self.alloc(s, STR_BYTES + 16, text);
+            // A parser can keep many short strings alive at once. When the
+            // free list is empty, take the next slot in the current page
+            // just as we do for recursive data constructors.
+            self.alloc_cell(s, STR_BYTES + 16, text, true);
             new(s);
             s.local_get(text);
             source(s);
@@ -20139,7 +20147,29 @@ impl RcPlan {
             .i32_const(1)
             .i32_eq()
             .if_(BlockType::Empty);
+        // A sole reference to a short string can go straight onto its
+        // page's free list when the page already has a target.
+        if !self.wipes() {
+            // As in free_listed, ignore the page target for large objects.
+            // The count local now holds the address of the free list.
+            header_of(s, text);
+            s.i32_load(mem(HDR_SIZE, 2)).i32_const(PAGED_MAX).i32_le_u();
+            s.local_get(text)
+                .i32_const(-PAGE)
+                .i32_and()
+                .i32_load(mem(PAGE_TARGET, 2))
+                .local_tee(count)
+                .i32_const(0)
+                .i32_ne()
+                .i32_and()
+                .if_(BlockType::Empty);
+            push_free_list(s, text, count);
+            s.else_();
+        }
         s.local_get(text).call(self.drops[&ty]);
+        if !self.wipes() {
+            s.end();
+        }
         s.else_();
         s.local_get(count)
             .i32_const(1)

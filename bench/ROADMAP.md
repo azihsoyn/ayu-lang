@@ -21,22 +21,22 @@ Where the rows stand (Rust with mimalloc, link-time optimization and one codegen
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `arrays` | 3.8 ms | 4.7 ms | 1.2x faster |
-| `strings` | 2.7 ms | 2.5 ms | 1.0x slower |
-| `csvcheck` | 11.6 ms | 10.9 ms | 1.1x slower |
-| `trees` | 70.1 ms | 65.8 ms | 1.1x slower |
-| `collatz` | 120.4 ms | 94.3 ms | 1.3x slower |
+| `arrays` | 3.9 ms | 5.1 ms | 1.3x faster |
+| `lists` | 14.8 ms | 16.5 ms | 1.1x faster |
+| `csvcheck` | 10.9 ms | 11.5 ms | 1.1x faster |
+| `trees` | 64.7 ms | 67.1 ms | 1.0x faster |
+| `strings` | 2.6 ms | 2.5 ms | 1.0x slower |
+| `routes` | 4.8 ms | 3.8 ms | 1.3x slower |
+| `topk` | 17.7 ms | 14.0 ms | 1.3x slower |
+| `collatz` | 126.0 ms | 97.5 ms | 1.3x slower |
 | `results` | 1.6 ms | 1.2 ms | 1.3x slower |
-| `topk` | 17.1 ms | 13.2 ms | 1.3x slower |
 | `words` | 2.9 ms | 2.2 ms | 1.3x slower |
-| `sieve` | 4.6 ms | 3.3 ms | 1.4x slower |
-| `maps` | 4.3 ms | 3.0 ms | 1.4x slower |
-| `sha256` | 15.4 ms | 10.4 ms | 1.5x slower |
-| `fib` | 84.2 ms | 56.0 ms | 1.5x slower |
-| `lists` | 25.4 ms | 16.2 ms | 1.6x slower |
-| `routes` | 5.2 ms | 3.2 ms | 1.6x slower |
+| `fib` | 79.8 ms | 57.1 ms | 1.4x slower |
+| `sha256` | 15.2 ms | 10.4 ms | 1.5x slower |
+| `maps` | 4.4 ms | 3.0 ms | 1.5x slower |
+| `sieve` | 4.7 ms | 2.9 ms | 1.6x slower |
 
-Measured on 2026-12-22 at `b6d1c854`: the median of 3 rounds of 15 runs ([2026-12-22-programs-b6d1c854.json](results/2026-12-22-programs-b6d1c854.json)).
+Measured on 2026-12-29 at `ff099cc4`: the median of 3 rounds of 15 runs ([2026-12-29-programs-ff099cc4.json](results/2026-12-29-programs-ff099cc4.json)).
 
 <!-- /bench -->
 

@@ -145,10 +145,15 @@ fn prevented(attrs: &[crate::ast::Expr]) -> Option<CompileError> {
 
 /// The error for a pressing event on what a keyboard does not reach.
 fn needs_mouse(event: &str, tag: &str, at: crate::error::Span) -> CompileError {
+    let anywhere = if event.starts_with("key") {
+        "; to hear a key wherever the focus is on the page, place `${browser.page_key(\"Escape\", op)}` in it"
+    } else {
+        ""
+    };
     CompileError::new(
         at,
         format!(
-            "on{event} on <{tag}> needs a mouse: a keyboard does not reach a <{tag}>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it"
+            "on{event} on <{tag}> needs a mouse: a keyboard does not reach a <{tag}>, and a screen reader does not say it can be pressed; put the event on a <button> (or an <a href>, an <input>) inside it{anywhere}"
         ),
     )
 }

@@ -94,9 +94,9 @@ pub fn entry(t: Tour, i: Int, l: Lesson) -> String {
 }
 
 pub fn view(t: Tour) -> html.Html[Tour] {
-  let before = t.lessons.get(t.at - 1)
-  let after = t.lessons.get(t.at + 1)
-  let page = match t.lessons.get(t.at) {
+  let before: Option[Lesson] = t.lessons.get(t.at - 1)
+  let after: Option[Lesson] = t.lessons.get(t.at + 1)
+  let page: String = match t.lessons.get(t.at) {
     Some(l) => l.page
     None => ""
   }

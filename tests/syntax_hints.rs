@@ -50,6 +50,10 @@ fn common_mistakes_are_named() {
             "`Http_Server` is not a name: one that starts with an upper-case letter is written in UpperCamelCase, without `_`: `HttpServer`",
         ),
         (
+            "const PER_PAGE: Int = 50\npub fn main() {}",
+            "`PER_PAGE` is not a name: a constant is written in snake_case, `per_page`, and a type or a variant in UpperCamelCase, `PerPage`",
+        ),
+        (
             "pub fn main() {\n  let test = 1\n}",
             "expected a variable name, found 'test', a reserved word: it starts an item (SPEC §3)",
         ),

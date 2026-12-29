@@ -12076,6 +12076,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let closures = self.closures.len();
         let outer = self.event_probe.replace((self.outer.len() + depth, false));
         let first = self.expr(e);
+        if name == "std/html.On"
+            && let Ok(t) = &first
+            && let Some(given) = self.html_message(t.ty, "Attr")
+            && matches!(self.types.kind(given), TyKind::Fn(..))
+            && let ExprKind::Str(event) = &args[0].kind
+        {
+            let instead = if event == "change" {
+                "for what is chosen or typed, give the function to `oninput`, and for a checkbox, to `ayu:oncheck`"
+            } else {
+                "it says only that it happened, so write what the function gives in its place"
+            };
+            let given = self.name(given);
+            return self.err(
+                args[1].span,
+                format!("on{event} takes a value, not a function ({given}): {instead}"),
+            );
+        }
         // `onclick=${oncancel()}`, which gives nothing: the part stays as it is.
         if name == "std/html.On"
             && let Ok(t) = &first

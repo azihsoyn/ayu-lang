@@ -21,6 +21,7 @@
 //! | L0017 | unused_value      | a statement that is only a value              |                     |
 //! | L0018 | tuple_case        | a test's `case` that takes a tuple, whose parts have no names | |
 //! | L0020 | hides_field       | a name bound in markup that `self` has too    |                     |
+//! | L0021 | page_lets         | a page's function whose lets are all worked out at every change | |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -145,7 +146,11 @@ pub const HIDES_FIELD: Rule = Rule {
     code: "L0020",
     name: "hides_field",
 };
-pub const RULES: [Rule; 20] = [
+pub const PAGE_LETS: Rule = Rule {
+    code: "L0021",
+    name: "page_lets",
+};
+pub const RULES: [Rule; 21] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -166,6 +171,7 @@ pub const RULES: [Rule; 20] = [
     TUPLE_CASE,
     DERIVE_REPLACED,
     HIDES_FIELD,
+    PAGE_LETS,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -283,6 +289,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     cx.unused_functions(path, &mut out)?;
     cx.unread_fields(path, &mut out)?;
     cx.hidden_fields(path, &mut out)?;
+    cx.page_lets(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
             continue;
@@ -1024,6 +1031,38 @@ impl Cx<'_> {
                 span: h.span,
                 message: format!(
                     "`{n}` here is the name bound in this markup, not the {what} `{n}` of `{of}`: give it another name, or write `self.{n}` for the {what}"
+                ),
+                fix: None,
+                watch: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// `page_lets`: a function of a web app's page whose lets are not kept from
+    /// one change to the next (SPEC §10.4, "What a page works out first"),
+    /// which a build says too, once it is made.
+    fn page_lets(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        let browser = |f: &PathBuf| f.ends_with("browser/browser.ayu");
+        if !self.files.iter().any(browser) {
+            return Ok(());
+        }
+        let items = load_ast(path, &mut Vec::new())?.items;
+        for (f, why) in crate::parts::lets_redone(items) {
+            if !self.sources.contains_key(&(why.span.file as usize))
+                || f.allowed().any(|r| r == PAGE_LETS.name)
+            {
+                continue;
+            }
+            let level = self.levels.get(PAGE_LETS.name).copied();
+            out.push(Finding {
+                rule: PAGE_LETS,
+                level: level.unwrap_or(Level::Warn),
+                file: self.files[why.span.file as usize].clone(),
+                span: why.span,
+                message: format!(
+                    "{} works out all its lets again at every change of the page: {}",
+                    why.page, why.reason
                 ),
                 fix: None,
                 watch: None,

@@ -1,0 +1,19 @@
+// Read and drop each parsed JSON value without walking its tree.
+import "std/json"
+
+fn input() -> String = ""
+
+pub fn main() -> Int {
+  let text = input()
+  let rounds = if text.len() > 0 { 20000000 / text.len() + 1 } else { 1 }
+  var total = 0
+  var round = 0
+  while round < rounds {
+    match json.parse(text) {
+      Ok(_) => total = total + 1
+      Err(_) => total = total - 1
+    }
+    round = round + 1
+  }
+  total
+}

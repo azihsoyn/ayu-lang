@@ -63,7 +63,7 @@
 //! function checks `requires`, calls the body as a separate function (so an
 //! early `return` still reaches the checks), then checks `ensures`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod tail_cons;
 
@@ -815,10 +815,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     };
     // `ayu.cancelled` asks the host whether a deadline passed, in a module
     // that has deadlines.
-    let used = |b: Builtin| live_funcs().any(|f| uses_builtin(&f.body, b));
+    let mut used = BTreeSet::new();
+    for f in live_funcs() {
+        builtins_used(&f.body, &mut used);
+    }
+    if used.contains(&Builtin::ClockDeadline) {
+        used.insert(Builtin::ClockPassed);
+    }
     let used_builtins: Vec<Builtin> = Builtin::ALL
         .into_iter()
-        .filter(|b| used(*b) || (*b == Builtin::ClockPassed && used(Builtin::ClockDeadline)))
+        .filter(|b| used.contains(b))
         .collect();
 
     let mut types = FuncTypes::default();
@@ -15726,86 +15732,12 @@ impl Ctx<'_> {
     }
 }
 
-fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
-    let any = |xs: &[TExpr]| xs.iter().any(|x| uses_builtin(x, b));
-    match &e.kind {
-        TExprKind::Int(_)
-        | TExprKind::Float(_)
-        | TExprKind::Char(_)
-        | TExprKind::Bool(_)
-        | TExprKind::Str(_)
-        | TExprKind::Unit
-        | TExprKind::Local(_)
-        | TExprKind::Move(_)
-        | TExprKind::Break
-        | TExprKind::Continue
-        | TExprKind::Cancelled(_)
-        | TExprKind::DebugOutput
-        | TExprKind::Mutant(_)
-        | TExprKind::HashSeed
-        | TExprKind::LogLevel
-        | TExprKind::TzData
-        | TExprKind::CaseValue
-        | TExprKind::Unreachable
-        | TExprKind::Hole(_) => false,
-        TExprKind::SetLocal(_, x)
-        | TExprKind::Unary(_, x)
-        | TExprKind::Load { obj: x, .. }
-        | TExprKind::ToStr(x)
-        | TExprKind::StrLen(x)
-        | TExprKind::TaskSettle(x)
-        | TExprKind::TaskFailure(x) => uses_builtin(x, b),
-        TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
-            uses_builtin(l, b) || uses_builtin(r, b)
-        }
-        TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
-        TExprKind::StrOp(_, args)
-        | TExprKind::Num(_, args)
-        | TExprKind::ArrayOp(_, args, _)
-        | TExprKind::Bench(_, args)
-        | TExprKind::Mock(_, args) => any(args),
-        TExprKind::Alloc { fields, .. } | TExprKind::List { items: fields, .. } => any(fields),
-        TExprKind::Block(stmts, tail) => {
-            any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
-        }
-        TExprKind::If(c, t, e) => {
-            uses_builtin(c, b)
-                || uses_builtin(t, b)
-                || e.as_ref().is_some_and(|x| uses_builtin(x, b))
-        }
-        TExprKind::Match { scrut, arms, .. } => {
-            uses_builtin(scrut, b)
-                || arms.iter().any(|a| {
-                    uses_builtin(&a.body, b) || a.guard.as_ref().is_some_and(|g| uses_builtin(g, b))
-                })
-        }
-        TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
-        TExprKind::CaseRun { value, .. } => value.as_ref().is_some_and(|x| uses_builtin(x, b)),
-        TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
-        TExprKind::Spawn { args, .. } => any(args),
-        TExprKind::Join { task, .. } | TExprKind::Cancel { task, .. } => uses_builtin(task, b),
-        TExprKind::Close { chan, .. } => uses_builtin(chan, b),
-        TExprKind::ForChan { chan, body, .. } => uses_builtin(chan, b) || uses_builtin(body, b),
-        TExprKind::Select {
-            arms,
-            default,
-            cancelled,
-            ..
-        } => {
-            arms.iter()
-                .any(|a| uses_builtin(&a.chan, b) || uses_builtin(&a.body, b))
-                || default.as_ref().is_some_and(|d| uses_builtin(d, b))
-                || cancelled.as_ref().is_some_and(|d| uses_builtin(d, b))
-        }
-        TExprKind::School { body, deadline, .. } => {
-            uses_builtin(body, b) || deadline.as_ref().is_some_and(|d| uses_builtin(&d.at, b))
-        }
-        TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
-        TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
-        TExprKind::Recv { chan, .. } => uses_builtin(chan, b),
-        TExprKind::MakeClosure { captures, .. } => any(captures),
-        TExprKind::CallClosure { callee, args, .. } => uses_builtin(callee, b) || any(args),
+/// The builtins `e` calls, added to `used`.
+fn builtins_used(e: &TExpr, used: &mut BTreeSet<Builtin>) {
+    if let TExprKind::Call(Callee::Builtin(b), _) = &e.kind {
+        used.insert(*b);
     }
+    for_each_child_ref(e, &mut |c| builtins_used(c, used));
 }
 
 /// Whether `e` reads the debug switch.

@@ -27,21 +27,34 @@ use crate::lines::{Line, Lines};
 pub const MODULE: &str = "ayu:counts";
 const ALLOCATED: i32 = 0;
 const REFERENCE: i32 = 1;
+/// Memory not used again where the compiler had planned to: `amount` says
+/// why (see [`crate::codegen::Missed`]).
+const MISSED: i32 = 2;
 
 /// For each number of a line, twice (as the program's line on the way, and
-/// as the line itself): objects, bytes, references.
-static COUNTS: OnceLock<Box<[[AtomicU64; 3]]>> = OnceLock::new();
+/// as the line itself): objects, bytes, references, and the times memory
+/// was not used again because the old value was shared, or given away.
+static COUNTS: OnceLock<Box<[[AtomicU64; 5]]>> = OnceLock::new();
 
 /// What the import does. One run is counted in a process.
 pub fn add(own: i32, line: i32, what: i32, amount: i64) {
     let Some(counts) = COUNTS.get() else { return };
     for at in [own as usize * 2, line as usize * 2 + 1] {
         let Some(c) = counts.get(at) else { continue };
-        if what == ALLOCATED {
-            c[0].fetch_add(1, Ordering::Relaxed);
-            c[1].fetch_add(amount as u64, Ordering::Relaxed);
-        } else {
-            c[2].fetch_add(1, Ordering::Relaxed);
+        match what {
+            ALLOCATED => {
+                c[0].fetch_add(1, Ordering::Relaxed);
+                c[1].fetch_add(amount as u64, Ordering::Relaxed);
+            }
+            MISSED if amount == crate::codegen::Missed::Shared as i64 => {
+                c[3].fetch_add(1, Ordering::Relaxed);
+            }
+            MISSED => {
+                c[4].fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {
+                c[2].fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -177,6 +190,20 @@ fn mark(ops: &[Operator<'_>]) -> Option<u32> {
     }
 }
 
+/// Why memory was not used again, at a mark of that (`nop`, then a 64-bit
+/// constant that is dropped: see [`crate::codegen::Missed`]).
+fn missed(ops: &[Operator<'_>]) -> Option<i64> {
+    match ops {
+        [
+            Operator::Nop,
+            Operator::I64Const { value },
+            Operator::Drop,
+            ..,
+        ] => Some(*value),
+        _ => None,
+    }
+}
+
 impl Reencode for Counting<'_> {
     type Error = ();
 
@@ -282,7 +309,8 @@ impl Reencode for Counting<'_> {
                     | Operator::ReturnCall { .. }
                     | Operator::ReturnCallIndirect { .. }
             );
-            if let (true, Some(line)) = (calls, at) {
+            let why = missed(&ops[i..]);
+            if let (true, Some(line)) = (calls || why.is_some(), at) {
                 let mut s = f.instructions();
                 s.i32_const(line as i32).global_set(self.line());
                 if (self.ours)(line) {
@@ -291,6 +319,13 @@ impl Reencode for Counting<'_> {
                     s.local_get(entered);
                 }
                 s.global_set(self.own());
+            }
+            if let Some(why) = why {
+                let mut s = f.instructions();
+                s.global_get(self.own()).global_get(self.line());
+                s.i32_const(MISSED)
+                    .i64_const(why)
+                    .call(self.module.imported);
             }
             f.instruction(&self.instruction(ops[i].clone())?);
         }
@@ -324,24 +359,30 @@ pub fn counting(wasm: &[u8], sources: &Sources) -> Option<(Vec<u8>, Lines)> {
 /// How many lines a table shows.
 const SHOWN: usize = 15;
 
+/// A column of a table: its name, which count it shows, and its width.
+type Column = (&'static str, usize, usize);
+
 /// The tables `ayu run --counts` writes on stderr.
 pub fn table(sources: &Sources, lines: &Lines) -> String {
     let counts = COUNTS.get().map(|c| &c[..]).unwrap_or_default();
-    let rows = |which: usize, line_of: &dyn Fn(Vec<Line>) -> Option<Line>| {
-        let mut rows: BTreeMap<Option<Line>, [u64; 3]> = BTreeMap::new();
+    // The rows of the lines that have some of the columns `of`, the most first.
+    let rows = |which: usize, line_of: &dyn Fn(Vec<Line>) -> Option<Line>, of: &[usize]| {
+        let mut rows: BTreeMap<Option<Line>, [u64; 5]> = BTreeMap::new();
         for (i, c) in counts.iter().enumerate().filter(|(i, _)| i % 2 == which) {
-            let c = [0, 1, 2].map(|k| c[k].load(Ordering::Relaxed));
-            if c != [0; 3] {
+            let c = [0, 1, 2, 3, 4].map(|k| c[k].load(Ordering::Relaxed));
+            if of.iter().any(|&k| c[k] != 0) {
                 let row = rows.entry(line_of(lines.of(i as u32 / 2))).or_default();
-                (0..3).for_each(|k| row[k] += c[k]);
+                (0..5).for_each(|k| row[k] += c[k]);
             }
         }
         let mut rows: Vec<_> = rows.into_iter().collect();
-        rows.sort_by_key(|(_, c)| std::cmp::Reverse(c[0] + c[2]));
+        rows.sort_by_key(|(_, c)| std::cmp::Reverse(of.iter().map(|&k| c[k]).sum::<u64>()));
         rows
     };
-    let own = rows(0, &|l| l.into_iter().find(|l| sources.ours(l)));
-    let every = rows(1, &|l| l.into_iter().next());
+    let costs = [0, 2];
+    let own = rows(0, &|l| l.into_iter().find(|l| sources.ours(l)), &costs);
+    let every = rows(1, &|l| l.into_iter().next(), &costs);
+    let misses = rows(1, &|l| l.into_iter().next(), &[3, 4]);
     let sum = |k: usize| every.iter().map(|(_, c)| c[k]).sum::<u64>();
     let mut out = format!(
         "counts: {} objects allocated, {} bytes; {} references added\n",
@@ -349,19 +390,34 @@ pub fn table(sources: &Sources, lines: &Lines) -> String {
         grouped(sum(1)),
         grouped(sum(2))
     );
-    for (title, rows) in [
-        ("the program's lines, each with what it calls:", own),
-        ("every line, the standard library's too, by itself:", every),
-    ] {
+    let tables: [(&str, Vec<_>, &[Column]); 3] = [
+        (
+            "the program's lines, each with what it calls:",
+            own,
+            &[("objects", 0, 14), ("bytes", 1, 16), ("references", 2, 14)],
+        ),
+        (
+            "every line, the standard library's too, by itself:",
+            every,
+            &[("objects", 0, 14), ("bytes", 1, 16), ("references", 2, 14)],
+        ),
+        (
+            "where an old value's memory was not used again, each line by itself:",
+            misses,
+            &[("shared", 3, 14), ("given away", 4, 14)],
+        ),
+    ];
+    for (title, rows, columns) in tables {
         if rows.is_empty() {
             continue;
         }
         let _ = writeln!(out, "{title}");
-        let _ = writeln!(
-            out,
-            "{:>14} {:>16} {:>14}",
-            "objects", "bytes", "references"
-        );
+        let mut head = String::new();
+        for (i, (name, _, width)) in columns.iter().enumerate() {
+            let gap = if i == 0 { "" } else { " " };
+            let _ = write!(head, "{gap}{name:>width$}");
+        }
+        let _ = writeln!(out, "{head}");
         let more = rows.len().saturating_sub(SHOWN);
         let shown: Vec<_> = rows
             .iter()
@@ -376,9 +432,13 @@ pub fn table(sources: &Sources, lines: &Lines) -> String {
         let width = shown.iter().map(|((at, _), _)| at.chars().count()).max();
         let width = width.unwrap_or(0).min(48);
         for ((at, text), c) in shown {
-            let [objects, bytes, references] = c.map(grouped);
+            let mut row = String::new();
+            for (i, (_, k, w)) in columns.iter().enumerate() {
+                let gap = if i == 0 { "" } else { " " };
+                let _ = write!(row, "{gap}{:>w$}", grouped(c[*k]));
+            }
             let text: String = text.chars().take(90).collect();
-            let row = format!("{objects:>14} {bytes:>16} {references:>14}  {at:width$}  {text}");
+            let row = format!("{row}  {at:width$}  {text}");
             let _ = writeln!(out, "{}", row.trim_end());
         }
         if more > 0 {

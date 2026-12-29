@@ -208,13 +208,46 @@ fn uses_of(ws: Map[Int, ir.Word], f: ir.Fn) -> Uses {
 
 // Every local that could be borrowed.
 fn candidates(f: ir.Fn, u: Uses, pinned: Bool) -> Array[Bool] {
+  let rebuilt = rebuilt_from(f)
   f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Bool {
     let (i, t) = x
     // A closure's body borrows the closure from the start, so what it
     // captured can be borrowed too.
-    let kind = if i == 0 && f.closure { true } else if i < f.params { !pinned && !u.assigned.at(i) } else { u.bound.at(i) != u.assigned.at(i) }
+    let kind = if i == 0 && f.closure { true } else if i < f.params { !pinned && !u.assigned.at(i) && !rebuilt.at(i) } else { u.bound.at(i) != u.assigned.at(i) }
     u.lending.at(i) || (kind && !u.filled.at(i) && ir.managed(t))
   })
+}
+
+// The parameters whose memory a struct the function ends in, or a statement
+// of its body, may take (`shells.ayu`): the struct is of the parameter's type
+// and built of its fields, and nothing reads the parameter after. `Mk { out:
+// m.out, i: m.i + n, ... }` reuses `m` when the caller gives it the only
+// reference, which a borrowed parameter never is (src/perceus.rs,
+// `rebuilt_from`).
+fn rebuilt_from(f: ir.Fn) -> Array[Bool] {
+  let top = match f.body.kind {
+    ir.EBlock(xs, Some(last)) => xs.append(last),
+    ir.EBlock(xs, None) => xs,
+    _ => Cons(f.body, Nil),
+  }
+  var found = none(f.params)
+  var later = none(f.locals.len())
+  for stmt in top.reverse() {
+    for p in 0..f.params {
+      if !later.at(p) && ir.rebuilt_in(stmt, p, f.locals.at(p)) {
+        found = found.set(p, true)
+      }
+    }
+    later = ir.each(stmt, later, fn(now: Array[Bool], e: ir.Expr) -> Array[Bool] {
+      match e.kind {
+        ir.ELocal(i) => now.set(i, true),
+        ir.EMove(i) => now.set(i, true),
+        ir.ESet(i, _) => now.set(i, true),
+        _ => now,
+      }
+    })
+  }
+  found
 }
 
 // The functions called from outside, through a closure or by a new task:

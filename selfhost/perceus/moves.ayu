@@ -211,6 +211,10 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       let (ys, live) = walk_all(p, xs, after, mark)
       (put(ir.EAlloc(tmp, tag, ys)), live)
     },
+    // Where a region ends, a variable made in it is left empty without
+    // being read (`regions.ayu`): that keeps nothing alive, so an earlier
+    // read can still be its last, and move (src/perceus.rs).
+    ir.EBench("Forget", Cons(x, Nil)) if is_var(x) => (e, after),
     ir.EBench(op, xs) => {
       let (ys, live) = walk_all(p, xs, after, mark)
       (put(ir.EBench(op, ys)), live)

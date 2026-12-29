@@ -28,7 +28,7 @@ use crate::typeck::StrOp;
 
 use crate::codegen::{managed, owners};
 use crate::typeck::{
-    ArrayOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
+    ArrayOp, BenchOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
 };
 use crate::types::{Ty, TyKind, Types};
 
@@ -148,6 +148,13 @@ fn read_fields(e: &mut TExpr) {
 /// without a reference, where it added one to the field and to each part
 /// bound, and dropped the field again. (A tree walk that matches on each
 /// node's kind did that for every node.)
+///
+/// The arms read the variable where they read the same field again
+/// (`Leaf(_) => e.kind`), when none of them gives `e` a new value: then
+/// the field is read once, and can be taken out of `e`, and the arms that
+/// do not read it again own it and can take it apart or use its memory
+/// again (see `arm.restore`). Read twice, it had a reference more, and so
+/// did all it holds.
 fn match_fields(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32) {
     for_each_child(e, &mut |c| match_fields(c, new_local));
     let TExprKind::Match { scrut, .. } = &e.kind else {
@@ -170,11 +177,29 @@ fn match_fields(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u3
         span,
     };
     let mut m = std::mem::replace(e, unit);
-    let TExprKind::Match { scrut, .. } = &mut m.kind else {
+    let TExprKind::Match { scrut, arms, .. } = &mut m.kind else {
         unreachable!("a match")
     };
     let (fty, fspan) = (scrut.ty, scrut.span);
     let t = new_local(fty);
+    {
+        let x = root_of(scrut);
+        let mut set = false;
+        for arm in arms.iter() {
+            for c in arm.guard.iter().chain([&arm.body]) {
+                walk_ref(c, &mut |e| {
+                    set |= matches!(e.kind, TExprKind::SetLocal(y, _) if y == x)
+                });
+            }
+        }
+        if !set {
+            for arm in arms.iter_mut() {
+                for c in arm.guard.iter_mut().chain([&mut arm.body]) {
+                    read_again(c, scrut, t);
+                }
+            }
+        }
+    }
     let field = std::mem::replace(
         &mut **scrut,
         TExpr {
@@ -193,6 +218,50 @@ fn match_fields(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u3
         ty,
         span,
     };
+}
+
+/// The variable a field read (`e.kind.at`) is of.
+fn root_of(e: &TExpr) -> u32 {
+    match &e.kind {
+        TExprKind::Load { obj, .. } => root_of(obj),
+        TExprKind::Local(x) => *x,
+        _ => unreachable!("a field of a variable"),
+    }
+}
+
+/// Whether `a` and `b` read the same field of the same variable.
+fn same_field(a: &TExpr, b: &TExpr) -> bool {
+    match (&a.kind, &b.kind) {
+        (
+            TExprKind::Load {
+                obj: x,
+                offset: i,
+                take: false,
+            },
+            TExprKind::Load {
+                obj: y,
+                offset: j,
+                take: false,
+            },
+        ) => i == j && same_field(x, y),
+        (TExprKind::Local(x), TExprKind::Local(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// `e` with each read of `field` a read of the variable `t` instead.
+fn read_again(e: &mut TExpr, field: &TExpr, t: u32) {
+    if same_field(e, field) {
+        e.kind = TExprKind::Local(t);
+        return;
+    }
+    for_each_child(e, &mut |c| read_again(c, field, t));
+}
+
+/// Calls `f` on `e` and on everything inside it.
+fn walk_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    f(e);
+    for_each_child_ref(e, &mut |c| walk_ref(c, f));
 }
 
 /// Borrows what can be borrowed, then turns last uses into moves, in every
@@ -348,6 +417,7 @@ pub fn borrow(prog: &mut TProgram) {
         .iter()
         .enumerate()
         .map(|(fi, f)| {
+            let rebuilt = rebuilt_from(f);
             let count = f.params.len() + f.locals.len();
             let mut assigned = vec![false; count];
             let mut bound = vec![false; count];
@@ -392,7 +462,7 @@ pub fn borrow(prog: &mut TProgram) {
                     let kind = if i == 0 && f.closure {
                         true
                     } else if i < f.params.len() {
-                        !pinned[fi] && !assigned[i]
+                        !pinned[fi] && !assigned[i] && !rebuilt.contains(&(i as u32))
                     } else {
                         bound[i] != assigned[i]
                     };
@@ -539,6 +609,73 @@ pub fn borrow(prog: &mut TProgram) {
         }
         f.borrowed = if b.contains(&true) { b } else { Vec::new() };
     }
+}
+
+/// The parameters whose memory a struct the function ends in, or a
+/// statement of its body, may take (see `codegen::shells_in`): the struct is
+/// of the parameter's type and built of its fields, and nothing reads the
+/// parameter after. `Mk { out: m.out, i: m.i + n, ... }` reuses `m` when the
+/// caller gives it the only reference, which a borrowed parameter never is.
+fn rebuilt_from(f: &crate::typeck::TFunc) -> HashSet<u32> {
+    let top: Vec<&TExpr> = match &f.body.kind {
+        TExprKind::Block(head, rest) => head.iter().chain(rest.as_deref()).collect(),
+        _ => vec![&f.body],
+    };
+    let mut found = HashSet::new();
+    let mut later = HashSet::new();
+    for stmt in top.iter().rev() {
+        for (p, ty) in f.params.iter().enumerate() {
+            let p = p as u32;
+            if !later.contains(&p) && rebuilt_in(stmt, p, *ty).is_some() {
+                found.insert(p);
+            }
+        }
+        each(stmt, &mut |e| {
+            if let TExprKind::Local(x) | TExprKind::Move(x) | TExprKind::SetLocal(x, _) = e.kind {
+                later.insert(x);
+            }
+        });
+    }
+    found
+}
+
+/// The struct in `stmt`, a statement of a function's body, that is built of
+/// the variable `x` of type `ty` and may take its memory: one of that type
+/// with `x` in its fields, after which nothing in the statement mentions
+/// `x` (what comes after it on the way to it, as the fields after it of a
+/// tuple, says nothing of `x`), and that is not in a loop of the statement,
+/// which would build it again. `(after, Expr { id: e.id, kind: kind, ...
+/// })` is built of `e`, also in the `match e.kind` that `let (after, kind)
+/// = match e.kind { ... }` puts it in; the first such struct, outermost, is
+/// the one.
+pub(crate) fn rebuilt_in(stmt: &TExpr, x: u32, ty: Ty) -> Option<&TExpr> {
+    fn mentions(e: &TExpr, x: u32) -> bool {
+        let mut found = false;
+        each(e, &mut |e| {
+            if let TExprKind::Local(y) | TExprKind::Move(y) | TExprKind::SetLocal(y, _) = e.kind {
+                found |= y == x;
+            }
+        });
+        found
+    }
+    if let TExprKind::Alloc {
+        tag: None, fields, ..
+    } = &stmt.kind
+        && stmt.ty == ty
+        && fields.iter().any(|f| mentions(f, x))
+    {
+        return Some(stmt);
+    }
+    if matches!(stmt.kind, TExprKind::While(..) | TExprKind::ForChan { .. }) {
+        return None;
+    }
+    // The struct, and whether what comes after it mentions `x`.
+    let (mut found, mut after) = (None, false);
+    for_each_child_ref(stmt, &mut |c| match found {
+        Some(_) => after |= mentions(c, x),
+        None => found = rebuilt_in(c, x, ty),
+    });
+    found.filter(|_| !after)
 }
 
 fn contracts_and_body(f: &crate::typeck::TFunc) -> impl Iterator<Item = &TExpr> {
@@ -1601,6 +1738,16 @@ impl Pass<'_> {
                 let rest = xs.iter_mut().enumerate().filter(|(k, _)| *k != 1);
                 let live = self.seq(rest.map(|(_, x)| x), &with(after, from), mark);
                 with(&live, from)
+            }
+            // Where a region ends, a variable made in it is left empty
+            // without being read (see `region`): that keeps nothing alive,
+            // so an earlier read can still be its last, and move (`e = x` in
+            // a loop the region holds, where a reference more would leave
+            // `e` shared).
+            TExprKind::Bench(BenchOp::Forget, xs)
+                if matches!(xs[0].kind, TExprKind::Local(_) | TExprKind::Move(_)) =>
+            {
+                after.clone()
             }
             // Evaluated left to right. `set`, `push` and `pop` take the
             // array: moved there at its last use, they update it in place.

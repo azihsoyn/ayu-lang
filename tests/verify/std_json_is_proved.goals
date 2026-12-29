@@ -95,6 +95,8 @@ proved: 'std/json:known_name' requires 1 <= from && from <= b.len() (std/json:ob
 proved: 'at' requires 0 <= index < len() (std/json:object)
 proved: 'at' requires 0 <= index < len() (std/json:object)
 proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:object)
+proved: 'std/json:quoted' requires 1 <= start && start <= b.len() (std/json:object)
+proved: 'std/json:number' requires 0 <= start && start < b.len() (std/json:object)
 proved: 'std/json:known_to_quote' requires 1 <= from && from <= b.len() (std/json:known_name)
 proved: 'std/json:plain_name_at' requires 0 <= from && from <= b.len() - name.len() (std/json:known_to_quote)
 proved: invariant 0 <= j && j <= n: on entry (std/json:plain_name_at)
@@ -477,4 +479,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 647 operation(s) do not overflow
+proved: 648 operation(s) do not overflow

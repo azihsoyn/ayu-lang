@@ -1245,11 +1245,19 @@ fn a_page_does_not_hand_personal_data_to_its_javascript() {
 #[test]
 fn a_page_does_not_put_personal_data_into_a_url() {
     let program = |method: &str, req: &str, value: &str| {
+        // The path has what is read from it.
+        let path = if req.contains("http.Path[Find]") {
+            "/customers/:email"
+        } else if req.contains("http.Path[At]") {
+            "/customers/:id"
+        } else {
+            "/customers"
+        };
         format!(
             "import \"std/browser\"\nimport \"std/html\"\nimport \"std/http\"\nimport \"std/json\"\n\
              struct Find derives Json {{ email: PII[String] }}\n\
              struct At derives Json {{ id: Int }}\n\
-             fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"/customers/:id\")\n\
+             fn find() -> http.Endpoint[{req}, Array[Int]] = http.{method}(\"{path}\")\n\
              fn search(n: Int, e: PII[String]) -> Int with Dom {{\n  browser.fetch(find(), {value}, fn(n: Int, r: Result[Array[Int], http.Error]) {{ if r.is_ok() {{ n + 1 }} else {{ n }} }})\n  n\n}}\n\
              pub fn main() -> browser.App[Int] with Dom = browser.page_app(0, fn(n) {{ <p>${{n}}</p> }}, fn(n, _) {{ search(n, PII.new(\"a\")) }})\n"
         )

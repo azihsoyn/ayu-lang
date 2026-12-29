@@ -786,8 +786,11 @@ read by its fields' names, in a path and a query as in JSON.
 - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
 Result[Self, http.Error]`). A type of the program may implement it too: one read
 from a header, say.
-- That a path's `:name` parts are the fields of its `http.Path[T]` is not checked
-when the program is compiled: the path is a value. `ayu endpoints` checks it.
+- **A path's `:name` parts are the fields of its `http.Path[T]`**, or the program does
+not compile: each `:name` is a field of `T`, each field of `T` that is not an `Option`
+is a `:name`, and a path with `:name` parts has an `http.Path[T]`, or a type with its own
+`http.Sent`. It is checked where a function says it gives the endpoint, for a `T` that
+derives `Json` (or `FromJson`).
 
 - `http.get`, `post`, `put`, `patch` and `delete` make one. The types come from what
 the function says it gives.
@@ -849,9 +852,6 @@ Res]`: any of the main package, and the public ones of the others. `params` are 
 of its `query` and of its `body`, each `null` if the endpoint does not take it. A
 type of the program with its own `http.Sent` is listed under `other`.
 - **`status`** is the status of an answer that is a `response`.
-- **A path and what reads it must agree**, or the command fails and says which
-endpoint: each `:name` is a field of the `http.Path[T]`'s struct, each field of it
-that is not an `Option` is a `:name`, and a path with `:name` parts has one.
 - **Its method and path are read from its body**, which is `http.get("/path")` (or
 `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)`
 or `.no_content()` if it has one, and no more. The

@@ -665,9 +665,43 @@ pub fn parse(source: String) -> Result[Value, Error] = parse_text(source.to_byte
 /// network. Bytes that are not UTF-8 are an error.
 pub fn parse_bytes(b: Bytes) -> Result[Value, Error] = parse_text(b, false)
 
+// Sample eight regions. Many digits mean a second pass over numbers,
+// and many short strings mean many temporary tape entries per byte.
+// This estimate affects only the choice between two complete readers.
+fn prefer_tape(b: Bytes) -> Bool {
+  let stride = b.len() / 8
+  var region = 0
+  var digits = 0
+  var quotes = 0
+  var colons = 0
+  while region < 8 {
+    var i = region * stride
+    let end = i + 64
+    while i < end {
+      let c = byte(b, i)
+      if c == 58 { colons = colons + 1 }
+      if c == 34 { quotes = quotes + 1 }
+      if is_digit(c) { digits = digits + 1 }
+      i = i + 1
+    }
+    region = region + 1
+  }
+  // Object fields benefit most from the tape's duplicate-name filter.
+  colons >= 8 && digits < 128 && quotes < 64
+}
+
 // The value of the text `b`. With `valid`, `b` is UTF-8 already (it was a
 // `String`), so its strings are not checked again.
 fn parse_text(b: Bytes, valid: Bool) -> Result[Value, Error] {
+  // Amortize the temporary tape over large inputs. On failure the
+  // recursive reader still reports the precise error and source location.
+  // Sample at most 1/64 of the input.
+  if valid && b.len() >= 32768 && prefer_tape(b) {
+    match tape_of(b, true) {
+      Some(d) => return Ok(value_at(d.text, d.tape, d.texts, d.floats, 0))
+      None => {}
+    }
+  }
   let Parsed { value: v, next: at } = element(b, skip_run(b, 0), 0, valid)?
   let end = skip_run(b, at)
   if end < b.len() {

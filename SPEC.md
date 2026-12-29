@@ -6040,7 +6040,9 @@ status its methods refuse, or a path `ayu endpoints` cannot read, cannot be writ
 hand. It holds a method and a path; its type parameters are what is sent and
 what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
 `http.Query[T]`, `http.Body[T]`, or a tuple of them; §13.6), and `Res` must implement
-`Json`. There are no top-level values, so an endpoint is a function without parameters.
+`Json`. The `:name` parts of the path are the fields of its `http.Path[T]`, or the
+program does not compile (`/todos/:todo` read as a struct with an `id`). There are no
+top-level values, so an endpoint is a function without parameters.
 
 **An endpoint that answers `Bytes`** (a file, a picture, a format that is not JSON) sends
 them as they are, with `Content-Type: application/octet-stream`, and a page's

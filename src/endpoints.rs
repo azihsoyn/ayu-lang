@@ -11,10 +11,11 @@
 //! what `@json` says of it (see `derive`).
 
 use crate::ast::{EnumDecl, Expr, ExprKind, FnDecl, Item, Program, StructDecl, TypeExpr};
-use crate::error::CompileError;
+use crate::error::{CompileError, Span};
 use crate::json::quote;
 
 const ENDPOINT: &str = "std/http.Endpoint";
+const EVENTS: &str = "std/http.Events";
 /// The types that say where what is sent is read from, and their names in
 /// the list.
 const SENT: [(&str, &str); 3] = [
@@ -82,8 +83,106 @@ pub fn check_paths(items: &[Item]) -> Result<(), CompileError> {
         if let Some(e) = found {
             return Err(e);
         }
+        path_agrees(items, f)?;
     }
     Ok(())
+}
+
+/// The `:name` parts of an endpoint's path are what its `Req` reads there
+/// (SPEC §10.6), for a function that says it gives an `http.Endpoint[Req,
+/// Res]` or an `http.Events[Req, Ev]`: otherwise each call of it would fail
+/// as the program runs. The paths are those of the calls whose endpoint the
+/// function gives; one made elsewhere, whose type is not written beside it,
+/// is not checked.
+fn path_agrees(items: &[Item], f: &FnDecl) -> Result<(), CompileError> {
+    let Some(TypeExpr::Named(name, args, _)) = &f.ret else {
+        return Ok(());
+    };
+    let ([req, _], true) = (&args[..], name == ENDPOINT || name == EVENTS) else {
+        return Ok(());
+    };
+    let mut paths = Vec::new();
+    given_paths(&f.body, &mut paths);
+    for (path, span) in paths {
+        let names: Vec<&str> = path_names(path);
+        let mut read = false;
+        for part in sent_parts(req) {
+            match part {
+                TypeExpr::Named(from, args, _) if from == SENT[0].0 && args.len() == 1 => {
+                    read = true;
+                    path_fits(items, &args[0], f, &names, span)?;
+                }
+                TypeExpr::Named(from, _, _) if SENT.iter().any(|(ty, _)| ty == from) => {}
+                TypeExpr::Unit(_) => {}
+                // It reads the request its own way, the path too.
+                _ => read = true,
+            }
+        }
+        if !read && let Some(part) = names.first() {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "the path of the endpoint '{}' has ':{part}', and what is sent to it has no `http.Path[...]` to read it",
+                    own(&f.name),
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The paths of the endpoints that an expression may give: through its
+/// blocks and branches, and the methods that give the endpoint they are of.
+fn given_paths<'a>(e: &'a Expr, out: &mut Vec<(&'a str, Span)>) {
+    match &e.kind {
+        ExprKind::Block(block) => {
+            if let Some(tail) = &block.tail {
+                given_paths(tail, out);
+            }
+        }
+        ExprKind::If(_, then, other) => {
+            if let Some(tail) = &then.tail {
+                given_paths(tail, out);
+            }
+            if let Some(other) = other {
+                given_paths(other, out);
+            }
+        }
+        ExprKind::Match(_, arms) => {
+            for arm in arms {
+                given_paths(&arm.body, out);
+            }
+        }
+        ExprKind::Method(of, name, _) if name == "status" || name == "no_content" => {
+            given_paths(of, out);
+        }
+        ExprKind::Call(name, args) if MAKERS.iter().any(|(m, _)| m == name) => {
+            if let Some(Expr {
+                kind: ExprKind::Str(path),
+                span,
+            }) = args.first()
+            {
+                out.push((path, *span));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The names of a path's `:name` parts.
+fn path_names(path: &str) -> Vec<&str> {
+    path.split('/')
+        .filter_map(|part| part.strip_prefix(':'))
+        .collect()
+}
+
+/// What an endpoint's `Req` is made of: itself, or a tuple's items.
+fn sent_parts(req: &TypeExpr) -> Vec<&TypeExpr> {
+    match req {
+        TypeExpr::Unit(_) => Vec::new(),
+        TypeExpr::Named(name, args, _) if name.starts_with("Tuple") => args.iter().collect(),
+        one => vec![one],
+    }
 }
 
 /// Whether `path` is a path of the page's own server, as `ayu.js` checks
@@ -106,12 +205,8 @@ pub fn report(program: &Program) -> Result<String, CompileError> {
             continue;
         };
         let (method, path, status) = method_and_path(f)?;
-        let names: Vec<&str> = path
-            .split('/')
-            .filter_map(|part| part.strip_prefix(':'))
-            .collect();
-        let params: Vec<String> = names.iter().map(|name| quote(name)).collect();
-        let request = list.request(req, f, &names)?;
+        let params: Vec<String> = path_names(&path).iter().map(|name| quote(name)).collect();
+        let request = list.request(req, f)?;
         let response = list.shape(res, &f.package, &[])?;
         endpoints.push(format!(
             "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request\": {request},\n      \"status\": {status},\n      \"response\": {response}\n    }}",
@@ -235,39 +330,82 @@ enum Decl<'a> {
     Enum(&'a EnumDecl),
 }
 
-impl<'a> Lister<'a> {
-    /// The declaration that `name` means in a package: one of its own, or
-    /// another package's by its path (`api.Todo`).
-    fn find(&self, name: &str, package: &str) -> Option<Decl<'a>> {
-        let wanted: Vec<String> = if name.contains('.') || package.is_empty() {
-            vec![name.to_string()]
-        } else {
-            vec![format!("{package}.{name}"), format!("{package}:{name}")]
-        };
-        self.program.items.iter().find_map(|item| match item {
-            Item::Struct(s) if wanted.contains(&s.name) => Some(Decl::Struct(s)),
-            Item::Enum(e) if wanted.contains(&e.name) => Some(Decl::Enum(e)),
-            _ => None,
-        })
-    }
+/// The declaration that `name` means in a package: one of its own, or
+/// another package's by its path (`api.Todo`).
+fn find<'a>(items: &'a [Item], name: &str, package: &str) -> Option<Decl<'a>> {
+    let wanted: Vec<String> = if name.contains('.') || package.is_empty() {
+        vec![name.to_string()]
+    } else {
+        vec![format!("{package}.{name}"), format!("{package}:{name}")]
+    };
+    items.iter().find_map(|item| match item {
+        Item::Struct(s) if wanted.contains(&s.name) => Some(Decl::Struct(s)),
+        Item::Enum(e) if wanted.contains(&e.name) => Some(Decl::Enum(e)),
+        _ => None,
+    })
+}
 
+/// A path's `:name` parts are the fields of the struct they are read as:
+/// each part a field, and each field that must be there a part.
+fn path_fits(
+    items: &[Item],
+    of: &TypeExpr,
+    f: &FnDecl,
+    names: &[&str],
+    at: Span,
+) -> Result<(), CompileError> {
+    let TypeExpr::Named(name, _, _) = of else {
+        return Ok(());
+    };
+    if f.generics.contains(name) {
+        return Ok(());
+    }
+    let Some(Decl::Struct(s)) = find(items, name, &f.package) else {
+        return Ok(());
+    };
+    if !s
+        .derives
+        .iter()
+        .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
+    {
+        return Ok(());
+    }
+    let (_, keys) = crate::derive::json_struct(s)?;
+    let fields: Vec<(&str, bool)> = keys
+        .iter()
+        .zip(&s.fields)
+        .map(|((key, _), field)| (key.as_str(), !crate::derive::may_be_missing(&field.ty)))
+        .collect();
+    let problem = if let Some(part) = names.iter().find(|n| !fields.iter().any(|(k, _)| k == *n)) {
+        format!(
+            "its path has ':{part}', which is not a field of {}",
+            own(&s.name)
+        )
+    } else if let Some((field, _)) = fields
+        .iter()
+        .find(|(k, needed)| *needed && !names.contains(k))
+    {
+        format!(
+            "{} has the field '{field}', and its path has no ':{field}'",
+            own(&s.name)
+        )
+    } else {
+        return Ok(());
+    };
+    Err(CompileError::new(
+        at,
+        format!("the endpoint '{}': {problem}", own(&f.name)),
+    ))
+}
+
+impl<'a> Lister<'a> {
     /// What an endpoint takes, by where it is read from: `Req` is `()`, an
     /// `http.Path[T]`, `http.Query[T]` or `http.Body[T]`, or a tuple of them.
     /// A type that is none of them reads the request its own way (`other`).
-    fn request(
-        &mut self,
-        req: &TypeExpr,
-        f: &FnDecl,
-        names: &[&str],
-    ) -> Result<String, CompileError> {
-        let parts: Vec<&TypeExpr> = match req {
-            TypeExpr::Unit(_) => Vec::new(),
-            TypeExpr::Named(name, args, _) if name.starts_with("Tuple") => args.iter().collect(),
-            one => vec![one],
-        };
+    fn request(&mut self, req: &TypeExpr, f: &FnDecl) -> Result<String, CompileError> {
         let mut found: [Option<String>; 3] = [None, None, None];
         let mut other = Vec::new();
-        for part in parts {
+        for part in sent_parts(req) {
             let from = match part {
                 TypeExpr::Named(name, args, _) if args.len() == 1 => SENT
                     .iter()
@@ -289,20 +427,7 @@ impl<'a> Lister<'a> {
                     ),
                 ));
             }
-            if at == 0 {
-                self.path_fits(of, f, names)?;
-            }
             found[at] = Some(self.shape(of, &f.package, &[])?);
-        }
-        if found[0].is_none() && other.is_empty() && !names.is_empty() {
-            return Err(CompileError::new(
-                req.span(),
-                format!(
-                    "the path of the endpoint '{}' has ':{}', and what is sent to it has no `http.Path[...]` to read it",
-                    own(&f.name),
-                    names[0]
-                ),
-            ));
         }
         let mut out: Vec<String> = SENT
             .iter()
@@ -313,51 +438,6 @@ impl<'a> Lister<'a> {
             out.push(format!("\"other\": [{}]", other.join(", ")));
         }
         Ok(format!("{{{}}}", out.join(", ")))
-    }
-
-    /// A path's `:name` parts are the fields of the struct they are read as:
-    /// each part a field, and each field that must be there a part.
-    fn path_fits(&self, of: &TypeExpr, f: &FnDecl, names: &[&str]) -> Result<(), CompileError> {
-        let TypeExpr::Named(name, _, span) = of else {
-            return Ok(());
-        };
-        let Some(Decl::Struct(s)) = self.find(name, &f.package) else {
-            return Ok(());
-        };
-        if !s
-            .derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
-        {
-            return Ok(());
-        }
-        let (_, keys) = crate::derive::json_struct(s)?;
-        let fields: Vec<(&str, bool)> = keys
-            .iter()
-            .zip(&s.fields)
-            .map(|((key, _), field)| (key.as_str(), !crate::derive::may_be_missing(&field.ty)))
-            .collect();
-        let problem =
-            if let Some(part) = names.iter().find(|n| !fields.iter().any(|(k, _)| k == *n)) {
-                format!(
-                    "its path has ':{part}', which is not a field of {}",
-                    own(&s.name)
-                )
-            } else if let Some((field, _)) = fields
-                .iter()
-                .find(|(k, needed)| *needed && !names.contains(k))
-            {
-                format!(
-                    "{} has the field '{field}', and its path has no ':{field}'",
-                    own(&s.name)
-                )
-            } else {
-                return Ok(());
-            };
-        Err(CompileError::new(
-            *span,
-            format!("the endpoint '{}': {problem}", own(&f.name)),
-        ))
     }
 
     /// The shape of a type in JSON. `generics` are the type parameters of the
@@ -379,7 +459,7 @@ impl<'a> Lister<'a> {
                 quote(name)
             ));
         }
-        if let Some(decl) = self.find(name, package) {
+        if let Some(decl) = find(&self.program.items, name, package) {
             let (full, of_package) = match &decl {
                 Decl::Struct(s) => (&s.name, &s.package),
                 Decl::Enum(e) => (&e.name, &e.package),
@@ -746,5 +826,76 @@ mod tests {
         );
         // A field that may be missing need not be in the path.
         assert!(list(&format!("import \"std/http\"\nimport \"std/json\"\n{at}\nfn ok() -> http.Endpoint[http.Path[At], Int] = http.get(\"/x/:id\")\npub fn main() {{}}")).is_ok());
+    }
+
+    /// What loading a program says, without its endpoints being listed.
+    fn loaded(src: &str) -> Result<(), String> {
+        crate::package::load_text(&format!(
+            "import \"std/http\"\nimport \"std/json\"\n\
+             struct At derives Json {{ id: Int }}\n{src}\npub fn main() {{}}"
+        ))
+        .map(|_| ())
+        .map_err(|e| format!("{}:{} {}", e.span.line, e.span.col, e.message))
+    }
+
+    #[test]
+    fn a_path_is_checked_whatever_command_loads_the_program() {
+        let wrong = "the endpoint 'e': its path has ':item', which is not a field of At";
+        for (src, at) in [
+            // The error is at the path.
+            (
+                "fn e() -> http.Endpoint[http.Path[At], Int] = http.get(\"/x/:item\")",
+                "4:56",
+            ),
+            (
+                "fn e() -> http.Endpoint[(http.Path[At], http.Body[Int]), Int] = http.put(\"/x/:item\").status(201)",
+                "4:74",
+            ),
+            (
+                "fn e() -> http.Endpoint[http.Path[At], ()] { http.delete(\"/x/:item\").no_content() }",
+                "4:58",
+            ),
+            (
+                "fn e() -> http.Events[http.Path[At], Int] = http.events(\"/x/:item\")",
+                "4:57",
+            ),
+            // A branch that is wrong beside one that is right, and one made from
+            // a parameter, neither of which `ayu endpoints` lists.
+            (
+                "fn e(old: Bool) -> http.Endpoint[http.Path[At], Int] = if old { http.get(\"/x/:id\") } else { http.get(\"/x/:item\") }",
+                "4:102",
+            ),
+            (
+                "fn e(n: Int) -> http.Endpoint[http.Path[At], Int] = match n {\n  0 => http.get(\"/x/:id\")\n  _ => http.get(\"/x/:item\")\n}",
+                "6:17",
+            ),
+        ] {
+            assert_eq!(loaded(src), Err(format!("{at} {wrong}")), "{src}");
+        }
+        assert_eq!(
+            loaded("fn e() -> http.Endpoint[(), Int] = http.get(\"/x/:id\")"),
+            Err("4:45 the path of the endpoint 'e' has ':id', and what is sent to it has no `http.Path[...]` to read it".to_string())
+        );
+    }
+
+    #[test]
+    fn a_path_that_something_else_may_read_is_let_be() {
+        for src in [
+            // A type of the program that reads the request its own way.
+            "struct Key { id: String }\n\
+             impl http.Sent for Key {\n  fn read(req: http.Request, at: http.Route) -> Result[Key, http.Error] = Ok(Key { id: \"\" })\n}\n\
+             fn e() -> http.Endpoint[Key, Int] = http.get(\"/x/:id\")",
+            // `FromJson` by hand: which names it reads is the program's to say.
+            "struct By { n: Int }\n\
+             impl json.FromJson for By {\n  fn from_json(v: json.Value) -> Result[By, json.Error] = Ok(By { n: 0 })\n}\n\
+             fn e() -> http.Endpoint[http.Path[By], Int] = http.get(\"/x/:id\")",
+            // Any `T`, even one named as a struct of the program is.
+            "fn e[At: json.FromJson]() -> http.Endpoint[http.Path[At], Int] = http.get(\"/x/:other\")",
+            // Named in the JSON, and so in the path.
+            "struct Of derives Json { @json(name: \"item-id\") id: Int }\n\
+             fn e() -> http.Endpoint[http.Path[Of], Int] = http.get(\"/x/:item-id\")",
+        ] {
+            assert_eq!(loaded(src), Ok(()), "{src}");
+        }
     }
 }

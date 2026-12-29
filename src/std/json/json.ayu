@@ -2534,7 +2534,11 @@ pub fn place_offset(p: Bytes, k: Int) -> Int = place_in(p, k)
 /// of the next name, or, where the object ends, minus the place after it
 /// minus one.
 pub fn place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int] {
-  let x = byte(b, place_in(p, v))
+  if v < 0 || v > p.len() / 4 - 2 {
+    return None
+  }
+  let at = p.raw_word(4 * v).bit_and(2147483647)
+  let x = if at < b.len() { b.at(at) } else { -1 }
   if x == 44 {
     Some(v + 1)
   } else if x == 125 {
@@ -2548,15 +2552,18 @@ pub fn place_after_field(b: Bytes, p: Bytes, v: Int) -> Option[Int] {
 /// at place `j` if its name is `name`, as it is written there without an
 /// escape, and -1 otherwise.
 pub fn place_key_at(b: Bytes, p: Bytes, j: Int, name: String) -> Int {
-  if j < 0 || j >= p.len() {
+  // (Places `j` to `j + 2` read at once, with one bound for the three:
+  // `place_in` is a call each time.)
+  if j < 0 || j > p.len() / 4 - 4 {
     return -1
   }
-  let o = place_in(p, j)
-  let w = raw_place(p, j + 1)
+  let o = p.raw_word(4 * j).bit_and(2147483647)
+  let w = p.raw_word(4 * j + 4).bit_and(4294967295)
+  let c = p.raw_word(4 * j + 8).bit_and(2147483647)
   let n = name.len()
   // (`w` keeps the bit of a name with an escape, so such a name is not
   // `o + n + 1`.)
-  if o < 0 || w != o + n + 1 || w >= b.len() || byte(b, o) != 34 || !name_at(b, o + 1, name) || byte(b, place_in(p, j + 2)) != 58 {
+  if w != o + n + 1 || w >= b.len() || c >= b.len() || b.at(o) != 34 || b.at(c) != 58 || !name_at(b, o + 1, name) {
     return -1
   }
   j + 3
@@ -2565,14 +2572,24 @@ pub fn place_key_at(b: Bytes, p: Bytes, j: Int, name: String) -> Int {
 /// (Places.) `next_key_at` by the places: after a field's value, which ends
 /// before place `v`, the place of the next field's value, if a `,` and the
 /// name `name` follow, and -1 otherwise.
-pub fn place_next_key_at(b: Bytes, p: Bytes, v: Int, name: String) -> Int =
-  if byte(b, place_in(p, v)) == 44 { place_key_at(b, p, v + 1, name) } else { -1 }
+pub fn place_next_key_at(b: Bytes, p: Bytes, v: Int, name: String) -> Int {
+  if v < 0 || v > p.len() / 4 - 5 {
+    return -1
+  }
+  let x = p.raw_word(4 * v).bit_and(2147483647)
+  if x < b.len() && b.at(x) == 44 { place_key_at(b, p, v + 1, name) } else { -1 }
+}
 
 /// (Places.) `object_end` by the places: after the last field's value, which
 /// ends before place `v`, the place after the object's `}`, and -1 if it does
 /// not end there.
-pub fn place_object_end(b: Bytes, p: Bytes, v: Int) -> Int =
-  if byte(b, place_in(p, v)) == 125 { v + 1 } else { -1 }
+pub fn place_object_end(b: Bytes, p: Bytes, v: Int) -> Int {
+  if v < 0 || v > p.len() / 4 - 2 {
+    return -1
+  }
+  let x = p.raw_word(4 * v).bit_and(2147483647)
+  if x < b.len() && b.at(x) == 125 { v + 1 } else { -1 }
+}
 
 /// (Places.) `other_field` for a value at place `k`: the place after it.
 pub fn other_place(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, end: Int, k: Int, depth: Int) -> Option[Int] {

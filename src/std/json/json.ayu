@@ -1095,7 +1095,17 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
     // (Each is taken apart and put in where it is read: a `Parsed` is never
     // made, and no variable holds the value.)
     var at = i
-    if opens(first) {
+    // The first byte is already in hand. Read scalar fields directly
+    // so they need no second dispatch through element.
+    if first == 34 {
+      let Text { text: s, next: end } = quoted(b, i + 1, valid)?
+      fields = fields.push((name, String(s)))
+      at = end
+    } else if first == 45 || is_digit(first) {
+      let Parsed { value: x, next: end } = number(b, i)?
+      fields = fields.push((name, x))
+      at = end
+    } else if opens(first) {
       let Parsed { value: x, next: end } = nested_field(b, i, depth, valid, like, if known >= 0 { next - 1 } else { -1 }, fields)?
       fields = fields.push((name, x))
       at = end

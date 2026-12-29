@@ -1778,6 +1778,19 @@ impl Io<'_> {
         }
     }
 
+    /// Bytes of a body that goes on, at most `max`: those that have come,
+    /// waiting for some only where there are none.
+    fn some(&mut self, max: u64, host: &str) -> Result<&[u8], Fail> {
+        if self.pos == self.buf.len() && !self.fill(host)? {
+            return Err(protocol(format!(
+                "the connection to {host} closed before the response's body ended"
+            )));
+        }
+        let from = self.pos;
+        self.pos += max.min((self.buf.len() - from) as u64) as usize;
+        Ok(&self.buf[from..self.pos])
+    }
+
     /// Exactly `n` bytes.
     fn take(&mut self, n: usize, host: &str) -> Result<Vec<u8>, Fail> {
         let mut out = Vec::with_capacity(n.min(1 << 20));
@@ -1974,8 +1987,13 @@ enum Framing {
     Done,
     /// By its `Content-Length`: the bytes still to come.
     Length(u64),
-    /// In chunks: the bytes still to come of the current one.
+    /// In chunks: the bytes still to come of the current one, or 0 where
+    /// the next one's size is to come.
     Chunked(u64),
+    /// In chunks: the CR LF after a chunk's bytes is to come.
+    ChunkEnd,
+    /// In chunks: the last was read, and the trailers are to come.
+    Trailers,
     /// At the end of the connection.
     ToEnd,
 }
@@ -2054,10 +2072,12 @@ fn read_body(
     }
 }
 
-/// The next piece of a body, `want` bytes of it unless it ends first:
-/// empty at its end. A chunked body's pieces run across its chunks, and its
-/// trailers are passed over. `read` counts the body's bytes so far, which
-/// may not pass `bound`.
+/// The next piece of a body: what of it has come, `want` bytes at most, and
+/// empty only at its end. It waits for the first byte and for no more, so a
+/// server that sends its answer little by little (server-sent events, a
+/// model's words) is read as it sends. A chunked body's pieces run across
+/// its chunks, and its trailers are passed over. `read` counts the body's
+/// bytes so far, which may not pass `bound`.
 fn next_piece(
     io: &mut Io,
     framing: &mut Framing,
@@ -2068,18 +2088,32 @@ fn next_piece(
 ) -> Result<Vec<u8>, Fail> {
     let mut out = Vec::new();
     while out.len() < want {
+        // With something to give, only what is here already is read on.
+        if !out.is_empty() {
+            let here = &io.buf[io.pos..];
+            let waits = match framing {
+                Framing::Done => false,
+                Framing::Chunked(0) => !here.contains(&b'\n'),
+                Framing::ChunkEnd => here.len() < 2,
+                Framing::Trailers => true,
+                Framing::Length(left) => *left > 0 && here.is_empty(),
+                Framing::Chunked(_) | Framing::ToEnd => here.is_empty(),
+            };
+            if waits {
+                break;
+            }
+        }
         let room = (want - out.len()) as u64;
         match *framing {
             Framing::Done => break,
             Framing::Length(0) => *framing = Framing::Done,
             Framing::Length(left) => {
-                let k = left.min(room);
-                out.extend_from_slice(&io.take(k as usize, host)?);
-                *framing = Framing::Length(left - k);
+                let came = io.some(left.min(room), host)?;
+                out.extend_from_slice(came);
+                *framing = Framing::Length(left - came.len() as u64);
             }
             Framing::Chunked(0) => {
-                let mut used = 0;
-                let line = io.line(&mut used, host)?;
+                let line = io.line(&mut 0, host)?;
                 let size_text = match line.iter().position(|c| *c == b';') {
                     Some(i) => &line[..i],
                     None => &line[..],
@@ -2095,15 +2129,7 @@ fn next_piece(
                 let size = u64::from_str_radix(std::str::from_utf8(size_text).unwrap(), 16)
                     .map_err(|_| protocol("a chunk's size is too large"))?;
                 if size == 0 {
-                    // Trailers, which are not kept, up to the blank line.
-                    loop {
-                        let t = io.line(&mut used, host)?;
-                        if t.is_empty() {
-                            break;
-                        }
-                        header_of(&t, host)?;
-                    }
-                    *framing = Framing::Done;
+                    *framing = Framing::Trailers;
                     continue;
                 }
                 if *read + out.len() as u64 + size > bound.max {
@@ -2112,14 +2138,32 @@ fn next_piece(
                 *framing = Framing::Chunked(size);
             }
             Framing::Chunked(left) => {
-                let k = left.min(room);
-                out.extend_from_slice(&io.take(k as usize, host)?);
-                if left == k && io.take(2, host)? != b"\r\n" {
+                let came = io.some(left.min(room), host)?;
+                out.extend_from_slice(came);
+                *framing = match left - came.len() as u64 {
+                    0 => Framing::ChunkEnd,
+                    left => Framing::Chunked(left),
+                };
+            }
+            Framing::ChunkEnd => {
+                if io.take(2, host)? != b"\r\n" {
                     return Err(protocol(format!(
                         "a chunk from {host} is not followed by CR LF"
                     )));
                 }
-                *framing = Framing::Chunked(left - k);
+                *framing = Framing::Chunked(0);
+            }
+            Framing::Trailers => {
+                // Not kept, up to the blank line.
+                let mut used = 0;
+                loop {
+                    let t = io.line(&mut used, host)?;
+                    if t.is_empty() {
+                        break;
+                    }
+                    header_of(&t, host)?;
+                }
+                *framing = Framing::Done;
             }
             Framing::ToEnd => {
                 if io.pos == io.buf.len() && !io.fill(host)? {
@@ -2131,9 +2175,7 @@ fn next_piece(
                     }
                     break;
                 }
-                let k = (io.buf.len() - io.pos).min(room as usize);
-                out.extend_from_slice(&io.buf[io.pos..io.pos + k]);
-                io.pos += k;
+                out.extend_from_slice(io.some(room, host)?);
                 if *read + out.len() as u64 > bound.max {
                     return Err(bound.too_large(host));
                 }
@@ -2155,7 +2197,7 @@ fn next_piece(
 // opened it. It is closed at the body's end, on an error or a cancellation,
 // by `http_close` after a `Stop`, and when the task ends (a trap too).
 
-/// How many bytes a piece of a body is: 64 KiB, the last one less.
+/// The most bytes a piece of a body is: 64 KiB.
 pub const CHUNK: usize = 64 * 1024;
 
 /// The piece size: [`CHUNK`], or a test's (`AYU_TEST_HTTP_CHUNK`, which

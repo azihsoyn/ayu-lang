@@ -1273,7 +1273,9 @@ n)` for a GET, with `f: fn(S, Bytes) -> Step[S]` as for `fold_chunks`: the reque
 sent as `send` sends it, redirects followed as the client says (within
 `max_redirects`; only the last response is folded, and the ones before it are
 dropped unread), and `f` is called with each piece of the last response's body, in
-order, 64 KiB each but the last, until its end or a `Stop`. A piece may end
+order, until its end or a `Stop`. A piece is what has come, 64 KiB at most: `f` is
+called as soon as there is any, so an answer sent little by little (server-sent
+events, a model's words) is folded as it is sent. A piece may end
 anywhere: inside a chunk of a chunked body, a UTF-8 character or a row. The answer
 is `Ok((res, state))`, `res` the status and the headers with an empty `body`.
 - **Only a success is folded.** A status other than 2xx gives the response with its

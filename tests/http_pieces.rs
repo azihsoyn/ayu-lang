@@ -333,6 +333,84 @@ fn a_fold_sees_every_byte_once_wherever_its_pieces_end() {
     }
 }
 
+/// An answer sent little by little (server-sent events, a model's words) is
+/// folded as it comes: the server sends each part only once the program has
+/// said, from inside the fold, that it has the one before. A client that
+/// waited for more than has come would wait for ever.
+#[test]
+fn a_fold_is_given_what_has_come_and_waits_for_no_more() {
+    for runtime in RUNTIMES {
+        // The parts of the answer as they are sent, and the pieces to be seen.
+        let ways: [(&str, &[&str]); 3] = [
+            (
+                "/length",
+                &["HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nab", "cd", "ef"],
+            ),
+            // Cut before the CR LF that ends a chunk, inside the next one's
+            // size, and before the end of the trailers.
+            (
+                "/chunked",
+                &[
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab",
+                    "\r\n1\r\nc\r\n1\r\nd\r\n0",
+                    "2\r\nef\r\n0\r\nTrailer-Kind: t\r\n",
+                    "\r\n",
+                ],
+            ),
+            ("/to-end", &["HTTP/1.1 200 OK\r\n\r\nab", "cd", "ef"]),
+        ];
+        let had = Arc::new(Mutex::new(0));
+        let server = Server::new({
+            let had = had.clone();
+            move |req, conn, stop| {
+                if req.path().starts_with("/had") {
+                    *had.lock().unwrap() += 1;
+                    let _ = conn.write_all(&reply("200 OK", &[], b""));
+                    return;
+                }
+                *had.lock().unwrap() = 0;
+                let parts = ways.iter().find(|(p, _)| *p == req.path()).unwrap().1;
+                for (i, part) in parts.iter().enumerate() {
+                    while *had.lock().unwrap() < i {
+                        if stop.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    if conn.write_all(part.as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let dir = Dir::new(&format!("comes-{runtime}"));
+        dir.write(
+            "main.ayu",
+            r#"
+import "std/http"
+
+fn fold(base: String, path: String) -> String with Net {
+  let r = http.client().timeout(Duration.s(20)).get_fold(base + path, "", fn(seen, piece) {
+    let _ = http.fetch("${base}/had")
+    Continue("${seen}[${piece.decode_utf8().unwrap_or("?")}]")
+  }, limit: 1000)
+  match r {
+    Ok((_, seen)) => seen
+    Err(e) => "error: ${e}"
+  }
+}
+
+pub fn main() with Net, Stdio, Env {
+  let base = args().get(0).unwrap_or("")
+  for path in ["/length", "/chunked", "/to-end"] { print(fold(base, path)) }
+}
+"#,
+        );
+        let out = dir.run(&server.url(""), 64 * 1024, &[("AYU_RUNTIME", runtime)]);
+        assert_eq!(out, "[ab][cd][ef]\n".repeat(3), "on {runtime}");
+    }
+}
+
 #[test]
 fn a_body_over_the_limit_is_too_large() {
     let server = Server::new(|req, conn, _| {

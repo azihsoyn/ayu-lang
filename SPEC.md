@@ -498,10 +498,16 @@ grow doubles its capacity, so `push` is amortized constant time.
 - `ayu check --verify` models arrays exactly (§7.1), so the index checks of `at` and
   `set` are goals: proved where a contract or the code shows the index in range,
   refuted with an array as the counterexample (`a = []`) elsewhere.
-- Layout: `[0] len | [4] capacity | [8..] slots`, 8 bytes per element, after the object
-  header of §9. An `Array[Bool]` keeps an element in one byte, as `Bytes` does: a
+- Layout: `[0] len | [4] capacity | [8..] slots` after the object header of §9.
+  Most slots take 8 bytes. An `Array[Bool]` keeps an element in one byte, as `Bytes` does: a
   million flags take a megabyte, not eight, and a sieve over two million runs in 6.7
   ms where it took 8.2 (`tests/array_bool.rs`). Dropping an array drops its elements.
+- The Rust compiler can store a pair such as `(String, json.Value)` directly in a
+  16-byte slot when the second field fits in a tagged word. It chooses one layout
+  for each element type across the module. A borrowed field can be read in place.
+  A pair that outlives the array gets its own storage. Operations such as `set`
+  and `pop` on that array type keep the ordinary layout (`tests/inline_pairs.rs`).
+  With 16-byte slots, a request or growth beyond 2^27 slots traps.
 
 **`Slice[T]` implemented:** a part of an array, from one index up to another, that is
 not copied: it holds the array and where the part is. It is a value like any other, and

@@ -74,6 +74,16 @@ fn settle_effects(fx: Fx, st: St) -> Result[St, Stop] {
   Ok(now)
 }
 
+// A struct whose capability variable is open, given where the callee wants
+// some capabilities beside its own variable (`Routes[Net, e]` given a
+// `Routes[_]`): fixed to what it holds and those, so that `e` is the rest.
+fn fix_wider(st: St, want: Ty, have: Ty, s: parser.Span) -> St = match (settled(st.vars, want), settled(st.vars, have)) {
+  (TyEff(e), TyVar(v)) if st.least.contains(v) && e.any(is_effect_var) && e.any(fn(x: Int) -> Bool { !is_effect_var(x) }) =>
+    freeze(add_least(st, v, e.filter(fn(x: Int) -> Bool { !is_effect_var(x) }), s), TyVar(v)),
+  (TyAdt(a, ws), TyAdt(b, hs)) if a == b => ws.zip(hs).fold(st, fn(now: St, x: (Ty, Ty)) -> St { fix_wider(now, x.0, x.1, s) }),
+  _ => st,
+}
+
 // The capability variable that is all of `e`.
 fn lone_variable(e: List[Int]) -> Option[Int] = match e {
   Cons(x, Nil) if is_effect_var(x) => Some(x),
@@ -134,6 +144,7 @@ fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], r
     return Ok((st, if fi >= fx.prelude_from && observes_only(sig.decl) { Nil } else { sig.effects }, ret))
   }
   let pairs = params.zip(given)
+  let st = pairs.fold(st, fn(now: St, x: (Ty, TExpr)) -> St { fix_wider(now, x.0, x.1.ty, x.1.span) })
   var bound = pairs.fold(pre, fn(now: Map[Int, List[Int]], x: (Ty, TExpr)) -> Map[Int, List[Int]] { collect_bounds(st.vars, x.0, x.1.ty, now) })
   var links = pairs.fold(Map.new(), fn(now: Map[Int, Int], x: (Ty, TExpr)) -> Map[Int, Int] { effect_links(st, x.0, x.1.ty, now) })
   let at = given.get(0).map(fn(a: TExpr) -> parser.Span { a.span }).unwrap_or(parser.Span { line: 0, col: 0 })

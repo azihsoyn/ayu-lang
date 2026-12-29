@@ -391,6 +391,191 @@ impl[S: json.ToJson + json.FromJson] App[S] {
   }
 }
 
+// ------------------------------------------------- drawn by the server
+
+// Where the page a build writes shows its app.
+fn app_at() -> String = "<div id=\"app\"></div>"
+
+// How many requests the server answers for one page: an app that asks
+// again at each answer asks the rest from the browser.
+fn most_asked() -> Int = 32
+
+// How long a page waits for the answers it is drawn with, all together.
+fn drawn_within() -> Duration = Duration.s(1)
+
+/// `routes`, with the pages of the web app `app` as `Routes.pages` has them,
+/// each drawn by the server: the HTML that comes first already shows what
+/// the address is for, and the app goes on from it once its module has come.
+///
+/// `app` gives the app, as the page's own `main` does. The server starts it
+/// at the address asked for, and answers what `opened` asks (`browser.fetch`
+/// of a GET) from `routes`, with the cookies and the other headers of the
+/// request. The answers are sent with the HTML, and in the browser they are
+/// what the same `opened` gets, so nothing is asked twice. What else an app
+/// does (`browser.run`, a timer, `every`, an event of the server) starts in
+/// the browser.
+///
+/// What is asked together is answered at the same time, and a page waits a
+/// second at most for all of it: a handler that takes longer is cancelled,
+/// the page comes as it is before that answer ("Loading"), and the browser
+/// asks. So it is with a handler that fails or answers a 5xx, and with an
+/// answer that is no JSON.
+///
+///   pub fn shop() -> browser.App[Shop] with Dom = browser.page_app(first(), Shop.view, Shop.opened)
+///
+///   let site = browser.pages(routes, Place.parse, index, shop)
+pub fn pages[P, S, e](routes: http.Routes[Spawn, Clock, e], parse: fn(url.Url) -> Option[P], page: String where page.contains("<div id=\"app\"></div>"), app: fn() -> App[S] with Dom) -> http.Routes[Spawn, Clock, e]
+{
+  routes.pages_drawn(parse, page, app_at(), fn(req: http.Request, ask: fn(http.Request) -> http.Response with Spawn, Clock, e) -> (String, Array[(String, String)]) with Spawn, Clock, e {
+    drawn_for(req, app, ask)
+  })
+}
+
+// An answer that goes with the HTML: ayu.js gives it to the first request for
+// `url`.
+struct Sent derives Json {
+  url: String
+  status: Int
+  json: Bool
+  body: String
+}
+
+// The app at the address `req` asks for, as HTML, with the answers it got,
+// and the cookies they set.
+fn drawn_for[S, e](req: http.Request, app: fn() -> App[S] with Dom, ask: fn(http.Request) -> http.Response with e) -> (String, Array[(String, String)]) with Spawn, Clock, e {
+  let path = req.path + if req.query == "" { "" } else { "?" + req.query }
+  var t = unshown(fn() -> Trial[S] with Dom { app().at(path) })
+  var sent: Array[Sent] = []
+  var cookies: Array[(String, String)] = []
+  let start = Instant.now()
+  school(deadline: drawn_within()) {
+    // The requests looked at so far: the ids go up as they are asked.
+    var seen = 0
+    var going = true
+    while going {
+      let asked = gets_from(t.waiting, seen, most_asked() - sent.len())
+      var tasks: Array[Task[Option[http.Response]]] = []
+      for p in asked {
+        tasks = tasks.push(spawn answered_in_time(ask, asked_for(req, asked_path(p)), start))
+        seen = p.id + 1
+      }
+      going = !asked.is_empty()
+      var i = 0
+      for task in tasks {
+        let p = asked.at(i)
+        i = i + 1
+        match task.try_join().unwrap_or(None) {
+          // (An answer before this one may have had the app drop its request.)
+          Some(res) if still_waits(t.waiting, p.id) => match sendable(res) {
+            Some(body) => {
+              sent = sent.push(Sent { url: asked_path(p), status: res.status, json: res.status < 300, body: body })
+              for h in res.headers {
+                if h.0.to_lower() == "set-cookie" {
+                  cookies = cookies.push(h)
+                }
+              }
+              let now = t
+              t = unshown(fn() -> Trial[S] with Dom { now.over(p, html.Came(res.status, res.body, false)) })
+            }
+            None => {}
+          }
+          _ => {}
+        }
+      }
+    }
+  }
+  // (`<` in the answers would end the script, or start a comment.)
+  let answers = json.write(sent).replace("<", "\\u003c")
+  ("<div id=\"app\">${t.html()}</div>\n<script type=\"application/json\" id=\"ayu-answers\">${answers}</script>", cookies)
+}
+
+// The first `most` of the GETs in `waiting` whose ids are `from` or more. (A
+// loop, as the closures of `drawn_for` stay in the table of every page's
+// module, called or not.)
+fn gets_from[S](waiting: Array[Pending[S]], from: Int, most: Int) -> Array[Pending[S]] {
+  var out: Array[Pending[S]] = []
+  for p in waiting {
+    if out.len() < most && p.id >= from && p.request.starts_with("GET ") {
+      out = out.push(p)
+    }
+  }
+  out
+}
+
+// Whether the request `id` still waits.
+fn still_waits[S](waiting: Array[Pending[S]], id: Int) -> Bool {
+  for p in waiting {
+    if p.id == id {
+      return true
+    }
+  }
+  false
+}
+
+// Where a waiting GET goes.
+fn asked_path[S](p: Pending[S]) -> String = p.request.substring(4, p.request.len())
+
+// What `ask` answers within the page's time, which began at `start`: a handler
+// cancelled then still answers, that it was cancelled.
+fn answered_in_time[e](ask: fn(http.Request) -> http.Response with e, req: http.Request, start: Instant) -> Option[http.Response] with Clock, e {
+  let late = drawn_within()
+  if start.elapsed() >= late {
+    return None
+  }
+  let res = ask(req)
+  if start.elapsed() >= late { None } else { Some(res) }
+}
+
+// The text of an answer that goes with the HTML; not of one in bytes or in
+// pieces, nor one that sends the browser elsewhere or says the server failed.
+fn sendable(res: http.Response) -> Option[String] {
+  let is_json = res.header("Content-Type").unwrap_or("").to_lower().starts_with("application/json")
+  if !res.sent && (res.status >= 400 && res.status < 500 || res.status >= 200 && res.status < 300 && is_json) { res.text() } else { None }
+}
+
+// The request the page would send for `to`, from what `req` came with.
+fn asked_for(req: http.Request, to: String) -> http.Request {
+  // What is of the page's own HTML, not of who asks.
+  let own = ["accept", "accept-encoding", "content-type", "content-length", "if-none-match", "if-modified-since", "range", "transfer-encoding"]
+  var headers: Array[(String, String)] = []
+  for h in req.headers {
+    if !own.contains(h.0.to_lower()) {
+      headers = headers.push(h)
+    }
+  }
+  let r = http.request("GET", to)
+  http.Request {
+    method: r.method,
+    path: r.path,
+    query: r.query,
+    headers: headers.push(("Accept", "application/json, application/octet-stream")),
+    body: r.body,
+    peer: req.peer,
+    route: r.route,
+  }
+}
+
+// Runs `f`, a step of an app that no page shows, where there is no `Dom`: the
+// compiler lets this one function do so. What the step asks for is in the
+// `Trial` it gives; nothing of a page is there to change.
+fn unshown[T](f: fn() -> T with Dom) -> T = f()
+
+impl[S] App[S] {
+  // The app on the page at `path`, with no page.
+  fn at(self, path: String) -> Trial[S] with Dom {
+    // (What starting it had the page do.)
+    let _ = dom_value()
+    let hears = self.opened
+    let opened = fn(s: S, u: url.Url) -> S with Dom {
+      match hears {
+        Some(f) => f(s, u.text()).unwrap_or(s)
+        None => s
+      }
+    }
+    Trial { state: self.state, view: self.view, opened: opened, now: 0, next: 0, waiting: [], clocks: [], typed: Map.new(), did: [] }.visit(path)
+  }
+}
+
 // ------------------------------------------------------------ asking
 
 /// Asks `endpoint` of the page's own server for `req`, once the event that

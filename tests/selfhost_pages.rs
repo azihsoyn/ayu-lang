@@ -1153,3 +1153,100 @@ pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [],
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
     assert_eq!(todo, 0, "every edge case is one the Ayu loader does");
 }
+
+/// An app that a function of a package makes, which `main` calls: its page has
+/// code of its own, kept lets and `data-pii` as one that `main` makes has.
+#[test]
+fn pages_agree_on_an_app_made_in_a_package() {
+    let dir = std::env::temp_dir().join(format!("ayu-selfhost-pages-in-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "ayu.toml",
+        "[package]\nname = \"split\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n",
+    );
+    write(
+        "part/part.ayu",
+        "import \"std/html\"\npub struct Fold derives With { open: Bool }\nimpl Fold { pub fn view(self) -> html.Html[Fold] = <button onclick=${with(open: !open)}>fold</button> }\n",
+    );
+    let shop = |view: &str, app: &str| {
+        format!(
+            r#"import "part"
+import "std/browser"
+import "std/html"
+pub enum Kind {{ Small, Large }}
+trait Named {{ fn name(self) -> String }}
+impl Named for Kind {{ fn name(self) -> String = match self {{ Small => "small", Large => "large" }} }}
+struct Row {{ id: Int, who: PII[String] }}
+pub struct Shop derives With {{ rows: Array[Row], least: Int, kind: Kind, fold: part.Fold }}
+fn first() -> Shop = Shop {{ rows: [], least: 0, kind: Small, fold: part.Fold {{ open: false }} }}
+impl Shop {{
+  fn view(self) -> html.Html[Shop] {{
+    let shown = self.rows.filter(fn(r: Row) -> Bool {{ r.id > self.least }})
+    <main><button onclick=${{with(least: least + 1)}}>${{shown.len()}} ${{kind.name()}}</button><ul>$for r in shown key r.id {{ <li>${{r.who}}</li> }}</ul><part.Fold ${{fold}} /></main>
+  }}
+}}
+fn drawn(s: Shop) -> html.Html[Shop] = <p>${{s.least}}</p>
+{view}
+{app}
+"#
+        )
+    };
+    let made = "pub fn app() -> browser.App[Shop] with Dom = browser.page_app(first(), Shop.view, fn(s, _) { s })";
+    write("shop/shop.ayu", &shop("", made));
+    write(
+        "plain/plain.ayu",
+        &shop(
+            "",
+            "pub fn app(n: Int) -> browser.App[Shop] with Dom = browser.page_app(first().with(least: n), drawn, fn(s, _) { s })",
+        ),
+    );
+    write(
+        "over/over.ayu",
+        "import \"shop\"\nimport \"std/browser\"\npub fn app() -> browser.App[shop.Shop] with Dom = shop.app()\n",
+    );
+    let mains = [
+        (
+            "a",
+            "import \"shop\"\nimport \"std/browser\"\npub fn main() -> browser.App[shop.Shop] with Dom = shop.app()\n",
+        ),
+        (
+            "b",
+            "import \"plain\"\nimport \"std/browser\"\npub fn main() -> browser.App[plain.Shop] with Dom = plain.app(3)\n",
+        ),
+        (
+            "c",
+            "import \"over\"\nimport \"shop\"\nimport \"std/browser\"\npub fn main() -> browser.App[shop.Shop] with Dom = over.app()\n",
+        ),
+        // The main package asks the browser for something.
+        (
+            "d",
+            "import \"shop\"\nimport \"std/browser\"\nfn there() with Dom = browser.go(\"/\")\npub fn main() -> browser.App[shop.Shop] with Dom { there()\n shop.app() }\n",
+        ),
+    ];
+    let files: Vec<PathBuf> = mains
+        .iter()
+        .map(|(name, text)| {
+            write(&format!("{name}/main.ayu"), text);
+            dir.join(format!("{name}/main.ayu"))
+        })
+        .collect();
+    let (diffs, todo) = differences(&files);
+    let said: Vec<String> = files.iter().map(|f| rust_page(f)).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert_eq!(todo, 0);
+    for (i, own) in [(0, true), (1, true), (2, false), (3, true)] {
+        assert!(
+            said[i].contains(&format!("\"own_code\": {own}")),
+            "{}",
+            said[i]
+        );
+    }
+    assert!(said[0].contains("data-pii"), "{}", said[0]);
+    assert!(said[0].contains("page_app_still") && said[3].contains("page_app_here"));
+}

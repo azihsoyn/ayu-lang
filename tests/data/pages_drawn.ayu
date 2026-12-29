@@ -1,0 +1,173 @@
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/json"
+import "std/url"
+
+enum Place derives Route {
+  @route("/")
+  Home
+  @route("/me")
+  Me
+  @route("/many")
+  Many
+  @route("/raw")
+  Raw
+  @route("/slow")
+  Slow
+  @route("/both")
+  Both
+  @route("/broken")
+  Broken
+  @route("/refused")
+  Refused
+}
+
+fn whoami() -> http.Endpoint[(), String] = http.get("/api/me")
+fn other() -> http.Endpoint[(), Int] = http.get("/api/other")
+fn slow() -> http.Endpoint[(), Int] = http.get("/api/slow")
+fn half() -> http.Endpoint[(), Int] = http.get("/api/half")
+fn other_half() -> http.Endpoint[(), Int] = http.get("/api/other-half")
+fn broken() -> http.Endpoint[(), Int] = http.get("/api/broken")
+fn refused() -> http.Endpoint[(), Int] = http.get("/api/refused")
+fn raw() -> http.Endpoint[(), Bytes] = http.get("/api/raw")
+
+struct Site derives With { at: Option[Place], said: String, n: Int }
+
+impl Site {
+  fn opened(self, u: url.Url) -> Site with Dom {
+    let at = Place.parse(u)
+    match at {
+      Some(Me) => browser.fetch(whoami(), (), Site.me)
+      Some(Many) => browser.fetch(other(), (), Site.again)
+      Some(Raw) => browser.fetch(raw(), (), Site.bytes)
+      Some(Slow) => {
+        browser.fetch(slow(), (), Site.count)
+        browser.fetch(whoami(), (), Site.me)
+      }
+      Some(Both) => {
+        browser.fetch(half(), (), Site.count)
+        browser.fetch(other_half(), (), Site.count)
+      }
+      Some(Broken) => browser.fetch(broken(), (), Site.count)
+      Some(Refused) => browser.fetch(refused(), (), Site.count)
+      _ => {}
+    }
+    self.with(at: at, said: "loading")
+  }
+
+  fn me(self, r: Result[String, http.Error]) -> Site = self.with(said: match r {
+    Ok(s) => "you are ${s}"
+    Err(e) => "no: ${e.message}"
+  })
+
+  fn bytes(self, r: Result[Bytes, http.Error]) -> Site = self.with(said: "bytes")
+
+  fn count(self, r: Result[Int, http.Error]) -> Site = match r {
+    Ok(n) => self.with(n: self.n + n)
+    Err(e) => self.with(said: "no: ${e.message}")
+  }
+
+  // One that asks at each answer.
+  fn again(self, r: Result[Int, http.Error]) -> Site with Dom {
+    browser.fetch(other(), (), Site.again)
+    self.with(n: self.n + 1)
+  }
+
+  fn view(self) -> html.Html[Site] = <p>${said} ${n}</p>
+}
+
+fn site() -> browser.App[Site] with Dom = browser.page_app(Site { at: None, said: "", n: 0 }, Site.view, Site.opened)
+
+fn me(req: http.Request) -> http.Response = match req.header("Cookie") {
+  Some(c) if req.header("Accept-Encoding").is_none() && req.header("If-None-Match").is_none() =>
+    http.json(200, "${c}<!--</script>").with_header("Set-Cookie", "seen=1; HttpOnly")
+  Some(_) => http.text(500, "the page's own headers came")
+  None => http.text(401, "log in")
+}
+
+// As a handler does that waits for a database: stopped, it says so.
+fn after(d: Duration) -> http.Response with Clock {
+  let start = Instant.now()
+  let _ = sleep(d)
+  if start.elapsed() < d { http.text(400, "the handler was stopped") } else { http.json(200, 5) }
+}
+
+fn answer(req: http.Request) -> http.Response with Spawn, Clock {
+  let routes = http.routes()
+    .get("/api/me", me)
+    .get("/api/other", fn(_: http.Request) -> http.Response { http.json(200, 1) })
+    .get("/api/slow", fn(_: http.Request) -> http.Response with Clock { after(Duration.min(1)) })
+    .get("/api/half", fn(_: http.Request) -> http.Response with Clock { after(Duration.ms(600)) })
+    .get("/api/other-half", fn(_: http.Request) -> http.Response with Clock { after(Duration.ms(600)) })
+    .get("/api/broken", fn(_: http.Request) -> http.Response { http.json(200, [1].at(req.path.len())) })
+    .handle(refused(), fn(_: ()) -> Result[Int, http.Error] { Err(http.error(403, "not yours")) })
+    .get("/api/raw", fn(_: http.Request) -> http.Response { http.bytes(200, "application/octet-stream", "abc".to_bytes()) })
+  match browser.pages(routes, Place.parse, "<html><head></head><body><div id=\"app\"></div></body></html>", site).handler() {
+    Ok(f) => f(req)
+    Err(e) => http.text(500, e)
+  }
+}
+
+fn page(path: String, cookie: String) -> String with Spawn, Clock =
+  answer(http.request("GET", path).with_header("Cookie", cookie).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", "x")).text().unwrap_or("")
+
+test "a page is of who asks for it, never of who asked before" with Spawn, Clock {
+  let a = page("/me", "user=ada")
+  let b = page("/me", "user=bob")
+  assert(a.contains("you are user=ada") && !a.contains("bob"))
+  assert(b.contains("you are user=bob") && !b.contains("ada"))
+  assert(answer(http.request("GET", "/me")).text().unwrap_or("").contains("no: log in"))
+  assert(!page("/", "user=ada").contains("ada"))
+}
+
+test "an answer cannot end the script it is sent in" with Spawn, Clock {
+  let (_, script) = page("/me", "user=ada").split_once("id=\"ayu-answers\">").unwrap_or(("", ""))
+  let (inside, after) = script.split_once("</script>").unwrap_or(("", ""))
+  assert(!inside.contains("<"))
+  assert_eq(after, "</body></html>")
+}
+
+test "a cookie an answer sets is set by the page, which no cache keeps" with Spawn, Clock {
+  let res = answer(http.request("GET", "/me").with_header("Cookie", "user=ada"))
+  assert_eq(res.header("Set-Cookie"), Some("seen=1; HttpOnly"))
+  assert_eq(res.header("Cache-Control"), Some("private, no-store"))
+}
+
+test "an app that asks at each answer ends" with Spawn, Clock {
+  assert(page("/many", "").contains("loading 32"))
+}
+
+test "bytes are left to the browser" with Spawn, Clock {
+  let p = page("/raw", "")
+  assert(p.contains("<p>loading 0</p>"))
+  assert(p.contains("id=\"ayu-answers\">[]</script>"))
+}
+
+test "an address that is no page is 404" with Spawn, Clock {
+  assert_eq(answer(http.request("GET", "/nope")).status, 404)
+}
+
+test "a slow answer is left to the browser, and the others come with the page" with Spawn, Clock {
+  let start = Instant.now()
+  let p = page("/slow", "user=ada")
+  assert(p.contains("<p>you are user=ada"))
+  assert(!p.contains("/api/slow") && !p.contains("stopped"))
+  assert_eq(start.elapsed(), Duration.s(1))
+}
+
+test "what is asked together is answered at the same time" with Spawn, Clock {
+  let start = Instant.now()
+  assert(page("/both", "").contains("<p>loading 10</p>"))
+  assert_eq(start.elapsed(), Duration.ms(600))
+}
+
+test "a handler that fails does not take the page with it" with Spawn, Clock {
+  let p = page("/broken", "")
+  assert(p.contains("<p>loading 0</p>"))
+  assert(p.contains("id=\"ayu-answers\">[]</script>"))
+}
+
+test "an error the API answers is drawn" with Spawn, Clock {
+  assert(page("/refused", "").contains("<p>no: not yours 0</p>"))
+}

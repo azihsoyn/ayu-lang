@@ -150,6 +150,9 @@ export async function start(source, mount, options = {}) {
     EventSource: Source = globalThis.EventSource,
     kept,
     sites,
+    // ayu:full {
+    answers = [],
+    // ayu:full }
   } = options;
   const view = { mount, tree: [], value: "", bytes: new Uint8Array(0), emitted: [], fetch: fetchFn };
   // Started without an element (a test under Node): a page whose updates
@@ -501,6 +504,21 @@ export async function start(source, mount, options = {}) {
       init.body = body;
       init.headers["Content-Type"] = "application/json";
     }
+    // What the server answered already, as it drew the page (`browser.pages`):
+    // given at once, before the page is painted.
+    const known = method === "GET" ? ready.findIndex((a) => a.url === url) : -1;
+    if (known >= 0) {
+      const [{ status, json, body: said }] = ready.splice(known, 1);
+      waits.delete(id);
+      if (!json) return answer(status, said);
+      view.bytes = new TextEncoder().encode(said);
+      try {
+        view.dispatch(-8, `${id}\n${status}\n${view.bytes.length}`);
+      } finally {
+        view.bytes = new Uint8Array(0);
+      }
+      return;
+    }
     Promise.resolve()
       .then(() => fetchFn(url, init))
       .then(
@@ -534,6 +552,10 @@ export async function start(source, mount, options = {}) {
         if (waits.delete(id)) hand();
       });
   };
+  // A page the server drew is there before its app: what was done in it
+  // meanwhile goes on in the page the app draws in its place.
+  let ready = [...answers];
+  const resume = mount?.firstChild ? leftIn(mount) : null;
   // ayu:full }
   let handle;
   try {
@@ -594,6 +616,14 @@ export async function start(source, mount, options = {}) {
       told(e).then(onFailure);
     }
   };
+  // ayu:full {
+  // Once the app is at the page's address (see `listen`), in the same turn,
+  // so that nothing half drawn is painted.
+  if (resume) queueMicrotask(resume);
+  queueMicrotask(() => {
+    ready = [];
+  });
+  // ayu:full }
   // The files picked in a file input (`ayu:onfile`), each read whole and handed
   // to its handler in order: how many bytes, its type and its name, a line
   // each, the name last; the module takes the bytes (`dom_take`).
@@ -2136,6 +2166,57 @@ function listen(node, events, view) {
  * to them, clicked. Outside a browser there is nowhere to save it.
  */
 // ayu:full {
+/**
+ * What a person did in the page the server drew, before its app started:
+ * what they typed and checked, where the focus and the selection are, and how
+ * far it is scrolled. Gives what does the same in the page there is then. A
+ * control is found by its `id`, or by its name and place among those alike.
+ */
+function leftIn(mount) {
+  const doc = mount.ownerDocument;
+  const w = doc.defaultView;
+  const nodes = () => [...mount.querySelectorAll("input, textarea, select, button, a[href]")];
+  const nameOf = (n) => `${n.localName} ${n.type ?? ""} ${n.id || n.name || n.getAttribute("aria-label") || ""}`;
+  const named = (all) => {
+    const seen = new Map();
+    const out = new Map();
+    for (const n of all) {
+      const k = nameOf(n);
+      const i = seen.get(k) ?? 0;
+      seen.set(k, i + 1);
+      out.set(n.id ? k : `${k} ${i}`, n);
+    }
+    return out;
+  };
+  const changed = [];
+  let focused = null;
+  for (const [k, n] of named(nodes())) {
+    if (n === doc.activeElement) focused = [k, n.selectionStart, n.selectionEnd];
+    if (n.type === "file") continue;
+    if (n.type === "checkbox" || n.type === "radio") {
+      if (n.checked !== n.defaultChecked) changed.push([k, "checked", n.checked]);
+    } else if (n.localName === "select") {
+      if ([...n.options].some((o) => o.selected !== o.defaultSelected)) changed.push([k, "value", n.value]);
+    } else if (n.defaultValue !== undefined && n.value !== n.defaultValue) changed.push([k, "value", n.value]);
+  }
+  const [x, y] = [w?.scrollX ?? 0, w?.scrollY ?? 0];
+  return () => {
+    for (const [k, prop, value] of changed) {
+      // (Each may draw the page again, and an app may show other controls.)
+      const n = named(nodes()).get(k);
+      if (!n || n[prop] === value) continue;
+      n[prop] = value;
+      for (const kind of ["input", "change"]) n.dispatchEvent(new w.Event(kind, { bubbles: true }));
+    }
+    if (focused) {
+      const n = named(nodes()).get(focused[0]);
+      n?.focus({ preventScroll: true });
+      if (focused[1] != null) n?.setSelectionRange?.(focused[1], focused[2]);
+    }
+    if (x || y) w.scrollTo(x, y);
+  };
+}
+
 function saveFile(name, type, bytes) {
   if (typeof document === "undefined") return;
   const url = URL.createObjectURL(new Blob([bytes], { type: type || "application/octet-stream" }));

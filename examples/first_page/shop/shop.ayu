@@ -1,0 +1,65 @@
+// The web app: its pages, what they ask, and what they show. Nothing here
+// says that a server draws it.
+import "api"
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/url"
+
+pub enum Place derives Route {
+  @route("/")
+  Home
+  @route("/orders/:id")
+  Order(id: Int)
+}
+
+enum Shown {
+  Loading
+  Found(api.Order)
+  Failed(String)
+}
+
+pub struct Shop derives With { at: Option[Place], order: Shown, open: Bool }
+
+impl Shop {
+  fn opened(self, u: url.Url) -> Shop with Dom {
+    let at = Place.parse(u)
+    match at {
+      Some(Order(id: id)) => {
+        browser.fetch(api.get_order(), http.Path(api.At { id: id }), Shop.loaded)
+        self.with(at: at, order: Loading)
+      }
+      _ => self.with(at: at)
+    }
+  }
+
+  fn loaded(self, r: Result[api.Order, http.Error]) -> Shop = match r {
+    Ok(o) => self.with(order: Found(o))
+    Err(e) => self.with(order: Failed(e.message))
+  }
+
+  fn view(self) -> html.Html[Shop] =
+    <main>
+      $match at {
+        None => { <p>There is no such page.</p> }
+        Some(Home) => {
+          <h1>Orders</h1>
+          <a href=${Order(id: 7).href()}>Order 7</a>
+        }
+        Some(Order(id: _)) => {
+          $match order {
+            Loading => { <p>Loading...</p> }
+            Failed(why) => { <p>${why}</p> }
+            Found(o) => {
+              <h1>${o.customer}</h1>
+              <button onclick=${with(open: !open)}>Details</button>
+              $if open { <p>${if o.shipped { "Shipped" } else { "Not shipped yet" }}</p> }
+            }
+          }
+        }
+      }
+    </main>
+}
+
+pub fn app() -> browser.App[Shop] with Dom =
+  browser.page_app(Shop { at: None, order: Loading, open: false }, Shop.view, Shop.opened)

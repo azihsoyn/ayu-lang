@@ -88,3 +88,23 @@ pub fn json_value(text: &str) -> i64 {
     }
     total
 }
+
+/// `json_parse`: parse the input into a JSON value, then drop it without walking.
+pub fn json_parse(text: &str) -> i64 {
+    let rounds = if text.is_empty() {
+        1
+    } else {
+        20_000_000 / text.len() as i64 + 1
+    };
+    let mut total = 0;
+    for _ in 0..rounds {
+        match serde_json::from_str::<serde_json::Value>(black_box(text)) {
+            Ok(v) => {
+                black_box(v);
+                total += 1;
+            }
+            Err(_) => total -= 1,
+        }
+    }
+    total
+}

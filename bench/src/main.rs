@@ -74,6 +74,18 @@ macro_rules! json_file {
     };
 }
 
+/// The same input and parse loop, with no walk of the resulting JSON tree.
+macro_rules! json_parse_file {
+    ($name:literal, $file:literal) => {
+        Bench {
+            name: $name,
+            source: include_str!("../json/langs/ayu/json_parse.ayu"),
+            native: Native::File(with_serde::json_parse),
+            file: Some($file),
+        }
+    };
+}
+
 /// One of the orders' benchmarks in `json/langs/ayu`.
 macro_rules! json {
     ($name:ident) => {
@@ -114,6 +126,17 @@ const BENCHES: &[Bench] = &[
     json_file!("json_fhir", "synthea_fhir.json"),
     json_file!("json_gosource", "golang_source.json"),
     json_file!("json_unicode", "string_unicode.json"),
+    json_parse_file!("json_parse_twitter", "twitter.json"),
+    json_parse_file!("json_parse_citm", "citm_catalog.json"),
+    json_parse_file!("json_parse_canada", "canada.json"),
+    json_parse_file!("json_parse_github", "github_events.json"),
+    json_parse_file!("json_parse_gsoc", "gsoc-2018.json"),
+    json_parse_file!("json_parse_marine", "marine_ik.json"),
+    json_parse_file!("json_parse_instruments", "instruments.json"),
+    json_parse_file!("json_parse_random", "random.json"),
+    json_parse_file!("json_parse_fhir", "synthea_fhir.json"),
+    json_parse_file!("json_parse_gosource", "golang_source.json"),
+    json_parse_file!("json_parse_unicode", "string_unicode.json"),
 ];
 
 /// What `--doc` runs over the files instead of `json_value.ayu`.

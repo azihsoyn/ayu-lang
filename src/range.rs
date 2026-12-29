@@ -146,15 +146,23 @@ impl Ranges {
                 break;
             }
         }
+        // What was proved knowing the arguments each function is given is
+        // true as well: an operation is safe when either pass shows it.
+        // (Where the rounds ended first, what was found of the functions in
+        // `again` is of what others returned earlier.)
+        let mut settled = vec![true; funcs.len()];
+        for i in again {
+            settled[i] = false;
+        }
+        let (more, passed, arms, more_seen) = given(
+            types, funcs, live, checked, &returns, &fills, &mut found, &settled,
+        );
         let mut proved = HashMap::new();
         let mut seen = HashMap::new();
         for f in found.into_iter().flatten() {
             proved.extend(f.proved);
             seen.extend(f.seen);
         }
-        // What was proved knowing the arguments each function is given is
-        // true as well: an operation is safe when either pass shows it.
-        let (more, passed, arms, more_seen) = given(types, funcs, live, checked, &returns, &fills);
         for (at, p) in more {
             let q = proved.entry(at).or_insert(p);
             q.overflow |= p.overflow;
@@ -335,6 +343,12 @@ const GIVEN_ROUNDS: usize = 64;
 ///
 /// A call the analysis did not follow to the end (in code it finds is not
 /// reached, or in a function too big for it) gives anything.
+///
+/// `first` is what was found of each function given anything, with these
+/// `returns` where it is `settled`: such a function whose arguments may be
+/// anything is not followed again, and what `first` has of it is left out of
+/// `proved` and `seen` here.
+#[allow(clippy::too_many_arguments)]
 fn given(
     types: &Types,
     funcs: &[TFunc],
@@ -342,6 +356,8 @@ fn given(
     checked: &dyn Fn(&TExpr) -> bool,
     returns: &[Iv],
     fills: &[Option<usize>],
+    first: &mut [Option<Found>],
+    settled: &[bool],
 ) -> Given {
     fn walk(e: &TExpr, calls: &mut Vec<(usize, usize)>, wild: &mut Vec<usize>) {
         match &e.kind {
@@ -380,13 +396,25 @@ fn given(
         }
     }
     let mut grown = vec![0usize; funcs.len()];
+    // The functions that are called, and what was found last of each that
+    // was followed here.
+    let mut called = vec![false; funcs.len()];
     let mut found: Vec<Option<Found>> = funcs.iter().map(|_| None).collect();
     while let Some(i) = work.pop() {
         let f = &funcs[i];
         if !live[i] || f.import.is_some() {
             continue;
         }
-        let out = Analysis::run_given(types, f, checked, returns, fills, args[i].as_deref());
+        let any = args[i]
+            .iter()
+            .flatten()
+            .zip(&f.params)
+            .all(|(iv, t)| *iv == TOP || !(*t == Types::INT || sized(types, *t)));
+        let known = first[i].as_ref().filter(|_| any && settled[i]);
+        let again = known
+            .is_none()
+            .then(|| Analysis::run_given(types, f, checked, returns, fills, args[i].as_deref()));
+        let out = again.as_ref().or(known).expect("followed now or before");
         for (at, g) in &calls[i] {
             let callee = &funcs[*g];
             let passed = out.passed.get(at);
@@ -417,14 +445,20 @@ fn given(
                 }
             }
         }
-        found[i] = Some(out);
+        called[i] = true;
+        found[i] = again;
     }
     let (mut proved, mut passed, mut arms, mut seen) = Given::default();
-    for f in found.into_iter().flatten() {
-        proved.extend(f.proved);
-        passed.extend(f.passed);
-        arms.extend(f.arms);
-        seen.extend(f.seen);
+    for (i, f) in found.into_iter().enumerate() {
+        if let Some(f) = f {
+            proved.extend(f.proved);
+            passed.extend(f.passed);
+            arms.extend(f.arms);
+            seen.extend(f.seen);
+        } else if let Some(f) = first[i].as_mut().filter(|_| called[i]) {
+            passed.extend(std::mem::take(&mut f.passed));
+            arms.extend(std::mem::take(&mut f.arms));
+        }
     }
     (proved, passed, arms, seen)
 }

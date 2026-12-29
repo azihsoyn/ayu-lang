@@ -83,6 +83,13 @@ fn prune(module: &[u8]) -> Option<Vec<u8>> {
     let mut reached = vec![false; total];
     reached[..imported as usize].fill(true);
     let mut work = roots;
+    // What each function names, though some are not reached: they are read
+    // on several threads.
+    let named = crate::threads::each(&bodies, module.len(), |b| {
+        let mut out = Vec::new();
+        refs_in(b.get_operators_reader().ok()?, &mut out)?;
+        Some(out)
+    });
     while let Some(f) = work.pop() {
         let f = f as usize;
         if f >= total || reached[f] {
@@ -92,12 +99,7 @@ fn prune(module: &[u8]) -> Option<Vec<u8>> {
             continue;
         }
         reached[f] = true;
-        let mut out = Vec::new();
-        refs_in(
-            bodies[f - imported as usize].get_operators_reader().ok()?,
-            &mut out,
-        )?;
-        work.extend(out);
+        work.extend(named[f - imported as usize].as_ref()?);
     }
     if reached.iter().all(|r| *r) {
         return None;
@@ -281,7 +283,12 @@ impl Prune {
     }
 }
 
-impl Reencode for Prune {
+/// What renumbers the functions a body names.
+struct Calls<'a> {
+    map: &'a [Option<u32>],
+}
+
+impl Reencode for Calls<'_> {
     type Error = ();
 
     fn function_index(&mut self, func: u32) -> Result<u32, Error<()>> {
@@ -290,6 +297,14 @@ impl Reencode for Prune {
             .copied()
             .flatten()
             .ok_or(Error::UserError(()))
+    }
+}
+
+impl Reencode for Prune {
+    type Error = ();
+
+    fn function_index(&mut self, func: u32) -> Result<u32, Error<()>> {
+        Calls { map: &self.map }.function_index(func)
     }
 
     fn parse_function_section(
@@ -313,13 +328,26 @@ impl Reencode for Prune {
         code: &mut wasm_encoder::CodeSection,
         section: wasmparser::CodeSectionReader<'_>,
     ) -> Result<(), Error<()>> {
+        let mut bodies = Vec::new();
         for body in section {
             let f = self.imported + self.bodies;
             self.bodies += 1;
             let body = body?;
             if self.kept(f) {
-                self.parse_function_body(code, body)?;
+                bodies.push(body);
             }
+        }
+        let bytes = bodies.iter().map(|b| b.as_bytes().len()).sum();
+        for f in crate::threads::each(&bodies, bytes, |b| {
+            let mut p = Calls { map: &self.map };
+            let mut f = p.new_function_with_parsed_locals(b)?;
+            let mut ops = b.get_operators_reader()?;
+            while !ops.eof() {
+                f.instruction(&p.parse_instruction(&mut ops)?);
+            }
+            Ok::<_, Error<()>>(f)
+        }) {
+            code.function(&f?);
         }
         Ok(())
     }

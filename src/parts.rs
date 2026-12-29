@@ -17,6 +17,7 @@ use crate::ast::{Arm, Block, Expr, ExprKind, FnDecl, Item, Pattern, PatternKind,
 use crate::error::Span;
 use crate::updates::{VOID, as_markup, escape_html, ex, fill, plain, rebinds};
 use crate::{lexer, parser};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 type Res<T> = Result<T, String>;
@@ -36,16 +37,31 @@ struct Pages {
 
 /// An expression written as text, with `holes` where it says `ayu_hole(n)`.
 fn q(text: &str, holes: &[&Expr]) -> Expr {
+    thread_local! {
+        /// What each text was read as: most are written once for each part,
+        /// or each hole, of a page.
+        static READ: RefCell<HashMap<String, Expr>> = RefCell::default();
+    }
+    let read = READ.with_borrow(|r| r.get(text).cloned());
+    let mut body = read.unwrap_or_else(|| {
+        let e = parsed(text);
+        READ.with_borrow_mut(|r| r.insert(text.to_string(), e.clone()));
+        e
+    });
+    let holes: Vec<Expr> = holes.iter().map(|h| (*h).clone()).collect();
+    fill(&mut body, &holes);
+    body
+}
+
+/// The expression `text` writes.
+fn parsed(text: &str) -> Expr {
     let src = format!("import \"std/browser\"\nimport \"std/html\"\nfn f() = {{\n{text}\n}}\n");
     let tokens = lexer::lex(&src).unwrap_or_else(|e| panic!("{e:?} in {src}"));
     let program = parser::parse(tokens, &src).unwrap_or_else(|e| panic!("{e:?} in {src}"));
     let Some(Item::Fn(f)) = program.items.into_iter().next() else {
         unreachable!("one function")
     };
-    let mut body = f.body;
-    let holes: Vec<Expr> = holes.iter().map(|h| (*h).clone()).collect();
-    fill(&mut body, &holes);
-    body
+    f.body
 }
 
 /// A page's body without an early `return`: `if c { return a }` and what

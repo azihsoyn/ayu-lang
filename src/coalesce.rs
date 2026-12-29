@@ -65,8 +65,7 @@ fn rewrite(module: &[u8], constants: bool) -> Option<Vec<u8>> {
     // defined here.
     let mut type_params: Vec<usize> = Vec::new();
     let mut func_types: Vec<u32> = Vec::new();
-    let mut code: Option<wasm_encoder::CodeSection> = None;
-    let mut body_at = 0usize;
+    let mut bodies: Vec<(FunctionBody<'_>, usize)> = Vec::new();
     for payload in Parser::new(0).parse_all(module) {
         let payload = payload.ok()?;
         match &payload {
@@ -85,24 +84,27 @@ fn rewrite(module: &[u8], constants: bool) -> Option<Vec<u8>> {
                     func_types.push(t.ok()?);
                 }
             }
-            Payload::CodeSectionStart { .. } => {
-                code = Some(wasm_encoder::CodeSection::new());
-                continue;
-            }
+            Payload::CodeSectionStart { .. } => continue,
             Payload::CodeSectionEntry(body) => {
-                let params = *type_params.get(*func_types.get(body_at)? as usize)?;
-                body_at += 1;
-                let section = code.as_mut()?;
-                match coalesce(body, params, constants) {
-                    Some(f) => section.function(&f),
-                    None => {
-                        let r = body.range();
-                        section.raw(&module[r.start as usize..r.end as usize])
-                    }
-                };
+                let params = *type_params.get(*func_types.get(bodies.len())? as usize)?;
+                bodies.push((body.clone(), params));
                 // The last body ends the section.
-                if body_at == func_types.len() {
-                    out.section(code.as_ref()?);
+                if bodies.len() == func_types.len() {
+                    // A function is worked out from its body alone.
+                    let done = crate::threads::each(&bodies, module.len(), |(body, params)| {
+                        coalesce(body, *params, constants)
+                    });
+                    let mut code = wasm_encoder::CodeSection::new();
+                    for ((body, _), f) in bodies.iter().zip(done) {
+                        match f {
+                            Some(f) => code.function(&f),
+                            None => {
+                                let r = body.range();
+                                code.raw(&module[r.start as usize..r.end as usize])
+                            }
+                        };
+                    }
+                    out.section(&code);
                 }
                 continue;
             }

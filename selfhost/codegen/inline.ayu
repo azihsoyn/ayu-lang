@@ -11,7 +11,7 @@ const inline_body: Int = 64
 
 const inline_depth: Int = 3
 
-const inline_locals: Int = 256
+const inline_locals: Int = 512
 
 // More than any body may have: what does not fit counts as this much.
 const too_much: Int = 1000000
@@ -79,6 +79,7 @@ fn body_size(e: ir.Expr, me: Int, lent: Array[Bool], before: Int) -> Int {
   match e.kind {
     ir.EOp("ArrayLen", _, Cons(a, _)) if lent_path(a, lent) => size,
     ir.EOp("ArrayGet", _, Cons(a, rest)) if lent_path(a, lent) && number_type(e.ty) => rest.fold(size, inside),
+    ir.EOp("ArrayWord", _, Cons(a, rest)) if lent_path(a, lent) => rest.fold(size, inside),
     ir.ELoad(x, _, false) if lent_path(x, lent) && field_type(e.ty) => size,
     _ if !number_type(e.ty) && e.ty != typeck.TyUnit && e.ty != typeck.TyNever => too_much,
     // (Not itself: expanded in itself, a recursive one only grows.)

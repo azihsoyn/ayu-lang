@@ -18244,7 +18244,7 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     fn plain(e: &TExpr, lent: &dyn Fn(u32) -> bool, size: &mut u32) -> bool {
         *size += 1;
         match &e.kind {
-            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _)
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::Word(_), xs, _)
                 if lent_path(&xs[0], lent) =>
             {
                 return [Types::INT, Types::FLOAT, Types::BOOL].contains(&e.ty)
@@ -18290,8 +18290,10 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     // recursive one (`fib`) only grows, and ran 12% slower.
     //
     // A parameter that is lent (`lent`, an array or `Bytes` the function
-    // only reads) may be read there too, by its length or an element of
-    // numbers (`b.at(i)`), or passed to a call: the call is given the
+    // only reads) may be read there too, by its length, an element of
+    // numbers (`b.at(i)`) or eight of its bytes (`b.raw_word(i)`, whose
+    // check is left out where it was proved in the function, as it is
+    // then in each copy), or passed to a call: the call is given the
     // caller's value without a reference, and reading it needs none.
     //
     // So may what such a parameter holds, by its fields (`self.doc.tape`):
@@ -18308,7 +18310,7 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
     fn numbers(e: &TExpr, me: usize, lent: &dyn Fn(u32) -> bool, size: &mut u32) -> bool {
         *size += 1;
         match &e.kind {
-            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _)
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::Word(_), xs, _)
                 if lent_path(&xs[0], lent) =>
             {
                 return [Types::INT, Types::FLOAT, Types::BOOL].contains(&e.ty)
@@ -18437,7 +18439,7 @@ const INLINE_BODY: u32 = 160;
 /// How deep expansions go inside one another, and the most locals they
 /// may add to one function.
 pub const INLINE_DEPTH: usize = 3;
-pub const INLINE_LOCALS: u32 = 256;
+pub const INLINE_LOCALS: u32 = 512;
 
 /// The locals a function gets for the calls expanded in it.
 struct Expanded<'a> {

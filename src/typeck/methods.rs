@@ -433,6 +433,7 @@ const METHODS: &[Method] = &[
     m(R::Array, "push", "push(x)", Op::Array("push")),
     m(R::Array, "pop", "pop()", Op::Array("pop")),
     private(R::Array, "raw_get", Access::Prelude, Op::Array("?get")),
+    private(R::Array, "raw_take", Access::Prelude, Op::Array("?take")),
     private(R::Array, "raw_set", Access::Prelude, Op::Array("?set")),
     private(R::Array, "raw_push", Access::Prelude, Op::Array("?push")),
     private(R::Array, "raw_fill", Access::Prelude, Op::Array("fill")),

@@ -51,6 +51,7 @@ fn prelude_operation(head: String, name: String, t: Ty) -> Option[Operation] = m
   _ => if head == "Array" || head == "Bytes" {
     match name {
       "raw_get" => array_operation("at", t, element(t)),
+      "raw_take" => array_operation("?take", t, element(t)),
       "raw_set" => array_operation("set", t, element(t)),
       "raw_push" => array_operation("push", t, element(t)),
       "raw_pop" => array_operation("pop", t, element(t)),

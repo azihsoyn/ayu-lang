@@ -1648,6 +1648,13 @@ pub enum ArrayOp {
     Len,
     /// `(a, i) -> T`; reads a variable without a reference.
     Get(u32),
+    /// `(a, i) -> T`, as `Get(0)` (the prelude's `raw_take`, for an element
+    /// it reads for the last time): where the array is the function's own
+    /// and its only reference, the element is taken out of it, and its
+    /// place left empty, rather than given a reference more. So a function
+    /// that `array_map` is given gets the elements of an array no one else
+    /// holds unshared, and can take them apart or build in their memory.
+    Take,
     /// `(a, i, x) -> Array[T]`.
     Set(u32),
     /// `(a, x) -> Array[T]`, one longer. For `Bytes`, `x` must be a byte,
@@ -10041,6 +10048,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "set" if bytes => ArrayOp::Set(site("set", "0 <= index < len() && 0 <= byte <= 255")),
             "set" => ArrayOp::Set(site("set", "0 <= index < len()")),
             "?get" => ArrayOp::Get(0),
+            "?take" => ArrayOp::Take,
             "?set" => ArrayOp::Set(0),
             "push" if bytes => ArrayOp::Push(site("push", "0 <= byte <= 255")),
             "push" | "?push" => ArrayOp::Push(0),
@@ -10068,7 +10076,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
             ArrayOp::Len => (vec![], Types::INT),
-            ArrayOp::Get(_) => (vec![Types::INT], elem),
+            ArrayOp::Get(_) | ArrayOp::Take => (vec![Types::INT], elem),
             ArrayOp::Set(_) => (vec![Types::INT, elem], ty),
             ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
@@ -10095,7 +10103,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all.extend(self.args(primitive, &params, args, span)?);
         let tmp_types: Vec<Ty> = match op {
             ArrayOp::Len => vec![],
-            ArrayOp::Get(_) => vec![ty, Types::INT],
+            ArrayOp::Get(_) | ArrayOp::Take => vec![ty, Types::INT],
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],

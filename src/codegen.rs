@@ -9688,6 +9688,7 @@ impl Ctx<'_> {
             ArrayOp::Get(site) => {
                 self.array_get(s, (!inside).then_some(site), args, tmps, ty, true)
             }
+            ArrayOp::Take => self.array_take(s, args, tmps, ty),
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -10796,6 +10797,59 @@ impl Ctx<'_> {
         }
     }
 
+    /// `a.raw_take(i)` (see [`ArrayOp::Take`]): the element taken out of
+    /// the array, its place left empty, where the array is this function's
+    /// variable, not borrowed, and its only reference, and the element is
+    /// one object in a slot of its own; read with a reference otherwise, as
+    /// `raw_get` does. A variable moved here is let go of after.
+    fn array_take(&self, s: &mut InstructionSink<'_>, args: &[TExpr], tmps: &[u32], ty: Ty) {
+        let (elem, bytes) = self.array_info(args[0].ty);
+        let rc = self.rc.expect("arrays are reference counted");
+        let var = match args[0].kind {
+            TExprKind::Local(a) | TExprKind::Move(a) => Some(a),
+            _ => None,
+        };
+        let own = var.is_some_and(|a| self.borrowed.get(a as usize) != Some(&true));
+        if !own
+            || !self.managed(elem)
+            || self.vt(elem) != Some(ValType::I32)
+            || rc.pairs.contains(&elem)
+            || bytes != Slot::Eight
+        {
+            self.array_get(s, Some(0), args, tmps, ty, true);
+            return;
+        }
+        let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
+        let moved = matches!(args[0].kind, TExprKind::Move(_));
+        s.local_get(self.local(var.expect("a variable")));
+        s.local_set(ta);
+        self.expr(s, &args[1]);
+        s.local_set(ti);
+        self.array_bounds(s, ta, ti, 0, self.kept_len(&args[0]));
+        s.local_get(ta).i32_const(HEADER as i32).i32_sub();
+        if rc.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_eq();
+        s.if_(BlockType::Result(ValType::I32));
+        self.array_slot(s, ta, ti, bytes);
+        self.elem_load(s, ty, bytes);
+        self.array_slot(s, ta, ti, bytes);
+        self.empty(s, ty);
+        self.elem_store(s, ty, bytes);
+        s.else_();
+        self.array_slot(s, ta, ti, bytes);
+        self.elem_load(s, ty, bytes);
+        self.dup(s, ty);
+        s.end();
+        if moved {
+            s.local_get(ta);
+            self.drop_value(s, args[0].ty);
+        }
+    }
+
     /// Whether `e`, a read of an array, is in bounds without a check: the
     /// loop around made sure of it, or the range analysis proved it.
     fn is_inside(&self, e: &TExpr) -> bool {
@@ -10967,7 +11021,7 @@ impl Ctx<'_> {
     /// array one holds, where no argument after it lets go of the variable.
     fn lendable(&self, args: &[TExpr], k: usize) -> bool {
         let (held, index) = match &args[k].kind {
-            TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => (&xs[0], Some(&xs[1])),
+            TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take, xs, _) => (&xs[0], Some(&xs[1])),
             _ => (&args[k], None),
         };
         let mut then = index.into_iter().chain(&args[k + 1..]);
@@ -10979,6 +11033,11 @@ impl Ctx<'_> {
         match &e.kind {
             TExprKind::ArrayOp(ArrayOp::Get(site), xs, tmps) => {
                 let site = self.bounds_site(e, *site);
+                self.array_get(s, site, xs, tmps, e.ty, false);
+            }
+            // Lent, an element is left where it is.
+            TExprKind::ArrayOp(ArrayOp::Take, xs, tmps) => {
+                let site = self.bounds_site(e, 0);
                 self.array_get(s, site, xs, tmps, e.ty, false);
             }
             _ => self.lend(s, e),
@@ -19746,7 +19805,7 @@ fn inline_pairs(program: &TProgram, live: &[bool], types: &Types, order: &[Ty]) 
             {
                 let ok = match op {
                     ArrayOp::New => args.len() == 1,
-                    ArrayOp::Len | ArrayOp::Get(_) => true,
+                    ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::Take => true,
                     ArrayOp::Push(_) => {
                         matches!(&args[1].kind, TExprKind::Alloc { tag: Some(0), fields, .. } if fields.len() == 2)
                     }
@@ -19776,7 +19835,10 @@ fn inline_pairs(program: &TProgram, live: &[bool], types: &Types, order: &[Ty]) 
             };
             // A callee may retain its argument even if it was lent at the call.
             if matches!(e.kind, TExprKind::Call(..))
-                && matches!(x.kind, TExprKind::ArrayOp(ArrayOp::Get(_), ..))
+                && matches!(
+                    x.kind,
+                    TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take, ..)
+                )
             {
                 pairs.remove(&x.ty);
             }

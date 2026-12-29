@@ -1591,6 +1591,12 @@ impl<'p> Cx<'p> {
             }
             cx.past(&pc, &cond);
         };
+        // An element taken out is read, as far as values go.
+        let op = if op == ArrayOp::Take {
+            ArrayOp::Get(0)
+        } else {
+            op
+        };
         let term = match op {
             ArrayOp::New => {
                 // A literal's elements follow the capacity: each stored at
@@ -1625,6 +1631,7 @@ impl<'p> Cx<'p> {
                 }
             }
             ArrayOp::Len => len.clone(),
+            ArrayOp::Take => unreachable!("read as `Get(0)`"),
             ArrayOp::Get(site) => {
                 let i = check(self, site, 1)?;
                 let got = format!("(select {elems} {i})");

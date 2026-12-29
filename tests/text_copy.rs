@@ -119,3 +119,39 @@ fn every_part_is_copied_whole_by_the_compiler_in_ayu_too() {
     let (sum, large) = run_and_measure(&wasm, "again", 42_000);
     assert_eq!((sum, small), (600 * 2_415, large));
 }
+
+#[test]
+fn freeing_string_fields_reuses_pages_without_releasing_shared_text() {
+    let program = r#"
+fn batch(shared: String, turn: Int) -> Int {
+  var rows: Array[(String, String)] = []
+  for i in 0..4096 {
+    let own = (turn + i).to_string()
+    rows = rows.push((own, if i % 2 == 0 { shared } else { "fixed" }))
+  }
+  var wrong = 0
+  for i in 0..4096 {
+    let row = rows.at(i)
+    let expected = if i % 2 == 0 { shared } else { "fixed" }
+    if row.0 != (turn + i).to_string() || row.1 != expected {
+      wrong = wrong + 1
+    }
+  }
+  wrong
+}
+
+pub fn turns(n: Int) -> Int {
+  let shared = "held-" + n.to_string()
+  var wrong = 0
+  for i in 0..n {
+    wrong = wrong + batch(shared, i)
+  }
+  if shared == "held-" + n.to_string() { wrong } else { -1 }
+}
+"#;
+    let module = wasm_no_trace(program);
+    let (few, small) = run_and_measure(&module, "turns", 5);
+    let (many, large) = run_and_measure(&module, "turns", 50);
+    assert_eq!((few, many), (0, 0));
+    assert_eq!(small, large);
+}

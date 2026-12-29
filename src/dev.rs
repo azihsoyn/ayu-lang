@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What `ayu dev` was asked to run.
 pub struct Options {
@@ -41,6 +41,15 @@ const RELOAD: &str = "/__ayu/reload";
 
 /// The path of the script that listens to it ([`RELOADER`]).
 const RELOAD_SCRIPT: &str = "/__ayu/reload.js";
+
+/// How long to wait before the project's files are looked at again.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// The longest it waits, in a project of many files.
+const LOOK_LARGE: Duration = Duration::from_millis(300);
+
+/// How long the files stay as they are before a save is taken to be over.
+const SETTLE: Duration = Duration::from_millis(10);
 
 /// Runs until interrupted (SIGINT, SIGTERM), then stops the server.
 pub fn run(opts: Options) -> Result<(), String> {
@@ -83,38 +92,58 @@ pub fn run(opts: Options) -> Result<(), String> {
         .as_ref()
         .filter(|s| build_server(&ayu, s, &module, opts.selfhost))
         .and_then(|s| start_server(&ayu, s, &module));
+    let mut pause = LOOK;
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_millis(300));
-        let now = fingerprint(&roots);
+        std::thread::sleep(pause);
+        let start = Instant::now();
+        let mut now = fingerprint(&roots);
+        // A project of many files is looked at less often, so that waiting
+        // for a save takes little of the machine.
+        pause = (start.elapsed() * 10).clamp(LOOK, LOOK_LARGE);
         if now == seen {
             continue;
         }
-        seen = now;
-        let mut changed = false;
-        if let Some(s) = &opts.server {
-            if build_server(&ayu, s, &module, opts.selfhost) {
-                if let Some(mut old) = server.take() {
-                    let _ = old.kill();
-                    let _ = old.wait();
-                }
-                eprintln!("dev: running {} again", s.display());
-                server = start_server(&ayu, s, &module);
-                changed = true;
-            } else {
-                eprintln!(
-                    "dev: {} does not check; the server that ran keeps running",
-                    s.display()
-                );
+        // One save may write several files, or a file in parts: built once
+        // they stay as they are.
+        loop {
+            std::thread::sleep(SETTLE);
+            let after = fingerprint(&roots);
+            if after == now || stop.load(Ordering::Relaxed) {
+                break;
             }
+            now = after;
         }
-        if let Some(page) = &opts.page {
-            changed |= build_page(&ayu, page, &built, opts.selfhost);
-        }
+        seen = now;
+        // Both are built at the same time, and the page reloads once.
+        let changed = std::thread::scope(|scope| {
+            let page = opts.page.as_ref().map(|page| {
+                let (ayu, built) = (&ayu, &built);
+                scope.spawn(move || build_page(ayu, page, built, opts.selfhost))
+            });
+            let mut changed = false;
+            if let Some(s) = &opts.server {
+                if build_server(&ayu, s, &module, opts.selfhost) {
+                    if let Some(mut old) = server.take() {
+                        let _ = old.kill();
+                        let _ = old.wait();
+                    }
+                    eprintln!("dev: running {} again", s.display());
+                    server = start_server(&ayu, s, &module);
+                    changed = true;
+                } else {
+                    eprintln!(
+                        "dev: {} does not check; the server that ran keeps running",
+                        s.display()
+                    );
+                }
+            }
+            changed | page.is_some_and(|p| p.join().unwrap_or(false))
+        });
         if changed && opts.page.is_some() {
             // The page asks the server as it loads: once it listens (or
             // after 20 seconds, for one that does not start).
             if server.is_some() {
-                let start = std::time::Instant::now();
+                let start = Instant::now();
                 while TcpStream::connect(&opts.to).is_err()
                     && start.elapsed() < Duration::from_secs(20)
                     && !stop.load(Ordering::Relaxed)

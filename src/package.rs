@@ -287,7 +287,7 @@ impl Loader<'_> {
             self.files.push(source.clone());
             self.names_pii |= !path.starts_with("std/") && text.contains("PII");
             let tokens = lexer::lex_file(text, file)?;
-            let program = parser::parse_versioned(tokens, text, module, lang)?;
+            let mut program = parser::parse_versioned(tokens, text, module, lang)?;
             if !module.is_empty()
                 && let Some((_, at)) = program.experimental.first()
             {
@@ -309,8 +309,35 @@ impl Loader<'_> {
                 on.0.extend(module_on.into_iter().flat_map(|e| e.0.iter().cloned()));
                 experimental::check_uses(&program.items, &on)?;
             }
+            // The directory of the file, from the root.
+            let mut dir = path.to_string();
+            let js = |i: &crate::ast::Import| i.path.starts_with(crate::js::FILE);
+            if program.imports.iter().any(js) {
+                let here = |p: &Path| {
+                    // (`main.ayu`, given with no directory.)
+                    std::fs::canonicalize(if p.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        p
+                    })
+                };
+                if let Some(at) = source.parent()
+                    && let (Ok(at), Ok(root)) = (here(at), here(&self.root))
+                    && let Ok(at) = at.strip_prefix(&root)
+                {
+                    let parts: Vec<_> = at.iter().map(|p| p.to_string_lossy()).collect();
+                    dir = parts.join("/");
+                }
+                js_from_root(&mut program.items, &dir);
+            }
             for import in &program.imports {
-                self.import(&import.path, module, import.span)?;
+                match import.path.strip_prefix(crate::js::FILE) {
+                    Some(file) => {
+                        self.js_file(&dir, module, file, import.span)?;
+                        self.import(crate::js::PACKAGE, module, import.span)?;
+                    }
+                    None => self.import(&import.path, module, import.span)?,
+                }
             }
             items.extend(program.items);
         }
@@ -377,6 +404,27 @@ impl Loader<'_> {
                 self.items.extend(own);
             }
             Home::Nowhere => crate::parts::nowhere(items),
+        }
+    }
+
+    /// Checks that the JavaScript file `file`, imported from a file in the
+    /// directory `dir`, is there.
+    fn js_file(&self, dir: &str, module: &str, file: &str, at: Span) -> Result<(), CompileError> {
+        let wrong = |e: &str| Err(CompileError::new(at, format!("{file:?} {e}")));
+        if self.text {
+            return wrong("cannot be imported by a program given as text; compile its file");
+        }
+        if !module.is_empty() {
+            return wrong(
+                "is JavaScript, which only the project's own packages import, not a module's",
+            );
+        }
+        match crate::js::from_root(dir, file) {
+            None => wrong("is outside the project"),
+            Some(p) if !crate::js::on_disk(&self.root, &p).is_file() => {
+                wrong(&format!("is not there: no file {p}"))
+            }
+            Some(_) => Ok(()),
         }
     }
 
@@ -563,6 +611,7 @@ const STD: &[StdPackage] = &[
     std_package!("html"),
     std_package!("http"),
     std_package!("ip"),
+    std_package!("js"),
     std_package!("json"),
     std_package!("process"),
     std_package!("regex"),
@@ -830,6 +879,26 @@ fn unqualify(item: &mut Item, path: &str) {
             name(&mut t.name);
             t.package.clear();
             t.methods.iter_mut().for_each(|f| f.package.clear());
+        }
+    }
+}
+
+/// The JavaScript files `items` of a file in the directory `dir` import, each
+/// by its path from the program's root, by which the page has it.
+fn js_from_root(items: &mut [Item], dir: &str) {
+    use crate::ast::ExprKind;
+    for item in items {
+        if let Item::Fn(f) = item {
+            f.body.walk_mut(&mut |e| {
+                if let ExprKind::Call(n, args) = &mut e.kind
+                    && n == crate::js::MODULE
+                    && let Some(arg) = args.first_mut()
+                    && let ExprKind::Str(file) = &mut arg.kind
+                    && let Some(whole) = crate::js::from_root(dir, file)
+                {
+                    *file = format!("./{whole}");
+                }
+            });
         }
     }
 }

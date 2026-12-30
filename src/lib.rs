@@ -49,6 +49,7 @@ mod fmt_commas;
 mod fmt_contracts;
 pub mod holes;
 pub mod hot_lines;
+pub mod js;
 pub mod json;
 pub mod lang_version;
 pub mod layout;

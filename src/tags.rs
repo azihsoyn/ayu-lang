@@ -81,7 +81,13 @@ pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
     if here.is_empty() {
         return Ok(Vec::new());
     }
-    let known = Known::of(items, loaded);
+    let mut known = Known::of(items, loaded);
+    if loaded
+        .iter()
+        .any(|i| matches!(i, Item::Fn(f) if f.package == crate::js::PACKAGE))
+    {
+        known.keep_bodies(items);
+    }
     let mut written = Vec::new();
     let mut hides = Vec::new();
     for k in here {
@@ -133,6 +139,9 @@ struct Known {
     views: HashMap<String, Vec<Param>>,
     /// The package's own functions and constants.
     functions: HashSet<String>,
+    /// What each method of the package does, where it gives elements to
+    /// JavaScript (`ayu:mount`).
+    bodies: HashMap<(String, String), Expr>,
 }
 
 impl Known {
@@ -143,6 +152,7 @@ impl Known {
             methods: HashMap::new(),
             views: HashMap::new(),
             functions: HashSet::new(),
+            bodies: HashMap::new(),
         };
         for item in loaded.iter().chain(items) {
             match item {
@@ -155,6 +165,66 @@ impl Known {
             }
         }
         k
+    }
+
+    fn keep_bodies(&mut self, items: &[Item]) {
+        for item in items {
+            if let Item::Fn(f) = item
+                && let Some(o) = f.owner.as_ref().filter(|o| o.has_self)
+                && let Some(of) = type_name(&o.self_ty)
+            {
+                self.bodies.insert((of, o.method.clone()), f.body.clone());
+            }
+        }
+    }
+
+    /// The fields of `self` that the method `name` of `of` reads, itself or in
+    /// the methods it calls; `None` if it uses `self` whole.
+    fn reads(&self, of: &str, name: &str) -> Option<Vec<String>> {
+        let fields = self.fields.get(of)?;
+        let mut found: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut left = vec![name.to_string()];
+        let mut whole = false;
+        while let Some(m) = left.pop() {
+            if !seen.insert(m.clone()) {
+                continue;
+            }
+            let mut body = self.bodies.get(&(of.to_string(), m))?.clone();
+            // Each `self.x` is taken out as it is met: a `self` still there
+            // afterwards is one used whole.
+            body.walk_mut(&mut |e| {
+                let own = |x: &Expr| matches!(&x.kind, ExprKind::Var(n) if n == "self");
+                match &e.kind {
+                    ExprKind::Field(x, f) if own(x) && fields.iter().any(|(n, _)| n == f) => {
+                        found.insert(f.clone());
+                        e.kind = ExprKind::Unit;
+                    }
+                    ExprKind::Method(x, m, args) if own(x) => {
+                        let field = fields
+                            .iter()
+                            .any(|(n, t)| n == m && matches!(t, TypeExpr::Fn { .. }));
+                        if field {
+                            found.insert(m.clone());
+                        } else {
+                            left.push(m.clone());
+                        }
+                        e.kind = ExprKind::List(args.clone());
+                    }
+                    _ => {}
+                }
+            });
+            body.walk_mut(&mut |e| {
+                whole |= matches!(&e.kind, ExprKind::Var(n) if n == "self") || is_markup(e);
+            });
+        }
+        (!whole).then(|| {
+            fields
+                .iter()
+                .map(|(n, _)| n.clone())
+                .filter(|n| found.contains(n))
+                .collect()
+        })
     }
 
     fn add_struct(&mut self, s: &StructDecl) {
@@ -291,6 +361,76 @@ impl Names<'_> {
                 }
                 _ => {}
             }
+        }
+        if let ExprKind::Call(n, args) = &mut e.kind
+            && (n == crate::js::READS || n == crate::js::DRAWN)
+            && args.len() == crate::js::HOOKS.len()
+        {
+            let reads = n == crate::js::READS;
+            let mut hooks = Vec::new();
+            for (hook, given) in crate::js::HOOKS.iter().zip(args.iter()) {
+                hooks.push(match &given.kind {
+                    ExprKind::Unit => None,
+                    ExprKind::Var(m)
+                        if self.method(m) && self.mine(m, "function", given.span)? =>
+                    {
+                        Some((m.clone(), given.span))
+                    }
+                    _ => {
+                        return Err(CompileError::new(
+                            given.span,
+                            format!(
+                                "`{hook}` takes a function of the component by its name, as in `{hook}=${{name}}`, with `fn name(self, ...)` in its `impl`"
+                            ),
+                        ));
+                    }
+                });
+            }
+            let ex = |kind| Expr { kind, span };
+            *args = if reads {
+                let read = |hook: &Option<(String, Span)>| {
+                    let read = match hook {
+                        Some((m, _)) => match self.known.reads(&self.me, m) {
+                            Some(fields) => fields
+                                .into_iter()
+                                .map(|f| ex(ExprKind::Field(me(), f)))
+                                .collect(),
+                            None => vec![*me()],
+                        },
+                        None => Vec::new(),
+                    };
+                    let read = read.into_iter();
+                    ex(ExprKind::List(
+                        read.map(|x| ex(ExprKind::Call(crate::js::READ.into(), vec![x])))
+                            .collect(),
+                    ))
+                };
+                let updates = hooks[1].is_some();
+                vec![
+                    ex(ExprKind::Bool(updates)),
+                    read(&hooks[usize::from(updates)]),
+                    read(&hooks[2]),
+                ]
+            } else {
+                let mut given = vec![*me()];
+                for (k, hook) in hooks.into_iter().enumerate() {
+                    given.push(match hook {
+                        Some((m, at)) => {
+                            let ex = |kind| Expr { kind, span: at };
+                            let of = ex(ExprKind::Ctor(self.me.clone(), Vec::new()));
+                            let f = ex(ExprKind::Field(Box::new(of), m));
+                            if k == 0 {
+                                f
+                            } else {
+                                ex(ExprKind::Ctor("Some".into(), vec![f]))
+                            }
+                        }
+                        None => ex(ExprKind::Ctor("None".into(), Vec::new())),
+                    });
+                }
+                given
+            };
+            return Ok(());
         }
         // A part among an element's parts, and one that is a page itself.
         let tag = match &e.kind {

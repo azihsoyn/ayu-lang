@@ -19,6 +19,7 @@ fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
   match "${head} ${name}" {
     "String byte_at" => op("StrByte", one(TyInt), TyInt, Nil),
     "String raw_word" => op("StrWord", two(TyInt, TyInt), TyInt, Nil),
+    "Float raw_bits" => op("NumFloatToBits", Nil, TyInt, Nil),
     "Bytes raw_get" => op("ArrayGet?", one(TyInt), TyInt, two(t, TyInt)),
     "Bytes raw_string_range" => op("ArrayRawStringRange", two(TyInt, TyInt), TyStr, range.push(TyStr).to_list()),
     "Bytes raw_json_unescape" => op("ArrayJsonUnescape", two(TyInt, TyInt), TyStr, range.push(TyStr).to_list()),
@@ -38,7 +39,6 @@ fn std_operation(head: String, name: String, t: Ty) -> Option[Operation] {
 fn prelude_operation(head: String, name: String, t: Ty) -> Option[Operation] = match "${head} ${name}" {
   "Int to_char_unchecked" => op("NumIntToChar", Nil, TyChar, Nil),
   "Int raw_float" => op("NumFloatFromBits", Nil, TyFloat, Nil),
-  "Float raw_bits" => op("NumFloatToBits", Nil, TyInt, Nil),
   "Float raw_min" => op("NumMin", one(TyFloat), TyFloat, Nil),
   "Float raw_max" => op("NumMax", one(TyFloat), TyFloat, Nil),
   "Float32 raw_min" => op("NumMin", one(TyFloat32), TyFloat32, Nil),

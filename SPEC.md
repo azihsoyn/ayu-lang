@@ -4990,7 +4990,8 @@ test "Ctrl+Enter sends" with Dom {
     typed has.
   - The inputs keep what was typed, as the browser has it: the app holds no state for them.
     One that the app follows as it is typed is `oninput`'s, as before. `onsubmit=${self.save()}` is
-    the event alone. `ayu:` marks a word of Ayu's own (`ayu:oncheck`,
+    the event alone. `ayu:` marks a word of Ayu's own (`ayu:mount`,
+    `ayu:update`, `ayu:unmount`, `ayu:oncheck`,
     `ayu:onfile`, `ayu:onform`, `ayu:prevent`): HTML has no such attribute, and none is
     written in the page but `ayu:prevent`, which `ayu.js` reads there. Without the prefix it is an error that names the word meant.
 - **Drawing.** `std/browser` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
@@ -5869,6 +5870,76 @@ impl Card {
   for the whole page, as any style sheet, unless it says otherwise (`@scope (.card)`).
   `page.css` has the project's style sheet first (`[web]`, above), then these files, then the
   `style`s, those of a package before those of what imports it.
+
+  **A JavaScript library** (a chart, a map, an editor) is imported as a file and called
+  from Ayu's code:
+
+```ayu fragment
+import "./vendor/leaflet.js"
+import "std/html"
+import "std/js"
+
+struct Place derives With { lat: Float, lng: Float }
+
+impl Place {
+  pub fn view(self) -> html.Html[Place] =
+    <div ayu:mount=${open} ayu:update=${move} ayu:unmount=${close}></div>
+
+  fn open(self, element: js.Value) -> js.Value with Dom {
+    let map = leaflet.map(element, { zoomControl: false })
+    map.setView([self.lat, self.lng], 13)
+    map.on("click", Place.clicked)
+    map
+  }
+
+  fn move(self, map: js.Value) with Dom {
+    map.setView([self.lat, self.lng])
+  }
+
+  fn close(self, map: js.Value) with Dom {
+    map.remove()
+  }
+
+  fn clicked(self, event: js.Value) -> Place with Dom =
+    self.with(
+      lat: event.latlng.lat.to_float().unwrap_or(self.lat),
+      lng: event.latlng.lng.to_float().unwrap_or(self.lng),
+    )
+}
+```
+
+  - **The file** is an ES module, named by its path from the Ayu file that imports it, and
+    is `leaflet` there (`as` gives another name). It is in the project: a URL, a file outside
+    the project and a package's name (`leaflet`) are errors, and a module (§13.3) has none.
+    `ayu build --target web` puts it on the page with the files it imports from beside it,
+    and `page.js` loads it before the app starts. `ayu dev` watches it.
+  - **`js.Value`** is a value of JavaScript's. `v.name` and `v.name(args)` are its members,
+    by JavaScript's own names, and `v.new(args)` is `new v(args)`. A member of `undefined`
+    is `undefined`; an error of JavaScript's (a call of what is no function) is said, and
+    ends what the element does with JavaScript, not the app: the function it happened in
+    changes nothing, and none of the element's functions runs after it but
+    `ayu:unmount`'s. A chart that is made again as its data changes tries again.
+    None of it is checked before it runs: the compiler does not know the library. So a value
+    is taken out by asking what it is: `to_int()`, `to_float()`, `to_bool()` and
+    `to_text()` give an `Option`.
+  - **What it is given** is a `js.Value`, an object `{ name: value }`, an array, a function
+    of the part, or a value that derives `Json`, as its JSON. An `Array[Float]` or an
+    `Array[Int]` is copied once from the program's memory to a plain array, and a `Bytes`
+    to a `Uint8Array`. A `PII` or a `Secret` is an error. A function takes the part's
+    value, then what JavaScript calls it with, and gives the part's next value, as an
+    event's does: the part's value is the one there is when it is called, not the one there
+    was when it was given.
+  - **`ayu:mount=${open}`** runs `open` when the element is shown; what it gives is kept
+    for the other two. **`ayu:update=${move}`** runs when a field that `move` reads, itself or
+    in the methods it calls, has changed: the compiler finds which, and there is no list to
+    write. Without one, a change of what `open` reads undoes and makes again (a chart that is
+    cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
+    part last had on the page. What these read has to derive `Json`, by which a change is
+    told. Forgetting `ayu:unmount` is no error.
+  - A server that draws the page, and `ayu test`, have no JavaScript: the element is drawn
+    and the three do not run. A test calls a function such as `clicked` with
+    `js.of({ latlng: { lat: 1.5, lng: 2.0 } })`; a call that needs a library stops it, and
+    says so.
 
   **A part's `key`** says which one is shown where one place shows several in turn:
   `key=${e.order.id}`, worked out from the part. The answer to what one key asked goes
@@ -9887,7 +9958,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/args`, `std/auth`, `std/base64`, `std/browser` (§10.4), `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
+  `std/args`, `std/auth`, `std/base64`, `std/browser` (§10.4), `std/config`, `std/csv`, `std/db`, `std/der`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/js` (§10.4), `std/json`, `std/process`, `std/regex`, `std/rsa`, `std/signal`, `std/sjis`, `std/tar`, `std/term`, `std/toml`, `std/url`, `std/uuid`, `std/xml`, `std/yaml` and
   `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:

@@ -409,6 +409,24 @@ fn a_style_sheet_and_a_picture_are_the_pages() {
             get(entry, "/page.css").filter(|a| a.contains(color) && a.contains("color: blue"))
         });
     }
+    // A JavaScript file that the page imports.
+    let page = dir.join("page/main.ayu");
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(
+        &page,
+        format!("import \"./lib.js\"\n{text}\nfn two() -> js.Value with Dom = lib.two\n").replacen(
+            "import \"std/html\"",
+            "import \"std/html\"\nimport \"std/js\"",
+            1,
+        ),
+    )
+    .unwrap();
+    for n in ["2", "3"] {
+        std::fs::write(dir.join("page/lib.js"), format!("export const two = {n};")).unwrap();
+        until("the JavaScript file", || {
+            get(entry, "/page/lib.js").filter(|a| a.contains(&format!("two = {n}")))
+        });
+    }
     std::fs::write(dir.join("public/new.txt"), "new").unwrap();
     until("a file added", || {
         get(entry, "/new.txt").filter(|a| a.ends_with("new"))

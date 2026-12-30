@@ -143,7 +143,7 @@ pub enum Build {
 }
 
 // The standard packages, in `src/std/<name>/<name>.ayu` (read from the repository root).
-fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/browser", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/term", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
+fn standard() -> List[String] = ["std/args", "std/auth", "std/base64", "std/browser", "std/config", "std/csv", "std/db", "std/der", "std/gzip", "std/hash", "std/html", "std/http", "std/ip", "std/js", "std/json", "std/process", "std/regex", "std/rsa", "std/signal", "std/sjis", "std/tar", "std/term", "std/toml", "std/url", "std/uuid", "std/xml", "std/yaml", "std/zip"].to_list()
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
@@ -174,7 +174,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items, pages: l.pages, report: l.report, names_pii: l.names_pii }
   var items: Array[parser.Item] = Array.new()
   for source in sources {
-    let (_, text) = source
+    let (file, text) = source
     if !path.starts_with("std/") && text.contains("PII") {
       now = Loader { root: now.root, done: now.done, stack: now.stack, items: now.items, pages: now.pages, report: now.report, names_pii: true }
     }
@@ -182,11 +182,19 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       Ok(p) => p,
       Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
     }
+    let js = p.imports.any(fn(i: parser.Import) -> Bool { i.path.starts_with("js:") })
+    // The directory of the file, from the root.
+    let dir = if js { from_the_root(l.root, file) } else { "" }
     for imp in p.imports {
-      now = load_import(now, imp.path, imp.span)?
+      if imp.path.starts_with("js:") {
+        js_file(l.root, dir, imp.path.substring(3, imp.path.len()), imp.span)?
+        now = load_import(now, "std/js", imp.span)?
+      } else {
+        now = load_import(now, imp.path, imp.span)?
+      }
     }
     for it in p.items {
-      items = items.push(it)
+      items = items.push(if js { js_from_root(it, dir) } else { it })
     }
   }
   items = resolve_tags(styles_read(items.to_list(), path)?, now.items)?.to_array()
@@ -215,6 +223,64 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
     all = all.push(it)
   }
   Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all, pages: now.pages, report: now.report, names_pii: now.names_pii })
+}
+
+// The directory of `file`, which is under `root`, from there.
+fn from_the_root(root: String, file: String) -> String {
+  let dir = parent(file).unwrap_or("")
+  if root == "." || root == "" {
+    dir
+  } else if dir.starts_with("${root}/") {
+    dir.substring(root.len() + 1, dir.len())
+  } else {
+    ""
+  }
+}
+
+// The path of the file `path` imported from a file in the directory `dir`, from
+// the program's root; `None` if it is outside.
+fn js_path(dir: String, path: String) -> Option[String] {
+  var parts = dir.split("/").filter(fn(s: String) -> Bool { s != "" })
+  for s in path.split("/") {
+    if s == ".." {
+      if parts.is_empty() {
+        return None
+      }
+      parts = parts.pop()
+    } else if s != "." {
+      parts = parts.push(s)
+    }
+  }
+  Some(parts.join("/"))
+}
+
+// Checks that the JavaScript file `file`, imported from a file in the directory
+// `dir`, is there.
+fn js_file(root: String, dir: String, file: String, s: parser.Span) -> Result[(), LoadError] with Fs = match js_path(dir, file) {
+  None => load_fail(s, "${parser.quote(file)} is outside the project"),
+  Some(p) => if file_exists(join(root, p)) {
+    Ok(())
+  } else {
+    load_fail(s, "${parser.quote(file)} is not there: no file ${p}")
+  },
+}
+
+// `it`, each JavaScript file it names by its path from the program's root, by
+// which the page has it.
+fn js_from_root(it: parser.Item, dir: String) -> parser.Item = match it {
+  parser.FnItem(f) => parser.FnItem(fn_with_body(f, js_paths(f.body, dir))),
+  _ => it,
+}
+
+fn js_paths(e: parser.Expr, dir: String) -> parser.Expr = match e.kind {
+  parser.ECall("std/js.module", Cons(x, Nil)) => match x.kind {
+    parser.EStr(p) => at(parser.ECall("std/js.module", [at(parser.EStr("./${js_path(dir, p).unwrap_or(p)}"), x.span)].to_list()), e.span),
+    _ => e,
+  },
+  _ => {
+    let (_, made) = over_children(e, 0, fn(n: Int, x: parser.Expr) -> (Int, parser.Expr) { (n, js_paths(x, dir)) })
+    made
+  },
 }
 
 // The items of the main package and of those it imports, with the code that

@@ -791,6 +791,7 @@ pub(crate) fn asks(items: &[Item], loaded: &[Item]) -> bool {
         "std/browser.events",
         "std/browser.local_storage",
         "std/browser.navigator",
+        "std/js.drawn",
         crate::tags::TELL,
         crate::tags::CONTENT,
     ];

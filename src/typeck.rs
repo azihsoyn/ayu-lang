@@ -3792,6 +3792,12 @@ fn markup_value_error(callee: &str, n: &str) -> Option<String> {
         "std/html.attr_of" | "std/html.address_of" | "std/html.value_of" => Some(format!(
             "an attribute cannot be a value of type {n}: its `${{...}}` is a String, an Int, a Bool (present when true) or an Option[String] (absent when None)"
         )),
+        "std/js.data" => Some(format!(
+            "JavaScript cannot be given a {n}: it is given what derives Json, a js.Value or a function"
+        )),
+        "std/js.read_data" => Some(format!(
+            "the function of `ayu:mount` reads a {n}, which does not derive Json: it runs again when what it reads has changed, which is told by its JSON"
+        )),
         "std/html.keyed" => Some(format!(
             "a key cannot be a value of type {n}: `$for ... key k` takes a String or an Int"
         )),
@@ -5880,6 +5886,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("a {} block must not produce a value, but this one ends with a value of type {n}; use `let _ = ...` or `assert(...)`", if self.decl.is_bench() { "bench" } else { "test" }),
             );
         }
+        body = self.js_let_go(body, self.cur.ret);
         self.expect(self.cur.ret, &body, self.decl.body.span)?;
         self.sends_checked(self.cur.ret)?;
         self.check_templates()?;
@@ -6691,6 +6698,130 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `value`, bound to `?part` while `rest` is checked.
+    /// Whether `ty` is a value of JavaScript's, outside of `std/js`.
+    fn is_js_value(&self, ty: Ty) -> bool {
+        self.decl.package != crate::js::PACKAGE
+            && matches!(self.types.kind(self.shallow(ty)), TyKind::Adt(a, _)
+                if self.g.adts[*a].name == crate::js::VALUE)
+    }
+
+    /// The function of `std/js` for a value of type `ty` that is copied as it
+    /// is in memory, not by way of its JSON: many numbers, or bytes.
+    fn js_copied(&self, ty: Ty) -> Option<&'static str> {
+        match self.types.kind(ty) {
+            _ if ty == Types::BYTES => Some("bytes"),
+            TyKind::Adt(ARRAY, of) => match self.shallow(of[0]) {
+                Types::FLOAT => Some("floats"),
+                Types::INT => Some("ints"),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// `x`, or nothing where what gives nothing (a function, an `if` without
+    /// `else`, a `match` whose other arms do) ends with a call of JavaScript's
+    /// (`{ chart.destroy() }`), whose value is let go of.
+    fn js_let_go(&self, x: TExpr, ret: Ty) -> TExpr {
+        if self.shallow(ret) != Types::UNIT || !self.is_js_value(x.ty) {
+            return x;
+        }
+        TExpr {
+            span: x.span,
+            ty: Types::UNIT,
+            kind: TExprKind::Block(vec![x], None),
+        }
+    }
+
+    /// `v.name`, of a value of JavaScript's.
+    fn js_member(&mut self, v: TExpr, name: &str, span: Span) -> Result<TExpr, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        let part = ex(ExprKind::Var("?part".into()));
+        let name = ex(ExprKind::Str(name.into()));
+        let rest = ex(ExprKind::Call("std/js.member".into(), vec![part, name]));
+        self.with_part(v, &rest)
+    }
+
+    /// `v.name(args)`, of a value of JavaScript's; `v.new(args)` is its
+    /// `new v(args)`.
+    fn js_call(
+        &mut self,
+        v: TExpr,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let ex = |kind| Expr { kind, span };
+        if let Some(a) = args
+            .iter()
+            .find(|a| matches!(a.kind, ExprKind::Labelled(..)))
+        {
+            return self.err(
+                a.span,
+                "a function of JavaScript's has no labelled arguments: an object is written `{ name: value }`",
+            );
+        }
+        let args = args.iter().cloned().map(crate::js::given).collect();
+        let args = ex(ExprKind::List(args));
+        let part = ex(ExprKind::Var("?part".into()));
+        let rest = if name == "new" {
+            ExprKind::Call("std/js.made".into(), vec![part, args])
+        } else {
+            let name = ex(ExprKind::Str(name.into()));
+            ExprKind::Call("std/js.invoked".into(), vec![part, name, args])
+        };
+        self.with_part(v, &ex(rest))
+    }
+
+    /// `x` as JavaScript is given it, a `js.Arg`: a value of its own as it is,
+    /// a function as one it may call, and any other as JSON has it.
+    fn js_given(&mut self, x: &Expr) -> Result<TExpr, CompileError> {
+        let span = x.span;
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.into()));
+        let v = self.expr(x)?;
+        let ty = self.known(v.ty, span)?;
+        let by = match self.types.kind(ty).clone() {
+            TyKind::Adt(a, _) if self.g.adts[a].name == "std/js.Arg" => return Ok(v),
+            _ if self.is_js_value(ty) => "std/js.value",
+            TyKind::Fn(params, ret, _) => {
+                let first = params.first().copied();
+                let rest = params.iter().skip(1).all(|p| self.is_js_value(*p));
+                if !first.is_some_and(|p| !self.is_js_value(p) && self.unify(p, ret)) || !rest {
+                    let n = self.name(ty);
+                    return self.err(
+                        span,
+                        format!("JavaScript cannot be given a {n}: a function it calls takes the component's value, then what JavaScript calls it with, each a js.Value, and gives the component's next value, as in `fn clicked(self, event: js.Value) -> Chart`"),
+                    );
+                }
+                let mut args = vec![var("?s")];
+                for i in 1..params.len() {
+                    let i = ex(ExprKind::Int(i as i64 - 1));
+                    args.push(ex(ExprKind::Call(
+                        "std/js.argument".into(),
+                        vec![var("?a"), i],
+                    )));
+                }
+                let call = ex(ExprKind::Lambda {
+                    params: vec![("?s".into(), None, span), ("?a".into(), None, span)],
+                    ret: None,
+                    effects: Vec::new(),
+                    body: Box::new(ex(ExprKind::Call("?part".into(), args))),
+                });
+                let rest = ex(ExprKind::Call("std/js.callback".into(), vec![call]));
+                return self.with_part(v, &rest);
+            }
+            _ => match self.js_copied(ty) {
+                Some("bytes") => "std/js.bytes",
+                Some("floats") => "std/js.floats",
+                Some(_) => "std/js.ints",
+                None => "std/js.data",
+            },
+        };
+        let rest = ex(ExprKind::Call(by.into(), vec![var("?part")]));
+        self.with_part(v, &rest)
+    }
+
     fn with_part(&mut self, value: TExpr, rest: &Expr) -> Result<TExpr, CompileError> {
         let span = value.span;
         self.cur.scopes.push(HashMap::new());
@@ -11167,7 +11298,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Call(name, args)
                 if (name == "std/browser.g_same"
                     || (name == "g_same"
-                        && matches!(self.decl.package.as_str(), "std/browser" | "std/html")))
+                        && matches!(
+                            self.decl.package.as_str(),
+                            "std/browser" | "std/html" | "std/js"
+                        )))
                     && args.len() == 2 =>
             {
                 let (l, r) = (self.expr(&args[0])?, self.expr(&args[1])?);
@@ -11265,12 +11399,47 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     None => self.expr(&args[0]),
                 };
             }
+            ExprKind::Call(name, args) if name == crate::js::GIVEN && args.len() == 1 => {
+                return self.js_given(&args[0]);
+            }
+            ExprKind::Call(name, args) if name == crate::js::READ && args.len() == 1 => {
+                let v = self.expr(&args[0])?;
+                let ty = self.known(v.ty, span)?;
+                let by = match self.js_copied(ty) {
+                    Some(kind) => format!("std/js.read_{kind}"),
+                    None => "std/js.read_data".into(),
+                };
+                let part = Expr {
+                    kind: ExprKind::Var("?part".into()),
+                    span,
+                };
+                return self.with_part(
+                    v,
+                    &Expr {
+                        kind: ExprKind::Call(by, vec![part]),
+                        span,
+                    },
+                );
+            }
+            ExprKind::Call(name, args)
+                if name == "std/js.of"
+                    && args.len() == 1
+                    && !matches!(&args[0].kind, ExprKind::Call(n, _) if n.starts_with("std/js.")) =>
+            {
+                let given = vec![crate::js::given(args[0].clone())];
+                return self.expr(&Expr {
+                    kind: ExprKind::Call(name.clone(), given),
+                    span,
+                });
+            }
             // What std/browser holds while an event runs, of a type its
             // own code keeps to (see `Builtin::DomPark`).
             ExprKind::Call(name, args)
-                if matches!(self.decl.package.as_str(), "std/browser" | "std/html")
-                    && ((name == "dom_park" && args.len() == 1)
-                        || (name == "dom_unpark" && args.is_empty())) =>
+                if matches!(
+                    self.decl.package.as_str(),
+                    "std/browser" | "std/html" | "std/js"
+                ) && ((name == "dom_park" && args.len() == 1)
+                    || (name == "dom_unpark" && args.is_empty())) =>
             {
                 self.require(Effects::one(Effect::Dom), name, span)?;
                 if name == "dom_park" {
@@ -11805,6 +11974,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Field(obj, fname) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
+                if self.is_js_value(oty) {
+                    return self.js_member(obj, fname, span);
+                }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) => (*a, xs.clone()),
                     _ => {
@@ -11876,10 +12048,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::If(cond, then, els) => {
                 let cond = self.expr(cond)?;
                 self.expect(Types::BOOL, &cond, span)?;
-                let then = self.block(then)?;
+                let mut then = self.block(then)?;
                 match els {
                     Some(els) => {
-                        let els = self.expr(els)?;
+                        let mut els = self.expr(els)?;
+                        els = self.js_let_go(els, then.ty);
+                        then = self.js_let_go(then, els.ty);
                         let ty = self.join(then.ty, els.ty, span)?;
                         (
                             TExprKind::If(Box::new(cond), Box::new(then), Some(Box::new(els))),
@@ -11887,6 +12061,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         )
                     }
                     None => {
+                        then = self.js_let_go(then, Types::UNIT);
                         let t = self.shallow(then.ty);
                         if t != Types::UNIT && t != Types::NEVER && !self.unify(t, Types::UNIT) {
                             let n = self.name(t);
@@ -12348,7 +12523,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             {
                 return;
             }
-            Some(d) if matches!(d.package.as_str(), "std/browser" | "std/html") => return,
+            Some(d) if matches!(d.package.as_str(), "std/browser" | "std/html" | "std/js") => {
+                return;
+            }
             // What it asks for with an operation it is given (`later(Part.load)`,
             // `rows.map(fn(r) { r.save() })`) comes back to the operation's part.
             _ => {
@@ -12412,11 +12589,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .any(|p| matches!(self.types.kind(*p), TyKind::Fn(_, r, _) if *r == to)),
                 TyKind::Var(_) | TyKind::Never => false,
                 // (A test's page, or an app: they hold what they ask. And what
-                // is drawn is no part: it may be given what is put in it.)
+                // is drawn is no part: it may be given what is put in it. Nor is
+                // JavaScript's.)
                 TyKind::Adt(i, _)
                     if matches!(
                         self.g.adts[*i].name.as_str(),
-                        "std/browser.Trial" | "std/browser.App" | "std/html.Html"
+                        "std/browser.Trial" | "std/browser.App" | "std/html.Html" | "std/js.Value"
                     ) =>
                 {
                     false
@@ -13228,7 +13406,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 self.declare(name, *t, false, *pspan);
             }
-            let b = self.expr(body)?;
+            let mut b = self.expr(body)?;
+            b = self.js_let_go(b, rty);
             self.expect(rty, &b, body.span)?;
             self.sends_checked(rty)?;
             Ok(b)
@@ -13420,7 +13599,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             self.cur.scopes.push(HashMap::new());
             let result = self.arm(arm, scrut.ty, Some(of));
             self.cur.scopes.pop();
-            let tarm = result?;
+            let mut tarm = result?;
+            tarm.body = self.js_let_go(tarm.body, ty);
+            if self.is_js_value(ty) && self.shallow(tarm.body.ty) == Types::UNIT {
+                tarms = tarms
+                    .into_iter()
+                    .map(|a: TArm| TArm {
+                        body: self.js_let_go(a.body, Types::UNIT),
+                        ..a
+                    })
+                    .collect();
+                ty = Types::UNIT;
+            }
             ty = self.join(ty, tarm.body.ty, arm.body.span)?;
             tarms.push(tarm);
         }

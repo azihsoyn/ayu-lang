@@ -834,6 +834,10 @@ impl Parser<'_> {
                     "expected {what}, found '{name}', a reserved word: it starts an item (SPEC §3)"
                 ),
             )),
+            // (One of JavaScript's names, where it is Ayu's to give.)
+            Tok::Lower(name) if let Some(message) = lexer::mixed_case(&name) => {
+                Err(CompileError::new(self.span(), message))
+            }
             Tok::Lower(name) => Ok((name, self.bump().span)),
             // The case is the kind of name (SPEC §3).
             Tok::Upper(name) => {
@@ -915,6 +919,9 @@ impl Parser<'_> {
             return Err(self.unexpected("a package path in quotes, as in `import \"util/text\"`"));
         };
         self.bump();
+        if crate::js::is_file(&path) {
+            return self.js_import(&path, span);
+        }
         let bad = path.is_empty()
             || path.starts_with('/')
             || path
@@ -956,6 +963,154 @@ impl Parser<'_> {
             ));
         }
         Ok(Import { path, alias, span })
+    }
+
+    /// `import "./vendor/chart.js"`, after the path: a JavaScript file,
+    /// from the directory of this one.
+    fn js_import(&mut self, path: &str, span: Span) -> PResult<Import> {
+        if path.starts_with('/') || path.contains(['\\', ':', '?', '#']) || path.contains("//") {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "{path:?} is not a file of the project: a JavaScript file is imported by its path from this one, as in \"./vendor/chart.js\""
+                ),
+            ));
+        }
+        let alias = if matches!(self.peek(), Tok::Lower(w) if w == "as") {
+            self.bump();
+            self.lower("a name for the file")?.0
+        } else {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+            let ok = stem.starts_with(|c: char| c.is_ascii_lowercase())
+                && stem
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !ok {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "'{stem}' cannot be used as a name; give the file one with `as`, as in `import {path:?} as name`"
+                    ),
+                ));
+            }
+            stem.to_string()
+        };
+        if let Some(other) = self.packages.get(&alias) {
+            let other = other.strip_prefix(crate::js::FILE).unwrap_or(other);
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "'{alias}' already names {other:?}; give one of them another name with `as`"
+                ),
+            ));
+        }
+        let path = format!("{}{path}", crate::js::FILE);
+        Ok(Import { path, alias, span })
+    }
+
+    /// Whether the file has JavaScript's values: it imports `std/js` or a
+    /// JavaScript file.
+    fn has_js(&self) -> bool {
+        self.packages
+            .values()
+            .any(|p| p == crate::js::PACKAGE || p.starts_with(crate::js::FILE))
+    }
+
+    /// The name at the token `n` from here, as JavaScript has it: any word,
+    /// Ayu's own too (`type`, `for`).
+    fn js_name_at(&self, n: usize) -> Option<&str> {
+        let t = self.tokens.get(self.pos + n)?;
+        let text = self.src.get(t.start..t.end)?;
+        let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        (text.starts_with(|c: char| word(c) && !c.is_ascii_digit()) && text.chars().all(word))
+            .then_some(text)
+    }
+
+    /// Whether `{ name: ...` starts here: an object for JavaScript.
+    fn at_js_object(&self) -> bool {
+        if self.peek() != &Tok::LBrace {
+            return false;
+        }
+        let mut n = 1;
+        while self.peek_at(n) == &Tok::Semi {
+            n += 1;
+        }
+        self.peek_at(n + 1) == &Tok::Colon
+            && (matches!(self.peek_at(n), Tok::Str(_)) || self.js_name_at(n).is_some())
+    }
+
+    /// `{ type: "bar", data: { ... } }`: an object for JavaScript, a
+    /// `js.Arg`.
+    fn js_object(&mut self) -> PResult<ExprKind> {
+        let span = self.span();
+        if !self.has_js() {
+            return Err(CompileError::new(
+                span,
+                "`{ name: value }` is an object for JavaScript, which needs `import \"std/js\"`; a struct's value starts with its name, `Point { x: 1 }`",
+            ));
+        }
+        self.bump();
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let mut fields: Vec<Expr> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        self.skip_separators()?;
+        while self.peek() != &Tok::RBrace {
+            let at = self.span();
+            let name = match self.peek().clone() {
+                Tok::Str(s) => s,
+                _ => match self.js_name_at(0) {
+                    Some(n) => n.to_string(),
+                    None => return Err(self.unexpected("a name or '}'")),
+                },
+            };
+            if names.contains(&name) {
+                return Err(CompileError::new(at, format!("'{name}' is given twice")));
+            }
+            let short = matches!(self.peek(), Tok::Lower(_));
+            self.bump();
+            let value = if self.eat(&Tok::Colon) {
+                self.expr()?
+            } else if short {
+                // `{ data, options }`, as JavaScript has it.
+                Expr {
+                    kind: ExprKind::Var(name.clone()),
+                    span: at,
+                }
+            } else {
+                return Err(self.unexpected("':'"));
+            };
+            names.push(name.clone());
+            let name = Expr {
+                kind: ExprKind::Str(name),
+                span: at,
+            };
+            fields.push(Expr {
+                kind: ExprKind::Ctor(tuple_name(2, at)?, vec![name, crate::js::given(value)]),
+                span: at,
+            });
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or '}'"));
+            }
+            self.skip_separators()?;
+        }
+        self.bump();
+        self.no_struct = saved;
+        let list = Expr {
+            kind: ExprKind::List(fields),
+            span,
+        };
+        Ok(ExprKind::Call(crate::js::OBJECT.into(), vec![list]))
+    }
+
+    /// The JavaScript file that `name` is imported as, as a value.
+    fn js_module(&self, name: &str, span: Span) -> Option<ExprKind> {
+        let path = self.packages.get(name)?.strip_prefix(crate::js::FILE)?;
+        let path = Expr {
+            kind: ExprKind::Str(path.to_string()),
+            span,
+        };
+        Some(ExprKind::Call(crate::js::MODULE.into(), vec![path]))
     }
 
     fn upper(&mut self, what: &str) -> PResult<(String, Span)> {
@@ -2899,7 +3054,14 @@ impl Parser<'_> {
                     continue;
                 }
             }
-            let (field, _) = self.lower("a field or method name")?;
+            let field = match self.js_name_at(0) {
+                Some(n) if self.has_js() => {
+                    let n = n.to_string();
+                    self.bump();
+                    n
+                }
+                _ => self.lower("a field or method name")?.0,
+            };
             e = if self.peek() == &Tok::LParen {
                 let args = self.args()?;
                 Self::link(&mut tall, &e, &args, span)?;
@@ -2930,8 +3092,9 @@ impl Parser<'_> {
         let mut args = Vec::new();
         while self.peek() != &Tok::RParen {
             // `scale: 2`: the argument of a labelled parameter.
-            if let (Tok::Lower(label), Tok::Colon) = (self.peek().clone(), self.peek_at(1)) {
-                let span = self.bump().span;
+            if let (Tok::Lower(_), Tok::Colon) = (self.peek(), self.peek_at(1)) {
+                let span = self.span();
+                let (label, _) = self.lower("a label")?;
                 self.bump();
                 let value = self.expr()?;
                 args.push(Expr {
@@ -3127,6 +3290,10 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Bool(false)
             }
+            Tok::Lower(name) if let Some(module) = self.js_module(&name, span) => {
+                self.bump();
+                module
+            }
             Tok::Lower(_) if let Some(path) = self.package_prefix() => match self.peek().clone() {
                 Tok::Lower(name) => {
                     self.bump();
@@ -3177,6 +3344,7 @@ impl Parser<'_> {
                     ExprKind::Ctor(tuple_name(items.len(), span)?, items)
                 }
             }
+            Tok::LBrace if self.at_js_object() => self.js_object()?,
             Tok::LBrace => ExprKind::Block(self.block()?),
             // `[a, b, c]`: one level above the tallest element, however
             // many there are.
@@ -3778,13 +3946,26 @@ impl Parser<'_> {
         }
         let mut attrs = Vec::new();
         let mut named = false;
+        let mut hooks = [None, None, None];
+        let mut hooked = None;
         let parts = loop {
             match self.peek().clone() {
                 Tok::AttrName(name) => {
                     let aspan = self.span();
                     self.bump();
                     named |= name == "name";
-                    attrs.push(self.markup_attr(&html, name, aspan)?);
+                    if let Some(k) = crate::js::HOOKS.iter().position(|h| *h == name) {
+                        if hooks[k].is_some() {
+                            return Err(CompileError::new(
+                                aspan,
+                                format!("`{name}` is given twice"),
+                            ));
+                        }
+                        hooks[k] = Some(self.js_hook(&name, aspan)?);
+                        hooked.get_or_insert((name, aspan));
+                    } else {
+                        attrs.push(self.markup_attr(&html, name, aspan)?);
+                    }
                 }
                 Tok::SelfClose => {
                     self.bump();
@@ -3805,6 +3986,15 @@ impl Parser<'_> {
                 _ => return Err(self.unexpected("an attribute, '>' or '/>'")),
             }
         };
+        if let Some((name, at)) = hooked {
+            if hooks[0].is_none() {
+                return Err(CompileError::new(
+                    at,
+                    format!("`{name}` goes with `ayu:mount`, whose value it is given"),
+                ));
+            }
+            attrs.extend(Self::js_attrs(&html, hooks, at));
+        }
         // A form writes a named field's value into the URL: there `value` is
         // an attribute like the others, which takes no personal data.
         if named {
@@ -3925,6 +4115,45 @@ impl Parser<'_> {
         Ok(value)
     }
 
+    /// `ayu:mount=${open}`, `ayu:update=${move}` or `ayu:unmount=${close}`,
+    /// after its name: the function.
+    fn js_hook(&mut self, name: &str, span: Span) -> PResult<Expr> {
+        if !self.has_js() {
+            return Err(CompileError::new(
+                span,
+                format!("`{name}` gives an element to JavaScript, which needs `import \"std/js\"`"),
+            ));
+        }
+        if self.eat(&Tok::Assign) && self.eat(&Tok::HoleOpen) {
+            return self.markup_hole();
+        }
+        Err(CompileError::new(
+            span,
+            format!("`{name}` takes a function of the component: `{name}=${{...}}`"),
+        ))
+    }
+
+    /// The attributes that `hooks` (those of [`Self::js_hook`], in the order
+    /// `ayu:mount`, `ayu:update`, `ayu:unmount`) make: what they read, which
+    /// says when they run again, and the functions themselves.
+    fn js_attrs(html: &str, hooks: [Option<Expr>; 3], span: Span) -> [Expr; 2] {
+        let mk = |kind| Expr { kind, span };
+        let given: Vec<Expr> = hooks
+            .into_iter()
+            .map(|h| h.unwrap_or_else(|| mk(ExprKind::Unit)))
+            .collect();
+        let some = |e: Expr| mk(ExprKind::Ctor("Some".to_string(), vec![e]));
+        let call = |f: &str| mk(ExprKind::Call(f.into(), given.clone()));
+        let listen = vec![
+            mk(ExprKind::Str("ayu:listen".into())),
+            call(crate::js::READS),
+        ];
+        [
+            some(mk(ExprKind::Ctor(format!("{html}.Prop"), listen))),
+            some(call(crate::js::DRAWN)),
+        ]
+    }
+
     /// An attribute, after its name: an `Option[Attr[M]]`.
     fn markup_attr(&mut self, html: &str, name: String, span: Span) -> PResult<Expr> {
         let mk = |kind| Expr { kind, span };
@@ -3944,7 +4173,7 @@ impl Parser<'_> {
             return Err(CompileError::new(
                 span,
                 format!(
-                    "markup has no '{name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`"
+                    "markup has no '{name}': Ayu's own attributes are `ayu:mount`, `ayu:update`, `ayu:unmount`, `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`"
                 ),
             ));
         }

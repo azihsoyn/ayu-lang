@@ -329,3 +329,30 @@ fn rounds(first: Int, n: Int, times: Int) -> Int {
         assert_eq!(few, many, "from {first} to {n} elements");
     }
 }
+
+/// A literal can reuse a cell whose old length and capacity are still in
+/// memory. Keep rows alive across page boundaries and grow a shared row.
+#[test]
+fn small_array_literals_keep_their_slots_when_pages_are_reused() {
+    let src = r#"
+pub fn rows(n: Int) -> Int {
+  var sum = 0
+  for pass in 0..3 {
+    var pairs: Array[Array[Int]] = Array.with_capacity(n)
+    for i in 0..n {
+      pairs = pairs.push([i, i + pass])
+    }
+    for i in 0..n {
+      let row = pairs.at(i)
+      let longer = row.push(i + 3)
+      if row.len() != 2 || longer.len() != 3 || row.at(0) != i || longer.at(2) != i + 3 {
+        return -1
+      }
+      sum = sum + longer.at(1) - i
+    }
+  }
+  sum
+}
+"#;
+    assert_eq!(call(src, "rows", &[4096]), Some(3 * 4096));
+}

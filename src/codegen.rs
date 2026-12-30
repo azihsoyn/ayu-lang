@@ -9770,20 +9770,42 @@ impl Ctx<'_> {
                 s.i32_const(self.strings.no_items as i32);
             }
             ArrayOp::New => {
-                self.expr(s, &args[0]);
-                if rc.pairs.contains(&info(ty).0) {
-                    // Keep the byte capacity within the allocator's limit.
-                    s.local_tee(self.rc_scratch + 4)
-                        .i64_const(ARR_MAX / 2)
-                        .i64_gt_s()
-                        .if_(BlockType::Empty)
-                        .unreachable()
-                        .end();
-                    s.local_get(self.rc_scratch + 4).i32_const(4);
+                let (element, slot) = info(ty);
+                let slot_shift = if rc.pairs.contains(&element) {
+                    4
                 } else {
-                    s.i32_const(shift(info(ty).1));
+                    shift(slot)
+                };
+                // A small array literal has a known size class.
+                // Take a cell directly, with the same header as ayu.array_alloc.
+                if let TExprKind::Int(n) = args[0].kind
+                    && args.len() > 1
+                    && self.dup_scratch.is_some()
+                    && !self.threaded
+                    && n > 0
+                    && n <= (i64::from(PAGED_MAX) - i64::from(ARR_SLOTS)) >> slot_shift
+                {
+                    let array = self.rc_scratch;
+                    self.alloc_cell(s, ARR_SLOTS + ((n as u32) << slot_shift), array, true);
+                    // The low word is the initial length, the high word the capacity.
+                    s.local_tee(array)
+                        .i64_const(n << 32)
+                        .i64_store(mem(ARR_LEN, 3))
+                        .local_get(array);
+                } else {
+                    self.expr(s, &args[0]);
+                    if slot_shift == 4 {
+                        // Keep the byte capacity within the allocator's limit.
+                        s.local_tee(self.rc_scratch + 4)
+                            .i64_const(ARR_MAX / 2)
+                            .i64_gt_s()
+                            .if_(BlockType::Empty)
+                            .unreachable()
+                            .end();
+                        s.local_get(self.rc_scratch + 4);
+                    }
+                    s.i32_const(slot_shift).call(rc.array_alloc_index());
                 }
-                s.call(rc.array_alloc_index());
                 // A literal: each element written to its slot, then the
                 // length. Two or three instructions an element, so that a
                 // literal of 100,000 is a function the format allows.

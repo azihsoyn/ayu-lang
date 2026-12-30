@@ -122,33 +122,34 @@ the page has then, and what it was called with.
 ### member
 
 ```ayu fragment
-fn js.member(v: js.Value, name: String) -> js.Value with Dom
+fn js.member(v: js.Value, name: String, at: String) -> js.Value with Dom
 ```
 
 Needs `Dom`.
 
 `v.name`; of `undefined` or `null`, `undefined`, as JavaScript's `v?.name`.
-(It is written `v.name`.)
+(It is written `v.name`; `at` is where, which an error says.)
 
 ### invoked
 
 ```ayu fragment
-fn js.invoked(v: js.Value, name: String, args: Array[js.Arg]) -> js.Value with Dom
+fn js.invoked(v: js.Value, name: String, args: Array[js.Arg], at: String) -> js.Value with Dom
 ```
 
 Needs `Dom`.
 
-`v.name(args)`. (It is written so.)
+`v.name(args)`. (It is written so; `at` is where, which an error says.)
 
 ### made
 
 ```ayu fragment
-fn js.made(v: js.Value, args: Array[js.Arg]) -> js.Value with Dom
+fn js.made(v: js.Value, args: Array[js.Arg], at: String) -> js.Value with Dom
 ```
 
 Needs `Dom`.
 
-JavaScript's `new v(args)`. (It is written `v.new(args)`.)
+JavaScript's `new v(args)`. (It is written `v.new(args)`; `at` is where,
+which an error says.)
 
 ### argument
 

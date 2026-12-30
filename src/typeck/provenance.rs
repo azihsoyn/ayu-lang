@@ -138,7 +138,7 @@ impl FnChecker<'_, '_> {
     }
 
     /// The place `span` as a provenance shows it: `config.ayu:12 load`.
-    fn place(&self, span: Span) -> String {
+    pub(super) fn place(&self, span: Span) -> String {
         let file = self
             .g
             .files

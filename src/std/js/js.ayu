@@ -66,15 +66,16 @@ pub fn callback[S](f: fn(S, Array[Value]) -> S with Dom) -> Arg with Dom {
 }
 
 /// `v.name`; of `undefined` or `null`, `undefined`, as JavaScript's `v?.name`.
-/// (It is written `v.name`.)
-pub fn member(v: Value, name: String) -> Value with Dom = asked("get", ["${v.id}", json.write(name)])
+/// (It is written `v.name`; `at` is where, which an error says.)
+pub fn member(v: Value, name: String, at: String) -> Value with Dom = asked("get", ["${v.id}", json.write(name), json.write(at)])
 
-/// `v.name(args)`. (It is written so.)
-pub fn invoked(v: Value, name: String, args: Array[Arg]) -> Value with Dom =
-  asked("call", ["${v.id}", json.write(name), array(args).json])
+/// `v.name(args)`. (It is written so; `at` is where, which an error says.)
+pub fn invoked(v: Value, name: String, args: Array[Arg], at: String) -> Value with Dom =
+  asked("call", ["${v.id}", json.write(name), array(args).json, json.write(at)])
 
-/// JavaScript's `new v(args)`. (It is written `v.new(args)`.)
-pub fn made(v: Value, args: Array[Arg]) -> Value with Dom = asked("new", ["${v.id}", array(args).json])
+/// JavaScript's `new v(args)`. (It is written `v.new(args)`; `at` is where,
+/// which an error says.)
+pub fn made(v: Value, args: Array[Arg], at: String) -> Value with Dom = asked("new", ["${v.id}", array(args).json, json.write(at)])
 
 /// What JavaScript called a function with, the `i`th; `undefined` if it gave
 /// fewer.

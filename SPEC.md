@@ -5915,9 +5915,10 @@ impl Place {
     and `page.js` loads it before the app starts. `ayu dev` watches it.
   - **`js.Value`** is a value of JavaScript's. `v.name` and `v.name(args)` are its members,
     by JavaScript's own names, and `v.new(args)` is `new v(args)`. A member of `undefined`
-    is `undefined`; an error of JavaScript's (a call of what is no function) is said, and
-    ends what the element does with JavaScript, not the app: the function it happened in
-    changes nothing, and none of the element's functions runs after it but
+    is `undefined`; an error of JavaScript's (a call of what is no function) is said, with
+    where in the program the call is (`noSuchFunction is not a function ... (at app.ayu:34
+    Board.move)`), and ends what the element does with JavaScript, not the app: the function
+    it happened in changes nothing, and none of the element's functions runs after it but
     `ayu:unmount`'s. A chart that is made again as its data changes tries again.
     None of it is checked before it runs: the compiler does not know the library. So a value
     is taken out by asking what it is: `to_int()`, `to_float()`, `to_bool()` and

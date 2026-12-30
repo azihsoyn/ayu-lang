@@ -33,9 +33,13 @@ fn js_let_go(fx: Fx, st: St, x: TExpr, ret: Ty) -> TExpr =
 // The arm `a` of a `match` that gives a `ret`, its body as `js_let_go` has it.
 fn js_arm(fx: Fx, st: St, a: TArm, ret: Ty) -> TArm = TArm { pat: a.pat, guard: a.guard, body: js_let_go(fx, st, a.body, ret) }
 
+// Where `s` is, as an error of JavaScript's says it: `app.ayu:12 Sales.draw`.
+// (This compiler does not keep the files' names yet.)
+fn js_place(fx: Fx, s: parser.Span) -> parser.Expr = at(parser.EStr("<text>:${s.line} ${fx.sig.decl.name}"), s)
+
 // `v.name`, of a value of JavaScript's.
 fn js_member(fx: Fx, st: St, v: TExpr, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] =
-  with_part(fx, st, v, call_at(s, "std/js.member", [var_at(s, "?part"), at(parser.EStr(name), s)]))
+  with_part(fx, st, v, call_at(s, "std/js.member", [var_at(s, "?part"), at(parser.EStr(name), s), js_place(fx, s)]))
 
 // `v.name(args)`, of a value of JavaScript's; `v.new(args)` is its
 // `new v(args)`.
@@ -47,7 +51,7 @@ fn js_call(fx: Fx, st: St, v: TExpr, name: String, args: List[parser.Expr], s: p
     }
   }
   let given = at(parser.EList(args.map(parser.js_given)), s)
-  with_part(fx, st, v, if name == "new" { call_at(s, "std/js.made", [var_at(s, "?part"), given]) } else { call_at(s, "std/js.invoked", [var_at(s, "?part"), at(parser.EStr(name), s), given]) })
+  with_part(fx, st, v, if name == "new" { call_at(s, "std/js.made", [var_at(s, "?part"), given, js_place(fx, s)]) } else { call_at(s, "std/js.invoked", [var_at(s, "?part"), at(parser.EStr(name), s), given, js_place(fx, s)]) })
 }
 
 // `x` as JavaScript is given it, a `js.Arg`: a value of its own as it is, a

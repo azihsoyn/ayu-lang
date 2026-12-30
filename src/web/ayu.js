@@ -558,10 +558,17 @@ export async function start(source, mount, options = {}) {
     try {
       return asked(op, args, parked);
     } catch (e) {
-      if (!it.broken) Promise.resolve(e).then(onFailure);
+      if (!it.broken) Promise.resolve(op === "import" || op === "of" ? e : placed(e, args.at(-1))).then(onFailure);
       it.broken = true;
       return hold(undefined);
     }
+  };
+  // `e`, saying where in the program the call is: `at`. (A new one: the text
+  // of an error's stack, which the console shows, is made with the error.)
+  const placed = (e, at) => {
+    const said = new Error(`${e?.message ?? e} (at ${at})`, { cause: e });
+    if (e?.name) said.name = e.name;
+    return said;
   };
   const asked = (op, args, parked) => {
     const [id, ...rest] = args;

@@ -598,7 +598,7 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   })
   // (Made after the part that reads the fields in order, which most often
   // returns: it has no use for it.)
-  let others = if strict { "" } else { "    var seen: Array[Int] = []\n    var heard = 0\n" }
+  let others = if strict { "" } else { "    var seen: Array[Int] = []\n    var heard = 0\n    var heard2 = 0\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
     // A name of another length is passed over without a call; one with an
@@ -608,7 +608,7 @@ fn json_direct(d: StructDecl, keys: List[String], strict: Bool, t: String) -> St
   let rest = if strict {
     "{\n        return None\n      }\n"
   } else {
-    "{\n        let bit = json.key_bit(b, i, k)\n        let next = json.other_field(seen, heard.bit_and(bit) != 0, b, p, i, k, k_end, depth + 1)?\n        heard = heard.bit_or(bit)\n        seen = seen.push(json.seen_name(i, k))\n        i = json.after_field(b, next)?\n      }\n"
+    "{\n        let h = json.key_hash(b, i, k)\n        let bit = 1.shift_left(h.bit_and(63))\n        let next = json.other_field(seen, (if h < 64 { heard } else { heard2 }).bit_and(bit) != 0, b, p, i, k, k_end, depth + 1)?\n        if h < 64 {\n          heard = heard.bit_or(bit)\n        } else {\n          heard2 = heard2.bit_or(bit)\n        }\n        seen = seen.push(json.seen_name(i, k))\n        i = json.after_field(b, next)?\n      }\n"
   }
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }
@@ -630,7 +630,7 @@ fn json_by_places(d: StructDecl, keys: List[String], strict: Bool, t: String) ->
       "      var f_${f.name}: Option[${of}] = None\n"
     }
   })
-  let others = if strict { "" } else { "      var seen: Array[Int] = []\n      var heard = 0\n" }
+  let others = if strict { "" } else { "      var seen: Array[Int] = []\n      var heard = 0\n      var heard2 = 0\n" }
   let tests = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
     let (f, k) = p
     "if e - o == ${k.len() + 1} && json.key_is(b, o, e, \"${k}\") {\n          let json.Got { value: v, next: v_end } = json.field_value(f_${f.name}, b, p, j + 3, depth + 1)?\n          f_${f.name} = Some(v)\n          j = json.place_after_field(b, p, v_end)?\n        } else "
@@ -638,7 +638,7 @@ fn json_by_places(d: StructDecl, keys: List[String], strict: Bool, t: String) ->
   let rest = if strict {
     "{\n          return None\n        }\n"
   } else {
-    "{\n          let bit = json.key_bit(b, o, e)\n          let next = json.other_place(seen, heard.bit_and(bit) != 0, b, p, o, e, j + 3, depth + 1)?\n          heard = heard.bit_or(bit)\n          seen = seen.push(json.seen_name(o, e))\n          j = json.place_after_field(b, p, next)?\n        }\n"
+    "{\n          let h = json.key_hash(b, o, e)\n          let bit = 1.shift_left(h.bit_and(63))\n          let next = json.other_place(seen, (if h < 64 { heard } else { heard2 }).bit_and(bit) != 0, b, p, o, e, j + 3, depth + 1)?\n          if h < 64 {\n            heard = heard.bit_or(bit)\n          } else {\n            heard2 = heard2.bit_or(bit)\n          }\n          seen = seen.push(json.seen_name(o, e))\n          j = json.place_after_field(b, p, next)?\n        }\n"
   }
   let made = d.fields.map(fn(f: Field) -> String {
     if optional(f.ty) { "${f.name}: json.none_if_unread(f_${f.name})" } else { "${f.name}: f_${f.name}?" }

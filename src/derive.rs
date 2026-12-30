@@ -86,7 +86,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     out += &json_in_order(s, keys);
     // (Made after that part, which most often returns: it has no use for it.)
     if !strict {
-        out += "    var seen: Array[Int] = []\n    var heard = 0\n";
+        out += "    var seen: Array[Int] = []\n    var heard = 0\n    var heard2 = 0\n";
     }
     // Each `Got` is taken apart where it is read, and so never made: what
     // `read_json` returns is its two fields (see SPEC §9).
@@ -103,7 +103,7 @@ fn json_direct(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> Strin
     out += if strict {
         "{\n        return None\n      }\n"
     } else {
-        "{\n        let bit = json.key_bit(b, i, k)\n        let next = json.other_field(seen, heard.bit_and(bit) != 0, b, p, i, k, k_end, depth + 1)?\n        heard = heard.bit_or(bit)\n        seen = seen.push(json.seen_name(i, k))\n        i = json.after_field(b, next)?\n      }\n"
+        "{\n        let h = json.key_hash(b, i, k)\n        let bit = 1.shift_left(h.bit_and(63))\n        let next = json.other_field(seen, (if h < 64 { heard } else { heard2 }).bit_and(bit) != 0, b, p, i, k, k_end, depth + 1)?\n        if h < 64 {\n          heard = heard.bit_or(bit)\n        } else {\n          heard2 = heard2.bit_or(bit)\n        }\n        seen = seen.push(json.seen_name(i, k))\n        i = json.after_field(b, next)?\n      }\n"
     };
     let made: Vec<String> = s
         .fields
@@ -146,7 +146,7 @@ fn json_by_places(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> St
     }
     out += &places_in_order(s, keys);
     if !strict {
-        out += "      var seen: Array[Int] = []\n      var heard = 0\n";
+        out += "      var seen: Array[Int] = []\n      var heard = 0\n      var heard2 = 0\n";
     }
     out += "      while j >= 0 {\n        let o = json.place_key(b, p, j)?\n        let e = json.place_offset(p, j + 1)\n        ";
     for (f, k) in s.fields.iter().zip(keys) {
@@ -159,7 +159,7 @@ fn json_by_places(s: &StructDecl, keys: &[String], strict: bool, ty: &str) -> St
     out += if strict {
         "{\n          return None\n        }\n"
     } else {
-        "{\n          let bit = json.key_bit(b, o, e)\n          let next = json.other_place(seen, heard.bit_and(bit) != 0, b, p, o, e, j + 3, depth + 1)?\n          heard = heard.bit_or(bit)\n          seen = seen.push(json.seen_name(o, e))\n          j = json.place_after_field(b, p, next)?\n        }\n"
+        "{\n          let h = json.key_hash(b, o, e)\n          let bit = 1.shift_left(h.bit_and(63))\n          let next = json.other_place(seen, (if h < 64 { heard } else { heard2 }).bit_and(bit) != 0, b, p, o, e, j + 3, depth + 1)?\n          if h < 64 {\n            heard = heard.bit_or(bit)\n          } else {\n            heard2 = heard2.bit_or(bit)\n          }\n          seen = seen.push(json.seen_name(o, e))\n          j = json.place_after_field(b, p, next)?\n        }\n"
     };
     let made: Vec<String> = s
         .fields

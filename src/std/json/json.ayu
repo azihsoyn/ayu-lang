@@ -877,6 +877,9 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
       return objects(b, i, depth, valid, Null)
     }
   }
+  if i <= b.len() - 11 && (c == 45 || is_digit(c)) {
+    return numeric_items(b, i, depth, valid)
+  }
   // A nonempty array would grow to four slots on its first push.
   var items: Array[Value] = Array.with_capacity(4)
   // (The byte at `i`, so that it is read once.)
@@ -947,6 +950,48 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
     }
   }
   syntax(b, i, "expected ']'")
+}
+
+// Read consecutive short numbers directly into an array. The ordinary
+// reader takes over at the first other value or unsupported number.
+fn numeric_items(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error] {
+  var items: Array[Value] = Array.with_capacity(4)
+  var i = start
+  // Leave room for a sign, a digit, a point and an eight-byte load.
+  while 0 <= i && i <= b.len() - 11 {
+    let neg = b.at(i) == 45
+    let first = if neg { i + 1 } else { i }
+    let w = b.raw_word(first)
+    let d = w.bit_and(255)
+    if d < 48 || d > 57 { break }
+    if w.shift_right_unsigned(8).bit_and(255) == 46 {
+      let fraction = b.raw_word(first + 2)
+      let n = digit_run(fraction)
+      if n == 0 || n >= 8 { break }
+      let end = first + 2 + n
+      let c = b.at(end)
+      if c != 44 && c != 93 { break }
+      // One whole digit and up to seven fractional digits fit in a word.
+      // Both operands are exact as Floats, so the division rounds once.
+      let m = digits_of(fraction.shift_left(8).bit_or(d), n + 1)
+      let x = m.to_float() / float_ten_to(n)
+      items = items.push(Float(if neg { -x } else { x }))
+      if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
+      i = end + 1
+    } else {
+      let n = digit_run(w)
+      if n == 0 || n >= 8 || d == 48 && n > 1 { break }
+      let end = first + n
+      let c = b.at(end)
+      if c != 44 && c != 93 { break }
+      let x = digits_of(w, n)
+      items = items.push(Int(if neg { -x } else { x }))
+      if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
+      i = end + 1
+    }
+  }
+  let Parsed { value: x, next: end } = element(b, skip_run(b, i), depth, valid)?
+  more_items(b, end, depth, valid, items.push(x))
 }
 
 // Continue at the separator after the numbers already read into prefix.

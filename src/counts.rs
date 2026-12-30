@@ -13,8 +13,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use wasm_encoder::reencode::{Error, Reencode, utils};
 use wasm_encoder::{BlockType, EntityType, Function, GlobalType, SectionId, ValType};
@@ -30,15 +30,41 @@ const REFERENCE: i32 = 1;
 /// Memory not used again where the compiler had planned to: `amount` says
 /// why (see [`crate::codegen::Missed`]).
 const MISSED: i32 = 2;
+/// The same where the old value was shared: `amount` is the object.
+const SHARED: i32 = 3;
 
 /// For each number of a line, twice (as the program's line on the way, and
 /// as the line itself): objects, bytes, references, and the times memory
 /// was not used again because the old value was shared, or given away.
 static COUNTS: OnceLock<Box<[[AtomicU64; 5]]>> = OnceLock::new();
 
+/// For each object, the number of the line that last added a reference to
+/// it; and how often memory was not used again at a line because the old
+/// value was shared, for each line that last added a reference to that
+/// value (`None` if no line did). An object that is shared had a reference
+/// added since it was allocated, so what an object freed since left at its
+/// address is never read.
+#[derive(Default)]
+struct Shared {
+    last: HashMap<u32, u32>,
+    kept: HashMap<(u32, Option<u32>), u64>,
+}
+
+static SHARED_BY: Mutex<Option<Shared>> = Mutex::new(None);
+
 /// What the import does. One run is counted in a process.
 pub fn add(own: i32, line: i32, what: i32, amount: i64) {
     let Some(counts) = COUNTS.get() else { return };
+    if what == REFERENCE || what == SHARED {
+        let mut shared = SHARED_BY.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = shared.get_or_insert_with(Shared::default);
+        if what == REFERENCE {
+            shared.last.insert(amount as u32, line as u32);
+        } else {
+            let by = shared.last.get(&(amount as u32)).copied();
+            *shared.kept.entry((line as u32, by)).or_default() += 1;
+        }
+    }
     for at in [own as usize * 2, line as usize * 2 + 1] {
         let Some(c) = counts.get(at) else { continue };
         match what {
@@ -46,7 +72,7 @@ pub fn add(own: i32, line: i32, what: i32, amount: i64) {
                 c[0].fetch_add(1, Ordering::Relaxed);
                 c[1].fetch_add(amount as u64, Ordering::Relaxed);
             }
-            MISSED if amount == crate::codegen::Missed::Shared as i64 => {
+            SHARED => {
                 c[3].fetch_add(1, Ordering::Relaxed);
             }
             MISSED => {
@@ -174,7 +200,8 @@ impl Counting<'_> {
                     .i32_ge_s()
                     .if_(BlockType::Empty);
                 s.global_get(self.own()).global_get(self.line());
-                s.i32_const(REFERENCE).i64_const(1).call(add);
+                s.i32_const(REFERENCE);
+                s.local_get(0).i64_extend_i32_u().call(add);
                 s.end().end();
             }
             _ => {}
@@ -200,6 +227,21 @@ fn missed(ops: &[Operator<'_>]) -> Option<i64> {
             Operator::Drop,
             ..,
         ] => Some(*value),
+        _ => None,
+    }
+}
+
+/// The local of the old value, at a mark of memory not used again because
+/// that value was shared (`nop`, the local, `drop`: see
+/// `missed_shared` in [`crate::codegen`]).
+fn missed_shared(ops: &[Operator<'_>]) -> Option<u32> {
+    match ops {
+        [
+            Operator::Nop,
+            Operator::LocalGet { local_index },
+            Operator::Drop,
+            ..,
+        ] => Some(*local_index),
         _ => None,
     }
 }
@@ -310,7 +352,8 @@ impl Reencode for Counting<'_> {
                     | Operator::ReturnCallIndirect { .. }
             );
             let why = missed(&ops[i..]);
-            if let (true, Some(line)) = (calls || why.is_some(), at) {
+            let old = missed_shared(&ops[i..]);
+            if let (true, Some(line)) = (calls || why.is_some() || old.is_some(), at) {
                 let mut s = f.instructions();
                 s.i32_const(line as i32).global_set(self.line());
                 if (self.ours)(line) {
@@ -325,6 +368,14 @@ impl Reencode for Counting<'_> {
                 s.global_get(self.own()).global_get(self.line());
                 s.i32_const(MISSED)
                     .i64_const(why)
+                    .call(self.module.imported);
+            }
+            if let Some(old) = old {
+                let mut s = f.instructions();
+                s.global_get(self.own()).global_get(self.line());
+                s.i32_const(SHARED)
+                    .local_get(old)
+                    .i64_extend_i32_u()
                     .call(self.module.imported);
             }
             f.instruction(&self.instruction(ops[i].clone())?);
@@ -444,6 +495,74 @@ pub fn table(sources: &Sources, lines: &Lines) -> String {
         if more > 0 {
             let _ = writeln!(out, "  and {more} lines more");
         }
+    }
+    out.push_str(&kept_table(sources, lines));
+    out
+}
+
+/// The last table: the times memory was not used again because the old
+/// value was shared, for each line that last added a reference to that
+/// value. That line is where to look for why it was shared; a line of the
+/// function that walks the value only read a part out of one shared above
+/// it.
+/// How many lines the last table shows, and how many lines that added a
+/// reference under each.
+const KEPT_LINES: usize = 6;
+const KEPT_BY: usize = 8;
+
+fn kept_table(sources: &Sources, lines: &Lines) -> String {
+    let shared = SHARED_BY.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(shared) = shared.as_ref() else {
+        return String::new();
+    };
+    let line = |n: u32| lines.of(n).into_iter().next();
+    let mut rows: BTreeMap<(Option<Line>, Option<Line>), u64> = BTreeMap::new();
+    for ((at, by), n) in &shared.kept {
+        *rows.entry((line(*at), by.and_then(line))).or_default() += n;
+    }
+    if rows.is_empty() {
+        return String::new();
+    }
+    // Each line where memory was not used again, the most first, with the
+    // lines that added the references, the most first.
+    let mut groups: BTreeMap<Option<Line>, Vec<(Option<Line>, u64)>> = BTreeMap::new();
+    for ((at, by), n) in rows {
+        groups.entry(at).or_default().push((by, n));
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_key(|(_, by)| std::cmp::Reverse(by.iter().map(|(_, n)| n).sum::<u64>()));
+    let place = |l: &Option<Line>| match l {
+        Some(l) => sources.show(l).0,
+        None => "(no line)".into(),
+    };
+    let mut out = String::from(
+        "the shared ones, by the line that last added a reference to the old value:\n",
+    );
+    let more = groups.len().saturating_sub(KEPT_LINES);
+    for (at, mut by) in groups.into_iter().take(KEPT_LINES) {
+        by.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let all: u64 = by.iter().map(|(_, n)| n).sum();
+        let _ = writeln!(
+            out,
+            "{:>14}  {}, the reference added at",
+            grouped(all),
+            place(&at)
+        );
+        for (by, n) in by.iter().take(KEPT_BY) {
+            let _ = writeln!(out, "{:>14}    {}", grouped(*n), place(by));
+        }
+        if by.len() > KEPT_BY {
+            let rest: u64 = by.iter().skip(KEPT_BY).map(|(_, n)| n).sum();
+            let _ = writeln!(
+                out,
+                "{:>14}    {} lines more",
+                grouped(rest),
+                by.len() - KEPT_BY
+            );
+        }
+    }
+    if more > 0 {
+        let _ = writeln!(out, "  and {more} lines more");
     }
     out
 }

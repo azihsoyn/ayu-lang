@@ -247,3 +247,62 @@ fn it_is_refused_with_what_would_change_the_module() {
         );
     }
 }
+
+/// Memory not used again because the old value was shared is counted for
+/// the line that last added a reference to that value: here the call that
+/// passes `e` on and reads it after, not the line that builds the new
+/// struct. A value nothing else holds is built in place, and is in neither
+/// table.
+#[test]
+fn a_shared_value_is_counted_for_the_line_that_kept_it() {
+    let p = Program::new(
+        "kept",
+        r#"struct E {
+  id: Int
+  name: String
+  kind: Int
+}
+
+fn with_kind(e: E, kind: Int) -> E = E { id: e.id, name: e.name, kind: kind }
+
+fn both(e: E) -> Int {
+  let other = with_kind(e, 1)
+  other.kind + e.id
+}
+
+fn alone(e: E) -> Int = with_kind(e, 2).kind
+
+pub fn main() with Stdio {
+  var total = 0
+  for i in 0..1000 {
+    total = total + both(E { id: i, name: "n${i}", kind: 0 })
+    total = total + alone(E { id: i, name: "m${i}", kind: 0 })
+  }
+  print("${total}")
+}
+"#,
+    );
+    let out = p.run(&["--counts"], None);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "502500\n");
+    let (_, misses) = said
+        .split_once("where an old value's memory was not used again, each line by itself:")
+        .expect(&said);
+    let (misses, kept) = misses
+        .split_once("the shared ones, by the line that last added a reference to the old value:")
+        .expect(&said);
+    let words = |t: &str| -> Vec<String> {
+        t.lines()
+            .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+            .collect()
+    };
+    // Shared 1,000 times at the line that builds the struct, never given away.
+    assert_eq!(words(misses)[2], "1,000 0 main.ayu:7", "{said}");
+    // All of them kept by the call in `both`.
+    assert_eq!(
+        words(kept)[1..],
+        ["1,000 main.ayu:7, the", "1,000 main.ayu:10"],
+        "{said}"
+    );
+}

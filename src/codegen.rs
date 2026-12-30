@@ -745,9 +745,9 @@ fn block_type(types: &Types, ty: Ty) -> BlockType {
 /// of them took it.)
 #[derive(Clone, Copy)]
 pub(crate) enum Missed {
-    /// Something else still held the old value.
-    Shared = 1,
-    /// The variable was empty: what it held had been given away.
+    /// The variable was empty: what it held had been given away. (Where
+    /// something else still held the old value, the mark is
+    /// [`missed_shared`]'s.)
     Empty = 2,
 }
 
@@ -768,6 +768,14 @@ fn moved_root(e: &TExpr) -> Option<u32> {
 /// [`crate::counts`] makes a call to the host.
 fn missed(s: &mut InstructionSink<'_>, why: Missed) {
     s.nop().i64_const(why as i64).drop();
+}
+
+/// The same for [`Missed::Shared`], with the old value, which is in the
+/// local `old`: `nop`, the local and `drop`. [`crate::counts`] tells the
+/// host the object, which knows the line that last added a reference to
+/// it.
+fn missed_shared(s: &mut InstructionSink<'_>, old: u32) {
+    s.nop().local_get(old).drop();
 }
 
 pub(crate) fn mem(offset: u32, align: u32) -> MemArg {
@@ -14083,7 +14091,7 @@ impl Ctx<'_> {
                 s.else_();
                 if self.counted {
                     s.local_get(x).if_(BlockType::Empty);
-                    missed(s, Missed::Shared);
+                    missed_shared(s, x);
                     s.else_();
                     missed(s, Missed::Empty);
                     s.end();

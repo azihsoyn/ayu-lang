@@ -1872,7 +1872,8 @@ fn bytes_utf8_function() -> (wasm.Code, Array[Int]) {
 // github.com/simdjson/simdjson, Apache 2.0 or MIT; no code of it is
 // copied), into the slots of `out`: four bytes each, the offset with bit 31
 // set on a closing quote whose string has a backslash. 64 bytes a round.
-// It gives how many, or -1 where a string has a byte below a space.
+// It gives how many, or -1 where a string has a byte below a space or a
+// backslash before what is no escape of JSON's.
 fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   let text = 0
   let out = 1
@@ -1889,7 +1890,28 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   let nv = [38, 39, 40, 41]
   let weights = 42
   let total = 43
+  let esc = 44
+  let (at, c, hv, paired) = (45, 46, 47, 48)
   var s = wasm.no_code()
+  // The text is not JSON where what `s0` leaves is true.
+  let fail = fn(s0: wasm.Code) -> wasm.Code { s0.if_(wasm.NoValue).i64_const(-1).return_().end() }
+  // The four hex digits from `at + skip` as a number in `hv`; the text is
+  // not JSON where they are not all there.
+  let hex4 = fn(s0: wasm.Code, skip: Int) -> wasm.Code {
+    var s = fail(s0.local_get(end).local_get(at).i32_sub().i32_const(skip + 4).i32_lt_s())
+    s = s.i32_const(0).local_set(hv)
+    for k in 0..4 {
+      // A digit; or a letter, made small, from `a` to `f`.
+      s = s.local_get(at).i32_load8_u(skip + k).local_tee(c).i32_const(48).i32_sub().i32_const(10).i32_lt_u().if_(wasm.OneValue(wasm.type_i32()))
+      s = s.local_get(c).i32_const(48).i32_sub()
+      s = s.else_()
+      s = fail(s.local_get(c).i32_const(32).i32_or().i32_const(97).i32_sub().local_tee(c).i32_const(6).i32_ge_u())
+      s = s.local_get(c).i32_const(10).i32_add()
+      s = s.end()
+      s = s.local_get(hv).i32_const(4).i32_shl().i32_or().local_set(hv)
+    }
+    s
+  }
   let splat = fn(s0: wasm.Code, b: Int) -> wasm.Code {
     var s = s0
     s = s.v128_const(b * 72340172838076673, b * 72340172838076673)
@@ -2007,7 +2029,43 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   // the carry out of the sum
   s = s.local_get(x).i64_lt_u().i64_extend_i32_u().local_set(prev_escaped)
   // escaped = (EVEN ^ (seq << 1)) & follows; quote &= !escaped
-  s = s.local_get(quote).i64_const(even).local_get(inside).i64_const(1).i64_shl().i64_xor().local_get(y).i64_and().i64_const(-1).i64_xor().i64_and().local_set(quote)
+  s = s.local_get(quote).i64_const(even).local_get(inside).i64_const(1).i64_shl().i64_xor().local_get(y).i64_and().local_tee(esc).i64_const(-1).i64_xor().i64_and().local_set(quote)
+  // Each escaped byte is one JSON has (`" \ / b f n r t`), or a `u`
+  // with four hex digits after it; and of surrogates, a high one has
+  // a low one's escape right after it, and a low one is there only
+  // so. (A backslash outside a string is refused later, as any byte
+  // that starts no value is.)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(esc).i64_eqz().br_if(1)
+  s = s.local_get(p).local_get(esc).i64_ctz().i32_wrap_i64().i32_add().local_set(at)
+  s = s.local_get(esc).local_get(esc).i64_const(1).i64_sub().i64_and().local_set(esc)
+  s = fail(s.local_get(at).local_get(end).i32_ge_u())
+  s = s.local_get(at).i32_load8_u(0).local_tee(c)
+  s = s.i32_const(117).i32_eq().if_(wasm.NoValue)
+  s = hex4(s, 1)
+  // A surrogate: 0xD800 to 0xDFFF.
+  s = s.local_get(hv).i32_const(63488).i32_and().i32_const(55296).i32_eq().if_(wasm.NoValue)
+  s = s.local_get(hv).i32_const(1024).i32_and().if_(wasm.NoValue)
+  s = fail(s.local_get(at).local_get(paired).i32_ne())
+  s = s.else_()
+  // `\uXXXX` of a low one after the high one's four digits.
+  s = fail(s.local_get(end).local_get(at).i32_sub().i32_const(11).i32_lt_s())
+  s = fail(s.local_get(at).i32_load16_u(5).i32_const(30044).i32_ne())
+  s = hex4(s, 7)
+  s = fail(s.local_get(hv).i32_const(64512).i32_and().i32_const(56320).i32_ne())
+  s = s.local_get(at).i32_const(6).i32_add().local_set(paired)
+  s = s.end()
+  s = s.end()
+  s = s.else_()
+  // `b f n r t`, by their bits from `b`; or `" / \`.
+  s = s.i32_const(331793).local_get(c).i32_const(98).i32_sub().i32_shr_u().i32_const(1).i32_and().local_get(c).i32_const(98).i32_sub().i32_const(19).i32_lt_u().i32_and()
+  for b in [34, 47, 92] {
+    s = s.local_get(c).i32_const(b).i32_eq().i32_or()
+  }
+  s = fail(s.i32_eqz())
+  s = s.end()
+  s = s.br(0)
+  s = s.end().end()
   // The backslashes of the block, escaped or not, for the flags.
   s = s.local_get(bs_all).local_set(bs)
   s = s.end()
@@ -2121,7 +2179,7 @@ fn bytes_json_places_function() -> (wasm.Code, Array[Int]) {
   let t32 = wasm.type_i32()
   let t64 = wasm.type_i64()
   let t128 = wasm.type_v128()
-  (s, [t32, t32, t32, t32, t32, t32, t32, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t64])
+  (s, [t32, t32, t32, t32, t32, t32, t32, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t64, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t128, t64, t64, t32, t32, t32, t32])
 }
 
 // `ayu.bytes_json_unescape(bytes, from, to, text) -> len`: what the bytes

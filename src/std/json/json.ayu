@@ -2651,10 +2651,10 @@ pub fn other_place(seen: Array[Int], maybe: Bool, b: Bytes, p: Bytes, i: Int, en
 // than `max_depth`. What a value's own bytes are is not checked further, as
 // simdjson's On-Demand passes over a value: a number, literal or string is
 // taken as stage 1 marked it, and an object's names are not compared. The
-// text is a `String`'s, so it is UTF-8. (For now `read` so takes some texts
-// that `parse` refuses, inside a value it skips: a number or literal written
-// wrong, an escape that is none, a name twice.) An array or object nested
-// more than 62 deep is checked by `places_value_end`.
+// text is a `String`'s, so it is UTF-8, and stage 1 checked each string's
+// escapes. (For now `read` so takes some texts that `parse` refuses, inside
+// a value it skips: a number or literal written wrong, a name twice.) An
+// array or object nested more than 62 deep is checked by `places_value_end`.
 fn places_skip(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
   let c = byte(b, place_in(p, k))
   if c == 34 {
@@ -3336,9 +3336,10 @@ pub fn held_shape[S, T: FromJson](get: fn(S) -> Option[T]) -> Shape {
 ///
 /// A field the type does not have is passed over by its grammar (values,
 /// names, `:` and `,` where they must be, brackets that close), as
-/// simdjson's On-Demand does: for now what its numbers, literals and strings
-/// are is not checked further, so `read` takes some texts that `parse`
-/// refuses (a bad number or escape, or a name twice, inside such a value).
+/// simdjson's On-Demand does, and its strings' escapes are checked: for now
+/// what its numbers and literals are is not checked further, so `read` takes
+/// some texts that `parse` refuses (a bad number, or a name twice, inside
+/// such a value).
 /// It never refuses a text that `parse` reads. `read_bytes` checks such a
 /// value as `parse` does.
 pub fn read[T: FromJson](source: String) -> Result[T, Error] = read_text(source.to_bytes(), true)

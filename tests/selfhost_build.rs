@@ -95,6 +95,47 @@ fn runs_as_this_compilers_module_does() {
     assert!(ours.1.contains("6765 [1, 2, 3]"), "{}", ours.1);
 }
 
+/// The compiler written in Ayu makes stage 1 of std/json check escapes as
+/// this one's does: `json.read` refuses a bad escape, or half a surrogate
+/// pair, in a value it skips, as `json.parse` does, wherever in a 64-byte
+/// block it is; and takes a pair and JSON's own escapes.
+#[test]
+fn checks_a_skipped_strings_escapes_as_this_compilers_module_does() {
+    let main = r#"import "std/json"
+
+struct T derives Json {
+  id: Int
+}
+
+fn text(v: String, off: Int) -> String = "{\"id\":1,\"x\":[\"" + "p".repeat(200) + "\"," + " ".repeat(off) + "\"" + v + "\"]}" + " ".repeat(8000)
+
+pub fn main() -> Int with Stdio {
+  var same = 0
+  var taken = 0
+  for v in ["\\x", "a\\u12G4", "\\ud800", "\\udc00", "\\ud83d\\ude00", "\\ud800\\u0041", "\\n\\t\\/\\\\\\\"", "\\u00e9\\uABCD", "\\ud83dx\\ude00", "\\\\\\x"] {
+    for off in 0..70 {
+      let t = text(v, off)
+      let r: Result[T, json.Error] = json.read(t)
+      if r.is_ok() == json.parse(t).is_ok() {
+        same = same + 1
+      }
+      if r.is_ok() {
+        taken = taken + 1
+      }
+    }
+  }
+  print("${same} ${taken}")
+  0
+}
+"#;
+    let p = Project::new("escapes", MANIFEST, main);
+    let ours = p.built_and_run(&["--selfhost"], "self.wasm");
+    let rust = p.built_and_run(&[], "rust.wasm");
+    assert_eq!(said(ours.clone()), said(rust), "{}", ours.2);
+    // Ten strings at 70 places each; three of them are JSON.
+    assert_eq!(ours.1, "700 210\n", "{}", ours.2);
+}
+
 /// Trees made and let go of in a loop are made in regions
 /// (`src/region.rs`): small ones, which the site then goes without for a
 /// while, and ones past what a region must make to be worth it. What lives

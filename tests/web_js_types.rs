@@ -244,3 +244,94 @@ fn definitions_that_go_round_come_to_an_end() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+const THROUGH: &str = include_str!("data/js/types/through.ayu");
+
+/// A check that follows a value only through variables says nothing of the
+/// markers of a map, which are in an array.
+#[test]
+fn a_value_is_followed_through_the_program_s_own_types() {
+    let mut files = ALL;
+    files[0].1 = THROUGH;
+    let dir = project("through", &files);
+    let (ok, said) = check(&dir);
+    assert!(ok, "{said}");
+    let line = |text: &str| THROUGH.lines().position(|l| l.contains(text)).unwrap() + 1;
+    let not = format!(
+        "; not checked: line(s) {}, {}\n",
+        line("x.anything(1)"),
+        line("x.anything(2)")
+    );
+    assert!(said.contains(&not), "wanted {not}:\n{said}");
+    // Each use, by what it is called with, as a mistake.
+    let moves = (1..=27).map(|n| format!("move({n}"));
+    let more = ["draw(6", "draw(7", "draw(21", "resize(1, 2"].map(String::from);
+    let uses: Vec<String> = moves
+        .filter(|u| THROUGH.contains(u.as_str()))
+        .chain(more)
+        .collect();
+    assert_eq!(uses.len(), 19, "{uses:?}");
+    // (In a few programs, whose mistakes are told one at a time.)
+    std::thread::scope(|s| {
+        for (part, uses) in uses.chunks(10).enumerate() {
+            let (dir, files) = (project(&format!("through-{part}"), &files), &files);
+            s.spawn(move || {
+                for u in uses {
+                    let (name, _) = u.split_once('(').unwrap();
+                    let wrong = u.replacen(name, &format!("{name}d"), 1);
+                    let at = THROUGH.lines().position(|l| l.contains(u.as_str()));
+                    std::fs::write(dir.join("app.ayu"), files[0].1.replacen(u, &wrong, 1)).unwrap();
+                    let (ok, said) = check(&dir);
+                    let says = format!("has no `{name}d`; did you mean `{name}`?");
+                    let place = format!("app.ayu:{}:", at.unwrap() + 1);
+                    assert!(
+                        !ok && said.contains(&says) && said.contains(&place),
+                        "{u}, {place}:\n{said}"
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+        }
+    });
+    for (from, to, says) in [
+        (
+            "one.resize",
+            "one.reesize",
+            "Mark | Plot has no `reesize`; did you mean `resize`?",
+        ),
+        (
+            "last = plot.Mark.new(x)",
+            "last = last.moev(x)",
+            "Mark has no `moev`",
+        ),
+    ] {
+        assert_eq!(THROUGH.matches(from).count(), 1, "{from}");
+        std::fs::write(dir.join("app.ayu"), THROUGH.replace(from, to)).unwrap();
+        let (ok, said) = check(&dir);
+        assert!(!ok && said.contains(says), "{to}: wanted {says:?}:\n{said}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Bodies gone over until nothing changes, one in another: a checker that
+/// does so without a limit takes twice as long for each one more.
+#[test]
+fn closures_in_closures_do_not_take_for_ever() {
+    let mut body = "m = whole; m.draw(1)".to_string();
+    for n in 0..14 {
+        body = format!(
+            "[1].fold(plot.Mark.new({n}), fn(a, x) {{ var m = a; for y in [x] {{ m.move(y); {body} }}; m }})"
+        );
+    }
+    let from = "    let make = fn(x: Int)";
+    assert_eq!(THROUGH.matches(from).count(), 1);
+    let app = THROUGH.replace(from, &format!("    {body}\n{from}"));
+    let mut files = ALL;
+    files[0].1 = &app;
+    let dir = project("deep", &files);
+    let start = std::time::Instant::now();
+    let (_, said) = check(&dir);
+    assert!(start.elapsed().as_secs() < 30, "{said}");
+    assert!(!said.contains("type mismatch"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

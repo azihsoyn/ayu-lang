@@ -5939,12 +5939,16 @@ impl Place {
     number goes, a text that is none of those an option takes and a wrong number of
     arguments are errors, each at its place in the program (`Map has no `getZom`; did you
     mean `getZoom`?`). The type is that of the value from there on, through variables, fields
-    and the functions of the program; `js.Value` says that nothing is known of it, which is
-    also the way past definitions that are wrong.
+    and the functions of the program, and into what holds it: an `Option`, an array, a tuple
+    or a type of the program's own, a `match` or a `for` that takes it out, and a function
+    given to `map` and the like (`markers.map(fn(m) { m.openPopup() })`). Where it is one of
+    several (the branches of an `if`, a `var`), only what none of them has is a mistake.
+    `js.Value` says that nothing is known of it, which is also the way past definitions that
+    are wrong.
     - The compiler reads the declarations itself; no TypeScript is run. What it does not
-      understand of them, and a value whose type it cannot tell (what a callback is given,
-      unless its parameter's type is written, or one out of an `Option` or an array), is
-      not checked, and is never an error. `ayu check` says how much was: `7 of 15 use(s) of
+      understand of them, and a value whose type it cannot tell (what JavaScript gives a
+      function of the program, unless its parameter's type is written, or one that a channel
+      or a task gave), is not checked, and is never an error. `ayu check` says how much was: `7 of 15 use(s) of
       JavaScript checked against its type definitions; not checked: line(s) 36, 37`.
     - It is no check of types as TypeScript's: that a value of JavaScript's or of a type
       of the program's own fits a parameter, that an option that has to be there is, and

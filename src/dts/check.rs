@@ -5,12 +5,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use super::types::{Arg, Given, Types, V, Wrong};
 use crate::ast::{Expr, ExprKind, Item, Program, Stmt, TypeExpr};
 use crate::error::{CompileError, Span};
-use crate::typeck::{AdtKind, Callee, SLOT, TExpr, TExprKind, TFunc, TPat, TProgram};
-use crate::types::TyKind;
+use crate::typeck::{AdtKind, ArrayOp, Callee, SLOT, TExpr, TExprKind, TFunc, TPat, TProgram};
+use crate::types::{Ty, TyKind};
 
 /// What of a program's JavaScript was checked.
 #[derive(Debug, Clone, Default)]
@@ -102,8 +103,41 @@ struct Library {
     name: String,
 }
 
-/// A value of JavaScript's whose type is known: of which library, and which.
-type Known = (usize, V);
+/// What is known of a value of the program's: what it is of JavaScript's, or
+/// what those in it are.
+#[derive(Debug, Clone)]
+enum Is {
+    /// Nothing, as of a `js.Value`, or that it has nothing of JavaScript's.
+    Unknown,
+    /// There is no value: the elements of `[]`, what `return` gives.
+    Nothing,
+    /// Of a library, and of one of these types.
+    Js(usize, Vec<V>),
+    /// A value of a type with these type arguments: `Option[chart.Chart]`.
+    With(Vec<Is>),
+    /// A function: what it takes and what it gives.
+    Fn(Vec<Is>, Box<Is>),
+    /// In a declaration, its type parameter of this number.
+    Param(usize),
+}
+
+/// The most types one value may be of, and the most often that a function's
+/// body is gone over: past that, nothing is known.
+const TYPES: usize = 6;
+const ROUNDS: usize = 5;
+/// The same, of all the functions of a program.
+const ALL_ROUNDS: usize = 10_000;
+
+/// What a function's declaration says of its parameters and its result.
+struct Sig {
+    generics: usize,
+    params: Vec<Is>,
+    ret: Is,
+}
+
+/// A function: whether it is the prelude's (whose files are not numbered with
+/// the program's), where it is, and its name without type arguments.
+type FnKey = (bool, Place, String);
 
 struct Checker<'a> {
     typed: &'a TProgram,
@@ -112,11 +146,13 @@ struct Checker<'a> {
     libraries: Vec<Library>,
     /// The library of each JavaScript file.
     of: HashMap<PathBuf, Option<usize>>,
-    /// The type written for a variable (where it is declared, and its name):
-    /// `None` for `js.Value`, which says that nothing is known of it.
-    variables: HashMap<(Place, String), Option<Known>>,
-    results: HashMap<Place, Known>,
-    fields: HashMap<(String, usize), Known>,
+    /// The type written for a variable (where it is declared, and its name),
+    /// where it names a value of JavaScript's.
+    variables: HashMap<(Place, String), Is>,
+    sigs: HashMap<FnKey, Rc<Sig>>,
+    /// The types of the fields: of a type, a variant (none of a struct) and
+    /// the field's number.
+    fields: HashMap<(String, Option<i32>, usize), Is>,
     uses: BTreeMap<Place, (Span, bool)>,
     without: Vec<String>,
     wrong: Vec<(Span, String)>,
@@ -124,16 +160,29 @@ struct Checker<'a> {
     of_last: Option<(Span, Arg)>,
     /// The `js.of(...)`s among the arguments gone over last.
     of_given: Vec<Span>,
+    /// How many bodies were gone over again.
+    rounds: usize,
 }
+
+/// A value of JavaScript's whose type is known: of which library, and which.
+type Known = (usize, V);
 
 /// The variables of the function gone over.
 struct Frame<'a> {
     func: &'a TFunc,
-    vars: Vec<Option<Known>>,
+    vars: Vec<Is>,
+    /// The variables given a value in this round; and those that may be given
+    /// several and were read.
+    set: Vec<bool>,
+    read: Vec<bool>,
+    /// A `var` got another type after it was read: the body is gone over again.
+    again: bool,
+    /// What `return` gives.
+    returned: Is,
     /// The variables that hold what `js.of(...)` made.
     made: HashMap<usize, (Span, Arg)>,
     /// Of a closure, what it holds.
-    held: Vec<Option<Known>>,
+    held: Vec<Is>,
 }
 
 /// Checks `typed`, which `program` became, by the definitions beside the
@@ -153,20 +202,21 @@ pub fn check(program: &Program, typed: &TProgram, files: &[PathBuf]) -> Result<U
         libraries: Vec::new(),
         of: HashMap::new(),
         variables: HashMap::new(),
-        results: HashMap::new(),
+        sigs: HashMap::new(),
         fields: HashMap::new(),
         uses: BTreeMap::new(),
         without: Vec::new(),
         wrong: Vec::new(),
         of_last: None,
         of_given: Vec::new(),
+        rounds: 0,
     };
     for item in &program.items {
         c.written(item);
     }
     for f in &typed.funcs {
         if !f.closure && !f.prelude && !f.package.starts_with("std/") {
-            c.function(f, Vec::new());
+            c.function(f, Vec::new(), &[]);
         }
     }
     c.wrong.sort_by_key(|w| place(w.0));
@@ -223,54 +273,105 @@ impl<'a> Checker<'a> {
         l
     }
 
-    /// What `t` says of a value: `None` if it is none of JavaScript's,
-    /// `Some(None)` if it is a `js.Value`, of which nothing is known.
-    fn said(&mut self, t: &TypeExpr) -> Option<Option<Known>> {
-        let TypeExpr::Named(n, args, span) = t else {
-            return None;
-        };
-        if n != crate::js::VALUE {
-            return None;
-        }
-        let Some(TypeExpr::Named(of, _, _)) = args.first() else {
-            return Some(None);
-        };
-        let (file, name) = of.strip_prefix(crate::js::FILE)?.split_once('#')?;
-        let from = self.files.get(span.file as usize)?.parent()?.to_path_buf();
-        let Some(l) = self.library(&from.join(file)) else {
-            return Some(None);
-        };
-        let lib = &self.libraries[l];
-        match lib.types.named(lib.module, name) {
-            Some(v) => Some(Some((l, v))),
-            None => {
-                let whole = lib.types.whole(lib.module);
-                let like = lib.types.like(&whole, name);
-                self.wrong
-                    .push((*span, format!("{} has no type `{name}`{like}", lib.name)));
-                Some(None)
+    /// What `t` says of a value, and whether it names one of JavaScript's (a
+    /// `js.Value` is one, of which nothing is known). `generics` are the type
+    /// parameters there.
+    fn said(&mut self, t: &TypeExpr, generics: &[String]) -> (Is, bool) {
+        match t {
+            TypeExpr::Named(n, args, span) if n == crate::js::VALUE => {
+                (self.named(args, *span).unwrap_or(Is::Unknown), true)
+            }
+            TypeExpr::Named(n, args, _) => {
+                if let Some(i) = generics.iter().position(|g| g == n) {
+                    return (Is::Param(i), false);
+                }
+                let (of, js) = self.all_said(args, generics);
+                (
+                    if of.is_empty() {
+                        Is::Unknown
+                    } else {
+                        Is::With(of)
+                    },
+                    js,
+                )
+            }
+            TypeExpr::Unit(_) => (Is::Unknown, false),
+            TypeExpr::Fn { params, ret, .. } => {
+                let (params, js) = self.all_said(params, generics);
+                let (ret, of_ret) = match ret {
+                    Some(t) => self.said(t, generics),
+                    None => (Is::Unknown, false),
+                };
+                (Is::Fn(params, Box::new(ret)), js || of_ret)
             }
         }
     }
 
-    /// Takes the types that `item` writes for its variables.
+    fn all_said(&mut self, ts: &[TypeExpr], generics: &[String]) -> (Vec<Is>, bool) {
+        let all: Vec<_> = ts.iter().map(|t| self.said(t, generics)).collect();
+        let js = all.iter().any(|a| a.1);
+        (all.into_iter().map(|a| a.0).collect(), js)
+    }
+
+    /// The type of JavaScript's that `args` of a `js.Value` name.
+    fn named(&mut self, args: &[TypeExpr], span: Span) -> Option<Is> {
+        let Some(TypeExpr::Named(of, _, _)) = args.first() else {
+            return None;
+        };
+        let (file, name) = of.strip_prefix(crate::js::FILE)?.split_once('#')?;
+        let from = self.files.get(span.file as usize)?.parent()?.to_path_buf();
+        let l = self.library(&from.join(file))?;
+        let lib = &self.libraries[l];
+        if let Some(v) = lib.types.named(lib.module, name) {
+            return Some(Is::Js(l, vec![v]));
+        }
+        let whole = lib.types.whole(lib.module);
+        let like = lib.types.like(&whole, name);
+        self.wrong
+            .push((span, format!("{} has no type `{name}`{like}", lib.name)));
+        None
+    }
+
+    /// Takes the types that `item` writes.
     fn written(&mut self, item: &Item) {
         match item {
-            Item::Fn(f) if !f.prelude && !f.package.starts_with("std/") => {
+            Item::Fn(f) => {
+                let mut params = Vec::new();
                 for p in &f.params {
-                    if let Some(k) = self.said(&p.ty) {
-                        self.variables.insert((place(p.span), p.name.clone()), k);
-                    }
+                    let (is, js) = self.said(&p.ty, &f.generics);
+                    self.variable(p.span, &p.name, js, &is);
+                    params.push(is);
                 }
-                if let Some(Some(k)) = f.ret.as_ref().and_then(|t| self.said(t)) {
-                    self.results.insert(place(f.span), k);
+                let ret = match &f.ret {
+                    Some(t) => self.said(t, &f.generics).0,
+                    None => Is::Unknown,
+                };
+                let sig = Sig {
+                    generics: f.generics.len(),
+                    params,
+                    ret,
+                };
+                let name = plain_name(&f.name).to_string();
+                self.sigs
+                    .insert((f.prelude, place(f.span), name), Rc::new(sig));
+                if !f.prelude && !f.package.starts_with("std/") {
+                    f.body
+                        .clone()
+                        .walk_mut(&mut |e| self.written_in(e, &f.generics));
                 }
-                f.body.clone().walk_mut(&mut |e| self.written_in(e));
             }
             Item::Struct(s) => {
                 for (i, f) in s.fields.iter().enumerate() {
-                    if let Some(Some(k)) = self.said(&f.ty) {
-                        self.fields.insert((s.name.clone(), i), k);
+                    let is = self.said(&f.ty, &s.generics).0;
+                    self.fields.insert((s.name.clone(), None, i), is);
+                }
+            }
+            Item::Enum(e) => {
+                for (tag, v) in e.variants.iter().enumerate() {
+                    for (i, (_, t)) in v.fields.iter().enumerate() {
+                        let is = self.said(t, &e.generics).0;
+                        self.fields
+                            .insert((e.name.clone(), Some(tag as i32), i), is);
                     }
                 }
             }
@@ -278,12 +379,21 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn written_in(&mut self, e: &Expr) {
+    /// Takes the type written for a variable, if it names JavaScript's.
+    fn variable(&mut self, at: Span, name: &str, js: bool, is: &Is) {
+        if js {
+            let is = filled(is, &[]);
+            self.variables.insert((place(at), name.to_string()), is);
+        }
+    }
+
+    fn written_in(&mut self, e: &Expr, generics: &[String]) {
         match &e.kind {
             ExprKind::Lambda { params, .. } => {
                 for (name, t, span) in params {
-                    if let Some(k) = t.as_ref().and_then(|t| self.said(t)) {
-                        self.variables.insert((place(*span), name.clone()), k);
+                    if let Some(t) = t {
+                        let (is, js) = self.said(t, generics);
+                        self.variable(*span, name, js, &is);
                     }
                 }
             }
@@ -298,9 +408,9 @@ impl<'a> Checker<'a> {
                         span,
                         ..
                     } = s
-                        && let Some(k) = self.said(t)
                     {
-                        self.variables.insert((place(*span), name.clone()), k);
+                        let (is, js) = self.said(t, generics);
+                        self.variable(*span, name, js, &is);
                     }
                 }
             }
@@ -308,30 +418,237 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn function(&mut self, func: &'a TFunc, held: Vec<Option<Known>>) {
+    /// One of `a` and `b`, which is not known.
+    fn either(&self, a: &Is, b: &Is) -> Is {
+        match (a, b) {
+            (Is::Nothing, x) | (x, Is::Nothing) => x.clone(),
+            (Is::Js(l, xs), Is::Js(m, ys)) if l == m => {
+                let types = &self.libraries[*l].types;
+                let mut all = xs.clone();
+                for y in ys {
+                    if !all.iter().any(|x| types.same(x, y)) {
+                        all.push(y.clone());
+                    }
+                }
+                if all.len() > TYPES {
+                    return Is::Unknown;
+                }
+                Is::Js(*l, all)
+            }
+            (Is::With(xs), Is::With(ys)) if xs.len() == ys.len() => {
+                Is::With(self.each_either(xs, ys))
+            }
+            (Is::Fn(xs, x), Is::Fn(ys, y)) if xs.len() == ys.len() => {
+                Is::Fn(self.each_either(xs, ys), Box::new(self.either(x, y)))
+            }
+            _ => Is::Unknown,
+        }
+    }
+
+    fn each_either(&self, xs: &[Is], ys: &[Is]) -> Vec<Is> {
+        xs.iter().zip(ys).map(|(x, y)| self.either(x, y)).collect()
+    }
+
+    fn equal(&self, a: &Is, b: &Is) -> bool {
+        let all = |xs: &[Is], ys: &[Is]| {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| self.equal(x, y))
+        };
+        match (a, b) {
+            (Is::Unknown, Is::Unknown) | (Is::Nothing, Is::Nothing) => true,
+            (Is::Js(l, xs), Is::Js(m, ys)) => {
+                let types = &self.libraries[*l].types;
+                l == m
+                    && xs.len() == ys.len()
+                    && xs.iter().all(|x| ys.iter().any(|y| types.same(x, y)))
+            }
+            (Is::With(xs), Is::With(ys)) => all(xs, ys),
+            (Is::Fn(xs, x), Is::Fn(ys, y)) => all(xs, ys) && self.equal(x, y),
+            (Is::Param(i), Is::Param(j)) => i == j,
+            _ => false,
+        }
+    }
+
+    /// Finds what the type parameters of `t`, a declaration's, stand for in
+    /// `is`, a value given for it.
+    fn bind(&self, t: &Is, is: &Is, to: &mut [Is]) {
+        match (t, is) {
+            (Is::Param(i), _) => {
+                if let Some(at) = to.get_mut(*i) {
+                    *at = self.either(at, is);
+                }
+            }
+            (_, Is::Nothing) => {}
+            (Is::With(ts), Is::With(xs)) if ts.len() == xs.len() => {
+                for (t, x) in ts.iter().zip(xs) {
+                    self.bind(t, x, to);
+                }
+            }
+            (Is::Fn(_, t), Is::Fn(_, x)) => self.bind(t, x, to),
+            (Is::With(ts), _) => {
+                for t in ts {
+                    self.bind(t, &Is::Unknown, to);
+                }
+            }
+            (Is::Fn(_, t), _) => self.bind(t, &Is::Unknown, to),
+            _ => {}
+        }
+    }
+
+    /// Goes over the body of `func`, which is given `given` as far as that is
+    /// known and holds `held`, and gives what is known of its result.
+    fn function(&mut self, func: &'a TFunc, held: Vec<Is>, given: &[Is]) -> Is {
+        let n = func.params.len() + func.locals.len();
+        let wrong = self.wrong.len();
         let mut f = Frame {
             func,
-            vars: vec![None; func.params.len() + func.locals.len()],
+            vars: vec![Is::Unknown; n],
+            set: vec![false; n],
+            read: vec![false; n],
+            again: false,
+            returned: Is::Nothing,
             made: HashMap::new(),
             held,
         };
-        for (i, var) in f.vars.iter_mut().enumerate().take(func.params.len()) {
-            *var = self.declared(func, i).flatten();
+        for (i, var) in f.vars.iter_mut().enumerate() {
+            if changes(func, i) {
+                *var = Is::Nothing;
+            }
         }
-        self.value(&func.body, &mut f);
+        // (A closure's first parameter is itself.)
+        let first = usize::from(func.closure);
+        for (i, var) in f.vars.iter_mut().enumerate().take(func.params.len()) {
+            let of = i.checked_sub(first).and_then(|i| given.get(i)).cloned();
+            *var = self.declared(func, i).or(of).unwrap_or(Is::Unknown);
+        }
+        for round in 1.. {
+            let out = self.branch(&func.body, &mut f);
+            let out = self.either(&out, &f.returned);
+            if !f.again {
+                return out;
+            }
+            self.wrong.truncate(wrong);
+            self.rounds += 1;
+            let enough = round >= ROUNDS || self.rounds > ALL_ROUNDS;
+            for (i, var) in f.vars.iter_mut().enumerate().skip(func.params.len()) {
+                if !changes(func, i) || enough {
+                    *var = Is::Unknown;
+                }
+            }
+            f.set.fill(false);
+            f.read.fill(false);
+            f.again = false;
+            f.returned = Is::Nothing;
+            f.made.clear();
+        }
+        Is::Unknown
     }
 
-    /// What the program writes the type of variable `i` as.
-    fn declared(&self, func: &TFunc, i: usize) -> Option<Option<Known>> {
+    /// What the program writes the type of variable `i` as, where it names a
+    /// value of JavaScript's.
+    fn declared(&self, func: &TFunc, i: usize) -> Option<Is> {
         let (name, span, _) = func.local_names.get(i)?;
         let key = (place(*span), name.clone()?);
         self.variables.get(&key).cloned()
     }
 
+    /// Variable `i` is given `is`.
+    fn set(&self, i: usize, is: Is, f: &mut Frame) {
+        let Some(was) = f.vars.get(i) else { return };
+        let now = if let Some(said) = self.declared(f.func, i) {
+            said
+        } else if changes(f.func, i) || f.set[i] {
+            self.either(was, &is)
+        } else {
+            is
+        };
+        f.again |= changes(f.func, i) && f.read[i] && !self.equal(was, &now);
+        f.vars[i] = now;
+        f.set[i] = true;
+    }
+
+    /// The number of the type that `ty` is, and how many type arguments it has.
+    fn adt(&self, ty: Ty) -> Option<(usize, usize)> {
+        match self.typed.types.kind(ty) {
+            TyKind::Adt(a, args) => Some((*a, args.len())),
+            _ => None,
+        }
+    }
+
+    /// The field `i` of the type numbered `a` (of its variant `tag`), as it is
+    /// declared.
+    fn field(&self, a: usize, tag: Option<i32>, i: usize) -> Is {
+        let adt = &self.typed.adts[a];
+        if let Some(is) = self.fields.get(&(adt.name.clone(), tag, i)) {
+            return is.clone();
+        }
+        // (`Option` and `Result` are written nowhere.)
+        let ty = match (&adt.kind, tag) {
+            (AdtKind::Struct { fields }, None) => fields.get(i).map(|f| f.1),
+            (AdtKind::Enum { variants }, Some(tag)) => variants
+                .get(tag as usize)
+                .and_then(|v| v.fields.get(i))
+                .copied(),
+            _ => None,
+        };
+        ty.map_or(Is::Unknown, |t| self.of_type(t))
+    }
+
+    fn of_type(&self, ty: Ty) -> Is {
+        match self.typed.types.kind(ty) {
+            TyKind::Param(i) => Is::Param(*i as usize),
+            TyKind::Adt(_, args) if !args.is_empty() => {
+                Is::With(args.iter().map(|t| self.of_type(*t)).collect())
+            }
+            _ => Is::Unknown,
+        }
+    }
+
+    /// Gives the variables of the pattern `pat` what they are of `is`, a value
+    /// of type `ty`.
+    fn pattern(&self, pat: &TPat, is: &Is, ty: Ty, f: &mut Frame) {
+        match pat {
+            TPat::Bind(i) => self.set(*i as usize, is.clone(), f),
+            TPat::Ctor { tag, fields } => {
+                let Some((a, _)) = self.adt(ty) else { return };
+                for (i, (pat, ty)) in fields.iter().enumerate() {
+                    let of = filled(&self.field(a, *tag, i), args(is));
+                    self.pattern(pat, &of, *ty, f);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What is known of the value of `e`, one of the ways a value comes about.
+    fn branch(&mut self, e: &'a TExpr, f: &mut Frame<'a>) -> Is {
+        let is = self.value(e, f);
+        if matches!(self.typed.types.kind(e.ty), TyKind::Never) {
+            Is::Nothing
+        } else {
+            is
+        }
+    }
+
+    /// Goes over `es`: what is known of any one of them.
+    fn any(&mut self, es: impl IntoIterator<Item = &'a TExpr>, f: &mut Frame<'a>) -> Is {
+        let mut out = Is::Nothing;
+        for e in es {
+            let is = self.branch(e, f);
+            out = self.either(&out, &is);
+        }
+        out
+    }
+
     /// Goes over `e`, and gives what is known of its value.
-    fn value(&mut self, e: &'a TExpr, f: &mut Frame<'a>) -> Option<Known> {
+    fn value(&mut self, e: &'a TExpr, f: &mut Frame<'a>) -> Is {
         match &e.kind {
-            TExprKind::Local(i) | TExprKind::Move(i) => f.vars.get(*i as usize)?.clone(),
+            TExprKind::Local(i) | TExprKind::Move(i) => {
+                let i = *i as usize;
+                if let Some(read) = f.read.get_mut(i) {
+                    *read = true;
+                }
+                f.vars.get(i).cloned().unwrap_or(Is::Unknown)
+            }
             TExprKind::SetLocal(i, x) => {
                 self.of_last = None;
                 let v = self.value(x, f);
@@ -343,75 +660,120 @@ impl<'a> Checker<'a> {
                     }
                     _ => None,
                 };
-                // (What a `var` holds is not followed from one assignment
-                // to the next.)
-                let changes = f.func.local_names.get(i).is_some_and(|l| l.2);
-                let v = self
-                    .declared(f.func, i)
-                    .unwrap_or(if changes { None } else { v });
-                if !changes
+                if !changes(f.func, i)
                     && self.declared(f.func, i).is_none()
                     && let Some(made) = made
                 {
                     f.made.insert(i, made);
                 }
-                if let Some(var) = f.vars.get_mut(i) {
-                    *var = v;
-                }
-                None
+                self.set(i, v, f);
+                Is::Unknown
             }
             TExprKind::Block(stmts, last) => {
                 for s in stmts {
                     self.value(s, f);
                 }
-                self.value(last.as_ref()?, f)
+                match last {
+                    Some(last) => self.value(last, f),
+                    None => Is::Unknown,
+                }
+            }
+            TExprKind::If(cond, yes, no) => {
+                self.value(cond, f);
+                let ways = [Some(yes), no.as_ref()];
+                let out = self.any(ways.into_iter().flatten().map(|w| &**w), f);
+                if no.is_some() { out } else { Is::Unknown }
+            }
+            TExprKind::Return(x) => {
+                if let Some(x) = x {
+                    let is = self.branch(x, f);
+                    f.returned = self.either(&f.returned, &is);
+                }
+                Is::Nothing
             }
             TExprKind::Load { obj, offset, .. } => {
                 let i = (*offset / SLOT) as usize;
                 if f.func.closure && matches!(obj.kind, TExprKind::Local(0)) {
                     let first = (crate::typeck::CLOSURE_ENV / SLOT) as usize;
-                    return f.held.get(i.checked_sub(first)?)?.clone();
+                    let held = i.checked_sub(first).and_then(|i| f.held.get(i));
+                    return held.cloned().unwrap_or(Is::Unknown);
                 }
-                self.value(obj, f);
-                let TyKind::Adt(a, _) = self.typed.types.kind(obj.ty) else {
-                    return None;
-                };
-                let adt = &self.typed.adts[*a];
-                if !matches!(adt.kind, AdtKind::Struct { .. }) {
-                    return None;
-                }
-                self.fields.get(&(adt.name.clone(), i)).cloned()
-            }
-            TExprKind::Match { scrut, arms, .. } => {
-                let of = self.value(scrut, f);
-                let mut last = None;
-                for a in arms {
-                    if let TPat::Bind(i) = &a.pat
-                        && let Some(var) = f.vars.get_mut(*i as usize)
-                    {
-                        *var = of.clone();
+                let of = self.value(obj, f);
+                match self.adt(obj.ty) {
+                    Some((a, _)) if matches!(self.typed.adts[a].kind, AdtKind::Struct { .. }) => {
+                        filled(&self.field(a, None, i), args(&of))
                     }
+                    _ => Is::Unknown,
+                }
+            }
+            TExprKind::Alloc { tag, fields, .. } => {
+                let Some((a, n)) = self.adt(e.ty) else {
+                    self.any(fields, f);
+                    return Is::Unknown;
+                };
+                let mut of = vec![Is::Nothing; n];
+                for (i, x) in fields.iter().enumerate() {
+                    let is = self.value(x, f);
+                    self.bind(&self.field(a, *tag, i), &is, &mut of);
+                }
+                Is::With(of)
+            }
+            TExprKind::List { items, .. } => Is::With(vec![self.any(items, f)]),
+            TExprKind::ArrayOp(op, xs, _) => match (op, xs.as_slice()) {
+                (ArrayOp::New, [n, xs @ ..]) => {
+                    self.value(n, f);
+                    Is::With(vec![self.any(xs, f)])
+                }
+                (ArrayOp::Get(_) | ArrayOp::Take, [a, i]) => {
+                    let of = self.value(a, f);
+                    self.value(i, f);
+                    args(&of).first().cloned().unwrap_or(Is::Unknown)
+                }
+                (ArrayOp::Set(_) | ArrayOp::Push(_), [a, more @ ..]) => {
+                    let of = self.value(a, f);
+                    let mut is = Is::Unknown;
+                    for x in more {
+                        is = self.value(x, f);
+                    }
+                    self.either(&of, &Is::With(vec![is]))
+                }
+                (ArrayOp::Pop, [a]) => self.value(a, f),
+                _ => {
+                    self.any(xs, f);
+                    Is::Unknown
+                }
+            },
+            TExprKind::Match {
+                scrut, arms, local, ..
+            } => {
+                let of = self.value(scrut, f);
+                self.set(*local as usize, of.clone(), f);
+                let mut out = Is::Nothing;
+                for a in arms {
+                    self.pattern(&a.pat, &of, scrut.ty, f);
                     if let Some(g) = &a.guard {
                         self.value(g, f);
                     }
-                    last = self.value(&a.body, f);
+                    let is = self.branch(&a.body, f);
+                    out = self.either(&out, &is);
                 }
-                last.filter(|_| arms.len() == 1)
+                out
             }
-            TExprKind::MakeClosure { func, captures, .. } => {
-                let held = captures.iter().map(|c| self.value(c, f)).collect();
-                self.function(&self.typed.funcs[*func], held);
-                None
+            TExprKind::MakeClosure { .. } => self.closure(e, &[], f),
+            TExprKind::CallClosure { callee, args, .. } => {
+                let of = self.value(callee, f);
+                self.any(args, f);
+                match of {
+                    Is::Fn(_, gives) => *gives,
+                    _ => Is::Unknown,
+                }
             }
             TExprKind::Call(Callee::Func(i), args) => {
                 let func = &self.typed.funcs[*i];
                 if func.package == crate::js::PACKAGE {
                     return self.js(&func.name, args, e.span, f);
                 }
-                for a in args {
-                    self.value(a, f);
-                }
-                self.results.get(&place(func.span)).cloned()
+                self.call(func, args, f)
             }
             _ => {
                 let mut inside = Vec::new();
@@ -419,13 +781,112 @@ impl<'a> Checker<'a> {
                 for c in inside {
                     self.value(c, f);
                 }
-                None
+                Is::Unknown
             }
         }
     }
 
+    /// Goes over the closure `e` makes, given `given` when it is called.
+    fn closure(&mut self, e: &'a TExpr, given: &[Is], f: &mut Frame<'a>) -> Is {
+        let TExprKind::MakeClosure { func, captures, .. } = &e.kind else {
+            return self.value(e, f);
+        };
+        let held = captures.iter().map(|c| self.value(c, f)).collect();
+        let gives = self.function(&self.typed.funcs[*func], held, given);
+        let takes = self.typed.funcs[*func].params.len().saturating_sub(1);
+        Is::Fn(vec![Is::Unknown; takes], Box::new(gives))
+    }
+
+    /// A call of the program's own `func`, or of one of Ayu's: what is known of
+    /// its arguments says what its type parameters are, and those what the
+    /// closures it is given get (`markers.map(fn(m) { m.getLatLng() })`).
+    fn call(&mut self, func: &'a TFunc, args: &'a [TExpr], f: &mut Frame<'a>) -> Is {
+        let name = plain_name(&func.name).to_string();
+        let key = (func.prelude, place(func.span), name);
+        let Some(sig) = self.sigs.get(&key).cloned() else {
+            self.any(args, f);
+            return Is::Unknown;
+        };
+        let mut of = vec![Is::Nothing; sig.generics];
+        let is_closure = |a: &TExpr| matches!(a.kind, TExprKind::MakeClosure { .. });
+        for (a, t) in args.iter().zip(&sig.params) {
+            if !is_closure(a) {
+                let is = self.value(a, f);
+                self.bind(t, &is, &mut of);
+            }
+        }
+        let closures: Vec<_> = args
+            .iter()
+            .zip(&sig.params)
+            .filter(|(a, _)| is_closure(a))
+            .collect();
+        let takes = |of: &[Is]| -> Vec<Vec<Is>> {
+            closures
+                .iter()
+                .map(|(_, t)| match t {
+                    Is::Fn(takes, _) => takes.iter().map(|t| filled(t, of)).collect(),
+                    _ => Vec::new(),
+                })
+                .collect()
+        };
+        let wrong = self.wrong.len();
+        for round in 1.. {
+            let given = takes(&of);
+            let mut now = of.clone();
+            for ((a, t), given) in closures.iter().zip(&given) {
+                let is = self.closure(a, given, f);
+                self.bind(t, &is, &mut now);
+            }
+            // (What one gives may be what it gets next: `fold`.)
+            let same = takes(&now)
+                .iter()
+                .flatten()
+                .zip(given.iter().flatten())
+                .all(|(a, b)| self.equal(a, b));
+            of = now;
+            if same {
+                break;
+            }
+            self.wrong.truncate(wrong);
+            self.rounds += 1;
+            if round >= ROUNDS || self.rounds > ALL_ROUNDS {
+                of.fill(Is::Unknown);
+                for (a, _) in &closures {
+                    self.closure(a, &[], f);
+                }
+                break;
+            }
+        }
+        filled(&sig.ret, &of)
+    }
+
+    /// The type of `is`, where it is a value of JavaScript's that is known.
+    fn known(&self, is: Is) -> Option<Known> {
+        match is {
+            Is::Js(l, of) => Some((l, self.libraries[l].types.one(of))),
+            _ => None,
+        }
+    }
+
     /// A call of `std/js`'s function `name`.
-    fn js(&mut self, name: &str, args: &'a [TExpr], at: Span, f: &mut Frame<'a>) -> Option<Known> {
+    fn js(&mut self, name: &str, args: &'a [TExpr], at: Span, f: &mut Frame<'a>) -> Is {
+        let wrong = self.wrong.len();
+        match self.js_known(name, args, at, f) {
+            Some((l, v)) => Is::Js(l, vec![v]),
+            // (What is wrong stays so: as a value of which nothing is known,
+            // it would be what hides it, in a body gone over again.)
+            None if self.wrong.len() > wrong => Is::Nothing,
+            None => Is::Unknown,
+        }
+    }
+
+    fn js_known(
+        &mut self,
+        name: &str,
+        args: &'a [TExpr],
+        at: Span,
+        f: &mut Frame<'a>,
+    ) -> Option<Known> {
         match (name, args) {
             (crate::js::MODULE, [path]) => {
                 let TExprKind::Str(path) = &path.kind else {
@@ -437,6 +898,7 @@ impl<'a> Checker<'a> {
             }
             ("std/js.member", [v, name, _]) => {
                 let v = self.value(v, f);
+                let v = self.known(v);
                 let name = text(name)?;
                 let Some((l, v)) = v else {
                     self.used(at, false);
@@ -448,6 +910,7 @@ impl<'a> Checker<'a> {
             }
             ("std/js.invoked", [v, name, args, _]) => {
                 let v = self.value(v, f);
+                let v = self.known(v);
                 let given = self.arguments(args, f);
                 let name = text(name)?;
                 let method = v.and_then(|(l, v)| Some((l, self.member(l, &v, name, at)?)));
@@ -455,6 +918,7 @@ impl<'a> Checker<'a> {
             }
             ("std/js.made", [v, args, _]) => {
                 let v = self.value(v, f);
+                let v = self.known(v);
                 let given = self.arguments(args, f);
                 let v = v.filter(|(l, v)| self.libraries[*l].types.known(v));
                 let name = v.as_ref().map(|(l, v)| self.libraries[*l].types.shown(v));
@@ -606,6 +1070,35 @@ impl<'a> Checker<'a> {
                 arg(Given::Unknown)
             }
         }
+    }
+}
+
+/// Whether variable `i` may be given a value several times.
+fn changes(func: &TFunc, i: usize) -> bool {
+    func.local_names.get(i).is_some_and(|l| l.2)
+}
+
+/// `array_map` of `array_map[Int, String]`.
+fn plain_name(name: &str) -> &str {
+    name.split_once('[').map_or(name, |n| n.0)
+}
+
+/// `t`, a declaration's, with `of` for its type parameters.
+fn filled(t: &Is, of: &[Is]) -> Is {
+    let all = |ts: &[Is]| ts.iter().map(|t| filled(t, of)).collect();
+    match t {
+        Is::Param(i) => of.get(*i).cloned().unwrap_or(Is::Unknown),
+        Is::With(ts) => Is::With(all(ts)),
+        Is::Fn(ts, t) => Is::Fn(all(ts), Box::new(filled(t, of))),
+        _ => t.clone(),
+    }
+}
+
+/// The type arguments of the value `is`.
+fn args(is: &Is) -> &[Is] {
+    match is {
+        Is::With(of) => of,
+        _ => &[],
     }
 }
 

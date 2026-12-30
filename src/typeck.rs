@@ -1342,6 +1342,9 @@ pub struct TProgram {
     /// (`src/region.rs`): only when compiling, not when its result is
     /// compared with `selfhost/perceus`'s.
     pub regions: bool,
+    /// What it does with JavaScript's values, against the libraries' type
+    /// definitions ([`crate::dts::check`]).
+    pub js_uses: crate::dts::Uses,
     /// The language version of each package (SPEC §13.7), for code
     /// generation gated by version: `versions.of(&func.package)`.
     pub versions: Versions,
@@ -2537,6 +2540,18 @@ fn resolve_type(
                 "Char" => Ok(Types::CHAR),
                 "Bool" => Ok(Types::BOOL),
                 "String" => Ok(Types::STRING),
+                // (`chart.Chart`: which value of JavaScript's it is, for
+                // `crate::dts`.)
+                crate::js::VALUE if !args.is_empty() => resolve_type(
+                    types,
+                    adts,
+                    type_names,
+                    pkg,
+                    params,
+                    effect_params,
+                    param_tys,
+                    &TypeExpr::Named(name.clone(), Vec::new(), *span),
+                ),
                 _ => {
                     let Some(&idx) = find(type_names, pkg, name) else {
                         let why = hidden(name, |n| type_names.contains_key(n));
@@ -4152,6 +4167,7 @@ pub fn check_versioned(
     fields.sort_by_key(|f| (f.at.file, f.at.line, f.at.col, f.adt, f.field));
     fields.dedup();
     Ok(TProgram {
+        js_uses: Default::default(),
         types,
         adts: g.adts,
         funcs,

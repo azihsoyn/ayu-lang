@@ -506,6 +506,9 @@ fn resolve_type(
         Ok(TyBool)
       } else if name == "String" {
         Ok(TyStr)
+      } else if name == "std/js.Value" && args.len() != 0 {
+        // (`chart.Chart`: which value of JavaScript's it is.)
+        resolve_type(adts, type_names, pkg, params, effect_params, parser.TNamed(name, Nil, s))
       } else {
         match find(type_names, pkg, name) {
           None => err(s, "unknown type '${name}'${hidden(name, fn(n: String) -> Bool { type_names.contains(n) })}"),

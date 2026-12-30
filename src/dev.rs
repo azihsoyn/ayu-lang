@@ -252,7 +252,7 @@ fn fingerprint(roots: &[PathBuf]) -> Files {
                     out.insert(css, (when, meta.len()));
                 }
                 out.insert(path, (when, meta.len()));
-            } else if crate::js::is_file(&name) {
+            } else if crate::js::is_file(&name) || crate::dts::is_file(&name) {
                 let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 out.insert(path, (when, meta.len()));
             }

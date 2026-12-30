@@ -2759,10 +2759,13 @@ fn write_page(
     let site = ayu::web::Site::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
     // (The program is read once more, as it is written: no page's code.)
     ayu::updates::derive_pages(false);
-    let parts = ayu::styles::sheet(Path::new(input), site.style_path().as_deref())
+    let sheets = ayu::styles::sheets(Path::new(input), site.style_path().as_deref())
         .map_err(|e| anyhow::anyhow!(e))?;
+    for (sheet, line, name) in &sheets.missing {
+        eprintln!("warning: {sheet}:{line}: {name:?} is not there, and the page goes without it");
+    }
     let scripts = ayu::js::Scripts::of(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
-    ayu::web::write(output, &name, &wasm, lean, &site, &parts, &scripts)
+    ayu::web::write(output, &name, &wasm, lean, &site, &sheets, &scripts)
         .map_err(|e| anyhow::anyhow!(e))?;
     // What the compiler worked out of the page's updates (SPEC §10.4), for
     // tests and agents.

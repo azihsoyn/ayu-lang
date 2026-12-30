@@ -79,7 +79,7 @@ fn a_page_has_no_script_or_style_written_in_it() {
         &wasm,
         false,
         &ayu::web::Site::default(),
-        "",
+        &Default::default(),
         &Default::default(),
     )
     .unwrap();

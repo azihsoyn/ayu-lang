@@ -344,65 +344,100 @@ fn joined(xs: List[ir.Expr], ys: List[ir.Expr]) -> List[ir.Expr] = xs.reverse().
 fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], gives_counted: Bool, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) {
   let lent = fn(k: Int, a: ir.Expr) -> Bool { marked(borrowed, k) && is_var(a) }
   let early = fn(k: Int, a: ir.Expr) -> Bool { lent(k, a) && (gives_counted || var_of(a).map(fn(v: Int) -> Bool { marked(p.parts, v) }).unwrap_or(false)) }
-  let given = xs.to_array()
-  let n = given.len()
-  var out = given
+  // What each argument is, found before any is walked: the arguments go
+  // through lists, each taken out as it is walked, so that what an argument
+  // holds is not shared with the list while it is rewritten.
+  var firsts: Array[Bool] = []
+  // The variable of each argument lent and not walked first, -1 for the rest.
+  var kept: Array[Int] = []
+  var k = 0
+  for x in xs {
+    let first = early(k, x)
+    firsts = firsts.push(first)
+    kept = kept.push(if lent(k, x) && !first { var_of(x).unwrap_or(-1) } else { -1 })
+    k = k + 1
+  }
   var live = after
-  for j in 0..n {
-    let k = n - 1 - j
-    let x = given.at(k)
-    if early(k, x) {
-      let (y, before) = walk(p, x, live, mark)
-      out = out.set(k, y)
-      live = before
-    }
-  }
-  for j in 0..n {
-    let k = n - 1 - j
-    let x = given.at(k)
-    if early(k, x) {
-      continue
-    }
-    // Those lent before this one are held while it runs.
-    var held = live
-    for i in 0..k {
-      let a = given.at(i)
-      if lent(i, a) && !early(i, a) {
-        held = with_reads(held, a)
-      }
-    }
-    // A variable passed to a parameter that the callee reads only some
-    // fields of is live before the call by those fields, and by itself: a
-    // field that the callee does not read can move out of it before.
-    let only = match callee {
-      Some(g) => match reads_at(p.reads, g, k) {
-        Some(paths) if is_var(x) && !lent(k, x) => Some(paths),
-        _ => None,
-      },
-      None => None,
-    }
-    match only {
-      Some(paths) => {
-        let i = match x.kind {
-          ir.ELocal(v) => v,
-          ir.EMove(v) => v,
-          _ => 0,
+  // The arguments walked first, from the last.
+  var middle: List[ir.Expr] = Nil
+  var rest = xs.reverse()
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        rest = tail
+        k = k - 1
+        if firsts.at(k) {
+          let (y, before) = walk(p, x, live, mark)
+          middle = Cons(y, middle)
+          live = before
+        } else {
+          middle = Cons(x, middle)
         }
-        let y = match x.kind {
-          ir.ELocal(_) if mark && last_use(p, i, held) => with_kind(x, ir.EMove(i)),
-          _ => x,
-        }
-        out = out.set(k, y)
-        live = paths.fold(with_part(held, i, Cons(shell(), Nil)), fn(l: Live, path: List[Int]) -> Live { with_part(l, i, path) })
       },
-      None => {
-        let (y, before) = walk(p, x, held, mark)
-        out = out.set(k, y)
-        live = before
+      Nil => {
+        going = false
       },
     }
   }
-  (out.to_list(), live)
+  var out: List[ir.Expr] = Nil
+  rest = middle.reverse()
+  k = firsts.len()
+  going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        rest = tail
+        k = k - 1
+        if firsts.at(k) {
+          out = Cons(x, out)
+        } else {
+          // Those lent before this one are held while it runs.
+          var held = live
+          for i in 0..k {
+            let v = kept.at(i)
+            if v >= 0 {
+              held = with_live(held, v)
+            }
+          }
+          // A variable passed to a parameter that the callee reads only some
+          // fields of is live before the call by those fields, and by itself: a
+          // field that the callee does not read can move out of it before.
+          let only = match callee {
+            Some(g) => match reads_at(p.reads, g, k) {
+              Some(paths) if is_var(x) && !lent(k, x) => Some(paths),
+              _ => None,
+            },
+            None => None,
+          }
+          match only {
+            Some(paths) => {
+              let i = match x.kind {
+                ir.ELocal(v) => v,
+                ir.EMove(v) => v,
+                _ => 0,
+              }
+              let y = match x.kind {
+                ir.ELocal(_) if mark && last_use(p, i, held) => with_kind(x, ir.EMove(i)),
+                _ => x,
+              }
+              out = Cons(y, out)
+              live = paths.fold(with_part(held, i, Cons(shell(), Nil)), fn(l: Live, path: List[Int]) -> Live { with_part(l, i, path) })
+            },
+            None => {
+              let (y, before) = walk(p, x, held, mark)
+              out = Cons(y, out)
+              live = before
+            },
+          }
+        }
+      },
+      Nil => {
+        going = false
+      },
+    }
+  }
+  (out, live)
 }
 
 // The live set at a loop's head is what the condition needs, given that the

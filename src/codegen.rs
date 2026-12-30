@@ -9013,6 +9013,37 @@ impl Ctx<'_> {
         }
     }
 
+    /// The variable and the number of a branch that only adds a number
+    /// known when compiling to an `Int` variable, or takes one from it
+    /// (`n = n + 1`), where the sum needs no check: `(n, 1)`.
+    fn added_under(&self, then: &TExpr) -> Option<(u32, i64)> {
+        let stmt = match &then.kind {
+            TExprKind::Block(stmts, None) if stmts.len() == 1 => &stmts[0],
+            TExprKind::Block(stmts, Some(tail)) if stmts.is_empty() => tail,
+            TExprKind::Block(..) => return None,
+            _ => then,
+        };
+        let TExprKind::SetLocal(i, v) = &stmt.kind else {
+            return None;
+        };
+        let TExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) = &v.kind else {
+            return None;
+        };
+        let (TExprKind::Local(from), TExprKind::Int(by)) = (&l.kind, &r.kind) else {
+            return None;
+        };
+        let plain = from == i
+            && self.local_ty(*i) == Types::INT
+            && self.borrowed.get(*i as usize) != Some(&true)
+            && arith_site(self.arith, self.ranges, SiteKind::Overflow, v).is_none();
+        let by = if *op == BinOp::Add {
+            Some(*by)
+        } else {
+            by.checked_neg()
+        };
+        by.filter(|_| plain).map(|by| (*i, by))
+    }
+
     fn local_ty(&self, i: u32) -> Ty {
         let i = i as usize;
         match self.params.get(i) {
@@ -12573,6 +12604,24 @@ impl Ctx<'_> {
                     self.labels.close(1);
                     s.end();
                 }
+            }
+            // `if c { n = n + 1 }`: the variable takes what `c` is worth
+            // (1 or 0, times the number), with no branch, which a count of
+            // what a test finds would often take the wrong way.
+            TExprKind::If(cond, then, None)
+                if self.trace.is_none()
+                    && self.why.is_none()
+                    && let Some((i, by)) = self.added_under(then) =>
+            {
+                self.expr(s, cond);
+                // 1 for any true `Bool`, as the branch took it.
+                s.i32_const(0).i32_ne().i64_extend_i32_u();
+                if by != 1 {
+                    s.i64_const(by).i64_mul();
+                }
+                s.local_get(self.local(i))
+                    .i64_add()
+                    .local_set(self.local(i));
             }
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);

@@ -915,6 +915,17 @@ pub fn dispatch_derived[S](app: App[S], handler: Int) -> App[S] with Dom {
       let n = dom_value().to_int().unwrap_or(-1)
       waiting_for(app, app.waiting.filter(fn(w: Awaited[S]) -> Bool { w.id != n }), app.next_id)
     }
+    // What the page held for JavaScript (std/js), when its element has gone: -11
+    // is what a mount gave, to run; -12 is a function, to let go of.
+    -11 => {
+      let undo: fn() with Dom = dom_unpark()
+      undo()
+      app
+    }
+    -12 => {
+      let _: fn() with Dom = dom_unpark()
+      app
+    }
     -4 => match app.keeper {
       Some(k) => {
         let read = k.read

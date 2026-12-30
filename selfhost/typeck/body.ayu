@@ -729,11 +729,14 @@ fn if_expr(fx: Fx, st: St, c: parser.Expr, then: parser.Block, els: Option[parse
   let (after_t, t) = block(fx, after_c, then)?
   match els {
     Some(x) => {
-      let (after_f, f) = expr(fx, after_t, x)?
+      let (after_f, other) = expr(fx, after_t, x)?
+      let f = js_let_go(fx, after_f, other, t.ty)
+      let t = js_let_go(fx, after_f, t, f.ty)
       let (after, ty) = join_types(fx, after_f, t.ty, f.ty, s)?
       Ok((after, TExpr { kind: XIf(cond, t, Some(f)), ty: ty, span: s }))
     },
     None => {
+      let t = js_let_go(fx, after_t, t, TyUnit)
       let ty = settled(after_t.vars, t.ty)
       if ty != TyUnit && ty != TyNever {
         return wrong(s, "`if` without `else` must have type (), but this one has type ${ty_named(fx, ty)}; add an `else` branch")
@@ -876,6 +879,9 @@ fn element_of(fx: Fx, st: St, obj: TExpr, name: String, at: Int, n: Int, s: pars
 fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] {
   let (after, t) = expr(fx, st, obj)?
   let have = settled(after.vars, t.ty)
+  if is_js_value(fx, have) {
+    return js_member(fx, after, t, name, s)
+  }
   let shown = ty_named(fx, have)
   let (adt, args) = match have {
     TyAdt(a, xs) => (a, xs),
@@ -984,7 +990,7 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
   }
   // Whether two values are one: numbers and text by what they are, anything
   // else by where it is kept (std/browser's, for the code `src/parts.rs` writes).
-  if name == "std/browser.g_same" || name == "g_same" && (fx.sig.decl.package == "std/browser" || fx.sig.decl.package == "std/html") {
+  if name == "std/browser.g_same" || name == "g_same" && ["std/browser", "std/html", "std/js"].contains(fx.sig.decl.package) {
     match args {
       Cons(a, Cons(b, Nil)) => {
         let (after_l, lhs) = expr(fx, st, a)?
@@ -1009,6 +1015,12 @@ fn call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: Option[
     if own && !visible(st, name) {
       return log_call(fx, st, name, args, s)
     }
+  }
+  match args {
+    Cons(x, Nil) if name == "std/js.given" => return js_given(fx, st, x),
+    Cons(x, Nil) if name == "std/js.read" => return js_read(fx, st, x, s),
+    Cons(x, Nil) if name == "std/js.of" && !is_for_js(x) => return expr(fx, st, call_at(s, name, [parser.js_given(x)])),
+    _ => {},
   }
   match event_of(st, name, args) {
     Some(below) => return event(fx, st, at(parser.ECall(name, args), s), name, args, below),
@@ -1217,6 +1229,9 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
   let (valued, on) = expr(fx, st, obj)?
   let after = decided(valued, on.ty)
   let have = settled(after.vars, on.ty)
+  if is_js_value(fx, have) && !js_own_methods().contains(name) {
+    return js_call(fx, after, on, name, args, s)
+  }
   let head = match (have, head_of(fx.g.adts, have)) {
     (_, Some(h)) => h,
     (TyParam(_), _) => return match method_on(fx, have, name, true)? {
@@ -1506,7 +1521,8 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, fi: Int, declared: 
   if d.test_name != None && ty != TyUnit && ty != TyNever {
     return wrong(body.span, "a ${if is_bench { "bench" } else { "test" }} block must not produce a value, but this one ends with a value of type ${ty_named(fx, ty)}; use `let _ = ...` or `assert(...)`")
   }
-  let fitted = check_templates(fx, sends_checked(fx, expect(fx, checked, sig.ret, body, d.body.span)?, sig.ret)?)?
+  let given = js_let_go(fx, checked, body, sig.ret)
+  let fitted = check_templates(fx, sends_checked(fx, expect(fx, checked, sig.ret, given, d.body.span)?, sig.ret)?)?
   var vars = fitted.vars
   // Again while that decides more: a call may need what one after it decides.
   var left = -1
@@ -1539,7 +1555,7 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, fi: Int, declared: 
   let done = settle_effects(fx, default_messages(fx, with_vars(fitted, vars)))?
   // A type may be left open because of a bound that does not hold: then that
   // is what is wrong.
-  match (all_decided(fx, done, body, contracts), unmet_bound) {
+  match (all_decided(fx, done, given, contracts), unmet_bound) {
     (Err(_), Some((c, u))) => return unmet_error(fx, done.vars, c, u),
     (Err(open), None) => return Err(open),
     _ => {},
@@ -1567,10 +1583,10 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, fi: Int, declared: 
   let done = with_vars(done, after)
   let locals = done.locals.map(fn(t: Ty) -> Ty { with_effects(settled(done.vars, t), shown_open) })
   // What the prelude ensures is trusted, and no part of the function.
-  let trees = Cons(body, cat(contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 }), done.cx.closures.to_list().map(fn(c: Closure) -> TExpr { c.body })))
+  let trees = Cons(given, cat(contracts.map(fn(c: (String, TExpr)) -> TExpr { c.1 }), done.cx.closures.to_list().map(fn(c: Closure) -> TExpr { c.body })))
   let calls = trees.fold([], fn(all: Array[(Int, List[Ty])], e: TExpr) -> Array[(Int, List[Ty])] { calls_in(g, done.vars, e, all) })
   let kept = if in_prelude { contracts.map(fn(c: (String, TExpr)) -> (String, TExpr) { if c.0 == "ensures" { ("trusted", c.1) } else { c } }) } else { contracts }
-  Ok(Checked { locals: locals, vars: done.vars, contracts: kept, body: body, closures: done.cx.closures, named: done.named, companions: companions_of(done), result_at: result_at, calls: calls, known: decided_calls(g, done.vars, done.bounded) })
+  Ok(Checked { locals: locals, vars: done.vars, contracts: kept, body: given, closures: done.cx.closures, named: done.named, companions: companions_of(done), result_at: result_at, calls: calls, known: decided_calls(g, done.vars, done.bounded) })
 }
 
 // Whether it is a trait's own method, which the impls have unless they say

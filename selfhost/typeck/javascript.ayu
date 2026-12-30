@@ -1,0 +1,116 @@
+// JavaScript's values in an Ayu program (SPEC §10.4): their members and calls,
+// by the names JavaScript has, and what is given to it. Each becomes a call of
+// `std/js`'s functions, as `js_member`, `js_call` and `js_given` of
+// `src/typeck.rs` make them.
+
+import "parser"
+
+// The methods of a `js.Value` that are Ayu's.
+fn js_own_methods() -> Array[String] = ["to_int", "to_float", "to_bool", "to_text"]
+
+// Whether `t` is a value of JavaScript's, outside of `std/js`.
+fn is_js_value(fx: Fx, t: Ty) -> Bool = fx.sig.decl.package != "std/js" && match t {
+  TyAdt(a, _) => fx.g.adts.at(a).name == "std/js.Value",
+  _ => false,
+}
+
+// Whether `x` says already how JavaScript is given it.
+fn is_for_js(x: parser.Expr) -> Bool = match x.kind {
+  parser.ECall(n, _) => n.starts_with("std/js."),
+  _ => false,
+}
+
+// `x`, or nothing where what gives nothing (`ret`: a function, an `if` without
+// `else`, a `match` whose other arms do) ends with a call of JavaScript's
+// (`{ chart.destroy() }`), whose value is let go of.
+fn js_let_go(fx: Fx, st: St, x: TExpr, ret: Ty) -> TExpr =
+  if settled(st.vars, ret) == TyUnit && is_js_value(fx, settled(st.vars, x.ty)) {
+    TExpr { kind: XBlock(Cons(x, Nil), None), ty: TyUnit, span: x.span }
+  } else {
+    x
+  }
+
+// The arm `a` of a `match` that gives a `ret`, its body as `js_let_go` has it.
+fn js_arm(fx: Fx, st: St, a: TArm, ret: Ty) -> TArm = TArm { pat: a.pat, guard: a.guard, body: js_let_go(fx, st, a.body, ret) }
+
+// `v.name`, of a value of JavaScript's.
+fn js_member(fx: Fx, st: St, v: TExpr, name: String, s: parser.Span) -> Result[(St, TExpr), Stop] =
+  with_part(fx, st, v, call_at(s, "std/js.member", [var_at(s, "?part"), at(parser.EStr(name), s)]))
+
+// `v.name(args)`, of a value of JavaScript's; `v.new(args)` is its
+// `new v(args)`.
+fn js_call(fx: Fx, st: St, v: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  for a in args {
+    match a.kind {
+      parser.ELabelled(_, _) => return wrong(a.span, "a function of JavaScript's has no labelled arguments: an object is written `{ name: value }`"),
+      _ => {},
+    }
+  }
+  let given = at(parser.EList(args.map(parser.js_given)), s)
+  with_part(fx, st, v, if name == "new" { call_at(s, "std/js.made", [var_at(s, "?part"), given]) } else { call_at(s, "std/js.invoked", [var_at(s, "?part"), at(parser.EStr(name), s), given]) })
+}
+
+// `x` as JavaScript is given it, a `js.Arg`: a value of its own as it is, a
+// function as one it may call, and any other as JSON has it.
+fn js_given(fx: Fx, st: St, x: parser.Expr) -> Result[(St, TExpr), Stop] {
+  let s = x.span
+  let (valued, v) = expr(fx, st, x)?
+  let after = decided(valued, v.ty)
+  let have = settled(after.vars, v.ty)
+  let by = match have {
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
+    TyAdt(a, _) if fx.g.adts.at(a).name == "std/js.Arg" => return Ok((after, v)),
+    TyFn(params, ret, _) => return js_callback(fx, after, v, params, ret, s),
+    _ => if is_js_value(fx, have) { "std/js.value" } else { "std/js.${js_copied(fx, have).unwrap_or("data")}" },
+  }
+  with_part(fx, after, v, call_at(s, by, [var_at(s, "?part")]))
+}
+
+// The function of `std/js` for a value of type `t` that is copied as it is in
+// memory, not by way of its JSON: many numbers, or bytes.
+fn js_copied(fx: Fx, t: Ty) -> Option[String] = match t {
+  TyAdt(a, args) => match (fx.g.adts.at(a).name, args) {
+    ("Bytes", Nil) => Some("bytes"),
+    ("Array", Cons(TyFloat, Nil)) => Some("floats"),
+    ("Array", Cons(TyInt, Nil)) => Some("ints"),
+    _ => None,
+  },
+  _ => None,
+}
+
+// `x`, which a function of `ayu:mount` reads, as what tells it from another.
+fn js_read(fx: Fx, st: St, x: parser.Expr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (valued, v) = expr(fx, st, x)?
+  let after = decided(valued, v.ty)
+  let kind = js_copied(fx, settled(after.vars, v.ty)).unwrap_or("data")
+  with_part(fx, after, v, call_at(s, "std/js.read_${kind}", [var_at(s, "?part")]))
+}
+
+// The function `v`, as one that JavaScript may call: with the component's
+// value, and each of what it is called with.
+fn js_callback(fx: Fx, st: St, v: TExpr, params: List[Ty], ret: Ty, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (now, fits) = match params {
+    Cons(first, rest) if !is_js_value(fx, settled(st.vars, first)) => {
+      let (vars, same) = unify(st.vars, first, ret)
+      (with_vars(st, vars), same && !rest.any(fn(p: Ty) -> Bool { !is_js_value(fx, settled(vars, p)) }))
+    },
+    _ => (st, false),
+  }
+  if !fits {
+    return wrong(s, "JavaScript cannot be given a ${ty_named(fx, settled(now.vars, v.ty))}: a function it calls takes the component's value, then what JavaScript calls it with, each a js.Value, and gives the component's next value, as in `fn clicked(self, event: js.Value) -> Chart`")
+  }
+  var args = [var_at(s, "?s")]
+  for i in 1..params.len() {
+    args = args.push(call_at(s, "std/js.argument", [var_at(s, "?a"), at(parser.EInt(i - 1), s)]))
+  }
+  with_part(fx, now, v, call_at(s, "std/js.callback", [lambda_at(s, ["?s", "?a"], call_at(s, "?part", args))]))
+}
+
+// Whether `e` is the attribute that says what `ayu:mount`'s functions read
+// (`std/js.reads`), an `Option[Attr[()]]`.
+fn is_js_reads(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECtor("Some", Cons(x, Nil)) => is_js_reads(x),
+  parser.ECtor("std/html.Prop", Cons(_, Cons(x, Nil))) => is_js_reads(x),
+  parser.ECall(n, _) => n == "std/js.reads",
+  _ => false,
+}

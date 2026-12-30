@@ -383,12 +383,22 @@ pub fn write(
     lean_app: bool,
     site: &Site,
     parts: &str,
+    scripts: &crate::js::Scripts,
 ) -> Result<(), String> {
     // Read before anything is written: a page is written whole or not at all.
     let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
     style.extend_from_slice(parts.as_bytes());
-    let files = site.files(dir, name)?;
-    write_files(dir, name, wasm, lean_app, site, &style)
+    let mut files = site.files(dir, name)?;
+    for (from, to) in &scripts.files {
+        if to == "ayu.js" || to == "page.js" || to == "dom.js" {
+            return Err(format!(
+                "{} would replace the page's own {to}: give it another name, or put it in a directory",
+                from.display()
+            ));
+        }
+        files.push((from.clone(), to.into()));
+    }
+    write_files(dir, name, wasm, lean_app, site, &style, &scripts.modules)
         .and_then(|()| {
             for (from, to) in files {
                 let to = dir.join(to);
@@ -409,6 +419,7 @@ fn write_files(
     lean_app: bool,
     site: &Site,
     style: &[u8],
+    modules: &[String],
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let (wasm, sites) = without_section(wasm, crate::codegen::SITES_SECTION);
@@ -429,7 +440,7 @@ fn write_files(
     std::fs::write(dir.join("page.css"), style)?;
     std::fs::write(
         dir.join("page.js"),
-        page_script(name, is_app(&wasm), sites.is_some()),
+        page_script(name, is_app(&wasm), sites.is_some(), modules),
     )?;
     Ok(())
 }
@@ -614,7 +625,20 @@ const PAGE_STYLE: &str = "body { font-family: ui-monospace, monospace; margin: 2
 ";
 
 /// A page's `page.js`: runs `main`, or starts the app.
-fn page_script(name: &str, app: bool, sites: bool) -> String {
+fn page_script(name: &str, app: bool, sites: bool, modules: &[String]) -> String {
+    // The JavaScript files the program imports, loaded before it starts.
+    let mut imports = String::new();
+    let mut given = String::new();
+    for (i, path) in modules.iter().enumerate() {
+        let path = format!("{path:?}");
+        imports += &format!("import * as js{i} from {path};\n");
+        given += &format!("{path}: js{i}, ");
+    }
+    let given = if modules.is_empty() {
+        String::new()
+    } else {
+        format!(", modules: {{ {} }}", given.trim_end_matches(", "))
+    };
     let name = file_name(name);
     let sites = if sites {
         format!("\"./{name}.sites\"")
@@ -623,7 +647,7 @@ fn page_script(name: &str, app: bool, sites: bool) -> String {
     };
     format!(
         r#"import {{ run, start }} from "./ayu.js";
-const out = document.getElementById("out");
+{imports}const out = document.getElementById("out");
 const show = (text, cls) => {{
   const line = document.createElement("div");
   line.textContent = text;
@@ -634,7 +658,11 @@ const source = "./{name}.wasm";
 // What explains a failure, fetched only when there is one.
 const sites = {sites};
 const print = (text) => show(text);
-const fail = (e) => show(`error: ${{e.message}}`, "failure");
+const fail = (e) => {{
+  show(`error: ${{e.message}}`, "failure");
+  // Where it happened, for one of a JavaScript library's.
+  console.error(e);
+}};
 try {{
   if ({app}) {{
     // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
@@ -642,7 +670,7 @@ try {{
     const dev = globalThis.ayuDev;
     // What the server answered as it drew the page (`browser.pages`).
     const answers = JSON.parse(document.getElementById("ayu-answers")?.textContent ?? "[]");
-    const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept, answers }});
+    const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept, answers{given} }});
     dev?.started(app);
   }} else {{
     const result = await run(source, {{ print, sites }});

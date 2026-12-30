@@ -55,11 +55,20 @@ fn match_expr(fx: Fx, st: St, x: parser.Expr, arms: List[parser.Arm], s: parser.
   var ty = TyNever
   var out: Array[TArm] = []
   for a in arms {
-    let (after, t) = arm(fx, with_scopes(now, Cons(Map.new(), began.scopes)), a, v.ty, x)?
+    let (after, one) = arm(fx, with_scopes(now, Cons(Map.new(), began.scopes)), a, v.ty, x)?
+    let t = js_arm(fx, after, one, ty)
+    if is_js_value(fx, settled(after.vars, ty)) && settled(after.vars, t.body.ty) == TyUnit {
+      ty = TyUnit
+    }
     let (joined, both) = join_types(fx, with_scopes(after, began.scopes), ty, t.body.ty, a.body.span)?
     now = joined
     ty = both
     out = out.push(t)
+  }
+  // (Those before the first arm that gives nothing.)
+  if settled(now.vars, ty) == TyUnit {
+    let st = now
+    out = out.map(fn(b: TArm) -> TArm { js_arm(fx, st, b, TyUnit) })
   }
   let rows = out.to_list().filter(fn(a: TArm) -> Bool { a.guard.is_none() }).map(fn(a: TArm) -> List[TPat] { Cons(a.pat, Nil) })
   let missing = uncovered(fx.g, now.vars, rows, Cons(v.ty, Nil))

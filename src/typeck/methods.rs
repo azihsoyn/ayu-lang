@@ -306,7 +306,7 @@ const METHODS: &[Method] = &[
     private(
         R::Float,
         "raw_bits",
-        Access::Prelude,
+        Access::Std,
         Op::Num(NumOp::FloatToBits, &[], Types::INT),
     ),
     private(
@@ -585,6 +585,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let oty = self.known(obj.ty, span)?;
+        if self.is_js_value(oty) && !crate::js::OWN_METHODS.contains(&method) {
+            return self.js_call(obj, method, args, span);
+        }
         if let Some(fi) = self.find_method(oty, method) {
             self.check_method_visible(fi, span)?;
             return self.call_method(fi, obj, method, args, span);

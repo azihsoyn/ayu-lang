@@ -429,9 +429,11 @@ enum Given {
 /// What is between a part's tags where it takes several (`src/tags.rs`).
 const PLACES: &str = "std/html.places";
 
-const EVENTS: [(&str, &str); 6] = [
+const EVENTS: [(&str, &str); 7] = [
     ("std/html.OnInput", "input"),
     ("std/html.on_typed", "input"),
+    // (`ayu:mount=${draw}`: the element says when it is shown.)
+    (crate::js::DRAWN, "ayu:heard"),
     ("std/html.OnCheck", "change"),
     ("std/html.OnFile", "change:files"),
     ("std/html.on_keydown", "keydown"),
@@ -2036,9 +2038,23 @@ impl Gen<'_> {
                 };
                 let mut out = Vec::new();
                 for a in attrs {
-                    out.push(q(
-                        &format!("browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"{site}\"))"),
+                    let patch = q(
+                        &format!(
+                            "browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"{site}\"))"
+                        ),
                         &[a, &self.renewed(a), &p.at],
+                    );
+                    if !crate::js::is_reads(a) {
+                        out.push(patch);
+                        continue;
+                    }
+                    // (The JSON of what a library is given, which may be
+                    // long, is written only when that has changed.)
+                    let mut paths = BTreeMap::new();
+                    self.paths(a, &HashSet::new(), &mut paths);
+                    out.push(q(
+                        "if !(ayu_hole(0)) {\nayu_hole(1)\n}",
+                        &[&self.same(&paths, span), &patch],
                     ));
                 }
                 match kids {

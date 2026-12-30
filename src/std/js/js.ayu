@@ -1,0 +1,219 @@
+import "std/html"
+import "std/json"
+
+/// A value of JavaScript's, held by the page while what it belongs to is shown.
+pub opaque struct Value { id: Int }
+
+/// What is given to JavaScript.
+pub opaque struct Arg { json: String }
+
+/// The module `path` that the page has loaded, as `import * as` gives it.
+pub fn module(path: String) -> Value with Dom = asked("import", [json.write(path)])
+
+/// `v` as a value of JavaScript's: `js.of({ index: 1 })`, `js.of([1, 2])`. A
+/// test calls with it the function that JavaScript calls in a browser.
+pub fn of(v: Arg) -> Value with Dom = asked("of", [v.json])
+
+/// `v` as it is.
+pub fn value(v: Value) -> Arg = Arg { json: "{\"$js\":${v.id}}" }
+
+/// A value of Ayu's, as JSON has it.
+pub fn data[T: json.ToJson + PIIFree](v: T) -> Arg = Arg { json: "{\"$data\":${json.write(v)}}" }
+
+/// Many numbers: an array of them, copied once out of the program's memory.
+/// (A list of numbers is given to JavaScript so.)
+pub fn floats(xs: Array[Float]) -> Arg with Dom {
+  var out = Bytes.with_capacity(8 * xs.len())
+  for x in xs {
+    out = out.raw_append_word(x.raw_bits(), 8)
+  }
+  copied("floats", out)
+}
+
+/// `floats`, of whole numbers.
+pub fn ints(xs: Array[Int]) -> Arg with Dom {
+  var out = Bytes.with_capacity(8 * xs.len())
+  for x in xs {
+    out = out.raw_append_word(x.to_float().raw_bits(), 8)
+  }
+  copied("floats", out)
+}
+
+/// Bytes: a `Uint8Array` of its own, copied once.
+pub fn bytes(b: Bytes) -> Arg with Dom = copied("bytes", b)
+
+fn copied(kind: String, b: Bytes) -> Arg with Dom {
+  dom_give("js ${kind}", b)
+  Arg { json: "{\"$js\":${dom_value()}}" }
+}
+
+/// An object, `{ name: value }`.
+pub fn object(fields: Array[(String, Arg)]) -> Arg =
+  Arg { json: "{\"$object\":[" + fields.map(fn(f: (String, Arg)) -> String { "[${json.write(f.0)},${f.1.json}]" }).join(",") + "]}" }
+
+/// An array.
+pub fn array(xs: Array[Arg]) -> Arg = Arg { json: "{\"$array\":[" + xs.map(fn(x: Arg) -> String { x.json }).join(",") + "]}" }
+
+/// A function that JavaScript may call: `f` makes the next value from the one
+/// the page has then, and what it was called with.
+pub fn callback[S](f: fn(S, Array[Value]) -> S with Dom) -> Arg with Dom {
+  let asked: Array[html.Asked[S]] = dom_unpark()
+  dom_park(f)
+  dom_emit("js", "[\"function\"]")
+  let id = dom_value()
+  dom_park(asked)
+  Arg { json: "{\"$function\":${id}}" }
+}
+
+/// `v.name`; of `undefined` or `null`, `undefined`, as JavaScript's `v?.name`.
+/// (It is written `v.name`.)
+pub fn member(v: Value, name: String) -> Value with Dom = asked("get", ["${v.id}", json.write(name)])
+
+/// `v.name(args)`. (It is written so.)
+pub fn invoked(v: Value, name: String, args: Array[Arg]) -> Value with Dom =
+  asked("call", ["${v.id}", json.write(name), array(args).json])
+
+/// JavaScript's `new v(args)`. (It is written `v.new(args)`.)
+pub fn made(v: Value, args: Array[Arg]) -> Value with Dom = asked("new", ["${v.id}", array(args).json])
+
+/// What JavaScript called a function with, the `i`th; `undefined` if it gave
+/// fewer.
+pub fn argument(args: Array[Value], i: Int) -> Value = args.get(i).unwrap_or(Value { id: 0 })
+
+impl Value {
+  /// The number it is, if it is a whole one.
+  pub fn to_int(self) -> Option[Int] with Dom = self.said("int").and_then(fn(s: String) -> Option[Int] { s.to_int() })
+
+  /// The number it is, if it is one.
+  pub fn to_float(self) -> Option[Float] with Dom = self.said("float").and_then(fn(s: String) -> Option[Float] { s.to_float() })
+
+  /// Whether it is `true`, if it is `true` or `false`.
+  pub fn to_bool(self) -> Option[Bool] with Dom = self.said("bool").map(fn(s: String) -> Bool { s == "true" })
+
+  /// The text it is, if it is one.
+  pub fn to_text(self) -> Option[String] with Dom = self.said("text")
+
+  fn said(self, kind: String) -> Option[String] with Dom {
+    dom_emit("js", "[\"${kind}\",${self.id}]")
+    let said = dom_value()
+    if said == "" { None } else { Some(said.substring(1, said.len())) }
+  }
+}
+
+fn asked(op: String, args: Array[String]) -> Value with Dom {
+  dom_emit("js", "[\"${op}\",${args.join(",")}]")
+  Value { id: dom_value().to_int().unwrap_or(0) }
+}
+
+/// A value that `ayu:mount`'s function reads, to see whether it has changed.
+pub fn read_data[T: json.ToJson + PIIFree](v: T) -> String = json.write(v)
+
+/// `read_data`, of what `floats` gives: how many there are, and a hash of them.
+pub fn read_floats(xs: Array[Float]) -> String {
+  var h = xs.len()
+  for x in xs {
+    h = mixed(h, x.raw_bits())
+  }
+  "${xs.len()}:${h}"
+}
+
+/// `read_data`, of what `ints` gives.
+pub fn read_ints(xs: Array[Int]) -> String {
+  var h = xs.len()
+  for x in xs {
+    h = mixed(h, x)
+  }
+  "${xs.len()}:${h}"
+}
+
+/// `read_data`, of what `bytes` gives.
+pub fn read_bytes(b: Bytes) -> String {
+  var h = b.len()
+  for x in b {
+    h = mixed(h, x)
+  }
+  "${b.len()}:${h}"
+}
+
+// `h` with `x`: another `x` always gives another one.
+fn mixed(h: Int, x: Int) -> Int {
+  let m = h.bit_xor(x).wrapping_mul(-7046029254386353131)
+  m.bit_xor(m.shift_right_unsigned(32))
+}
+
+/// What says when the functions of `ayu:mount`, `ayu:update` and
+/// `ayu:unmount` run again: whether there is one to update with; the values
+/// that it (or else `ayu:mount`'s) reads; and those `ayu:unmount`'s does.
+/// (Written by the compiler.)
+pub fn reads(updates: Bool, main: Array[String], undo: Array[String]) -> String =
+  "mount [${if updates { "true" } else { "false" }},${json.write(main.join(","))},${json.write(undo.join(","))}]"
+
+/// `ayu:mount=${mount} ayu:update=${update} ayu:unmount=${unmount}`: `mount`
+/// runs when the element is shown, and what it gives is kept for the others.
+/// `update` runs when a value that it reads has changed; without one, `unmount`
+/// and `mount` run again when a value that `mount` reads has. `unmount` runs when
+/// the element goes. (Written by the compiler.)
+pub fn drawn[S](
+  now: S
+  mount: fn(S, Value) -> Value with Dom
+  update: Option[fn(S, Value) with Dom]
+  unmount: Option[fn(S, Value) with Dom]
+) -> html.Attr[S] =
+  html.Do("ayu:heard", "", fn(said: String) -> S with Dom { heard(now, said, mount, update, unmount) })
+
+fn heard[S](
+  now: S
+  said: String
+  mount: fn(S, Value) -> Value with Dom
+  update: Option[fn(S, Value) with Dom]
+  unmount: Option[fn(S, Value) with Dom]
+) -> S with Dom {
+  let (what, rest) = said.split_once("\n").unwrap_or((said, ""))
+  let ids = rest.split(" ").filter(fn(x: String) -> Bool { x != "" }).map(fn(x: String) -> Value { Value { id: x.to_int().unwrap_or(0) } })
+  if what != "call" {
+    let made = if what == "mount" {
+      let made = mount(now, ids.at(0))
+      dom_emit("js", "[\"made\",${made.id}]")
+      made
+    } else {
+      ids.at(0)
+    }
+    if what == "update" {
+      match update {
+        Some(f) => f(now, made)
+        None => {}
+      }
+    }
+    // How to undo it, with the value as it is now.
+    match unmount {
+      Some(f) => {
+        let undo: fn() with Dom = fn() with Dom { f(now, made) }
+        let asked: Array[html.Asked[S]] = dom_unpark()
+        dom_park(undo)
+        dom_emit("js", "[\"undo\"]")
+        dom_park(asked)
+      }
+      None => {}
+    }
+    return now
+  }
+  // The page holds the function: it is taken for the call, and given back.
+  let asked: Array[html.Asked[S]] = dom_unpark()
+  dom_emit("js", "[\"take\"]")
+  let f: fn(S, Array[Value]) -> S with Dom = dom_unpark()
+  dom_park(asked)
+  let next = f(now, ids)
+  let more: Array[html.Asked[S]] = dom_unpark()
+  dom_park(f)
+  dom_emit("js", "[\"keep\"]")
+  // After an error of JavaScript's it was given `undefined`: what it made of
+  // that is not kept, nor what it asked for.
+  dom_emit("js", "[\"broken\"]")
+  if dom_value() == "" {
+    dom_park(more)
+    next
+  } else {
+    dom_park(asked)
+    now
+  }
+}

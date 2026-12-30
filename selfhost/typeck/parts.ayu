@@ -1202,10 +1202,10 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
 
 fn library(fx: Fx, f: Int) -> Bool = f >= fx.prelude_from || fx.g.sigs.at(f).decl.package.starts_with("std/")
 
-// (std/browser and std/html carry what an event asks themselves.)
+// (std/browser, std/html and std/js carry what an event asks themselves.)
 fn carries(fx: Fx, f: Int) -> Bool {
   let from = fx.g.sigs.at(f).decl.package
-  from == "std/browser" || from == "std/html"
+  from == "std/browser" || from == "std/html" || from == "std/js"
 }
 
 fn needs_dom(needed: List[Int]) -> Bool = minus(needing("Dom"), needed) == Nil
@@ -1250,8 +1250,8 @@ fn sends_checked(fx: Fx, st: St, ret: Ty) -> Result[St, Stop] {
       TyVar(_) => false,
       TyNever => false,
       // (A test's page, or an app: they hold what they ask. And what is drawn
-      // is no part: it may be given what is put in it.)
-      TyAdt(a, _) if fx.g.adts.at(a).name == "std/browser.Trial" || fx.g.adts.at(a).name == "std/browser.App" || fx.g.adts.at(a).name == "std/html.Html" => false,
+      // is no part: it may be given what is put in it. Nor is JavaScript's.)
+      TyAdt(a, _) if ["std/browser.Trial", "std/browser.App", "std/html.Html", "std/js.Value"].contains(fx.g.adts.at(a).name) => false,
       _ => holds_part(fx, to) || x.sure || to != TyUnit && x.takes.any(fn(t: Ty) -> Bool { settled(st.vars, t) == to }),
     }
     let name = if x.name.starts_with("std/") { x.name.substring(4, x.name.len()) } else { x.name }

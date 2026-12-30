@@ -1,0 +1,39 @@
+import "./vendor/pins.js"
+import "std/browser"
+import "std/html"
+import "std/js"
+
+struct Plot derives With { xs: Array[Float], ns: Array[Int], raw: Bytes, n: Int }
+
+impl Plot {
+  fn view(self) -> html.Html[Plot] =
+    <main>
+      <div ayu:mount=${open} ayu:update=${show}></div>
+      <button id="n" onclick=${with(n: n + 1)}>${n}</button>
+      <button id="same" onclick=${with(xs: xs.map(fn(x) { x }), ns: ns.map(fn(x) { x }))}>same</button>
+      <button id="one" onclick=${with(xs: xs.set(0, 2.5))}>one</button>
+      <button id="turned" onclick=${with(ns: ns.reverse())}>turned</button>
+      <button id="none" onclick=${with(xs: [], raw: Bytes.new())}>none</button>
+    </main>
+
+  fn open(self, element: js.Value) -> js.Value with Dom {
+    self.show(element)
+    element
+  }
+
+  fn show(self, _: js.Value) with Dom {
+    pins.kinds([self.xs, self.ns, self.raw, [1.5, 2.0]])
+  }
+}
+
+fn first() -> Plot = Plot { xs: [1.5, -0.0, 0.0 / 0.0, 1.0e300], ns: [9007199254740991, -1], raw: "a\u{e9}".to_bytes(), n: 0 }
+
+pub fn main() -> browser.App[Plot] with Dom = browser.page_app(first(), Plot.view, fn(p, _) { p })
+
+test "numbers and bytes are read by a test" with Dom {
+  let _ = browser.trial(first(), Plot.view, fn(p, _) { p }, "/")
+  let all = js.of({ xs: first().xs, ns: first().ns, raw: first().raw })
+  assert_eq(all.xs.at(3).to_float(), Some(1.0e300))
+  assert_eq(all.ns.at(-1).to_int(), Some(-1))
+  assert_eq(all.raw.length.to_int(), Some(3))
+}

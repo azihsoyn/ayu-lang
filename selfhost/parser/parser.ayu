@@ -305,7 +305,11 @@ fn reserved(name: String) -> Bool = ["bench", "capability", "const", "extern", "
 
 fn lower(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
   lexer.Lower(name) if reserved(name) => fail(span(c, i), "expected ${what}, found '${name}', a reserved word: it starts an item (SPEC §3)"),
-  lexer.Lower(name) => Ok((name, i + 1)),
+  // (One of JavaScript's names, where it is Ayu's to give.)
+  lexer.Lower(name) => match lexer.mixed_case(name) {
+    Some(message) => fail(span(c, i), message),
+    None => Ok((name, i + 1)),
+  },
   // The case is the kind of name (SPEC §3).
   lexer.Upper(name) => fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}; this name starts with a lower-case letter, and is written in snake_case: `${lexer.snake_case(name)}`"),
   _ => unexpected(c, i, what),
@@ -574,6 +578,9 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
     lexer.Text(p) => p,
     _ => return unexpected(c, i + 1, "a package path in quotes, as in `import \"util/text\"`"),
   }
+  if lexer.is_js_file(path) {
+    return js_import(c, i + 2, path, s)
+  }
   let segments = path.split("/")
   let bad_segment = segments.find(fn(seg: String) -> Bool {
     seg == "" || seg == "." || seg == ".." || seg.contains("\\")
@@ -606,6 +613,138 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
       "'${alias}' already names the package ${quote(other)}; give one of them another name with `as`"
     ),
     None => Ok((Import { path: path, alias: alias, span: s }, j)),
+  }
+}
+
+// `import "./vendor/chart.js"`, after the path: a JavaScript file, from the
+// directory of this one.
+fn js_import(c: Cx, i: Int, path: String, s: Span) -> Result[(Import, Int), ParseError] {
+  if path.starts_with("/") || ["\\", ":", "?", "#", "//"].any(fn(x: String) -> Bool { path.contains(x) }) {
+    return fail(s, "${quote(path)} is not a file of the project: a JavaScript file is imported by its path from this one, as in \"./vendor/chart.js\"")
+  }
+  let (alias, j) = if word(c, i, "as") {
+    lower(c, i + 1, "a name for the file")?
+  } else {
+    let file = path.split("/").to_list().reverse().get(0).unwrap_or(path)
+    let stem = file.substring(0, file.len() - (if file.ends_with(".mjs") { 4 } else { 3 }))
+    if !package_name(stem) {
+      return fail(s, "'${stem}' cannot be used as a name; give the file one with `as`, as in `import ${quote(path)} as name`")
+    }
+    (stem, i)
+  }
+  match c.packages.get(alias) {
+    Some(other) => {
+      let shown = if other.starts_with("js:") { other.substring(3, other.len()) } else { other }
+      fail(s, "'${alias}' already names ${quote(shown)}; give one of them another name with `as`")
+    },
+    None => Ok((Import { path: "js:${path}", alias: alias, span: s }, j)),
+  }
+}
+
+// Whether the file has JavaScript's values: it imports `std/js` or a
+// JavaScript file.
+fn has_js(c: Cx) -> Bool = c.packages.values().any(fn(p: String) -> Bool { p == "std/js" || p.starts_with("js:") })
+
+// The name at `i`, as JavaScript has it: any word, Ayu's own too (`type`).
+fn js_name_at(c: Cx, i: Int) -> Option[String] {
+  if i >= c.ts.len() {
+    return None
+  }
+  let text = c.src.substring(c.ts.at(i).start, c.ts.at(i).end)
+  let b = text.to_bytes()
+  let digit = fn(x: Int) -> Bool { x >= 48 && x <= 57 }
+  let letter = fn(x: Int) -> Bool { (x >= 97 && x <= 122) || (x >= 65 && x <= 90) || x == 95 || x == 36 }
+  if b.len() == 0 || !letter(b.at(0)) {
+    return None
+  }
+  var k = 0
+  while k < b.len() {
+    if !letter(b.at(k)) && !digit(b.at(k)) {
+      return None
+    }
+    k = k + 1
+  }
+  Some(text)
+}
+
+// Whether `{ name: ...` starts at `i`: an object for JavaScript.
+fn at_js_object(c: Cx, i: Int) -> Bool {
+  if !punct(c, i, "{") {
+    return false
+  }
+  var j = i + 1
+  while semi(c, j) {
+    j = j + 1
+  }
+  let text = match tok(c, j) {
+    lexer.Text(_) => true,
+    _ => false,
+  }
+  punct(c, j + 1, ":") && (text || js_name_at(c, j).is_some())
+}
+
+// `{ type: "bar", data: { ... } }`: an object for JavaScript, a `js.Arg`.
+fn js_object(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  if !has_js(c) {
+    return fail(s, "`{ name: value }` is an object for JavaScript, which needs `import \"std/js\"`; a struct's value starts with its name, `Point { x: 1 }`")
+  }
+  var fields: Array[Expr] = Array.new()
+  var names: Map[String, Bool] = Map.new()
+  var j = skip_separators(c, i + 1)?
+  while !punct(c, j, "}") {
+    let here = span(c, j)
+    let (name, short) = match tok(c, j) {
+      lexer.Text(t) => (t, false),
+      lexer.Lower(n) => (n, true),
+      _ => match js_name_at(c, j) {
+        Some(n) => (n, false),
+        None => return unexpected(c, j, "a name or '}'"),
+      },
+    }
+    if names.contains(name) {
+      return fail(here, "'${name}' is given twice")
+    }
+    j = j + 1
+    // `{ data, options }`, as JavaScript has it.
+    var value = ex(EVar(name), here)
+    if punct(c, j, ":") {
+      let (v, k) = expr(c, j + 1, false)?
+      value = v
+      j = k
+    } else if !short {
+      return unexpected(c, j, "':'")
+    }
+    names = names.insert(name, true)
+    fields = fields.push(ex(ECtor(tuple_name(2, here)?, [ex(EStr(name), here), js_given(value)].to_list()), here))
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or '}'")
+    }
+    j = skip_separators(c, j)?
+  }
+  Ok((ex(ECall("std/js.object", [ex(EList(fields.to_list()), s)].to_list()), s), j + 1))
+}
+
+// `e` as JavaScript is given it (`given` of `src/js.rs`).
+pub fn js_given(e: Expr) -> Expr {
+  let s = e.span
+  let one = fn(f: String, x: Expr) -> Expr { ex(ECall(f, [x].to_list()), s) }
+  match e.kind {
+    EList(xs) => one("std/js.array", ex(EList(xs.map(js_given)), s)),
+    // `{}`: an object with nothing in it.
+    EBlock(b) if b.stmts.is_empty() && b.tail.is_none() => one("std/js.object", ex(EList(Nil), s)),
+    ELambda(params, ret, effects, body) => {
+      // What JavaScript calls it with, after the component's value.
+      let typed = params.to_array().enumerate().map(fn(p: (Int, LambdaParam)) -> LambdaParam {
+        if p.0 > 0 && p.1.ty.is_none() {
+          LambdaParam { name: p.1.name, ty: Some(TNamed("std/js.Value", Nil, p.1.span)), span: p.1.span }
+        } else {
+          p.1
+        }
+      })
+      one("std/js.given", ex(ELambda(typed.to_list(), ret, effects, body), s))
+    },
+    _ => one("std/js.given", e),
   }
 }
 
@@ -2494,7 +2633,10 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
           e = Expr { kind: EField(e, index), span: s }
         }
       } else {
-        let (field, k) = lower(c, j, "a field or method name")?
+        let (field, k) = match js_name_at(c, j) {
+          Some(n) if has_js(c) => (n, j + 1),
+          _ => lower(c, j, "a field or method name")?,
+        }
         j = k
         if punct(c, j, "(") {
           let (args, k2) = call_args(c, j)?
@@ -2593,6 +2735,11 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
         done(ERunCase(Some(value)), k)
       }
     },
+    // The JavaScript file that `name` is imported as, as a value.
+    lexer.Lower(name) if c.packages.get(name).unwrap_or("").starts_with("js:") => {
+      let path = c.packages.get(name).unwrap_or("")
+      done(ECall("std/js.module", [ex(EStr(path.substring(3, path.len())), s)].to_list()), i + 1)
+    },
     lexer.Lower(name) => {
       let (kind, j) = match package_prefix(c, i) {
         Some((path, k)) => match tok(c, k) {
@@ -2616,6 +2763,8 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     lexer.Keyword(k) => keyword_expr(c, i, k, ns),
     lexer.Punct(p) => if p == "(" {
       paren(c, i)
+    } else if at_js_object(c, i) {
+      js_object(c, i)
     } else if p == "{" {
       let (b, j) = block(c, i)?
       done(EBlock(b), j)
@@ -3372,14 +3521,29 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   var attrs: Array[Expr] = Array.new()
   var parts: Array[Expr] = Array.new()
   var named = false
+  var hooks: Map[String, Expr] = Map.new()
+  var hooked: Option[(String, Span)] = None
   var j = i + 1
   while true {
     match tok(c, j) {
       lexer.AttrName(name) => {
         named = named || name == "name"
-        let (a, k) = markup_attr(c, j + 1, name, span(c, j))?
-        attrs = attrs.push(a)
-        j = k
+        let here = span(c, j)
+        if js_hooks().contains(name) {
+          if hooks.get(name).is_some() {
+            return fail(here, "`${name}` is given twice")
+          }
+          let (f, k) = js_hook(c, j + 1, name, here)?
+          hooks = hooks.insert(name, f)
+          if hooked.is_none() {
+            hooked = Some((name, here))
+          }
+          j = k
+        } else {
+          let (a, k) = markup_attr(c, j + 1, name, here)?
+          attrs = attrs.push(a)
+          j = k
+        }
       },
       lexer.Mark(m) if m == "self_close" => {
         j = j + 1
@@ -3397,6 +3561,15 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
       },
       _ => return unexpected(c, j, "an attribute, '>' or '/>'"),
     }
+  }
+  match hooked {
+    Some((name, here)) => {
+      if hooks.get("ayu:mount").is_none() {
+        return fail(here, "`${name}` goes with `ayu:mount`, whose value it is given")
+      }
+      attrs = attrs.concat(js_attrs(hooks, here))
+    },
+    None => {},
   }
   // A form writes a named field's value into the URL: there `value` is an
   // attribute like the others, which takes no personal data.
@@ -3495,6 +3668,32 @@ fn is_address(name: String) -> Bool = ["href", "xlink:href", "src", "data", "act
 // The words of Ayu's own, which HTML does not have: written after `ayu:`.
 fn is_own_word(word: String) -> Bool = ["oncheck", "onfile", "onform", "prevent"].contains(word)
 
+// The attributes that give an element to JavaScript.
+fn js_hooks() -> Array[String] = ["ayu:mount", "ayu:update", "ayu:unmount"]
+
+// `ayu:mount=\${open}` and the like, after the name: the function.
+fn js_hook(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), ParseError] {
+  if !has_js(c) {
+    return fail(s, "`${name}` gives an element to JavaScript, which needs `import \"std/js\"`")
+  }
+  if !(punct(c, i, "=") && mark(c, i + 1, "hole_open")) {
+    return fail(s, "`${name}` takes a function of the component: `${name}=\${...}`")
+  }
+  let (f, k) = expr(c, i + 2, false)?
+  Ok((f, expect_mark(c, k, "hole_close", "'}'")?))
+}
+
+// The attributes that `hooks` make: what they read, which says when they run
+// again, and the functions themselves.
+fn js_attrs(hooks: Map[String, Expr], s: Span) -> Array[Expr] {
+  let given = js_hooks().map(fn(h: String) -> Expr { hooks.get(h).unwrap_or(ex(EUnit, s)) }).to_list()
+  let some = fn(e: Expr) -> Expr { ex(ECtor("Some", [e].to_list()), s) }
+  [
+    some(ex(ECtor("std/html.Prop", [ex(EStr("ayu:listen"), s), ex(ECall("std/js.reads", given), s)].to_list()), s))
+    some(ex(ECall("std/js.drawn", given), s))
+  ]
+}
+
 // The function of `std/html` that reads what the event `ev` says, for one
 // that says more than that it happened.
 fn event_value(ev: String) -> Option[String] = match ev {
@@ -3519,7 +3718,7 @@ fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), Pars
     return fail(s, "markup has no '${name}': it is a word of Ayu's own, written `ayu:${name}=\${...}`")
   }
   if own && !is_own_word(word) {
-    return fail(s, "markup has no '${name}': Ayu's own attributes are `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`")
+    return fail(s, "markup has no '${name}': Ayu's own attributes are `ayu:mount`, `ayu:update`, `ayu:unmount`, `ayu:oncheck`, `ayu:onfile`, `ayu:onform` and `ayu:prevent`")
   }
   let event = word.starts_with("on")
   let ev = if event { word.substring(2, word.len()) } else { "" }

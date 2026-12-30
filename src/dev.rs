@@ -224,7 +224,8 @@ fn changed_program(was: &Files, now: &Files) -> bool {
 /// Files with when each was last changed and its size.
 type Files = BTreeMap<PathBuf, (SystemTime, u64)>;
 
-/// Each Ayu file and `ayu.toml` under the roots; `target/` and hidden
+/// Each Ayu file, JavaScript file and `ayu.toml` under the roots; `target/`,
+/// `node_modules/` and hidden
 /// directories left out. And the style sheet and the files that `[web]` puts
 /// on the page.
 fn fingerprint(roots: &[PathBuf]) -> Files {
@@ -235,7 +236,7 @@ fn fingerprint(roots: &[PathBuf]) -> Files {
         for e in entries.flatten() {
             let path = e.path();
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || name == "target" {
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
                 continue;
             }
             let Ok(meta) = e.metadata() else { continue };
@@ -250,6 +251,9 @@ fn fingerprint(roots: &[PathBuf]) -> Files {
                     let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                     out.insert(css, (when, meta.len()));
                 }
+                out.insert(path, (when, meta.len()));
+            } else if crate::js::is_file(&name) {
+                let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 out.insert(path, (when, meta.len()));
             }
         }

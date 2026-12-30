@@ -18,6 +18,9 @@ struct Declared {
   views: Map[String, List[parser.Param]]
   // The package's own functions and constants.
   functions: Map[String, Bool]
+  // What each method of the package does, as `Type.name`, where it gives
+  // elements to JavaScript (`ayu:mount`).
+  bodies: Map[String, parser.Expr]
 }
 
 fn head_name(t: parser.TypeExpr) -> Option[String] = match t {
@@ -26,7 +29,7 @@ fn head_name(t: parser.TypeExpr) -> Option[String] = match t {
 }
 
 fn declared_in(items: List[parser.Item], loaded: Array[parser.Item]) -> Declared {
-  var d = Declared { fields: Map.new(), generic: Map.new(), methods: Map.new(), views: Map.new(), functions: Map.new() }
+  var d = Declared { fields: Map.new(), generic: Map.new(), methods: Map.new(), views: Map.new(), functions: Map.new(), bodies: Map.new() }
   for it in loaded {
     d = declaring(d, it)
   }
@@ -43,15 +46,16 @@ fn declaring(d: Declared, it: parser.Item) -> Declared = match it {
     methods: d.methods
     views: d.views
     functions: d.functions
+    bodies: d.bodies
   },
-  parser.EnumItem(e) if !e.generics.is_empty() => Declared { fields: d.fields, generic: d.generic.insert(e.name, true), methods: d.methods, views: d.views, functions: d.functions },
+  parser.EnumItem(e) if !e.generics.is_empty() => Declared { fields: d.fields, generic: d.generic.insert(e.name, true), methods: d.methods, views: d.views, functions: d.functions, bodies: d.bodies },
   parser.FnItem(f) => declaring_fn(d, f),
   _ => d,
 }
 
 fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
   None => if f.package == "" && f.test_name.is_none() {
-    Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true) }
+    Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true), bodies: d.bodies }
   } else {
     d
   },
@@ -64,10 +68,129 @@ fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
           Nil => Nil,
         })
       } else { d.views }
-      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", true), views: views, functions: d.functions }
+      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", true), views: views, functions: d.functions, bodies: d.bodies }
     },
     _ => d,
   },
+}
+
+fn with_bodies(d: Declared, items: List[parser.Item]) -> Declared {
+  var bodies = d.bodies
+  for it in items {
+    match it {
+      parser.FnItem(f) => match f.owner {
+        Some(o) if o.has_self => match head_name(o.self_ty) {
+          Some(n) => {
+            bodies = bodies.insert("${n}.${o.method}", f.body)
+          },
+          None => {},
+        },
+        _ => {},
+      },
+      _ => {},
+    }
+  }
+  Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions, bodies: bodies }
+}
+
+// ------------------------------------------- what is given to JavaScript
+
+// What a function reads of `self`: its fields, the methods it calls, and
+// whether it uses `self` whole.
+struct Reading { fields: Map[String, Bool], calls: Array[String], whole: Bool }
+
+fn reading(fields: List[parser.Field], r: Reading, e: parser.Expr) -> Reading {
+  let own = fn(x: parser.Expr) -> Bool {
+    match x.kind {
+      parser.EVar(n) => n == "self",
+      _ => false,
+    }
+  }
+  match e.kind {
+    parser.EField(x, f) if own(x) && fields.any(fn(d: parser.Field) -> Bool { d.name == f }) => Reading { fields: r.fields.insert(f, true), calls: r.calls, whole: r.whole },
+    parser.EMethod(x, m, args) if own(x) => {
+      let field = fields.any(fn(d: parser.Field) -> Bool {
+        match d.ty {
+          parser.TFn(_, _, _, _) => d.name == m,
+          _ => false,
+        }
+      })
+      let now = if field {
+        Reading { fields: r.fields.insert(m, true), calls: r.calls, whole: r.whole }
+      } else {
+        Reading { fields: r.fields, calls: r.calls.push(m), whole: r.whole }
+      }
+      args.fold(now, fn(o: Reading, a: parser.Expr) -> Reading { reading(fields, o, a) })
+    },
+    _ => {
+      let now = if own(e) || is_written_markup(e) { Reading { fields: r.fields, calls: r.calls, whole: true } } else { r }
+      let (out, _) = over_children(e, now, fn(o: Reading, x: parser.Expr) -> (Reading, parser.Expr) { (reading(fields, o, x), x) })
+      out
+    },
+  }
+}
+
+// The fields of `self` that the method `name` of `of` reads, itself or in the
+// methods it calls; `None` if it uses `self` whole.
+fn reads_of(d: Declared, of: String, name: String) -> Option[List[String]] {
+  let fields = d.fields.get(of).unwrap_or(Nil)
+  var r = Reading { fields: Map.new(), calls: [name], whole: false }
+  var k = 0
+  while k < r.calls.len() {
+    let m = r.calls.at(k)
+    if !r.calls.take(k).contains(m) {
+      match d.bodies.get("${of}.${m}") {
+        Some(body) => {
+          r = reading(fields, r, body)
+        },
+        None => return None,
+      }
+    }
+    k = k + 1
+  }
+  let found = r.fields
+  if r.whole { None } else { Some(fields.map(fn(f: parser.Field) -> String { f.name }).filter(fn(f: String) -> Bool { found.contains(f) })) }
+}
+
+// `ayu:mount=\${open}` and the like, whose functions `args` are: what they
+// read, or the functions themselves.
+fn js_hooked(n: Seen, callee: String, args: List[parser.Expr], s: parser.Span) -> Result[parser.Expr, LoadError] {
+  var hooks: Array[Option[(String, parser.Span)]] = []
+  for (k, a) in args.to_array().enumerate() {
+    let hook = ["ayu:mount", "ayu:update", "ayu:unmount"].at(k)
+    let named = match a.kind {
+      parser.EUnit => None,
+      parser.EVar(m) if has_method(n, m) && is_mine(n, m, "function", a.span)? => Some((m, a.span)),
+      _ => return load_fail(a.span, "`${hook}` takes a function of the component by its name, as in `${hook}=\${name}`, with `fn name(self, ...)` in its `impl`"),
+    }
+    hooks = hooks.push(named)
+  }
+  let list = fn(xs: List[parser.Expr]) -> parser.Expr { at(parser.EList(xs), s) }
+  if callee == "std/js.reads" {
+    let read = fn(h: Option[(String, parser.Span)]) -> parser.Expr {
+      let values = match h {
+        None => Nil,
+        Some((m, _)) => match reads_of(n.known, n.me, m) {
+          Some(fields) => fields.map(fn(f: String) -> parser.Expr { at(parser.EField(self_at(s), f), s) }),
+          None => [self_at(s)].to_list(),
+        },
+      }
+      list(values.map(fn(x: parser.Expr) -> parser.Expr { at(parser.ECall("std/js.read", [x].to_list()), s) }))
+    }
+    let updates = hooks.at(1).is_some()
+    return Ok(at(parser.ECall(callee, [at(parser.EBool(updates), s), read(hooks.at(if updates { 1 } else { 0 })), read(hooks.at(2))].to_list()), s))
+  }
+  var given = [self_at(s)]
+  for (k, h) in hooks.enumerate() {
+    given = given.push(match h {
+      Some((m, here)) => {
+        let f = at(parser.EField(at(parser.ECtor(n.me, Nil), here), m), here)
+        if k == 0 { f } else { at(parser.ECtor("Some", [f].to_list()), here) }
+      },
+      None => at(parser.ECtor("None", Nil), s),
+    })
+  }
+  Ok(at(parser.ECall(callee, given.to_list()), s))
 }
 
 // ---------------------------------------------------------------- the walk
@@ -119,7 +242,14 @@ fn resolve_tags(items: List[parser.Item], loaded: Array[parser.Item]) -> Result[
   if !any {
     return Ok(items)
   }
-  let known = declared_in(items, loaded)
+  let declared = declared_in(items, loaded)
+  let js = loaded.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) => f.package == "std/js",
+      _ => false,
+    }
+  })
+  let known = if js { with_bodies(declared, items) } else { declared }
   var out: Array[parser.Item] = []
   for it in items {
     let made = match it {
@@ -222,6 +352,10 @@ fn names_in(n: Seen, e0: parser.Expr) -> Result[parser.Expr, LoadError] {
   let (e, done) = with_self(n, e0)?
   if done {
     return Ok(e)
+  }
+  match e.kind {
+    parser.ECall(f, args) if (f == "std/js.reads" || f == "std/js.drawn") && args.len() == 3 => return js_hooked(n, f, args, e.span),
+    _ => {},
   }
   // A part among an element's parts, and one that is a page itself.
   let tag = match e.kind {

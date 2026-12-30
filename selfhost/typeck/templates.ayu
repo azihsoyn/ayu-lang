@@ -209,6 +209,8 @@ fn cannot_hold(callee: String, n: String) -> Option[String] = match callee {
   "std/html.attr_of" => Some(attribute_kinds(n)),
   "std/html.address_of" => Some(attribute_kinds(n)),
   "std/html.value_of" => Some(attribute_kinds(n)),
+  "std/js.data" => Some("JavaScript cannot be given a ${n}: it is given what derives Json, a js.Value or a function"),
+  "std/js.read_data" => Some("the function of `ayu:mount` reads a ${n}, which does not derive Json: it runs again when what it reads has changed, which is told by its JSON"),
   "std/html.keyed" => Some("a key cannot be a value of type ${n}: `\$for ... key k` takes a String or an Int"),
   _ if callee == "gen_input" || callee == prefix() + "gen_input" => Some("a `for` test's inputs are made from their types, and ${n} does not implement 'Arbitrary', which says how; add `impl Arbitrary for ${n} { ... }`"),
   _ => None,

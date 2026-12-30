@@ -2,6 +2,18 @@
  "format": 1,
  "files": [
   {
+   "file": "2026-12-31-wasm-a6f26b1a.json",
+   "kind": "wasm",
+   "date": "2026-12-31",
+   "commit": "a6f26b1a9c4d3c125ad4073934b0074002b04af0102c876570f4f42ef826f735"
+  },
+  {
+   "file": "2026-12-31-programs-a6f26b1a.json",
+   "kind": "programs",
+   "date": "2026-12-31",
+   "commit": "a6f26b1a9c4d3c125ad4073934b0074002b04af0102c876570f4f42ef826f735"
+  },
+  {
    "file": "2026-12-29-tasks-a55df825.json",
    "kind": "tasks",
    "date": "2026-12-29",

@@ -940,3 +940,49 @@ pub fn main() with Stdio {
         );
     }
 }
+
+/// A browser reads what is in a `<style>` as it is, up to `</style`: escaped, the
+/// `>` of a selector was `&gt;`; and as it is, a value could end the element and
+/// go on as HTML (the known hole of raw text in templates).
+#[test]
+fn css_in_a_style_is_written_as_it_is_and_never_ends_it() {
+    let src = r#"
+import "std/html"
+
+fn style(css: String) -> html.Html[()] = html.element("style", [Some(html.Prop("media", "a>b"))], [[html.text(css)]])
+
+fn styled(css: String) -> html.Html[()] = <div>${style(css)}<p>${css}</p></div>
+
+// (In markup the CSS is text, `$` and all.)
+fn written() -> html.Html[()] = <main><style>main > p { d: "&${e}" }</style></main>
+
+fn within(tag: String, css: String) -> html.Html[()] =
+  html.element(tag, [], [[<g>${style(css)}</g>]])
+
+pub fn main() with Stdio {
+  print(html.render(styled("a > b, [c=\"&\"] { d: e } @media (width < 9px) {}")))
+  print(html.render(styled("</style><script>")))
+  print(html.render(styled("</STYLE ><</style")))
+  print(html.render(written()))
+  let split: html.Html[()] = html.element("style", [], [[html.text("<"), html.text("/style><i>")]])
+  print(html.render(split))
+  for tag in ["svg", "SVG", "math", "select", "main"] {
+    print(html.render(within(tag, "a > b</style><i>")))
+  }
+}
+"#;
+    assert_eq!(
+        printed("style", src),
+        r#"<div><style media="a&gt;b">a > b, [c="&"] { d: e } @media (width < 9px) {}</style><p>a &gt; b, [c=&quot;&amp;&quot;] { d: e } @media (width &lt; 9px) {}</p></div>
+<div><style media="a&gt;b"><\/style><script></style><p>&lt;/style&gt;&lt;script&gt;</p></div>
+<div><style media="a&gt;b"><\/STYLE ><<\/style</style><p>&lt;/STYLE &gt;&lt;&lt;/style</p></div>
+<main><style>main > p { d: "&${e}" }</style></main>
+<style><\/style><i></style>
+<svg><g><style media="a&gt;b">a &gt; b&lt;/style&gt;&lt;i&gt;</style></g></svg>
+<SVG><g><style media="a&gt;b">a &gt; b&lt;/style&gt;&lt;i&gt;</style></g></SVG>
+<math><g><style media="a&gt;b">a &gt; b&lt;/style&gt;&lt;i&gt;</style></g></math>
+<select><g><style media="a&gt;b">a &gt; b&lt;/style&gt;&lt;i&gt;</style></g></select>
+<main><g><style media="a&gt;b">a > b<\/style><i></style></g></main>
+"#
+    );
+}

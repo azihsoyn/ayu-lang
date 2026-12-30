@@ -1100,13 +1100,19 @@ fn mapped[M, N](a: Attr[M], f: fn(M) -> N, run: fn(fn() -> M with Dom) -> N with
 
 /// `h` as HTML text: text and attribute values escaped, events left out, and
 /// elements that have no content written without a closing tag. A page whose
-/// root is `<html>` starts with `<!DOCTYPE html>`.
+/// root is `<html>` starts with `<!DOCTYPE html>`. The CSS in a `<style>` is
+/// written as it is, as a browser reads it, with `</` as `<\/`, so that no value
+/// in it ends the element.
 pub fn render[M](h: Html[M]) -> String = match h {
-  Element("html", _, _) => "<!DOCTYPE html>\n" + render_node(h)
-  _ => render_node(h)
+  Element("html", _, _) => "<!DOCTYPE html>\n" + render_node(h, true)
+  _ => render_node(h, true)
 }
 
-fn render_node[M](h: Html[M]) -> String = match h {
+// `css`: a `<style>` here is one of HTML's, whose text a browser reads as it is.
+// One in an `<svg>` or a `<math>` it reads as any other text, tags and all, and
+// in a `<select>` an older browser drops the tag and reads on: there it is
+// escaped.
+fn render_node[M](h: Html[M], css: Bool) -> String = match h {
   Text(s) => escape(s)
   Element(tag, attrs, children) => {
     var out = "<" + tag
@@ -1126,13 +1132,35 @@ fn render_node[M](h: Html[M]) -> String = match h {
     out = out + ">"
     if is_void(tag) {
       out
+    } else if css && tag == "style" {
+      out + style_text(children) + "</style>"
     } else {
+      let within = css && !reads_style_as_text(tag)
       for c in children {
-        out = out + render_node(c)
+        out = out + render_node(c, within)
       }
       out + "</" + tag + ">"
     }
   }
+}
+
+fn reads_style_as_text(tag: String) -> Bool = match tag.len() {
+  3 | 4 | 6 => ["svg", "math", "select"].contains(tag.to_lower())
+  _ => false
+}
+
+// The CSS of a `<style>`, whose texts are put together first: a `<` may end one
+// and a `/` begin the next. (`\/` is `/` in a CSS string, and `</` is nothing
+// anywhere else in CSS; `a < b` in a media query stays.)
+fn style_text[M](children: Array[Html[M]]) -> String {
+  var css = ""
+  for c in children {
+    css = css + match c {
+      Text(s) => s
+      Element(_, _, _) => render_node(c, false)
+    }
+  }
+  css.replace("</", "<\\/")
 }
 
 fn is_void(tag: String) -> Bool =

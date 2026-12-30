@@ -1108,4 +1108,6 @@ fn html.render[M](h: html.Html[M]) -> String
 
 `h` as HTML text: text and attribute values escaped, events left out, and
 elements that have no content written without a closing tag. A page whose
-root is `<html>` starts with `<!DOCTYPE html>`.
+root is `<html>` starts with `<!DOCTYPE html>`. The CSS in a `<style>` is
+written as it is, as a browser reads it, with `</` as `<\/`, so that no value
+in it ends the element.

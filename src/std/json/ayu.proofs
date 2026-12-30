@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a1ce4cc484b2c664"
+hash = "091062d32942930a"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -271,7 +271,6 @@ proved = [
   { fn = "std/json:Doc.name_len", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Doc.next", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:Doc.next", kind = "overflow", nth = 1, check = "+" },
-  { fn = "std/json:Doc.next", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/json:Doc.next", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Doc.string_is", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:Doc.string_is", kind = "overflow", nth = 0, check = "-" },
@@ -282,6 +281,7 @@ proved = [
   { fn = "std/json:Doc.text_len", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:Doc.text_len", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:Doc.text_len", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
+  { fn = "std/json:Doc.text_len", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:Int.read_json", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/json:Int.read_json", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:Int.read_json", kind = "overflow", nth = 1, check = "+" },
@@ -741,7 +741,6 @@ proved = [
   { fn = "std/json:places_skip", kind = "overflow", nth = 6, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 7, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 8, check = "+" },
-  { fn = "std/json:places_skip", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 2, check = "+" },

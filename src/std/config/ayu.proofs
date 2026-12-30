@@ -1,7 +1,7 @@
 # The checks of std/config that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "083b4479188e8b86"
+hash = "e2627ae7c193d59b"
 prelude = [
   "Int.compare",
   "Int.eq",

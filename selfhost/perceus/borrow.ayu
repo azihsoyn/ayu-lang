@@ -30,7 +30,12 @@ fn assigns(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool {
   }
 })
 
-fn marked(flags: Array[Bool], i: Int) -> Bool = flags.get(i) == Some(true)
+// A match, not `== Some(true)`: that builds a `Some` to compare with, on
+// every call.
+fn marked(flags: Array[Bool], i: Int) -> Bool = match flags.get(i) {
+  Some(b) => b,
+  None => false,
+}
 
 // The size of the object an arm takes apart, if its body builds a value of
 // that size. A value without fields is a static object, which nothing

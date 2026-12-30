@@ -319,7 +319,14 @@ pub fn parse_versioned(
         let mut import = p.import()?;
         // A module's own packages by their directory; the standard ones are
         // everyone's.
-        if !module.is_empty() && !is_remote(&import.path) && !import.path.starts_with("std/") {
+        let file = [crate::js::FILE, crate::styles::FILE]
+            .iter()
+            .any(|f| import.path.starts_with(f));
+        if !module.is_empty()
+            && !file
+            && !is_remote(&import.path)
+            && !import.path.starts_with("std/")
+        {
             import.path = format!("{module}/{}", import.path);
         }
         p.packages.insert(import.alias.clone(), import.path.clone());
@@ -922,6 +929,9 @@ impl Parser<'_> {
         if crate::js::is_file(&path) {
             return self.js_import(&path, span);
         }
+        if path.ends_with(".css") {
+            return self.css_import(&path, span);
+        }
         let bad = path.is_empty()
             || path.starts_with('/')
             || path
@@ -962,6 +972,28 @@ impl Parser<'_> {
                 ),
             ));
         }
+        Ok(Import { path, alias, span })
+    }
+
+    /// `import "./vendor/leaflet.css"`, after the path: a style sheet, from
+    /// the directory of this one, which has no name here.
+    fn css_import(&mut self, path: &str, span: Span) -> PResult<Import> {
+        if path.starts_with('/') || path.contains(['\\', ':', '?', '#']) || path.contains("//") {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "{path:?} is not a file of the project: a style sheet is imported by its path from this one, as in \"./vendor/leaflet.css\""
+                ),
+            ));
+        }
+        if matches!(self.peek(), Tok::Lower(w) if w == "as") {
+            return Err(CompileError::new(
+                self.span(),
+                "a style sheet has no name in the program: it holds for the whole page",
+            ));
+        }
+        let path = format!("{}{path}", crate::styles::FILE);
+        let alias = String::new();
         Ok(Import { path, alias, span })
     }
 

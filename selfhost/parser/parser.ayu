@@ -581,6 +581,9 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
   if lexer.is_js_file(path) {
     return js_import(c, i + 2, path, s)
   }
+  if path.ends_with(".css") {
+    return css_import(c, i + 2, path, s)
+  }
   let segments = path.split("/")
   let bad_segment = segments.find(fn(seg: String) -> Bool {
     seg == "" || seg == "." || seg == ".." || seg.contains("\\")
@@ -616,10 +619,25 @@ fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
   }
 }
 
+// Whether `path` is no path from a file to another of the project.
+fn no_file_path(path: String) -> Bool = path.starts_with("/") || ["\\", ":", "?", "#", "//"].any(fn(x: String) -> Bool { path.contains(x) })
+
+// `import "./vendor/leaflet.css"`, after the path: a style sheet, from the
+// directory of this one, which has no name here.
+fn css_import(c: Cx, i: Int, path: String, s: Span) -> Result[(Import, Int), ParseError] {
+  if no_file_path(path) {
+    return fail(s, "${quote(path)} is not a file of the project: a style sheet is imported by its path from this one, as in \"./vendor/leaflet.css\"")
+  }
+  if word(c, i, "as") {
+    return fail(span(c, i), "a style sheet has no name in the program: it holds for the whole page")
+  }
+  Ok((Import { path: "css:${path}", alias: "", span: s }, i))
+}
+
 // `import "./vendor/chart.js"`, after the path: a JavaScript file, from the
 // directory of this one.
 fn js_import(c: Cx, i: Int, path: String, s: Span) -> Result[(Import, Int), ParseError] {
-  if path.starts_with("/") || ["\\", ":", "?", "#", "//"].any(fn(x: String) -> Bool { path.contains(x) }) {
+  if no_file_path(path) {
     return fail(s, "${quote(path)} is not a file of the project: a JavaScript file is imported by its path from this one, as in \"./vendor/chart.js\"")
   }
   let (alias, j) = if word(c, i, "as") {

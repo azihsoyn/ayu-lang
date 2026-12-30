@@ -5871,6 +5871,16 @@ impl Card {
   `page.css` has the project's style sheet first (`[web]`, above), then these files, then the
   `style`s, those of a package before those of what imports it.
 
+  **A library's style sheet** is imported by its path, as its JavaScript is (below):
+  `import "./vendor/leaflet.css"`. It has no name in the program and holds for the whole
+  page, since it is for elements that the library makes. It is in `page.css` once, before
+  the project's own, which may so change it; several are in the order they are imported.
+  The pictures and fonts it names from where it is (`url(images/layers.png)`) are on the
+  page, by addresses written again for `page.css`. With them go the others in a directory
+  of theirs (`images/`), which the library's script may ask for; one that is not there is
+  a warning of the build. What it imports itself (`@import "./base.css"`, or with a media
+  query) is put in its place; from another origin, it is an error. `ayu dev` watches it.
+
   **A JavaScript library** (a chart, a map, an editor) is imported as a file and called
   from Ayu's code:
 

@@ -184,11 +184,14 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
     }
     let js = p.imports.any(fn(i: parser.Import) -> Bool { i.path.starts_with("js:") })
     // The directory of the file, from the root.
-    let dir = if js { from_the_root(l.root, file) } else { "" }
+    let dir = if js || p.imports.any(is_css) { from_the_root(l.root, file) } else { "" }
     for imp in p.imports {
       if imp.path.starts_with("js:") {
         js_file(l.root, dir, imp.path.substring(3, imp.path.len()), imp.span)?
         now = load_import(now, "std/js", imp.span)?
+      } else if is_css(imp) {
+        // (What it puts on the page is `src/styles.rs`'s.)
+        js_file(l.root, dir, imp.path.substring(4, imp.path.len()), imp.span)?
       } else {
         now = load_import(now, imp.path, imp.span)?
       }
@@ -254,8 +257,10 @@ fn js_path(dir: String, path: String) -> Option[String] {
   Some(parts.join("/"))
 }
 
-// Checks that the JavaScript file `file`, imported from a file in the directory
-// `dir`, is there.
+fn is_css(i: parser.Import) -> Bool = i.path.starts_with("css:")
+
+// Checks that the file `file` (JavaScript, or a style sheet), imported from a
+// file in the directory `dir`, is there.
 fn js_file(root: String, dir: String, file: String, s: parser.Span) -> Result[(), LoadError] with Fs = match js_path(dir, file) {
   None => load_fail(s, "${parser.quote(file)} is outside the project"),
   Some(p) => if file_exists(join(root, p)) {

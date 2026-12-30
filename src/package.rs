@@ -70,6 +70,7 @@ pub fn load_versioned_with(
         names_pii: false,
         items: Vec::new(),
         hides: Vec::new(),
+        sheets: Vec::new(),
         std_root: std_root.map(Path::to_path_buf),
     };
     let sources = read_all(&sources, Span::default())?;
@@ -83,7 +84,7 @@ pub fn load_versioned_with(
     crate::endpoints::check_paths(&loader.items)?;
     let program = Program {
         experimental: Vec::new(),
-        imports: Vec::new(),
+        imports: loader.sheets,
         items: loader.items,
         hides: loader.hides,
     };
@@ -163,6 +164,7 @@ pub fn load_text_with(
         names_pii: false,
         items: Vec::new(),
         hides: Vec::new(),
+        sheets: Vec::new(),
     };
     let source = [(PathBuf::from("<text>"), src.to_string())];
     loader.package("", "", lang_version::CURRENT, &source)?;
@@ -262,6 +264,9 @@ struct Loader<'a> {
     /// Where the standard packages are read from, when not from the
     /// compiler: see [`load_text_with`].
     std_root: Option<PathBuf>,
+    /// The style sheets the program imports, each once, by its path from the
+    /// root.
+    sheets: Vec<crate::ast::Import>,
     /// See [`Program::hides`].
     hides: Vec<crate::tags::Hide>,
 }
@@ -311,8 +316,10 @@ impl Loader<'_> {
             }
             // The directory of the file, from the root.
             let mut dir = path.to_string();
-            let js = |i: &crate::ast::Import| i.path.starts_with(crate::js::FILE);
-            if program.imports.iter().any(js) {
+            let file = |i: &crate::ast::Import| {
+                i.path.starts_with(crate::js::FILE) || i.path.starts_with(crate::styles::FILE)
+            };
+            if program.imports.iter().any(file) {
                 let here = |p: &Path| {
                     // (`main.ayu`, given with no directory.)
                     std::fs::canonicalize(if p.as_os_str().is_empty() {
@@ -331,9 +338,19 @@ impl Loader<'_> {
                 js_from_root(&mut program.items, &dir);
             }
             for import in &program.imports {
+                if let Some(file) = import.path.strip_prefix(crate::styles::FILE) {
+                    let whole = self.file(&dir, module, file, "a style sheet", import.span)?;
+                    let path = format!("{}{whole}", crate::styles::FILE);
+                    if !self.sheets.iter().any(|s| s.path == path) {
+                        let mut import = import.clone();
+                        import.path = path;
+                        self.sheets.push(import);
+                    }
+                    continue;
+                }
                 match import.path.strip_prefix(crate::js::FILE) {
                     Some(file) => {
-                        self.js_file(&dir, module, file, import.span)?;
+                        self.file(&dir, module, file, "JavaScript", import.span)?;
                         self.import(crate::js::PACKAGE, module, import.span)?;
                     }
                     None => self.import(&import.path, module, import.span)?,
@@ -407,24 +424,31 @@ impl Loader<'_> {
         }
     }
 
-    /// Checks that the JavaScript file `file`, imported from a file in the
-    /// directory `dir`, is there.
-    fn js_file(&self, dir: &str, module: &str, file: &str, at: Span) -> Result<(), CompileError> {
+    /// The path from the root of `file`, which is `what`, imported from a file
+    /// in the directory `dir`: it is there.
+    fn file(
+        &self,
+        dir: &str,
+        module: &str,
+        file: &str,
+        what: &str,
+        at: Span,
+    ) -> Result<String, CompileError> {
         let wrong = |e: &str| Err(CompileError::new(at, format!("{file:?} {e}")));
         if self.text {
             return wrong("cannot be imported by a program given as text; compile its file");
         }
         if !module.is_empty() {
-            return wrong(
-                "is JavaScript, which only the project's own packages import, not a module's",
-            );
+            return wrong(&format!(
+                "is {what}, which only the project's own packages import, not a module's"
+            ));
         }
         match crate::js::from_root(dir, file) {
             None => wrong("is outside the project"),
             Some(p) if !crate::js::on_disk(&self.root, &p).is_file() => {
                 wrong(&format!("is not there: no file {p}"))
             }
-            Some(_) => Ok(()),
+            Some(p) => Ok(p),
         }
     }
 

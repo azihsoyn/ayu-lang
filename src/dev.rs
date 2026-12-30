@@ -341,6 +341,15 @@ fn entry(mut conn: TcpStream, dir: &Path, to: &str, listeners: &Mutex<Vec<TcpStr
         }
         return;
     }
+    // The app's own address too, where the server draws the page
+    // (`browser.pages`); the page built here where it does not.
+    if path == "/"
+        && head.starts_with("GET ")
+        && let Some(page) = drawn_page(&head, to, dir)
+    {
+        let _ = conn.write_all(&page);
+        return;
+    }
     let file = if path == RELOAD_SCRIPT {
         Some((RELOADER.as_bytes().to_vec(), "text/javascript"))
     } else {
@@ -391,6 +400,51 @@ fn with_reloader(page: &[u8]) -> Vec<u8> {
         .into_bytes()
 }
 
+/// What `browser.pages` has between the page's app and its other parts: the
+/// answers the app was drawn with, after the app itself.
+const ANSWERS: &str = r#"<script type="application/json" id="ayu-answers">"#;
+
+/// Where a built page shows its app.
+const APP: &str = r#"<div id="app"></div>"#;
+
+/// What the server drew in `page` in place of [`APP`], if it did: the app and
+/// its answers. (The answers have no `<`, and nothing after them has their tag.)
+fn drawn(page: &str) -> Option<&str> {
+    let from = page.find(r#"<div id="app">"#)?;
+    let answers = page.rfind(ANSWERS).filter(|&at| at > from)?;
+    let end = answers + page[answers..].find("</script>")? + "</script>".len();
+    Some(&page[from..end])
+}
+
+/// The server's answer for `/`, if it is a page it drew.
+fn drawn_page(head: &str, to: &str, dir: &Path) -> Option<Vec<u8>> {
+    let mut up = TcpStream::connect(to).ok()?;
+    up.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+    up.write_all(closing(head).as_bytes()).ok()?;
+    let mut got = Vec::new();
+    // A server may answer with something else that does not end: read only
+    // as far as it is a page.
+    let mut buf = [0u8; 16 * 1024];
+    let mut split = None;
+    loop {
+        match up.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => got.extend_from_slice(&buf[..n]),
+            Err(_) => return None,
+        }
+        if split.is_none() {
+            split = got.windows(4).position(|w| w == b"\r\n\r\n");
+            if split.is_some_and(|at| !is_html_answer(&String::from_utf8_lossy(&got[..at]))) {
+                return None;
+            }
+        }
+    }
+    let at = split?;
+    let body = &got[at + 4..];
+    drawn(&String::from_utf8_lossy(body))?;
+    fresh_page(&String::from_utf8_lossy(&got[..at]), body, dir)
+}
+
 /// Whether the head of an answer says a page: 200, in HTML.
 fn is_html_answer(head: &str) -> bool {
     let mut lines = head.split("\r\n");
@@ -405,10 +459,12 @@ fn is_html_answer(head: &str) -> bool {
 
 /// The answer the server gave for a page address (std/http's `pages`), with
 /// the page this entry built in place of the one the server read when it
-/// started, which may be older; `None` if the body is no page built by Ayu
-/// (it loads `./ayu.js`), or nothing was built.
+/// started, which may be older, around the app if the server drew it; `None`
+/// if the body is no page built by Ayu (it loads `./ayu.js`), or nothing was
+/// built.
 fn fresh_page(head: &str, body: &[u8], dir: &Path) -> Option<Vec<u8>> {
-    if !String::from_utf8_lossy(body).contains("\"./ayu.js\"") {
+    let body = String::from_utf8_lossy(body);
+    if !body.contains("\"./ayu.js\"") {
         return None;
     }
     let built = std::fs::read(dir.join("index.html")).ok()?;
@@ -418,6 +474,10 @@ fn fresh_page(head: &str, body: &[u8], dir: &Path) -> Option<Vec<u8>> {
         page.into_owned()
     } else {
         page.replacen("<head>", "<head>\n<base href=\"/\">", 1)
+    };
+    let page = match drawn(&body) {
+        Some(app) => page.replacen(APP, app, 1),
+        None => page,
     };
     let lines: Vec<&str> = head
         .split("\r\n")
@@ -454,6 +514,17 @@ fn read_head(conn: &mut TcpStream) -> Option<(String, Vec<u8>)> {
     Some((head, reader.buffer().to_vec()))
 }
 
+/// A request's head for a connection of its own: its `Connection` header goes.
+fn closing(head: &str) -> String {
+    let mut lines: Vec<&str> = head
+        .trim_end()
+        .split("\r\n")
+        .filter(|l| !l.to_ascii_lowercase().starts_with("connection:"))
+        .collect();
+    lines.push("Connection: close");
+    format!("{}\r\n\r\n", lines.join("\r\n"))
+}
+
 /// Passes a request on to the server and its answer back, as one
 /// connection each.
 fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str, dir: &Path) {
@@ -467,14 +538,7 @@ fn pass_on(mut conn: TcpStream, head: &str, early: &[u8], to: &str, dir: &Path) 
         );
         return;
     };
-    // One request per connection: its own `Connection` header goes.
-    let mut lines: Vec<&str> = head
-        .trim_end()
-        .split("\r\n")
-        .filter(|l| !l.to_ascii_lowercase().starts_with("connection:"))
-        .collect();
-    lines.push("Connection: close");
-    let head = format!("{}\r\n\r\n", lines.join("\r\n"));
+    let head = closing(head);
     if up
         .write_all(head.as_bytes())
         .and_then(|()| up.write_all(early))

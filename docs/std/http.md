@@ -2804,6 +2804,21 @@ that its `./ayu.js` at `/todos/7` is `/ayu.js`, not `/todos/ayu.js`.
 http.routes().get("/api/todos/:id", show).pages(Page.parse, index)
 ```
 
+### Routes.pages_drawn
+
+```ayu fragment
+fn http.Routes.pages_drawn[P](self: http.Routes[e], parse: fn(url.Url) -> Option[P], page: String, mark: String, draw: fn(http.Request, fn(http.Request) -> http.Response with e) -> (String, Array[(String, String)]) with e) -> http.Routes[e] requires page.contains(mark)
+```
+
+Requires `page.contains(mark)`.
+
+`pages`, with something of each request's own in the page: what `draw`
+gives stands in place of `mark`, which `page` has once, with the headers it
+gives beside it. `draw` gets the request, and what answers one of these routes
+(inside their middlewares), so that it can ask them as the page would.
+`browser.pages` draws a web app with it. The answer is one person's:
+`Cache-Control: private, no-store`.
+
 ### Routes.under
 
 ```ayu fragment

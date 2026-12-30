@@ -393,7 +393,9 @@ try {{
     // `ayuDev` is set by `ayu dev`'s entry alone: the state kept across
     // a reload, and what to tell it once the app has started.
     const dev = globalThis.ayuDev;
-    const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept }});
+    // What the server answered as it drew the page (`browser.pages`).
+    const answers = JSON.parse(document.getElementById("ayu-answers")?.textContent ?? "[]");
+    const app = await start(source, document.getElementById("app"), {{ print, sites, onFailure: fail, kept: dev?.kept, answers }});
     dev?.started(app);
   }} else {{
     const result = await run(source, {{ print, sites }});

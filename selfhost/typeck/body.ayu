@@ -452,6 +452,9 @@ fn require(fx: Fx, st: St, needed: List[Int], callee: String, s: parser.Span) ->
   if fx.in_contract && needed != Nil {
     return wrong(s, "contracts may only call pure functions, but '${callee}' needs ${effects_named(fx, needed)}")
   }
+  // A step of an app that the server draws, with no page to change
+  // (std/browser's `pages`).
+  let needed = if fx.sig.decl.name == "std/browser:unshown" { minus(needed, needing("Dom")) } else { needed }
   // An event's markup that needs `Dom` runs when the event happens: its check
   // goes on, and it is checked again as a function.
   match st.web.probe {

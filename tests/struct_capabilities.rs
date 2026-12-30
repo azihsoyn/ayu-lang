@@ -111,6 +111,38 @@ fn a_written_type_bounds_the_handlers() {
     );
 }
 
+const TIMED: &str = "fn timed[e](r: Routes[Clock, e]) -> Routes[Clock, e] = r.get(9, fn(p: Int) -> Int with Clock, e { let _ = Instant.now()\n p })\n";
+
+#[test]
+fn a_function_that_adds_a_capability_takes_a_router_nothing_has_fixed() {
+    // `e` is what the handlers need beside `Clock`, whether they need it too.
+    let src = with_routes(&format!(
+        "{TIMED}pub fn main() with Stdio, Clock {{\n  let app = timed(routes().get(1, health).get(2, loud))\n  print(app.serve(1) + app.serve(9))\n  print(app.serve(2))\n  print(timed(app).serve(9))\n  print(timed(routes()).serve(9))\n}}"
+    ));
+    assert_eq!(printed(&src), vec![11, 200, 4, 9, 9]);
+}
+
+#[test]
+fn what_it_adds_and_what_the_handlers_need_are_both_needed() {
+    for (with, missing) in [("Stdio", "Clock"), ("Clock", "Stdio")] {
+        let err = compile_err(&with_routes(&format!(
+            "{TIMED}fn quiet() -> Int with {with} = timed(routes().get(2, loud)).serve(2)"
+        )));
+        assert!(
+            err.contains(&format!("calling 'serve' needs the capability {missing}")),
+            "{err}"
+        );
+    }
+    // A type written down is what it says.
+    let err = compile_err(&with_routes(&format!(
+        "{TIMED}fn given(r: Routes[Stdio]) -> Int with Stdio, Clock = timed(r).serve(2)"
+    )));
+    assert!(
+        err.contains("expected Routes[Stdio, Clock], found Routes[Stdio]"),
+        "{err}"
+    );
+}
+
 #[test]
 fn a_router_used_is_fixed() {
     // `serve` fixes `a` to what it has then, so a handler that needs more

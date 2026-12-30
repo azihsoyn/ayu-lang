@@ -192,8 +192,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   items = resolve_tags(items.to_list(), now.items)?.to_array()
   let own = if path == "" {
     let (mine, theirs, report) = if now.pages {
-      let main = if now.names_pii { pii_marked(items.to_list(), now.items) } else { items.to_list() }
-      match page_parts(main, now.items) {
+      match page_derived(items.to_list(), now.items, now.names_pii) {
         PagedAs(mine, theirs, report) => (mine, theirs, report),
         NotYet(what) => return load_fail(no_span(), "todo: ${what}"),
       }
@@ -217,6 +216,53 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
   }
   Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all, pages: now.pages, report: now.report, names_pii: now.names_pii })
 }
+
+// The items of the main package and of those it imports, with the code that
+// updates the page of the web app `main` returns, if it returns one
+// (`Loader::derive_page`).
+fn page_derived(items: List[parser.Item], loaded: Array[parser.Item], names_pii: Bool) -> Paged with Fs {
+  let main = if names_pii { pii_marked(items, loaded) } else { items }
+  match home(items, loaded) {
+    Here(maker) => page_parts(main, loaded, maker, false),
+    // An app made in a package is as if that were the main one, which the
+    // page's own names are read in.
+    InPackage(of, maker) => {
+      let rest = loaded.filter(fn(it: parser.Item) -> Bool { package_of(it) != of })
+      let held = loaded.filter(fn(it: parser.Item) -> Bool { package_of(it) == of }).to_list()
+      let own = if names_pii { pii_marked(held, rest.concat(main.to_array())) } else { held }
+      match page_parts(own.map(fn(it: parser.Item) -> parser.Item { unqualified(it, of) }), rest, maker, asks(main, [])) {
+        PagedAs(made, theirs, report) => {
+          let mark = fn(it: parser.Item) -> Bool {
+            match it {
+              parser.FnItem(f) => f.name == "ayu_derived_lean" || f.name == "ayu_derived_parts",
+              _ => false,
+            }
+          }
+          let back = made.filter(fn(it: parser.Item) -> Bool { !mark(it) }).map(fn(it: parser.Item) -> parser.Item { qualify(it, of) })
+          PagedAs(cat(main, made.filter(mark)), theirs.concat(back.to_array()), report)
+        },
+        other => other,
+      }
+    },
+    Nowhere => no_home(main, loaded),
+  }
+}
+
+// The package an item was imported from, empty for the main one's.
+fn package_of(it: parser.Item) -> String = match it {
+  parser.FnItem(f) => f.package,
+  parser.StructItem(s) => s.package,
+  parser.EnumItem(e) => e.package,
+  parser.ImplItem(i) => i.package,
+  parser.CapabilityItem(c) => c.package,
+  parser.TraitItem(t) => t.package,
+}
+
+// `name` without the package `path` before it.
+fn without_package(name: String, path: String) -> String = name.substring(path.len() + 1, name.len())
+
+// An item of the package `path` as it was before `qualify`.
+fn unqualified(it: parser.Item, path: String) -> parser.Item = item_as(it, fn(_: Bool, n: String) -> String { without_package(n, path) }, "")
 
 // Loads the package `path`, imported at `at`.
 fn load_import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError] with Fs {
@@ -266,14 +312,16 @@ fn load_import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadE
 
 // Renames an imported package's item, and its constructors, to the names
 // other packages see.
-fn qualify(it: parser.Item, path: String) -> parser.Item {
-  let name = fn(public: Bool, n: String) -> String {
-    if public {
-      "${path}.${n}"
-    } else {
-      "${path}:${n}"
-    }
+fn qualify(it: parser.Item, path: String) -> parser.Item = item_as(it, fn(public: Bool, n: String) -> String {
+  if public {
+    "${path}.${n}"
+  } else {
+    "${path}:${n}"
   }
+}, path)
+
+// An item of the package `path`, its name and its constructors' by `name`.
+fn item_as(it: parser.Item, name: fn(Bool, String) -> String, path: String) -> parser.Item {
   match it {
     parser.FnItem(f) => parser.FnItem(fn_in(f, name(f.public, f.name), path)),
     parser.StructItem(s) => parser.StructItem(parser.StructDecl {

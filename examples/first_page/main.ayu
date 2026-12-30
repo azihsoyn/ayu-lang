@@ -1,0 +1,66 @@
+// A web app whose first page the server draws (`browser.pages`): the HTML
+// of `/orders/7` has the order in it, before any Wasm has come, and the app goes
+// on from there without asking for the order again. The app, in `shop`, is
+// written as any other.
+//
+//   cd examples/first_page
+//   ayu build page --target web -o page-web
+//   ayu run main.ayu
+//   curl localhost:8080/orders/7
+//
+// While it is written: `ayu dev main.ayu --page page`, on localhost:3000.
+import "api"
+import "shop"
+import "std/browser"
+import "std/http"
+
+fn order(http.Path(at): http.Path[api.At]) -> Result[api.Order, http.Error] =
+  if at.id == 7 {
+    Ok(api.Order { id: 7, customer: "Alice & Co", shipped: false })
+  } else {
+    Err(http.error(404, "There is no order ${at.id}."))
+  }
+
+// The API, and the app's pages, each drawn with what the API answers.
+fn site(index: String where index.contains("<div id=\"app\"></div>")) -> http.Routes[Spawn, Clock, Fs] =
+  browser.pages(http.routes().handle(api.get_order(), order).get("/:file", file), shop.Place.parse, index, shop.app)
+
+// The page's own files, as the build wrote them.
+fn file(req: http.Request) -> http.Response with Fs {
+  let name = req.param("file")
+  let kind = match name {
+    "ayu.js" | "page.js" => "text/javascript"
+    "page.css" => "text/css"
+    "page.wasm" => "application/wasm"
+    _ => return http.text(404, "not found")
+  }
+  match fold_chunks("page-web/${name}", Bytes.new(), fn(all: Bytes, b: Bytes) -> Step[Bytes] { Continue(all.concat(b)) }) {
+    Ok(b) => http.bytes(200, kind, b)
+    Err(_) => http.text(404, "not found")
+  }
+}
+
+fn serve() -> Result[(), String] with Net, Spawn, Clock, Fs {
+  let index = read_file("page-web/index.html")?
+  if !index.contains("<div id=\"app\"></div>") {
+    return Err("page-web/index.html is no page of `ayu build --target web`")
+  }
+  http.serve(8080, site(index).handler()?)
+}
+
+pub fn main() with Net, Spawn, Clock, Fs, Stdio {
+  match serve() {
+    Ok(_) => {}
+    Err(e) => print(e)
+  }
+}
+
+fn page(path: String) -> String with Spawn, Clock, Fs = match site("<html><head></head><body><div id=\"app\"></div></body></html>").handler() {
+  Ok(answer) => answer(http.request("GET", path)).text().unwrap_or("")
+  Err(e) => e
+}
+
+test "the HTML has the order in it" with Spawn, Clock, Fs {
+  assert(page("/orders/7").contains("<h1>Alice &amp; Co</h1>"))
+  assert(page("/orders/8").contains("<p>There is no order 8.</p>"))
+}

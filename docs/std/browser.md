@@ -519,6 +519,38 @@ it the app starts from it if it still reads as an `S` (the type may have
 changed with the code; then it starts from `first`). A form stays filled
 in while the code under it changes. Outside `ayu dev` it does nothing.
 
+### pages
+
+```ayu fragment
+fn browser.pages[P, S](routes: http.Routes[Clock, Spawn, e], parse: fn(url.Url) -> Option[P], page: String, app: fn() -> browser.App[S] with Dom) -> http.Routes[Clock, Spawn, e] requires page.contains("<div id=\"app\"></div>")
+```
+
+Requires `page.contains("<div id=\"app\"></div>")`.
+
+`routes`, with the pages of the web app `app` as `Routes.pages` has them,
+each drawn by the server: the HTML that comes first already shows what
+the address is for, and the app goes on from it once its module has come.
+
+`app` gives the app, as the page's own `main` does. The server starts it
+at the address asked for, and answers what `opened` asks (`browser.fetch`
+of a GET) from `routes`, with the cookies and the other headers of the
+request. The answers are sent with the HTML, and in the browser they are
+what the same `opened` gets, so nothing is asked twice. What else an app
+does (`browser.run`, a timer, `every`, an event of the server) starts in
+the browser.
+
+What is asked together is answered at the same time, and a page waits a
+second at most for all of it: a handler that takes longer is cancelled,
+the page comes as it is before that answer ("Loading"), and the browser
+asks. So it is with a handler that fails or answers a 5xx, and with an
+answer that is no JSON.
+
+```ayu fragment
+pub fn shop() -> browser.App[Shop] with Dom = browser.page_app(first(), Shop.view, Shop.opened)
+
+let site = browser.pages(routes, Place.parse, index, shop)
+```
+
 ### fetch
 
 ```ayu fragment

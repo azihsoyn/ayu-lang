@@ -1,0 +1,8 @@
+import "std/http"
+import "std/json"
+
+pub struct Order derives Eq, Show, Json { id: Int, customer: String, shipped: Bool }
+
+pub struct At derives Json { id: Int }
+
+pub fn get_order() -> http.Endpoint[http.Path[At], Order] = http.get("/api/orders/:id")

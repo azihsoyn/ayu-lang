@@ -2098,6 +2098,13 @@ pub struct TArm {
     /// still reads it, so once its pattern matches the variable gets a
     /// reference of its own to the scrutinee.
     pub restore: Option<u32>,
+    /// Set by [`crate::perceus`] on an arm of `match e.f` (a field of a
+    /// variable, kept in the match's local) that reads the variable whole
+    /// again, when the other arms do not: the field moved out of the variable
+    /// before the match, and once the pattern matches this arm puts the
+    /// match's value back in the field, the variable and the field's offset,
+    /// if the slot is empty (it moved out: the object was unique).
+    pub put_back: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -14067,6 +14074,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             guard,
             body,
             restore: None,
+            put_back: None,
         })
     }
 

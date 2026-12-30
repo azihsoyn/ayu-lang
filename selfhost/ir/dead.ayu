@@ -109,7 +109,7 @@ fn cleared(g: typeck.Globals, dead: Map[Int, List[Expr]], e: Expr) -> Expr {
     EMatch(x, tmp, arms, reuse) => {
       let left = arms.map(fn(a: Arm) -> Arm {
         match variant_of(g, x.ty, a.pat) {
-          Some(v) if dead.contains(v) => Arm { pat: a.pat, guard: None, body: Expr { id: 0, kind: EOp(unreachable_op, Nil, Nil), ty: a.body.ty, span: a.body.span }, restore: None },
+          Some(v) if dead.contains(v) => Arm { pat: a.pat, guard: None, body: Expr { id: 0, kind: EOp(unreachable_op, Nil, Nil), ty: a.body.ty, span: a.body.span }, restore: None, put_back: None },
           _ => a,
         }
       })

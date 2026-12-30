@@ -343,7 +343,7 @@ fn takes_pair(cx: Cx, t: typeck.Ty, arms: List[ir.Arm]) -> Bool = arms.all(fn(a:
       _ => false,
     }
   }
-  a.guard.is_none() && a.restore.is_none() && match a.pat {
+  a.guard.is_none() && a.restore.is_none() && a.put_back.is_none() && match a.pat {
     typeck.QWild => true,
     // (The fields of a struct that is there as its fields, too.)
     typeck.QCtor(Some(tag), fields) => fields.enumerate().all(fn(x: (Int, (typeck.TPat, typeck.Ty))) -> Bool {

@@ -361,6 +361,8 @@ pub fn optimize(prog: &mut TProgram) {
             params: &params,
             param_reads: &param_reads,
             types,
+            adts: &prog.adts,
+            field_of: Default::default(),
             loops: Default::default(),
         };
         pass.walk(&mut f.body, &exit, true);
@@ -1699,6 +1701,10 @@ pub fn reuse_size(types: &Types, arm: &crate::typeck::TArm, ty: Ty) -> Option<u3
     let TPat::Ctor { tag, fields } = &arm.pat else {
         return None;
     };
+    // The match's value goes back where it was read from.
+    if arm.put_back.is_some() {
+        return None;
+    }
     let tys = fields.iter().map(|(_, t)| *t);
     let size = crate::layout::size(types, ty, TPat::field_base(*tag), tys);
     (!fields.is_empty() && allocates(types, &arm.body, size)).then_some(size)
@@ -1748,6 +1754,12 @@ struct Pass<'a> {
     /// What each function reads of each parameter (see [`param_reads`]).
     param_reads: &'a [Vec<ParamReads>],
     types: &'a Types,
+    adts: &'a [crate::typeck::AdtDef],
+    /// Set for the `match` that comes next, when it matches on a local
+    /// that was just given a field of a struct in a variable (`t = e.kind;
+    /// match t`, see [`match_fields`]): the local, the variable, the
+    /// field's offset and how many fields the struct has.
+    field_of: std::cell::Cell<Option<(u32, u32, u32, u32)>>,
     /// For each `while` being walked, innermost last: what is live after it
     /// (where `break` goes) and at its head (where `continue` goes).
     loops: std::cell::RefCell<Vec<(Live, Live)>>,
@@ -2008,6 +2020,22 @@ impl Pass<'_> {
                 }
             }
             TExprKind::Block(stmts, tail) => {
+                if let ([set], Some(m)) = (stmts.as_slice(), tail.as_deref())
+                    && let TExprKind::SetLocal(t, field) = &set.kind
+                    && let TExprKind::Match { scrut, .. } = &m.kind
+                    && matches!(scrut.kind, TExprKind::Local(s) if s == *t)
+                    && let Some((i, path)) = field_path(field)
+                    && let [offset] = path[..]
+                    && let TExprKind::Load { obj, .. } = &field.kind
+                    && let TyKind::Adt(id, _) = self.types.kind(obj.ty)
+                    && let Some(crate::typeck::AdtDef {
+                        kind: crate::typeck::AdtKind::Struct { fields },
+                        ..
+                    }) = self.adts.get(*id)
+                {
+                    self.field_of
+                        .set(Some((*t, i, offset, fields.len() as u32)));
+                }
                 let mut live = match tail {
                     Some(t) => self.walk(t, after, mark),
                     None => after.clone(),
@@ -2052,11 +2080,17 @@ impl Pass<'_> {
             TExprKind::Match {
                 scrut, local, arms, ..
             } => {
+                let from = self.field_of.take();
                 // A failed pattern or guard falls through to the next arm.
                 let mut next = Live::new();
                 let mut entry = Vec::with_capacity(arms.len());
+                // What each arm's body reads, for `put_back` below.
+                let mut bodies = Vec::new();
                 for arm in arms.iter_mut().rev() {
                     let body = self.walk(&mut arm.body, after, mark);
+                    if from.is_some() {
+                        bodies.push(body.clone());
+                    }
                     let mut live = match &mut arm.guard {
                         Some(g) => self.walk(g, &union(&body, &next), mark),
                         None => body,
@@ -2066,6 +2100,7 @@ impl Pass<'_> {
                     entry.push(live);
                 }
                 entry.reverse();
+                bodies.reverse();
                 next.remove(local);
                 // A match that lends its scrutinee reads it without taking
                 // its reference: the variable keeps it.
@@ -2074,6 +2109,64 @@ impl Pass<'_> {
                 {
                     next.insert(v);
                     return next;
+                }
+                // `t = e.kind; match t`, where some arms read `e` whole
+                // again (`ELocal(_) => e`) and the others do not: those arms
+                // put the match's value back in `e.kind` (`put_back`), so
+                // that before the match `e` is read only through its other
+                // fields, and the field can move out of it for the arms that
+                // take it apart. The value goes back once the arm is sure
+                // to run, after its guard, so a guard that reads `e` keeps
+                // it whole.
+                if let Some((t, i, offset, n)) = from
+                    && matches!(scrut.kind, TExprKind::Local(s) if s == t)
+                    && self.candidate(i)
+                {
+                    let back: Vec<bool> = arms
+                        .iter()
+                        .zip(&bodies)
+                        .map(|(a, b)| {
+                            a.guard.as_ref().is_none_or(|g| !names(g, i))
+                                && !b.untouched(i, &[offset])
+                        })
+                        .collect();
+                    // What is live as each arm starts, with those arms
+                    // reading `e` by its other fields, and by itself. (A
+                    // guard is walked again without marking: it was marked
+                    // with more live after it, which moves no less safely.)
+                    let mut again = Live::new();
+                    let mut entries = Vec::with_capacity(arms.len());
+                    for ((arm, body), b) in arms.iter_mut().zip(&bodies).zip(&back).rev() {
+                        let mut live = body.clone();
+                        if *b {
+                            live.remove(&i);
+                            live.insert_part(i, vec![SHELL]);
+                            for k in (0..n).map(|k| crate::typeck::SLOT * k) {
+                                if k != offset {
+                                    live.insert_part(i, vec![k]);
+                                }
+                            }
+                        }
+                        if let Some(g) = &mut arm.guard {
+                            live = self.walk(g, &union(&live, &again), false);
+                        }
+                        kill_binds(&arm.pat, &mut live);
+                        again = union(&live, &again);
+                        entries.push(live);
+                    }
+                    entries.reverse();
+                    if back.iter().any(|b| *b) && again.untouched(i, &[offset]) {
+                        if mark {
+                            for (arm, b) in arms.iter_mut().zip(&back) {
+                                if *b {
+                                    arm.put_back = Some((i, offset));
+                                }
+                            }
+                        }
+                        entry = entries;
+                        next = again;
+                        next.remove(local);
+                    }
                 }
                 // A variable matched on that only some arms read again (in
                 // a loop, `match rest { Cons(x, t) => rest = t, Nil => ... }`)

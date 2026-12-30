@@ -203,6 +203,22 @@ fn case_start(cx: Cx, t: typeck.Ty, i: Int, arms: Array[ir.Arm]) -> Option[Start
   Some(Start { find: fn(c: wasm.Code) -> wasm.Code { tag_of(cx, fetch(cx, c, i), t) }, table: from, otherwise: open, sure: 0 })
 }
 
+// For an arm with `put_back`: if the field of the variable is empty, the
+// value matched on moved out of it before the match, and goes back from the
+// match's local `i`, which it leaves empty. Otherwise the field still holds
+// it, and the local's reference goes with the local (`Ctx::put_back` in
+// src/codegen.rs).
+fn field_back(cx: Cx, c: wasm.Code, arm: ir.Arm, i: Int, t: typeck.Ty) -> wasm.Code = match arm.put_back {
+  Some((v, offset)) => {
+    let ws = cx.w.drops.words
+    let at = ir.load_place(cx.w.p.globals, ws, cx.tys.at(v), offset)
+    let loaded = load(ws, fetch(cx, c, v), t, at)
+    let tested = if ir.is_word(ws, t) { loaded.i64_eqz() } else { loaded.i32_eqz() }
+    put(cx, empty(cx, store(ws, fetch(cx, fetch(cx, tested.if_(wasm.NoValue), v), i), t, at), t), i).end()
+  },
+  None => c,
+}
+
 // One arm: `done` blocks out is where the `match` ends, and 0 out is where
 // the next arm starts. One that is `sure` was looked up. Where the value is
 // `tagged`, its tag is in a local.
@@ -219,15 +235,17 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
     Some(v) => put(cx, dup(cx, fetch(cx, drop_value(cx, fetch(cx, tested, v), cx.tys.at(v)), i), cx.tys.at(v)), v),
     None => tested,
   }
+  // (An arm that puts the value back keeps it whole.)
+  let owned = cx.owners.at(i) && arm.put_back.is_none()
   // An arm that takes an owned value apart, and has no guard that could
   // still send it to the next, lets it go at once.
   let apart = match arm.pat {
-    typeck.QCtor(tag, fields) if cx.owners.at(i) && ir.managed(t) && arm.guard.is_none() && !in_word(cx, t, tag) => Some((tag, fields)),
+    typeck.QCtor(tag, fields) if owned && ir.managed(t) && arm.guard.is_none() && !in_word(cx, t, tag) => Some((tag, fields)),
     _ => None,
   }
   // The object in a word goes to its name, with the reference.
   let moved = match arm.pat {
-    typeck.QCtor(tag, Cons((typeck.QBind(_), _), Nil)) => cx.owners.at(i) && arm.guard.is_none() && held_high(cx.w.drops.words, t, tag).is_some(),
+    typeck.QCtor(tag, Cons((typeck.QBind(_), _), Nil)) => owned && arm.guard.is_none() && held_high(cx.w.drops.words, t, tag).is_some(),
     _ => false,
   }
   let size = perceus.reuse_size(cx.w.drops.words, arm, t)
@@ -243,14 +261,14 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
   // it was read from may be given away in the arm (`_ => rewrite(e)` after
   // `match e.kind`), and its parts are then shared no longer.
   let free = match arm.pat {
-    typeck.QWild => cx.owners.at(i) && ir.managed(t) && arm.guard.is_none() && arm.restore.is_none() && !perceus.names(arm.body, i),
+    typeck.QWild => owned && ir.managed(t) && arm.guard.is_none() && arm.restore.is_none() && !perceus.names(arm.body, i),
     _ => false,
   }
   let left = if free { put(cx, empty(cx, drop_value(cx, fetch(cx, bound, i), t), t), i) } else { bound }
-  let guarded = match arm.guard {
+  let guarded = field_back(cx, match arm.guard {
     Some(g) => expr(cx, left, g).i32_eqz().br_if(0),
     None => left,
-  }
+  }, arm, i, t)
   let body = match (token, size, arm.pat) {
     (Some(k), Some(n), typeck.QCtor(tag, fields)) => {
       let taken = if apart.is_some() || in_word(cx, t, tag) { guarded } else { take_for_reuse(cx, guarded, i, k, tag, fields) }

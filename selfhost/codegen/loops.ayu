@@ -224,7 +224,7 @@ fn counted_reads(cx: Cx, cond: ir.Expr, body: ir.Expr) -> Option[Counted] {
     _ => return None,
   }
   let (j, inner) = match whole.kind {
-    ir.EMatch(scrut, _, Cons(arm, Nil), _) if is_it(scrut, now) && arm.guard.is_none() && arm.restore.is_none() => match arm.pat {
+    ir.EMatch(scrut, _, Cons(arm, Nil), _) if is_it(scrut, now) && arm.guard.is_none() && arm.restore.is_none() && arm.put_back.is_none() => match arm.pat {
       typeck.QBind(x) => (x, arm.body),
       _ => return None,
     },

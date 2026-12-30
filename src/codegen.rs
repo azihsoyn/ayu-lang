@@ -9295,6 +9295,33 @@ impl Ctx<'_> {
         s.end();
     }
 
+    /// For an arm with `put_back` (see `TArm`): if the field of the
+    /// variable is empty, the value matched on moved out of it before the
+    /// match, and goes back, from the match's local `local`, which it leaves
+    /// empty. Otherwise the field still holds it, and the local's reference
+    /// is let go with the local.
+    fn put_back(&self, s: &mut InstructionSink<'_>, arm: &TArm, local: u32, ty: Ty, owned: bool) {
+        let Some((v, offset)) = arm.put_back else {
+            return;
+        };
+        assert!(owned, "a value put back is the match's own");
+        let at = crate::layout::load_place(self.types, self.adts, self.local_ty(v), offset);
+        s.local_get(self.local(v));
+        self.load(s, ty, at);
+        if self.types.is_word(ty) {
+            s.i64_eqz();
+        } else {
+            s.i32_eqz();
+        }
+        s.if_(BlockType::Empty);
+        s.local_get(self.local(v));
+        s.local_get(self.local(local));
+        self.store(s, ty, at);
+        self.empty(s, ty);
+        s.local_set(self.local(local));
+        s.end();
+    }
+
     /// Binds the fields of the scrutinee in local `scrut`, as for
     /// [`Self::release_scrutinee`]: a field bound to a variable directly is
     /// not given a reference yet. The fields start at `base` in the object.
@@ -14765,6 +14792,7 @@ impl Ctx<'_> {
         arms.iter().all(|a| {
             a.guard.is_none()
                 && a.restore.is_none()
+                && a.put_back.is_none()
                 && match &a.pat {
                     TPat::Wild => true,
                     TPat::Ctor {
@@ -15221,6 +15249,7 @@ impl Ctx<'_> {
                     self.dup(s, ty);
                     s.local_set(self.local(v));
                 }
+                self.put_back(s, arm, *local, scrut.ty, owned);
                 body(self, s, &arm.body);
                 // Out of the blocks of the arms after this one, and $after.
                 s.br((chosen - 1 - i) as u32 + 1);
@@ -15296,9 +15325,11 @@ impl Ctx<'_> {
             // Drop specialization: an arm that takes the owned
             // scrutinee apart (with no guard, which could still send
             // it to the next arm) releases it right away.
+            // An arm that puts the value back keeps it whole.
+            let owned_here = owned && arm.put_back.is_none();
             let special = match &arm.pat {
                 TPat::Ctor { tag, fields }
-                    if owned && arm.guard.is_none() && !self.in_word(scrut.ty, *tag) =>
+                    if owned_here && arm.guard.is_none() && !self.in_word(scrut.ty, *tag) =>
                 {
                     Some((TPat::field_base(*tag), fields))
                 }
@@ -15307,7 +15338,7 @@ impl Ctx<'_> {
             // The object in the word goes to the variable, with the reference.
             let moved = match &arm.pat {
                 TPat::Ctor { tag, fields }
-                    if owned
+                    if owned_here
                         && arm.guard.is_none()
                         && self.step(scrut.ty, *tag, 0) & STEP_HELD != 0
                         && matches!(fields[..], [(TPat::Bind(_), _)]) =>
@@ -15335,7 +15366,7 @@ impl Ctx<'_> {
             // it first: the value it was read from may be given away in the
             // arm (`_ => rewrite(e)` after `match e.kind`), and its parts
             // are then shared no longer.
-            if owned
+            if owned_here
                 && matches!(arm.pat, TPat::Wild)
                 && arm.guard.is_none()
                 && arm.restore.is_none()
@@ -15358,6 +15389,7 @@ impl Ctx<'_> {
                 self.expr(s, g);
                 s.i32_eqz().br_if(0);
             }
+            self.put_back(s, arm, *local, scrut.ty, owned);
             let token = match (reuse, crate::perceus::reuse_size(self.types, arm, scrut.ty)) {
                 (Some(t), Some(_)) => Some(*t),
                 _ => None,
@@ -16038,7 +16070,7 @@ impl ValueTable {
                 TPat::Char(c) if scrut.ty == Types::CHAR => c as i64,
                 _ => return None,
             };
-            if arm.guard.is_some() || arm.restore.is_some() {
+            if arm.guard.is_some() || arm.restore.is_some() || arm.put_back.is_some() {
                 return None;
             }
             let value = constant(&arm.body)?;
@@ -18431,7 +18463,10 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
             | TExprKind::Call(Callee::Func(_), _) => true,
             TExprKind::Alloc { tag, .. } => tag.is_some(),
             TExprKind::Match { reuse, arms, .. } => {
-                reuse.is_none() && arms.iter().all(|a| a.restore.is_none())
+                reuse.is_none()
+                    && arms
+                        .iter()
+                        .all(|a| a.restore.is_none() && a.put_back.is_none())
             }
             _ => false,
         };
@@ -19457,9 +19492,13 @@ fn in_bounds_of(e: &TExpr) -> Option<Counted<'_>> {
     let [arm] = arms.as_slice() else {
         return None;
     };
-    let (TExprKind::Local(read), TPat::Bind(j), None, None) =
-        (&scrut.kind, &arm.pat, &arm.guard, &arm.restore)
-    else {
+    let (TExprKind::Local(read), TPat::Bind(j), None, None, None) = (
+        &scrut.kind,
+        &arm.pat,
+        &arm.guard,
+        &arm.restore,
+        &arm.put_back,
+    ) else {
         return None;
     };
     if read != now {

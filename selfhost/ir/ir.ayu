@@ -78,6 +78,11 @@ pub struct Arm {
   // The variable that was moved into the `match`, where this arm still reads
   // it: it gets a reference back once the pattern fits.
   restore: Option[Int]
+  // For `match e.f`, where this arm reads `e` whole again: the variable and
+  // the field's offset that the value matched on goes back to, if it moved
+  // out (the field is empty), once the arm is sure to run (`put_back` in
+  // src/typeck.rs).
+  put_back: Option[(Int, Int)]
 }
 
 pub struct Fn {
@@ -247,7 +252,7 @@ pub fn rewrite[S](e: Expr, st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Expr) {
         let (b, g) = maybe(arm.guard, now, f)
         let (c, body) = f(b, arm.body)
         now = c
-        out = out.push(Arm { pat: arm.pat, guard: g, body: body, restore: arm.restore })
+        out = out.push(Arm { pat: arm.pat, guard: g, body: body, restore: arm.restore, put_back: arm.put_back })
       }
       (now, EMatch(y, tmp, out.to_list(), reuse))
     },

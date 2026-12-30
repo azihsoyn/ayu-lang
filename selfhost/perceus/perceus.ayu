@@ -25,7 +25,7 @@ pub fn optimize_with(p: ir.Program, regions: Bool) -> ir.Program {
   let lent = if regions { place_regions(borrowed) } else { borrowed }
   let params = lent.funcs.map(fn(f: ir.Fn) -> Array[Bool] { f.borrowed.take(f.params) })
   let reads = param_reads(lent.funcs)
-  ir.Program { globals: p.globals, funcs: lent.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_moves(words, params, reads, f) }) }
+  ir.Program { globals: p.globals, funcs: lent.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_moves(words, params, reads, p.globals.adts, f) }) }
 }
 
 fn with_body(f: ir.Fn, locals: Array[typeck.Ty], body: ir.Expr, needs: List[ir.Expr], promises: List[ir.Expr]) -> ir.Fn {
@@ -66,7 +66,7 @@ pub fn received(numbers: List[Int]) -> List[Int] {
   out.to_list()
 }
 
-fn with_moves(words: Map[Int, ir.Word], params: Array[Array[Bool]], reads: Array[Array[Option[List[List[Int]]]]], before: ir.Fn) -> ir.Fn {
+fn with_moves(words: Map[Int, ir.Word], params: Array[Array[Bool]], reads: Array[Array[Option[List[List[Int]]]]], adts: Array[typeck.AdtDef], before: ir.Fn) -> ir.Fn {
   // What `ensures` reads stays live to the end.
   let (a, kept) = if leaves(before.body) { keep_before_exits(before.locals, before.body) } else { (before.locals, before.body) }
   let (locals, deferred) = defer_reads(a, kept)
@@ -96,6 +96,7 @@ fn with_moves(words: Map[Int, ir.Word], params: Array[Array[Bool]], reads: Array
     borrowed: f.borrowed,
     params: params,
     reads: reads,
+    adts: adts,
     loops: Nil,
   }
   let (next, body) = add_reuse(words, n, walk(p, f.body, exit, true).0)

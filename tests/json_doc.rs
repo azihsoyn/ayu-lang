@@ -554,6 +554,10 @@ bench "compare" {
         assert(!d.name_is(q, "b") && !d.string_is(q, "è"))
         let r = d.next(q)
         assert(d.name_is(r, "") && d.string_is(r, ""))
+        assert(d.text_len(p) == 5 && d.text_len(q) == 2 && d.text_len(r) == 0)
+        let number = d.next(r)
+        assert(d.name_is(number, "n") && d.text_len(number) == 0)
+        assert(d.next(number) == -1 && d.text_len(-1) == 0)
         match d.name(r) { Some(s) => assert(s == ""), None => assert(false) }
         match d.as_string(r) { Some(s) => assert(s == ""), None => assert(false) }
         assert(!d.string_is(d.next(r), "") && !d.name_is(d.root(), ""))

@@ -74,8 +74,11 @@ pub fn run(opts: Options) -> Result<(), String> {
     let listeners: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
     // Before the first builds, so that a save that comes during them is seen.
     let mut seen = fingerprint(&roots);
+    let mut page_dirty = false;
     if let Some(page) = &opts.page {
-        build_page(&ayu, page, &built, opts.selfhost);
+        build_page(&ayu, page, &built, opts.selfhost, || {
+            page_dirty = fingerprint(&roots) != seen;
+        });
         let listener = TcpListener::bind(("127.0.0.1", opts.port))
             .map_err(|e| format!("cannot listen on port {}: {e}", opts.port))?;
         eprintln!(
@@ -106,7 +109,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         // A project of many files is looked at less often, so that waiting
         // for a save takes little of the machine.
         pause = (start.elapsed() * 10).clamp(LOOK, LOOK_LARGE);
-        if now == seen {
+        if !page_dirty && now == seen {
             continue;
         }
         // One save may write several files, or a file in parts: built once
@@ -123,11 +126,13 @@ pub fn run(opts: Options) -> Result<(), String> {
         // server goes on as it is.
         let of_server = changed_program(&seen, &now);
         seen = now;
+        page_dirty = false;
         // Both are built at the same time, and the page reloads once.
         let changed = std::thread::scope(|scope| {
             let page = opts.page.as_ref().map(|page| {
                 let (ayu, built) = (&ayu, &built);
-                scope.spawn(move || build_page(ayu, page, built, opts.selfhost))
+                let check = || page_dirty = fingerprint(&roots) != seen;
+                scope.spawn(move || build_page(ayu, page, built, opts.selfhost, check))
             });
             let mut changed = false;
             if let Some(s) = opts.server.as_ref().filter(|_| of_server) {
@@ -309,7 +314,13 @@ fn start_server(ayu: &Path, program: &Path, module: &Path) -> Option<Child> {
 
 /// Builds the page into `dir`: whether it built. A page that does not build
 /// is shown, and the one built before stays.
-fn build_page(ayu: &Path, page: &Path, dir: &Path, selfhost: bool) -> bool {
+fn build_page(
+    ayu: &Path,
+    page: &Path,
+    dir: &Path,
+    selfhost: bool,
+    before_publish: impl FnOnce(),
+) -> bool {
     let next = dir.with_extension("next");
     let _ = std::fs::remove_dir_all(&next);
     let ok = Command::new(ayu)
@@ -329,6 +340,10 @@ fn build_page(ayu: &Path, page: &Path, dir: &Path, selfhost: bool) -> bool {
         })
         .unwrap_or(false);
     if ok {
+        // A file added during the build can be served and removed before
+        // the next poll. Remember that the inputs changed before making
+        // the result visible, even if the next poll sees the old set.
+        before_publish();
         let _ = std::fs::remove_dir_all(dir);
         let _ = std::fs::rename(&next, dir);
     } else {

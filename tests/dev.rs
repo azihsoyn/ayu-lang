@@ -441,9 +441,23 @@ fn a_style_sheet_and_a_picture_are_the_pages() {
         get(entry, "/new.txt").filter(|a| a.ends_with("new"))
     });
     std::fs::remove_file(dir.join("public/new.txt")).unwrap();
-    until("a file taken away", || {
-        get(entry, "/new.txt").filter(|a| !a.ends_with("new"))
-    });
+    let start = std::time::Instant::now();
+    loop {
+        let answer = get(entry, "/new.txt");
+        if answer.as_ref().is_some_and(|a| !a.ends_with("new")) {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "after removing a published file, the entry {}",
+            if answer.is_some() {
+                "still served its previous contents"
+            } else {
+                "gave no response"
+            }
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     drop(_dev);
     let _ = std::fs::remove_dir_all(&dir);
 }

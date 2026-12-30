@@ -2519,9 +2519,9 @@ pub fn field_value[T: FromJson](now: Option[T], b: Bytes, p: Bytes, i: Int, dept
 /// after its value, which is at `at`. Its name is at `i` and ends at `end`,
 /// as `field_key` found it. `seen` holds each name of this object passed
 /// over before it, as `seen_name` makes it, and `maybe` says whether one of
-/// them has its `key_bit`. `None` if the name is one of those (it is there
-/// twice, which `parse` refuses), has an escape, or comes after 64 such
-/// names: the name is never made into text, and is compared with those
+/// them has its bit (`key_hash`). `None` if the name is one of those (it is
+/// there twice, which `parse` refuses), has an escape, or comes after 64
+/// such names: the name is never made into text, and is compared with those
 /// before it only where the bits say it may be one of them, so then
 /// `parse` and `from_json` read the text, and `parse` finds a name in a
 /// table, not among all the others.
@@ -2699,7 +2699,7 @@ fn place_of(p: Bytes, at: Int) -> Int {
 // escape (`read` then asks `parse`). Its UTF-8 is not checked: the text is a
 // `String`'s. A string without a backslash, as stage 1 marks them, needs no
 // more; a number or literal is read where it starts, and stage 1's next place
-// must follow it. An object's names set one bit of 128 each, as in `pass`;
+// must follow it. An object's names set one bit of 256 each (`pass` has 128);
 // only where one is set already are the names before it gathered, once, and
 // compared.
 fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
@@ -2710,7 +2710,7 @@ fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
     if w < 0 {
       return -1
     }
-    return if w < 2147483648 || pass_string(b, i + 1) == w - 2147483648 + 1 { k + 2 } else { -1 }
+    return if w < 2147483648 || pass_string_in(b, i + 1, true) == w - 2147483648 + 1 { k + 2 } else { -1 }
   }
   if c == 123 || c == 91 {
     if depth >= max_depth() {
@@ -2721,8 +2721,10 @@ fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
     if byte(b, place_in(p, j)) == close {
       return j + 1
     }
-    var low = 0
-    var high = 0
+    var s0 = 0
+    var s1 = 0
+    var s2 = 0
+    var s3 = 0
     var kept = false
     var names: Array[Int] = []
     while j >= 0 {
@@ -2732,9 +2734,9 @@ fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
         if byte(b, o) != 34 || w < 0 || w >= 2147483648 {
           return -1
         }
-        let h = name_bit(b, o + 1, w)
+        let h = name_mix(b, o + 1, w).shift_right_unsigned(56)
         let bit = 1.shift_left(h.bit_and(63))
-        let set = if h < 64 { low } else { high }
+        let set = if h < 128 { if h < 64 { s0 } else { s1 } } else { if h < 192 { s2 } else { s3 } }
         if set.bit_and(bit) != 0 {
           if !kept {
             names = place_names(b, p, k + 1, j)
@@ -2748,9 +2750,13 @@ fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
           names = names.push(seen_name(o, w))
         }
         if h < 64 {
-          low = low.bit_or(bit)
+          s0 = s0.bit_or(bit)
+        } else if h < 128 {
+          s1 = s1.bit_or(bit)
+        } else if h < 192 {
+          s2 = s2.bit_or(bit)
         } else {
-          high = high.bit_or(bit)
+          s3 = s3.bit_or(bit)
         }
         if byte(b, place_in(p, j + 2)) != 58 {
           return -1
@@ -2793,6 +2799,24 @@ fn atom_end(b: Bytes, i: Int) -> Int {
         let after = w.shift_right_unsigned(8 * k).bit_and(255)
         if after != 46 && after != 101 && after != 69 {
           return i + k
+        }
+      } else {
+        // (A long whole number, as an id is: eight digits a word.)
+        var j = i + 8
+        while 0 <= j && j <= b.len() - 8
+          invariant 0 <= j
+        {
+          let v = b.raw_word(j)
+          let d = digit_run(v)
+          if d < 8 {
+            let after = v.shift_right_unsigned(8 * d).bit_and(255)
+            if after != 46 && after != 101 && after != 69 {
+              return j + d
+            }
+            j = b.len()
+          } else {
+            j = j + 8
+          }
         }
       }
     } else if w.bit_and(4294967295) == 1702195828 || w.bit_and(4294967295) == 1819047278 {
@@ -2859,9 +2883,10 @@ fn places_pass(b: Bytes, p: Bytes, k: Int) -> Int {
   -1
 }
 
-/// One of 64 bits for the name at `i` ending at `end`, as `field_key` found
-/// it, chosen by its length and bytes (`other_field`).
-pub fn key_bit(b: Bytes, i: Int, end: Int) -> Int = 1.shift_left(name_bit(b, i + 1, end).bit_and(63))
+/// Which of 128 bits is the name at `i` ending at `end`, as `field_key`
+/// found it, chosen by its length and bytes: a derived reader keeps two
+/// words of them (`other_field`).
+pub fn key_hash(b: Bytes, i: Int, end: Int) -> Int = name_bit(b, i + 1, end)
 
 /// The name at `i` ending at `end` as `seen` in `other_field` holds it.
 pub fn seen_name(i: Int, end: Int) -> Int = (i + 1).bit_and(2147483647).shift_left(32).bit_or(end.bit_and(4294967295))
@@ -2974,7 +2999,10 @@ fn pass(b: Bytes, i: Int, depth: Int, limit: Int) -> Int {
 
 // Which of 128 bits is the name's from `from` to `to` (its quotes left
 // out), chosen by its length and its first and last eight bytes.
-fn name_bit(b: Bytes, from: Int, to: Int) -> Int {
+fn name_bit(b: Bytes, from: Int, to: Int) -> Int = name_mix(b, from, to).shift_right_unsigned(57)
+
+// The hash `name_bit` takes its bits from: its top ones are the best mixed.
+fn name_mix(b: Bytes, from: Int, to: Int) -> Int {
   if from < 0 || to < from {
     return 0
   }
@@ -2998,7 +3026,7 @@ fn name_bit(b: Bytes, from: Int, to: Int) -> Int {
   if n > 8 && to <= b.len() {
     w = w.bit_xor(b.raw_word(to - 8).wrapping_mul(-4658895280553007687))
   }
-  w.bit_xor(n).wrapping_mul(-7046029254386353131).shift_right_unsigned(57)
+  w.bit_xor(n).wrapping_mul(-7046029254386353131)
 }
 
 // Whether the name from `from` to `to` (its quotes left out) is one of
@@ -3046,14 +3074,19 @@ fn same_bytes(b: Bytes, p: Int, q: Int, n: Int) -> Bool {
 
 // The index after the closing quote of the string whose text starts at
 // `start`, checked as `quoted` checks it; -1 where it would fail.
-fn pass_string(b: Bytes, start: Int) -> Int {
+fn pass_string(b: Bytes, start: Int) -> Int = pass_string_in(b, start, false)
+
+// `pass_string`, where `utf8` says the text is UTF-8 already (a `String`'s),
+// so only its escapes and control characters are checked.
+fn pass_string_in(b: Bytes, start: Int, utf8: Bool) -> Int {
   if start < 1 || start > b.len() {
     return -1
   }
   var i = start
   var ascii = true
+  let high = if utf8 { 256 } else { 128 }
   while 0 <= i && i <= b.len() {
-    let e = b.raw_scan(i, 34, 92, 32, if ascii { 128 } else { 256 })
+    let e = b.raw_scan(i, 34, 92, 32, if ascii { high } else { 256 })
     let c = byte(b, e)
     if c >= 128 {
       ascii = false

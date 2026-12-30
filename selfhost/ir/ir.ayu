@@ -129,28 +129,33 @@ pub fn unit_at(s: parser.Span) -> Expr = Expr { id: 0, kind: EUnit, ty: typeck.T
 
 // What `rewrite` gives for a node: the state after it, and the node.
 fn each_of[S](xs: List[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, List[Expr]) {
-  // (Most have one or two.)
+  // (Most have one or two. No arm falls through to code after the `match`:
+  // `xs` read there would keep what the arms take out of it shared, and
+  // `f` would copy all of it.)
   match xs {
-    Nil => return (st, Nil),
+    Nil => (st, Nil),
     Cons(x, Nil) => {
       let (a, y) = f(st, x)
-      return (a, Cons(y, Nil))
+      (a, Cons(y, Nil))
     },
     Cons(x, Cons(next, Nil)) => {
       let (a, y) = f(st, x)
       let (b, z) = f(a, next)
-      return (b, Cons(y, Cons(z, Nil)))
+      (b, Cons(y, Cons(z, Nil)))
     },
-    _ => {},
+    Cons(x, Cons(next, rest)) => {
+      let (a, y) = f(st, x)
+      let (b, z) = f(a, next)
+      var now = b
+      var out: Array[Expr] = [y, z]
+      for w in rest {
+        let (after, v) = f(now, w)
+        now = after
+        out = out.push(v)
+      }
+      (now, out.to_list())
+    },
   }
-  var now = st
-  var out: Array[Expr] = []
-  for x in xs {
-    let (after, y) = f(now, x)
-    now = after
-    out = out.push(y)
-  }
-  (now, out.to_list())
 }
 
 fn maybe[S](x: Option[Expr], st: S, f: fn(S, Expr) -> (S, Expr)) -> (S, Option[Expr]) = match x {

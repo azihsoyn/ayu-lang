@@ -5214,13 +5214,18 @@ impl Doc {
     if at >= self.tape.len() {
       return -1
     }
-    let named = p.bit_and(1) == 1
-    let end = p.shift_right(32)
     let e = self.tape.at(at)
     let k = e.bit_and(15)
-    let after = if k == 8 || k == 9 { e.shift_right(4).bit_and(4294967295) } else if k <= 2 { at + 1 } else { at + 2 }
-    let i = after + if named { 2 } else { 0 }
-    if at < i && i < end { doc_place(i, end, named) } else { -1 }
+    // Only containers (8 and 9) carry the position after their contents.
+    let after = if k.bit_and(14) == 8 { end_of(e) } else { at + if k <= 2 { 1 } else { 2 } }
+    // Siblings share the container end and the field bit. Skip two
+    // slots for the next name and replace only the entry bits.
+    let i = after + p.bit_and(1).shift_left(1)
+    if at < i && i < p.shift_right(32) {
+      p.bit_and(-4294967295).bit_or(i.shift_left(1))
+    } else {
+      -1
+    }
   }
 
   /// The place of the value of the field `name`, if `p` is an object's
@@ -5373,10 +5378,11 @@ impl Doc {
   /// is not a string.
   pub fn text_len(self, p: Int) -> Int {
     let at = place_at(p)
-    if !self.is_string(p) || at + 1 >= self.tape.len() {
+    if at + 1 >= self.tape.len() {
       return 0
     }
-    self.tape.at(at + 1)
+    let k = self.tape.at(at).bit_and(15)
+    if k == 5 || k == 10 { self.tape.at(at + 1) } else { 0 }
   }
 
   /// The value at `p` as a `Value`, a tree of it and all it holds; `Null`

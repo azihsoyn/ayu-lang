@@ -1033,11 +1033,13 @@ fn json.read[T: json.FromJson](source: String) -> Result[T, json.Error]
 
 Reads text as a `T`: `let todos: Array[Todo] = json.read(text)?`.
 
-A field the type does not have is passed over by its brackets, as
-simdjson's On-Demand does: for now its value is not checked further, so
-`read` takes some texts that `parse` refuses (a bad number or escape, or
-a name twice, inside such a value). It never refuses a text that `parse`
-reads. `read_bytes` checks such a value as `parse` does.
+A field the type does not have is passed over by its grammar (values,
+names, `:` and `,` where they must be, brackets that close), as
+simdjson's On-Demand does: for now what its numbers, literals and strings
+are is not checked further, so `read` takes some texts that `parse`
+refuses (a bad number or escape, or a name twice, inside such a value).
+It never refuses a text that `parse` reads. `read_bytes` checks such a
+value as `parse` does.
 
 ### read_partial
 

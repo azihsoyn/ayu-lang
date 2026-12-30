@@ -2472,7 +2472,8 @@ fn json_read_straight_is_read_through_a_value() {
     // `json.read` reads a type that derives `Json` straight from the text,
     // and gives up to `parse` and `from_json` on anything else: what it
     // gives is what they give, value or error, whatever the text, but for
-    // a field it skips, whose value only `read_bytes` checks for now.
+    // what the numbers, strings and names of a value it skips are, which
+    // only `read_bytes` checks for now.
     let src = r##"
 import "std/json"
 
@@ -2535,10 +2536,7 @@ pub fn main() with Stdio {
     "",
   ]
   for t in items {
-    // (A skipped value that is not JSON, `[1,]`: `read_bytes` refuses it as
-    // `parse` does, and `read` of a `String` takes it for now, as
-    // tests/json_skipped_field.rs says.)
-    let r: Result[Item, json.Error] = if t.contains("[1,]") { json.read_bytes(t.to_bytes()) } else { json.read(t) }
+    let r: Result[Item, json.Error] = json.read(t)
     print(same(t, r))
   }
   for t in ["{\"\\u0078\": 1, \"y\": 2}", "{\"xx\": 1, \"y\": 2}", "{\"x\": 1, \"y\": 2}", "{\"y\": 2, \"x\": 1}", "{\"x\": 1, \"y\": 2, \"z\": 3}", "{\"x\": 1}"] {

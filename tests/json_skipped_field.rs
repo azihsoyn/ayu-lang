@@ -234,8 +234,10 @@ pub fn main() with Stdio {{
 /// object or array, is what `parse` and `from_json` read: nested types,
 /// arrays, `Option`, escapes, numbers of each kind and space anywhere, with
 /// the skipped value first, between the fields, last, or only deep inside.
-/// Where only the skipped value is not JSON (a name twice, `01`, `"\x"`),
-/// `read` takes it for now ("one refuses": `parse` does).
+/// Where only what a skipped value's numbers, strings or names are is not
+/// JSON (a name twice, `01`, `"\x"`), `read` takes it for now ("one
+/// refuses": `parse` does); where its grammar is not (`[1,]`, `[1 2]`,
+/// `{"a" 1}`, `[1}`), both refuse.
 #[test]
 fn a_read_by_places_reads_what_parse_reads() {
     let program = r#"
@@ -279,6 +281,16 @@ pub fn main() with Stdio {
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[01]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[\"\\x\"]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":{}} x",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1,]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1 2]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[,1]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[{\"a\" 1}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[{\"a\":}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[{\"a\":1,}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[{1:2}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[[1}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[{\"a\":1 \"b\":2}]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1,:2]}",
     "{\"id\":1,\"id\":2,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":{}}",
     "{\"x\":{},\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
     "{\"x\":{},\"\\u0069d\":4,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[]}",
@@ -309,7 +321,7 @@ pub fn main() with Stdio {
             "\\\"last\\\":{",
             &format!("\\\"last\\\":{{\\\"pad\\\":\\\"{pad}\\\","),
         );
-    assert_eq!(program.matches(&pad).count(), 11, "each text padded once");
+    assert_eq!(program.matches(&pad).count(), 21, "each text padded once");
     let out: Vec<String> = printed(&program).iter().map(|v| v.to_string()).collect();
     assert_eq!(
         out,
@@ -320,6 +332,16 @@ pub fn main() with Stdio {
             "one refuses",
             "one refuses",
             "one refuses",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
             "both refuse",
             "both refuse",
             "both refuse",

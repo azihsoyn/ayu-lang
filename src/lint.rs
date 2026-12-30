@@ -22,6 +22,7 @@
 //! | L0018 | tuple_case        | a test's `case` that takes a tuple, whose parts have no names | |
 //! | L0020 | hides_field       | a name bound in markup that `self` has too    |                     |
 //! | L0021 | page_lets         | a page's function whose lets are all worked out at every change | |
+//! | L0022 | no_unmount        | `ayu:mount` without `ayu:unmount`             |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -150,7 +151,11 @@ pub const PAGE_LETS: Rule = Rule {
     code: "L0021",
     name: "page_lets",
 };
-pub const RULES: [Rule; 21] = [
+pub const NO_UNMOUNT: Rule = Rule {
+    code: "L0022",
+    name: "no_unmount",
+};
+pub const RULES: [Rule; 22] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -172,6 +177,7 @@ pub const RULES: [Rule; 21] = [
     DERIVE_REPLACED,
     HIDES_FIELD,
     PAGE_LETS,
+    NO_UNMOUNT,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -290,6 +296,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     cx.unread_fields(path, &mut out)?;
     cx.hidden_fields(path, &mut out)?;
     cx.page_lets(path, &mut out)?;
+    cx.no_unmount(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
             continue;
@@ -1066,6 +1073,44 @@ impl Cx<'_> {
                 ),
                 fix: None,
                 watch: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// `no_unmount`: an element given to JavaScript (`ayu:mount`, SPEC §10.4)
+    /// with nothing said to undo it when the element goes: a chart or a map
+    /// goes on listening, and one is left at each time it is shown.
+    fn no_unmount(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        if !self.files.iter().any(|f| f.ends_with("js/js.ayu")) {
+            return Ok(());
+        }
+        for item in load_ast(path, &mut Vec::new())?.items {
+            let crate::ast::Item::Fn(mut f) = item else {
+                continue;
+            };
+            if f.allowed().any(|r| r == NO_UNMOUNT.name) {
+                continue;
+            }
+            f.body.walk_mut(&mut |e| {
+                let Some(mount) = crate::js::never_undone(e) else {
+                    return;
+                };
+                if !self.sources.contains_key(&(e.span.file as usize)) {
+                    return;
+                }
+                let level = self.levels.get(NO_UNMOUNT.name).copied();
+                out.push(Finding {
+                    rule: NO_UNMOUNT,
+                    level: level.unwrap_or(Level::Warn),
+                    file: self.files[e.span.file as usize].clone(),
+                    span: e.span,
+                    message: format!(
+                        "nothing undoes what `ayu:mount=${{{mount}}}` makes when the element goes: add `ayu:unmount=${{...}}`, a function that calls what the library has for it (`destroy()`, `remove()`), or `@allow(no_unmount)` where there is nothing to undo"
+                    ),
+                    fix: None,
+                    watch: None,
+                });
             });
         }
         Ok(())

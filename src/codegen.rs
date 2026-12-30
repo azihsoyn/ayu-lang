@@ -4573,7 +4573,7 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 
 /// `ayu.bytes_json_tape(text, places, count, tape) -> len`: the second pass
 /// of a JSON text, over the `count` places `ayu.bytes_json_places` found,
-/// into the slots of the `Array[Int]` `tape` (room for `2 * count + 3210`).
+/// into the slots of the `Array[Int]` `tape` (room for `count + count / 2 + 3211`).
 /// It checks the grammar (each place where a value, a name, a comma, a
 /// colon or a closing bracket may be; no more than 200 nested), and writes
 /// the entries of `json.Doc` (see std/json): 0 null, 1 true, 2 false, 3 an
@@ -4815,10 +4815,14 @@ fn bytes_json_tape_function() -> Function {
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
         .local_set(pp);
-    // A name uses at most four slots including list items for two
-    // quotes. A listed number needs three, but a preceding comma, colon
-    // or opener has a spare slot. Two extra slots cover a root number
-    // and the final list length.
+    // Charge 1.5 slots per place, plus 1.5 for a value without a
+    // preceding separator. This bounds incomplete prefixes too. A scalar
+    // takes at most three slots. A string or key has two quotes for its
+    // three slots. Charge a marked object's extra list item to its opener
+    // (two slots including the object itself). A colon or comma covers
+    // the next value's extra 1.5. Only the first array item lacks one,
+    // and the array opener costs just one slot. Round up and leave one
+    // more slot for the list length.
     s.local_get(tape)
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
@@ -4826,9 +4830,12 @@ fn bytes_json_tape_function() -> Function {
         .local_tee(tw)
         .local_get(count)
         .i32_wrap_i64()
+        .local_get(count)
+        .i32_wrap_i64()
         .i32_const(1)
-        .i32_shl()
-        .i32_const(2)
+        .i32_shr_u()
+        .i32_add()
+        .i32_const(3)
         .i32_add()
         .i32_const(3)
         .i32_shl()
@@ -9935,11 +9942,46 @@ impl Ctx<'_> {
                     .i32_const(1)
                     .call(rc.array_own_index() + 5)
                     .local_set(tn);
-                s.local_get(tn)
+                // A free block up to twice the request can serve the next
+                // input copy. Keep the tape just above that limit when it
+                // costs less than half a slot per place, so repeated parses
+                // can reuse both blocks. Include the input array header.
+                s.local_get(tt)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_const(7)
+                    .i32_add()
+                    .i32_const(3)
+                    .i32_shr_u()
+                    .i32_const(1)
+                    .i32_shl()
+                    .i32_const(2)
+                    .i32_add()
+                    .local_tee(ta)
+                    .i64_extend_i32_u()
+                    .local_get(tn)
+                    .local_get(tn)
                     .i64_const(1)
-                    .i64_shl()
-                    .i64_const(3210)
+                    .i64_shr_u()
                     .i64_add()
+                    .i64_const(3211)
+                    .i64_add()
+                    .local_get(ta)
+                    .i64_extend_i32_u()
+                    .local_get(tn)
+                    .local_get(tn)
+                    .i64_const(1)
+                    .i64_shr_u()
+                    .i64_add()
+                    .i64_const(3211)
+                    .i64_add()
+                    .i64_sub()
+                    .local_get(tn)
+                    .i64_const(1)
+                    .i64_add()
+                    .i64_const(1)
+                    .i64_shr_u()
+                    .i64_lt_u()
+                    .select()
                     .i64_const(0)
                     .local_get(tn)
                     .i64_const(0)

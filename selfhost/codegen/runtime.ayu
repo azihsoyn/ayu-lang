@@ -2212,7 +2212,7 @@ fn bytes_json_unescape_function() -> (wasm.Code, Array[Int]) {
 
 // `ayu.bytes_json_tape(text, places, count, tape) -> len`: the second pass
 // of a JSON text, over the `count` places `ayu.bytes_json_places` found,
-// into the slots of the `Array[Int]` `tape` (room for `2 * count + 3210`):
+// into the slots of the `Array[Int]` `tape` (room for `count + count / 2 + 3211`):
 // the entries of `json.Doc` (see std/json), then what is left to std/json,
 // and how many of those. It gives how many slots that is, or -1 where the
 // text is not JSON.
@@ -2371,7 +2371,7 @@ fn bytes_json_tape_function() -> (wasm.Code, Array[Int]) {
   s = s.local_get(text).i32_const(arr_slots).i32_add().local_set(base)
   s = s.local_get(text).i32_load(arr_len).local_set(tlen)
   s = s.local_get(places).i32_const(arr_slots).i32_add().local_set(pp)
-  s = s.local_get(tape).i32_const(arr_slots).i32_add().local_tee(tbase).local_tee(tw).local_get(count).i32_wrap_i64().i32_const(1).i32_shl().i32_const(2).i32_add().i32_const(3).i32_shl().i32_add().local_tee(top).local_tee(fx).local_set(sc)
+  s = s.local_get(tape).i32_const(arr_slots).i32_add().local_tee(tbase).local_tee(tw).local_get(count).i32_wrap_i64().local_get(count).i32_wrap_i64().i32_const(1).i32_shr_u().i32_add().i32_const(3).i32_add().i32_const(3).i32_shl().i32_add().local_tee(top).local_tee(fx).local_set(sc)
   s = peek(s, c)
   s = s.loop_(wasm.NoValue)
   s = s.local_get(need_name).if_(wasm.NoValue)

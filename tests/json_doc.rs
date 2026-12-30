@@ -688,3 +688,25 @@ pub fn check_mask(n: Int) -> Int {
     let module = by_selfhost("json-masks", src);
     assert_eq!(run_and_measure(&module, "check_mask", 2048).0, 1);
 }
+
+/// Listed whole numbers take three slots for two places (comma and
+/// number). A truncated array has no closing bracket to borrow from.
+#[test]
+fn a_tape_of_listed_numbers_and_marked_objects_fits_before_the_stack() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let n = "1000000000000000000"
+  let obj = "{\"\\u0061\":" + n + "}"
+  for item in [n, obj, "[[" + n + "]]"] {
+    let prefix = "[" + (item + ",").repeat(4096)
+    same(prefix + item + "]")
+    same(prefix + item)
+    same(prefix + "{\"\\u0061\":")
+  }
+  same("[".repeat(200) + (n + ",").repeat(4096) + n + "]".repeat(200))
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}

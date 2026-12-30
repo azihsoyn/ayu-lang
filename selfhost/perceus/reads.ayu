@@ -1,0 +1,126 @@
+// What each function reads of each of its parameters, as `param_reads` in
+// `src/perceus.rs` finds it: `None` when it may read one whole, or the paths
+// of field offsets it reads. A field that a callee does not read can move out
+// of what its callers pass it (see `walk_args` in `moves.ayu`).
+//
+// A parameter is read through the fields a field read reads (`e.id`), and
+// through what the function passes it to: what the callee reads of that
+// parameter. Building a struct from its fields reads only those, and letting
+// the value go reads none. Anything else reads it whole. Through calls, this
+// is the smallest solution: start with no reads and add what each call passes
+// on until nothing changes.
+
+import "ir"
+import "typeck"
+
+struct ParamUses {
+  whole: Bool
+  paths: List[List[Int]]
+  // The callee and the parameter that each call passes it to.
+  passed: List[(Int, Int)]
+}
+
+// A path that no field has: a variable that is read later, but none of whose
+// fields is.
+fn shell() -> Int = 4294967295
+
+fn no_uses() -> ParamUses = ParamUses { whole: false, paths: Nil, passed: Nil }
+
+fn with_path(paths: List[List[Int]], path: List[Int]) -> List[List[Int]] = if paths.contains(path) { paths } else { Cons(path, paths) }
+
+fn used_at(u: ParamUses, path: List[Int]) -> ParamUses = ParamUses { whole: u.whole, paths: with_path(u.paths, path), passed: u.passed }
+
+fn used_whole(u: ParamUses) -> ParamUses = ParamUses { whole: true, paths: u.paths, passed: u.passed }
+
+fn passed_to(u: ParamUses, g: Int, k: Int) -> ParamUses = ParamUses { whole: u.whole, paths: u.paths, passed: Cons((g, k), u.passed) }
+
+fn param_uses(n: Int, u: Array[ParamUses], e: ir.Expr) -> Array[ParamUses] {
+  match e.kind {
+    ir.ELoad(_, _, _) => match field_path(e, Nil) {
+      Some((i, path)) if i < n => {
+        return u.set(i, used_at(u.at(i), path))
+      },
+      _ => {},
+    },
+    _ => {},
+  }
+  match e.kind {
+    ir.ELocal(i) if i < n => u.set(i, used_whole(u.at(i))),
+    ir.EMove(i) if i < n => u.set(i, used_whole(u.at(i))),
+    ir.ESet(i, v) if i < n => param_uses(n, u.set(i, used_whole(u.at(i))), v),
+    ir.ECall(g, xs) => {
+      let given = xs.to_array()
+      var now = u
+      for k in 0..given.len() {
+        let x = given.at(k)
+        now = match var_of(x) {
+          Some(i) if i < n => now.set(i, passed_to(now.at(i), g, k)),
+          _ => param_uses(n, now, x),
+        }
+      }
+      now
+    },
+    _ => ir.over(e, u, fn(now: Array[ParamUses], c: ir.Expr) -> Array[ParamUses] { param_uses(n, now, c) }),
+  }
+}
+
+// What function `g` reads of its parameter `k`; `None` for one it may read
+// whole, or that is not there.
+fn reads_at(reads: Array[Array[Option[List[List[Int]]]]], g: Int, k: Int) -> Option[List[List[Int]]] = if g < reads.len() && k < reads.at(g).len() { reads.at(g).at(k) } else { None }
+
+// `mine` with what the callees in `passed` read, and whether that added any
+// path to it (`added`, so far).
+fn grown(reads: Array[Array[Option[List[List[Int]]]]], mine: List[List[Int]], added: Bool, passed: List[(Int, Int)]) -> (Option[List[List[Int]]], Bool) = match passed {
+  Nil => (Some(mine), added),
+  Cons((h, j), rest) => match reads_at(reads, h, j) {
+    Some(theirs) => {
+      let (more, now) = theirs.fold((mine, added), fn(so_far: (List[List[Int]], Bool), path: List[Int]) -> (List[List[Int]], Bool) {
+        if so_far.0.contains(path) { so_far } else { (Cons(path, so_far.0), true) }
+      })
+      grown(reads, more, now, rest)
+    },
+    None => (None, true),
+  },
+}
+
+pub fn param_reads(funcs: Array[ir.Fn]) -> Array[Array[Option[List[List[Int]]]]] {
+  // Only a field of a struct or an enum's case moves out: a parameter of
+  // another type is read whole, and a function with none of those is not
+  // looked at.
+  let all = funcs.map(fn(f: ir.Fn) -> Array[ParamUses] {
+    let start = f.locals.take(f.params).map(fn(t: typeck.Ty) -> ParamUses {
+      match t {
+        typeck.TyAdt(_, _) => no_uses(),
+        _ => used_whole(no_uses()),
+      }
+    })
+    if start.all(fn(u: ParamUses) -> Bool { u.whole }) {
+      start
+    } else {
+      contracts_and_body(f).fold(start, fn(u: Array[ParamUses], e: ir.Expr) -> Array[ParamUses] { param_uses(f.params, u, e) })
+    }
+  })
+  var reads = all.map(fn(u: Array[ParamUses]) -> Array[Option[List[List[Int]]]] {
+    u.map(fn(p: ParamUses) -> Option[List[List[Int]]] { if p.whole { None } else { Some(p.paths) } })
+  })
+  var changed = true
+  while changed {
+    changed = false
+    for g in 0..all.len() {
+      let u = all.at(g)
+      for k in 0..u.len() {
+        match reads.at(g).at(k) {
+          Some(mine) => {
+            let (next, added) = grown(reads, mine, false, u.at(k).passed)
+            if added {
+              reads = reads.set(g, reads.at(g).set(k, next))
+              changed = true
+            }
+          },
+          None => {},
+        }
+      }
+    }
+  }
+  reads
+}

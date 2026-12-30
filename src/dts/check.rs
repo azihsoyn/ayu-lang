@@ -120,12 +120,18 @@ struct Checker<'a> {
     uses: BTreeMap<Place, (Span, bool)>,
     without: Vec<String>,
     wrong: Vec<(Span, String)>,
+    /// What the `js.of(...)` gone over last was given, and where it is.
+    of_last: Option<(Span, Arg)>,
+    /// The `js.of(...)`s among the arguments gone over last.
+    of_given: Vec<Span>,
 }
 
 /// The variables of the function gone over.
 struct Frame<'a> {
     func: &'a TFunc,
     vars: Vec<Option<Known>>,
+    /// The variables that hold what `js.of(...)` made.
+    made: HashMap<usize, (Span, Arg)>,
     /// Of a closure, what it holds.
     held: Vec<Option<Known>>,
 }
@@ -152,6 +158,8 @@ pub fn check(program: &Program, typed: &TProgram, files: &[PathBuf]) -> Result<U
         uses: BTreeMap::new(),
         without: Vec::new(),
         wrong: Vec::new(),
+        of_last: None,
+        of_given: Vec::new(),
     };
     for item in &program.items {
         c.written(item);
@@ -304,6 +312,7 @@ impl<'a> Checker<'a> {
         let mut f = Frame {
             func,
             vars: vec![None; func.params.len() + func.locals.len()],
+            made: HashMap::new(),
             held,
         };
         for (i, var) in f.vars.iter_mut().enumerate().take(func.params.len()) {
@@ -324,14 +333,28 @@ impl<'a> Checker<'a> {
         match &e.kind {
             TExprKind::Local(i) | TExprKind::Move(i) => f.vars.get(*i as usize)?.clone(),
             TExprKind::SetLocal(i, x) => {
+                self.of_last = None;
                 let v = self.value(x, f);
                 let i = *i as usize;
+                let made = match &x.kind {
+                    TExprKind::Call(..) => self.of_last.take(),
+                    TExprKind::Local(from) | TExprKind::Move(from) => {
+                        f.made.get(&(*from as usize)).cloned()
+                    }
+                    _ => None,
+                };
                 // (What a `var` holds is not followed from one assignment
                 // to the next.)
                 let changes = f.func.local_names.get(i).is_some_and(|l| l.2);
                 let v = self
                     .declared(f.func, i)
                     .unwrap_or(if changes { None } else { v });
+                if !changes
+                    && self.declared(f.func, i).is_none()
+                    && let Some(made) = made
+                {
+                    f.made.insert(i, made);
+                }
                 if let Some(var) = f.vars.get_mut(i) {
                     *var = v;
                 }
@@ -437,6 +460,13 @@ impl<'a> Checker<'a> {
                 let name = v.as_ref().map(|(l, v)| self.libraries[*l].types.shown(v));
                 self.called(v, given, true, &name.unwrap_or_default(), at)
             }
+            ("std/js.of", [x]) => {
+                // (Checked where it is given to something known.)
+                self.used(at, false);
+                let given = self.given(x, f);
+                self.of_last = Some((at, given));
+                None
+            }
             _ => {
                 for a in args {
                     self.value(a, f);
@@ -472,6 +502,9 @@ impl<'a> Checker<'a> {
     ) -> Option<Known> {
         self.used(at, of.is_some());
         let (l, of) = of?;
+        for at in std::mem::take(&mut self.of_given) {
+            self.used(at, true);
+        }
         let types = &self.libraries[l].types;
         let (v, wrong) = types.call(&of, &given, new, name, at);
         let known = types.known(&v);
@@ -491,6 +524,7 @@ impl<'a> Checker<'a> {
 
     /// What a call gives JavaScript: the elements of the array `args`.
     fn arguments(&mut self, args: &'a TExpr, f: &mut Frame<'a>) -> Vec<Arg> {
+        self.of_given.clear();
         elements(args)
             .into_iter()
             .map(|a| self.given(a, f))
@@ -507,8 +541,12 @@ impl<'a> Checker<'a> {
                 let mut x = None;
                 for s in stmts {
                     self.value(s, f);
-                    if let TExprKind::SetLocal(_, v) = &s.kind {
+                    if let TExprKind::SetLocal(i, v) = &s.kind {
                         x = Some(&**v);
+                        if let Some((at, made)) = f.made.get(&(*i as usize)) {
+                            self.of_given.push(*at);
+                            return made.clone();
+                        }
                     }
                 }
                 let TExprKind::Call(Callee::Func(i), _) = &how.kind else {

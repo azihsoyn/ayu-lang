@@ -57,7 +57,7 @@ enum Tri {
     Dunno,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Given {
     Unknown,
     Str(Option<String>),
@@ -71,7 +71,7 @@ pub enum Given {
 }
 
 /// What a program gives JavaScript, and where it is written.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Arg {
     pub given: Given,
     pub span: Span,
@@ -471,7 +471,36 @@ impl Types {
                 if *renamed {
                     N::Dunno
                 } else {
-                    N::Mapped(param.clone(), sub(over), sub(value))
+                    let mapped = N::Mapped(param.clone(), sub(over), sub(value));
+                    // Over the names of a type `T` it is of `T`'s own kind: a
+                    // text's is the text, an array's is of its elements, a
+                    // union's is of each.
+                    let Ty::Keyof(of) = &**over else {
+                        return mapped;
+                    };
+                    match self.norm(&sub(of), deep + 1) {
+                        n @ (N::Prim(_) | N::Str(_) | N::Num(_) | N::Bool(_))
+                            if !matches!(n, N::Prim("object")) =>
+                        {
+                            n
+                        }
+                        N::Dunno | N::Fn(..) => N::Dunno,
+                        N::Array(_) | N::Tuple(_) => {
+                            let each = self.plain(Ty::Prim("number"));
+                            N::Array(self.with(value, &self.and(env, param, each)))
+                        }
+                        N::Union(xs) => match &**of {
+                            Ty::Ref(path, _) if path.len() == 1 => {
+                                let each = |x| V {
+                                    ty: v.ty.clone(),
+                                    env: self.and(env, &path[0], x),
+                                };
+                                N::Union(xs.into_iter().map(each).collect())
+                            }
+                            _ => N::Dunno,
+                        },
+                        _ => mapped,
+                    }
                 }
             }
             Ty::TypeOf(path) => match self.path(env.scope, path) {

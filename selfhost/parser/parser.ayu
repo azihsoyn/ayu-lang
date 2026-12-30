@@ -2289,6 +2289,12 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
   }
   let name_span = span(c, j0)
   let (name, j1) = upper(c, j0, "a type name")?
+  // `chart.Chart`, of a JavaScript file: a value of JavaScript's, that its
+  // type definitions tell more of (`src/dts.rs`).
+  if prefix.starts_with("js:") {
+    let of = TNamed("${prefix.substring(0, prefix.len() - 1)}#${name}", Nil, name_span)
+    return Ok((TNamed("std/js.Value", [of].to_list(), name_span), j1))
+  }
   var j = j1
   var args: Array[TypeExpr] = Array.new()
   if punct(c, j, "[") {

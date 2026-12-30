@@ -233,6 +233,8 @@ struct Parser<'a> {
     scope: usize,
     /// How many types the one being read is in.
     nested: usize,
+    /// How many namespaces the item being read is in.
+    within: usize,
     /// The lines of what was not read.
     missed: Vec<usize>,
 }
@@ -284,6 +286,7 @@ pub fn read(src: &str, scopes: &mut Vec<Scope>) -> (usize, Vec<usize>) {
         scopes,
         scope,
         nested: 0,
+        within: 0,
         missed,
     };
     p.scopes[scope].partial = !p.missed.is_empty();
@@ -348,7 +351,10 @@ impl Parser<'_> {
     fn item_or_skip(&mut self, scope: usize) {
         let from = self.at;
         self.nested = 0;
-        if self.item().is_ok() && self.at > from {
+        self.within += 1;
+        let read = self.within <= DEEPEST && self.item().is_ok();
+        self.within -= 1;
+        if read && self.at > from {
             return;
         }
         self.scope = scope;
@@ -900,13 +906,17 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> Res<T> {
-        self.nested += 1;
-        if self.nested > DEEPEST {
+        self.deeper(Self::whole_ty)
+    }
+
+    fn deeper(&mut self, read: fn(&mut Self) -> Res<T>) -> Res<T> {
+        if self.nested >= DEEPEST {
             return Err("a type in too many others".into());
         }
-        let t = self.whole_ty()?;
+        self.nested += 1;
+        let t = read(self);
         self.nested -= 1;
-        Ok(t)
+        t
     }
 
     fn whole_ty(&mut self) -> Res<T> {
@@ -954,10 +964,10 @@ impl Parser<'_> {
             |t: &Tok| !matches!(t, Tok::P(p) if !matches!(*p, "{" | "(" | "[")) && *t != Tok::End;
         if starts(&self.toks[self.at + 1].tok) && !self.toks[self.at + 1].nl {
             if self.eat_word("keyof") {
-                return Ok(Rc::new(Ty::Keyof(self.prefix()?)));
+                return Ok(Rc::new(Ty::Keyof(self.deeper(Self::prefix)?)));
             }
             if self.eat_word("readonly") || self.eat_word("unique") {
-                return self.prefix();
+                return self.deeper(Self::prefix);
             }
             if self.eat_word("infer") {
                 let n = self.id()?;
@@ -976,7 +986,12 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> Res<T> {
         let mut t = self.primary()?;
+        let mut around = self.nested;
         while self.is("[") && !self.toks[self.at].nl {
+            around += 1;
+            if around > DEEPEST {
+                return Err("a type in too many others".into());
+            }
             self.at += 1;
             if self.eat("]") {
                 t = Rc::new(Ty::Array(t));
@@ -1156,5 +1171,62 @@ impl Parser<'_> {
         }
         self.at = from;
         Ok(Rc::new(Ty::Object(Rc::new(self.body()?))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Decl, read};
+
+    const FILES: [&str; 2] = [
+        include_str!("../../tests/data/js/types/plot.d.ts"),
+        include_str!("../../tests/data/js/types/series.d.ts"),
+    ];
+
+    #[test]
+    fn a_whole_file_is_read_whole() {
+        for f in FILES {
+            assert_eq!(read(f, &mut Vec::new()).1, [0; 0]);
+        }
+    }
+
+    /// A file that stops in the middle, or has a hole: as far as it goes.
+    #[test]
+    fn a_file_cut_anywhere_is_read_to_its_end() {
+        for f in FILES {
+            for at in 0..f.len() {
+                read(&f[..at], &mut Vec::new());
+                read(
+                    &format!("{}{}", &f[..at], &f[(at + 9).min(f.len())..]),
+                    &mut Vec::new(),
+                );
+            }
+        }
+    }
+
+    /// The stack that runs out on deep input, as of many JSON parsers.
+    #[test]
+    fn a_type_in_a_hundred_thousand_others_does_not_end_the_stack() {
+        for s in [
+            "(", "<", "{", "[", "a: ", "keyof ", "() => ", "`${", "{ a: ",
+        ] {
+            let deep = format!("type A = {}", s.repeat(100_000));
+            read(&deep, &mut Vec::new());
+        }
+        read(&"namespace a { ".repeat(100_000), &mut Vec::new());
+        read(
+            &format!("type A = a{};", "[]".repeat(100_000)),
+            &mut Vec::new(),
+        );
+    }
+
+    #[test]
+    fn what_comes_after_something_odd_is_still_read() {
+        let mut scopes = Vec::new();
+        let src = "export class A {}\nexport ~~ odd ( [ ;\nexport class B { b: string }\n";
+        let (m, missed) = read(src, &mut scopes);
+        assert_eq!(missed.first(), Some(&2), "{missed:?}");
+        assert!(scopes[m].partial);
+        assert!(matches!(&*scopes[m].decls["A"][0], Decl::Class { .. }));
     }
 }

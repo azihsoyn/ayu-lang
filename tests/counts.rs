@@ -306,3 +306,67 @@ pub fn main() with Stdio {
         "{said}"
     );
 }
+
+/// A function that reads the parts of a shared value adds a reference to
+/// each, since the value keeps them too. Those are of the line that shared
+/// the value at the top: here `let u = walk(t)`, which reads `t` after, and
+/// not `walk`'s own line, which only read `t.left` out of what it was given.
+#[test]
+fn a_part_of_a_shared_value_is_counted_for_the_line_that_kept_the_whole() {
+    let p = Program::new(
+        "through",
+        r#"struct Leaf {
+  n: Int
+  name: String
+}
+
+struct Node {
+  left: Leaf
+  right: Leaf
+  tag: Int
+}
+
+fn bump(l: Leaf) -> Leaf = Leaf { n: l.n + 1, name: l.name }
+
+fn walk(t: Node) -> Node = Node { left: bump(t.left), right: bump(t.right), tag: t.tag }
+
+fn both(t: Node) -> Int {
+  let u = walk(t)
+  u.left.n + t.tag
+}
+
+fn alone(t: Node) -> Int = walk(t).right.n
+
+pub fn main() with Stdio {
+  var total = 0
+  for i in 0..1000 {
+    total = total + both(Node { left: Leaf { n: i, name: "l${i}" }, right: Leaf { n: i, name: "r${i}" }, tag: 1 })
+    total = total + alone(Node { left: Leaf { n: i, name: "a${i}" }, right: Leaf { n: i, name: "b${i}" }, tag: 2 })
+  }
+  print("${total}")
+}
+"#,
+    );
+    let out = p.run(&["--counts"], None);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "1002000\n");
+    let (_, kept) = said
+        .split_once("the shared ones, by the line that last added a reference to the old value:")
+        .expect(&said);
+    let rows: Vec<String> = kept
+        .lines()
+        .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        rows[1..],
+        [
+            // The two leaves of each tree `both` keeps, and the tree.
+            "2,000 main.ayu:12,",
+            "2,000 main.ayu:17",
+            "1,000 main.ayu:14,",
+            "1,000 main.ayu:17"
+        ],
+        "{said}"
+    );
+}

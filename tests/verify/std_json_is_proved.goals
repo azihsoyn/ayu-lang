@@ -425,6 +425,7 @@ proved: 'at' requires 0 <= index < len() (std/json:value_at)
 proved: 'at' requires 0 <= index < len() (std/json:value_at)
 proved: 'at' requires 0 <= index < len() (std/json:value_at)
 proved: 'at' requires 0 <= index < len() (std/json:value_at)
+proved: 'at' requires 0 <= index < len() (std/json:value_at)
 proved: 'std/base64:encoded' requires 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127 (std/base64.encode)
 proved: 'std/base64:encoded' requires 0 <= c62 && c62 <= 127 && 0 <= c63 && c63 <= 127 (std/base64.encode_url)
 proved: ensures 0 <= result && result <= 127 (std/base64:digit)
@@ -487,4 +488,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 663 operation(s) do not overflow
+proved: 666 operation(s) do not overflow

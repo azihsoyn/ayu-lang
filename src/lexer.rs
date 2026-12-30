@@ -1156,7 +1156,16 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 i += 1;
             }
             let word = &src[start..i];
-            if let Some(message) = mixed_case(word) {
+            // `c.toString()`, `{ xAxisKey: ... }`: JavaScript's names, as it has
+            // them.
+            let of_js = |out: &[Token]| {
+                let member = matches!(out.last(), Some(t) if t.tok == Tok::Dot);
+                (member || src[i..].trim_start_matches([' ', '\t']).starts_with(':'))
+                    && imports_js(out)
+            };
+            if let Some(message) = mixed_case(word)
+                && !of_js(&out)
+            {
                 return Err(CompileError::new(span, message));
             }
             col += i - start;
@@ -1396,9 +1405,18 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
     Ok(out)
 }
 
+/// Whether the file has JavaScript's values, as its imports say, which are
+/// before anything else in it.
+fn imports_js(tokens: &[Token]) -> bool {
+    tokens.windows(2).any(|t| {
+        matches!(&t[0].tok, Tok::Lower(w) if w == "import")
+            && matches!(&t[1].tok, Tok::Str(p) if p == crate::js::PACKAGE || crate::js::is_file(p))
+    })
+}
+
 /// Why `word` is not a name: the case of its first letter is the kind of
 /// name (SPEC §3), and the rest follows it. `None` for a good one.
-fn mixed_case(word: &str) -> Option<String> {
+pub(crate) fn mixed_case(word: &str) -> Option<String> {
     let first = word.as_bytes()[0];
     if first.is_ascii_uppercase() {
         word.contains('_').then(|| {

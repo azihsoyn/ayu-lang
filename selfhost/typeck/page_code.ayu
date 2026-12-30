@@ -1115,7 +1115,10 @@ fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
   let holder = if el.tag == "" { p.parent } else { under(p.at, el.site) }
   var out: Array[parser.Expr] = []
   for a in el.attrs {
-    out = out.push(q("browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"${el.site}\"))", [a, renewed(g, a), p.at]))
+    let changes = q("browser.g_prop_patch(ayu_hole(0), ayu_hole(1), browser.g_join(ayu_hole(2), \"${el.site}\"))", [a, renewed(g, a), p.at])
+    // (The JSON of what a library is given, which may be long, is written only
+    // when that has changed.)
+    out = out.push(if is_js_reads(a) { q("if !(ayu_hole(0)) {\nayu_hole(1)\n}", [same_in(g, paths_of(g, a, no_names(), no_paths()), s), changes]) } else { changes })
   }
   match el.kids {
     KSome(kids) => {

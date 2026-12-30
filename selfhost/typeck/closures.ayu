@@ -461,7 +461,8 @@ fn lambda(fx: Fx, st: St, params: List[parser.LambdaParam], ret: Option[parser.T
     inner = after
   }
   let inside = Fx { g: fx.g, sig: fx.sig, ret: rty, rets: Cons(fx.ret, fx.rets), taken: fx.taken, within: Some(Within { allowed: allowed, written: header.is_some() }), in_contract: false, outside: None, origins: None, prelude_from: fx.prelude_from, in_prelude: fx.in_prelude, instance: fx.instance, mock_real: fx.mock_real }
-  let (checked, b) = expr(inside, inner, body)?
+  let (checked, made) = expr(inside, inner, body)?
+  let b = js_let_go(inside, checked, made, rty)
   let done = sends_checked(inside, expect(inside, checked, rty, b, body.span)?, rty)?
   let needs = match allowed {
     Some(e) => e,

@@ -632,7 +632,9 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
           i = i + 1
         }
         let word = src.substring(start, i)
-        if if is_upper(c) { underscore } else { upper } {
+        // `c.toString()`, `{ xAxisKey: ... }`: JavaScript's names, as it has
+        // them.
+        if if is_upper(c) { underscore } else { upper } && !of_js(out, b, i) {
           match mixed_case(word) {
             Some(message) => return fail(line, col, message),
             None => {},
@@ -1446,9 +1448,40 @@ test "errors" {
   assert_eq(message("a # b"), "1:3: unexpected character '#'")
 }
 
+// Whether the word that ends at `i`, after the tokens `out`, is a member's name
+// or a field's in a file that has JavaScript's values.
+fn of_js(out: Array[Token], b: Bytes, i: Int) -> Bool {
+  let member = out.len() > 0 && match out.at(out.len() - 1).tok {
+    Punct(".") => true,
+    _ => false,
+  }
+  var k = i
+  while at(b, k) == code(' ') || at(b, k) == code('\t') {
+    k = k + 1
+  }
+  (member || at(b, k) == code(':')) && imports_js(out)
+}
+
+// Whether the file has JavaScript's values, as its imports say, which are
+// before anything else in it.
+fn imports_js(tokens: Array[Token]) -> Bool {
+  var k = 0
+  while k + 1 < tokens.len() {
+    match (tokens.at(k).tok, tokens.at(k + 1).tok) {
+      (Lower("import"), Text(p)) if p == "std/js" || is_js_file(p) => return true,
+      _ => {},
+    }
+    k = k + 1
+  }
+  false
+}
+
+// Whether an import's path, as written, is of a JavaScript file.
+pub fn is_js_file(path: String) -> Bool = path.ends_with(".js") || path.ends_with(".mjs")
+
 // Why `word` is not a name: the case of its first letter is the kind of
 // name (SPEC §3), and the rest follows it. `None` for a good one.
-fn mixed_case(word: String) -> Option[String] {
+pub fn mixed_case(word: String) -> Option[String] {
   let b = word.to_bytes()
   if is_upper(b.at(0)) {
     if word.contains("_") && !b.fold(false, fn(seen: Bool, c: Int) -> Bool { seen || is_lower(c) }) {

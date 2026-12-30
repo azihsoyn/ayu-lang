@@ -1,0 +1,87 @@
+import "./vendor/pins.js"
+import "std/browser"
+import "std/html"
+import "std/js"
+import "std/json"
+
+struct Pin derives Json, Eq { name: String, at: Int }
+
+struct Board derives With { pins: Array[Pin], at: Int, n: Int, said: String }
+
+impl Board {
+  fn view(self) -> html.Html[Board] =
+    <section>
+      <div ayu:mount=${open} ayu:update=${move} ayu:unmount=${close}></div>
+      <p>${said} ${n}</p>
+      <button id="n" onclick=${with(n: n + 1)}>n</button>
+      <button id="at" onclick=${with(at: at + 1)}>at</button>
+      <button id="fail" onclick=${with(at: -1)}>fail</button>
+    </section>
+
+  fn open(self, element: js.Value) -> js.Value with Dom {
+    let options = js.of({ type: "board", for: [1, 2], "data-x": {}, pins: self.pins, onPress: Board.pressed })
+    pins.Board.new(element, options)
+  }
+
+  // Reads `at`, in a function of its own.
+  fn move(self, board: js.Value) with Dom {
+    if self.at < 0 {
+      board.noSuchFunction()
+    }
+    if self.at < 0 {
+      board.notCalledAfterIt()
+    } else {
+      board.moveTo([self.place()]).moveTo({ at: self.at })
+    }
+  }
+
+  fn place(self) -> Int = self.at * 10
+
+  fn close(self, board: js.Value) with Dom {
+    pins.log.push("close ${self.n}")
+    board.remove()
+  }
+
+  fn pressed(self, what: js.Value, more: js.Value) -> Board with Dom {
+    let said = [
+      show(what.index.to_int())
+      show(what.half.to_int())
+      if what.half.to_float() == Some(0.5) { "half" } else { "-" }
+      if what.isOn.to_bool() == Some(true) { "on" } else { "-" }
+      what.name.to_text().unwrap_or("-")
+      what.none.further.still.to_text().unwrap_or("nothing")
+      show(more.to_int())
+    ]
+    self.with(said: said.join(" "), n: self.n + 1)
+  }
+}
+
+fn show(n: Option[Int]) -> String = match n {
+  Some(i) => "${i}"
+  None => "-"
+}
+
+struct Page derives With { open: Bool, board: Board }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main><button id="open" onclick=${with(open: !open)}>open</button>$if open { <Board ${board} /> }</main>
+}
+
+fn first() -> Page = Page { open: true, board: Board { pins: [Pin { name: "a", at: 1 }], at: 0, n: 0, said: "-" } }
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _) { p })
+
+test "a function that JavaScript calls is called by a test" with Dom {
+  let page = browser.trial(first(), Page.view, fn(p, _) { p }, "/")
+  let what = js.of({ index: 3, half: 0.5, isOn: true, name: "q" })
+  let now = page.act(fn(p) { p.with(board: p.board.pressed(what, js.of([4, 5]).at(-1))) })
+  assert_eq(now.value().board.said, "3 - half on q nothing 5")
+}
+
+test "the page's own buttons work, and the board is not made" with Dom {
+  let page = browser.trial(first(), Page.view, fn(p, _) { p }, "/")
+  assert(page.click("n").text().contains("- 1"))
+  assert(!page.html().contains("ayu:"))
+  assert(!page.html().contains("pins"))
+}

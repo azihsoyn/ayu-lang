@@ -73,7 +73,16 @@ fn a_module_without_names_is_the_same_otherwise() {
 fn a_page_has_no_script_or_style_written_in_it() {
     let wasm = ayu::compile("pub fn main() -> Int = 1 + 2\n").unwrap();
     let dir = std::env::temp_dir().join(format!("ayu-web-csp-{}", std::process::id()));
-    ayu::web::write(&dir, "sum", &wasm, false, &ayu::web::Site::default(), "").unwrap();
+    ayu::web::write(
+        &dir,
+        "sum",
+        &wasm,
+        false,
+        &ayu::web::Site::default(),
+        "",
+        &Default::default(),
+    )
+    .unwrap();
     let page = std::fs::read_to_string(dir.join("index.html")).unwrap();
     assert!(
         !page.contains("<style") && !page.contains(" style=") && !page.contains(" on"),

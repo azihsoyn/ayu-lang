@@ -103,7 +103,7 @@ enum Given {
 
 // The events of std/html that are not `On(name, message)`, and what each is
 // heard as.
-fn event_kinds() -> Array[(String, String)] = [("std/html.OnInput", "input"), ("std/html.on_typed", "input"), ("std/html.OnCheck", "change"), ("std/html.OnFile", "change:files"), ("std/html.on_keydown", "keydown"), ("std/html.on_form", "submit")]
+fn event_kinds() -> Array[(String, String)] = [("std/html.OnInput", "input"), ("std/html.on_typed", "input"), ("std/js.drawn", "ayu:heard"), ("std/html.OnCheck", "change"), ("std/html.OnFile", "change:files"), ("std/html.on_keydown", "keydown"), ("std/html.on_form", "submit")]
 
 fn with_sites(g: Gen, sites: Int, depth: Int, choices: Int) -> Gen = Gen {
   pages: g.pages,

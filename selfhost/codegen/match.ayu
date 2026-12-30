@@ -248,11 +248,20 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
     typeck.QCtor(tag, Cons((typeck.QBind(_), _), Nil)) => owned && arm.guard.is_none() && held_high(cx.w.drops.words, t, tag).is_some(),
     _ => false,
   }
+  // An arm that binds the whole owned value to a name (`x =>`, and `for x
+  // in xs`) moves it there: a reference more, with the value held to the end
+  // of the `match`, would keep it shared through the arm, and nothing in it
+  // could reuse its memory.
+  let whole = match arm.pat {
+    typeck.QBind(l) => owned && arm.guard.is_none() && arm.restore.is_none() && ir.managed(t) && has_value(t) && cx.owners.at(l) && !perceus.names(arm.body, i),
+    _ => false,
+  }
   let size = perceus.reuse_size(cx.w.drops.words, arm, t)
   let token = if size.is_some() { reuse } else { None }
   let bound = match apart {
     Some((tag, fields)) => let_go(cx, bind_moving(cx, restored, t, tag, fields, i), i, tag, fields, token),
     None => match arm.pat {
+      typeck.QBind(l) if whole => put(cx, empty(cx, put(cx, release_local(cx, fetch(cx, restored, i), l), l), t), i),
       typeck.QCtor(tag, fields) if moved => put(cx, empty(cx, bind_moving(cx, restored, t, tag, fields, i), t), i),
       p => bind(cx, restored, p, i, Nil, t),
     },

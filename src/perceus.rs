@@ -24,7 +24,7 @@
 //! arm (see `Ctx::release_scrutinee`).
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::typeck::StrOp;
 
@@ -537,6 +537,9 @@ pub fn borrow(prog: &mut TProgram) {
         .collect();
     // The parameters each function changes in place when it is given the
     // only reference: found with what is borrowed, as one decides the other.
+    // The counted loops over arrays: where a loop's element must be owned,
+    // so is its array.
+    let loops: Vec<Vec<(u32, u32, Option<u32>)>> = prog.funcs.iter().map(loop_reads).collect();
     let mut updates: Vec<Vec<bool>> = prog
         .funcs
         .iter()
@@ -557,6 +560,25 @@ pub fn borrow(prog: &mut TProgram) {
             };
             for e in contracts_and_body(&prog.funcs[fi]) {
                 demote(e, &mut mine, &cx);
+            }
+            for &(at, a, from) in &loops[fi] {
+                // The element, or a part of it a pattern takes out, owned.
+                let f = &prog.funcs[fi];
+                let ty = |l: usize| match l.checked_sub(f.params.len()) {
+                    Some(k) => f.locals[k],
+                    None => f.params[l],
+                };
+                let owned = (0..mine.len()).any(|l| {
+                    (l == at as usize || part_of[fi][l] == Some(at))
+                        && !mine[l]
+                        && managed(types, ty(l))
+                });
+                if owned {
+                    mine[a as usize] = false;
+                    if let Some(p) = from {
+                        mine[p as usize] = false;
+                    }
+                }
             }
             let now = cx.updated_params.into_inner();
             if mine != borrowed[fi] {
@@ -587,7 +609,7 @@ pub fn borrow(prog: &mut TProgram) {
         .zip(&borrowed)
         .map(|(f, b)| b[..f.params.len()].to_vec())
         .collect();
-    for (f, b) in prog.funcs.iter_mut().zip(borrowed) {
+    for ((f, b), loops) in prog.funcs.iter_mut().zip(borrowed).zip(&loops) {
         let mut locals = std::mem::take(&mut f.locals);
         let first = f.params.len() as u32;
         let mut new_local = |ty| {
@@ -613,8 +635,115 @@ pub fn borrow(prog: &mut TProgram) {
         for t in lent {
             b[t as usize] = true;
         }
+        take_in_loops(&mut f.body, &b, loops);
         f.borrowed = if b.contains(&true) { b } else { Vec::new() };
     }
+}
+
+/// The counted loops over an array in `body`, as the type checker writes
+/// `for x in xs`: `while i < end { at = a.?get(i); i = i + 1; match at {
+/// ... } }`, with `a` read by its length and that read only, and `i` set
+/// by its start and that step only, so each element is read once. For
+/// each: `at`, `a`, and the variable `a` was read from (`?for = xs`), if
+/// any.
+///
+/// Where the element, or a part of it a pattern takes out, must be owned
+/// (it goes to a function that builds in its memory, say), so is the array
+/// (see `borrow`), and the element is taken out of it ([`take_in_loops`])
+/// rather than given a reference more. Where it is only looked at, the
+/// array stays borrowed, and is read as before.
+fn loop_reads(f: &crate::typeck::TFunc) -> Vec<(u32, u32, Option<u32>)> {
+    let body = &f.body;
+    let (mut reads, mut sets, mut lens) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let mut from = HashMap::new();
+    each(body, &mut |e| match &e.kind {
+        TExprKind::Local(x) | TExprKind::Move(x) => *reads.entry(*x).or_insert(0) += 1,
+        TExprKind::SetLocal(x, v) => {
+            *sets.entry(*x).or_insert(0) += 1;
+            if let TExprKind::Local(p) | TExprKind::Move(p) = v.kind {
+                from.insert(*x, p);
+            }
+        }
+        TExprKind::ArrayOp(ArrayOp::Len, xs, _) => {
+            if let TExprKind::Local(x) = xs[0].kind {
+                *lens.entry(x).or_insert(0) += 1;
+            }
+        }
+        _ => {}
+    });
+    let mut out = Vec::new();
+    for e in contracts_and_body(f) {
+        each(e, &mut |e| {
+            if let Some((at, a, i)) = loop_read(e)
+                && reads.get(&a) == Some(&2)
+                && lens.get(&a) == Some(&1)
+                && sets.get(&a) == Some(&1)
+                && sets.get(&i) == Some(&2)
+            {
+                out.push((at, a, from.get(&a).copied()));
+            }
+        });
+    }
+    out
+}
+
+/// `while _ { at = a.?get(i); i = i + 1; ... }`: `at`, `a` and `i`.
+fn loop_read(e: &TExpr) -> Option<(u32, u32, u32)> {
+    let TExprKind::While(_, round) = &e.kind else {
+        return None;
+    };
+    let TExprKind::Block(stmts, _) = &round.kind else {
+        return None;
+    };
+    let [read, step, ..] = stmts.as_slice() else {
+        return None;
+    };
+    let TExprKind::SetLocal(at, v) = &read.kind else {
+        return None;
+    };
+    let TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) = &v.kind else {
+        return None;
+    };
+    let (TExprKind::Local(a), TExprKind::Local(i)) = (&xs[0].kind, &xs[1].kind) else {
+        return None;
+    };
+    let TExprKind::SetLocal(j, next) = &step.kind else {
+        return None;
+    };
+    let TExprKind::Binary(crate::ast::BinOp::Add, l, r) = &next.kind else {
+        return None;
+    };
+    (j == i
+        && matches!(l.kind, TExprKind::Local(x) if x == *i)
+        && matches!(r.kind, TExprKind::Int(1)))
+    .then_some((*at, *a, *i))
+}
+
+/// Takes the elements out of the arrays of the loops [`loop_reads`] found
+/// (before hoisting: `walk` looks for each loop's shape again) that the
+/// function holds, not borrowed (`ArrayOp::Take`, which still reads an
+/// element as `?get` does when the array has another reference).
+fn take_in_loops(body: &mut TExpr, borrowed: &[bool], loops: &[(u32, u32, Option<u32>)]) {
+    let mine: HashSet<u32> = loops
+        .iter()
+        .map(|&(_, a, _)| a)
+        .filter(|a| borrowed.get(*a as usize) != Some(&true))
+        .collect();
+    if mine.is_empty() {
+        return;
+    }
+    fn walk(e: &mut TExpr, mine: &HashSet<u32>) {
+        if loop_read(e).is_some_and(|(_, a, _)| mine.contains(&a))
+            && let TExprKind::While(_, round) = &mut e.kind
+            && let TExprKind::Block(stmts, _) = &mut round.kind
+            && let TExprKind::SetLocal(_, v) = &mut stmts[0].kind
+            && let TExprKind::ArrayOp(op, _, _) = &mut v.kind
+        {
+            *op = ArrayOp::Take;
+        }
+        for_each_child(e, &mut |c| walk(c, mine));
+    }
+    walk(body, &mine);
 }
 
 /// The parameters whose memory a struct the function ends in, or a

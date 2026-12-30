@@ -15514,7 +15514,33 @@ impl Ctx<'_> {
                 }
                 _ => None,
             };
+            // An arm that binds the whole owned scrutinee to a name (`x =>`,
+            // and `for x in xs`) moves it there: a reference more, with the
+            // scrutinee holding its own to the end of the `match`, would
+            // keep the value shared through the arm, and nothing in it
+            // could reuse its memory.
+            let whole = match &arm.pat {
+                TPat::Bind(l)
+                    if owned_here
+                        && arm.guard.is_none()
+                        && arm.restore.is_none()
+                        && self.managed(scrut.ty)
+                        && self.vt(scrut.ty).is_some()
+                        && self.owners.get(*l as usize) == Some(&true)
+                        && !crate::perceus::names(&arm.body, *local) =>
+                {
+                    Some(*l)
+                }
+                _ => None,
+            };
             match special {
+                _ if let Some(l) = whole => {
+                    s.local_get(self.local(*local));
+                    self.release_local(s, l);
+                    s.local_set(self.local(l));
+                    self.empty(s, scrut.ty);
+                    s.local_set(self.local(*local));
+                }
                 _ if let Some((step, fields)) = moved => {
                     self.bind_moving(s, step, fields, *local);
                     self.empty(s, scrut.ty);

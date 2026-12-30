@@ -2020,7 +2020,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &[Types::INT, Types::BOOL],
                 Types::BOOL,
             ));
-            codes.function(&array_alloc_function(alloc_index));
+            codes.function(&array_alloc_function(
+                alloc_index,
+                !threaded && bench.is_none() && !options.counted,
+            ));
             let own = add_type(
                 &mut types,
                 &[Types::BOOL, Types::BOOL, Types::BOOL, Types::BOOL],
@@ -2903,7 +2906,7 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
     let rest = [
         ("ayu.free", free),
         ("ayu.dup", dup_function(threads)),
-        ("ayu.array_alloc", array_alloc_function(ALLOC)),
+        ("ayu.array_alloc", array_alloc_function(ALLOC, !threads)),
         (
             "ayu.array_own",
             array_own_function(&rc, threads, None, None),
@@ -4391,6 +4394,53 @@ fn unlock(s: &mut InstructionSink<'_>) {
     s.end();
 }
 
+/// Initializes a newly allocated cell. Both locals are Wasm i32s.
+fn init_cell(s: &mut InstructionSink<'_>, object: u32, size: u32) {
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(size)
+        .i32_store(mem(HDR_SIZE, 2));
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_const(1)
+        .i32_store(mem(HDR_RC, 2));
+}
+
+/// If the current page has room, take its next unused cell and run
+/// `found` with its address on the stack. The free list was empty.
+fn take_unused(
+    s: &mut InstructionSink<'_>,
+    page: u32,
+    size: u32,
+    object: u32,
+    found: impl FnOnce(&mut InstructionSink<'_>),
+) {
+    s.local_get(page)
+        .i32_load(mem(PAGE_UNUSED, 2))
+        .i32_const(HEADER as i32)
+        .i32_add()
+        .local_tee(object)
+        .local_get(size)
+        .i32_add()
+        .local_get(page)
+        .i32_const(PAGE)
+        .i32_add()
+        .i32_le_u();
+    s.if_(BlockType::Empty);
+    s.local_get(page)
+        .local_get(object)
+        .local_get(size)
+        .i32_add()
+        .i32_store(mem(PAGE_UNUSED, 2));
+
+    init_cell(s, object, size);
+    s.local_get(object);
+    found(s);
+    s.end();
+}
+
 /// `ayu.alloc(size)`: rounds `size` up to 8 bytes and gives an object of
 /// that size with count 1: a freed one if there is one, or new memory. A
 /// small object comes from a page of its size (see [`PAGES`]); a larger one
@@ -4430,19 +4480,6 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
             .i32_const(FREE_LISTS as i32)
             .i32_add();
     };
-    // Writes the header of the object in `object`.
-    let header = |s: &mut InstructionSink<'_>| {
-        s.local_get(object)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .local_get(size)
-            .i32_store(mem(HDR_SIZE, 2));
-        s.local_get(object)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .i32_const(1)
-            .i32_store(mem(HDR_RC, 2));
-    };
     s.local_get(size).i32_const(PAGED_MAX).i32_le_u();
     s.if_(BlockType::Empty);
     {
@@ -4450,27 +4487,9 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
         s.local_tee(cell).i32_load(current).local_tee(page);
         s.if_(BlockType::Empty);
         {
-            // The never-used part of the current page, if the object fits.
-            s.local_get(page)
-                .i32_load(mem(PAGE_UNUSED, 2))
-                .i32_const(HEADER as i32)
-                .i32_add()
-                .local_tee(object)
-                .local_get(size)
-                .i32_add()
-                .local_get(page)
-                .i32_const(PAGE)
-                .i32_add()
-                .i32_le_u();
-            s.if_(BlockType::Empty);
-            s.local_get(page)
-                .local_get(object)
-                .local_get(size)
-                .i32_add()
-                .i32_store(mem(PAGE_UNUSED, 2));
-            header(&mut s);
-            s.local_get(object).return_();
-            s.end();
+            take_unused(&mut s, page, size, object, |s| {
+                s.return_();
+            });
             // It is used up, and no longer the current one.
             s.local_get(page)
                 .i32_const(0)
@@ -4573,7 +4592,7 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
             .i32_store(mem(PAGE_UNUSED, 2));
     }
     s.end();
-    header(&mut s);
+    init_cell(&mut s, object, size);
     s.local_get(object);
     s.end();
     f
@@ -6946,9 +6965,10 @@ fn bytes_json_places_function() -> Function {
 /// `ayu.array_alloc(capacity: i64, shift: i32) -> array`: an empty array
 /// with `1 << shift` bytes a slot. A negative
 /// capacity is 0; one beyond [`ARR_MAX`] traps.
-fn array_alloc_function(alloc_index: u32) -> Function {
+fn array_alloc_function(alloc_index: u32, pages: bool) -> Function {
     let ([capacity, shift], mut l) = Locals::params();
     let array = l.i32();
+    let [size, slot, page] = [(); 3].map(|_| l.i32());
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(capacity)
@@ -6969,11 +6989,37 @@ fn array_alloc_function(alloc_index: u32) -> Function {
         .local_get(shift)
         .i32_shl()
         .i32_const(ARR_SLOTS as i32)
-        .i32_add()
-        .call(alloc_index)
-        .local_tee(array)
-        .i32_const(0)
-        .i32_store(mem(ARR_LEN, 2));
+        .i32_add();
+    if pages {
+        // Every array includes ARR_SLOTS bytes, so rounding up gives at least
+        // one size class. Leave reuse and page changes to the allocator.
+        s.i32_const(7)
+            .i32_add()
+            .i32_const(-8)
+            .i32_and()
+            .local_set(size);
+        s.block(BlockType::Result(ValType::I32))
+            .block(BlockType::Empty);
+        s.local_get(size).i32_const(PAGED_MAX).i32_gt_u().br_if(0);
+        s.local_get(size)
+            .i32_const(1)
+            .i32_shr_u()
+            .local_tee(slot)
+            .i32_load(mem(FREE_LISTS, 2))
+            .br_if(0);
+        s.local_get(slot)
+            .i32_load(mem(PAGES, 2))
+            .local_tee(page)
+            .i32_eqz()
+            .br_if(0);
+        take_unused(&mut s, page, size, array, |s| {
+            s.br(2);
+        });
+        s.end().local_get(size).call(alloc_index).end();
+    } else {
+        s.call(alloc_index);
+    }
+    s.local_tee(array).i32_const(0).i32_store(mem(ARR_LEN, 2));
     s.local_get(array)
         .local_get(capacity)
         .i32_wrap_i64()

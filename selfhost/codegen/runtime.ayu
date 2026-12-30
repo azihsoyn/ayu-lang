@@ -259,6 +259,24 @@ fn pop_free_list(before: wasm.Code, size: Int, object: Int, cell: Int) -> wasm.C
   s
 }
 
+fn init_cell(before: wasm.Code, object: Int, size: Int) -> wasm.Code {
+  var s = before
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(size).i32_store(hdr_size)
+  s.local_get(object).i32_const(header_bytes).i32_sub().i32_const(1).i32_store(hdr_rc)
+}
+
+// Take the next unused cell when it fits. The caller returns or branches
+// with the cell's address.
+fn take_unused(before: wasm.Code, page: Int, size: Int, object: Int, found: fn(wasm.Code) -> wasm.Code) -> wasm.Code {
+  var s = before
+  // The never-used part of the current page, if the object fits.
+  s = s.local_get(page).i32_load(page_unused).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().local_get(page).i32_const(page_bytes).i32_add().i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(page).local_get(object).local_get(size).i32_add().i32_store(page_unused)
+  s = init_cell(s, object, size)
+  found(s.local_get(object)).end()
+}
+
 // `ayu.alloc(size)`: rounds `size` up to 8 bytes and gives an object of
 // that size with count 1: a freed one if there is one, or new memory. A
 // small object comes from a page of its size (see `pages_at`); a larger one
@@ -278,25 +296,12 @@ fn alloc_function(counts: Option[Int]) -> (wasm.Code, Array[Int]) {
   // Pushes the size's cell, which its page and its stack of pages are at
   // fixed distances from.
   let slot = fn(before: wasm.Code) -> wasm.Code { before.local_get(size).i32_const(1).i32_shr_u().i32_const(free_lists).i32_add() }
-  // Writes the header of the object in `object`.
-  let header = fn(before: wasm.Code) -> wasm.Code {
-    var s = before
-    s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(size).i32_store(hdr_size)
-    s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_const(1).i32_store(hdr_rc)
-    s
-  }
   s = s.local_get(size).i32_const(paged_max).i32_le_u()
   s = s.if_(wasm.NoValue)
   s = slot(s)
   s = s.local_tee(cell).i32_load(current).local_tee(page)
   s = s.if_(wasm.NoValue)
-  // The never-used part of the current page, if the object fits.
-  s = s.local_get(page).i32_load(page_unused).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().local_get(page).i32_const(page_bytes).i32_add().i32_le_u()
-  s = s.if_(wasm.NoValue)
-  s = s.local_get(page).local_get(object).local_get(size).i32_add().i32_store(page_unused)
-  s = header(s)
-  s = s.local_get(object).return_()
-  s = s.end()
+  s = take_unused(s, page, size, object, fn(code: wasm.Code) -> wasm.Code { code.return_() })
   // It is used up, and no longer the current one.
   s = s.local_get(page).i32_const(0).i32_store(page_target)
   s = s.end()
@@ -342,7 +347,7 @@ fn alloc_function(counts: Option[Int]) -> (wasm.Code, Array[Int]) {
   s = s.local_get(page).local_get(cell).i32_store(page_target)
   s = s.local_get(page).local_get(object).local_get(size).i32_add().i32_store(page_unused)
   s = s.end()
-  s = header(s)
+  s = init_cell(s, object, size)
   s = s.local_get(object)
   s = s.end()
   (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
@@ -452,17 +457,32 @@ fn dup_function(atomic: Bool) -> (wasm.Code, Array[Int]) {
 // `ayu.array_alloc(capacity: i64, shift: i32) -> array`: an empty array
 // with `1 << shift` bytes a slot. A negative
 // capacity is 0; one beyond `arr_max` traps.
-fn array_alloc_function(alloc_index: Int) -> (wasm.Code, Array[Int]) {
+fn array_alloc_function(alloc_index: Int, pages: Bool) -> (wasm.Code, Array[Int]) {
   let capacity = 0
   let shift = 1
   let array = 2
+  let size = 3
+  let slot = 4
+  let page = 5
   var s = wasm.no_code()
   s = s.local_get(capacity).i64_const(0).i64_lt_s().if_(wasm.NoValue).i64_const(0).local_set(capacity).end()
   s = s.local_get(capacity).i64_const(arr_max).i64_gt_s().if_(wasm.NoValue).unreachable().end()
-  s = s.local_get(capacity).i32_wrap_i64().local_get(shift).i32_shl().i32_const(arr_slots).i32_add().call(alloc_index).local_tee(array).i32_const(0).i32_store(arr_len)
+  s = s.local_get(capacity).i32_wrap_i64().local_get(shift).i32_shl().i32_const(arr_slots).i32_add()
+  if pages {
+    s = s.i32_const(7).i32_add().i32_const(-8).i32_and().local_set(size)
+    s = s.block(wasm.OneValue(wasm.type_i32())).block(wasm.NoValue)
+    s = s.local_get(size).i32_const(paged_max).i32_gt_u().br_if(0)
+    s = s.local_get(size).i32_const(1).i32_shr_u().local_tee(slot).i32_load(free_lists).br_if(0)
+    s = s.local_get(slot).i32_load(pages_at).local_tee(page).i32_eqz().br_if(0)
+    s = take_unused(s, page, size, array, fn(code: wasm.Code) -> wasm.Code { code.br(2) })
+    s = s.end().local_get(size).call(alloc_index).end()
+  } else {
+    s = s.call(alloc_index)
+  }
+  s = s.local_tee(array).i32_const(0).i32_store(arr_len)
   s = s.local_get(array).local_get(capacity).i32_wrap_i64().i32_store(arr_cap)
   s = s.local_get(array).end()
-  (s, [wasm.type_i32()])
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
 }
 
 // In `array_own_function`, for an array held alone that must grow (in
@@ -2765,7 +2785,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("int_len", [l], [i], int_len_function())
     helper("free", [i], [], free)
     helper("dup", [i], [i], dup_function(atomic))
-    helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc))
+    helper("array_alloc", [l, i], [i], array_alloc_function(at.alloc, !atomic && at.counts.is_none()))
     helper("array_own", [i, i, i, i], [i], array_own_function(at.array_alloc, at.free, at.dup, atomic, at.wipes, at.words, at.copied, at.counts))
     helper("bytes_scan", [i, l, l, l, l, l], [l], bytes_scan_function(false))
     helper("bytes_skip_space", [i, l], [l], bytes_skip_space_function())

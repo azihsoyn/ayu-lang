@@ -702,7 +702,8 @@ fn markup_content(
         Some(b'<') if rest.get(1) == Some(&b'/') => {
             let after = &at.src[at.i + 2..];
             let n = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                // (`</card.Card>`, a component of a package.)
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')))
                 .unwrap_or(after.len());
             let name = after[..n].to_string();
             let tail = &after[n..];

@@ -825,3 +825,72 @@ console.error(typed, every, dropped);
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The part of another package takes content as one of the program's own: its
+/// tag is closed by its whole name, and in its package it is written `Card`.
+#[test]
+fn a_part_of_a_package_takes_content() {
+    let dir = std::env::temp_dir().join(format!("ayu-content-package-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("my_ui")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"cards\"\nversion = \"0.1.0\"\nayu = \"0.1\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("my_ui/my_ui.ayu"),
+        r#"import "std/html"
+
+pub struct Card {}
+
+impl Card {
+  pub fn view(self, content: Array[html.Html[Card]]) -> html.Html[Card] = <section>${content}</section>
+}
+
+pub struct One {}
+
+impl One {
+  pub fn view(self, content: html.Html[One]) -> html.Html[One] = <b>${content}</b>
+}
+"#,
+    )
+    .unwrap();
+    let app = dir.join("main.ayu");
+    std::fs::write(
+        &app,
+        r#"import "my_ui"
+import "std/browser"
+import "std/html"
+
+struct Page derives With { n: Int, card: my_ui.Card, one: my_ui.One }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main><my_ui.Card ${card}><button onclick=${with(n: n + 1)}>Add</button>${n}</my_ui.Card><my_ui.One ${one}><i>${n}</i></my_ui.One></main>
+}
+
+fn first() -> Page = Page { n: 0, card: my_ui.Card {}, one: my_ui.One {} }
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _) { p })
+
+test "the page's own event, in the package's part" with Dom {
+  let page = browser.trial(first(), Page.view, fn(p, _) { p }, "/").click("Add")
+  assert_eq(page.html(), "<main><section><button>Add</button>1</section><b><i>1</i></b></main>")
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["test", app.to_str().unwrap()]);
+    assert!(ok && out.contains("1 passed"), "{out}{err}");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        app.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        dir.join("web").to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

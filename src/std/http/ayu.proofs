@@ -1,7 +1,7 @@
 # The checks of std/http that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "ecc4e1db2ba0625b"
+hash = "ad7f4b6b079b6a62"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -136,6 +136,7 @@ proved = [
   { fn = "std/http:Cors.allows", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/http:Cors.allows", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/http:Cors.allows", kind = "overflow", nth = 0, check = "-" },
+  { fn = "std/http:Problem.read_json_in", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/http:Request.client_ip", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/http:Request.client_ip", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/http:Request.client_ip", kind = "overflow", nth = 2, check = "-" },

@@ -369,7 +369,7 @@ fn published(dir: &Path, at: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
 /// `index.html` that runs `main` (with its `page.js` and `page.css`), and `dom.js`, which a browser never loads
 /// (see [`STAND_IN_DOM`]); and what the project says of its pages (`site`).
-/// `parts` is the CSS of its components ([`crate::styles::sheet`]), after the
+/// `sheets` is the CSS its program gives ([`crate::styles::sheets`]), around the
 /// project's own. With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
 /// runtime is without what such an app never asks for (see [`lean`]); one
@@ -382,12 +382,16 @@ pub fn write(
     wasm: &[u8],
     lean_app: bool,
     site: &Site,
-    parts: &str,
+    sheets: &crate::styles::Sheets,
     scripts: &crate::js::Scripts,
 ) -> Result<(), String> {
     // Read before anything is written: a page is written whole or not at all.
     let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
-    style.extend_from_slice(parts.as_bytes());
+    if !sheets.libraries.is_empty() {
+        let own = String::from_utf8_lossy(&style);
+        style = crate::styles::after(&sheets.libraries, &own).into_bytes();
+    }
+    style.extend_from_slice(sheets.parts.as_bytes());
     let mut files = site.files(dir, name)?;
     for (from, to) in &scripts.files {
         if to == "ayu.js" || to == "page.js" || to == "dom.js" {
@@ -396,6 +400,9 @@ pub fn write(
                 from.display()
             ));
         }
+        files.push((from.clone(), to.into()));
+    }
+    for (from, to) in &sheets.files {
         files.push((from.clone(), to.into()));
     }
     write_files(dir, name, wasm, lean_app, site, &style, &scripts.modules)

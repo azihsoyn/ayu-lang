@@ -19,6 +19,9 @@ use crate::error::{CompileError, Span};
 /// The attribute that says of which component an element is.
 pub const ATTR: &str = "data-part";
 
+/// What the import path of a style sheet starts with, once parsed.
+pub const FILE: &str = "css:";
+
 /// What `<style>...</style>` of a `style` becomes.
 const CSS: &str = "std/html.css";
 
@@ -458,29 +461,319 @@ pub fn beside(source: &Path) -> Option<PathBuf> {
     (!source.starts_with("<std>") && css.is_file()).then_some(css)
 }
 
-/// The CSS of the components of `input`, for its page: the files beside its
-/// Ayu files but `own` (the project's style sheet), then the `style`s, those of
-/// a package before those of what imports it.
-pub fn sheet(input: &Path, own: Option<&Path>) -> Result<String, String> {
+/// The CSS that a program puts on its page.
+#[derive(Debug, Default)]
+pub struct Sheets {
+    /// The style sheets it imports, which come before the project's own.
+    pub libraries: String,
+    /// Those of its components, which come after it.
+    pub parts: String,
+    /// The pictures and fonts of `libraries`: the file, and where the page
+    /// has it.
+    pub files: Vec<(PathBuf, String)>,
+    /// What `libraries` names and is not there: the style sheet, the line,
+    /// and the name.
+    pub missing: Vec<(String, usize, String)>,
+}
+
+/// The CSS of `input`, for its page: the style sheets it imports, in the order
+/// it does; and, of its components, the files beside its Ayu files but `own`
+/// (the project's style sheet), then the `style`s, those of a package before
+/// those of what imports it.
+pub fn sheets(input: &Path, own: Option<&Path>) -> Result<Sheets, String> {
     let mut files = Vec::new();
     let program = crate::package::load(input, &mut files)
         .map_err(|e| crate::package::describe(&files, &e))?;
-    let own = own.and_then(|p| std::fs::canonicalize(p).ok());
-    let mut out = String::new();
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    let own = own.and_then(real);
+    let dir = if input.is_dir() {
+        input
+    } else {
+        input.parent().unwrap_or(Path::new(""))
+    };
+    let root = crate::package::project_root(dir);
+    let mut out = Sheets::default();
+    let mut there: Vec<_> = own.into_iter().collect();
+    for import in &program.imports {
+        let Some(path) = import.path.strip_prefix(FILE) else {
+            continue;
+        };
+        let file = real(&crate::js::on_disk(&root, path));
+        // (The project's own sheet is where it is.)
+        if file.as_ref().is_some_and(|f| there.contains(f)) {
+            continue;
+        }
+        there.extend(file);
+        let css = library(&root, path, &mut Vec::new(), &mut out)?;
+        out.libraries += &format!("/* {path} */\n{}\n\n", css.trim());
+    }
     for css in files.iter().filter_map(|f| beside(f)) {
-        if own.is_some() && std::fs::canonicalize(&css).ok() == own {
+        if real(&css).is_some_and(|c| there.contains(&c)) {
             continue;
         }
         let wrong = |e: String| format!("{}: {e}", css.display());
         let text = std::fs::read_to_string(&css).map_err(|e| wrong(e.to_string()))?;
         checked(&text).map_err(wrong)?;
-        out += &format!("\n{}\n", text.trim_end());
+        out.parts += &format!("\n{}\n", text.trim_end());
     }
     for (of, text) in program.items.iter().filter_map(style_of) {
         let only = format!(":where([{ATTR}=\"{of}\"])");
-        out += &format!("\n/* {of} */\n{}\n", scoped(text, &only).trim());
+        out.parts += &format!("\n/* {of} */\n{}\n", scoped(text, &only).trim());
     }
     Ok(out)
+}
+
+/// The pictures and fonts that a page is given of a library's.
+const SHOWN: [&str; 13] = [
+    "avif", "cur", "eot", "gif", "ico", "jpeg", "jpg", "otf", "png", "svg", "ttf", "webp", "woff",
+];
+
+fn is_shown(name: &str) -> bool {
+    let end = name.rsplit_once('.').map_or("", |n| n.1);
+    let end = end.to_ascii_lowercase();
+    end == "woff2" || SHOWN.contains(&end.as_str())
+}
+
+/// The style sheet at `path` from `root` as `page.css` has it, which is in the
+/// page's directory: what it imports is in it, and an address from where it
+/// is, of a picture or a font, is one from there. `within` is those it is
+/// imported by.
+fn library(
+    root: &Path,
+    path: &str,
+    within: &mut Vec<String>,
+    out: &mut Sheets,
+) -> Result<String, String> {
+    if within.iter().any(|p| p == path) {
+        return Ok(String::new());
+    }
+    let wrong = |e: String| format!("{path}: {e}");
+    let text = std::fs::read_to_string(crate::js::on_disk(root, path))
+        .map_err(|e| wrong(e.to_string()))?;
+    let css = text.trim_start_matches('\u{feff}');
+    let dir = path.rsplit_once('/').map_or("", |d| d.0);
+    within.push(path.into());
+    let mut made = String::new();
+    let mut i = 0;
+    // (`@import` holds only before the first rule.)
+    let mut first = true;
+    while i < css.len() {
+        let rest = &css[i..];
+        let is = |w: &str| {
+            rest.get(..w.len())
+                .is_some_and(|r| r.eq_ignore_ascii_case(w))
+        };
+        first &= !rest.starts_with('{');
+        if first && (is("@import") || is("@charset")) {
+            let mut end = i;
+            while end < css.len() && !css[end..].starts_with(';') {
+                end = token_end(css, end);
+            }
+            if is("@import") {
+                let line = css[i + "@import".len()..end].trim();
+                made += &imported(root, dir, line, within, out).map_err(wrong)?;
+            }
+            i = (end + 1).min(css.len());
+            continue;
+        }
+        let word = css[..i].ends_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_');
+        if is("url(") && !word {
+            let (address, end) = address(css, i);
+            match placed(root, dir, &address) {
+                Placed::Elsewhere => made += &css[i..end],
+                Placed::Here { file, whole, more } => {
+                    let dir = whole.rsplit_once('/').map_or("", |d| d.0);
+                    if file.is_file() {
+                        shown_with(root, path, dir, &whole, out);
+                    } else {
+                        let line = css[..i].matches('\n').count() + 1;
+                        out.missing.push((path.into(), line, address));
+                    }
+                    let to = format!("{whole}{more}")
+                        .replace('\\', "\\\\")
+                        .replace('"', "\\\"");
+                    made += &format!("url(\"{to}\")");
+                }
+                Placed::Outside => {
+                    let line = css[..i].matches('\n').count() + 1;
+                    out.missing.push((path.into(), line, address));
+                    made += &css[i..end];
+                }
+            }
+            i = end;
+            continue;
+        }
+        let end = token_end(css, i).min(css.len());
+        made += &css[i..end];
+        i = end;
+    }
+    within.pop();
+    checked(&made).map_err(wrong)?;
+    Ok(made)
+}
+
+/// The files a page is given for `whole`, which the style sheet `sheet` names
+/// and which is in the directory `dir`: with those beside it where the
+/// directory is for them (`images/`), since the library's script may ask for
+/// others there (Leaflet does).
+fn shown_with(root: &Path, sheet: &str, dir: &str, whole: &str, out: &mut Sheets) {
+    let mut names = vec![whole.to_string()];
+    if !dir.is_empty() && !sheet.starts_with(&format!("{dir}/")) {
+        for e in std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if is_shown(&name) && e.path().is_file() {
+                names.push(format!("{dir}/{name}"));
+            }
+        }
+    }
+    names.sort();
+    for to in names {
+        if !out.files.iter().any(|f| f.1 == to) {
+            out.files.push((root.join(&to), to));
+        }
+    }
+}
+
+enum Placed {
+    /// A file from the root, and what follows it in the address (`?#iefix`).
+    Here {
+        file: PathBuf,
+        whole: String,
+        more: String,
+    },
+    /// Of another place, or no file: `https:`, `data:`, `/x`, `#x`.
+    Elsewhere,
+    /// Out of the project.
+    Outside,
+}
+
+/// Where the file is that a style sheet in the directory `dir` names.
+fn placed(root: &Path, dir: &str, address: &str) -> Placed {
+    let end = address.find(['?', '#']).unwrap_or(address.len());
+    let (path, more) = address.split_at(end);
+    if path.is_empty() || path.starts_with('/') || path.contains(':') {
+        return Placed::Elsewhere;
+    }
+    match crate::js::from_root(dir, path) {
+        Some(whole) => Placed::Here {
+            file: crate::js::on_disk(root, &whole),
+            whole,
+            more: more.into(),
+        },
+        None => Placed::Outside,
+    }
+}
+
+/// The address of the `url(` at `i` in `css`, and where what it is in ends.
+fn address(css: &str, i: usize) -> (String, usize) {
+    let from = i + 4;
+    let rest = &css[from..];
+    let start = from + (rest.len() - rest.trim_start().len());
+    let (inside, end) = if css[start..].starts_with(['"', '\'']) {
+        let close = token_end(css, start);
+        let end = css[close..].find(')').map_or(css.len(), |n| close + n + 1);
+        (css[start + 1..close.max(start + 2) - 1].to_string(), end)
+    } else {
+        let end = token_end(css, i);
+        let inside = css[start.min(end)..end].trim_end_matches(')');
+        (inside.trim().to_string(), end)
+    };
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in inside.chars() {
+        if !escaped && c == '\\' {
+            escaped = true;
+            continue;
+        }
+        escaped = false;
+        out.push(c);
+    }
+    (out, end)
+}
+
+/// What `@import` of `line` (`"./x.css" print`) gives, in a style sheet of the
+/// directory `dir`.
+fn imported(
+    root: &Path,
+    dir: &str,
+    line: &str,
+    within: &mut Vec<String>,
+    out: &mut Sheets,
+) -> Result<String, String> {
+    let (of, end) = if line.starts_with(['"', '\'']) {
+        let end = token_end(line, 0);
+        (line[1..end.max(2) - 1].to_string(), end)
+    } else if line
+        .get(..4)
+        .is_some_and(|u| u.eq_ignore_ascii_case("url("))
+    {
+        address(line, 0)
+    } else {
+        return Err(format!("`@import {line}` names no file"));
+    };
+    let when = line[end..].trim();
+    let Placed::Here { file, whole, .. } = placed(root, dir, &of) else {
+        return Err(format!(
+            "`@import` of {of:?}, which is no file of the project: put it beside this one"
+        ));
+    };
+    if !file.is_file() {
+        return Err(format!(
+            "`@import` of {of:?}, which is not there: no file {whole}"
+        ));
+    }
+    let word = |w: &str| {
+        when.get(..w.len())
+            .is_some_and(|r| r.eq_ignore_ascii_case(w))
+    };
+    if word("layer") || word("supports(") {
+        return Err(format!(
+            "`@import` of {of:?} with `{when}` is not read: only with nothing after it, or a media query"
+        ));
+    }
+    let css = library(root, &whole, within, out)?;
+    Ok(if when.is_empty() {
+        format!("{css}\n")
+    } else {
+        format!("@media {when} {{\n{css}\n}}\n")
+    })
+}
+
+/// `own`, the project's style sheet, with `libraries` before its rules: what
+/// holds only at the start of a style sheet (`@import`, `@charset`) stays
+/// there.
+pub fn after(libraries: &str, own: &str) -> String {
+    let mut start = 0;
+    let mut i = 0;
+    while i < own.len() {
+        let rest = &own[i..];
+        if rest.starts_with(|c: char| c.is_whitespace()) || rest.starts_with("/*") {
+            i = token_end(own, i);
+            continue;
+        }
+        let at = |w: &str| {
+            rest.get(..w.len())
+                .is_some_and(|r| r.eq_ignore_ascii_case(w))
+        };
+        if !at("@import") && !at("@charset") {
+            break;
+        }
+        while i < own.len() && !own[i..].starts_with(';') {
+            i = token_end(own, i);
+        }
+        i = (i + 1).min(own.len());
+        start = i;
+    }
+    let (first, rules) = own.split_at(start);
+    if first.is_empty() {
+        format!("{libraries}{rules}")
+    } else {
+        format!("{first}\n{libraries}{}", rules.trim_start())
+    }
 }
 
 #[cfg(test)]

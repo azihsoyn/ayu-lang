@@ -427,6 +427,16 @@ fn a_style_sheet_and_a_picture_are_the_pages() {
             get(entry, "/page/lib.js").filter(|a| a.contains(&format!("two = {n}")))
         });
     }
+    // A library's style sheet, imported and then changed.
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(dir.join("page/lib.css"), "i { color: pink }").unwrap();
+    std::fs::write(&page, format!("import \"./lib.css\"\n{text}")).unwrap();
+    for color in ["pink", "plum"] {
+        std::fs::write(dir.join("page/lib.css"), format!("i {{ color: {color} }}")).unwrap();
+        until("the library's style sheet", || {
+            get(entry, "/page.css").filter(|a| a.contains(color))
+        });
+    }
     // Its type definitions, which are wrong and then right.
     std::fs::write(dir.join("page/lib.d.ts"), "export const three: number;").unwrap();
     std::fs::write(dir.join("page/lib.js"), "export const two = 4;").unwrap();

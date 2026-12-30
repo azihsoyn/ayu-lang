@@ -243,3 +243,74 @@ fn many_names_a_type_does_not_have_take_linear_time() {
     let (a, b) = (work(&wasm, "many", 2000), work(&wasm, "many", 8000));
     assert!(b < a * 6, "2000 names: {a} instructions, 8000: {b}");
 }
+
+/// `json.read` refuses a name twice as `parse` does, where it passes over
+/// fields its type does not have: among a struct's own unknown fields, and
+/// inside a skipped object, read from text (by stage 1's places) and from
+/// bytes. Each keeps a filter of bits that only says where to compare, so the
+/// sizes are those around its words.
+const SKIPPED: &str = r#"
+import "std/json"
+
+struct Kept derives Json {
+  a: Int
+}
+
+fn plain(i: Int) -> String = "key${i}"
+
+fn colliding(i: Int) -> String = "a${i / 1000 % 10}${i / 100 % 10}m${i / 10 % 10}${i % 10}z"
+
+fn fields(n: Int, again: Int, name: fn(Int) -> String) -> String {
+  var out = ""
+  var i = 0
+  while i < n {
+    out = out + (if i > 0 { "," } else { "" }) + "\"${name(i)}\":${i}"
+    i = i + 1
+  }
+  if again >= 0 {
+    out = out + ",\"${name(again)}\":0"
+  }
+  out
+}
+
+fn reads(text: String) -> Bool {
+  let s: Result[Kept, json.Error] = json.read(text)
+  let b: Result[Kept, json.Error] = json.read_bytes(text.to_bytes())
+  assert(s.is_ok() == b.is_ok())
+  s.is_ok()
+}
+
+fn own(n: Int, again: Int, name: fn(Int) -> String) -> String = "{\"a\":1," + fields(n, again, name) + "}"
+
+fn inside(n: Int, again: Int, name: fn(Int) -> String) -> String = "{\"a\":1,\"x\":{" + fields(n, again, name) + "}}"
+
+fn sizes() -> Array[Int] = [1, 2, 7, 8, 9, 31, 32, 33, 62, 63, 64, 65, 127, 128, 129, 255, 256, 257]
+
+fn all_sizes(name: fn(Int) -> String) -> Bool {
+  var ok = true
+  for n in sizes() {
+    for at in [0, n / 2, n - 1] {
+      ok = ok && !reads(own(n, at, name)) && !reads(inside(n, at, name))
+    }
+    ok = ok && reads(own(n, -1, name)) && reads(inside(n, -1, name))
+  }
+  ok
+}
+
+test "read: names that spread over the bits" {
+  assert(all_sizes(plain))
+}
+
+test "read: names that collide in them" {
+  assert(all_sizes(colliding))
+}
+"#;
+
+#[test]
+fn read_refuses_a_name_twice_in_fields_it_passes_over() {
+    let results = tests(SKIPPED);
+    assert_eq!(results.len(), 2);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+    }
+}

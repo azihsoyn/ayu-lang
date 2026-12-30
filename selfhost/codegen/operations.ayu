@@ -195,7 +195,12 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
     let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(63).i64_add().i64_const(6).i64_shr_u().i64_const(24).i64_mul().i64_const(24).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
     let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tp), tt), tp).i32_const(1).call(runtime(cx, "bytes_json_places")), tn)
-    let sized = fetch(cx, fetch(cx, found, tn).i64_const(1).i64_shl().i64_const(3210).i64_add().i64_const(0), tn).i64_const(0).i64_ge_s().select_().i32_const(3).call(runtime(cx, "array_alloc"))
+    // Keep the tape out of the next input's free-list search when cheap.
+    let limit = fetch(cx, found, tt).i32_load(arr_len).i32_const(7).i32_add().i32_const(3).i32_shr_u().i32_const(1).i32_shl().i32_const(2).i32_add().local_tee(cx.locals.at(ta)).i64_extend_i32_u()
+    let need = fetch(cx, fetch(cx, limit, tn), tn).i64_const(1).i64_shr_u().i64_add().i64_const(3211).i64_add()
+    let diff = fetch(cx, fetch(cx, fetch(cx, need, ta).i64_extend_i32_u(), tn), tn).i64_const(1).i64_shr_u().i64_add().i64_const(3211).i64_add().i64_sub()
+    let chosen = fetch(cx, diff, tn).i64_const(1).i64_add().i64_const(1).i64_shr_u().i64_lt_u().select_()
+    let sized = fetch(cx, chosen.i64_const(0), tn).i64_const(0).i64_ge_s().select_().i32_const(3).call(runtime(cx, "array_alloc"))
     let tape = put(cx, fetch(cx, fetch(cx, fetch(cx, fetch(cx, put(cx, sized, ta), tt), tp), tn), ta).call(runtime(cx, "bytes_json_tape")), tn)
     let length = fetch(cx, fetch(cx, fetch(cx, tape, ta), tn).i32_wrap_i64().i32_const(0), tn).i64_const(0).i64_ge_s().select_().i32_store(arr_len)
     let freed = drop_value(cx, fetch(cx, length, tp), b.ty)

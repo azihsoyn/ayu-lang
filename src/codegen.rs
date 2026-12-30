@@ -19676,17 +19676,19 @@ fn shells_in(
             if !owners[x as usize] || last.get(&x) != Some(&k) {
                 continue;
             }
-            if let Some(whole) = crate::perceus::rebuilt_in(stmt, x, ty(x))
-                && !taken.contains(&(whole as *const TExpr))
-                && !lent_after(whole, stmt, &top[k + 1..], borrowed, params)
-                && let TExprKind::Alloc { fields, .. } = &whole.kind
-                && let Some(vts) = fields
-                    .iter()
-                    .map(|f| val_type(types, f.ty))
-                    .collect::<Option<Vec<ValType>>>()
-            {
-                shells.push((whole as *const TExpr, x, Some(vts)));
-                taken.insert(whole as *const TExpr);
+            // (One for each way through the statement: see `rebuilt_in`.)
+            for whole in crate::perceus::rebuilt_in(stmt, x, ty(x)) {
+                if !taken.contains(&(whole as *const TExpr))
+                    && !lent_after(whole, stmt, &top[k + 1..], borrowed, params)
+                    && let TExprKind::Alloc { fields, .. } = &whole.kind
+                    && let Some(vts) = fields
+                        .iter()
+                        .map(|f| val_type(types, f.ty))
+                        .collect::<Option<Vec<ValType>>>()
+                {
+                    shells.push((whole as *const TExpr, x, Some(vts)));
+                    taken.insert(whole as *const TExpr);
+                }
             }
         }
         let mut built = Vec::new();

@@ -626,7 +626,7 @@ fn rebuilt_from(f: &crate::typeck::TFunc) -> HashSet<u32> {
     for stmt in top.iter().rev() {
         for (p, ty) in f.params.iter().enumerate() {
             let p = p as u32;
-            if !later.contains(&p) && rebuilt_in(stmt, p, *ty).is_some() {
+            if !later.contains(&p) && !rebuilt_in(stmt, p, *ty).is_empty() {
                 found.insert(p);
             }
         }
@@ -639,16 +639,21 @@ fn rebuilt_from(f: &crate::typeck::TFunc) -> HashSet<u32> {
     found
 }
 
-/// The struct in `stmt`, a statement of a function's body, that is built of
-/// the variable `x` of type `ty` and may take its memory: one of that type
-/// with `x` in its fields, after which nothing in the statement mentions
-/// `x` (what comes after it on the way to it, as the fields after it of a
-/// tuple, says nothing of `x`), and that is not in a loop of the statement,
-/// which would build it again. `(after, Expr { id: e.id, kind: kind, ...
-/// })` is built of `e`, also in the `match e.kind` that `let (after, kind)
-/// = match e.kind { ... }` puts it in; the first such struct, outermost, is
-/// the one.
-pub(crate) fn rebuilt_in(stmt: &TExpr, x: u32, ty: Ty) -> Option<&TExpr> {
+/// The structs in `stmt`, a statement of a function's body, that are built
+/// of the variable `x` of type `ty` and may take its memory: one of that
+/// type with `x` in its fields, after which nothing in the statement
+/// mentions `x` (what comes after it on the way to it, as the fields after
+/// it of a tuple, says nothing of `x`), and that is not in a loop of the
+/// statement, which would build it again. `(after, Expr { id: e.id, kind:
+/// kind, ... })` is built of `e`, also in the `match e.kind` that `let
+/// (after, kind) = match e.kind { ... }` puts it in; the first such struct,
+/// outermost, is the one.
+///
+/// The arms of a `match`, and the branches of an `if`, are ways of their
+/// own: only one of them runs, so each may have its struct (`match e.kind
+/// { Add(a, b) => Expr { kind: Add(f(a), f(b)), ..e }, Neg(a) => ... }`),
+/// and what one of them reads says nothing of another.
+pub(crate) fn rebuilt_in(stmt: &TExpr, x: u32, ty: Ty) -> Vec<&TExpr> {
     fn mentions(e: &TExpr, x: u32) -> bool {
         let mut found = false;
         each(e, &mut |e| {
@@ -664,18 +669,41 @@ pub(crate) fn rebuilt_in(stmt: &TExpr, x: u32, ty: Ty) -> Option<&TExpr> {
         && stmt.ty == ty
         && fields.iter().any(|f| mentions(f, x))
     {
-        return Some(stmt);
+        return vec![stmt];
     }
-    if matches!(stmt.kind, TExprKind::While(..) | TExprKind::ForChan { .. }) {
-        return None;
+    // What is worked out first, then the ways one of which runs.
+    let ways: Option<(&TExpr, Vec<&TExpr>)> = match &stmt.kind {
+        TExprKind::While(..) | TExprKind::ForChan { .. } => return Vec::new(),
+        TExprKind::Match { scrut, arms, .. } if arms.iter().all(|a| a.guard.is_none()) => {
+            Some((&**scrut, arms.iter().map(|a| &a.body).collect()))
+        }
+        TExprKind::If(c, t, Some(f)) => Some((&**c, vec![&**t, &**f])),
+        _ => None,
+    };
+    if let Some((first, ways)) = ways {
+        let inside = rebuilt_in(first, x, ty);
+        if !inside.is_empty() {
+            return if ways.iter().any(|w| mentions(w, x)) {
+                Vec::new()
+            } else {
+                inside
+            };
+        }
+        return ways
+            .into_iter()
+            .flat_map(|w| rebuilt_in(w, x, ty))
+            .collect();
     }
     // The struct, and whether what comes after it mentions `x`.
-    let (mut found, mut after) = (None, false);
-    for_each_child_ref(stmt, &mut |c| match found {
-        Some(_) => after |= mentions(c, x),
-        None => found = rebuilt_in(c, x, ty),
+    let (mut found, mut after) = (Vec::new(), false);
+    for_each_child_ref(stmt, &mut |c| {
+        if found.is_empty() {
+            found = rebuilt_in(c, x, ty);
+        } else {
+            after |= mentions(c, x);
+        }
     });
-    found.filter(|_| !after)
+    if after { Vec::new() } else { found }
 }
 
 fn contracts_and_body(f: &crate::typeck::TFunc) -> impl Iterator<Item = &TExpr> {

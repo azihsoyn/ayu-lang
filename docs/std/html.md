@@ -248,6 +248,31 @@ Which page is told, where a part calls what the page gave it
 (`<Edit onsaved=${fn(o) { saved(o) }} />`): one for each time a part is
 placed. (Made by the compiler, as `tell` and `placed_told` are used.)
 
+### Css
+
+```ayu fragment
+pub opaque struct Css { text: String }
+```
+
+The style sheet of a component: what the function `style` beside its
+`view` gives, written as `<style>`:
+
+```ayu fragment
+impl Card {
+  pub fn view(self) -> html.Html[Card] =
+    <section style="--accent: ${color}"><p>${title}</p></section>
+
+  pub fn style() -> html.Css =
+    <style>
+      p { color: var(--accent) }
+    </style>
+}
+```
+
+`ayu build --target web` puts it in the page's `page.css`, once, and it holds
+for what `Card` draws: neither around it nor in the components it shows. It
+is ordinary CSS, the same for each `Card`; a value goes in as a CSS variable.
+
 ### KeyValue
 
 ```ayu fragment
@@ -942,6 +967,14 @@ fn html.value_of[M, V: html.InputValue](v: V) -> Option[html.Attr[M]]
 ```
 
 The `value` of an element without a `name`, when it is a hole.
+
+### css
+
+```ayu fragment
+fn html.css(text: String) -> html.Css
+```
+
+What `<style>` in a component's `style` becomes.
 
 ### element
 

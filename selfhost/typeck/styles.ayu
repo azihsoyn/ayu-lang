@@ -1,0 +1,211 @@
+// A component's own CSS (SPEC §10.4), as `src/styles.rs` has it:
+// `pub fn style() -> html.Css = <style>...</style>` beside its `view`. Each
+// element that the component writes says whose it is (`data-part`), which the
+// CSS on the page goes by. (The page's `page.css` is written by the Rust side.)
+
+import "parser"
+
+// The items of the package `path`, each `style` a call of `html.css` with its
+// text, and the elements of its component saying whose they are.
+fn styles_read(items: List[parser.Item], path: String) -> Result[List[parser.Item], LoadError] {
+  if path.starts_with("std/") {
+    return Ok(items)
+  }
+  var out: Array[parser.Item] = []
+  var styled: Array[String] = []
+  for it in items {
+    out = out.push(match it {
+      parser.FnItem(f) if gives_css(f) => {
+        let read = style_read(f)?
+        styled = styled.concat(opt_list(part_of(f)).to_array())
+        parser.FnItem(read)
+      },
+      _ => it,
+    })
+  }
+  let known = styled
+  if known.is_empty() {
+    return Ok(items)
+  }
+  Ok(out.to_list().map(fn(it: parser.Item) -> parser.Item {
+    match it {
+      parser.FnItem(f) => match drawn_by(f) {
+        Some(of) if known.contains(of) => parser.FnItem(with_body(f, part_marked(f.body, if path == "" { of } else { "${path}.${of}" }))),
+        _ => it,
+      },
+      _ => it,
+    }
+  }))
+}
+
+// Whose elements `f` writes: a method, its type's; another function, those of
+// the type whose page it gives (`fn row(r: Row) -> html.Html[Card]`).
+fn drawn_by(f: parser.FnDecl) -> Option[String] = match part_of(f) {
+  Some(of) => Some(of),
+  None => match f.ret {
+    Some(parser.TNamed("std/html.Html", Cons(parser.TNamed(of, _, _), Nil), _)) => Some(of),
+    _ => None,
+  },
+}
+
+// `e` with each element in it marked as one of `of`'s.
+fn part_marked(e: parser.Expr, of: String) -> parser.Expr {
+  let own = map_children(e, fn(c: parser.Expr) -> parser.Expr { part_marked(c, of) })
+  match own.kind {
+    parser.ECall("std/html.element", Cons(tag, Cons(attrs, rest))) => match attrs.kind {
+      parser.EList(xs) => {
+        let here = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: e.span } }
+        let mark = here(parser.ECtor("Some", [here(parser.ECtor("std/html.Prop", [here(parser.EStr("data-part")), here(parser.EStr(of))].to_list()))].to_list()))
+        let more = parser.Expr { kind: parser.EList(xs.append(mark)), span: attrs.span }
+        here(parser.ECall("std/html.element", Cons(tag, Cons(more, rest))))
+      },
+      _ => own,
+    },
+    _ => own,
+  }
+}
+
+fn style_read(f: parser.FnDecl) -> Result[parser.FnDecl, LoadError] {
+  let of = match part_of(f) {
+    Some(of) if f.params.is_empty() && f.generics.is_empty() && is_style(f) => of,
+    _ => return load_fail(f.span, "an html.Css is a component's style sheet, `pub fn style() -> html.Css = <style>...</style>` in the `impl` of its type, with no parameters: it is the same for each of them, and a value is given to it as a CSS variable, `<section style=\"--accent: $" + "{color}\">`"),
+  }
+  let (text, at) = match style_text(f.body) {
+    Some(x) => x,
+    None => return load_fail(f.body.span, "the style of ${of} is `<style>...</style>`, with nothing else"),
+  }
+  match wrong_css(text) {
+    Some(why) => load_fail(at, "the CSS of ${of}: ${why}"),
+    None => {
+      let words = parser.Expr { kind: parser.EStr(text), span: at }
+      Ok(with_body(f, parser.Expr { kind: parser.ECall("std/html.css", [words].to_list()), span: at }))
+    },
+  }
+}
+
+fn gives_css(f: parser.FnDecl) -> Bool = match f.ret {
+  Some(parser.TNamed("std/html.Css", _, _)) => true,
+  _ => false,
+}
+
+fn is_style(f: parser.FnDecl) -> Bool = match f.owner {
+  Some(o) => o.method == "style",
+  None => false,
+}
+
+// The type whose own method `f` is.
+fn part_of(f: parser.FnDecl) -> Option[String] = match f.owner {
+  Some(o) if o.trait_name.is_none() => match o.self_ty {
+    parser.TNamed(n, _, _) => Some(n),
+    _ => None,
+  },
+  _ => None,
+}
+
+// The text of `<style>...</style>`, if `e` is that.
+fn style_text(e: parser.Expr) -> Option[(String, parser.Span)] = match e.kind {
+  parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+    Some(t) => style_text(t),
+    None => None,
+  },
+  parser.ECall("std/html.element", Cons(tag, Cons(attrs, Cons(parts, Nil)))) => match (tag.kind, attrs.kind, parts.kind) {
+    (parser.EStr("style"), parser.EList(Nil), parser.EList(Nil)) => Some(("", e.span)),
+    (parser.EStr("style"), parser.EList(Nil), parser.EList(Cons(part, Nil))) => match part.kind {
+      parser.EList(Cons(node, Nil)) => match node.kind {
+        parser.ECtor(_, Cons(text, Nil)) => match text.kind {
+          parser.EStr(s) => Some((s, e.span)),
+          _ => None,
+        },
+        _ => None,
+      },
+      _ => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+// Why `css` cannot be put in a style sheet with others: it closes what it did
+// not open, or leaves something open.
+fn wrong_css(css: String) -> Option[String] {
+  let chars = css.chars()
+  let at = fn(i: Int) -> Char { chars.get(i).unwrap_or('\0') }
+  let word = fn(i: Int, w: String) -> Bool {
+    css_word(chars, i, w)
+  }
+  let n = chars.len()
+  var open: Array[Char] = []
+  var i = 0
+  while i < n {
+    let c = at(i)
+    if c == '\\' {
+      i = i + 1
+    } else if c == '/' && at(i + 1) == '*' {
+      i = i + 2
+      while i < n && !(at(i) == '*' && at(i + 1) == '/') {
+        i = i + 1
+      }
+      if i >= n {
+        return Some("a comment is not closed")
+      }
+      i = i + 1
+    } else if c == '"' || c == '\'' {
+      i = i + 1
+      while i < n && at(i) != c && at(i) != '\n' {
+        i = i + if at(i) == '\\' { 2 } else { 1 }
+      }
+      if at(i) != c {
+        return Some("a text in quotes is not closed")
+      }
+    } else if c == '$' && at(i + 1) == '{' {
+      return Some("it takes no `$" + "{...}`: give the value as a CSS variable, `<section style=\"--accent: $" + "{color}\">`, and use `var(--accent)`")
+    } else if c == '@' && word(i, "@import") {
+      return Some("`@import` holds only at the start of a page's style sheet")
+    } else if (c == 'u' || c == 'U') && word(i, "url(") {
+      // An address without quotes, where nothing else is read.
+      i = i + 4
+      while at(i).is_whitespace() {
+        i = i + 1
+      }
+      if at(i) == '"' || at(i) == '\'' {
+        open = open.push('(')
+        continue
+      }
+      while i < n && at(i) != ')' {
+        i = i + if at(i) == '\\' { 2 } else { 1 }
+      }
+      if i >= n {
+        return Some("`(` is not closed")
+      }
+    } else if c == '{' || c == '(' || c == '[' {
+      open = open.push(c)
+    } else if c == '}' || c == ')' || c == ']' {
+      let opens = match c {
+        '}' => '{',
+        ')' => '(',
+        _ => '[',
+      }
+      match open.last() {
+        Some(o) if o == opens => {
+          open = open.take(open.len() - 1)
+        },
+        Some(o) => return Some("`${o}` is not closed before `${c}`"),
+        None => return Some("`${c}` closes nothing"),
+      }
+    }
+    i = i + 1
+  }
+  open.last().map(fn(o: Char) -> String { "`${o}` is not closed" })
+}
+
+// Whether `w`, in lower case, is at `i`, in either case.
+fn css_word(chars: Array[Char], i: Int, w: String) -> Bool {
+  var k = i
+  for c in w.chars() {
+    if chars.get(k).unwrap_or('\0').to_string().to_lower() != c.to_string() {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}

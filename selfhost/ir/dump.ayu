@@ -63,7 +63,8 @@ fn dump(p: Program, e: Expr) -> String {
     EMatch(x, tmp, arms, reuse) => {
       let kept = reuse.map(fn(i: Int) -> String { " reuse ${i}" }).unwrap_or("")
       let shown = arms.map(fn(a: Arm) -> String {
-        let back = a.restore.map(fn(i: Int) -> String { " restore ${i}" }).unwrap_or("")
+        let restored = a.restore.map(fn(i: Int) -> String { " restore ${i}" }).unwrap_or("")
+        let back = "${restored}${a.put_back.map(fn(b: (Int, Int)) -> String { " back ${b.0}.${b.1}" }).unwrap_or("")}"
         " [${typeck.shown_pat(p.globals, a.pat)}${opt(a.guard)} ${one(a.body)}${back}]"
       })
       ("match", " ${tmp}${kept} ${one(x)}${shown.join("")}")

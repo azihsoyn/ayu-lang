@@ -99,14 +99,15 @@ struct Pass {
   params: Array[Array[Bool]]
   // What each function reads of each parameter (`reads.ayu`).
   reads: Array[Array[Option[List[List[Int]]]]]
+  adts: Array[typeck.AdtDef]
   // For each `while` around, the innermost first: what is live after it
   // (where `break` goes) and at its head (where `continue` goes).
   loops: List[(Live, Live)]
 }
 
-fn temps(p: Pass) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, loops: p.loops }
+fn temps(p: Pass) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: p.loops }
 
-fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, loops: Cons((after, head), p.loops) }
+fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: Cons((after, head), p.loops) }
 
 // Whether a read of the variable `i` may become a move here.
 fn may_move(p: Pass, i: Int) -> Bool = marked(p.candidates, i) && !(p.temps_only && marked(p.named, i))
@@ -269,7 +270,19 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       (with_kind(e, ir.EBinary(op, x, y)), live)
     },
     ir.EBlock(stmts, tail) => {
-      let (t, end) = walk_some(p, tail, after, mark)
+      let (t, end) = match field_match(p, stmts, tail) {
+        Some(from) => match tail {
+          Some(m) => match m.kind {
+            ir.EMatch(scrut, local, arms, reuse) => {
+              let (n, live) = walk_match(p, Some(from), scrut, local, arms, reuse, after, mark)
+              (Some(with_kind(m, n)), live)
+            },
+            _ => walk_some(p, tail, after, mark),
+          },
+          None => walk_some(p, tail, after, mark),
+        },
+        None => walk_some(p, tail, after, mark),
+      }
       let (ys, live) = walk_all(p, stmts, end, mark)
       (with_kind(e, ir.EBlock(ys, t)), live)
     },
@@ -281,7 +294,7 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
     },
     ir.EWhile(c, body) => walk_while(p, e, c, body, after, mark),
     ir.EMatch(scrut, local, arms, reuse) => {
-      let (m, live) = walk_match(p, scrut, local, arms, reuse, after, mark)
+      let (m, live) = walk_match(p, None, scrut, local, arms, reuse, after, mark)
       (with_kind(e, m), live)
     },
     ir.EReturn(x) => {
@@ -414,10 +427,45 @@ fn walk_while(p: Pass, e: ir.Expr, c: ir.Expr, body: ir.Expr, after: Live, mark:
   (with_kind(e, ir.EWhile(x, y)), head)
 }
 
-fn walk_match(p: Pass, scrut: ir.Expr, local: Int, arms: List[ir.Arm], reuse: Option[Int], after: Live, mark: Bool) -> (ir.Node, Live) {
+// `t = e.f; match t` (`match_fields` in `shape.ayu`), where `e.f` is a field
+// of a struct in a variable: the local, the variable, the field's offset and
+// how many fields the struct has.
+fn field_match(p: Pass, stmts: List[ir.Expr], tail: Option[ir.Expr]) -> Option[(Int, Int, Int, Int)] = match stmts {
+  Cons(set, Nil) => match set.kind {
+    ir.ESet(t, field) => match tail {
+      Some(m) => match m.kind {
+        ir.EMatch(scrut, _, _, _) if var_of(scrut) == Some(t) && is_read(scrut) => match field.kind {
+          ir.ELoad(obj, _, _) => match field_path(field, Nil) {
+            Some((i, Cons(offset, Nil))) => match obj.ty {
+              typeck.TyAdt(id, _) => match p.adts.get(id) {
+                Some(d) => match d.kind {
+                  typeck.KStruct(fields) => Some((t, i, offset, fields.len())),
+                  _ => None,
+                },
+                None => None,
+              },
+              _ => None,
+            },
+            _ => None,
+          },
+          _ => None,
+        },
+        _ => None,
+      },
+      None => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+fn walk_match(p: Pass, from: Option[(Int, Int, Int, Int)], scrut: ir.Expr, local: Int, arms: List[ir.Arm], reuse: Option[Int], after: Live, mark: Bool) -> (ir.Node, Live) {
   // A pattern or a guard that fails falls through to the next arm.
   var next = nothing_live(p.candidates.len())
-  var done: List[(ir.Arm, Live)] = Nil
+  var first: List[(ir.Arm, Live)] = Nil
+  // What each arm's body reads, for `put_back`.
+  var bodies: List[Live] = Nil
+  let looked = from.is_some()
   for a in arms.reverse() {
     let (body, in_body) = walk(p, a.body, after, mark)
     let (guard, before) = match a.guard {
@@ -426,27 +474,85 @@ fn walk_match(p: Pass, scrut: ir.Expr, local: Int, arms: List[ir.Arm], reuse: Op
     }
     let live = ir.binds(a.pat).fold(before, killed)
     next = either_live(live, next)
-    done = Cons((ir.Arm { pat: a.pat, guard: guard, body: body, restore: a.restore }, live), done)
+    first = Cons((ir.Arm { pat: a.pat, guard: guard, body: body, restore: a.restore, put_back: a.put_back }, live), first)
+    if looked {
+      bodies = Cons(in_body, bodies)
+    }
   }
-  let start = killed(next, local)
-  let walked = done.map(fn(x: (ir.Arm, Live)) -> ir.Arm { x.0 })
+  let walked = first.map(fn(x: (ir.Arm, Live)) -> ir.Arm { x.0 })
+  let lends = match scrut.kind {
+    ir.ELocal(_) => borrows_scrutinee(p.words, scrut, local, walked, p.borrowed),
+    _ => false,
+  }
+  let changed = if lends || !looked { None } else { put_back(p, from, scrut, local, bodies, first, mark) }
+  let (done, start) = match changed {
+    Some(x) => x,
+    None => (first, killed(next, local)),
+  }
+  let arms_now = if changed.is_some() { done.map(fn(x: (ir.Arm, Live)) -> ir.Arm { x.0 }) } else { walked }
   match scrut.kind {
     // A match that lends what it matches on leaves the variable its
     // reference.
-    ir.ELocal(v) if borrows_scrutinee(p.words, scrut, local, walked, p.borrowed) => (ir.EMatch(scrut, local, walked, reuse), with_live(start, v)),
+    ir.ELocal(v) if lends => (ir.EMatch(scrut, local, walked, reuse), with_live(start, v)),
     // A variable that only some arms read again moves into the match, so
     // that the others own it; the arms that read it give it a reference
     // back.
     ir.ELocal(v) if mark && may_move(p, v) && is_live(start, v) && done.any(fn(x: (ir.Arm, Live)) -> Bool { !is_live(x.1, v) }) => {
       let back = done.map(fn(x: (ir.Arm, Live)) -> ir.Arm {
         let (a, live) = x
-        if is_live(live, v) { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: Some(v) } } else { a }
+        if is_live(live, v) { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: Some(v), put_back: a.put_back } } else { a }
       })
       (ir.EMatch(with_kind(scrut, ir.EMove(v)), local, back, reuse), start)
     },
     _ => {
       let (x, live) = walk(p, scrut, start, mark)
-      (ir.EMatch(x, local, walked, reuse), live)
+      (ir.EMatch(x, local, arms_now, reuse), live)
     },
   }
+}
+
+// `t = e.f; match t`, where some arms read `e` whole again (`ELocal(_) =>
+// e`) and the others do not: those arms put the value matched on back in
+// `e.f` once they are sure to run (`put_back`), so that before the match `e`
+// is read only through its other fields, and the field can move out of it
+// for the arms that take it apart. A guard that reads `e` keeps it whole. (As
+// in src/perceus.rs: a guard is walked again without marking.)
+fn put_back(p: Pass, from: Option[(Int, Int, Int, Int)], scrut: ir.Expr, local: Int, bodies: List[Live], first: List[(ir.Arm, Live)], mark: Bool) -> Option[(List[(ir.Arm, Live)], Live)] = match from {
+  Some((t, i, offset, n)) if var_of(scrut) == Some(t) && is_read(scrut) && may_move(p, i) => {
+    let path = Cons(offset, Nil)
+    let all = first.to_array()
+    let read = bodies.to_array()
+    let back = all.enumerate().map(fn(x: (Int, (ir.Arm, Live))) -> Bool {
+      let quiet = match x.1.0.guard {
+        Some(g) => !names(g, i),
+        None => true,
+      }
+      quiet && !untouched(read.at(x.0), i, path)
+    })
+    var again = nothing_live(p.candidates.len())
+    var entries: List[(ir.Arm, Live)] = Nil
+    for j in 0..all.len() {
+      let k = all.len() - 1 - j
+      let a = all.at(k).0
+      var live = read.at(k)
+      if back.at(k) {
+        live = with_part(killed(live, i), i, Cons(shell(), Nil))
+        for f in 0..n {
+          if 8 * f != offset {
+            live = with_part(live, i, Cons(8 * f, Nil))
+          }
+        }
+      }
+      live = match a.guard {
+        Some(g) => walk(p, g, either_live(live, again), false).1,
+        None => live,
+      }
+      live = ir.binds(a.pat).fold(live, killed)
+      again = either_live(live, again)
+      let arm = if mark && back.at(k) { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: a.restore, put_back: Some((i, offset)) } } else { a }
+      entries = Cons((arm, live), entries)
+    }
+    if back.any(fn(b: Bool) -> Bool { b }) && untouched(again, i, path) { Some((entries, killed(again, local))) } else { None }
+  },
+  _ => None,
 }

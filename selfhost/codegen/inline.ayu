@@ -49,7 +49,7 @@ fn plain_size(e: ir.Expr, before: Int) -> Int {
   let plain = match e.kind {
     ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EUnit | ir.EStr(_) | ir.ELocal(_) | ir.EMove(_) | ir.ESet(_, _) | ir.ECall(_, _) | ir.EAlloc(_, Some(_), _) | ir.ELoad(_, _, _) | ir.EOp(_, _, _) | ir.EToStr(_) => true,
     ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, _) | ir.EBlock(_, _) | ir.EReturn(Some(_)) => true,
-    ir.EMatch(_, _, arms, None) => arms.all(fn(a: ir.Arm) -> Bool { a.restore.is_none() }),
+    ir.EMatch(_, _, arms, None) => arms.all(fn(a: ir.Arm) -> Bool { a.restore.is_none() && a.put_back.is_none() }),
     _ => false,
   }
   if plain { ir.over(e, before + 1, fn(n: Int, x: ir.Expr) -> Int { plain_size(x, n) }) } else { too_much }

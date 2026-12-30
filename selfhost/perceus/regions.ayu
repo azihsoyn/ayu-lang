@@ -451,7 +451,7 @@ fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr
                   _ => parts = parts.push(pair),
                 }
               }
-              changed = changed.push(ir.Arm { pat: typeck.QCtor(Some(tag), parts.to_list()), guard: a.guard, body: a.body, restore: a.restore })
+              changed = changed.push(ir.Arm { pat: typeck.QCtor(Some(tag), parts.to_list()), guard: a.guard, body: a.body, restore: a.restore, put_back: a.put_back })
             },
             _ => changed = changed.push(a),
           }

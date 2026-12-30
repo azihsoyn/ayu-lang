@@ -41,7 +41,8 @@ fn marked(flags: Array[Bool], i: Int) -> Bool = match flags.get(i) {
 // that size. A value without fields is a static object, which nothing
 // reuses.
 pub fn reuse_size(ws: Map[Int, ir.Word], arm: ir.Arm, t: typeck.Ty) -> Option[Int] = match arm.pat {
-  typeck.QCtor(tag, fields) => {
+  // (The value an arm puts back goes where it was read from.)
+  typeck.QCtor(tag, fields) if arm.put_back.is_none() => {
     let size = ir.size_of(ws, t, tag, fields.map(fn(f: (typeck.TPat, typeck.Ty)) -> typeck.Ty { f.1 }))
     if !fields.is_empty() && allocates(ws, arm.body, size) { Some(size) } else { None }
   },

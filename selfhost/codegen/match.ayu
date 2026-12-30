@@ -239,9 +239,17 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
       p => bind(cx, restored, p, i, Nil, t),
     },
   }
+  // An arm that takes nothing of the owned value lets go of it first: what
+  // it was read from may be given away in the arm (`_ => rewrite(e)` after
+  // `match e.kind`), and its parts are then shared no longer.
+  let free = match arm.pat {
+    typeck.QWild => cx.owners.at(i) && ir.managed(t) && arm.guard.is_none() && arm.restore.is_none() && !perceus.names(arm.body, i),
+    _ => false,
+  }
+  let left = if free { put(cx, empty(cx, drop_value(cx, fetch(cx, bound, i), t), t), i) } else { bound }
   let guarded = match arm.guard {
-    Some(g) => expr(cx, bound, g).i32_eqz().br_if(0),
-    None => bound,
+    Some(g) => expr(cx, left, g).i32_eqz().br_if(0),
+    None => left,
   }
   let body = match (token, size, arm.pat) {
     (Some(k), Some(n), typeck.QCtor(tag, fields)) => {

@@ -762,7 +762,7 @@ fn may_lend(scrut: &TExpr, arms: &[crate::typeck::TArm], types: &Types) -> bool 
 }
 
 /// Whether `e` reads variable `w`, assigns it or binds it again.
-fn names(e: &TExpr, w: u32) -> bool {
+pub(crate) fn names(e: &TExpr, w: u32) -> bool {
     let mut found = false;
     each(e, &mut |e| match &e.kind {
         TExprKind::Local(i)

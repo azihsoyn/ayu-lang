@@ -21,33 +21,36 @@ Where the rows stand (Rust with mimalloc, link-time optimization and one codegen
 
 | benchmark | ayu | rust | next to rust |
 | --- | ---: | ---: | --- |
-| `arrays` | 3.9 ms | 5.1 ms | 1.3x faster |
-| `lists` | 14.8 ms | 16.5 ms | 1.1x faster |
-| `csvcheck` | 10.9 ms | 11.5 ms | 1.1x faster |
-| `trees` | 64.7 ms | 67.1 ms | 1.0x faster |
-| `strings` | 2.6 ms | 2.5 ms | 1.0x slower |
-| `routes` | 4.8 ms | 3.8 ms | 1.3x slower |
-| `topk` | 17.7 ms | 14.0 ms | 1.3x slower |
-| `collatz` | 126.0 ms | 97.5 ms | 1.3x slower |
-| `results` | 1.6 ms | 1.2 ms | 1.3x slower |
-| `words` | 2.9 ms | 2.2 ms | 1.3x slower |
-| `fib` | 79.8 ms | 57.1 ms | 1.4x slower |
-| `sha256` | 15.2 ms | 10.4 ms | 1.5x slower |
-| `maps` | 4.4 ms | 3.0 ms | 1.5x slower |
-| `sieve` | 4.7 ms | 2.9 ms | 1.6x slower |
+| `arrays` | 3.7 ms | 4.5 ms | 1.2x faster |
+| `lists` | 14.1 ms | 15.5 ms | 1.1x faster |
+| `csvcheck` | 10.2 ms | 10.5 ms | 1.0x faster |
+| `trees` | 61.7 ms | 62.8 ms | 1.0x faster |
+| `strings` | 2.5 ms | 2.4 ms | 1.0x slower |
+| `sieve` | 3.5 ms | 2.9 ms | 1.2x slower |
+| `topk` | 16.0 ms | 12.6 ms | 1.3x slower |
+| `collatz` | 117.3 ms | 91.3 ms | 1.3x slower |
+| `results` | 1.5 ms | 1.2 ms | 1.3x slower |
+| `words` | 2.8 ms | 2.1 ms | 1.3x slower |
+| `maps` | 4.1 ms | 2.9 ms | 1.4x slower |
+| `routes` | 4.7 ms | 3.3 ms | 1.4x slower |
+| `sha256` | 14.5 ms | 9.6 ms | 1.5x slower |
+| `fib` | 82.8 ms | 53.4 ms | 1.5x slower |
 
-Measured on 2026-12-29 at `ff099cc4`: the median of 3 rounds of 15 runs ([2026-12-29-programs-ff099cc4.json](results/2026-12-29-programs-ff099cc4.json)).
+Measured on 2026-12-31 at `a6f26b1a`: the median of 3 rounds of 15 runs ([2026-12-31-programs-a6f26b1a.json](results/2026-12-31-programs-a6f26b1a.json)).
 
 <!-- /bench -->
 
-Above 1.5x, and what is known of why:
+The rows that are or were above 1.5x, and what is known of why:
 
-- **`lists`**: Ayu's `map` and `filter` make one pass since #1284, as Rust's version does;
-  it was 2.1x before. A cell takes 32 bytes with its header, and Rust's 16: smaller cells
-  are being tried. Rust took 35.5 ms with the system's allocator, which hid all this.
-- **`sieve`**: not looked into yet. It moves between 1.4x and 1.6x from one measurement
-  to the next, since Rust's time, 2.6 to 3.3 ms, moves with it. Rust took 4.4 ms before
-  it was built with link-time optimization and one codegen unit.
+- **`fib`**: the calls themselves. The same compiler gives the same module as on
+  2026-12-29, when it was 1.4x: the row moves with the day's measurement. What is left
+  is the machine code Cranelift makes of a call and a return, next to LLVM's.
+- **`lists`** is now faster than Rust's (it was 2.1x). Ayu's `map` and
+  `filter` make one pass since #1284, as Rust's version does; cells are smaller since
+  #1351, and a list that does not leave its function is freed at once (#1422).
+- **`sieve`** is at 1.2x since #1652 (it was 1.4x to 1.6x): `if c { n = n + 1 }`, the
+  count of the primes found, adds what the condition is worth, without a branch that
+  was often taken the wrong way.
 - **`collatz` and `results`** are below 1.5x since 2026-12-22. `collatz` went from 1.6x
   to 1.3x when greent's Cranelift tested a bit with one `tst` again and checked an
   add's overflow with the add (#1391). `results` went from 2.0x to 1.3x when a 64-bit

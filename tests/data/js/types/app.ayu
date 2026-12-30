@@ -1,0 +1,48 @@
+import "./vendor/plot.js"
+import "std/browser"
+import "std/html"
+import "std/js"
+
+struct Held { plot: plot.Plot }
+
+struct Board derives With { xs: Array[Int], at: Float }
+
+fn make(canvas: js.Value) -> plot.Plot with Dom =
+  plot.Plot.new(canvas, { kind: "pie", series: [{ label: "p", share: 3 }], look: { hole: "50%" } })
+
+fn grow(h: Held) with Dom {
+  h.plot.update()
+}
+
+impl Board {
+  fn view(self) -> html.Html[Board] = <canvas ayu:mount=${draw} ayu:unmount=${clear}></canvas>
+
+  fn draw(self, canvas: js.Value) -> plot.Plot with Dom {
+    let options = js.of({
+      kind: "bar",
+      series: [{ label: "a", data: self.xs }, { label: "b", data: [1, 2.5, { x: 1, y: 2 }] }],
+      look: { animate: false, colors: ["red"], onPress: Board.pressed },
+    })
+    let again = make(canvas)
+    again.update()
+    let inner = again
+    let later = fn() with Dom { inner.update() }
+    later()
+    grow(Held { plot: again })
+    let p = plot.Plot.new(canvas, options)
+    p.resize(1, 2)
+    let loose: js.Value = p
+    loose.anything(1)
+    p.draw("now").draw(3)
+  }
+
+  fn pressed(self, event: plot.PressEvent, _: js.Value) -> Board with Dom =
+    self.with(at: event.point.x.to_float().unwrap_or(0.0))
+
+  fn clear(self, p: plot.Plot) with Dom {
+    p.remove()
+  }
+}
+
+pub fn main() -> browser.App[Board] with Dom =
+  browser.page_app(Board { xs: [1], at: 0.0 }, Board.view, fn(p, _) { p })

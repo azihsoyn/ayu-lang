@@ -913,6 +913,8 @@ fn parser_agrees_on_edge_cases() {
         "fn f[H: Hole[Int](x: H) = 1",
         // JavaScript's files, names, objects and elements
         "import \"./v/chart.js\"\nimport \"../a-b.mjs\" as ab\nfn f() = chart.Chart.new(ab, { type: \"bar\", \"a-b\": [1, [2]], match: {}, on: fn(s, e) { s }, chart })",
+        "import \"./v/chart.js\"\nstruct S { c: Option[chart.Chart] }\nfn f(self_: js.Value, c: chart.Chart) -> chart.Chart { let d: chart.Chart = c }",
+        "import \"./v/chart.js\"\nfn f(c: chart.chart) = c",
         "import \"./v/a-b.js\"",
         "import \"/v/a.js\"",
         "import \"https://x/a.js\"",

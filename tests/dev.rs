@@ -427,6 +427,15 @@ fn a_style_sheet_and_a_picture_are_the_pages() {
             get(entry, "/page/lib.js").filter(|a| a.contains(&format!("two = {n}")))
         });
     }
+    // Its type definitions, which are wrong and then right.
+    std::fs::write(dir.join("page/lib.d.ts"), "export const three: number;").unwrap();
+    std::fs::write(dir.join("page/lib.js"), "export const two = 4;").unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::fs::write(dir.join("page/lib.d.ts"), "export const two: number;").unwrap();
+    until(
+        "the JavaScript file, once its definitions are right",
+        || get(entry, "/page/lib.js").filter(|a| a.contains("two = 4")),
+    );
     std::fs::write(dir.join("public/new.txt"), "new").unwrap();
     until("a file added", || {
         get(entry, "/new.txt").filter(|a| a.ends_with("new"))

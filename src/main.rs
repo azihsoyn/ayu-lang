@@ -614,6 +614,9 @@ fn real_main() -> Result<()> {
                     );
                 }
             }
+            if let Some(js) = program.js_uses.text(&files) {
+                println!("{input}: {js}");
+            }
             if program.holes.is_empty() {
                 println!("{input}: ok");
             } else {

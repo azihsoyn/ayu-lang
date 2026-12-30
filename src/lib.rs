@@ -37,6 +37,7 @@ pub mod diff;
 pub mod diff_inputs;
 pub mod dirs;
 pub mod docs;
+pub mod dts;
 pub mod effects;
 pub mod endpoints;
 pub mod entry;
@@ -382,6 +383,7 @@ fn check_program_with(
             f.test = None;
         }
     }
+    typed.js_uses = phase("JavaScript's types", || dts::check(&program, &typed, files))?;
     phase("linear types", || linear::check(&program, &typed))?;
     phase("time zones", || tzdata::check(&typed))?;
     before(&mut typed);

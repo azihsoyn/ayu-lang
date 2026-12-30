@@ -5920,9 +5920,29 @@ impl Place {
     Board.move)`), and ends what the element does with JavaScript, not the app: the function
     it happened in changes nothing, and none of the element's functions runs after it but
     `ayu:unmount`'s. A chart that is made again as its data changes tries again.
-    None of it is checked before it runs: the compiler does not know the library. So a value
-    is taken out by asking what it is: `to_int()`, `to_float()`, `to_bool()` and
+    A value is taken out by asking what it is: `to_int()`, `to_float()`, `to_bool()` and
     `to_text()` give an `Option`.
+  - **Type definitions.** With the library's TypeScript declarations beside it,
+    `vendor/leaflet.d.ts` of `vendor/leaflet.js` (`.d.mts` of `.mjs`), its use is checked
+    before it runs, and a value's type is written by its name there: `fn move(self, map:
+    leaflet.Map)`. A member that is not there, an option of another name, a text where a
+    number goes, a text that is none of those an option takes and a wrong number of
+    arguments are errors, each at its place in the program (`Map has no `getZom`; did you
+    mean `getZoom`?`). The type is that of the value from there on, through variables, fields
+    and the functions of the program; `js.Value` says that nothing is known of it, which is
+    also the way past definitions that are wrong.
+    - The compiler reads the declarations itself; no TypeScript is run. What it does not
+      understand of them, and a value whose type it cannot tell (what a callback is given,
+      unless its parameter's type is written, or one out of an `Option` or an array), is
+      not checked, and is never an error. `ayu check` says how much was: `7 of 15 use(s) of
+      JavaScript checked against its type definitions; not checked: line(s) 36, 37`.
+    - It is no check of types as TypeScript's: that a value of JavaScript's or of a type
+      of the program's own fits a parameter, that an option that has to be there is, and
+      that a value may be `undefined` are not looked at.
+    - Without such a file nothing of the library is checked, and a type named by it is
+      a `js.Value`. The declarations a package has in several files are put beside it as they
+      are, and one file names them (`export * from "./chart/types.js"`). `ayu dev` watches
+      them, and `ayu build` leaves them out of the page.
   - **What it is given** is a `js.Value`, an object `{ name: value }`, an array, a function
     of the part, or a value that derives `Json`, as its JSON. An `Array[Float]` or an
     `Array[Int]` is copied once from the program's memory to a plain array, and a `Bytes`

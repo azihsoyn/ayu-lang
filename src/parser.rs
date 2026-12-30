@@ -1195,6 +1195,12 @@ impl Parser<'_> {
         let package = self.package_prefix();
         let (mut name, span) = self.upper("a type name")?;
         if let Some(path) = package {
+            // `chart.Chart`, of a JavaScript file: a value of JavaScript's,
+            // that its type definitions tell more of (`crate::dts`).
+            if path.starts_with(crate::js::FILE) {
+                let of = TypeExpr::Named(format!("{path}#{name}"), Vec::new(), span);
+                return Ok(TypeExpr::Named(crate::js::VALUE.into(), vec![of], span));
+            }
             name = format!("{path}.{name}");
         }
         let mut args = Vec::new();

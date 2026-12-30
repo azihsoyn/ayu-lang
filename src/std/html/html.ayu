@@ -839,6 +839,27 @@ pub fn value_of[M, V: InputValue](v: V) -> Option[Attr[M]] = match v.input_text(
   None => None
 }
 
+/// The style sheet of a component: what the function `style` beside its
+/// `view` gives, written as `<style>`:
+///
+///   impl Card {
+///     pub fn view(self) -> html.Html[Card] =
+///       <section style="--accent: ${color}"><p>${title}</p></section>
+///
+///     pub fn style() -> html.Css =
+///       <style>
+///         p { color: var(--accent) }
+///       </style>
+///   }
+///
+/// `ayu build --target web` puts it in the page's `page.css`, once, and it holds
+/// for what `Card` draws: neither around it nor in the components it shows. It
+/// is ordinary CSS, the same for each `Card`; a value goes in as a CSS variable.
+pub opaque struct Css { text: String }
+
+/// What `<style>` in a component's `style` becomes.
+pub fn css(text: String) -> Css = Css { text: text }
+
 /// An element, from its attributes (`None` for one that is absent) and the
 /// parts of its content.
 pub fn element[M](tag: String, attrs: Array[Option[Attr[M]]], parts: Array[Array[Html[M]]]) -> Html[M] {

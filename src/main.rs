@@ -2754,7 +2754,11 @@ fn write_page(
         ayu::prune::same_functions_merged(&wasm)
     };
     let site = ayu::web::Site::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
-    ayu::web::write(output, &name, &wasm, lean, &site).map_err(|e| anyhow::anyhow!(e))?;
+    // (The program is read once more, as it is written: no page's code.)
+    ayu::updates::derive_pages(false);
+    let parts = ayu::styles::sheet(Path::new(input), site.style_path().as_deref())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    ayu::web::write(output, &name, &wasm, lean, &site, &parts).map_err(|e| anyhow::anyhow!(e))?;
     // What the compiler worked out of the page's updates (SPEC §10.4), for
     // tests and agents.
     if let Some(report) = report {

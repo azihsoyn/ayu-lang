@@ -1131,8 +1131,46 @@ impl Page {{
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ rows: [], groups: [] }}, Page.view, fn(p, _u) {{ p }})"#
         )
     });
+    // A component's CSS: its elements say whose they are, in its methods and
+    // in a function that gives its page; or why the CSS cannot go on a page.
+    let styled = [
+        "pub fn style() -> html.Css = <style>\n    p { color: red }\n  </style>",
+        "fn style() -> html.Css { <style></style> }",
+        "fn style() -> html.Css = <style>a[b=\"}\"] { c: URL( 'x)' ) url(x\\){) } /* } */ \\} {}</style>",
+        "fn style() -> html.Css = <style>p { color: red } }</style>",
+        "fn style() -> html.Css = <style>p { color: rgb(1 }</style>",
+        "fn style() -> html.Css = <style>p { color: red</style>",
+        "fn style() -> html.Css = <style>p { a: url(b }</style>",
+        "fn style() -> html.Css = <style>/* p</style>",
+        "fn style() -> html.Css = <style>p { content: 'a\n }</style>",
+        "fn style() -> html.Css = <style>p { color: ${n} }</style>",
+        "fn style() -> html.Css = <style>@Import 'a.css';</style>",
+        "fn style(self) -> html.Css = <style>p { }</style>",
+        "fn style() -> html.Css = <style class=\"a\">p { }</style>",
+        "fn style() -> html.Css = <p>a</p>",
+        "fn style() -> html.Css = html.css(\"p { }\")",
+        "fn look() -> html.Css = <style>p { }</style>",
+        "fn style() -> html.Html[Card] = <style>p { }</style>",
+    ]
+    .map(|style| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+struct Card derives With {{ n: Int }}
+impl Card {{
+  fn view(self, content: Array[html.Html[Card]]) -> html.Html[Card] = <section>${{foot()}} ${{row(n)}} <div>${{content}}</div></section>
+  fn foot(self) -> html.Html[Card] = if self.n > 1 {{ <p>${{n}}</p> }} else {{ <b>$for x in [1, 2] key x {{ <i>${{x}}</i> }}</b> }}
+  {style}
+}}
+fn row(n: Int) -> html.Html[Card] = <button onclick=${{Card {{ n: n }}}}>${{n}}</button>
+struct Page derives With {{ card: Card }}
+impl Page {{ fn view(self) -> html.Html[Page] = <main><Card><p>given</p></Card></main> }}
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ card: Card {{ n: 0 }} }}, Page.view, fn(p, _u) {{ p }})"#
+        )
+    });
     let cases: Vec<&str> = cases
         .into_iter()
+        .chain(styled.iter().map(|s| &**s))
         .chain(parts.iter().map(|s| &**s))
         .chain(loops.iter().map(|s| &**s))
         .chain(given.iter().map(|s| &**s))

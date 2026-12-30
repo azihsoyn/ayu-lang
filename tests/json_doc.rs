@@ -173,6 +173,22 @@ pub fn main() with Stdio {
     same("{\"" + name + "\":1,\"" + name + "\":2}")
     same(object(40, "\"" + name + "\":0,\"" + name + "\":1"))
   }
+  // Above the small-object threshold, plain and escaped spellings
+  // must probe the same slot, even at the word boundaries.
+  for n in [0, 1, 7, 8, 9, 15, 16, 17, 24] {
+    let pad = "a".repeat(n)
+    let plain = "\"" + pad + "é\":1"
+    let escaped = "\"" + pad + "\\u00e9\":2"
+    same(object(40, plain + "," + escaped))
+    same(object(40, escaped + "," + plain))
+    same(object(40, escaped + ",\"" + pad + "e\":1"))
+  }
+  var fields = ""
+  for i in 0..300 {
+    fields = fields + "\"prefix000${i}suffix000\":0,"
+  }
+  same("{" + fields + "\"prefix000300suffix000\":1}")
+  same("{" + fields + "\"prefix0001\\u0030\\u0030suffix000\":1}")
   // Names alike in their length and their first and last 8 bytes.
   same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh2ijklmnop\":2}")
   same("{\"abcdefgh1ijklmnop\":1,\"abcdefgh1ijklmnop\":2}")
@@ -716,4 +732,45 @@ pub fn main() with Stdio {
 "#,
     );
     assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// Four times as many keys should not take sixteen times the instructions,
+/// even with one escaped key or with names that differ only in the middle.
+#[test]
+fn indexing_wide_objects_avoids_pairwise_name_checks() {
+    for mixed in [true, false] {
+        let mut costs = Vec::new();
+        for n in [1000, 4000] {
+            let mut text = String::from("{");
+            for i in 0..n {
+                let key = if mixed {
+                    format!("k{i}")
+                } else {
+                    format!("prefix000{i}suffix000")
+                };
+                text.push_str(&format!(r#""{key}":0,"#));
+            }
+            text.push_str(if mixed { r#""\u0061":1}"# } else { r#""a":1}"# });
+            let wasm = ayu::compile(&format!(
+                r#"
+@experimental(json_doc)
+import "std/json"
+
+pub fn index_it(_n: Int) -> Int {{
+  match json.index({text:?}) {{
+    Ok(d) => if d.is_object(d.root()) {{ 1 }} else {{ 0 }}
+    Err(_) => -1
+  }}
+}}
+"#
+            ))
+            .unwrap();
+            assert_eq!(
+                ayu::runtime::run(&wasm, "index_it", &[0], false).unwrap().0,
+                Some(1)
+            );
+            costs.push(work(&wasm, "index_it", 0));
+        }
+        assert!(costs[1] < 6 * costs[0], "mixed={mixed}: {costs:?}");
+    }
 }

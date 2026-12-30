@@ -331,6 +331,81 @@ fn the_ayu_compiler_builds_what_it_serves_with_selfhost() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What `[web]` puts on the page is served as it is, wherever it lies, and a
+/// save of it is shown; the server goes on as it was.
+#[test]
+fn a_style_sheet_and_a_picture_are_the_pages() {
+    let (entry, port) = (free_port(), free_port());
+    let dir = project("site", port);
+    let toml = std::fs::read_to_string(dir.join("ayu.toml")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        format!("{toml}\n[web]\ntitle = \"Rods\"\nstyle = \"style.css\"\nfiles = \"public\"\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("public/img")).unwrap();
+    std::fs::write(dir.join("style.css"), "p { color: red }").unwrap();
+    std::fs::write(dir.join("public/img/a b.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.join("public/.env"), "SECRET").unwrap();
+    let to = format!("127.0.0.1:{port}");
+    let entry_port = entry.to_string();
+    let _dev = Dev::start(
+        &dir,
+        &[
+            "server/main.ayu",
+            "--page",
+            "page/main.ayu",
+            "--port",
+            &entry_port,
+            "--to",
+            &to,
+        ],
+    );
+    let index = until("the page", || {
+        get(entry, "/").filter(|a| a.contains("page.js"))
+    });
+    assert!(index.contains("<title>Rods</title>"), "{index}");
+    let css = get(entry, "/page.css").unwrap();
+    assert!(css.contains("color: red"), "{css}");
+    let svg = get(entry, "/img/a%20b.svg").unwrap();
+    assert!(
+        svg.contains("image/svg+xml") && svg.ends_with("<svg/>"),
+        "{svg}"
+    );
+    // (Dev servers have served what is beside the page.)
+    for path in [
+        "/.env",
+        "/img/../../ayu.toml",
+        "/..%2f..%2fayu.toml",
+        "/%2e%2e/%2e%2e/ayu.toml",
+        "/..%5cayu.toml",
+        "//etc/passwd",
+        "/%00",
+        "/%zz",
+        "/updates.json",
+    ] {
+        let said = get(entry, path).unwrap_or_default();
+        assert!(
+            !said.contains("SECRET") && !said.contains("[package]") && !said.contains("root:"),
+            "{path}: {said}"
+        );
+    }
+    std::fs::write(dir.join("style.css"), "p { color: blue; }").unwrap();
+    until("the style sheet saved", || {
+        get(entry, "/page.css").filter(|a| a.contains("color: blue"))
+    });
+    std::fs::write(dir.join("public/new.txt"), "new").unwrap();
+    until("a file added", || {
+        get(entry, "/new.txt").filter(|a| a.ends_with("new"))
+    });
+    std::fs::remove_file(dir.join("public/new.txt")).unwrap();
+    until("a file taken away", || {
+        get(entry, "/new.txt").filter(|a| !a.ends_with("new"))
+    });
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A form's state, kept across a reload: what `ayu dev`'s entry does with
 /// `app.keep()` and the `kept` option, here in Node with the module itself.
 #[test]
@@ -539,7 +614,7 @@ impl Site {
 
   fn got(self, r: Result[String, http.Error]) -> Site = self.with(said: r.unwrap_or("failed"))
 
-  fn view(self) -> html.Html[Site] = <p>it says ${said}</p>
+  fn view(self) -> html.Html[Site] = <main><title>Said ${said}</title><p>it says ${said}</p></main>
 }
 
 pub fn app() -> browser.App[Site] with Dom = browser.page_app(Site { said: "nothing" }, Site.view, Site.opened)
@@ -561,7 +636,7 @@ import "std/http"
 
 fn hi(nothing: ()) -> Result[String, http.Error] = Ok("$1 and </script>")
 
-fn old() -> String = "<html><head></head><body>old<div id=\"app\"></div><script type=\"module\">import {{ start }} from \"./ayu.js\";</script></body></html>"
+fn old() -> String = "<html><head><title>old</title></head><body>old<div id=\"app\"></div><script type=\"module\">import {{ start }} from \"./ayu.js\";</script></body></html>"
 
 pub fn main() with Net, Spawn, Clock {{
   match browser.pages(http.routes().handle(api.hello(), hi), site.Place.parse, old(), site.app).handler() {{
@@ -595,7 +670,11 @@ pub fn main() with Net, Spawn, Clock {{
             get(entry, path).filter(|a| a.contains("it says $1"))
         });
         assert!(
-            page.contains("<div id=\"app\"><p>it says $1 and &lt;/script&gt;</p></div>\n<script type=\"application/json\" id=\"ayu-answers\">[{\"url\":\"/api/hello\""),
+            page.contains("<div id=\"app\"><main><title>Said $1 and &lt;/script&gt;</title><p>it says $1 and &lt;/script&gt;</p></main></div>\n<script type=\"application/json\" id=\"ayu-answers\">[{\"url\":\"/api/hello\""),
+            "{page}"
+        );
+        assert!(
+            page.contains("<title data-page=\"main\">Said $1 and &lt;/script&gt;</title>"),
             "{page}"
         );
         // Around it is the page this entry built.

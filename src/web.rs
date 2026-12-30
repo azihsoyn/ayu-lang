@@ -6,7 +6,7 @@
 //! capabilities than the command-line host, so a program that needs others is
 //! rejected here, at build time, rather than failing to load.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// The JavaScript runtime.
 pub const RUNTIME: &str = include_str!("web/ayu.js");
@@ -166,15 +166,241 @@ fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// What a project says of its pages: `[web]` in its `ayu.toml` (SPEC §10.4).
+#[derive(Debug, Default, PartialEq)]
+pub struct Site {
+    /// The project's directory, which the paths are from.
+    root: PathBuf,
+    title: Option<String>,
+    lang: Option<String>,
+    style: Option<String>,
+    files: Option<String>,
+}
+
+impl Site {
+    /// The `[web]` of the project that `program` (a file or a directory) is in.
+    pub fn of_program(program: &Path) -> Result<Site, String> {
+        let dir = if program.is_dir() {
+            program
+        } else {
+            program.parent().unwrap_or(Path::new(""))
+        };
+        Site::of_root(&crate::package::project_root(dir))
+    }
+
+    /// The `[web]` of the project at `root`.
+    pub fn of_root(root: &Path) -> Result<Site, String> {
+        let toml = std::fs::read_to_string(root.join("ayu.toml")).unwrap_or_default();
+        let site = Site::read(&toml).map_err(|e| format!("ayu.toml: [web]: {e}"))?;
+        Ok(Site {
+            root: if root.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                root.to_path_buf()
+            },
+            ..site
+        })
+    }
+
+    fn read(toml: &str) -> Result<Site, String> {
+        let mut site = Site::default();
+        let mut within = false;
+        for line in toml.lines() {
+            let line = crate::module::strip_comment(line);
+            if line.starts_with('[') {
+                within = line == "[web]";
+                continue;
+            }
+            if !within || line.is_empty() {
+                continue;
+            }
+            let (key, value) = line
+                .split_once('=')
+                .ok_or_else(|| format!("expected `key = \"value\"`, found `{line}`"))?;
+            let key = key.trim();
+            let field = match key {
+                "title" => &mut site.title,
+                "lang" => &mut site.lang,
+                "style" => &mut site.style,
+                "files" => &mut site.files,
+                _ => {
+                    return Err(format!(
+                        "there is no `{key}`: it has title, lang, style and files"
+                    ));
+                }
+            };
+            let text = value
+                .trim()
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .filter(|v| !v.contains(['"', '\\']))
+                .ok_or_else(|| format!("{key} is a text in quotes, with no `\"` or `\\` in it"))?;
+            // A path stays in the project, whose build it is part of.
+            if matches!(key, "style" | "files")
+                && !Path::new(text)
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            {
+                return Err(format!(
+                    "{key} = \"{text}\" is no path within the project, from the directory of ayu.toml"
+                ));
+            }
+            *field = Some(text.to_string());
+        }
+        Ok(site)
+    }
+
+    /// The style sheet, if the project gives one.
+    fn style(&self) -> Result<Option<Vec<u8>>, String> {
+        let Some(style) = &self.style else {
+            return Ok(None);
+        };
+        std::fs::read(self.root.join(style))
+            .map(Some)
+            .map_err(|e| format!("ayu.toml: [web]: style = \"{style}\": {e}"))
+    }
+
+    /// The files that go beside the page built into `out`, each with its
+    /// path there. Those whose names begin with a dot are left out (`.env`,
+    /// `.DS_Store`): what is there is for everyone. `.well-known` is not.
+    fn files(&self, out: &Path, name: &str) -> Result<Vec<(PathBuf, PathBuf)>, String> {
+        let Some(files) = &self.files else {
+            return Ok(Vec::new());
+        };
+        let wrong = |why: String| format!("ayu.toml: [web]: files = \"{files}\": {why}");
+        let dir = self.root.join(files);
+        let real = std::fs::canonicalize(&dir).map_err(|e| wrong(e.to_string()))?;
+        if !real.is_dir() {
+            return Err(wrong("it is no directory".into()));
+        }
+        // The project's own directory has its program in it.
+        if std::fs::canonicalize(&self.root).is_ok_and(|r| r.starts_with(&real)) {
+            return Err(wrong(
+                "it is the project itself, and every file of it would be on the page: give a directory of its own".into(),
+            ));
+        }
+        // (Where it is built may not be there yet.)
+        let at = out.ancestors().find_map(|a| {
+            std::fs::canonicalize(if a.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                a
+            })
+            .ok()
+        });
+        if at.is_some_and(|o| o.starts_with(&real)) {
+            return Err(wrong(
+                "the page is built into it, so it would hold itself".into(),
+            ));
+        }
+        let mut found = Vec::new();
+        published(&dir, Path::new(""), &mut found).map_err(wrong)?;
+        let mine = [
+            "index.html".to_string(),
+            "ayu.js".into(),
+            "dom.js".into(),
+            "page.js".into(),
+            "page.css".into(),
+            "updates.json".into(),
+            format!("{name}.wasm"),
+            format!("{name}.sites"),
+        ];
+        for (_, to) in &found {
+            // (Some file systems take `Page.js` and `page.js` as one.)
+            if mine
+                .iter()
+                .any(|m| to.to_str().is_some_and(|t| t.eq_ignore_ascii_case(m)))
+            {
+                return Err(wrong(format!(
+                    "the build writes a {} of its own: give yours another name",
+                    to.display()
+                )));
+            }
+        }
+        Ok(found)
+    }
+
+    /// What the project's pages are made of beside its programs: the style
+    /// sheet and the files, for `ayu dev` to look at.
+    pub fn sources(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self.style.iter().map(|s| self.root.join(s)).collect();
+        if let Some(files) = &self.files {
+            let mut found = Vec::new();
+            let _ = published(&self.root.join(files), Path::new(""), &mut found);
+            out.extend(found.into_iter().map(|(from, _)| from));
+        }
+        out
+    }
+}
+
+/// The files under `dir`, each with its path from there after `at`.
+fn published(dir: &Path, at: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') && name != ".well-known" {
+            continue;
+        }
+        let (from, to) = (entry.path(), at.join(&name));
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "{} is a symbolic link, which may lead out of it: put the file there",
+                to.display()
+            ));
+        }
+        if kind.is_dir() {
+            published(&from, &to, out)?;
+        } else {
+            out.push((from, to));
+        }
+    }
+    Ok(())
+}
+
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
 /// `index.html` that runs `main` (with its `page.js` and `page.css`), and `dom.js`, which a browser never loads
-/// (see [`STAND_IN_DOM`]). With `lean` (an app whose page the
+/// (see [`STAND_IN_DOM`]); and what the project says of its pages (`site`). With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
 /// runtime is without what such an app never asks for (see [`lean`]); one
 /// that starts no job gets it without what runs them ([`without_jobs`]). The
 /// module's `ayu:sites` goes in a file of its own, `<name>.sites`, which
 /// the page fetches only to explain a failure.
-pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Result<()> {
+pub fn write(
+    dir: &Path,
+    name: &str,
+    wasm: &[u8],
+    lean_app: bool,
+    site: &Site,
+) -> Result<(), String> {
+    // Read before anything is written: a page is written whole or not at all.
+    let style = site.style()?;
+    let files = site.files(dir, name)?;
+    write_files(dir, name, wasm, lean_app, site, style.as_deref())
+        .and_then(|()| {
+            for (from, to) in files {
+                let to = dir.join(to);
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(from, to)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("writing {}: {e}", dir.display()))
+}
+
+fn write_files(
+    dir: &Path,
+    name: &str,
+    wasm: &[u8],
+    lean_app: bool,
+    site: &Site,
+    style: Option<&[u8]>,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let (wasm, sites) = without_section(wasm, crate::codegen::SITES_SECTION);
     std::fs::write(dir.join(format!("{name}.wasm")), &wasm)?;
@@ -190,8 +416,8 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8], lean_app: bool) -> std::io::Re
     };
     std::fs::write(dir.join("ayu.js"), runtime)?;
     std::fs::write(dir.join("dom.js"), STAND_IN_DOM)?;
-    std::fs::write(dir.join("index.html"), page(name))?;
-    std::fs::write(dir.join("page.css"), PAGE_STYLE)?;
+    std::fs::write(dir.join("index.html"), page(name, site))?;
+    std::fs::write(dir.join("page.css"), style.unwrap_or(PAGE_STYLE.as_bytes()))?;
     std::fs::write(
         dir.join("page.js"),
         page_script(name, is_app(&wasm), sites.is_some()),
@@ -333,11 +559,15 @@ pub fn is_app(wasm: &[u8]) -> bool {
 /// ([`page_script`], [`PAGE_STYLE`]): a content security policy without
 /// 'unsafe-inline' refuses those written in the page. `ayu.js` is named too,
 /// so that it is fetched with `page.js` and not after it.
-fn page(name: &str) -> String {
-    let title = file_name(name);
+fn page(name: &str, site: &Site) -> String {
+    let title = site
+        .title
+        .as_deref()
+        .map_or_else(|| file_name(name), escaped);
+    let lang = escaped(site.lang.as_deref().unwrap_or("en"));
     format!(
         r#"<!DOCTYPE html>
-<html lang="en">
+<html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -353,6 +583,14 @@ fn page(name: &str) -> String {
 </html>
 "#
     )
+}
+
+/// `text` as HTML has it.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// `name` as the page's files are named after it.

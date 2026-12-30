@@ -2753,8 +2753,8 @@ fn write_page(
         let wasm = ayu::coalesce::page_code_shortened(&ayu::web::without_names(&wasm));
         ayu::prune::same_functions_merged(&wasm)
     };
-    ayu::web::write(output, &name, &wasm, lean)
-        .with_context(|| format!("writing {}", output.display()))?;
+    let site = ayu::web::Site::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+    ayu::web::write(output, &name, &wasm, lean, &site).map_err(|e| anyhow::anyhow!(e))?;
     // What the compiler worked out of the page's updates (SPEC §10.4), for
     // tests and agents.
     if let Some(report) = report {

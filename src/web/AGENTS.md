@@ -81,9 +81,9 @@ single big lever: the size is the runtime's code (std/json and std/html are abou
 quarter of the module each).
 
 - `ayu build --target web` leaves out the name section; `--debug` keeps it.
-- `ayu.js` comes in three sizes: whole (12.6 KB) for a page that starts a job with
-  `browser.run`; without what runs jobs (10.5 KB; lines between `// ayu:jobs {` and
-  `// ayu:jobs }`, `web::without_jobs`) for one that starts none; and lean (8.2 KB; lines
+- `ayu.js` comes in three sizes: whole (12.9 KB with brotli) for a page that starts a job with
+  `browser.run`; without what runs jobs (10.8 KB; lines between `// ayu:jobs {` and
+  `// ayu:jobs }`, `web::without_jobs`) for one that starts none; and lean (8.0 KB; lines
   between `// ayu:full {` and `// ayu:full }` left out too, `web::lean`) for a derived page
   that gives no commands and listens to nothing. It still ships
   parts a page does not import (the program runner, test and trace hooks).

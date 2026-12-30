@@ -12327,6 +12327,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && let Some(at) = match d.name.trim_start_matches("std/browser.") {
                         "fetch" => Some(2),
                         "run" | "after" | "debounce" | "debounce_as" => Some(1),
+                        // (A method: its first is the clipboard.)
+                        "std/browser:Clipboard.write_text" => Some(2),
                         _ => None,
                     } =>
             {

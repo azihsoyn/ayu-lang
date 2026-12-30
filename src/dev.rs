@@ -113,6 +113,9 @@ pub fn run(opts: Options) -> Result<(), String> {
             }
             now = after;
         }
+        // A style sheet or a picture is the page's alone (`[web]`): the
+        // server goes on as it is.
+        let of_server = changed_program(&seen, &now);
         seen = now;
         // Both are built at the same time, and the page reloads once.
         let changed = std::thread::scope(|scope| {
@@ -121,7 +124,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                 scope.spawn(move || build_page(ayu, page, built, opts.selfhost))
             });
             let mut changed = false;
-            if let Some(s) = &opts.server {
+            if let Some(s) = opts.server.as_ref().filter(|_| of_server) {
                 if build_server(&ayu, s, &module, opts.selfhost) {
                     if let Some(mut old) = server.take() {
                         let _ = old.kill();
@@ -142,7 +145,7 @@ pub fn run(opts: Options) -> Result<(), String> {
         if changed && opts.page.is_some() {
             // The page asks the server as it loads: once it listens (or
             // after 20 seconds, for one that does not start).
-            if server.is_some() {
+            if server.is_some() && of_server {
                 let start = Instant::now();
                 while TcpStream::connect(&opts.to).is_err()
                     && start.elapsed() < Duration::from_secs(20)
@@ -186,9 +189,25 @@ fn project_root(program: &Path) -> PathBuf {
     }
 }
 
-/// Each Ayu file and `ayu.toml` under the roots, with when it was last
-/// changed and its size; `target/` and hidden directories left out.
-fn fingerprint(roots: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
+/// Whether an Ayu file or an `ayu.toml` is among what differs.
+fn changed_program(was: &Files, now: &Files) -> bool {
+    was.iter()
+        .filter(|(p, seen)| now.get(*p) != Some(seen))
+        .map(|(p, _)| p)
+        .chain(now.keys().filter(|p| !was.contains_key(*p)))
+        .any(|p| {
+            p.extension().is_some_and(|e| e == "ayu")
+                || p.file_name().is_some_and(|n| n == "ayu.toml")
+        })
+}
+
+/// Files with when each was last changed and its size.
+type Files = BTreeMap<PathBuf, (SystemTime, u64)>;
+
+/// Each Ayu file and `ayu.toml` under the roots; `target/` and hidden
+/// directories left out. And the style sheet and the files that `[web]` puts
+/// on the page.
+fn fingerprint(roots: &[PathBuf]) -> Files {
     fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, (SystemTime, u64)>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
@@ -211,6 +230,13 @@ fn fingerprint(roots: &[PathBuf]) -> BTreeMap<PathBuf, (SystemTime, u64)> {
     let mut out = BTreeMap::new();
     for r in roots {
         walk(r, &mut out);
+        // (A `[web]` that does not read is what the build says.)
+        for path in crate::web::Site::of_root(r).map_or_else(|_| Vec::new(), |s| s.sources()) {
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                out.insert(path, (when, meta.len()));
+            }
+        }
     }
     out
 }
@@ -375,22 +401,70 @@ fn page_file(dir: &Path, path: &str) -> Option<(Vec<u8>, &'static str)> {
     } else {
         path.strip_prefix('/')?
     };
-    if name.contains('/') || name.starts_with('.') {
+    // (What the build says of itself is for tests, not on the page.)
+    let name = percent_decoded(name)?;
+    if name == "updates.json"
+        || name
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
         return None;
     }
-    let file = dir.join(name);
-    let kind = match file.extension()?.to_str()? {
+    let file = dir.join(&name);
+    let kind = match file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript",
+        "js" | "mjs" => "text/javascript",
         "css" => "text/css",
         "wasm" => "application/wasm",
-        _ => return None,
+        "json" => "application/json",
+        "webmanifest" => "application/manifest+json",
+        "txt" => "text/plain; charset=utf-8",
+        "xml" => "application/xml",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
     };
     let body = std::fs::read(&file).ok()?;
     if name == "index.html" {
         return Some((with_reloader(&body), kind));
     }
     Some((body, kind))
+}
+
+/// A path of a request with its `%41` read, or `None` if it does not read.
+fn percent_decoded(path: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [b, after @ ..] = rest {
+        rest = after;
+        if *b != b'%' {
+            out.push(*b);
+            continue;
+        }
+        let two = std::str::from_utf8(after.get(..2)?).ok()?;
+        out.push(u8::from_str_radix(two, 16).ok()?);
+        rest = &after[2..];
+    }
+    String::from_utf8(out).ok().filter(|p| !p.contains('\0'))
 }
 
 /// A page's `index.html` with the reloader added.
@@ -404,11 +478,28 @@ fn with_reloader(page: &[u8]) -> Vec<u8> {
 /// answers the app was drawn with, after the app itself.
 const ANSWERS: &str = r#"<script type="application/json" id="ayu-answers">"#;
 
+/// How the title begins that the server drew of the app's.
+const DRAWN_TITLE: &str = "<title data-page=";
+
+/// The page's `<title>`, whole.
+fn title(page: &str) -> Option<&str> {
+    let from = page.find("<title")?;
+    let end = from + page[from..].find("</title>")? + "</title>".len();
+    Some(&page[from..end])
+}
+
+/// What is between an element's tags.
+fn text_of(element: &str) -> &str {
+    let from = element.find('>').map_or(0, |i| i + 1);
+    &element[from..element.rfind("</").unwrap_or(element.len()).max(from)]
+}
+
 /// Where a built page shows its app.
 const APP: &str = r#"<div id="app"></div>"#;
 
 /// What the server drew in `page` in place of [`APP`], if it did: the app and
-/// its answers. (The answers have no `<`, and nothing after them has their tag.)
+/// its answers. (The answers have no `<`, and nothing after them has their tag.) The title
+/// it drew is in the page's own place ([`DRAWN_TITLE`]).
 fn drawn(page: &str) -> Option<&str> {
     let from = page.find(r#"<div id="app">"#)?;
     let answers = page.rfind(ANSWERS).filter(|&at| at > from)?;
@@ -476,7 +567,21 @@ fn fresh_page(head: &str, body: &[u8], dir: &Path) -> Option<Vec<u8>> {
         page.replacen("<head>", "<head>\n<base href=\"/\">", 1)
     };
     let page = match drawn(&body) {
-        Some(app) => page.replacen(APP, app, 1),
+        Some(app) => {
+            let page = page.replacen(APP, app, 1);
+            match (
+                title(&page),
+                title(&body).filter(|t| t.starts_with(DRAWN_TITLE)),
+            ) {
+                (Some(own), Some(drawn)) => {
+                    // The app's, beside the title the page has now.
+                    let kept = text_of(own).replace('"', "&quot;");
+                    let new = format!("{DRAWN_TITLE}\"{kept}\">{}</title>", text_of(drawn));
+                    page.replacen(&own.to_string(), &new, 1)
+                }
+                _ => page,
+            }
+        }
         None => page,
     };
     let lines: Vec<&str> = head

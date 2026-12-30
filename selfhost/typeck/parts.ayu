@@ -1166,6 +1166,8 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
       "std/browser.after" => gives(1),
       "std/browser.debounce" => gives(1),
       "std/browser.debounce_as" => gives(1),
+      // (A method: its first is the clipboard.)
+      "std/browser:Clipboard.write_text" => gives(2),
       "std/html.asked_on" => params.get(0),
       _ if library(fx, f) => None,
       _ => Some(ret),

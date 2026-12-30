@@ -2110,6 +2110,21 @@ fn f() -> Int with Dom {
   browser.after(3, fn(n: Int) -> Int { n })
   1
 }"##,
+        // a copy to the clipboard comes back to the part of its function
+        r##"import "std/browser"
+struct Link derives With { n: Int }
+struct Page derives With { link: Link }
+fn f(p: Page) -> Page with Dom {
+  browser.navigator().clipboard().write_text("x", fn(l: Link, _: Bool) -> Link { l })
+  p
+}"##,
+        r##"import "std/browser"
+struct Link derives With { n: Int }
+fn f(l: Link) -> Link with Dom {
+  browser.navigator().clipboard().write_text("x", fn(l: Link, _: Bool) -> Link { l })
+  browser.local_storage().set_item("n", "1")
+  l
+}"##,
         // a part in a list's row is put back by its key
         r##"import "std/browser"
 import "std/html"

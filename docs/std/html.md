@@ -290,6 +290,9 @@ pub enum Want {
   Job(Int, fn() -> (fn() with Dom) with Net, Spawn, Clock)
   // So many milliseconds.
   Wait(Int)
+  // A text put on the clipboard (`write_text`); its answer's status is 1, or
+  // 0 where the browser refused.
+  Copy(String)
   // Nothing: what a part told the page that holds it (`tell`), and which
   // page. It is done as soon as the part's own next value is in that page's.
   Told(fn() with Dom, fn() with Dom)

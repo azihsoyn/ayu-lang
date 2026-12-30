@@ -83,6 +83,30 @@ pub struct Keeper[S] {
 
 A value written as JSON, and read back if it still reads.
 
+### Storage
+
+```ayu fragment
+pub opaque struct Storage {}
+```
+
+What `local_storage` gives.
+
+### Navigator
+
+```ayu fragment
+pub opaque struct Navigator {}
+```
+
+What `navigator` gives.
+
+### Clipboard
+
+```ayu fragment
+pub opaque struct Clipboard {}
+```
+
+What `navigator().clipboard()` gives.
+
 ### Listener
 
 ```ayu fragment
@@ -325,6 +349,105 @@ has that again, and any other is empty. For a form read when it is sent
 Sending a form does not do it, so what was typed is still there when the
 save fails. The page is drawn first, as for `focus`. Where there is no such
 form nothing happens, and the browser's console says so.
+
+### local_storage
+
+```ayu fragment
+fn browser.local_storage() -> browser.Storage
+```
+
+The browser's `localStorage`: texts kept by a key for this site, which are
+there when the page is opened again. JavaScript of the same site reads and
+writes the same ones.
+
+```ayu fragment
+fn dark(self) -> Page with Dom {
+  browser.local_storage().set_item("theme", "dark")
+  self.with(theme: "dark")
+}
+
+pub fn main() -> browser.App[Page] with Dom =
+  browser.page_app(Page { theme: browser.local_storage().get_item("theme").unwrap_or("light") }, Page.view, Page.opened)
+```
+
+Whoever uses the browser can read and change it, so it is no place for a
+secret, and what comes back may be anything. The value an app starts from
+is made in `main`, so it is read there. Where the server draws the page (`pages`)
+nothing is kept: `get_item` is `None` there, and the browser's own is read
+once the app runs in it. A test begins with nothing kept.
+
+### Storage.get_item
+
+```ayu fragment
+fn browser.Storage.get_item(self: browser.Storage, key: String) -> Option[String] with Dom
+```
+
+Needs `Dom`.
+
+The text kept as `key`, if there is one. What `set_item` kept is there at once.
+
+### Storage.set_item
+
+```ayu fragment
+fn browser.Storage.set_item(self: browser.Storage, key: String, value: String) with Dom
+```
+
+Needs `Dom`.
+
+Keeps `value` as `key`, in place of what was. A browser that refuses (its
+room is used up, or the person turned storage off) keeps nothing, and
+its console says so.
+
+### Storage.remove_item
+
+```ayu fragment
+fn browser.Storage.remove_item(self: browser.Storage, key: String) with Dom
+```
+
+Needs `Dom`.
+
+Forgets what is kept as `key`.
+
+### navigator
+
+```ayu fragment
+fn browser.navigator() -> browser.Navigator
+```
+
+The browser itself, JavaScript's `navigator`: its clipboard.
+
+### Navigator.clipboard
+
+```ayu fragment
+fn browser.Navigator.clipboard(self: browser.Navigator) -> browser.Clipboard
+```
+
+The clipboard (`navigator.clipboard`).
+
+### Clipboard.write_text
+
+```ayu fragment
+fn browser.Clipboard.write_text[S](self: browser.Clipboard, text: String, done: fn(S, Bool) -> S with Dom) with Dom
+```
+
+Needs `Dom`.
+
+Puts `text` on the clipboard, and `done` makes the next value from the
+value there is then and whether the browser did it:
+
+```ayu fragment
+fn copy(self) -> Invite with Dom {
+  browser.navigator().clipboard().write_text(self.link, Invite.copied)
+  self
+}
+
+fn copied(self, ok: Bool) -> Invite =
+  self.with(note: if ok { "Copied" } else { "Could not copy" })
+```
+
+It is called where `fetch` is, and its answer comes back the same way.
+Browsers do it on a page that came over HTTPS (or from `localhost`),
+right after a click or a key; otherwise `done` hears `false`.
 
 ### after
 
@@ -931,6 +1054,14 @@ fn browser.Trial.asked[S](self: browser.Trial[S]) -> Array[String]
 The requests to the server not answered yet, in order: the method and
 the address, and the body after a space where there is one.
 
+### Trial.title
+
+```ayu fragment
+fn browser.Trial.title[S](self: browser.Trial[S]) -> String
+```
+
+The page's title, as its `<title>` says it; `""` where it has none.
+
 ### Trial.did
 
 ```ayu fragment
@@ -938,7 +1069,8 @@ fn browser.Trial.did[S](self: browser.Trial[S]) -> Array[String]
 ```
 
 What the app had the browser do besides (`browser.go`, `focus`, `to_js`),
-in order: `go /orders`, `focus title`, `to_js {"id":1}`.
+in order: `go /orders`, `focus title`, `to_js {"id":1}`, `write_text
+https://example.com/i/42`.
 
 ### Trial.act
 

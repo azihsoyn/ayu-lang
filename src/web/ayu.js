@@ -134,8 +134,13 @@ const SVG = "http://www.w3.org/2000/svg";
  */
 const drawsSvg = (parent) => parent?.namespaceURI === SVG && parent.localName !== "foreignObject";
 /** The element `tag`, to go in `parent`. */
-const elementIn = (parent, tag, doc) =>
-  tag === "svg" || drawsSvg(parent) ? doc.createElementNS(SVG, tag) : doc.createElement(tag);
+const elementIn = (parent, tag, doc) => {
+  if (tag === "svg" || drawsSvg(parent)) return doc.createElementNS(SVG, tag);
+  if (tag === "title") titles = true;
+  return doc.createElement(tag);
+};
+/** Whether an app has drawn a `<title>`: only then is one looked for. */
+let titles = false;
 
 export async function start(source, mount, options = {}) {
   const {
@@ -183,9 +188,23 @@ export async function start(source, mount, options = {}) {
     if (!(e instanceof AyuFailure) || sites === undefined || hasSites(module)) return e;
     return new AyuFailure((await explained(module, instance, sites, fetchFn)) ?? e.message);
   };
+  // Shows the app's `<title>` as the page's: its first, as a browser takes the
+  // first of a page. Without one the page has its own again, which a page
+  // that the server drew says beside the app's.
+  const doc = mount?.ownerDocument;
+  let own = doc?.head?.querySelector("title")?.dataset?.page;
+  let shown;
+  const entitle = () => {
+    if (!doc || (!titles && own === undefined)) return;
+    own ??= doc.title;
+    const title = [...mount.getElementsByTagName("title")].find((t) => t.namespaceURI !== SVG);
+    const text = title ? title.textContent : own;
+    if (text !== shown) doc.title = shown = text;
+  };
   // What the app asked for while it ran, handed on once it is done, so
   // that `onEmit` may send the app a message; then what it refused.
   const flush = () => {
+    entitle();
     // ayu:full {
     if (listeners.size > 0 || heardBy.size > 0) relisten();
     // Before the commands, so that a `browser.scroll_to` given with the new
@@ -223,6 +242,20 @@ export async function start(source, mount, options = {}) {
           view.dispatch(-2, id);
         }, Number(ms));
         waits.set(id, () => clearTimeout(timer));
+        continue;
+      }
+      if (kind === "copy") {
+        // A text for the clipboard, after its number: asked for here and now,
+        // since a browser does it only right after a click or a key. Handler -2
+        // hands back 1, or 0 where it is refused.
+        const space = text.indexOf(" ");
+        copyText(text.slice(space + 1)).then(
+          () => view.dispatch(-2, `${text.slice(0, space)}\n1`),
+          (e) => {
+            console.warn(`navigator.clipboard: ${e?.message ?? e}`);
+            view.dispatch(-2, `${text.slice(0, space)}\n0`);
+          },
+        );
         continue;
       }
       // ayu:jobs {
@@ -315,6 +348,11 @@ export async function start(source, mount, options = {}) {
   // How to stop each timer and call the app waits for (`browser.Request`), by
   // its number.
   const waits = new Map();
+  const copyText = async (text) => {
+    const { clipboard } = (win() ?? globalThis).navigator ?? {};
+    if (!clipboard) throw new Error("this page has none: it takes HTTPS, or localhost");
+    await clipboard.writeText(text);
+  };
   // What the app itself listens to: "url", the page's address.
   const listening = new Map();
   const win = () => mount?.ownerDocument?.defaultView ?? globalThis.window;
@@ -936,6 +974,16 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // app listens to; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         const what = str(kind);
+        // ayu:full {
+        // The site's storage, at once: what is read is the value next, with a
+        // mark before it, so that an empty text is told from none. (What the
+        // event said has been read by then.)
+        if (/^(get_item$|remove_item$|set_item )/.test(what)) {
+          const kept = stored(view, what, str(text));
+          if (view && what === "get_item") view.value = kept == null ? "" : `=${kept}`;
+          return;
+        }
+        // ayu:full }
         // ayu:jobs {
         // A number for the job that `browser.run` makes, read as the value.
         // (What the event said has been read by then.)
@@ -1938,6 +1986,25 @@ function setAttr(node, name, value) {
     putAttr(node, name, value);
   }
 }
+
+// ayu:full {
+/**
+ * What `browser.local_storage` asks, done. A browser may refuse even to
+ * give its storage (it is turned off, or has no room left), which stops
+ * nothing: what is read is then none.
+ */
+function stored(view, what, text) {
+  try {
+    const { localStorage } = view?.mount?.ownerDocument?.defaultView ?? globalThis.window ?? globalThis;
+    if (what === "get_item") return localStorage.getItem(text);
+    if (what === "remove_item") localStorage.removeItem(text);
+    else localStorage.setItem(what.slice("set_item ".length), text);
+  } catch (e) {
+    console.warn(`browser.local_storage: ${e?.message ?? e}`);
+  }
+  return null;
+}
+// ayu:full }
 
 /** Takes an attribute away, and what `setAttr` set as a property for it. */
 function unsetAttr(node, name) {

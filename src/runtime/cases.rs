@@ -224,6 +224,8 @@ pub struct TestRun {
     epoch: AtomicI64,
     /// Variables over the process's, from `set_env`, in the order set.
     env: Mutex<Vec<(String, String)>>,
+    /// The `localStorage` of the test's page (`browser.local_storage`).
+    pub(super) storage: Mutex<super::dom::Storage>,
 }
 
 impl Default for TestRun {
@@ -231,6 +233,7 @@ impl Default for TestRun {
         TestRun {
             epoch: AtomicI64::new(super::VIRTUAL_EPOCH_NS),
             env: Mutex::default(),
+            storage: Mutex::default(),
         }
     }
 }

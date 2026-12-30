@@ -4801,6 +4801,22 @@ runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints 
 is `page.js` and its style `page.css`). The module is the same one the command line runs;
 `ayu.js` supplies its host imports.
 
+What the project says of its pages, `ayu build` and `ayu dev` read from `ayu.toml`:
+
+```toml
+[web]
+title = "Rods"        # the page's title; without it, the program's name
+lang = "ja"           # <html lang>; "en" without it
+style = "style.css"   # the style sheet, in place of Ayu's own page.css
+files = "public"      # what is in this directory goes beside index.html as it is
+```
+
+The paths are from the directory of `ayu.toml` and stay in it. A name in `files` that
+the build writes too (`page.js`) is an error, and so are a symbolic link, the project's own
+directory (its sources would be on the page) and a key that is none of these four; then
+nothing is written. A file or a directory whose name starts with a dot is left out
+(`.env`, `.git`), but for `.well-known`.
+
 - `run(source, { entry, args, print, sites })` loads a module from a URL, a `Response` or
   its bytes and calls an exported function. Ints are BigInts.
 - Its failures are thrown as `AyuFailure`, with the message the command-line runner
@@ -5023,11 +5039,23 @@ test "Ctrl+Enter sends" with Dom {
     such element, or it does not take the focus, nothing happens and the browser's console
     says so: an operation may be about a place the page no longer shows, which is no reason
     to stop the app.
+  - `browser.local_storage()` is JavaScript's `localStorage`, with its names:
+    `get_item(key)`, an `Option[String]` where JavaScript has `null`, `set_item(key, value)`
+    and `remove_item(key)`. It is read and written at once, not after the event. Where a
+    browser refuses (storage turned off, no room left), nothing is kept, the console says
+    so, and the app goes on.
+  - `browser.navigator().clipboard().write_text(text, done)` is `navigator.clipboard.writeText`, whose
+    answer comes back as `fetch`'s does: `done: fn(S, Bool) -> S` hears whether the browser
+    did it. It does so on HTTPS or `localhost`, right after a click or a key.
   - `browser.reset(id)` puts the form of the app with that `id` back as `view` draws it:
     an input with a `value` has that again, and any other is empty. It is HTML's `reset`,
     which alone would not know the values the page set as properties. An app calls it when
     what the form held is saved. Sending a form does not empty it, so nothing has to be
     typed again when the save fails.
+
+  A dialog needs none of them. `<button commandfor="more" command="show-modal">` opens
+  `<dialog id="more">` and `command="close"` closes it, which is HTML's own
+  (Safari has it since 26.2); the app draws what is in it as anything else.
 
   Only these functions reach the page, so what an app can ask for is what they offer, and
   only an operation that says `with Dom` can call one. A test sees what was asked for
@@ -5214,6 +5242,10 @@ test "Ctrl+Enter sends" with Dom {
     `index` is the built `index.html`, read when the server starts. Where every unknown
     path is answered with the page (`try_files`, a "/* /index.html 200" rewrite), a
     mistyped address is a 200 that a crawler or a monitor takes for a page.
+  - **The page's title** is written in the view, `<title>Order ${id}</title>`, anywhere in it
+    (as React 19 has it): the first one the view draws is the tab's title, and changes with
+    it. Where the view draws none, the page has its own again. A drawing's
+    (`<svg><title>`) is not taken for it.
   - **The server may draw the page** (`browser.pages`), so that what comes first already
     shows what the address is for, before any Wasm has come. The app is written as any
     other; the function that makes it is in a package that the page and the server both
@@ -5250,8 +5282,12 @@ test "Ctrl+Enter sends" with Dom {
     - The page is one person's: `Cache-Control: private, no-store`. The answers are written
       so that none can end the script it is in.
 
-    *(later)* A longer or shorter wait; a page sent in pieces as its answers come; the title
-    and the rest of `<head>` from the app.
+    - The app's `<title>` is the title of the HTML sent. What a browser keeps
+      (`local_storage`) the server does not have: `get_item` is `None` there, and the browser
+      shows what it kept once the module runs.
+
+    *(later)* A longer or shorter wait; a page sent in pieces as its answers come; the rest of
+    `<head>` from the app.
 
   React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
   hand its parameters over as strings, and their links are strings written apart from the
@@ -5326,7 +5362,9 @@ test "Ctrl+Enter sends" with Dom {
     `answer(endpoint, result)` answers one, checked against the endpoint's type.
   - `did()` is what the app had the browser do (`go /orders`, `focus title`,
     `to_js {"id":1}`). `act(op)` runs an operation no button is for.
-  - `value()` is the app's value, `text()` its page's text and `html()` its page.
+  - `value()` is the app's value, `text()` its page's text, `html()` its page and `title()`
+    its title. A copy to the clipboard is done at once, and heard as `true`. What
+    `local_storage` keeps is kept until the test ends; each test begins with nothing.
 - **The pages an app reaches** (a prototype). `ayu screens examples/todo --text milk
   --depth 4` uses every handler on each page, and lets each timer run out, from the start,
   up to `depth` steps (an `oninput` once for each `--text`), without a browser. It writes
@@ -6306,8 +6344,9 @@ What it gives beyond types that agree:
   where the server answers with a page built by Ayu, puts the page it built in its place,
   so that the page is the latest whatever the server read when it started, and an
   address that is no page is the server's 404. What the server drew (`browser.pages`,
-  §10.4) stays in it, at `/` too. What runs is given on the command line, never read from
-  `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
+  §10.4) stays in it, at `/` too. A save of the style sheet or of a file that `[web]` names
+  (§10.4) is on the page as well, and the server goes on running. What runs is given on the
+  command line, never read from `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
   **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type
   derives `Json`): an app's state is one value, so before the reload

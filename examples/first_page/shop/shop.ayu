@@ -46,7 +46,8 @@ impl Shop {
           <h1>Orders</h1>
           <a href=${Order(id: 7).href()}>Order 7</a>
         }
-        Some(Order(id: _)) => {
+        Some(Order(id: id)) => {
+          <title>Order ${id}</title>
           $match order {
             Loading => { <p>Loading...</p> }
             Failed(why) => { <p>${why}</p> }

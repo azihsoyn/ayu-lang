@@ -150,6 +150,91 @@ pub fn scroll_to(id: String) with Dom { dom_emit("scroll", id) }
 /// form nothing happens, and the browser's console says so.
 pub fn reset(id: String) with Dom { dom_emit("reset", id) }
 
+/// The browser's `localStorage`: texts kept by a key for this site, which are
+/// there when the page is opened again. JavaScript of the same site reads and
+/// writes the same ones.
+///
+///   fn dark(self) -> Page with Dom {
+///     browser.local_storage().set_item("theme", "dark")
+///     self.with(theme: "dark")
+///   }
+///
+///   pub fn main() -> browser.App[Page] with Dom =
+///     browser.page_app(Page { theme: browser.local_storage().get_item("theme").unwrap_or("light") }, Page.view, Page.opened)
+///
+/// Whoever uses the browser can read and change it, so it is no place for a
+/// secret, and what comes back may be anything. The value an app starts from
+/// is made in `main`, so it is read there. Where the server draws the page (`pages`)
+/// nothing is kept: `get_item` is `None` there, and the browser's own is read
+/// once the app runs in it. A test begins with nothing kept.
+pub fn local_storage() -> Storage = Storage {}
+
+/// What `local_storage` gives.
+pub opaque struct Storage {}
+
+impl Storage {
+  /// The text kept as `key`, if there is one. What `set_item` kept is there at once.
+  pub fn get_item(self, key: String) -> Option[String] with Dom {
+    // The host says it with a mark before it, so that an empty text is one.
+    dom_emit("get_item", key)
+    let said = dom_value()
+    if said == "" { None } else { Some(said.substring(1, said.len())) }
+  }
+
+  /// Keeps `value` as `key`, in place of what was. A browser that refuses (its
+  /// room is used up, or the person turned storage off) keeps nothing, and
+  /// its console says so.
+  pub fn set_item(self, key: String, value: String) with Dom { dom_emit("set_item ${key}", value) }
+
+  /// Forgets what is kept as `key`.
+  pub fn remove_item(self, key: String) with Dom { dom_emit("remove_item", key) }
+}
+
+/// The browser itself, JavaScript's `navigator`: its clipboard.
+pub fn navigator() -> Navigator = Navigator {}
+
+/// What `navigator` gives.
+pub opaque struct Navigator {}
+
+impl Navigator {
+  /// The clipboard (`navigator.clipboard`).
+  pub fn clipboard(self) -> Clipboard = Clipboard {}
+}
+
+/// What `navigator().clipboard()` gives.
+pub opaque struct Clipboard {}
+
+impl Clipboard {
+  /// Puts `text` on the clipboard, and `done` makes the next value from the
+  /// value there is then and whether the browser did it:
+  ///
+  ///   fn copy(self) -> Invite with Dom {
+  ///     browser.navigator().clipboard().write_text(self.link, Invite.copied)
+  ///     self
+  ///   }
+  ///
+  ///   fn copied(self, ok: Bool) -> Invite =
+  ///     self.with(note: if ok { "Copied" } else { "Could not copy" })
+  ///
+  /// It is called where `fetch` is, and its answer comes back the same way.
+  /// Browsers do it on a page that came over HTTPS (or from `localhost`),
+  /// right after a click or a key; otherwise `done` hears `false`.
+  pub fn write_text[S](self, text: String, done: fn(S, Bool) -> S with Dom) with Dom {
+    let asked: Array[html.Asked[S]] = dom_unpark()
+    dom_park(asked.push(html.Asked {
+      what: html.Copy(text),
+      name: "",
+      here: fn(_: S) -> Bool { true },
+      answer: fn(s: S, reply: html.Reply) -> Option[S] with Dom {
+        match reply {
+          html.Came(status, _, _) => Some(done(s, status == 1))
+          _ => None
+        }
+      },
+    }))
+  }
+}
+
 /// Once `ms` milliseconds have passed, `op` makes the next value from the
 /// value there is then. It is called where `fetch` is, and comes back the
 /// same way: to the part that called it, unless that has gone.
@@ -426,9 +511,31 @@ fn drawn_within() -> Duration = Duration.s(1)
 ///   let site = browser.pages(routes, Place.parse, index, shop)
 pub fn pages[P, S, e](routes: http.Routes[Spawn, Clock, e], parse: fn(url.Url) -> Option[P], page: String where page.contains("<div id=\"app\"></div>"), app: fn() -> App[S] with Dom) -> http.Routes[Spawn, Clock, e]
 {
-  routes.pages_drawn(parse, page, app_at(), fn(req: http.Request, ask: fn(http.Request) -> http.Response with Spawn, Clock, e) -> (String, Array[(String, String)]) with Spawn, Clock, e {
-    drawn_for(req, app, ask)
+  // What is drawn anew: the page from its `<title>` to where the app is, or
+  // the app alone in a page that has no title before it.
+  let (title, between) = titled(page).unwrap_or(("", ""))
+  let mark = if between == "" { app_at() } else { "<title>" + title + between + app_at() }
+  routes.pages_drawn(parse, page, mark, fn(req: http.Request, ask: fn(http.Request) -> http.Response with Spawn, Clock, e) -> (String, Array[(String, String)]) with Spawn, Clock, e {
+    let (own, drawn, cookies) = drawn_for(req, app, ask)
+    let head = match own {
+      _ if between == "" => ""
+      // (The page's own is there for a page of the app that has none.)
+      Some(t) => {
+        let text: html.Html[()] = html.Text(t)
+        "<title data-page=\"${title.replace("\"", "&quot;")}\">" + html.render(text) + between
+      }
+      None => "<title>" + title + between
+    }
+    (head + drawn, cookies)
   })
+}
+
+// The page's title, as its HTML has it, and what is from its end to the app.
+fn titled(page: String) -> Option[(String, String)] {
+  let (_, rest) = page.split_once("<title>")?
+  let (before, _) = rest.split_once(app_at())?
+  let (title, between) = before.split_once("</title>")?
+  Some((title, "</title>" + between))
 }
 
 // An answer that goes with the HTML: ayu.js gives it to the first request for
@@ -440,11 +547,11 @@ struct Sent derives Json {
   body: String
 }
 
-// The app at the address `req` asks for, as HTML, with the answers it got,
-// and the cookies they set.
-fn drawn_for[S, e](req: http.Request, app: fn() -> App[S] with Dom, ask: fn(http.Request) -> http.Response with e) -> (String, Array[(String, String)]) with Spawn, Clock, e {
+// The app at the address `req` asks for: its title, the app as HTML with the
+// answers it got, and the cookies they set.
+fn drawn_for[S, e](req: http.Request, app: fn() -> App[S] with Dom, ask: fn(http.Request) -> http.Response with e) -> (Option[String], String, Array[(String, String)]) with Spawn, Clock, e {
   let path = req.path + if req.query == "" { "" } else { "?" + req.query }
-  var t = unshown(fn() -> Trial[S] with Dom { app().at(path) })
+  var t = unshown(fn() -> Trial[S] with Dom { apart(fn() -> Trial[S] with Dom { app().at(path) }) })
   var sent: Array[Sent] = []
   var cookies: Array[(String, String)] = []
   let start = Instant.now()
@@ -475,7 +582,7 @@ fn drawn_for[S, e](req: http.Request, app: fn() -> App[S] with Dom, ask: fn(http
                 }
               }
               let now = t
-              t = unshown(fn() -> Trial[S] with Dom { now.over(p, html.Came(res.status, res.body, false)) })
+              t = unshown(fn() -> Trial[S] with Dom { apart(fn() -> Trial[S] with Dom { now.over(p, html.Came(res.status, res.body, false)) }) })
             }
             None => {}
           }
@@ -486,7 +593,8 @@ fn drawn_for[S, e](req: http.Request, app: fn() -> App[S] with Dom, ask: fn(http
   }
   // (`<` in the answers would end the script, or start a comment.)
   let answers = json.write(sent).replace("<", "\\u003c")
-  ("<div id=\"app\">${t.html()}</div>\n<script type=\"application/json\" id=\"ayu-answers\">${answers}</script>", cookies)
+  let title = if t.title() == "" { None } else { Some(t.title()) }
+  (title, "<div id=\"app\">${t.html()}</div>\n<script type=\"application/json\" id=\"ayu-answers\">${answers}</script>", cookies)
 }
 
 // The first `most` of the GETs in `waiting` whose ids are `from` or more. (A
@@ -559,6 +667,15 @@ fn asked_for(req: http.Request, to: String) -> http.Request {
 // compiler lets this one function do so. What the step asks for is in the
 // `Trial` it gives; nothing of a page is there to change.
 fn unshown[T](f: fn() -> T with Dom) -> T = f()
+
+// Runs `f` with nothing kept (`local_storage`), as it is on a server: a test
+// of the server's page may have kept something for the browser's.
+fn apart[T](f: fn() -> T with Dom) -> T with Dom {
+  dom_emit("apart", "on")
+  let made = f()
+  dom_emit("apart", "")
+  made
+}
 
 impl[S] App[S] {
   // The app on the page at `path`, with no page.
@@ -956,6 +1073,7 @@ fn sent[S](app: App[S], asked: Array[html.Asked[S]]) -> App[S] with Dom {
         dom_emit("call", "${next} ${method} ${to}${body}")
       }
       html.Wait(ms) => dom_emit("after", "${next} ${ms}")
+      html.Copy(text) => dom_emit("copy", "${next} ${text}")
     }
     let answer = a.answer
     waiting = waiting.push(Awaited {
@@ -1572,7 +1690,7 @@ struct Pending[S] {
   due: Option[Int]
   // A request, as `GET /search?q=milk`.
   request: String
-  // A job's number, or 0.
+  // A job's number, or 0; -1 for a text to copy.
   job: Int
   // For a GET, whether the place that asked is still there.
   here: Option[fn(S) -> Bool]
@@ -1605,8 +1723,15 @@ impl[S] Trial[S] {
   /// the address, and the body after a space where there is one.
   pub fn asked(self) -> Array[String] = self.waiting.filter(fn(p: Pending[S]) -> Bool { p.request != "" }).map(fn(p: Pending[S]) -> String { p.request })
 
+  /// The page's title, as its `<title>` says it; `""` where it has none.
+  pub fn title(self) -> String {
+    let view = self.view
+    title_of(view(self.state)).unwrap_or("")
+  }
+
   /// What the app had the browser do besides (`browser.go`, `focus`, `to_js`),
-  /// in order: `go /orders`, `focus title`, `to_js {"id":1}`.
+  /// in order: `go /orders`, `focus title`, `to_js {"id":1}`, `write_text
+  /// https://example.com/i/42`.
   pub fn did(self) -> Array[String] = self.did
 
   /// The app after `op`, an operation no button is for: what the page's
@@ -1852,12 +1977,17 @@ impl[S] Trial[S] {
     let asked: Array[html.Asked[S]] = dom_unpark()
     var waiting = self.waiting
     var id = self.next
+    var copied: Array[String] = []
     for a in asked {
       if a.name != "" {
         waiting = waiting.filter(fn(p: Pending[S]) -> Bool { p.name != a.name })
       }
       let job = match a.what {
         html.Job(number, _) => number
+        html.Copy(text) => {
+          copied = copied.push("write_text ${text}")
+          -1
+        }
         _ => 0
       }
       let (due, request) = match a.what {
@@ -1867,6 +1997,8 @@ impl[S] Trial[S] {
         // A job needs a server to talk to: it does not end in a trial.
         html.Job(_, _) => (None, "")
         html.Told(_, _) => (None, "")
+        // Done below.
+        html.Copy(_) => (None, "")
       }
       waiting = waiting.push(Pending { id: id, name: a.name, due: due, request: request, job: job, here: here_of(a), answer: a.answer })
       id = id + 1
@@ -1880,11 +2012,16 @@ impl[S] Trial[S] {
     let stopped = all.filter(fn(d: String) -> Bool { d.starts_with("stop ") })
     let done = all.filter(fn(d: String) -> Bool { !d.starts_with("stop ") })
     waiting = waiting.filter(fn(p: Pending[S]) -> Bool { p.job == 0 || !stopped.contains("stop ${p.job}") })
-    let did = self.did.concat(done)
+    let did = self.did.concat(done).concat(copied)
     let t = Trial { state: state, view: self.view, opened: self.opened, now: self.now, next: id, waiting: waiting, clocks: clocks, typed: self.typed, did: did }
     // Where the app went, it is.
-    match done.filter(fn(d: String) -> Bool { d.starts_with("go ") || d.starts_with("replace ") }).last() {
+    let t = match done.filter(fn(d: String) -> Bool { d.starts_with("go ") || d.starts_with("replace ") }).last() {
       Some(to) => t.visit(to.split_once(" ").unwrap_or(("", "/")).1)
+      None => t
+    }
+    // The clipboard takes what it is given.
+    match t.waiting.find(fn(p: Pending[S]) -> Bool { p.job == -1 }) {
+      Some(p) => t.over(p, html.Came(1, Bytes.new(), false))
       None => t
     }
   }
@@ -2041,9 +2178,32 @@ fn held[M](all: Array[html.Html[M]], typed: Map[String, String]) -> String {
   json.write(out)
 }
 
+// The text of the page's `<title>`, its first (one in an `<svg>` names the
+// drawing). The page's own text does not have it: it is shown with the tab.
+fn title_of[M](h: html.Html[M]) -> Option[String] = match h {
+  html.Text(_) => None
+  html.Element("svg", _, _) => None
+  html.Element("title", _, children) => Some(children.map(fn(c: html.Html[M]) -> String {
+    match c {
+      html.Text(s) => s
+      html.Element(_, _, _) => ""
+    }
+  }).join("").trim())
+  html.Element(_, _, children) => {
+    for c in children {
+      match title_of(c) {
+        Some(t) => return Some(t)
+        None => {}
+      }
+    }
+    None
+  }
+}
+
 // The texts of `h`, in order.
 fn read_text[M](h: html.Html[M]) -> Array[String] = match h {
   html.Text(s) => if s.trim() == "" { [] } else { [s.trim()] }
+  html.Element("title", _, _) => []
   html.Element(_, _, children) => {
     var out: Array[String] = []
     for c in children {

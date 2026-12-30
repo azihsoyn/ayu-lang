@@ -1,0 +1,136 @@
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/url"
+
+enum Place derives Route {
+  @route("/")
+  Home
+  @route("/i/:id")
+  One(id: Int)
+  @route("/plain")
+  Plain
+}
+
+struct Link derives With { text: String, note: String }
+
+impl Link {
+  fn copy(self) -> Link with Dom {
+    browser.navigator().clipboard().write_text(self.text, Link.copied)
+    self
+  }
+
+  fn copied(self, ok: Bool) -> Link = self.with(note: if ok { "Copied" } else { "Could not copy" })
+
+  fn view(self) -> html.Html[Link] = <p><button onclick=${copy()}>Copy</button><i>${note}</i></p>
+}
+
+struct Invite derives With { theme: String, at: Option[Place], link: Link }
+
+impl Invite {
+  fn new(theme: String) -> Invite =
+    Invite { theme: theme, at: None, link: Link { text: "https://example.com/i/42", note: "" } }
+
+  fn opened(self, u: url.Url) -> Invite = self.with(at: Place.parse(u))
+
+  fn dark(self) -> Invite with Dom {
+    browser.local_storage().set_item("theme", "dark")
+    self.with(theme: "dark")
+  }
+
+  fn forget(self) -> Invite with Dom {
+    browser.local_storage().remove_item("theme")
+    self
+  }
+
+  fn view(self) -> html.Html[Invite] =
+    <main class=${theme}>
+      <svg><title>A drawing</title></svg>
+      $match at {
+        Some(One(id: id)) => { <title>Invite ${id} &amp; "more" ${"<${theme}>"}</title> }
+        Some(Home) => { <title>Home</title> }
+        _ => {}
+      }
+      <button onclick=${dark()}>Dark</button>
+      <button onclick=${forget()}>Forget</button>
+      <Link ${link} />
+    </main>
+}
+
+fn kept() -> String with Dom = browser.local_storage().get_item("theme").unwrap_or("light")
+
+fn app() -> browser.App[Invite] with Dom = browser.page_app(Invite.new(kept()), Invite.view, Invite.opened)
+
+fn page(path: String) -> browser.Trial[Invite] with Dom = browser.trial(Invite.new(kept()), Invite.view, Invite.opened, path)
+
+test "what is kept is there when the page is opened again" with Dom {
+  assert_eq(page("/").value().theme, "light")
+  let _ = page("/").click("Dark")
+  assert_eq(page("/").value().theme, "dark")
+  let _ = page("/").click("Forget")
+  assert_eq(page("/").value().theme, "light")
+}
+
+test "a test begins with nothing kept" with Dom {
+  assert_eq(browser.local_storage().get_item("theme"), None)
+}
+
+test "an empty text is kept, and any key and text come back as they were" with Dom {
+  let s = browser.local_storage()
+  s.set_item("", "")
+  assert_eq(s.get_item(""), Some(""))
+  for key in ["a b", "set_item x", "x\ny", "x\0y", "あゆ🐟"] {
+    assert_eq(s.get_item(key), None)
+    s.set_item(key, key + "=\0\n🎣")
+    assert_eq(s.get_item(key), Some(key + "=\0\n🎣"))
+  }
+  let long = "鮎".repeat(20000)
+  s.set_item("long", long)
+  assert_eq(s.get_item("long"), Some(long))
+}
+
+test "what is kept is not among what the browser was asked" with Dom {
+  assert_eq(page("/").click("Dark").did(), [])
+}
+
+test "a part copies a text and hears that it is done" with Dom {
+  let done = page("/").click("Copy")
+  assert_eq(done.did(), ["write_text https://example.com/i/42"])
+  assert_eq(done.value().link.note, "Copied")
+  assert_eq(done.act(fn(s: Invite) -> Invite { s.with(link: s.link.copied(false)) }).value().link.note, "Could not copy")
+}
+
+test "the title is the page's first, and no text of it" with Dom {
+  let home = page("/")
+  assert_eq(home.title(), "Home")
+  assert(!home.text().contains("Home"))
+  assert_eq(home.visit("/i/7").title(), "Invite 7 & \"more\" <light>")
+  assert_eq(home.visit("/plain").title(), "")
+}
+
+fn index() -> String = "<html><head><title>Rods & \"co\"</title><link></head><body><div id=\"app\"></div></body></html>".replace("& ", "&amp; ")
+
+fn drawn(path: String) -> String with Spawn, Clock = match browser.pages(http.routes(), Place.parse, index(), app).handler() {
+  Ok(f) => f(http.request("GET", path)).text().unwrap_or("")
+  Err(e) => e
+}
+
+test "the server's HTML has the page's title, and its own beside it" with Spawn, Clock {
+  let one = drawn("/i/7")
+  assert(one.contains("<title data-page=\"Rods &amp; &quot;co&quot;\">Invite 7 &amp; &quot;more&quot; &lt;light&gt;</title><link></head>"))
+  assert(drawn("/plain").contains("<title>Rods &amp; \"co\"</title><link></head>"))
+}
+
+test "a page with no title of its own is drawn as it is" with Spawn, Clock {
+  match browser.pages(http.routes(), Place.parse, "<div id=\"app\"></div>", app).handler() {
+    Ok(f) => assert(f(http.request("GET", "/i/7")).text().unwrap_or("").contains("<div id=\"app\"><main class=\"light\">"))
+    Err(e) => assert_eq(e, "")
+  }
+}
+
+// (One person's page must not show what another's kept.)
+test "a page the server draws sees nothing kept" with Spawn, Clock, Dom {
+  browser.local_storage().set_item("theme", "dark")
+  assert(drawn("/").contains("<main class=\"light\">"))
+  assert_eq(browser.local_storage().get_item("theme"), Some("dark"))
+}

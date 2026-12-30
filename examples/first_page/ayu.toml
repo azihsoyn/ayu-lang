@@ -4,6 +4,10 @@ name = "first_page"
 version = "0.1.0"
 ayu = "0.1"
 
+# The page around the app; the order's page has a title of its own.
+[web]
+title = "Orders"
+
 [net]
 listen = ["127.0.0.1:8080"]
 connect = []

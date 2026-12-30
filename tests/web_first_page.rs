@@ -95,7 +95,9 @@ console.log(show(c), asked.length);
         .arg(dir.join("drive.mjs"))
         .output()
         .unwrap();
-    let order = |who: &str| format!("<main><h1>{who}</h1><button>Details</button></main>");
+    let order = |who: &str| {
+        format!("<main><title>Order 7</title><h1>{who}</h1><button>Details</button></main>")
+    };
     assert_eq!(
         String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -103,9 +105,9 @@ console.log(show(c), asked.length);
         [
             format!("{} 0", order("sent")),
             format!("{} 0", order("sent")),
-            "<main><p>Loading...</p></main>".to_string(),
+            "<main><title>Order 7</title><p>Loading...</p></main>".to_string(),
             format!("{} 1", order("asked")),
-            "<main><p>There is no such order.</p></main> 1".to_string(),
+            "<main><title>Order 7</title><p>There is no such order.</p></main> 1".to_string(),
         ],
         "{}",
         String::from_utf8_lossy(&out.stderr)

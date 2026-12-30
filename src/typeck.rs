@@ -6738,7 +6738,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ex = |kind| Expr { kind, span };
         let part = ex(ExprKind::Var("?part".into()));
         let name = ex(ExprKind::Str(name.into()));
-        let rest = ex(ExprKind::Call("std/js.member".into(), vec![part, name]));
+        let at = ex(ExprKind::Str(self.place(span)));
+        let rest = ex(ExprKind::Call("std/js.member".into(), vec![part, name, at]));
         self.with_part(v, &rest)
     }
 
@@ -6764,11 +6765,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let args = args.iter().cloned().map(crate::js::given).collect();
         let args = ex(ExprKind::List(args));
         let part = ex(ExprKind::Var("?part".into()));
+        let at = ex(ExprKind::Str(self.place(span)));
         let rest = if name == "new" {
-            ExprKind::Call("std/js.made".into(), vec![part, args])
+            ExprKind::Call("std/js.made".into(), vec![part, args, at])
         } else {
             let name = ex(ExprKind::Str(name.into()));
-            ExprKind::Call("std/js.invoked".into(), vec![part, name, args])
+            ExprKind::Call("std/js.invoked".into(), vec![part, name, args, at])
         };
         self.with_part(v, &ex(rest))
     }

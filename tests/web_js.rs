@@ -242,7 +242,7 @@ fn an_error_of_the_library_does_not_stop_the_page() {
 log();
 click("fail");
 await wait(5);
-console.log(failures.length, /noSuchFunction is not a function/.test(failures.join()));
+console.log(failures.length, failures.join().replace(/^.*?(?=noSuch)/, ""));
 click("n");
 click("at");
 pins.Board.last.press(3);
@@ -259,7 +259,7 @@ console.log(failures.length);
 "#,
         &[
             r#"new DIV {"type":"board","for":[1,2],"data-x":{},"pins":[{"name":"a","at":1}]}"#,
-            "1 true",
+            "1 noSuchFunction is not a function of the JavaScript value it is called on (at app.ayu:29 Board.move)",
             "goes on: - 1",
             "",
             "close 0; remove",
@@ -354,6 +354,10 @@ say("as it was");
 click("n");
 say("goes on");
 "#,
-        &["Error: no index", "as it was: - 0", "goes on: - 1"],
+        &[
+            "Error: no index (at app.ayu:47 Board.pressed)",
+            "as it was: - 0",
+            "goes on: - 1",
+        ],
     );
 }

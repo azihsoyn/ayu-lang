@@ -4,7 +4,9 @@
 // `raw_pop()` are the primitives the methods below are built from (an index
 // out of range traps), and `raw_take(i)`, which reads the element as
 // `raw_get(i)` does and, when the array is the function's own and nothing
-// else holds it, takes it out (what reads it last, as `map` does). An array is a value like any other:
+// else holds it, takes it out (what reads each element once, as `map`, `zip`
+// and `to_list` do: a parameter read only by `raw_get` is borrowed, and what
+// is made from it shares its elements with the caller's array). An array is a value like any other:
 // `set`, `push` and `pop` give a new array, but when the caller holds the
 // only reference to the old one, they change it in place instead of copying.
 
@@ -46,12 +48,12 @@ pub fn array_concat[T](a: Array[T], other: Array[T]) -> Array[T]
   var out: Array[T] = Array.with_capacity(a.len() + other.len())
   var i = 0
   while i < a.len() {
-    out = out.raw_push(a.raw_get(i))
+    out = out.raw_push(a.raw_take(i))
     i = i + 1
   }
   var j = 0
   while j < other.len() {
-    out = out.raw_push(other.raw_get(j))
+    out = out.raw_push(other.raw_take(j))
     j = j + 1
   }
   out
@@ -83,7 +85,7 @@ pub fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A w
   var acc = init
   var i = 0
   while i < a.len() {
-    acc = f(acc, a.raw_get(i))
+    acc = f(acc, a.raw_take(i))
     i = i + 1
   }
   acc
@@ -96,7 +98,7 @@ pub fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] w
   var out: Array[T] = Array.new()
   var i = 0
   while i < a.len() {
-    let x = a.raw_get(i)
+    let x = a.raw_take(i)
     if keep(x) {
       out = out.raw_push(x)
     }
@@ -114,7 +116,7 @@ pub fn array_take[T](a: Array[T], n: Int) -> Array[T]
   var out: Array[T] = Array.with_capacity(if k > 0 { k } else { 0 })
   var i = 0
   while i < k {
-    out = out.raw_push(a.raw_get(i))
+    out = out.raw_push(a.raw_take(i))
     i = i + 1
   }
   out
@@ -166,7 +168,7 @@ pub fn array_reverse[T](a: Array[T]) -> Array[T]
   var out: Array[T] = Array.with_capacity(a.len())
   var i = a.len() - 1
   while i >= 0 {
-    out = out.raw_push(a.raw_get(i))
+    out = out.raw_push(a.raw_take(i))
     i = i - 1
   }
   out
@@ -291,7 +293,7 @@ pub fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
   var out: Array[(T, U)] = Array.with_capacity(n)
   var i = 0
   while i < n {
-    out = out.raw_push((a.raw_get(i), b.raw_get(i)))
+    out = out.raw_push((a.raw_take(i), b.raw_take(i)))
     i = i + 1
   }
   out
@@ -304,7 +306,7 @@ pub fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
   var out: Array[(Int, T)] = Array.with_capacity(a.len())
   var i = 0
   while i < a.len() {
-    out = out.raw_push((i, a.raw_get(i)))
+    out = out.raw_push((i, a.raw_take(i)))
     i = i + 1
   }
   out
@@ -383,7 +385,7 @@ pub fn array_to_list[T](a: Array[T]) -> List[T]
   var out: List[T] = Nil
   var i = a.len() - 1
   while i >= 0 {
-    out = Cons(a.raw_get(i), out)
+    out = Cons(a.raw_take(i), out)
     i = i - 1
   }
   out

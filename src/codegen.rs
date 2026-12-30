@@ -9092,6 +9092,39 @@ impl Ctx<'_> {
         }
     }
 
+    /// In a module that counts, before a reference is added to a value read
+    /// out of an object: a mark with that object, which `parent` pushes
+    /// (64 bits, `nop`, `drop`). Bit 32 says whether the object is shared,
+    /// and bit 33 that it is the first on the way to the value (`first`).
+    /// [`crate::counts`] tells them to the host, for which a reference added
+    /// through a shared object is of the line that shared the object.
+    fn through(
+        &self,
+        s: &mut InstructionSink<'_>,
+        first: bool,
+        parent: &dyn Fn(&mut InstructionSink<'_>),
+    ) {
+        if !self.counted {
+            return;
+        }
+        parent(s);
+        s.i64_extend_i32_u();
+        parent(s);
+        s.i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_RC, 2))
+            .i32_const(1)
+            .i32_gt_s()
+            .i64_extend_i32_u()
+            .i64_const(32)
+            .i64_shl()
+            .i64_or();
+        if first {
+            s.i64_const(1 << 33).i64_or();
+        }
+        s.nop().drop();
+    }
+
     /// Pushes the address in Wasm local `local`, whose type is `ty`.
     fn address(&self, s: &mut InstructionSink<'_>, local: u32, ty: Ty) {
         s.local_get(local);
@@ -9330,6 +9363,10 @@ impl Ctx<'_> {
         s.else_();
         push(s, last);
         self.load(s, ty, offset);
+        // The first object on the way that is shared is why.
+        for k in 0..=last {
+            self.through(s, k == 0, &|s| push(s, k));
+        }
         self.dup(s, ty);
         s.end();
     }
@@ -9440,6 +9477,7 @@ impl Ctx<'_> {
                 && self.managed(*ty)
             {
                 s.local_get(self.local(*l));
+                self.through(s, true, &|s| self.address(s, w, held));
                 self.dup(s, *ty);
                 s.drop();
             }
@@ -12597,6 +12635,10 @@ impl Ctx<'_> {
             TExprKind::Load { obj, offset, .. } => {
                 let release = self.borrow(s, obj);
                 self.load(s, e.ty, self.load_place(obj, *offset));
+                if let TExprKind::Local(v) = obj.kind {
+                    let held = self.local_ty(v);
+                    self.through(s, true, &|s| self.address(s, self.local(v), held));
+                }
                 self.dup(s, e.ty);
                 if release {
                     s.local_get(self.rc_scratch);
@@ -15959,6 +16001,10 @@ impl Ctx<'_> {
                     self.value(s, local, path, ty);
                     // A borrowed binding holds a part of a borrowed value.
                     if self.owners.get(*l as usize) == Some(&true) {
+                        if !path.is_empty() {
+                            let held = self.local_ty(local);
+                            self.through(s, true, &|s| self.address(s, self.local(local), held));
+                        }
                         self.dup(s, ty);
                     }
                     self.release_local(s, *l);

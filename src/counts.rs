@@ -32,6 +32,10 @@ const REFERENCE: i32 = 1;
 const MISSED: i32 = 2;
 /// The same where the old value was shared: `amount` is the object.
 const SHARED: i32 = 3;
+/// Before a reference is added to a value read out of an object: `amount`
+/// is the object, with bit 32 if it is shared and bit 33 if it is the first
+/// on the way to the value (`through` in [`crate::codegen`]).
+const THROUGH: i32 = 4;
 
 /// For each number of a line, twice (as the program's line on the way, and
 /// as the line itself): objects, bytes, references, and the times memory
@@ -52,14 +56,37 @@ struct Shared {
 
 static SHARED_BY: Mutex<Option<Shared>> = Mutex::new(None);
 
+thread_local! {
+    /// After [`THROUGH`] with a shared object: the line it was told at, and
+    /// the line that shared the object, which the reference added next at
+    /// that line is of. So where a function reads the parts of a shared
+    /// value, and their parts, each part's line is the one that shared the
+    /// value at the top, not the function's own.
+    static CAUSE: std::cell::Cell<Option<(u32, u32)>> = const { std::cell::Cell::new(None) };
+}
+
 /// What the import does. One run is counted in a process.
 pub fn add(own: i32, line: i32, what: i32, amount: i64) {
     let Some(counts) = COUNTS.get() else { return };
+    if what == THROUGH {
+        // Of the objects on the way to a value, the first that is shared.
+        if amount >> 33 & 1 == 1 {
+            CAUSE.set(None);
+        }
+        if amount >> 32 & 1 == 1 && CAUSE.get().is_none() {
+            let shared = SHARED_BY.lock().unwrap_or_else(|e| e.into_inner());
+            let by = shared.as_ref().and_then(|s| s.last.get(&(amount as u32)));
+            CAUSE.set(by.map(|by| (line as u32, *by)));
+        }
+        return;
+    }
+    let cause = CAUSE.take().filter(|(at, _)| *at == line as u32);
     if what == REFERENCE || what == SHARED {
         let mut shared = SHARED_BY.lock().unwrap_or_else(|e| e.into_inner());
         let shared = shared.get_or_insert_with(Shared::default);
         if what == REFERENCE {
-            shared.last.insert(amount as u32, line as u32);
+            let by = cause.map_or(line as u32, |(_, by)| by);
+            shared.last.insert(amount as u32, by);
         } else {
             let by = shared.last.get(&(amount as u32)).copied();
             *shared.kept.entry((line as u32, by)).or_default() += 1;
@@ -246,6 +273,13 @@ fn missed_shared(ops: &[Operator<'_>]) -> Option<u32> {
     }
 }
 
+/// Whether a mark of an object a value is read out of is here (`nop`,
+/// `drop`, after the 64 bits that say it: see `through` in
+/// [`crate::codegen`]). No other `nop` is followed by a `drop`.
+fn through(ops: &[Operator<'_>]) -> bool {
+    matches!(ops, [Operator::Nop, Operator::Drop, ..])
+}
+
 impl Reencode for Counting<'_> {
     type Error = ();
 
@@ -326,9 +360,13 @@ impl Reencode for Counting<'_> {
             .collect::<Result<_, _>>()?;
         // What is before the first mark is of the same line. A helper has none.
         let mut at = (0..ops.len()).find_map(|i| mark(&ops[i..]));
+        // Two locals more: the program's line the function was entered
+        // with, and the 64 bits of a mark of `through`.
         if at.is_some() {
             locals.push((1, ValType::I32));
+            locals.push((1, ValType::I64));
         }
+        let counted = at.is_some();
         let mut f = Function::new(locals);
         match at {
             Some(_) => {
@@ -353,7 +391,8 @@ impl Reencode for Counting<'_> {
             );
             let why = missed(&ops[i..]);
             let old = missed_shared(&ops[i..]);
-            if let (true, Some(line)) = (calls || why.is_some() || old.is_some(), at) {
+            let through = counted && through(&ops[i..]);
+            if let (true, Some(line)) = (calls || why.is_some() || old.is_some() || through, at) {
                 let mut s = f.instructions();
                 s.i32_const(line as i32).global_set(self.line());
                 if (self.ours)(line) {
@@ -377,6 +416,16 @@ impl Reencode for Counting<'_> {
                     .local_get(old)
                     .i64_extend_i32_u()
                     .call(self.module.imported);
+            }
+            if through {
+                // The 64 bits are on the stack, under the line just set.
+                let mut s = f.instructions();
+                s.local_set(entered + 1);
+                s.global_get(self.own()).global_get(self.line());
+                s.i32_const(THROUGH)
+                    .local_get(entered + 1)
+                    .call(self.module.imported)
+                    .local_get(entered + 1);
             }
             f.instruction(&self.instruction(ops[i].clone())?);
         }

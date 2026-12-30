@@ -8600,9 +8600,10 @@ the program's lines, each with what it calls:
 - A fourth table says, for the times the old value was shared, which line last added a
   reference to it: under each line of the third table, the lines that kept its old values,
   the most first. That is where to look for why the value was shared (a call that passes
-  it on and reads it after, a variable that holds it too). Where a function walks a tree,
-  a line of its own is often there as well: it read a part out of a value that was
-  shared above it, and the line to look for is the one that kept the topmost.
+  it on and reads it after, a variable that holds it too). A reference added to a part
+  read out of a shared value (a field taken or matched on, of a value something else
+  holds) is of the line that shared that value, so under a function that walks a tree
+  the line is the one that kept the tree's top, not the function's own.
 
   ```text
   the shared ones, by the line that last added a reference to the old value:

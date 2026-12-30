@@ -426,3 +426,52 @@ pub fn f(n: Int) -> Int {
     let (_, large) = run_and_measure(&wasm, "f", 100_000);
     assert_eq!(small, large, "memory grew with the number of rounds");
 }
+
+#[test]
+fn ignored_tree_is_forgotten_only_in_the_region_copy() {
+    poisoned();
+    let src = program(
+        r#"
+fn build(n: Int) -> Result[Tree, Int] {
+  if n == 0 { Err(0) } else { Ok(make("leaf", n)) }
+}
+
+pub fn f(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    match build(i % 7) {
+      Ok(_) => total = total + 1
+      Err(_) => total = total - 1
+    }
+    i = i + 1
+  }
+  total
+}
+"#,
+    );
+    assert_eq!(regions(&src), 1);
+    // A small first round switches to ordinary drops, then back to a
+    // region. Poisoning catches a later release of a forgotten payload.
+    assert_eq!(call(&src, "f", &[140]), Some(100));
+    use ayu::typeck::{TExpr, TExprKind, TPat, for_each_child_ref};
+    fn patterns(e: &TExpr, counts: &mut (usize, usize)) {
+        if let TExprKind::Match { arms, .. } = &e.kind
+            && let TPat::Ctor { fields, .. } = &arms[0].pat
+        {
+            match fields[0].0 {
+                TPat::Bind(_) => counts.0 += 1,
+                TPat::Wild => counts.1 += 1,
+                _ => {}
+            }
+        }
+        for_each_child_ref(e, &mut |c| patterns(c, counts));
+    }
+    let typed = ayu::check(&src).unwrap();
+    let mut counts = (0, 0);
+    patterns(
+        &typed.funcs.iter().find(|f| f.name == "f").unwrap().body,
+        &mut counts,
+    );
+    assert_eq!(counts, (1, 1));
+}

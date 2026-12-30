@@ -8593,6 +8593,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let mut bound = pre;
         for (p, a) in params.iter().zip(args) {
+            self.fix_wider(*p, a.ty, a.span);
+        }
+        for (p, a) in params.iter().zip(args) {
             self.collect_bounds(*p, a.ty, &mut bound);
         }
         // A variable that is what a struct given here stands for, whose own
@@ -8681,6 +8684,28 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let extra = he.minus(we.concrete()).closed();
                 for v in we.vars() {
                     bound[v] = bound[v].union(extra);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A struct whose capability variable no one has fixed, given where the
+    /// callee wants some capabilities beside its own variable
+    /// (`Routes[Net, e]` given a `Routes[_]`): fixed to what it holds and
+    /// those, so that `e` is the rest.
+    fn fix_wider(&mut self, want: Ty, have: Ty, span: Span) {
+        let (want, have) = (self.shallow(want), self.shallow(have));
+        match (self.types.kind(want).clone(), self.types.kind(have).clone()) {
+            (TyKind::Eff(we), TyKind::Var(h))
+                if we.has_vars() && !we.concrete().is_empty() && self.eff_vars.contains_key(&h) =>
+            {
+                self.add_lower(h, we.concrete(), span);
+                self.freeze(have);
+            }
+            (TyKind::Adt(a, ws), TyKind::Adt(b, hs)) if a == b => {
+                for (w, h) in ws.iter().zip(&hs) {
+                    self.fix_wider(*w, *h, span);
                 }
             }
             _ => {}
@@ -12458,9 +12483,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("contracts may only call pure functions, but '{callee}' needs {needed}"),
             );
         }
+        // A step of an app that the server draws, with no page to change
+        // (std/browser's `pages`).
+        let mut needed = needed;
+        if self.decl.name == "std/browser:unshown" {
+            needed = needed.minus(Effects::one(Effect::Dom));
+        }
         // An event's markup that needs `Dom` runs when the event happens:
         // its check goes on, and it is checked again as a function.
-        let mut needed = needed;
         if let Some((depth, used)) = &mut self.event_probe
             && *depth == self.outer.len()
             && needed.contains(Effect::Dom)

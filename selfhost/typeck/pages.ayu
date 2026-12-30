@@ -61,25 +61,81 @@ fn by_view(items: List[parser.Item], loaded: Array[parser.Item], why: String) ->
 // The function made for an app whose `view` is a type's operation.
 fn page_name() -> String = "ayu_page"
 
-// Makes the page that `main` returns one updated by code of its own, when it
-// is of parts (`parts::add`). `loaded` is what the packages it imports hold.
-fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
+// Where the app that `main` returns is made (`parts::home`).
+enum Home {
+  // In the main package: `main`, or a function it calls.
+  Here(String)
+  // In a function that `main` calls of the package named.
+  InPackage(String, String)
+  Nowhere
+}
+
+// Finds the call of `browser.page_app` that makes `main`'s app, in `main` or
+// in a function it calls.
+fn home(items: List[parser.Item], loaded: Array[parser.Item]) -> Home {
   let main = match items.find(fn(it: parser.Item) -> Bool { is_main(it) }) {
     Some(parser.FnItem(f)) => f,
-    _ => return PagedAs(items, loaded, None),
+    _ => return Nowhere,
   }
-  let gives = match main.ret {
-    Some(parser.TNamed(n, _, _)) => n == "std/browser.App",
-    _ => false,
+  if find_app(main.body).is_some() {
+    return Here("main")
   }
-  let app = match find_app(main.body) {
-    Some(a) => a,
-    None => {
-      if gives {
-        return by_view(items, loaded, "`main` does not call `browser.page_app` itself")
-      }
-      return PagedAs(items, loaded, None)
+  for name in called_in(main.body) {
+    if items.any(fn(it: parser.Item) -> Bool { makes_app(it, name) }) {
+      return Here(name)
+    }
+    match loaded.find(fn(it: parser.Item) -> Bool { makes_app(it, name) }) {
+      Some(parser.FnItem(f)) if !f.package.starts_with("std/") => return InPackage(f.package, without_package(name, f.package)),
+      _ => {},
+    }
+  }
+  Nowhere
+}
+
+fn makes_app(it: parser.Item, name: String) -> Bool = match it {
+  parser.FnItem(f) => f.name == name && f.owner.is_none() && find_app(f.body).is_some(),
+  _ => false,
+}
+
+// The names of the functions called in `e`, in the order they are written.
+fn called_in(e: parser.Expr) -> Array[String] {
+  let here: Array[String] = match e.kind {
+    parser.ECall(n, _) => [n],
+    _ => [],
+  }
+  page_children(e).fold(here, fn(all: Array[String], c: parser.Expr) -> Array[String] { all.concat(called_in(c)) })
+}
+
+// A program whose `main` returns an app, made where `home` does not find it.
+fn no_home(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
+  let gives = items.any(fn(it: parser.Item) -> Bool {
+    match it {
+      parser.FnItem(f) if is_main(it) => match f.ret {
+        Some(parser.TNamed(n, _, _)) => n == "std/browser.App",
+        _ => false,
+      },
+      _ => false,
+    }
+  })
+  if gives {
+    by_view(items, loaded, "neither `main` nor a function it calls has the call of `browser.page_app`")
+  } else {
+    PagedAs(items, loaded, None)
+  }
+}
+
+// Makes the page of the app that the function `maker` of the package `items`
+// makes one updated by code of its own, when it is of parts (`parts::add`).
+// `loaded` is what the other packages hold, and `beside_asks` whether the main
+// package asks a server or the browser for something. The function that
+// `add_app_dispatch` reads is among the items, the last.
+fn page_parts(items: List[parser.Item], loaded: Array[parser.Item], maker: String, beside_asks: Bool) -> Paged {
+  let app = match items.find(fn(it: parser.Item) -> Bool { makes_app(it, maker) }) {
+    Some(parser.FnItem(f)) => match find_app(f.body) {
+      Some(a) => a,
+      None => return NotYet("an app that is not a call"),
     },
+    _ => return NotYet("an app that is not a call"),
   }
   let given = match app.kind {
     parser.ECall(_, Cons(_, Cons(v, _))) => v,
@@ -99,12 +155,12 @@ fn page_parts(items: List[parser.Item], loaded: Array[parser.Item]) -> Paged {
     parser.ECall(_, Cons(_, Cons(_, Cons(o, _)))) => o,
     _ => return NotYet("an app that is not a call"),
   }
-  let does = if !ignores_address(all, opened) { Hears } else if asks(all, loaded) { Asks } else { Still }
+  let does = if !ignores_address(all, opened) { Hears } else if beside_asks || asks(all, loaded) { Asks } else { Still }
   match page_written(all, loaded, view) {
     Written(mine, theirs, facts) => {
       let made = all.to_array().concat(mine.to_array()).map(fn(it: parser.Item) -> parser.Item {
         match it {
-          parser.FnItem(f) if f.name == "main" && f.owner.is_none() => parser.FnItem(with_body(f, app_of(f.body, view, does))),
+          parser.FnItem(f) if f.name == maker && f.owner.is_none() => parser.FnItem(with_body(f, app_of(f.body, view, does))),
           _ => it,
         }
       })

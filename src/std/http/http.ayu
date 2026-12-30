@@ -2999,16 +2999,25 @@ pub opaque struct Routes[e] {
   // Each `Routes` under this one: its path, and the middlewares around a
   // request under that path, the outermost first.
   scopes: Array[(String, Array[fn(Request, fn(Request) -> Response with e) -> Response with e])]
-  // Whether an address is a page of the web app, and the page's HTML; and
+  // The pages of the web app; and
   // whether a `Routes` under this one was given its pages, which only the
   // outermost may be.
-  pages: Option[(fn(urls.Url) -> Bool, Bytes)]
+  pages: Option[PagesAt[e]]
   pages_under: Bool
   // Which other sites' pages may send to these.
   any_site: Bool
   cors: Option[Cors]
   // A path that two policies of `cors` would answer for, or "".
   cors_twice: String
+}
+
+// The pages of the web app: whether an address is one, and the page's HTML,
+// in two parts where something is drawn between them for each request.
+struct PagesAt[e] {
+  is_page: fn(urls.Url) -> Bool
+  html: Bytes
+  after: String
+  draw: Option[fn(Request, fn(Request) -> Response with e) -> (String, Array[(String, String)]) with e]
 }
 
 // A route: its handler, the middlewares around it of the `Routes` it was
@@ -3139,7 +3148,22 @@ impl[e] Routes[e] {
   ///   http.routes().get("/api/todos/:id", show).pages(Page.parse, index)
   pub fn pages[P](self, parse: fn(urls.Url) -> Option[P], page: String) -> Routes[e] {
     let is_page = fn(u: urls.Url) -> Bool { parse(u).is_some() }
-    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some((is_page, from_root(page).to_bytes())), pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some(PagesAt { is_page: is_page, html: from_root(page).to_bytes(), after: "", draw: None }), pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
+  }
+
+  /// `pages`, with something of each request's own in the page: what `draw`
+  /// gives stands in place of `mark`, which `page` has once, with the headers it
+  /// gives beside it. `draw` gets the request, and what answers one of these routes
+  /// (inside their middlewares), so that it can ask them as the page would.
+  /// `browser.pages` draws a web app with it. The answer is one person's:
+  /// `Cache-Control: private, no-store`.
+  pub fn pages_drawn[P](self, parse: fn(urls.Url) -> Option[P], page: String, mark: String, draw: fn(Request, fn(Request) -> Response with e) -> (String, Array[(String, String)]) with e) -> Routes[e]
+    requires page.contains(mark)
+  {
+    let is_page = fn(u: urls.Url) -> Bool { parse(u).is_some() }
+    let (before, after) = from_root(page).split_once(mark).unwrap_or((page, ""))
+    let at = PagesAt { is_page: is_page, html: before.to_bytes(), after: after, draw: Some(draw) }
+    Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some(at), pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
   }
 
   /// The routes of `inner` under `prefix`, inside its middlewares: its
@@ -3244,6 +3268,11 @@ impl[e] Routes[e] {
     }
     let under = scopes
     let pages = self.pages
+    // What a page that is drawn asks: the routes without the pages.
+    let asks: Option[fn(Request) -> Response with e] = match pages {
+      Some(at) if at.draw.is_some() => Some(Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: None, pages_under: false, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }.handler()?)
+      _ => None
+    }
     Ok(fn(req: Request) -> Response with e {
       let start = first_part(req.path)
       let at = route_walk(tree, 0, req.path, start)
@@ -3273,13 +3302,20 @@ impl[e] Routes[e] {
         }
       }
       let allowed = if at >= 0 { route_methods(tree.at(at).ends) } else { [] }
-      let unmatched = fn(r: Request) -> Response {
+      let unmatched = fn(r: Request) -> Response with e {
         let page = match pages {
-          Some((is_page, html)) if allowed.is_empty() && (r.method == "GET" || r.method == "HEAD") && page_at(r, is_page) => Some(html)
+          Some(at) if allowed.is_empty() && (r.method == "GET" || r.method == "HEAD") && page_at(r, at.is_page) => Some(at)
           _ => None
         }
         match page {
-          Some(html) => bytes(200, "text/html; charset=utf-8", html).with_header("Cache-Control", "no-cache")
+          Some(at) => match (at.draw, asks) {
+            (Some(draw), Some(ask)) => {
+              let (drawn, headers) = draw(r, ask)
+              let whole = bytes(200, "text/html; charset=utf-8", at.html.concat((drawn + at.after).to_bytes()))
+              headers.fold(whole.with_header("Cache-Control", "private, no-store"), fn(res: Response, h: (String, String)) -> Response { res.with_header(h.0, h.1) })
+            }
+            _ => bytes(200, "text/html; charset=utf-8", at.html).with_header("Cache-Control", "no-cache")
+          }
           None => if allowed.is_empty() {
             failure_of(error(404, "not found"))
           } else {

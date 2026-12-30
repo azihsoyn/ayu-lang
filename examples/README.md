@@ -26,6 +26,7 @@ Run one with `ayu run examples/<name>` (or `cargo run -- run ...` from a checkou
 | [download.ayu](download.ayu) | A body of any size, in pieces (SPEC §13.6, "Bodies in pieces"): GET the URL given as the argument and count its bytes and lines as they come, without holding the body; then read its first bytes again with a range, and send the lines it counted as an upload made a chunk at a time. |
 | [echo.ayu](echo.ayu) | A TCP echo server with one task per connection, as in Go. |
 | [fib.ayu](fib.ayu) | Recursive and iterative Fibonacci. |
+| [first_page](first_page/) | A web app whose first page the server draws (`browser.pages`): the HTML of `/orders/7` has the order in it, before any Wasm has come, and the app goes on from there without asking for the order again. |
 | [generics.ayu](generics.ayu) | Generic data types and functions (monomorphized at compile time). |
 | [genui.ayu](genui.ayu) | A page a model draws while its answer streams in, that keeps what the user typed when the model sends the page again: `ayu build examples/genui.ayu --target web`; the page's JavaScript hands it the answer as it comes, `app.send({chunk: null})` for a new answer, then `app.send({chunk: text})` for each piece. |
 | [gzip.ayu](gzip.ayu) | std/gzip: writing gzip, and reading what gzip wrote, all at once or a piece at a time. |

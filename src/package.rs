@@ -318,10 +318,7 @@ impl Loader<'_> {
         self.hides.extend(hides);
         if path.is_empty() {
             if crate::updates::deriving_pages() {
-                if self.names_pii {
-                    crate::pii_mark::mark_page(&mut items, &self.items, &self.versions);
-                }
-                crate::parts::add(&mut items, &mut self.items);
+                self.derive_page(&mut items);
             }
             add_app_dispatch(&mut items, &mut self.items);
             add_main_status(&mut items);
@@ -336,6 +333,50 @@ impl Loader<'_> {
         self.stack.pop();
         self.done.insert(path.to_string());
         Ok(())
+    }
+
+    /// Writes the code that updates the page of the web app `main` returns, if
+    /// it returns one (see `crate::parts`), `items` being the main package's.
+    fn derive_page(&mut self, items: &mut Vec<Item>) {
+        use crate::parts::Home;
+        let home = crate::parts::home(items, &self.items);
+        if self.names_pii {
+            crate::pii_mark::mark_page(items, &self.items, &self.versions);
+        }
+        // An app made in a package is as if that were the main one, which
+        // the page's own names are read in.
+        let mut own = match &home {
+            Home::In(of, _) => {
+                let (mut own, rest): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.items)
+                    .into_iter()
+                    .partition(|i| package_of(i) == of);
+                self.items = rest;
+                if self.names_pii {
+                    let others = [self.items.as_slice(), items.as_slice()].concat();
+                    crate::pii_mark::mark_page(&mut own, &others, &self.versions);
+                }
+                for item in &mut own {
+                    unqualify(item, of);
+                }
+                own
+            }
+            _ => Vec::new(),
+        };
+        match home {
+            Home::Here(at) => {
+                let more = crate::parts::add(items, &mut self.items, &at, false);
+                items.extend(more);
+            }
+            Home::In(of, at) => {
+                let asks = crate::updates::asks(items, &[]);
+                items.extend(crate::parts::add(&mut own, &mut self.items, &at, asks));
+                for item in &mut own {
+                    qualify(item, &of);
+                }
+                self.items.extend(own);
+            }
+            Home::Nowhere => crate::parts::nowhere(items),
+        }
     }
 
     /// Loads the package `path`, imported from a package of the module
@@ -746,6 +787,48 @@ pub(crate) fn qualify(item: &mut Item, path: &str) {
             for f in &mut t.methods {
                 f.package = path.to_string();
             }
+        }
+    }
+}
+
+/// The package an item was imported from, empty for the main one's.
+fn package_of(item: &Item) -> &str {
+    match item {
+        Item::Fn(f) => &f.package,
+        Item::Struct(s) => &s.package,
+        Item::Enum(e) => &e.package,
+        Item::Impl(i) => &i.package,
+        Item::Capability(c) => &c.package,
+        Item::Trait(t) => &t.package,
+    }
+}
+
+/// An item of the package `path` as it was before [`qualify`].
+fn unqualify(item: &mut Item, path: &str) {
+    let name = |name: &mut String| *name = name[path.len() + 1..].to_string();
+    match item {
+        Item::Fn(f) => {
+            name(&mut f.name);
+            f.package.clear();
+        }
+        Item::Struct(s) => {
+            name(&mut s.name);
+            s.package.clear();
+        }
+        Item::Enum(e) => {
+            name(&mut e.name);
+            e.variants.iter_mut().for_each(|v| name(&mut v.name));
+            e.package.clear();
+        }
+        Item::Impl(i) => i.package.clear(),
+        Item::Capability(c) => {
+            name(&mut c.name);
+            c.package.clear();
+        }
+        Item::Trait(t) => {
+            name(&mut t.name);
+            t.package.clear();
+            t.methods.iter_mut().for_each(|f| f.package.clear());
         }
     }
 }

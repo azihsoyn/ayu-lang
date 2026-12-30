@@ -1,0 +1,12 @@
+# The project root: imports are directories relative to this file.
+[package]
+name = "first_page"
+version = "0.1.0"
+ayu = "0.1"
+
+[net]
+listen = ["127.0.0.1:8080"]
+connect = []
+
+[standards]
+otel = "1.45"

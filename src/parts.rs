@@ -3026,25 +3026,92 @@ fn find_app(e: &mut Expr) -> Option<&mut Expr> {
         .find_map(find_app)
 }
 
-/// Makes the page that `main` returns one updated by code of its own, when it
-/// is of parts. `loaded` is what the packages it imports hold.
-pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) {
-    let Some(at) = items
-        .iter()
-        .position(|i| matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()))
-    else {
-        return;
+/// Where the app that `main` returns is made.
+pub enum Home {
+    /// In the main package: `main`, or a function it calls.
+    Here(String),
+    /// In a function that `main` calls of the package named.
+    In(String, String),
+    Nowhere,
+}
+
+/// Finds the call of `browser.page_app` that makes `main`'s app, in `main` or
+/// in a function it calls. A server that draws the page (`browser.pages`)
+/// calls that function too, so it is in a package of both.
+pub fn home(items: &[Item], loaded: &[Item]) -> Home {
+    let makes = |i: &Item, name: &str| {
+        matches!(i, Item::Fn(f) if f.name == name
+            && f.owner.is_none()
+            && !f.prelude
+            && find_app(&mut f.body.clone()).is_some())
     };
-    let Item::Fn(main) = &mut items[at] else {
-        unreachable!("main")
-    };
-    let gives = matches!(&main.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App");
-    let Some(app) = find_app(&mut main.body) else {
-        if gives {
-            by_view("`main` does not call `browser.page_app` itself");
+    if items.iter().any(|i| makes(i, "main")) {
+        return Home::Here("main".into());
+    }
+    let main = items.iter().find_map(|i| match i {
+        Item::Fn(f) if f.name == "main" && f.owner.is_none() => Some(f),
+        _ => None,
+    });
+    let mut calls = Vec::new();
+    if let Some(f) = main {
+        called(&f.body, &mut calls);
+    }
+    for name in calls {
+        if items.iter().any(|i| makes(i, &name)) {
+            return Home::Here(name);
         }
-        return;
+        let of = loaded.iter().find_map(|i| match i {
+            Item::Fn(f) if !f.package.starts_with("std/") && makes(i, &name) => Some(&f.package),
+            _ => None,
+        });
+        if let Some(of) = of {
+            let short = name[of.len() + 1..].to_string();
+            return Home::In(of.clone(), short);
+        }
+    }
+    Home::Nowhere
+}
+
+/// The names of the functions called in `e`, in the order they are written.
+fn called(e: &Expr, out: &mut Vec<String>) {
+    if let ExprKind::Call(n, _) = &e.kind {
+        out.push(n.clone());
+    }
+    for c in crate::updates::children(e) {
+        called(c, out);
+    }
+}
+
+/// Says of a program whose `main` returns an app, made where [`home`] does
+/// not find it, that its page has no code of its own.
+pub fn nowhere(items: &[Item]) {
+    let gives = items.iter().any(|i| {
+        matches!(i, Item::Fn(f) if f.name == "main" && f.owner.is_none()
+            && matches!(&f.ret, Some(TypeExpr::Named(n, _, _)) if n == "std/browser.App"))
+    });
+    if gives {
+        by_view("neither `main` nor a function it calls has the call of `browser.page_app`");
+    }
+}
+
+/// Makes the page of the app that the function `at` of the package `items`
+/// makes one updated by code of its own, when it is of parts. `loaded` is what
+/// the other packages hold. Gives what the main package gets for it, and
+/// `beside` says whether that asks a server or the browser for something.
+pub fn add(
+    items: &mut Vec<Item>,
+    loaded: &mut Vec<Item>,
+    at: &str,
+    beside_asks: bool,
+) -> Vec<Item> {
+    let at = items
+        .iter()
+        .position(|i| matches!(i, Item::Fn(f) if f.name == at && f.owner.is_none()))
+        .expect("the function that makes the app");
+    let Item::Fn(main) = &mut items[at] else {
+        unreachable!("a function")
     };
+    let app = find_app(&mut main.body).expect("the app");
     let ExprKind::Call(_, args) = &app.kind else {
         unreachable!("a call")
     };
@@ -3063,12 +3130,12 @@ pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) {
         }
         _ => {
             by_view("its `view` is not given as a function's name, as in `view` or `App.view`");
-            return;
+            return Vec::new();
         }
     };
     let does = if !ignores_address(items, &opened) {
         Does::Hears
-    } else if crate::updates::asks(items, loaded) {
+    } else if beside_asks || crate::updates::asks(items, loaded) {
         Does::Asks
     } else {
         Does::Nothing
@@ -3104,15 +3171,18 @@ pub fn add(items: &mut Vec<Item>, loaded: &mut Vec<Item>) {
                 "fn ayu_derived_parts() -> Int = 0\n"
             };
             let tokens = lexer::lex(mark).expect("it lexes");
-            items.extend(parser::parse(tokens, mark).expect("it parses").items);
             crate::updates::set_lean(does == Does::Nothing);
             crate::updates::report(&lets, None);
             eprintln!("updates: the page is updated by its parts' own code");
             for line in lines {
                 eprintln!("updates: {line}");
             }
+            parser::parse(tokens, mark).expect("it parses").items
         }
-        Err(why) => by_view(&why),
+        Err(why) => {
+            by_view(&why);
+            Vec::new()
+        }
     }
 }
 
@@ -3340,8 +3410,9 @@ pub(crate) fn lets_redone(items: Vec<Item>) -> Vec<(FnDecl, Redone)> {
         Item::Enum(e) => named(&e.name),
         _ => false,
     });
+    // (A package that `main` calls for its app is linted on its own.)
     let app = mine.iter_mut().any(|i| match i {
-        Item::Fn(f) => f.name == "main" && find_app(&mut f.body).is_some(),
+        Item::Fn(f) => f.test.is_none() && find_app(&mut f.body).is_some(),
         _ => false,
     });
     if !app {

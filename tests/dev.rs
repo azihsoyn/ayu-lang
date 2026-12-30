@@ -506,3 +506,107 @@ fn a_page_address_is_the_page_built_now_and_any_other_is_the_servers_404() {
     drop(_dev);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the server drew (`browser.pages`) stays in the page the entry built, at
+/// the app's own address too.
+#[test]
+fn a_page_the_server_draws_keeps_what_it_drew() {
+    let (entry, port) = (free_port(), free_port());
+    let dir = project("drawn", port);
+    std::fs::create_dir_all(dir.join("site")).unwrap();
+    std::fs::write(
+        dir.join("site/site.ayu"),
+        r#"import "api"
+import "std/browser"
+import "std/html"
+import "std/http"
+import "std/url"
+
+pub enum Place derives Route {
+  @route("/")
+  Home
+  @route("/todos/:id")
+  Todo(id: Int)
+}
+
+pub struct Site derives With { said: String }
+
+impl Site {
+  fn opened(self, _: url.Url) -> Site with Dom {
+    browser.fetch(api.hello(), (), Site.got)
+    self
+  }
+
+  fn got(self, r: Result[String, http.Error]) -> Site = self.with(said: r.unwrap_or("failed"))
+
+  fn view(self) -> html.Html[Site] = <p>it says ${said}</p>
+}
+
+pub fn app() -> browser.App[Site] with Dom = browser.page_app(Site { said: "nothing" }, Site.view, Site.opened)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("page/main.ayu"),
+        "import \"site\"\nimport \"std/browser\"\n\npub fn main() -> browser.App[site.Site] with Dom = site.app()\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("server/main.ayu"),
+        format!(
+            r#"import "api"
+import "site"
+import "std/browser"
+import "std/http"
+
+fn hi(nothing: ()) -> Result[String, http.Error] = Ok("$1 and </script>")
+
+fn old() -> String = "<html><head></head><body>old<div id=\"app\"></div><script type=\"module\">import {{ start }} from \"./ayu.js\";</script></body></html>"
+
+pub fn main() with Net, Spawn, Clock {{
+  match browser.pages(http.routes().handle(api.hello(), hi), site.Place.parse, old(), site.app).handler() {{
+    Ok(app) => {{
+      let _ = http.server().on("127.0.0.1", port: {port}).run(app)
+    }}
+    Err(_) => {{}}
+  }}
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let to = format!("127.0.0.1:{port}");
+    let entry_port = entry.to_string();
+    let _dev = Dev::start(
+        &dir,
+        &[
+            "server/main.ayu",
+            "--page",
+            "page/main.ayu",
+            "--port",
+            &entry_port,
+            "--to",
+            &to,
+        ],
+    );
+    for path in ["/todos/7", "/"] {
+        // (Until the server listens, `/` is the page without it.)
+        let page = until("a page the server draws", || {
+            get(entry, path).filter(|a| a.contains("it says $1"))
+        });
+        assert!(
+            page.contains("<div id=\"app\"><p>it says $1 and &lt;/script&gt;</p></div>\n<script type=\"application/json\" id=\"ayu-answers\">[{\"url\":\"/api/hello\""),
+            "{page}"
+        );
+        // Around it is the page this entry built.
+        assert!(!page.contains("old"), "{page}");
+        assert!(page.contains("/__ayu/reload.js"), "{page}");
+        assert!(page.contains("./page.js"), "{page}");
+        assert!(page.contains("private, no-store"), "{page}");
+        assert!(page.trim_end().ends_with("</html>"), "{page}");
+        let (head, body) = page.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains(&format!("Content-Length: {}", body.len())));
+    }
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}

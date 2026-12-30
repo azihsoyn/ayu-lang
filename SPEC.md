@@ -2199,7 +2199,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     `routes().get("/health", health).get("/users", users)` needs what `health` and
     `users` need together, with no type written. A call that needs it (`serve`), or a
     field read, fixes it then; after that, a handler that needs more is a type error, as
-    it is for a type written down (`let app: Routes[Net] = ...`). A struct's types are
+    it is for a type written down (`let app: Routes[Net] = ...`). So does a function that
+    takes a struct with a capability beside its own variable (`fn timed[e](r: Routes[Clock,
+    e])`): `Clock` is added to what the handlers need, and `e` is the rest. A struct's types are
     otherwise exact: a `Routes[Net]` is not a `Routes[Net, Db]`.
 
     ```ayu run
@@ -5212,6 +5214,44 @@ test "Ctrl+Enter sends" with Dom {
     `index` is the built `index.html`, read when the server starts. Where every unknown
     path is answered with the page (`try_files`, a "/* /index.html 200" rewrite), a
     mistyped address is a 200 that a crawler or a monitor takes for a page.
+  - **The server may draw the page** (`browser.pages`), so that what comes first already
+    shows what the address is for, before any Wasm has come. The app is written as any
+    other; the function that makes it is in a package that the page and the server both
+    import (`examples/first_page`):
+
+    ```ayu fragment
+    pub fn app() -> browser.App[Shop] with Dom = browser.page_app(first(), Shop.view, Shop.opened)
+
+    // The page's own file.
+    pub fn main() -> browser.App[shop.Shop] with Dom = shop.app()
+
+    // The server, in place of `routes.pages(Place.parse, index)`.
+    let site = browser.pages(routes, shop.Place.parse, index, shop.app)
+    ```
+
+    - For each request the server starts the app at the address, answers what `opened`
+      asks (`browser.fetch` of a GET) from its own routes, with the request's cookies and
+      headers and inside their middlewares, and sends the page it then shows. The answers
+      go with it, and in the browser they are what the same `opened` gets: nothing is
+      asked twice. Moving to another address of the app asks only for its data, as before.
+    - **What takes long is left to the browser.** What is asked together is answered at the
+      same time, and a page waits a second at most for all of it, a school's deadline
+      (§8.2). After it the page comes as it is before that answer ("Loading"), and the
+      browser asks. So it is with a handler that fails or answers a 5xx, and with an
+      answer that is no JSON. So `browser.pages` needs `Spawn` and `Clock` beside
+      what the handlers need.
+    - `browser.run`, timers, `every` and events of the server start only in the browser.
+      The server runs `opened`, the functions that take its answers, and `view`.
+    - **The browser draws the app once more**, and puts it in place of the server's page in
+      one turn, so the two need not agree element by element, which is where hydration
+      fails elsewhere (React's "did not match"). What a person typed, checked and selected
+      meanwhile, the focus and the scroll are carried over. A button does nothing until the
+      module has come; a link and a form without `onform` are the browser's own.
+    - The page is one person's: `Cache-Control: private, no-store`. The answers are written
+      so that none can end the script it is in.
+
+    *(later)* A longer or shorter wait; a page sent in pieces as its answers come; the title
+    and the rest of `<head>` from the app.
 
   React Router, SvelteKit and Hono write a route as a path with `:id` (or `[id]`) and
   hand its parameters over as strings, and their links are strings written apart from the
@@ -5443,7 +5483,8 @@ pub fn main() with Stdio {
   moved without being taken out of the page, where the browser has `moveBefore`:
   what is typed in keeps the focus, and a frame or a video in it goes on.
 - **Compiled updates.** A page (`ayu build --target web`, and `ayu dev`) does not run
-  `view` for each event. For each function of the program that gives a page, the compiler
+  `view` for each event. The app may be made in `main`, or in a function that `main`
+  calls, of the program or of a package. For each function of the program that gives a page, the compiler
   writes three beside it: one that draws its page, one that changes the page drawn for one
   value into that of another, and one that finds what an element listens to. The page's
   code goes through only the values that changed (it compares them as one, without reading
@@ -6264,7 +6305,8 @@ What it gives beyond types that agree:
   answer, as in production (`pages` of std/http's `Routes`): the entry passes it on, and
   where the server answers with a page built by Ayu, puts the page it built in its place,
   so that the page is the latest whatever the server read when it started, and an
-  address that is no page is the server's 404. What runs is given on the command line, never read from
+  address that is no page is the server's 404. What the server drew (`browser.pages`,
+  §10.4) stays in it, at `/` too. What runs is given on the command line, never read from
   `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
   **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type

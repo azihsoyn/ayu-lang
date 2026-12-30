@@ -1,0 +1,4 @@
+import "shop"
+import "std/browser"
+
+pub fn main() -> browser.App[shop.Shop] with Dom = shop.app()

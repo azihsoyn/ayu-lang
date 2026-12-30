@@ -1,8 +1,13 @@
 # The checks of std/browser that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c970f535d940f61f"
+hash = "d3457e77844efbb7"
 prelude = [
+  "Duration.compare",
+  "Duration.s",
+  "Instant.elapsed",
+  "Instant.now",
+  "Instant.since",
   "Int.compare",
   "Int.hash",
   "Map.contains",
@@ -81,6 +86,7 @@ prelude = [
   "string_split",
   "string_split_once",
   "string_to_int",
+  "string_to_lower",
 ]
 proved = [
   { fn = "std/browser.g_from", kind = "overflow", nth = 0, check = "+" },
@@ -121,6 +127,7 @@ proved = [
   { fn = "std/browser.g_order", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/browser.g_places", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser.g_places", kind = "overflow", nth = 1, check = "+" },
+  { fn = "std/browser:asked_for", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:flags_before", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/browser:flags_of", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:flags_of", kind = "overflow", nth = 1, check = "+" },

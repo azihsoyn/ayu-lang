@@ -636,3 +636,46 @@ pub fn main() with Stdio {
     );
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
+
+/// Blocks with no places are skipped. An escaped string can start and
+/// finish in different nonempty blocks, followed by a long run of closers.
+#[test]
+fn masks_cross_empty_blocks_and_end_only_after_the_root() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for n in [1, 31, 63, 64, 65, 127, 128, 129, 2048] {
+    let field = "{\"key\\u0030" + "a".repeat(n) + "\":\"value\\n" + "x".repeat(n) + "\"}"
+    let root = "[".repeat(100) + field + "]".repeat(100)
+    same(root)
+    same(root + " ".repeat(n) + "true")
+    same("[" + "0,".repeat(n) + field + "]")
+    same("[" + " ".repeat(n))
+    same("{\"x\":" + " ".repeat(n))
+    same("{\"x\":\"" + "x".repeat(n))
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+#[test]
+fn selfhost_reads_masks_and_preserves_escape_flags() {
+    let src = r#"
+@experimental(json_doc)
+import "std/json"
+
+pub fn check_mask(n: Int) -> Int {
+  let prefix = "[" + "0,".repeat(n)
+  let tail = "a".repeat(n)
+  let text = prefix + "{\"\\u006b\":\"\\u0062" + tail + "\"}]"
+  match json.index(text) {
+    Ok(d) => if json.write(d.to_value(d.root())) == prefix + "{\"k\":\"b" + tail + "\"}]" { 1 } else { 0 }
+    Err(_) => -1
+  }
+}
+"#;
+    let module = by_selfhost("json-masks", src);
+    assert_eq!(run_and_measure(&module, "check_mask", 2048).0, 1);
+}

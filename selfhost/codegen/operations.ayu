@@ -193,9 +193,9 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let (tt, tp, tn, ta) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
     let held = lent_over(b, Nil)
     let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
-    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
-    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tp), tt), tp).call(runtime(cx, "bytes_json_places")), tn)
-    let sized = fetch(cx, fetch(cx, found, tn).i64_const(3).i64_mul().i64_const(3210).i64_add().i64_const(0), tn).i64_const(0).i64_ge_s().select_().i32_const(3).call(runtime(cx, "array_alloc"))
+    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(63).i64_add().i64_const(6).i64_shr_u().i64_const(24).i64_mul().i64_const(24).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
+    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tp), tt), tp).i32_const(1).call(runtime(cx, "bytes_json_places")), tn)
+    let sized = fetch(cx, fetch(cx, found, tn).i64_const(1).i64_shl().i64_const(3210).i64_add().i64_const(0), tn).i64_const(0).i64_ge_s().select_().i32_const(3).call(runtime(cx, "array_alloc"))
     let tape = put(cx, fetch(cx, fetch(cx, fetch(cx, fetch(cx, put(cx, sized, ta), tt), tp), tn), ta).call(runtime(cx, "bytes_json_tape")), tn)
     let length = fetch(cx, fetch(cx, fetch(cx, tape, ta), tn).i32_wrap_i64().i32_const(0), tn).i64_const(0).i64_ge_s().select_().i32_store(arr_len)
     let freed = drop_value(cx, fetch(cx, length, tp), b.ty)
@@ -209,7 +209,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     let held = lent_over(b, Nil)
     let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
     let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
-    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tb), tt), tb).call(runtime(cx, "bytes_json_places")), tn)
+    let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tb), tt), tb).i32_const(0).call(runtime(cx, "bytes_json_places")), tn)
     let length = fetch(cx, fetch(cx, found, tb).i32_const(0), tn).i32_wrap_i64().i32_const(4).i32_mul().i32_const(4).i32_add()
     let sized = fetch(cx, length, tn).i64_const(0).i64_lt_s().select_().i32_store(arr_len)
     fetch(cx, if held { sized } else { drop_value(cx, fetch(cx, sized, tt), b.ty) }, tb)

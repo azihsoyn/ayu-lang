@@ -5439,6 +5439,9 @@ pub fn main() with Stdio {
   whitespace right inside the braces of a body: `$if new { <b>new</b> }` holds the element
   alone, as it does over three lines. A space that belongs to the page is written outside
   the braces, or as `${" "}`. In `<pre>` and `<textarea>` text is kept as written.
+  The CSS in a `<style>` is written as it is in the HTML that `html.render` gives, but for
+  `</`, which is `<\/` there, so a value in it cannot end the element. (In an `<svg>`, whose
+  `<style>` a browser reads as other text, it is escaped as that is.)
 - **Values.** In content, `${...}` takes a `String` (escaped), an `Int`, an `Html[M]` or
   an `Array[Html[M]]`, through `std/html`'s trait `Nodes`. An attribute is `"text"` (an
   Ayu string, with `${...}`) or `${...}`: a `String` or an `Int`; a `Bool`, present when

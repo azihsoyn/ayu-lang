@@ -419,6 +419,51 @@ fn tail_kept(cx: Cx, st: St, stmts: Array[ir.Expr], tail: Option[ir.Expr]) -> (S
   }
 }
 
+fn direct_call(x: ir.Expr) -> Bool = match x.kind {
+  ir.ECall(_, _) => true,
+  _ => false,
+}
+
+fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr], Array[Int]) {
+  var st = before
+  var range_stmts = stmts
+  // A direct match runs at most once per opening. Keep ignored trees
+  // until the region ends instead of dropping them one by one.
+  var ignored: Array[Int] = []
+  for j in 0..range_stmts.len() {
+    let stmt = range_stmts.at(j)
+    match stmt.kind {
+      ir.EMatch(x, tmp, arms, reuse) if direct_call(x) && arms.all(fn(a: ir.Arm) -> Bool { a.guard.is_none() }) => {
+        var changed: Array[ir.Arm] = []
+        for a in arms {
+          match a.pat {
+            typeck.QCtor(Some(tag), fields) => {
+              var parts: Array[(typeck.TPat, typeck.Ty)] = []
+              for pair in fields {
+                let (pat, t) = pair
+                match pat {
+                  typeck.QWild if ir.managed(t) && is_tree(cx.trees, t) => {
+                    let l = next_local(cx, st)
+                    st = adding(st, t)
+                    ignored = ignored.push(l)
+                    parts = parts.push((typeck.QBind(l), t))
+                  },
+                  _ => parts = parts.push(pair),
+                }
+              }
+              changed = changed.push(ir.Arm { pat: typeck.QCtor(Some(tag), parts.to_list()), guard: a.guard, body: a.body, restore: a.restore })
+            },
+            _ => changed = changed.push(a),
+          }
+        }
+        range_stmts = range_stmts.set(j, at_of(ir.EMatch(x, tmp, changed.to_list(), reuse), stmt.ty, stmt.span))
+      },
+      _ => {},
+    }
+  }
+  (st, range_stmts, ignored)
+}
+
 // Finds the ranges of `stmts` to run in a region and puts them in one. A
 // range's loops are looked into first, for regions of their own, before the
 // copy that runs without one is made.
@@ -450,6 +495,8 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
         // Run without a region too: the copy the region's site takes while
         // what it made last time was small (see codegen).
         let plain = range_stmts
+        let (kept, changed, ignored) = keep_ignored(cx, st, range_stmts)
+        st = kept
         var total = st.total
         for s in plain {
           total = mentions(s, total)
@@ -467,7 +514,10 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
           inside = inside.push(op_of("Forget", Cons(local(l), Nil), typeck.TyUnit))
         }
         inside = inside.push(at_of(ir.ESet(r, op_of("RegionBegin", Cons(at_site(), Nil), typeck.TyInt)), typeck.TyUnit, span))
-        inside = inside.concat(range_stmts)
+        inside = inside.concat(changed)
+        for l in ignored {
+          inside = inside.push(op_of("Forget", Cons(local(l), Nil), typeck.TyUnit))
+        }
         for l in forget {
           total = bump(total, l, 1)
           inside = inside.push(op_of("Forget", Cons(local(l), Nil), typeck.TyUnit))

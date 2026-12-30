@@ -693,7 +693,47 @@ impl Place<'_> {
                 ),
                 Types::UNIT,
             ));
+            // A match on an unboxed call drops wildcard payloads before the
+            // arm runs. Keep ignored trees in fresh locals instead, so the
+            // region reclaims them without walking them. Only a statement
+            // directly in this range runs at most once per opening. Its
+            // call cannot keep a reference from outside (checked by range).
+            let mut ignored = Vec::new();
+            for stmt in &mut range {
+                let TExprKind::Match { scrut, arms, .. } = &mut stmt.kind else {
+                    continue;
+                };
+                if !matches!(scrut.kind, TExprKind::Call(Callee::Func(_), _))
+                    || arms.iter().any(|a| a.guard.is_some())
+                {
+                    continue;
+                }
+                for arm in arms {
+                    if let TPat::Ctor {
+                        tag: Some(_),
+                        fields,
+                    } = &mut arm.pat
+                    {
+                        for (pat, ty) in fields {
+                            if matches!(pat, TPat::Wild)
+                                && self.managed(*ty)
+                                && is_tree(&self.prog.types, self.trees, *ty)
+                            {
+                                let l = self.total.len() as u32;
+                                self.added.push(*ty);
+                                self.total.push(2);
+                                *pat = TPat::Bind(l);
+                                ignored.push(l);
+                            }
+                        }
+                    }
+                }
+            }
             inside.extend(range);
+            for l in ignored {
+                let x = mk(TExprKind::Local(l), self.ty(l));
+                inside.push(mk(TExprKind::Bench(BenchOp::Forget, vec![x]), Types::UNIT));
+            }
             for l in forget {
                 self.total[l as usize] += 1;
                 let x = mk(TExprKind::Local(l), self.ty(l));

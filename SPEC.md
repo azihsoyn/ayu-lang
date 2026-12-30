@@ -8597,6 +8597,20 @@ the program's lines, each with what it calls:
           40,920              0  main.ayu:12  fn with_kind(e: Expr, kind: Node) -> Expr = Expr { id: e.id, kind: kind, ty: e.ty }
   ```
 
+- A fourth table says, for the times the old value was shared, which line last added a
+  reference to it: under each line of the third table, the lines that kept its old values,
+  the most first. That is where to look for why the value was shared (a call that passes
+  it on and reads it after, a variable that holds it too). Where a function walks a tree,
+  a line of its own is often there as well: it read a part out of a value that was
+  shared above it, and the line to look for is the one that kept the topmost.
+
+  ```text
+  the shared ones, by the line that last added a reference to the old value:
+          40,920  main.ayu:12, the reference added at
+          39,800    main.ayu:31
+           1,120    main.ayu:44
+  ```
+
 - The module counted has a call where a reference is added, so it runs slower than the
   one `ayu run` runs. `--counts` is refused with `--sample`, `--trace`, `--profile` and
   `--record`.

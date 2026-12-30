@@ -617,6 +617,15 @@ pub fn main() with Stdio {
       check_large(large)
     }
   }
+  // The sparse sample has seven colons and eight object openings.
+  // The dense one has over 64 quotes. Check errors in the tail too.
+  let sparse = ("{\"a\":0}" + " ".repeat(60) + ",").repeat(513)
+  let dense = "{\"a\":\"abcdefghijklmno\",\"b\":\"abcdefghijklmno\"},".repeat(2500)
+  for items in [sparse, dense] {
+    for tail in ["null]", "{\"a\":0,\"\\u0061\":1}]", "1e+]"] {
+      check_large("[" + items + tail)
+    }
+  }
   // A field in each sampled region, including across the size threshold.
   for size in [32767, 32768, 32769] {
     let start = "[" + "{\"name\":\"abcdefghijklmnopqrstuvwxyzabcdefghij\"},".repeat(660)

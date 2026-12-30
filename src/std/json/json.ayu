@@ -673,21 +673,22 @@ fn prefer_tape(b: Bytes) -> Bool {
   var region = 0
   var digits = 0
   var quotes = 0
-  var colons = 0
+  var fields_and_objects = 0
   while region < 8 {
     var i = region * stride
     let end = i + 64
     while i < end {
       let c = byte(b, i)
-      if c == 58 { colons = colons + 1 }
+      if c == 58 || c == 123 { fields_and_objects = fields_and_objects + 1 }
       if c == 34 { quotes = quotes + 1 }
       if is_digit(c) { digits = digits + 1 }
       i = i + 1
     }
     region = region + 1
   }
-  // Object fields benefit most from the tape's duplicate-name filter.
-  colons >= 8 && digits < 128 && quotes < 64
+  // Include object openings so a sample of many small objects still
+  // qualifies. Packed masks leave room for more short strings.
+  fields_and_objects >= 12 && digits < 128 && quotes < 96
 }
 
 // The value of the text `b`. With `valid`, `b` is UTF-8 already (it was a

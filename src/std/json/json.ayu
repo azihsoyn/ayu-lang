@@ -5421,7 +5421,7 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
       } else {
         tape_text(b, t, texts, j)
       }
-      // Common two-slot values follow the name directly. Consume them
+      // Common scalar values follow the name directly. Consume them
       // here so the recursive reader and entry_after need not read them again.
       if j < t.len() - 3 {
         let v = t.at(j + 2)
@@ -5443,6 +5443,11 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
           j = j + 4
           continue
         }
+        if tag <= 2 {
+          fs = fs.push((name, if tag == 0 { Null } else { Bool(tag == 1) }))
+          j = j + 3
+          continue
+        }
       }
       fs = fs.push((name, value_at(b, t, texts, floats, j + 2)))
       j = entry_after(t, j + 2)
@@ -5453,9 +5458,23 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
     let end = end_of(e)
     var xs: Array[Value] = Array.with_capacity(count_of(e).min(end - i))
     var j = i + 1
-    while j < end {
+    // Booleans and null use one slot, integers two. Only containers
+    // need an end position from the entry itself.
+    while j < end && j < t.len() - 1 {
+      let v = t.at(j)
+      let tag = v.bit_and(15)
+      if tag == 3 {
+        xs = xs.push(Int(t.at(j + 1)))
+        j = j + 2
+        continue
+      }
+      if tag <= 2 {
+        xs = xs.push(if tag == 0 { Null } else { Bool(tag == 1) })
+        j = j + 1
+        continue
+      }
       xs = xs.push(value_at(b, t, texts, floats, j))
-      j = entry_after(t, j)
+      j = if tag == 8 || tag == 9 { end_of(v) } else { j + 2 }
     }
     return Array(xs)
   }

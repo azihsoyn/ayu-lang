@@ -774,3 +774,19 @@ pub fn index_it(_n: Int) -> Int {{
         assert!(costs[1] < 6 * costs[0], "mixed={mixed}: {costs:?}");
     }
 }
+
+#[test]
+fn scalar_slots_before_and_after_nested_containers_keep_their_siblings() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for last in ["null", "true", "false", "0", "-42", "100000000000000000", "1.5", "\"text\"", "[]", "{}"] {
+    let fields = "{\"a\":true,\"b\":null,\"c\":false,\"d\":" + last + "}"
+    same("[null,true,0," + fields + ",false,[-1,null],\"a\\nb\",1e2," + last + "]")
+    same(fields)
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}

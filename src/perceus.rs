@@ -9,7 +9,9 @@
 //! earlier. A variable read only through its fields is live by those
 //! fields, so a field that is not read again can move out of it (`take`):
 //! the slot is cleared when the object is unique, and the reader gets the
-//! field's only reference, which can then be updated in place.
+//! field's only reference, which can then be updated in place. A variable
+//! passed to a function that reads only some of its fields counts as read
+//! through those fields (see [`param_reads`]).
 //!
 //! Then, a `match` with an arm that takes a constructor or a struct apart and
 //! builds a value of the same size gets a reuse local: when the scrutinee is uniquely
@@ -285,6 +287,7 @@ pub fn optimize(prog: &mut TProgram) {
     if prog.regions {
         crate::region::place(prog);
     }
+    let param_reads = param_reads(prog);
     let types = &prog.types;
     let params: Vec<Vec<bool>> = prog
         .funcs
@@ -356,6 +359,7 @@ pub fn optimize(prog: &mut TProgram) {
             exit: &exit,
             borrowed: &borrowed,
             params: &params,
+            param_reads: &param_reads,
             types,
             loops: Default::default(),
         };
@@ -704,6 +708,128 @@ pub(crate) fn rebuilt_in(stmt: &TExpr, x: u32, ty: Ty) -> Vec<&TExpr> {
         }
     });
     if after { Vec::new() } else { found }
+}
+
+/// What a function reads of a parameter: `None` when it may read the value
+/// whole, or the fields it reads, each a path of field offsets (as in
+/// [`Live`]).
+type ParamReads = Option<HashSet<Vec<u32>>>;
+
+/// A path no field has: in [`Live`], a variable that is read later, but
+/// none of whose fields is.
+const SHELL: u32 = u32::MAX;
+
+/// What each function reads of each of its parameters, for its callers: a
+/// field it does not read can move out of what they pass (see the
+/// `Call` case of [`Pass::walk`]).
+///
+/// A parameter is read through the fields a field read reads (`e.id`), and
+/// through what the function passes it to: the fields the callee reads of
+/// that parameter. Building a struct from its fields reads only those
+/// (`E { id: e.id, kind: k, ty: e.ty }` does not read `e.kind`), and letting
+/// the value go reads none. Anything else reads it whole: a `match` on it,
+/// returning it, keeping it in a variable, a struct, a list or a closure,
+/// comparing or showing it, passing it to a builtin, through a closure or to
+/// a new thread, and assigning the parameter. The contracts count too.
+///
+/// Through calls, this is the smallest solution: start with no reads and
+/// add what each call passes on until nothing changes, so a recursive
+/// function reads what some call actually reads.
+fn param_reads(prog: &TProgram) -> Vec<Vec<ParamReads>> {
+    #[derive(Default)]
+    struct Uses {
+        whole: bool,
+        paths: HashSet<Vec<u32>>,
+        /// The callee and the parameter each call passes it to.
+        passed: Vec<(usize, usize)>,
+    }
+    fn uses(e: &TExpr, n: u32, u: &mut [Uses]) {
+        if let Some((i, path)) = field_path(e)
+            && i < n
+        {
+            u[i as usize].paths.insert(path);
+            return;
+        }
+        match &e.kind {
+            TExprKind::Local(i) | TExprKind::Move(i) if *i < n => {
+                u[*i as usize].whole = true;
+                return;
+            }
+            TExprKind::SetLocal(i, _) if *i < n => u[*i as usize].whole = true,
+            TExprKind::Call(Callee::Func(g), xs) => {
+                for (k, x) in xs.iter().enumerate() {
+                    match var(x) {
+                        Some(i) if i < n => u[i as usize].passed.push((*g, k)),
+                        _ => uses(x, n, u),
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| uses(c, n, u));
+    }
+    let all: Vec<Vec<Uses>> = prog
+        .funcs
+        .iter()
+        .map(|f| {
+            let n = f.params.len();
+            // Only a field of a struct or an enum's case moves out (see
+            // `Pass::walk`): a parameter of another type is read whole, and
+            // a function with none of those is not looked at.
+            let mut u: Vec<Uses> = f
+                .params
+                .iter()
+                .map(|&t| Uses {
+                    whole: !matches!(prog.types.kind(t), TyKind::Adt(..)),
+                    ..Uses::default()
+                })
+                .collect();
+            if u.iter().any(|p| !p.whole) {
+                for e in contracts_and_body(f) {
+                    uses(e, n as u32, &mut u);
+                }
+            }
+            u
+        })
+        .collect();
+    let mut reads: Vec<Vec<ParamReads>> = all
+        .iter()
+        .map(|u| {
+            u.iter()
+                .map(|p| (!p.whole).then(|| p.paths.clone()))
+                .collect()
+        })
+        .collect();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (g, u) in all.iter().enumerate() {
+            for (k, p) in u.iter().enumerate() {
+                if reads[g][k].is_none() {
+                    continue;
+                }
+                let mut more = HashSet::new();
+                let mut whole = false;
+                for &(h, j) in &p.passed {
+                    match reads.get(h).and_then(|r| r.get(j)) {
+                        Some(Some(paths)) => more.extend(paths.iter().cloned()),
+                        _ => whole = true,
+                    }
+                }
+                let mine = reads[g][k].as_mut().expect("not read whole");
+                if whole {
+                    reads[g][k] = None;
+                    changed = true;
+                } else {
+                    let before = mine.len();
+                    mine.extend(more);
+                    changed |= mine.len() != before;
+                }
+            }
+        }
+    }
+    reads
 }
 
 fn contracts_and_body(f: &crate::typeck::TFunc) -> impl Iterator<Item = &TExpr> {
@@ -1619,6 +1745,8 @@ struct Pass<'a> {
     borrowed: &'a [bool],
     /// Which parameters of each function are borrowed.
     params: &'a [Vec<bool>],
+    /// What each function reads of each parameter (see [`param_reads`]).
+    param_reads: &'a [Vec<ParamReads>],
     types: &'a Types,
     /// For each `while` being walked, innermost last: what is live after it
     /// (where `break` goes) and at its head (where `continue` goes).
@@ -1704,6 +1832,16 @@ impl Pass<'_> {
                         live = self.walk(&mut xs[k], &live, mark);
                     }
                 }
+                // What the callee reads of an argument that is a variable,
+                // when it reads only some fields of it (see `param_reads`).
+                let only = |k: usize, a: &TExpr| match *callee {
+                    Callee::Func(g) if !lent(k, a) && var(a).is_some() => self
+                        .param_reads
+                        .get(g)
+                        .and_then(|r| r.get(k))
+                        .and_then(|r| r.as_ref()),
+                    _ => None,
+                };
                 // The other arguments run before, with those held. Another
                 // variable lent before another argument stays until it is
                 // assigned again or the function returns.
@@ -1718,6 +1856,29 @@ impl Pass<'_> {
                         .filter(|(j, a)| lent(*j, a) && !early(*j, a))
                         .filter_map(|(_, a)| var(a))
                         .for_each(|v| held.insert(v));
+                    // A variable passed to a parameter the callee reads only
+                    // some fields of is live before the call by those
+                    // fields, and by itself (`SHELL`): the call still needs
+                    // it. A field the callee does not read can move out of it
+                    // before (`match e.kind { Add(a, b) => with_kind(e, ..) }`
+                    // takes `e.kind`, so `a` and `b` are not shared): the
+                    // callee gets the variable with that field empty, and
+                    // never looks at it.
+                    if let Some(paths) = only(k, &xs[k]) {
+                        let i = var(&xs[k]).expect("a variable");
+                        if mark
+                            && matches!(xs[k].kind, TExprKind::Local(_))
+                            && self.last_use(i, &held)
+                        {
+                            xs[k].kind = TExprKind::Move(i);
+                        }
+                        held.insert_part(i, vec![SHELL]);
+                        for p in paths {
+                            held.insert_part(i, p.clone());
+                        }
+                        live = held;
+                        continue;
+                    }
                     live = self.walk(&mut xs[k], &held, mark);
                 }
                 live

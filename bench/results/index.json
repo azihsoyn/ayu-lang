@@ -2,6 +2,12 @@
  "format": 1,
  "files": [
   {
+   "file": "2026-12-31-json-47d0cbf7.json",
+   "kind": "json",
+   "date": "2026-12-31",
+   "commit": "47d0cbf74f92396b22cae61e99cdf92294d8c7a15438d9c53b37e018fd2ecc78"
+  },
+  {
    "file": "2026-12-31-wasm-a6f26b1a.json",
    "kind": "wasm",
    "date": "2026-12-31",

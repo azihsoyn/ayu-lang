@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,6 +53,12 @@ const SETTLE: Duration = Duration::from_millis(10);
 
 /// Runs until interrupted (SIGINT, SIGTERM), then stops the server.
 pub fn run(opts: Options) -> Result<(), String> {
+    if opts.page.is_some() && is_own(&opts.to, opts.port) {
+        return Err(
+            "--to is where the page itself is served (--port): each request would be passed on to itself, without end; give the server's port, or another --port"
+                .into(),
+        );
+    }
     let ayu = std::env::current_exe().map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
@@ -164,6 +170,20 @@ pub fn run(opts: Options) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&built);
     let _ = std::fs::remove_file(&module);
     Ok(())
+}
+
+/// Whether the address `to` is that of the dev entry, which listens on `port`
+/// of this machine alone.
+fn is_own(to: &str, port: u16) -> bool {
+    // (The port first: a name of another port need not be looked up.)
+    to.rsplit_once(':')
+        .is_some_and(|(_, p)| p.parse() == Ok(port))
+        && to.to_socket_addrs().is_ok_and(|mut found| {
+            found.any(|a| match a.ip().to_canonical() {
+                IpAddr::V4(ip) => ip == Ipv4Addr::LOCALHOST || ip.is_unspecified(),
+                IpAddr::V6(ip) => ip.is_unspecified(),
+            })
+        })
 }
 
 /// The directory of the project `program` is in: the nearest above it with an

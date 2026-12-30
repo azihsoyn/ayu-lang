@@ -18,6 +18,14 @@ fn free_port() -> u16 {
         .port()
 }
 
+/// Two of them: both held until both are chosen, or the second may be the first
+/// again.
+fn two_free_ports() -> (u16, u16) {
+    let held = [(); 2].map(|()| TcpListener::bind("127.0.0.1:0").unwrap());
+    let [a, b] = held.each_ref().map(|l| l.local_addr().unwrap().port());
+    (a, b)
+}
+
 /// A GET's whole answer, or `None` if nothing answers.
 fn get(port: u16, path: &str) -> Option<String> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -209,7 +217,7 @@ fn a_broken_save_right_after_a_good_one_stops_nothing() {
 
 #[test]
 fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
-    let (entry, port) = (free_port(), free_port());
+    let (entry, port) = two_free_ports();
     let dir = project("page", port);
     let to = format!("127.0.0.1:{port}");
     let entry_port = entry.to_string();
@@ -283,7 +291,7 @@ fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
 /// page (it is built first, into `$AYU_HOME`), and a save builds them again.
 #[test]
 fn the_ayu_compiler_builds_what_it_serves_with_selfhost() {
-    let (entry, port) = (free_port(), free_port());
+    let (entry, port) = two_free_ports();
     let dir = project("selfhost", port);
     let home = dir.join("home");
     let to = format!("127.0.0.1:{port}");
@@ -335,7 +343,7 @@ fn the_ayu_compiler_builds_what_it_serves_with_selfhost() {
 /// save of it is shown; the server goes on as it was.
 #[test]
 fn a_style_sheet_and_a_picture_are_the_pages() {
-    let (entry, port) = (free_port(), free_port());
+    let (entry, port) = two_free_ports();
     let dir = project("site", port);
     let toml = std::fs::read_to_string(dir.join("ayu.toml")).unwrap();
     std::fs::write(
@@ -549,7 +557,7 @@ pub fn main() with Net, Spawn {{
 
 #[test]
 fn a_page_address_is_the_page_built_now_and_any_other_is_the_servers_404() {
-    let (entry, port) = (free_port(), free_port());
+    let (entry, port) = two_free_ports();
     let dir = project("pages", port);
     write_server_with_pages(&dir, port);
     let to = format!("127.0.0.1:{port}");
@@ -593,7 +601,7 @@ fn a_page_address_is_the_page_built_now_and_any_other_is_the_servers_404() {
 /// the app's own address too.
 #[test]
 fn a_page_the_server_draws_keeps_what_it_drew() {
-    let (entry, port) = (free_port(), free_port());
+    let (entry, port) = two_free_ports();
     let dir = project("drawn", port);
     std::fs::create_dir_all(dir.join("site")).unwrap();
     std::fs::write(
@@ -694,5 +702,36 @@ pub fn main() with Net, Spawn, Clock {{
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
     }
     drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An entry that passes requests on to its own port would ask itself until the
+/// machine has no more threads (the forwarding loop of proxies).
+#[test]
+fn an_entry_does_not_pass_requests_on_to_itself() {
+    let port = free_port().to_string();
+    let dir = project("itself", 1);
+    for host in ["127.0.0.1", "localhost", "0.0.0.0", "[::ffff:127.0.0.1]"] {
+        let mut dev = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["dev", "--page", "page/main.ayu", "--port", &port])
+            .args(["--to", &format!("{host}:{port}")])
+            .current_dir(&dir)
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        while dev.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // (One that goes on running is a failure, not a hang.)
+        let _ = dev.kill();
+        let out = dev.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(1) && err.contains("--to is where the page itself is served"),
+            "{host}: {}: {err}",
+            out.status
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

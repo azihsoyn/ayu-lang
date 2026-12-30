@@ -341,12 +341,24 @@ pub fn rebuilt_in(stmt: Expr, x: Int, ty: typeck.Ty) -> Bool = match stmt.kind {
   EAlloc(_, None, xs) if stmt.ty == ty && xs.any(fn(f: Expr) -> Bool { mentions(f, x) }) => true,
   EWhile(_, _) => false,
   ETask("each", _, _) => false,
+  // The arms of a `match`, and the branches of an `if`, are ways of their
+  // own: one of them runs, and what one reads says nothing of another.
+  EMatch(scrut, _, arms, _) if arms.all(fn(a: Arm) -> Bool { a.guard.is_none() }) => in_ways(scrut, arms.map(fn(a: Arm) -> Expr { a.body }), x, ty),
+  EIf(c, t, Some(f)) => in_ways(c, Cons(t, Cons(f, Nil)), x, ty),
   // 0 until the struct is found, 1 after it, and 2 once what comes after it
   // mentions `x` (an Int, where a tuple of an `Option` would be made for
   // each expression looked into).
   _ => children(stmt, 0, fn(now: Int, c: Expr) -> Int {
     if now == 0 { if rebuilt_in(c, x, ty) { 1 } else { 0 } } else if now == 1 && mentions(c, x) { 2 } else { now }
   }, false) == 1,
+}
+
+// For `rebuilt_in`: what is worked out first, then the ways one of which
+// runs.
+fn in_ways(first: Expr, ways: List[Expr], x: Int, ty: typeck.Ty) -> Bool = if rebuilt_in(first, x, ty) {
+  !ways.any(fn(w: Expr) -> Bool { mentions(w, x) })
+} else {
+  ways.any(fn(w: Expr) -> Bool { rebuilt_in(w, x, ty) })
 }
 
 // Whether `e` names the variable `x`.

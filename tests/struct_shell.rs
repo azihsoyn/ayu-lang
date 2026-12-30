@@ -113,6 +113,49 @@ pub fn swaps(n: Int) -> Int {
   (p.a * 1000 + p.b) * 1000000 + q.a * 1000 + q.b
 }
 
+// Each arm builds the node again of its own fields (`perceus::rebuilt_in`:
+// the arms are ways of their own), so `e` is owned, and its memory is the
+// new node's.
+enum Node {
+  Leaf(Int),
+  Add(E, E),
+  Neg(E),
+}
+
+struct E {
+  id: Int,
+  kind: Node,
+  span: Int,
+}
+
+fn walk(e: E) -> E = match e.kind {
+  Add(a, b) => E { id: e.id + 1, kind: Add(walk(a), walk(b)), span: e.span },
+  Neg(a) => E { id: e.id + 1, kind: Neg(walk(a)), span: e.span },
+  Leaf(k) => E { id: e.id + 1, kind: Leaf(k + 1), span: e.span },
+}
+
+fn tree(d: Int) -> E = if d == 0 {
+  E { id: 0, kind: Leaf(d), span: 0 }
+} else {
+  E { id: d, kind: Add(tree(d - 1), E { id: 0, kind: Neg(tree(d - 1)), span: d }), span: d }
+}
+
+fn sum(e: E) -> Int = match e.kind {
+  Leaf(n) => n + e.id,
+  Add(a, b) => sum(a) + sum(b) + e.id,
+  Neg(a) => e.span - sum(a),
+}
+
+pub fn trees(rounds: Int) -> Int {
+  var t = tree(6)
+  var k = 0
+  while k < rounds {
+    t = walk(t)
+    k = k + 1
+  }
+  sum(t)
+}
+
 // Built and dropped round after round: what the shells held is freed.
 pub fn churn(rounds: Int) -> Int {
   var total = 0
@@ -141,7 +184,9 @@ fn both_builds_agree() {
             .map(|r| r.call(name, &[n], RunOptions::default()).unwrap().0)
             .collect()
     };
-    for name in ["adds", "bumps", "shared", "copies", "swaps", "churn"] {
+    for name in [
+        "adds", "bumps", "shared", "copies", "swaps", "churn", "trees",
+    ] {
         for n in [0, 1, 2, 5, 40] {
             let got = call(name, n);
             assert_eq!(got[0], got[1], "{name}({n})");
@@ -159,4 +204,7 @@ fn what_the_shells_held_is_freed() {
     let (_, small) = run_and_measure(&wasm, "churn", 100);
     let (_, large) = run_and_measure(&wasm, "churn", 20_000);
     assert_eq!(small, large, "memory grew with the rounds");
+    let (_, small) = run_and_measure(&wasm, "trees", 10);
+    let (_, large) = run_and_measure(&wasm, "trees", 5_000);
+    assert_eq!(small, large, "a tree rebuilt in place grew");
 }

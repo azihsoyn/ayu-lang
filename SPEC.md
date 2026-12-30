@@ -5828,6 +5828,45 @@ impl Page {
   A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
   needs no field in it.
 
+  **A part's own CSS** is what the function `style` beside its `view` gives:
+
+```ayu
+import "std/html"
+
+struct Card derives With { n: Int, color: String }
+
+impl Card {
+  fn view(self) -> html.Html[Card] =
+    <section style="--accent: ${color}">
+      <p>card ${n}</p>
+      <button onclick=${with(n: n + 1)}>+</button>
+    </section>
+
+  fn style() -> html.Css =
+    <style>
+      p { color: var(--accent) }
+      button { border: none }
+    </style>
+}
+```
+
+  It is ordinary CSS, and holds for the elements `Card` writes, in its methods and in the
+  functions that give an `html.Html[Card]`: not around it, not in a part it shows, and
+  not for what a page puts between its tags, which is the page's. The build puts it once in
+  `page.css`, however many cards there are, with each selector asking for the attribute
+  `data-part="Card"`, which those elements have (`p:where([data-part="Card"])`), as Vue's
+  `<style scoped>` and Svelte do; that adds nothing to a selector's specificity. A part without
+  a `style` has no such attribute. `style` takes no parameters, so it is the same for every
+  card; a value goes in as a CSS variable, and a `${...}` in the CSS is an error, as are an
+  `@import` and CSS that closes more or less than it opens. Names of `@keyframes` are the
+  page's, shared by all.
+
+  CSS too long for that, or shared by several parts, goes in a file beside an Ayu file, with
+  its name: `card.css` of `card.ayu` is on every page whose program has `card.ayu`. It holds
+  for the whole page, as any style sheet, unless it says otherwise (`@scope (.card)`).
+  `page.css` has the project's style sheet first (`[web]`, above), then these files, then the
+  `style`s, those of a package before those of what imports it.
+
   **A part's `key`** says which one is shown where one place shows several in turn:
   `key=${e.order.id}`, worked out from the part. The answer to what one key asked goes
   nowhere once another is there, as when the part has gone: its `done` is not called, so
@@ -6345,7 +6384,7 @@ What it gives beyond types that agree:
   so that the page is the latest whatever the server read when it started, and an
   address that is no page is the server's 404. What the server drew (`browser.pages`,
   §10.4) stays in it, at `/` too. A save of the style sheet or of a file that `[web]` names
-  (§10.4) is on the page as well, and the server goes on running. What runs is given on the
+  (§10.4) is on the page as well, or of the CSS beside an Ayu file, and the server goes on running. What runs is given on the
   command line, never read from `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
   **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type

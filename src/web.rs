@@ -250,6 +250,11 @@ impl Site {
         Ok(site)
     }
 
+    /// Where the project's style sheet is, if it gives one.
+    pub fn style_path(&self) -> Option<PathBuf> {
+        self.style.as_ref().map(|s| self.root.join(s))
+    }
+
     /// The style sheet, if the project gives one.
     fn style(&self) -> Result<Option<Vec<u8>>, String> {
         let Some(style) = &self.style else {
@@ -363,7 +368,9 @@ fn published(dir: &Path, at: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result
 
 /// Writes a web build of `wasm` to `dir`: `<name>.wasm`, `ayu.js` and an
 /// `index.html` that runs `main` (with its `page.js` and `page.css`), and `dom.js`, which a browser never loads
-/// (see [`STAND_IN_DOM`]); and what the project says of its pages (`site`). With `lean` (an app whose page the
+/// (see [`STAND_IN_DOM`]); and what the project says of its pages (`site`).
+/// `parts` is the CSS of its components ([`crate::styles::sheet`]), after the
+/// project's own. With `lean` (an app whose page the
 /// compiler derived, that gives no commands and listens to nothing), the
 /// runtime is without what such an app never asks for (see [`lean`]); one
 /// that starts no job gets it without what runs them ([`without_jobs`]). The
@@ -375,11 +382,13 @@ pub fn write(
     wasm: &[u8],
     lean_app: bool,
     site: &Site,
+    parts: &str,
 ) -> Result<(), String> {
     // Read before anything is written: a page is written whole or not at all.
-    let style = site.style()?;
+    let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
+    style.extend_from_slice(parts.as_bytes());
     let files = site.files(dir, name)?;
-    write_files(dir, name, wasm, lean_app, site, style.as_deref())
+    write_files(dir, name, wasm, lean_app, site, &style)
         .and_then(|()| {
             for (from, to) in files {
                 let to = dir.join(to);
@@ -399,7 +408,7 @@ fn write_files(
     wasm: &[u8],
     lean_app: bool,
     site: &Site,
-    style: Option<&[u8]>,
+    style: &[u8],
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let (wasm, sites) = without_section(wasm, crate::codegen::SITES_SECTION);
@@ -417,7 +426,7 @@ fn write_files(
     std::fs::write(dir.join("ayu.js"), runtime)?;
     std::fs::write(dir.join("dom.js"), STAND_IN_DOM)?;
     std::fs::write(dir.join("index.html"), page(name, site))?;
-    std::fs::write(dir.join("page.css"), style.unwrap_or(PAGE_STYLE.as_bytes()))?;
+    std::fs::write(dir.join("page.css"), style)?;
     std::fs::write(
         dir.join("page.js"),
         page_script(name, is_app(&wasm), sites.is_some()),

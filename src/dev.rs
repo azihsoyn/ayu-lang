@@ -223,6 +223,13 @@ fn fingerprint(roots: &[PathBuf]) -> Files {
                 walk(&path, out);
             } else if name.ends_with(".ayu") || name == "ayu.toml" {
                 let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                // `card.css` of `card.ayu`, which is on the page.
+                if let Some(css) = crate::styles::beside(&path)
+                    && let Ok(meta) = std::fs::metadata(&css)
+                {
+                    let when = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    out.insert(css, (when, meta.len()));
+                }
                 out.insert(path, (when, meta.len()));
             }
         }

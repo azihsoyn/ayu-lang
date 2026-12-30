@@ -394,6 +394,13 @@ fn a_style_sheet_and_a_picture_are_the_pages() {
     until("the style sheet saved", || {
         get(entry, "/page.css").filter(|a| a.contains("color: blue"))
     });
+    // The CSS beside `page/main.ayu`, new and changed.
+    for color in ["green", "teal"] {
+        std::fs::write(dir.join("page/main.css"), format!("b {{ color: {color} }}")).unwrap();
+        until("the component's style sheet", || {
+            get(entry, "/page.css").filter(|a| a.contains(color) && a.contains("color: blue"))
+        });
+    }
     std::fs::write(dir.join("public/new.txt"), "new").unwrap();
     until("a file added", || {
         get(entry, "/new.txt").filter(|a| a.ends_with("new"))

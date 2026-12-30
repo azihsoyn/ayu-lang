@@ -6452,7 +6452,8 @@ fn bytes_utf8_function() -> Function {
 /// the first byte of each number or word. Each is the offset in the low 31
 /// bits, and bit 31 is set on a closing quote whose string has a backslash.
 /// It gives how many there are, or -1 where a string has a byte below a
-/// space. `out` has room for `4 * len + 268` bytes (it writes up to seven
+/// space or a backslash before what is no escape of JSON's (a surrogate
+/// without its other half too). `out` has room for `4 * len + 268` bytes (it writes up to seven
 /// places past the last).
 ///
 /// In packed mode each nonempty block stores two 64-bit masks and a byte
@@ -6476,10 +6477,63 @@ fn bytes_json_places_function() -> Function {
     let nv = [(); 4].map(|()| l.add(ValType::V128));
     let weights = l.add(ValType::V128);
     let total = l.i64();
+    let esc = l.i64();
+    let [at, c, hv, paired] = [(); 4].map(|()| l.i32());
     let mut f = l.function();
     let mut s = f.instructions();
     let splat = |s: &mut InstructionSink<'_>, b: u8| {
         s.v128_const(i128::from_le_bytes([b; 16]));
+    };
+    // The text is not JSON where `cond` leaves a true.
+    let fail_if = |s: &mut InstructionSink<'_>, cond: &dyn Fn(&mut InstructionSink<'_>)| {
+        cond(s);
+        s.if_(BlockType::Empty).i64_const(-1).return_().end();
+    };
+    // The four hex digits from `from + skip` as a number in `into`; the
+    // text is not JSON where they are not all there.
+    let hex4 = |s: &mut InstructionSink<'_>, from: u32, skip: u32, into: u32| {
+        s.local_get(end)
+            .local_get(from)
+            .i32_sub()
+            .i32_const(skip as i32 + 4)
+            .i32_lt_s()
+            .if_(BlockType::Empty)
+            .i64_const(-1)
+            .return_()
+            .end();
+        s.i32_const(0).local_set(into);
+        for k in 0..4 {
+            // A digit; or a letter, made small, from `a` to `f`.
+            s.local_get(from)
+                .i32_load8_u(mem(skip + k, 0))
+                .local_tee(c)
+                .i32_const(i32::from(b'0'))
+                .i32_sub()
+                .i32_const(10)
+                .i32_lt_u()
+                .if_(BlockType::Result(ValType::I32));
+            s.local_get(c).i32_const(i32::from(b'0')).i32_sub();
+            s.else_();
+            s.local_get(c)
+                .i32_const(32)
+                .i32_or()
+                .i32_const(i32::from(b'a'))
+                .i32_sub()
+                .local_tee(c)
+                .i32_const(6)
+                .i32_ge_u()
+                .if_(BlockType::Empty)
+                .i64_const(-1)
+                .return_()
+                .end();
+            s.local_get(c).i32_const(10).i32_add();
+            s.end();
+            s.local_get(into)
+                .i32_const(4)
+                .i32_shl()
+                .i32_or()
+                .local_set(into);
+        }
     };
     s.local_get(text)
         .i32_const(ARR_SLOTS as i32)
@@ -6698,10 +6752,104 @@ fn bytes_json_places_function() -> Function {
             .i64_xor()
             .local_get(y)
             .i64_and()
+            .local_tee(esc)
             .i64_const(-1)
             .i64_xor()
             .i64_and()
             .local_set(quote);
+        // Each escaped byte is one JSON has (`" \ / b f n r t`), or a `u`
+        // with four hex digits after it; and of surrogates, a high one has
+        // a low one's escape right after it, and a low one is there only
+        // so. (A backslash outside a string is refused later, as any byte
+        // that starts no value is.)
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(esc).i64_eqz().br_if(1);
+        s.local_get(p)
+            .local_get(esc)
+            .i64_ctz()
+            .i32_wrap_i64()
+            .i32_add()
+            .local_set(at);
+        s.local_get(esc)
+            .local_get(esc)
+            .i64_const(1)
+            .i64_sub()
+            .i64_and()
+            .local_set(esc);
+        fail_if(&mut s, &|s| {
+            s.local_get(at).local_get(end).i32_ge_u();
+        });
+        s.local_get(at).i32_load8_u(mem(0, 0)).local_tee(c);
+        s.i32_const(i32::from(b'u')).i32_eq().if_(BlockType::Empty);
+        {
+            hex4(&mut s, at, 1, hv);
+            // A surrogate: 0xD800 to 0xDFFF.
+            s.local_get(hv)
+                .i32_const(0xF800)
+                .i32_and()
+                .i32_const(0xD800)
+                .i32_eq()
+                .if_(BlockType::Empty);
+            s.local_get(hv)
+                .i32_const(0x400)
+                .i32_and()
+                .if_(BlockType::Empty);
+            fail_if(&mut s, &|s| {
+                s.local_get(at).local_get(paired).i32_ne();
+            });
+            s.else_();
+            // `\uXXXX` of a low one after the high one's four digits.
+            fail_if(&mut s, &|s| {
+                s.local_get(end)
+                    .local_get(at)
+                    .i32_sub()
+                    .i32_const(11)
+                    .i32_lt_s();
+            });
+            fail_if(&mut s, &|s| {
+                s.local_get(at)
+                    .i32_load16_u(mem(5, 0))
+                    .i32_const(i32::from(u16::from_le_bytes(*b"\\u")))
+                    .i32_ne();
+            });
+            hex4(&mut s, at, 7, hv);
+            fail_if(&mut s, &|s| {
+                s.local_get(hv)
+                    .i32_const(0xFC00)
+                    .i32_and()
+                    .i32_const(0xDC00)
+                    .i32_ne();
+            });
+            s.local_get(at).i32_const(6).i32_add().local_set(paired);
+            s.end();
+            s.end();
+        }
+        s.else_();
+        {
+            // `b f n r t`, by their bits from `b`; or `" / \`.
+            fail_if(&mut s, &|s| {
+                s.i32_const(0x51011)
+                    .local_get(c)
+                    .i32_const(i32::from(b'b'))
+                    .i32_sub()
+                    .i32_shr_u()
+                    .i32_const(1)
+                    .i32_and()
+                    .local_get(c)
+                    .i32_const(i32::from(b'b'))
+                    .i32_sub()
+                    .i32_const(19)
+                    .i32_lt_u()
+                    .i32_and();
+                for b in *b"\"/\\" {
+                    s.local_get(c).i32_const(i32::from(b)).i32_eq().i32_or();
+                }
+                s.i32_eqz();
+            });
+        }
+        s.end();
+        s.br(0);
+        s.end().end();
         // The backslashes of the block, escaped or not, for the flags.
         s.local_get(bs_all).local_set(bs);
     }

@@ -469,7 +469,8 @@ fn inside(a: parser.Expr, p: parser.Param, ty: String, tag: String, part: parser
   let s = a.span
   let page = fn(t: parser.TypeExpr) -> Bool {
     match t {
-      parser.TNamed("std/html.Html", Cons(parser.TNamed(m, _, _), Nil), _) => m == ty || m == "Self",
+      // (In its package, `card.Card` is written `Card`.)
+      parser.TNamed("std/html.Html", Cons(parser.TNamed(m, _, _), Nil), _) => m == ty || m == short_name(ty) || m == "Self",
       _ => false,
     }
   }

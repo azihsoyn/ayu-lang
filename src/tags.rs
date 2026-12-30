@@ -625,9 +625,11 @@ pub const CONTENT: &str = "?content";
 
 /// `a`, what the parameter `p` of the `view` of `ty` is given for `part`.
 fn inside(a: Expr, p: &Param, ty: &str, tag: &str, part: &Expr) -> Res<Expr> {
+    // (In its package, `card.Card` is written `Card`.)
+    let own = short(ty);
     let page = |t: &TypeExpr| {
         matches!(t, TypeExpr::Named(n, of, _) if n == "std/html.Html"
-            && matches!(of.as_slice(), [TypeExpr::Named(m, _, _)] if m == ty || m == "Self"))
+            && matches!(of.as_slice(), [TypeExpr::Named(m, _, _)] if m == ty || m == own || m == "Self"))
     };
     let one = page(&p.ty);
     let some =

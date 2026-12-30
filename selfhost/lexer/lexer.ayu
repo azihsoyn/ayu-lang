@@ -1273,7 +1273,8 @@ fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   }
   if starts(b, m.i, "</") {
     var n = 0
-    while is_alnum(at(b, m.i + 2 + n)) || at(b, m.i + 2 + n) == code('-') {
+    // (`</card.Card>`, a component of a package.)
+    while is_alnum(at(b, m.i + 2 + n)) || at(b, m.i + 2 + n) == code('-') || at(b, m.i + 2 + n) == code('.') || at(b, m.i + 2 + n) == code('_') {
       n = n + 1
     }
     let name = src.substring(m.i + 2, m.i + 2 + n)

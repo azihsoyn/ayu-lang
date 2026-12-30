@@ -617,6 +617,9 @@ pub fn main() with Stdio {
       check_large(large)
     }
   }
+  // Mix plain, empty and escaped field values in the packed reader.
+  let mixed = "{\"plain\":\"abcdefghijklmnopqrstuvwxyz\",\"empty\":\"\",\"escaped\":\"a\\nb\"},"
+  check_large("[" + mixed.repeat(1024) + "{\"last\":\"done\"}]")
   // The sparse sample has seven colons and eight object openings.
   // The dense one has over 64 quotes. Check errors in the tail too.
   let sparse = ("{\"a\":0}" + " ".repeat(60) + ",").repeat(513)

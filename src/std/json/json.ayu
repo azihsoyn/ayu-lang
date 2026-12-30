@@ -5410,7 +5410,14 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
         let v = t.at(j + 2)
         let tag = v.bit_and(15)
         if tag == 5 || tag == 10 {
-          fs = fs.push((name, String(tape_text(b, t, texts, j + 2))))
+          let at = v.shift_right(4)
+          let len = t.at(j + 3)
+          let text = if tag == 5 && 0 <= at && 0 < len && len <= b.len() - at {
+            b.raw_string_range(at, at + len)
+          } else {
+            tape_text(b, t, texts, j + 2)
+          }
+          fs = fs.push((name, String(text)))
           j = j + 4
           continue
         }

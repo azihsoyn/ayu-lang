@@ -19,22 +19,22 @@ behind.
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `fib` | function calls | 79.8 | **57.1** | 87.4 | **56.6** |
-| `collatz` | a loop of arithmetic | 126.0 | **97.5** | 145.3 | **96.3** |
-| `lists` | a linked list mapped, filtered, reversed | **14.8** | 16.5 | 32.9 | 28.7 |
-| `arrays` | arrays built, mapped, filtered | **3.9** | 5.1 | 12.6 | 4.9 |
-| `sieve` | an array changed in place | 4.7 | **2.9** | 3.6 | 3.4 |
-| `trees` | allocating and freeing | **64.7** | **67.1** | 101.4 | 94.6 |
-| `maps` | a map of numbers | 4.4 | 3.0 | **2.9** | 3.8 |
-| `strings` | building and splitting text | **2.6** | **2.5** | 3.6 | 5.4 |
-| `words` | words counted in a map | 2.9 | **2.2** | 3.0 | 4.4 |
-| `results` | errors passed up with `?` | 1.6 | **1.2** | 3.6 | **1.2** |
-| `sha256` | bit operations | 15.2 | **10.4** |  |  |
-| `csvcheck` | 100,000 CSV rows checked | 10.9 | 11.5 | **8.8** |  |
-| `topk` | the nearest of 50,000 vectors | 17.7 | **14.0** | 17.8 |  |
-| `routes` | an HTTP router, 203 routes | 4.8 | **3.8** |  |  |
+| `fib` | function calls | 82.8 | **53.4** | 80.5 | **53.2** |
+| `collatz` | a loop of arithmetic | 117.3 | **91.3** | 137.0 | **90.9** |
+| `lists` | a linked list mapped, filtered, reversed | **14.1** | 15.5 | 30.7 | 27.5 |
+| `arrays` | arrays built, mapped, filtered | **3.7** | 4.5 | 11.9 | 4.7 |
+| `sieve` | an array changed in place | 3.5 | **2.9** | 3.4 | 3.3 |
+| `trees` | allocating and freeing | **61.7** | **62.8** | 90.0 | 85.6 |
+| `maps` | a map of numbers | 4.1 | **2.9** | **2.8** | 3.3 |
+| `strings` | building and splitting text | **2.5** | **2.4** | 3.4 | 4.6 |
+| `words` | words counted in a map | 2.8 | **2.1** | 2.8 | 3.7 |
+| `results` | errors passed up with `?` | 1.5 | 1.2 | 3.5 | **1.1** |
+| `sha256` | bit operations | 14.5 | **9.6** |  |  |
+| `csvcheck` | 100,000 CSV rows checked | 10.2 | 10.5 | **8.3** |  |
+| `topk` | the nearest of 50,000 vectors | 16.0 | **12.6** | 17.1 |  |
+| `routes` | an HTTP router, 203 routes | 4.7 | **3.3** |  |  |
 
-Measured on 2026-12-29 at `ff099cc4`: the median of 3 rounds of 15 runs ([2026-12-29-programs-ff099cc4.json](results/2026-12-29-programs-ff099cc4.json)).
+Measured on 2026-12-31 at `a6f26b1a`: the median of 3 rounds of 15 runs ([2026-12-31-programs-a6f26b1a.json](results/2026-12-31-programs-a6f26b1a.json)).
 
 <!-- /bench -->
 
@@ -56,21 +56,21 @@ that runs them all.
 
 | benchmark | what it does | ayu (ms) | ayu json.Doc (ms) | serde_json (ms) | simd-json owned (ms) | simd-json borrowed (ms) | simdjson DOM (ms) | simdjson On-Demand (ms) | node (ms) | go (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `json_read` | 10,000 orders into structs | **7.2** |  | 10.3 | 8.3 | 8.3 |  |  | 11.5 | 23.1 |
-| `json_write` | 10,000 orders written | **4.9** |  | 6.0 | 6.0 | 5.8 |  |  | 7.8 | 10.6 |
-| `json_twitter` | tweets | 13.4 | 7.5 | 22.2 | 15.9 | 12.7 | **4.6** | 5.0 | 22.3 | 51.5 |
-| `json_citm` | a catalogue, indented | 11.0 | 7.4 | 18.7 | 12.0 | 10.3 | **4.3** | 4.6 | 17.8 | 39.5 |
-| `json_canada` | numbers with fractions | 20.3 | 16.3 | 38.9 | 23.9 | 23.3 | **12.7** | **13.0** | 46.5 | 81.2 |
-| `json_github` | API events | 13.3 | 6.4 | 17.8 | 11.6 | 9.0 | **3.9** | 4.1 | 18.6 | 38.4 |
-| `json_gsoc` | long texts | 8.0 | 7.1 | 11.4 | 10.7 | 7.1 | **3.9** | 4.2 | 17.1 | 28.6 |
-| `json_marine` | a 3D model, mostly numbers | 23.4 | 22.1 | 38.1 | 28.4 | 25.8 | **13.8** | **14.2** | 41.1 | 96.9 |
-| `json_instruments` | small whole numbers | 13.3 | 9.0 | 24.5 | 15.8 | 13.4 | **5.5** | **5.5** | 19.3 | 56.8 |
-| `json_random` | small objects | 18.2 | 11.4 | 33.6 | 24.0 | 16.4 | **7.7** | **7.9** | 36.0 | 82.4 |
-| `json_fhir` | a patient's record, made up | 16.1 | 7.6 | 22.8 | 15.3 | 10.8 | **4.6** | 4.8 | 26.9 | 46.0 |
-| `json_gosource` | a tree of Go's source | 22.4 | 16.6 | 38.6 | 29.9 | 22.6 | **11.6** | **11.9** | 35.0 | 85.5 |
-| `json_unicode` | texts in many scripts | 3.7 | **2.2** | 4.7 | 6.5 | 5.7 | 3.6 | 3.6 | 5.7 | 26.2 |
+| `json_read` | 10,000 orders into structs | **6.5** |  | 9.5 | 8.0 | 8.1 |  |  | 11.0 | 22.6 |
+| `json_write` | 10,000 orders written | **4.6** |  | 5.7 | 5.6 | 6.4 |  |  | 7.5 | 10.5 |
+| `json_twitter` | tweets | 8.6 | 6.7 | 20.0 | 14.5 | 12.3 | **4.5** | **4.7** | 21.3 | 48.2 |
+| `json_citm` | a catalogue, indented | 8.3 | 6.7 | 15.6 | 11.2 | 9.9 | **4.2** | **4.2** | 17.1 | 37.0 |
+| `json_canada` | numbers with fractions | 18.6 | 14.4 | 29.6 | 22.3 | 22.4 | **12.4** | **12.4** | 41.6 | 76.4 |
+| `json_github` | API events | 7.5 | 5.7 | 16.0 | 11.1 | 8.7 | **3.8** | **4.0** | 17.9 | 37.1 |
+| `json_gsoc` | long texts | 6.4 | 6.1 | 8.6 | 8.6 | 6.8 | **3.7** | 3.9 | 16.1 | 27.3 |
+| `json_marine` | a 3D model, mostly numbers | 22.0 | 19.9 | 32.8 | 24.7 | 24.0 | **13.0** | **13.5** | 39.4 | 92.8 |
+| `json_instruments` | small whole numbers | 9.6 | 8.0 | 23.4 | 15.0 | 12.8 | **5.4** | **5.3** | 19.0 | 53.4 |
+| `json_random` | small objects | 13.5 | 10.0 | 32.6 | 22.3 | 15.8 | **7.4** | **7.5** | 34.9 | 78.4 |
+| `json_fhir` | a patient's record, made up | 8.9 | 6.5 | 20.2 | 13.8 | 10.4 | **4.2** | **4.4** | 26.0 | 43.4 |
+| `json_gosource` | a tree of Go's source | 20.3 | 14.4 | 36.0 | 26.2 | 21.5 | **11.0** | **11.5** | 34.0 | 80.1 |
+| `json_unicode` | texts in many scripts | 3.5 | **2.1** | 4.6 | 6.3 | 5.6 | 3.5 | 3.5 | 5.5 | 23.8 |
 
-Measured on 2026-12-29 at `46ceb8bc`: the median of 3 rounds of 15 runs ([2026-12-29-json-46ceb8bc.json](results/2026-12-29-json-46ceb8bc.json)).
+Measured on 2026-12-31 at `47d0cbf7`: the median of 3 rounds of 15 runs ([2026-12-31-json-47d0cbf7.json](results/2026-12-31-json-47d0cbf7.json)).
 
 <!-- /bench -->
 
@@ -105,22 +105,22 @@ engines are nearly the same. MoonBit's wasm-gc runs on V8.
 
 | benchmark | what it does | ayu (ms) | rust (ms) | go (ms) | moonbit (ms) | moonbit wasm-gc, on V8 (ms) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | function calls | **79.8** | 95.9 | 312.2 | 126.7 | 96.6 |
-| `collatz` | a loop of arithmetic | **126.0** | 166.1 | 220.4 | 162.7 | 173.3 |
-| `lists` | a linked list mapped, filtered, reversed | **14.8** | 26.9 | 189.9 | 117.6 | 15.6 |
-| `arrays` | arrays built, mapped, filtered | **3.9** | 4.8 | 12.2 | 9.1 | 16.8 |
-| `sieve` | an array changed in place | 4.7 | **4.5** | 6.4 | 16.5 | 9.1 |
-| `trees` | allocating and freeing | 64.7 | 131.8 | 640.3 | 270.3 | **59.5** |
-| `maps` | a map of numbers | 4.4 | **2.9** | 6.2 | 7.0 | 3.3 |
-| `strings` | building and splitting text | **2.6** | 4.2 | 7.0 | 21.1 | 4.0 |
-| `words` | words counted in a map | **2.9** | 3.2 | 10.2 | 13.1 | 4.2 |
-| `results` | errors passed up with `?` | **1.6** | 1.8 | 9.9 | 7.3 | 7.5 |
-| `sha256` | bit operations | 15.2 | **12.1** |  |  |  |
-| `csvcheck` | 100,000 CSV rows checked | **10.9** | 18.4 | 37.2 |  |  |
-| `topk` | the nearest of 50,000 vectors | 17.7 | **15.5** | 30.1 |  |  |
-| `routes` | an HTTP router, 203 routes | 4.8 | **4.4** |  |  |  |
+| `fib` | function calls | **82.8** | 91.8 | 301.8 | 121.8 | 88.8 |
+| `collatz` | a loop of arithmetic | **117.3** | 156.5 | 212.0 | 156.3 | 159.7 |
+| `lists` | a linked list mapped, filtered, reversed | **14.1** | 25.5 | 180.0 | 115.2 | **13.7** |
+| `arrays` | arrays built, mapped, filtered | **3.7** | 4.4 | 10.7 | 8.8 | 13.0 |
+| `sieve` | an array changed in place | **3.5** | 4.3 | 6.3 | 15.6 | 7.0 |
+| `trees` | allocating and freeing | 61.7 | 126.4 | 612.4 | 262.4 | **50.4** |
+| `maps` | a map of numbers | 4.1 | **2.9** | 6.1 | 6.6 | 3.1 |
+| `strings` | building and splitting text | **2.5** | 4.0 | 6.8 | 20.5 | 3.9 |
+| `words` | words counted in a map | **2.8** | 3.1 | 10.0 | 12.8 | 3.9 |
+| `results` | errors passed up with `?` | **1.5** | 1.8 | 9.4 | 6.9 | 7.1 |
+| `sha256` | bit operations | 14.5 | **11.3** |  |  |  |
+| `csvcheck` | 100,000 CSV rows checked | **10.2** | 18.0 | 35.6 |  |  |
+| `topk` | the nearest of 50,000 vectors | 16.0 | **14.9** | 28.8 |  |  |
+| `routes` | an HTTP router, 203 routes | 4.7 | **4.3** |  |  |  |
 
-Measured on 2026-12-29 at `ff099cc4`: the median of 3 rounds of 15 runs ([2026-12-29-wasm-ff099cc4.json](results/2026-12-29-wasm-ff099cc4.json)).
+Measured on 2026-12-31 at `a6f26b1a`: the median of 3 rounds of 15 runs ([2026-12-31-wasm-a6f26b1a.json](results/2026-12-31-wasm-a6f26b1a.json)).
 
 <!-- /bench -->
 

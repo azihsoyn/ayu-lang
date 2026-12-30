@@ -15289,6 +15289,22 @@ impl Ctx<'_> {
                 }
                 None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
             }
+            // An arm that takes nothing of the owned scrutinee lets go of
+            // it first: the value it was read from may be given away in the
+            // arm (`_ => rewrite(e)` after `match e.kind`), and its parts
+            // are then shared no longer.
+            if owned
+                && matches!(arm.pat, TPat::Wild)
+                && arm.guard.is_none()
+                && arm.restore.is_none()
+                && !crate::perceus::names(&arm.body, *local)
+            {
+                let w = self.local(*local);
+                s.local_get(w);
+                self.drop_value(s, scrut.ty);
+                self.empty(s, scrut.ty);
+                s.local_set(w);
+            }
             if self.why.is_some() {
                 let mut bound = Vec::new();
                 crate::why::pattern_binds(&arm.pat, &mut bound);

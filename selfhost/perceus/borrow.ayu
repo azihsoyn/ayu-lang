@@ -77,7 +77,7 @@ fn may_lend(ws: Map[Int, ir.Word], scrut: ir.Expr, arms: List[ir.Arm]) -> Bool =
 }
 
 // Whether `e` reads the variable `w`, assigns it or binds it again.
-fn names(e: ir.Expr, w: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
+pub fn names(e: ir.Expr, w: Int) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
   match x.kind {
     ir.ELocal(i) => i == w,
     ir.EMove(i) => i == w,

@@ -4752,8 +4752,8 @@ fn index_text(b: Bytes, valid: Bool) -> Result[Doc, Error] {
   }
 }
 
-// A hash of the `len` bytes from `at`: their length and their first and
-// last 8, read a word at a time.
+// Mix the length and both ends first. Include the middle of long names
+// too, so numbered fields sharing a prefix and suffix spread out.
 fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
   if at < 0 || len < 0 || len > b.len() - at {
     return len
@@ -4773,10 +4773,19 @@ fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
       k = k + 1
     }
   }
-  let h = if len < 8 {
+  var h = if len < 8 {
     first.bit_and(1.shift_left(8 * len) - 1).bit_xor(len)
   } else {
     first.bit_xor(b.raw_word(at + len - 8).wrapping_mul(31)).bit_xor(len)
+  }
+  if len > 16 {
+    var i = at + 8
+    while i < at + len - 8
+      invariant 0 <= i
+    {
+      h = h.wrapping_mul(-7046029254386353131).bit_xor(b.raw_word(i))
+      i = i + 8
+    }
   }
   // The high bits of a product, which each bit below them changes.
   h.wrapping_mul(-7046029254386353131).shift_right(40).bit_and(16777215)
@@ -5064,17 +5073,13 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
   }
   let end = entry_after(t, o)
   var names: Array[Int] = []
-  var plain = true
   var i = o + 1
   while 0 <= i && i < end && i < t.len() - 1 {
     names = names.push(i)
-    if t.at(i).bit_and(15) != 6 {
-      plain = false
-    }
     i = entry_after(t, i + 2)
   }
   let count = names.len()
-  if count <= 16 || !plain {
+  if count <= 16 {
     var x = 0
     while x < count {
       var y = x + 1
@@ -5088,7 +5093,7 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
     }
     return true
   }
-  // A table of them by a hash of their bytes.
+  // Hash decoded names so plain and escaped spellings probe the same slots.
   var size = 64
   while size < 2 * count {
     size = 2 * size
@@ -5098,7 +5103,13 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
     if at < 0 || at >= t.len() - 1 {
       return true
     }
-    let h = tape_name_hash(b, t.at(at).shift_right(4), t.at(at + 1))
+    let key = t.at(at)
+    let h = if key.bit_and(15) == 6 {
+      tape_name_hash(b, key.shift_right(4), t.at(at + 1))
+    } else {
+      let decoded = tape_text(b, t, texts, at).to_bytes()
+      tape_name_hash(decoded, 0, decoded.len())
+    }
     let mask = table.len() - 1
     var slot = h.bit_xor(h.shift_right(7)).bit_and(mask)
     while 0 <= slot && slot <= mask && table.at(slot) >= 0 {

@@ -2049,7 +2049,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             codes.function(&bytes_scan_function(true));
             functions.function(add_type(
                 &mut types,
-                &[Types::BOOL, Types::BOOL],
+                &[Types::BOOL, Types::BOOL, Types::BOOL],
                 Types::INT,
             ));
             codes.function(&bytes_json_places_function());
@@ -4573,7 +4573,7 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 
 /// `ayu.bytes_json_tape(text, places, count, tape) -> len`: the second pass
 /// of a JSON text, over the `count` places `ayu.bytes_json_places` found,
-/// into the slots of the `Array[Int]` `tape` (room for `3 * count + 3210`).
+/// into the slots of the `Array[Int]` `tape` (room for `2 * count + 3210`).
 /// It checks the grammar (each place where a value, a name, a comma, a
 /// colon or a closing bracket may be; no more than 200 nested), and writes
 /// the entries of `json.Doc` (see std/json): 0 null, 1 true, 2 false, 3 an
@@ -4593,38 +4593,56 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 /// `parse` what is wrong).
 fn bytes_json_tape_function() -> Function {
     let ([text, places, count, tape], mut l) = Locals::params();
-    let [base, tlen, pp, pend, tbase, tw, fx, top, sc, sp] = [(); 10].map(|()| l.i32());
-    let [state, scr, off, c, d, q, k, kind, end, neg] = [(); 10].map(|()| l.i32());
+    let [base, tlen, pp, tbase, tw, fx, top, sc, sp] = [(); 9].map(|()| l.i32());
+    let [need_name, scr, off, c, d, q, k, kind, end, neg] = [(); 10].map(|()| l.i32());
     let [nd, ex, fl] = [(); 3].map(|()| l.i32());
-    let [w2, v, x, hh] = [(); 4].map(|()| l.i64());
+    let [escaped_bit, v, x, hh] = [(); 4].map(|()| l.i64());
     let run = l.i32();
+    let bits = l.i64();
+    let flags = l.i64();
+    let block = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     let fail = |s: &mut InstructionSink<'_>| {
         s.i64_const(-1).return_();
     };
-    // The byte of the text at the place `delta` bytes on from `pp` into
-    // `byte` (256 past the last), and the place into `w2`.
-    let peek = |s: &mut InstructionSink<'_>, delta: i32, byte: u32| {
+    // The lowest set bit is the current place. Refill only on block
+    // boundaries. The terminator is legal only after the root value,
+    // which checks for it before calling peek.
+    let refill = |s: &mut InstructionSink<'_>| {
+        s.local_get(bits).i64_eqz().if_(BlockType::Empty);
         s.local_get(pp)
-            .i32_const(delta)
-            .i32_add()
-            .local_get(pend)
-            .i32_lt_u()
+            .i64_load(mem(0, 3))
+            .local_tee(bits)
+            .i64_eqz()
             .if_(BlockType::Empty);
+        fail(s);
+        s.end();
+        s.local_get(pp).i64_load(mem(8, 3)).local_set(flags);
+        s.local_get(pp).i32_load(mem(16, 2)).local_set(block);
+        s.local_get(pp).i32_const(24).i32_add().local_set(pp);
+        s.end();
+    };
+    let advance = |s: &mut InstructionSink<'_>| {
+        s.local_get(bits)
+            .local_get(bits)
+            .i64_const(1)
+            .i64_sub()
+            .i64_and()
+            .local_set(bits);
+    };
+    let peek = |s: &mut InstructionSink<'_>, byte: u32| {
+        refill(s);
         s.local_get(base)
-            .local_get(pp)
-            .i64_load32_u(mem(delta as u32, 2))
-            .local_tee(w2)
+            .local_get(block)
+            .local_get(bits)
+            .i64_ctz()
             .i32_wrap_i64()
-            .i32_const(0x7fff_ffff)
-            .i32_and()
+            .i32_add()
+            .local_tee(off)
             .i32_add()
             .i32_load8_u(mem(0, 0))
             .local_set(byte);
-        s.else_();
-        s.i32_const(256).local_set(byte);
-        s.end();
     };
     // The byte of the text at `at` (a local) into `byte`, 256 past the end.
     let byte_at = |s: &mut InstructionSink<'_>, at: u32, byte: u32| {
@@ -4736,18 +4754,25 @@ fn bytes_json_tape_function() -> Function {
         s.i64_store(mem(0, 3));
         s.local_get(sp).i32_const(1).i32_sub().local_set(sp);
     };
-    // A string or a name from the place at `pp`: its closing quote is the
-    // next place. `plain` and `escaped` are its kinds.
+    // The place after an opening quote must be its closing quote.
+    // Test that bit in the escape mask, even when it is in a new block.
     let string = |s: &mut InstructionSink<'_>, plain: i64, escaped: i64| {
-        peek(s, 4, d);
-        s.local_get(d).i32_const(34).i32_ne().if_(BlockType::Empty);
-        fail(s);
-        s.end();
-        s.local_get(w2)
+        advance(s);
+        refill(s);
+        s.local_get(block)
+            .local_get(bits)
+            .i64_ctz()
             .i32_wrap_i64()
-            .i32_const(0x7fff_ffff)
-            .i32_and()
+            .i32_add()
             .local_set(end);
+        s.i64_const(0)
+            .local_get(bits)
+            .i64_sub()
+            .local_get(bits)
+            .i64_and()
+            .local_get(flags)
+            .i64_and()
+            .local_set(escaped_bit);
         s.local_get(tw);
         s.local_get(off)
             .i32_const(1)
@@ -4755,7 +4780,7 @@ fn bytes_json_tape_function() -> Function {
             .i64_extend_i32_u()
             .i64_const(4)
             .i64_shl();
-        s.local_get(w2).i64_const(0x8000_0000).i64_and().i64_eqz();
+        s.local_get(escaped_bit).i64_eqz();
         s.if_(BlockType::Result(ValType::I64));
         s.i64_const(plain);
         s.else_();
@@ -4789,13 +4814,11 @@ fn bytes_json_tape_function() -> Function {
     s.local_get(places)
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
-        .local_tee(pp)
-        .local_get(count)
-        .i32_wrap_i64()
-        .i32_const(2)
-        .i32_shl()
-        .i32_add()
-        .local_set(pend);
+        .local_set(pp);
+    // A name uses at most four slots including list items for two
+    // quotes. A listed number needs three, but a preceding comma, colon
+    // or opener has a spare slot. Two extra slots cover a root number
+    // and the final list length.
     s.local_get(tape)
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
@@ -4803,8 +4826,8 @@ fn bytes_json_tape_function() -> Function {
         .local_tee(tw)
         .local_get(count)
         .i32_wrap_i64()
-        .i32_const(3)
-        .i32_mul()
+        .i32_const(1)
+        .i32_shl()
         .i32_const(2)
         .i32_add()
         .i32_const(3)
@@ -4813,14 +4836,148 @@ fn bytes_json_tape_function() -> Function {
         .local_tee(top)
         .local_tee(fx)
         .local_set(sc);
+    // Both ways back to the loop (opening a container or consuming
+    // a comma) already have its frame in scr and the next byte in c.
+    peek(&mut s, c);
     s.loop_(BlockType::Empty);
-    peek(&mut s, 0, c);
-    s.local_get(w2)
-        .i32_wrap_i64()
-        .i32_const(0x7fff_ffff)
-        .i32_and()
-        .local_set(off);
-    s.local_get(state).i32_eqz().if_(BlockType::Empty);
+    s.local_get(need_name).if_(BlockType::Empty);
+    {
+        // A name, then a colon.
+        s.local_get(c)
+            .i32_const(b'"' as i32)
+            .i32_ne()
+            .if_(BlockType::Empty);
+        fail(&mut s);
+        s.end();
+        string(&mut s, 6, 13);
+        s.local_get(escaped_bit).i64_eqz().if_(BlockType::Empty);
+        {
+            s.local_get(scr)
+                .i64_load(mem(24, 3))
+                .i64_const(256)
+                .i64_and()
+                .i64_eqz();
+            s.if_(BlockType::Empty);
+            // Its bits of the filter, from a hash of its length and
+            // its first and last 8 bytes (all of it, where it is shorter):
+            // the name is listed where both were set already. (Of a
+            // single filter of its length and two bytes, names such as
+            // `min_t` and `max_t` were the same, and most objects of a tree
+            // of them were checked again.)
+            s.local_get(base)
+                .local_get(off)
+                .i32_add()
+                .i64_load(mem(1, 0))
+                .i64_const(-1)
+                .i64_const(1)
+                .local_get(k)
+                .i64_extend_i32_u()
+                .i64_const(3)
+                .i64_shl()
+                .i64_shl()
+                .i64_const(1)
+                .i64_sub()
+                .local_get(k)
+                .i32_const(8)
+                .i32_ge_u()
+                .select()
+                .i64_and();
+            s.local_get(base)
+                .local_get(end)
+                .i32_add()
+                .i32_const(8)
+                .i32_sub()
+                .i64_load(mem(0, 0))
+                .i64_const(0)
+                .local_get(k)
+                .i32_const(8)
+                .i32_ge_u()
+                .select()
+                .i64_const(0x9E37_79B9_7F4A_7C15_u64 as i64)
+                .i64_mul()
+                .i64_xor()
+                .local_get(k)
+                .i64_extend_i32_u()
+                .i64_xor()
+                .i64_const(0xD6E8_FEB8_6659_FD93_u64 as i64)
+                .i64_mul()
+                .local_set(hh);
+            // Two bits of one 64-bit word of a 512-bit filter (32 bytes
+            // into `scr`), the word and the bits from the hash's top 15
+            // bits: set, and the name listed where both were set already.
+            s.local_get(hh)
+                .i64_const(61)
+                .i64_shr_u()
+                .i32_wrap_i64()
+                .i32_const(3)
+                .i32_shl()
+                .local_get(scr)
+                .i32_add()
+                .local_set(end);
+            s.i64_const(1)
+                .local_get(hh)
+                .i64_const(55)
+                .i64_shr_u()
+                .i64_shl()
+                .i64_const(1)
+                .local_get(hh)
+                .i64_const(49)
+                .i64_shr_u()
+                .i64_shl()
+                .i64_or()
+                .local_set(v);
+            s.local_get(end).i64_load(mem(32, 3)).local_set(x);
+            s.local_get(end)
+                .local_get(x)
+                .local_get(v)
+                .i64_or()
+                .i64_store(mem(32, 3));
+            s.local_get(x)
+                .local_get(v)
+                .i64_and()
+                .local_get(v)
+                .i64_eq()
+                .if_(BlockType::Empty);
+            // Both were set: the name listed, with one more than its
+            // object's entry from bit 32, for std/json to look among the
+            // names before it; past 128 names, the object, once.
+            s.local_get(scr)
+                .i64_load(mem(24, 3))
+                .i64_const(128 << 16)
+                .i64_gt_u()
+                .if_(BlockType::Empty);
+            mark(&mut s);
+            s.else_();
+            s.local_get(fx).i32_const(8).i32_sub().local_tee(fx);
+            index(&mut s);
+            s.local_get(scr)
+                .i64_load(mem(0, 3))
+                .i64_const(1)
+                .i64_add()
+                .i64_const(32)
+                .i64_shl()
+                .i64_or()
+                .i64_store(mem(0, 3));
+            s.end();
+            s.end();
+            s.end();
+        }
+        s.else_();
+        mark(&mut s);
+        s.end();
+        s.local_get(tw).i32_const(16).i32_add().local_set(tw);
+        advance(&mut s);
+        peek(&mut s, d);
+        s.local_get(d)
+            .i32_const(b':' as i32)
+            .i32_ne()
+            .if_(BlockType::Empty);
+        fail(&mut s);
+        s.end();
+        advance(&mut s);
+        peek(&mut s, c);
+    }
+    s.end();
     {
         // A value.
         s.local_get(c)
@@ -4853,9 +5010,6 @@ fn bytes_json_tape_function() -> Function {
                 .local_tee(scr);
             index(&mut s);
             s.i64_store(mem(0, 3));
-            for at in [32, 40, 48, 56, 64, 72, 80, 88] {
-                s.local_get(scr).i64_const(0).i64_store(mem(at, 3));
-            }
             s.local_get(scr)
                 .local_get(kind)
                 .i64_extend_i32_u()
@@ -4866,9 +5020,9 @@ fn bytes_json_tape_function() -> Function {
                 .i64_extend_i32_u()
                 .i64_store(mem(0, 3));
             s.local_get(tw).i32_const(8).i32_add().local_set(tw);
-            s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-            peek(&mut s, 0, d);
-            s.local_get(d)
+            advance(&mut s);
+            peek(&mut s, c);
+            s.local_get(c)
                 .i32_const(b'}' as i32)
                 .i32_const(b']' as i32)
                 .local_get(kind)
@@ -4878,16 +5032,22 @@ fn bytes_json_tape_function() -> Function {
                 .i32_eq()
                 .if_(BlockType::Empty);
             close(&mut s, true);
-            s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-            s.i32_const(1).local_set(state);
+            advance(&mut s);
             s.else_();
-            s.i32_const(2)
-                .i32_const(0)
-                .local_get(kind)
+            // Only a nonempty object needs a duplicate-name filter.
+            s.local_get(kind)
                 .i32_const(9)
                 .i32_eq()
-                .select()
-                .local_set(state);
+                .if_(BlockType::Empty);
+            for at in [32, 48, 64, 80] {
+                s.local_get(scr).v128_const(0).v128_store(mem(at, 0));
+            }
+            s.end();
+            s.local_get(kind)
+                .i32_const(9)
+                .i32_eq()
+                .local_set(need_name)
+                .br(2);
             s.end();
         }
         s.else_();
@@ -4898,8 +5058,7 @@ fn bytes_json_tape_function() -> Function {
         {
             string(&mut s, 5, 12);
             s.local_get(tw).i32_const(16).i32_add().local_set(tw);
-            s.local_get(pp).i32_const(8).i32_add().local_set(pp);
-            s.i32_const(1).local_set(state);
+            advance(&mut s);
         }
         s.else_();
         s.local_get(c)
@@ -5222,8 +5381,7 @@ fn bytes_json_tape_function() -> Function {
             }
             s.end();
             s.local_get(tw).i32_const(16).i32_add().local_set(tw);
-            s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-            s.i32_const(1).local_set(state);
+            advance(&mut s);
         }
         s.else_();
         {
@@ -5295,172 +5453,21 @@ fn bytes_json_tape_function() -> Function {
                 .select()
                 .i64_store(mem(0, 3));
             s.local_get(tw).i32_const(8).i32_add().local_set(tw);
-            s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-            s.i32_const(1).local_set(state);
+            advance(&mut s);
         }
         s.end().end().end();
     }
-    s.else_();
-    s.local_get(state)
-        .i32_const(2)
-        .i32_eq()
-        .if_(BlockType::Empty);
-    {
-        // A name, then a colon.
-        s.local_get(c)
-            .i32_const(b'"' as i32)
-            .i32_ne()
-            .if_(BlockType::Empty);
-        fail(&mut s);
-        s.end();
-        s.local_get(sc)
-            .local_get(sp)
-            .i32_const(1)
-            .i32_sub()
-            .i32_const(7)
-            .i32_shl()
-            .i32_add()
-            .local_set(scr);
-        string(&mut s, 6, 13);
-        s.local_get(w2)
-            .i64_const(0x8000_0000)
-            .i64_and()
-            .i64_eqz()
-            .if_(BlockType::Empty);
-        {
-            s.local_get(scr)
-                .i64_load(mem(24, 3))
-                .i64_const(256)
-                .i64_and()
-                .i64_eqz();
-            s.if_(BlockType::Empty);
-            // Its bits of the filter, from a hash of its length and
-            // its first and last 8 bytes (all of it, where it is shorter):
-            // the name is listed where both were set already. (Of a
-            // single filter of its length and two bytes, names such as
-            // `min_t` and `max_t` were the same, and most objects of a tree
-            // of them were checked again.)
-            s.local_get(base)
-                .local_get(off)
-                .i32_add()
-                .i64_load(mem(1, 0))
-                .i64_const(-1)
-                .i64_const(1)
-                .local_get(k)
-                .i64_extend_i32_u()
-                .i64_const(3)
-                .i64_shl()
-                .i64_shl()
-                .i64_const(1)
-                .i64_sub()
-                .local_get(k)
-                .i32_const(8)
-                .i32_ge_u()
-                .select()
-                .i64_and();
-            s.local_get(base)
-                .local_get(end)
-                .i32_add()
-                .i32_const(8)
-                .i32_sub()
-                .i64_load(mem(0, 0))
-                .i64_const(0)
-                .local_get(k)
-                .i32_const(8)
-                .i32_ge_u()
-                .select()
-                .i64_const(0x9E37_79B9_7F4A_7C15_u64 as i64)
-                .i64_mul()
-                .i64_xor()
-                .local_get(k)
-                .i64_extend_i32_u()
-                .i64_xor()
-                .i64_const(0xD6E8_FEB8_6659_FD93_u64 as i64)
-                .i64_mul()
-                .local_set(hh);
-            // Two bits of one 64-bit word of a 512-bit filter (32 bytes
-            // into `scr`), the word and the bits from the hash's top 15
-            // bits: set, and the name listed where both were set already.
-            s.local_get(hh)
-                .i64_const(61)
-                .i64_shr_u()
-                .i32_wrap_i64()
-                .i32_const(3)
-                .i32_shl()
-                .local_get(scr)
-                .i32_add()
-                .local_set(end);
-            s.i64_const(1)
-                .local_get(hh)
-                .i64_const(55)
-                .i64_shr_u()
-                .i64_shl()
-                .i64_const(1)
-                .local_get(hh)
-                .i64_const(49)
-                .i64_shr_u()
-                .i64_shl()
-                .i64_or()
-                .local_set(v);
-            s.local_get(end).i64_load(mem(32, 3)).local_set(x);
-            s.local_get(end)
-                .local_get(x)
-                .local_get(v)
-                .i64_or()
-                .i64_store(mem(32, 3));
-            s.local_get(x)
-                .local_get(v)
-                .i64_and()
-                .local_get(v)
-                .i64_eq()
-                .if_(BlockType::Empty);
-            // Both were set: the name listed, with one more than its
-            // object's entry from bit 32, for std/json to look among the
-            // names before it; past 128 names, the object, once.
-            s.local_get(scr)
-                .i64_load(mem(24, 3))
-                .i64_const(128 << 16)
-                .i64_gt_u()
-                .if_(BlockType::Empty);
-            mark(&mut s);
-            s.else_();
-            s.local_get(fx).i32_const(8).i32_sub().local_tee(fx);
-            index(&mut s);
-            s.local_get(scr)
-                .i64_load(mem(0, 3))
-                .i64_const(1)
-                .i64_add()
-                .i64_const(32)
-                .i64_shl()
-                .i64_or()
-                .i64_store(mem(0, 3));
-            s.end();
-            s.end();
-            s.end();
-        }
-        s.else_();
-        mark(&mut s);
-        s.end();
-        s.local_get(tw).i32_const(16).i32_add().local_set(tw);
-        s.local_get(pp).i32_const(8).i32_add().local_set(pp);
-        peek(&mut s, 0, d);
-        s.local_get(d)
-            .i32_const(b':' as i32)
-            .i32_ne()
-            .if_(BlockType::Empty);
-        fail(&mut s);
-        s.end();
-        s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-        s.i32_const(0).local_set(state);
-    }
-    s.else_();
+    s.loop_(BlockType::Empty);
     {
         // What follows a value: the end, or a comma or a closing bracket.
         s.local_get(sp).i32_eqz().if_(BlockType::Empty);
         {
-            s.local_get(pp)
-                .local_get(pend)
-                .i32_lt_u()
+            s.local_get(bits)
+                .local_get(pp)
+                .i64_load(mem(0, 3))
+                .i64_or()
+                .i64_eqz()
+                .i32_eqz()
                 .if_(BlockType::Empty);
             fail(&mut s);
             s.end();
@@ -5498,6 +5505,7 @@ fn bytes_json_tape_function() -> Function {
                 .return_();
         }
         s.end();
+        peek(&mut s, c);
         s.local_get(sc)
             .local_get(sp)
             .i32_const(1)
@@ -5521,14 +5529,13 @@ fn bytes_json_tape_function() -> Function {
             .i64_const(1 << 16)
             .i64_add()
             .i64_store(mem(24, 3));
-        s.local_get(pp).i32_const(4).i32_add().local_set(pp);
-        s.i32_const(2)
-            .i32_const(0)
-            .local_get(kind)
+        advance(&mut s);
+        peek(&mut s, c);
+        s.local_get(kind)
             .i32_const(9)
             .i32_eq()
-            .select()
-            .local_set(state);
+            .local_set(need_name)
+            .br(2);
         s.else_();
         s.local_get(c)
             .i32_const(b'}' as i32)
@@ -5540,14 +5547,13 @@ fn bytes_json_tape_function() -> Function {
             .i32_eq()
             .if_(BlockType::Empty);
         close(&mut s, false);
-        s.local_get(pp).i32_const(4).i32_add().local_set(pp);
+        advance(&mut s);
         s.else_();
         fail(&mut s);
         s.end().end();
     }
-    s.end().end();
     s.br(0);
-    s.end();
+    s.end().end();
     s.i64_const(-1);
     s.end();
     f
@@ -6405,7 +6411,7 @@ fn bytes_utf8_function() -> Function {
     f
 }
 
-/// `ayu.bytes_json_places(text, out) -> count`: simdjson's first pass, 64
+/// `ayu.bytes_json_places(text, out, packed) -> count`: simdjson's first pass, 64
 /// bytes a round. It writes into the room of the bytes `out` the places of
 /// the JSON text `text`, four bytes each, lowest first: each structural
 /// byte (`{ } [ ] : ,`) and quote outside a string, each closing quote, and
@@ -6415,13 +6421,17 @@ fn bytes_utf8_function() -> Function {
 /// space. `out` has room for `4 * len + 268` bytes (it writes up to seven
 /// places past the last).
 ///
+/// In packed mode each nonempty block stores two 64-bit masks and a byte
+/// offset at a stride of 24 bytes. A zero mask ends the stream. Reserve
+/// space for all blocks and a terminator. The count still counts places.
+///
 /// The algorithm is Geoff Langdale and Daniel Lemire's, "Parsing Gigabytes
 /// of JSON per Second" (2019, <https://arxiv.org/abs/1902.08318>), as in
 /// simdjson (github.com/simdjson/simdjson, Apache 2.0 or MIT); no code of it
 /// is copied. Which strings have a backslash is found by a segmented OR of
 /// its own, without a loop over the quotes.
 fn bytes_json_places_function() -> Function {
-    let ([text, out], mut l) = Locals::params();
+    let ([text, out, packed], mut l) = Locals::params();
     let [base, end, p, w, start, block_w, start_p] = [(); 7].map(|()| l.i32());
     let [quote, bs, structural, notother, ctrl] = [(); 5].map(|()| l.i64());
     let [prev_escaped, prev_in, prev_other, carry_bs] = [(); 4].map(|()| l.i64());
@@ -6431,6 +6441,7 @@ fn bytes_json_places_function() -> Function {
     let qv = [(); 4].map(|()| l.add(ValType::V128));
     let nv = [(); 4].map(|()| l.add(ValType::V128));
     let weights = l.add(ValType::V128);
+    let total = l.i64();
     let mut f = l.function();
     let mut s = f.instructions();
     let splat = |s: &mut InstructionSink<'_>, b: u8| {
@@ -6792,12 +6803,23 @@ fn bytes_json_places_function() -> Function {
             .local_set(carry_bs);
     }
     s.end();
-    // The places, eight a round without a branch on each; past the last,
-    // `ctz` of nothing is 64, and those are written over or left past the
-    // end. w moves on by the count.
+    // The tape reader consumes the masks directly. Keep the block offset
+    // because blocks inside a long string can be skipped entirely.
     s.block(BlockType::Empty);
     s.local_get(all).i64_eqz().br_if(0);
     s.local_get(all).i64_popcnt().local_set(x);
+    s.local_get(packed).if_(BlockType::Empty);
+    s.local_get(w).local_get(all).i64_store(mem(0, 3));
+    s.local_get(w).local_get(flagged).i64_store(mem(8, 3));
+    s.local_get(w)
+        .local_get(p)
+        .local_get(base)
+        .i32_sub()
+        .i32_store(mem(16, 2));
+    s.local_get(w).i32_const(24).i32_add().local_set(w);
+    s.local_get(total).local_get(x).i64_add().local_set(total);
+    s.else_();
+    // The random-access reader needs individual offsets, eight per round.
     s.local_get(all).local_set(links);
     s.local_get(w).local_set(block_w);
     s.local_get(p).local_get(base).i32_sub().local_set(start_p);
@@ -6859,6 +6881,7 @@ fn bytes_json_places_function() -> Function {
         .i32_mul()
         .i32_add()
         .local_set(w);
+    s.end();
     s.local_get(p).i32_const(64).i32_add().local_set(p);
     s.br(1);
     s.end();
@@ -6892,6 +6915,9 @@ fn bytes_json_places_function() -> Function {
     s.br(0);
     s.end();
     s.end().end();
+    s.local_get(packed).if_(BlockType::Empty);
+    s.local_get(w).i64_const(0).i64_store(mem(0, 3));
+    s.local_get(total).return_().end();
     s.local_get(w)
         .local_get(start)
         .i32_sub()
@@ -9893,20 +9919,25 @@ impl Ctx<'_> {
                 s.local_tee(tt)
                     .i32_load(mem(ARR_LEN, 2))
                     .i64_extend_i32_u()
-                    .i64_const(4)
+                    .i64_const(63)
+                    .i64_add()
+                    .i64_const(6)
+                    .i64_shr_u()
+                    .i64_const(24)
                     .i64_mul()
-                    .i64_const(268)
+                    .i64_const(24)
                     .i64_add()
                     .i32_const(shift(Slot::One))
                     .call(rc.array_alloc_index())
                     .local_set(tp);
                 s.local_get(tt)
                     .local_get(tp)
+                    .i32_const(1)
                     .call(rc.array_own_index() + 5)
                     .local_set(tn);
                 s.local_get(tn)
-                    .i64_const(3)
-                    .i64_mul()
+                    .i64_const(1)
+                    .i64_shl()
                     .i64_const(3210)
                     .i64_add()
                     .i64_const(0)
@@ -9968,6 +9999,7 @@ impl Ctx<'_> {
                     .local_set(tb);
                 s.local_get(tt)
                     .local_get(tb)
+                    .i32_const(0)
                     .call(rc.array_own_index() + 5)
                     .local_set(tn);
                 s.local_get(tb)

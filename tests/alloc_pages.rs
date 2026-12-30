@@ -356,3 +356,43 @@ pub fn rows(n: Int) -> Int {
 "#;
     assert_eq!(call(src, "rows", &[4096]), Some(3 * 4096));
 }
+
+/// The last small size class fits 120 bytes of slots. Fill pages of it
+/// with both byte and word slots, crossing the boundary in both directions.
+/// Only the allocation size is rounded, never the number of slots written.
+#[test]
+fn arrays_of_runtime_capacity_share_pages_across_slot_widths() {
+    let src = r#"
+pub fn rows(n: Int) -> Int {
+  for pass in 0..3 {
+    var flags: Array[Array[Bool]] = Array.with_capacity(n)
+    var words: Array[Array[Int]] = Array.with_capacity(n)
+    for i in 0..n {
+      let k = i % 3
+      var bits: Array[Bool] = Array.with_capacity(119 + k)
+      var ints: Array[Int] = Array.with_capacity(14 + k)
+      for j in 0..(119 + k) {
+        bits = bits.push((i + j + pass) % 2 == 1)
+      }
+      for j in 0..(14 + k) {
+        ints = ints.push(i + j + pass)
+      }
+      flags = flags.push(bits)
+      words = words.push(ints)
+    }
+    for i in 0..n {
+      let k = i % 3
+      let bits = flags.at(i)
+      let ints = words.at(i)
+      if bits.len() != 119 + k || ints.len() != 14 + k ||
+          bits.at(118 + k) != ((i + k + pass) % 2 == 1) ||
+          ints.at(0) != i + pass || ints.at(13 + k) != i + 13 + k + pass {
+        return -1
+      }
+    }
+  }
+  n
+}
+"#;
+    assert_eq!(call(src, "rows", &[1024]), Some(1024));
+}

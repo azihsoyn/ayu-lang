@@ -5935,7 +5935,7 @@ impl Place {
     write. Without one, a change of what `open` reads undoes and makes again (a chart that is
     cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
     part last had on the page. What these read has to derive `Json`, by which a change is
-    told. Forgetting `ayu:unmount` is no error.
+    told. `ayu lint` finds an `ayu:mount` without an `ayu:unmount` (`no_unmount`).
   - A server that draws the page, and `ayu test`, have no JavaScript: the element is drawn
     and the three do not run. A test calls a function such as `clicked` with
     `js.of({ latlng: { lat: 1.5, lng: 2.0 } })`; a call that needs a library stops it, and
@@ -7886,6 +7886,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0019 | `derive_replaced` | a type's own function that is used in place of one a `derives` writes (§4, "Deriving"), and has another type than that one: `fn columns(n: Int) -> Int` beside `derives Row`. It was likely written not knowing of the derived one, which a reader of the type expects. One of the same type replaces it on purpose and is not reported | |
   | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
   | L0021 | `page_lets` | a function of a web app's page that works out all its `let`s again at every change (§10.4, "What a page works out first"), with why: the type of one is not seen, a statement is not a `let` of one name, or a name is given twice | |
+  | L0022 | `no_unmount` | an element given to a JavaScript library with `ayu:mount` and no `ayu:unmount` (§10.4): what the library made is left when the element goes, one more each time it is shown. `@allow(no_unmount)` on the function where there is nothing to undo | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

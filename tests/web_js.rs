@@ -242,7 +242,7 @@ fn an_error_of_the_library_does_not_stop_the_page() {
 log();
 click("fail");
 await wait(5);
-console.log(failures.length, /noSuchFunction is not a function/.test(failures.join()));
+console.log(failures.length, failures.join().replace(/^.*?(?=noSuch)/, ""));
 click("n");
 click("at");
 pins.Board.last.press(3);
@@ -259,7 +259,7 @@ console.log(failures.length);
 "#,
         &[
             r#"new DIV {"type":"board","for":[1,2],"data-x":{},"pins":[{"name":"a","at":1}]}"#,
-            "1 true",
+            "1 noSuchFunction is not a function of the JavaScript value it is called on (at app.ayu:29 Board.move)",
             "goes on: - 1",
             "",
             "close 0; remove",
@@ -267,6 +267,37 @@ console.log(failures.length);
             "1",
         ],
     );
+}
+
+/// A cleanup that is forgotten: React's effect that returns nothing, whose
+/// charts pile up, and nothing says so.
+#[test]
+fn lint_finds_an_element_that_nothing_undoes() {
+    let dir = project("lint", APP);
+    let app = dir.join("app.ayu");
+    let lint = |src: &str| {
+        std::fs::write(&app, src).unwrap();
+        ayu::lint::lint(&app)
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.rule.name == "no_unmount")
+            .map(|f| format!("{}: {}", f.span.line, f.message))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lint(APP), [""; 0]);
+    let left = APP.replacen(" ayu:unmount=${close}", "", 1);
+    assert_ne!(left, APP);
+    assert_eq!(
+        lint(&left),
+        [
+            "14: nothing undoes what `ayu:mount=${open}` makes when the element goes: add `ayu:unmount=${...}`, a function that calls what the library has for it (`destroy()`, `remove()`), or `@allow(no_unmount)` where there is nothing to undo"
+        ]
+    );
+    let view = "  fn view(self) -> html.Html[Board]";
+    assert!(left.contains(view));
+    let allowed = left.replace(view, &format!("  @allow(no_unmount)\n{view}"));
+    assert_eq!(lint(&allowed), [""; 0]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Numbers sent as text lose what JSON has no word for (`NaN` is `null`), and
@@ -323,6 +354,10 @@ say("as it was");
 click("n");
 say("goes on");
 "#,
-        &["Error: no index", "as it was: - 0", "goes on: - 1"],
+        &[
+            "Error: no index (at app.ayu:47 Board.pressed)",
+            "as it was: - 0",
+            "goes on: - 1",
+        ],
     );
 }

@@ -43,6 +43,21 @@ pub fn is_reads(e: &Expr) -> bool {
     }
 }
 
+/// The function of `ayu:mount` where `e` is an element's ([`DRAWN`]) with no
+/// `ayu:unmount`.
+pub fn never_undone(e: &Expr) -> Option<&str> {
+    let ExprKind::Call(n, args) = &e.kind else {
+        return None;
+    };
+    let [_, mount, _, unmount] = args.as_slice() else {
+        return None;
+    };
+    match (&mount.kind, &unmount.kind) {
+        (ExprKind::Field(_, m), ExprKind::Ctor(none, _)) if n == DRAWN && none == "None" => Some(m),
+        _ => None,
+    }
+}
+
 /// Whether an import's path, as written, is of a JavaScript file.
 pub fn is_file(path: &str) -> bool {
     path.ends_with(".js") || path.ends_with(".mjs")

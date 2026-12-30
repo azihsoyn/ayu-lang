@@ -37,7 +37,7 @@ fn constant_bits(e: ir.Expr, t: typeck.Ty) -> Option[Int] = match e.kind {
 
 // What an arm with one number for a pattern gives.
 fn named_value(arm: ir.Arm, t: typeck.Ty) -> Option[(Int, Int)] {
-  if arm.guard.is_some() || arm.restore.is_some() {
+  if arm.guard.is_some() || arm.restore.is_some() || arm.put_back.is_some() {
     return None
   }
   let key = match arm.pat {

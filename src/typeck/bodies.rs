@@ -648,6 +648,9 @@ fn dump(types: &Types, adts: &[AdtDef], calls: &Names<'_>, e: &TExpr, out: &mut 
             if let Some(i) = arm.restore {
                 *out += &format!(" restore {i}");
             }
+            if let Some((i, at)) = arm.put_back {
+                *out += &format!(" back {i}.{at}");
+            }
             *out += "]";
         }
     }

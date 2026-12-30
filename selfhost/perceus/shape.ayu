@@ -81,7 +81,7 @@ fn match_fields(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.E
       let set_in = arms.any(fn(a: ir.Arm) -> Bool { ir.has(a.body, sets_v) || a.guard.map(fn(g: ir.Expr) -> Bool { ir.has(g, sets_v) }).unwrap_or(false) })
       let again = fn(y: ir.Expr) -> ir.Expr { if same_field(y, scrut) { with_kind(y, ir.ELocal(t)) } else { y } }
       let read_again = fn(y: ir.Expr) -> ir.Expr { if ir.has(y, fn(z: ir.Expr) -> Bool { same_field(z, scrut) }) { inside_out(y, again) } else { y } }
-      let arms_now = if set_in { arms } else { arms.map(fn(a: ir.Arm) -> ir.Arm { ir.Arm { pat: a.pat, guard: a.guard.map(read_again), body: read_again(a.body), restore: a.restore } }) }
+      let arms_now = if set_in { arms } else { arms.map(fn(a: ir.Arm) -> ir.Arm { ir.Arm { pat: a.pat, guard: a.guard.map(read_again), body: read_again(a.body), restore: a.restore, put_back: a.put_back } }) }
       let m = with_kind(x, ir.EMatch(read, local, arms_now, reuse))
       (now.push(scrut.ty), ir.Expr { id: 0, kind: ir.EBlock(Cons(set, Nil), Some(m)), ty: x.ty, span: x.span })
     },

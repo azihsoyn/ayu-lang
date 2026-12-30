@@ -9013,6 +9013,37 @@ impl Ctx<'_> {
         }
     }
 
+    /// The variable and the number of a branch that only adds a number
+    /// known when compiling to an `Int` variable, or takes one from it
+    /// (`n = n + 1`), where the sum needs no check: `(n, 1)`.
+    fn added_under(&self, then: &TExpr) -> Option<(u32, i64)> {
+        let stmt = match &then.kind {
+            TExprKind::Block(stmts, None) if stmts.len() == 1 => &stmts[0],
+            TExprKind::Block(stmts, Some(tail)) if stmts.is_empty() => tail,
+            TExprKind::Block(..) => return None,
+            _ => then,
+        };
+        let TExprKind::SetLocal(i, v) = &stmt.kind else {
+            return None;
+        };
+        let TExprKind::Binary(op @ (BinOp::Add | BinOp::Sub), l, r) = &v.kind else {
+            return None;
+        };
+        let (TExprKind::Local(from), TExprKind::Int(by)) = (&l.kind, &r.kind) else {
+            return None;
+        };
+        let plain = from == i
+            && self.local_ty(*i) == Types::INT
+            && self.borrowed.get(*i as usize) != Some(&true)
+            && arith_site(self.arith, self.ranges, SiteKind::Overflow, v).is_none();
+        let by = if *op == BinOp::Add {
+            Some(*by)
+        } else {
+            by.checked_neg()
+        };
+        by.filter(|_| plain).map(|by| (*i, by))
+    }
+
     fn local_ty(&self, i: u32) -> Ty {
         let i = i as usize;
         match self.params.get(i) {
@@ -9292,6 +9323,33 @@ impl Ctx<'_> {
         push(s, last);
         self.load(s, ty, offset);
         self.dup(s, ty);
+        s.end();
+    }
+
+    /// For an arm with `put_back` (see `TArm`): if the field of the
+    /// variable is empty, the value matched on moved out of it before the
+    /// match, and goes back, from the match's local `local`, which it leaves
+    /// empty. Otherwise the field still holds it, and the local's reference
+    /// is let go with the local.
+    fn put_back(&self, s: &mut InstructionSink<'_>, arm: &TArm, local: u32, ty: Ty, owned: bool) {
+        let Some((v, offset)) = arm.put_back else {
+            return;
+        };
+        assert!(owned, "a value put back is the match's own");
+        let at = crate::layout::load_place(self.types, self.adts, self.local_ty(v), offset);
+        s.local_get(self.local(v));
+        self.load(s, ty, at);
+        if self.types.is_word(ty) {
+            s.i64_eqz();
+        } else {
+            s.i32_eqz();
+        }
+        s.if_(BlockType::Empty);
+        s.local_get(self.local(v));
+        s.local_get(self.local(local));
+        self.store(s, ty, at);
+        self.empty(s, ty);
+        s.local_set(self.local(local));
         s.end();
     }
 
@@ -12547,6 +12605,24 @@ impl Ctx<'_> {
                     s.end();
                 }
             }
+            // `if c { n = n + 1 }`: the variable takes what `c` is worth
+            // (1 or 0, times the number), with no branch, which a count of
+            // what a test finds would often take the wrong way.
+            TExprKind::If(cond, then, None)
+                if self.trace.is_none()
+                    && self.why.is_none()
+                    && let Some((i, by)) = self.added_under(then) =>
+            {
+                self.expr(s, cond);
+                // 1 for any true `Bool`, as the branch took it.
+                s.i32_const(0).i32_ne().i64_extend_i32_u();
+                if by != 1 {
+                    s.i64_const(by).i64_mul();
+                }
+                s.local_get(self.local(i))
+                    .i64_add()
+                    .local_set(self.local(i));
+            }
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
                 let branch = self.why_branch(e, "if", crate::why::reads(cond), Types::BOOL);
@@ -14765,6 +14841,7 @@ impl Ctx<'_> {
         arms.iter().all(|a| {
             a.guard.is_none()
                 && a.restore.is_none()
+                && a.put_back.is_none()
                 && match &a.pat {
                     TPat::Wild => true,
                     TPat::Ctor {
@@ -15221,6 +15298,7 @@ impl Ctx<'_> {
                     self.dup(s, ty);
                     s.local_set(self.local(v));
                 }
+                self.put_back(s, arm, *local, scrut.ty, owned);
                 body(self, s, &arm.body);
                 // Out of the blocks of the arms after this one, and $after.
                 s.br((chosen - 1 - i) as u32 + 1);
@@ -15296,9 +15374,11 @@ impl Ctx<'_> {
             // Drop specialization: an arm that takes the owned
             // scrutinee apart (with no guard, which could still send
             // it to the next arm) releases it right away.
+            // An arm that puts the value back keeps it whole.
+            let owned_here = owned && arm.put_back.is_none();
             let special = match &arm.pat {
                 TPat::Ctor { tag, fields }
-                    if owned && arm.guard.is_none() && !self.in_word(scrut.ty, *tag) =>
+                    if owned_here && arm.guard.is_none() && !self.in_word(scrut.ty, *tag) =>
                 {
                     Some((TPat::field_base(*tag), fields))
                 }
@@ -15307,7 +15387,7 @@ impl Ctx<'_> {
             // The object in the word goes to the variable, with the reference.
             let moved = match &arm.pat {
                 TPat::Ctor { tag, fields }
-                    if owned
+                    if owned_here
                         && arm.guard.is_none()
                         && self.step(scrut.ty, *tag, 0) & STEP_HELD != 0
                         && matches!(fields[..], [(TPat::Bind(_), _)]) =>
@@ -15335,7 +15415,7 @@ impl Ctx<'_> {
             // it first: the value it was read from may be given away in the
             // arm (`_ => rewrite(e)` after `match e.kind`), and its parts
             // are then shared no longer.
-            if owned
+            if owned_here
                 && matches!(arm.pat, TPat::Wild)
                 && arm.guard.is_none()
                 && arm.restore.is_none()
@@ -15358,6 +15438,7 @@ impl Ctx<'_> {
                 self.expr(s, g);
                 s.i32_eqz().br_if(0);
             }
+            self.put_back(s, arm, *local, scrut.ty, owned);
             let token = match (reuse, crate::perceus::reuse_size(self.types, arm, scrut.ty)) {
                 (Some(t), Some(_)) => Some(*t),
                 _ => None,
@@ -16038,7 +16119,7 @@ impl ValueTable {
                 TPat::Char(c) if scrut.ty == Types::CHAR => c as i64,
                 _ => return None,
             };
-            if arm.guard.is_some() || arm.restore.is_some() {
+            if arm.guard.is_some() || arm.restore.is_some() || arm.put_back.is_some() {
                 return None;
             }
             let value = constant(&arm.body)?;
@@ -18431,7 +18512,10 @@ fn inlinable(f: &TFunc, me: usize, results: bool) -> bool {
             | TExprKind::Call(Callee::Func(_), _) => true,
             TExprKind::Alloc { tag, .. } => tag.is_some(),
             TExprKind::Match { reuse, arms, .. } => {
-                reuse.is_none() && arms.iter().all(|a| a.restore.is_none())
+                reuse.is_none()
+                    && arms
+                        .iter()
+                        .all(|a| a.restore.is_none() && a.put_back.is_none())
             }
             _ => false,
         };
@@ -19457,9 +19541,13 @@ fn in_bounds_of(e: &TExpr) -> Option<Counted<'_>> {
     let [arm] = arms.as_slice() else {
         return None;
     };
-    let (TExprKind::Local(read), TPat::Bind(j), None, None) =
-        (&scrut.kind, &arm.pat, &arm.guard, &arm.restore)
-    else {
+    let (TExprKind::Local(read), TPat::Bind(j), None, None, None) = (
+        &scrut.kind,
+        &arm.pat,
+        &arm.guard,
+        &arm.restore,
+        &arm.put_back,
+    ) else {
         return None;
     };
     if read != now {

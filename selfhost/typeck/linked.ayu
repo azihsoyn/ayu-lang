@@ -216,7 +216,9 @@ fn names_of(named: Map[Int, (String, parser.Span)]) -> Map[Int, String] =
 fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], listed: Listed, unverified: Map[Int, Bool], of: (Int, List[Ty]), c: Checked) -> List[Linked] {
   let proved = proved_in(g, listed, of, c)
   let contracts = kept_contracts(g, proved, unverified, of.0, c)
-  let with_gone = fn(companions: List[Int], trees: List[TExpr], proved: Proved) -> Link { Link { g: g, vars: c.vars, wraps: wraps, gone: unread(companions, trees), proved: proved } }
+  // (Only the variables are captured, not all of `c`: a closure that holds `c` shares it.)
+  let vars = c.vars
+  let with_gone = fn(companions: List[Int], trees: List[TExpr], proved: Proved) -> Link { Link { g: g, vars: vars, wraps: wraps, gone: unread(companions, trees), proved: proved } }
   // (The operators in a contract keep their checks.)
   let whole_of = with_gone(Nil, Nil, none_proved())
   let k = with_gone(c.companions, Cons(c.body, c.contracts.map(fn(x: (String, TExpr)) -> TExpr { x.1 })), proved)

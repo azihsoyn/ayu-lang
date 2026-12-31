@@ -73,14 +73,30 @@ fn calling(w: Walk, e: ir.Expr, g: Int, given: List[Iv]) -> Walk {
   let f = w.found
   let passed = if w.counts {
     let all = match f.passed.get(e.id) {
+      Some(Nil) | None => given,
       Some(old) => old.zip(given).map(fn(x: (Iv, Iv)) -> Iv { hull(x.0, x.1) }),
-      None => given,
     }
     f.passed.insert(e.id, all)
   } else {
     f.passed
   }
   finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls.insert(g, true), passed: passed, arms: f.arms })
+}
+
+// The calls in `e`, which nothing reaches, give no arguments: each is in
+// `passed` with none, unless it is reached some other time.
+fn skipping(w: Walk, e: ir.Expr) -> Walk {
+  if !w.counts {
+    return w
+  }
+  let f = w.found
+  let passed = ir.each(e, f.passed, fn(now: Map[Int, List[Iv]], x: ir.Expr) -> Map[Int, List[Iv]] {
+    match x.kind {
+      ir.ECall(_, Cons(_, _)) if !now.contains(x.id) => now.insert(x.id, Nil),
+      _ => now,
+    }
+  })
+  finding(w, Found { proved: f.proved, returned: f.returned, calls: f.calls, passed: passed, arms: f.arms })
 }
 
 // The `if` `e` goes to its first arm, or its second: in this round or another.
@@ -119,7 +135,10 @@ fn leaves(w: Walk, st: State, v: Option[Iv]) -> (Walk, State, Iv) = match v {
 // Follows `e` from `st`: what holds after it, and the interval of its value.
 fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
   let w = stepped(before)
-  if !st.live || w.steps > most_steps() {
+  if !st.live {
+    return (skipping(w, e), st, top())
+  }
+  if w.steps > most_steps() {
     return (w, st, top())
   }
   match e.kind {

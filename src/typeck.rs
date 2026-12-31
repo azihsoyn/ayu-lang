@@ -1671,6 +1671,9 @@ pub enum ArrayOp {
     /// that `array_map` is given gets the elements of an array no one else
     /// holds unshared, and can take them apart or build in their memory.
     Take,
+    /// `Take` in the place of the `at` of a nested write, with its site
+    /// (`src/nested_writes.rs`).
+    TakeAt(u32),
     /// `(a, i, x) -> Array[T]`.
     Set(u32),
     /// `(a, x) -> Array[T]`, one longer. For `Bytes`, `x` must be a byte,
@@ -10399,7 +10402,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
             ArrayOp::Len => (vec![], Types::INT),
-            ArrayOp::Get(_) | ArrayOp::Take => (vec![Types::INT], elem),
+            ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_) => (vec![Types::INT], elem),
             ArrayOp::Set(_) => (vec![Types::INT, elem], ty),
             ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
@@ -10426,7 +10429,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all.extend(self.args(primitive, &params, args, span)?);
         let tmp_types: Vec<Ty> = match op {
             ArrayOp::Len => vec![],
-            ArrayOp::Get(_) | ArrayOp::Take => vec![ty, Types::INT],
+            ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_) => vec![ty, Types::INT],
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],

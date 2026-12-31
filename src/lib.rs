@@ -67,6 +67,7 @@ pub mod lsp;
 pub mod mcp;
 pub mod module;
 pub mod mutate;
+mod nested_writes;
 pub mod owners;
 pub mod package;
 pub mod parser;

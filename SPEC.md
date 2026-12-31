@@ -4445,6 +4445,16 @@ Ordinary builds do not include the shim and pay nothing for it.
     builds the new map over `self`: `bench/`'s `maps` takes 5% less time, and `words`
     3% (`tests/struct_shell.rs`). (A last read of a field that is an object takes the
     variable whole and lets it go there, so there is then nothing left to reuse.)
+    The next value of a variable takes the memory of the one before too, in a loop as
+    anywhere: `p.count += 1`, which is `p = P { count: p.count + 1, name: p.name }`,
+    makes no object while nothing else holds `p`.
+  - **A part of a part is changed in place.** `g[i][j] = v` is
+    `g = g.set(i, g.at(i).set(j, v))`, where `g.at(i)` would give the row a second
+    reference and `set` copy it. The row is taken out of the array instead while its
+    new value is worked out, when nothing else holds the array
+    (`src/nested_writes.rs`): so `g[i][j] = v` and `m.rows[i].n = v` make no object,
+    written either way, and a row or an array that something else holds is copied as
+    before (`tests/nested_writes.rs`).
   - **Leaving in the middle of an expression.** In `Pair(f()?, g()?)` or `x + g()?`,
     `g()?` may return when the first operand is already made. So where a later operand
     of a constructor, a literal, a call or an operator holds a `?`, a `return`, a

@@ -724,7 +724,7 @@ impl<'a> Checker<'a> {
                     self.value(n, f);
                     Is::With(vec![self.any(xs, f)])
                 }
-                (ArrayOp::Get(_) | ArrayOp::Take, [a, i]) => {
+                (ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_), [a, i]) => {
                     let of = self.value(a, f);
                     self.value(i, f);
                     args(&of).first().cloned().unwrap_or(Is::Unknown)

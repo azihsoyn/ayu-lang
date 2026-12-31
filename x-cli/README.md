@@ -13,6 +13,7 @@ in `SPEC.md`.
 | Program | What it does | Like |
 | --- | --- | --- |
 | [wc](wc) | The lines, words, bytes and characters of files, or of standard input | `wc` |
+| [jq](jq) | A part of jq: each JSON value of the input through a filter of paths, `select` and objects | `jq` |
 
 ## wc
 
@@ -40,3 +41,39 @@ executable of `ayu build --exe --release`; the counts are equal):
 An executable that does nothing takes about 4 ms more to start than one written in C,
 which is in each of these. `-l` counts the newlines eight bytes at a time
 (`Bytes.count`), where GNU's reads more at a time than that.
+
+## jq
+
+```sh
+ayu run x-cli/jq/main.ayu -- -r .level events.ndjson
+ayu run x-cli/jq/main.ayu -- -c 'select(.status >= 400) | {id, level, ms}' events.ndjson
+ayu run x-cli/jq/main.ayu -- '.[] | select(.level == "ERROR") | .user' array.json
+```
+
+A filter is stages joined by `|`:
+
+| Stage | What comes out |
+| --- | --- |
+| `.` | the value |
+| `.a.b` | a field of an object, and a field of that; `null` where there is none |
+| `.[]`, `.a[]` | each item of an array, or each value of an object |
+| `select(.a >= 1)` | the value, if the comparison holds: `==`, `!=`, `<`, `<=`, `>`, `>=` of a path and a number, a string, `true`, `false` or `null`, in jq's order of kinds |
+| `{a, b: .c.d}` | an object of those fields |
+
+`-r` writes a string as its text, `-c` each value on one line; else a value is indented
+as jq writes it. The input is a value a line, read as the file is read, or one value in
+the whole file. The rest of jq is not here: no `,`, no arithmetic, no functions, no
+`.[0]`. A number written with an exponent, or an integer of more than 64 bits, is
+written as std/json writes it (`1000.0` where jq 1.7 keeps `1E+3`).
+
+On 100,000 records (22 MB), a value a line (`events.ndjson`) and as one array
+(`array.json`), against jq 1.7.1 (an Apple M-series laptop, the best of 9 runs, the
+executable of `ayu build --exe --release`; the outputs are equal byte for byte):
+
+| | this | jq |
+| --- | --- | --- |
+| `-r .level` | 106 ms | 217 ms |
+| `-c 'select(.status >= 400) \| {id, level, ms}'` | 113 ms | 244 ms |
+| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 97 ms | 246 ms |
+| `-c .` | 196 ms | 572 ms |
+| `.` | 209 ms | 640 ms |

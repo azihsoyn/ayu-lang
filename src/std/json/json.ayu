@@ -899,36 +899,9 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
       items = items.push(x)
       at = end
     } else if first == 91 && depth < max_depth() {
-      // Read a nested numeric array here. Its first values stay in
-      // locals until the closing bracket or the start of a longer tail.
-      let begin = i + 1
-      let d = byte(b, begin)
-      if d == 45 || is_digit(d) {
-        let Parsed { value: x, next: end } = number(b, begin)?
-        let second = if byte(b, end) == 44 { end + 1 } else { -1 }
-        let e = byte(b, second)
-        if e == 45 || is_digit(e) {
-          let Parsed { value: y, next: finish } = number(b, second)?
-          if byte(b, finish) == 93 {
-            items = items.push(Array([x, y]))
-            at = finish + 1
-          } else {
-            let prefix: Array[Value] = Array.with_capacity(4)
-            let Parsed { value: inner, next: after } = more_items(b, finish, depth + 1, valid, prefix.push(x).push(y))?
-            items = items.push(inner)
-            at = after
-          }
-        } else {
-          let prefix: Array[Value] = Array.with_capacity(4)
-          let Parsed { value: inner, next: after } = more_items(b, end, depth + 1, valid, prefix.push(x))?
-          items = items.push(inner)
-          at = after
-        }
-      } else {
-        let Parsed { value: inner, next: after } = array(b, begin, depth + 1, valid)?
-        items = items.push(inner)
-        at = after
-      }
+      let Parsed { value: inner, next: after } = array(b, i + 1, depth + 1, valid)?
+      items = items.push(inner)
+      at = after
     } else {
       let Parsed { value: x, next: end } = element(b, i, depth, valid)?
       items = items.push(x)
@@ -956,7 +929,7 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
   syntax(b, i, "expected ']'")
 }
 
-// Read consecutive short numbers directly into an array. The ordinary
+// Read consecutive numbers directly into an array. The ordinary
 // reader takes over at the first other value or unsupported number.
 fn numeric_items(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error] {
   var items: Array[Value] = Array.with_capacity(4)
@@ -987,6 +960,26 @@ fn numeric_items(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed
       if n == 0 || n >= 8 || d == 48 && n > 1 { break }
       let end = first + n
       let c = b.at(end)
+      // Two or three whole digits and nine to fifteen fractional digits
+      // fit in the same 18-digit mantissa used by fraction.
+      if c == 46 && n <= 3 && end <= b.len() - 17 {
+        let hi = b.raw_word(end + 1)
+        if digit_run(hi) != 8 { break }
+        let lo = b.raw_word(end + 9)
+        let k = digit_run(lo)
+        if k == 0 || k >= 8 { break }
+        let stop = end + 9 + k
+        let sep = b.at(stop)
+        if sep != 44 && sep != 93 { break }
+        let whole = digits_of(w, n)
+        if whole >= 1000 { break }
+        let m = (whole * 100000000 + digits_of(hi, 8)) * ten_to(k) + digits_of(lo, k)
+        let x = decimal_value(b, first, m, 18, 0, false, 8 + k, 0)
+        items = items.push(Float(if neg { -x } else { x }))
+        if sep == 93 { return Ok(Parsed { value: Array(items), next: stop + 1 }) }
+        i = stop + 1
+        continue
+      }
       if c != 44 && c != 93 { break }
       let x = digits_of(w, n)
       items = items.push(Int(if neg { -x } else { x }))

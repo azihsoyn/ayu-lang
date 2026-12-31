@@ -433,3 +433,32 @@ test "invalid continuations after a numeric prefix" {
         assert!(case.failure.is_none(), "{}: {:?}", case.name, case.failure);
     }
 }
+
+#[test]
+fn nested_decimal_arrays_match_the_scalar_reader() {
+    let cases = tests(
+        r#"
+import "std/json"
+
+test "two-word fractions, rounding boundaries and fallback" {
+  for whole in ["0", "1", "10", "-12", "99", "-100", "999", "1000"] {
+    for n in 7..17 {
+      let x = whole + "." + "1234567890123456".substring(0, n)
+      for tail in ["]", ",true]", ",-99.999999999999999]", " ]"] {
+        let fast = "[[" + x + tail + ",[11.000000000000001,12.999999999999999]]"
+        let scalar = "[[" + x + " " + tail + ",[11.000000000000001 ,12.999999999999999]]"
+        assert(json.parse(fast).is_ok())
+        assert(json.parse(fast) == json.parse(scalar))
+        assert(json.parse_bytes(fast.to_bytes()) == json.parse(scalar))
+      }
+    }
+  }
+  for bad in ["01.123456789", "10.123456789e", "99.123456789/", "99.123456789012345x", "12.123456789,"] {
+    assert(json.parse("[[" + bad + "]]                 ").is_err())
+  }
+}
+"#,
+    );
+    assert_eq!(cases.len(), 1);
+    assert!(cases[0].failure.is_none(), "{:?}", cases[0].failure);
+}

@@ -172,33 +172,87 @@ fn kind(v: json.Value) -> String = match v {
   json.Object(_) => "object"
 }
 
-// What `steps` from `at` on find in `v`, added to `out`.
-fn follow(v: json.Value, steps: Array[Part], at: Int, out: Array[json.Value]) -> Result[Array[json.Value], String] {
-  if at == steps.len() {
-    return Ok(out.push(v))
+// A value a filter is at: a place in the text that was read (`json.Doc`),
+// of which no tree is made, or a value that a stage made. Only what is
+// written out, or compared, becomes a `json.Value`.
+enum Seen {
+  At(Int)
+  Made(json.Value)
+}
+
+fn value(d: json.Doc, s: Seen) -> json.Value = match s {
+  At(p) => d.to_value(p)
+  Made(v) => v
+}
+
+fn kind_at(d: json.Doc, p: Int) -> String =
+  if d.is_null(p) {
+    "null"
+  } else if d.is_bool(p) {
+    "boolean"
+  } else if d.is_number(p) {
+    "number"
+  } else if d.is_string(p) {
+    "string"
+  } else if d.is_array(p) {
+    "array"
+  } else {
+    "object"
   }
-  match steps.at(at) {
-    Field(name) => match v {
-      json.Object(_) => follow(v.get(name).unwrap_or(json.Null), steps, at + 1, out)
-      json.Null => follow(json.Null, steps, at + 1, out)
-      other => Err("Cannot index ${kind(other)} with \"${name}\"")
+
+// What `steps` from `at` on find in `s`, added to `out`.
+fn follow(d: json.Doc, s: Seen, steps: Array[Part], at: Int, out: Array[Seen]) -> Result[Array[Seen], String] {
+  if at == steps.len() {
+    return Ok(out.push(s))
+  }
+  match s {
+    At(p) => match steps.at(at) {
+      Field(name) => {
+        if d.is_object(p) {
+          let q = d.get(p, name)
+          follow(d, if q < 0 { Made(json.Null) } else { At(q) }, steps, at + 1, out)
+        } else if d.is_null(p) {
+          follow(d, Made(json.Null), steps, at + 1, out)
+        } else {
+          Err("Cannot index ${kind_at(d, p)} with \"${name}\"")
+        }
+      }
+      Each => {
+        if !d.is_array(p) && !d.is_object(p) {
+          return Err("Cannot iterate over ${kind_at(d, p)}")
+        }
+        var found = out
+        var q = d.first(p)
+        while q >= 0 {
+          found = follow(d, At(q), steps, at + 1, found)?
+          q = d.next(q)
+        }
+        Ok(found)
+      }
     }
-    Each => match v {
-      json.Array(items) => {
-        var found = out
-        for item in items {
-          found = follow(item, steps, at + 1, found)?
-        }
-        Ok(found)
+    Made(v) => match steps.at(at) {
+      Field(name) => match v {
+        json.Object(_) => follow(d, Made(v.get(name).unwrap_or(json.Null)), steps, at + 1, out)
+        json.Null => follow(d, Made(json.Null), steps, at + 1, out)
+        other => Err("Cannot index ${kind(other)} with \"${name}\"")
       }
-      json.Object(fields) => {
-        var found = out
-        for (_, item) in fields {
-          found = follow(item, steps, at + 1, found)?
+      Each => match v {
+        json.Array(items) => {
+          var found = out
+          for item in items {
+            found = follow(d, Made(item), steps, at + 1, found)?
+          }
+          Ok(found)
         }
-        Ok(found)
+        json.Object(fields) => {
+          var found = out
+          for (_, item) in fields {
+            found = follow(d, Made(item), steps, at + 1, found)?
+          }
+          Ok(found)
+        }
+        other => Err("Cannot iterate over ${kind(other)}")
       }
-      other => Err("Cannot iterate over ${kind(other)}")
     }
   }
 }
@@ -235,8 +289,14 @@ fn order(a: json.Value, b: json.Value) -> Int {
   }
 }
 
-fn holds(op: Op, a: json.Value, b: json.Value) -> Bool {
-  let o = order(a, b)
+fn holds(op: Op, d: json.Doc, a: Seen, b: json.Value) -> Bool {
+  // Whether a string in the text is one given is seen without making it.
+  match (a, b, op) {
+    (At(p), json.String(text), Eq) => if d.is_string(p) { return d.string_is(p, text) }
+    (At(p), json.String(text), Ne) => if d.is_string(p) { return !d.string_is(p, text) }
+    _ => {}
+  }
+  let o = order(value(d, a), b)
   match op {
     Eq => o == 0
     Ne => o != 0
@@ -247,24 +307,24 @@ fn holds(op: Op, a: json.Value, b: json.Value) -> Bool {
   }
 }
 
-// What the stages from `at` on make of `v`, added to `out`.
-fn through(v: json.Value, stages: Array[Stage], at: Int, out: Array[json.Value]) -> Result[Array[json.Value], String] {
+// What the stages from `at` on make of `s`, added to `out`.
+fn through(d: json.Doc, s: Seen, stages: Array[Stage], at: Int, out: Array[Seen]) -> Result[Array[Seen], String] {
   if at == stages.len() {
-    return Ok(out.push(v))
+    return Ok(out.push(s))
   }
   match stages.at(at) {
     Path(steps) => {
       var found = out
-      for next in follow(v, steps, 0, [])? {
-        found = through(next, stages, at + 1, found)?
+      for next in follow(d, s, steps, 0, [])? {
+        found = through(d, next, stages, at + 1, found)?
       }
       Ok(found)
     }
     Select(steps, op, against) => {
       var found = out
-      for got in follow(v, steps, 0, [])? {
-        if holds(op, got, against) {
-          found = through(v, stages, at + 1, found)?
+      for got in follow(d, s, steps, 0, [])? {
+        if holds(op, d, got, against) {
+          found = through(d, s, stages, at + 1, found)?
         }
       }
       Ok(found)
@@ -272,12 +332,12 @@ fn through(v: json.Value, stages: Array[Stage], at: Int, out: Array[json.Value])
     Object(fields) => {
       var made: Array[(String, json.Value)] = []
       for (name, steps) in fields {
-        match follow(v, steps, 0, [])?.get(0) {
-          Some(got) => { made = made.push((name, got)) }
+        match follow(d, s, steps, 0, [])?.get(0) {
+          Some(got) => { made = made.push((name, value(d, got))) }
           None => return Ok(out)
         }
       }
-      through(json.Object(made), stages, at + 1, out)
+      through(d, Made(json.Object(made)), stages, at + 1, out)
     }
   }
 }
@@ -298,8 +358,8 @@ fn shown(v: json.Value, how: How) -> String = match v {
 }
 
 // The lines that one value of the input writes.
-fn lines_of(v: json.Value, stages: Array[Stage], how: How) -> Result[Array[String], String] =
-  Ok(through(v, stages, 0, [])?.map(fn(out: json.Value) -> String { shown(out, how) }))
+fn lines_of(d: json.Doc, stages: Array[Stage], how: How) -> Result[Array[String], String] =
+  Ok(through(d, At(d.root()), stages, 0, [])?.map(fn(out: Seen) -> String { shown(value(d, out), how) }))
 
 // What is carried from one chunk of a file to the next: the bytes of a line
 // that has not ended, how many lines were written, and what went wrong.
@@ -320,8 +380,8 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
   while i < all.len() {
     if all.at(i) == 10 {
       if i > from {
-        match json.parse_bytes(all.subbytes(from, i)) {
-          Ok(v) => match lines_of(v, stages, how) {
+        match json.index_bytes(all.subbytes(from, i)) {
+          Ok(d) => match lines_of(d, stages, how) {
             Ok(lines) => {
               for l in lines {
                 out = out.push(l)
@@ -382,9 +442,9 @@ fn file(path: String, stages: Array[Stage], how: How) -> Result[(), String] with
 
 // `text` as one value.
 fn whole(text: String, stages: Array[Stage], how: How) -> Result[(), String] with Stdio {
-  match json.parse(text) {
-    Ok(v) => {
-      for l in lines_of(v, stages, how).map_err(fn(why: String) -> String { "jq: ${why}" })? {
+  match json.index(text) {
+    Ok(d) => {
+      for l in lines_of(d, stages, how).map_err(fn(why: String) -> String { "jq: ${why}" })? {
         print(l)
       }
       Ok(())
@@ -423,8 +483,8 @@ fn run(filter_text: String, input: String, raw: Bool) -> Array[String] {
     Ok(s) => s
     Err(why) => return ["error: ${why}"]
   }
-  match json.parse(input) {
-    Ok(v) => match lines_of(v, stages, how) {
+  match json.index(input) {
+    Ok(d) => match lines_of(d, stages, how) {
       Ok(lines) => lines
       Err(why) => ["error: ${why}"]
     }

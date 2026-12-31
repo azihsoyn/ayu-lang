@@ -535,7 +535,11 @@ impl Formatter {
             Tok::RParen | Tok::RBracket | Tok::RBrace => (level.saturating_sub(1), base),
             // After `=` or `=>`, an expression begins, one level in; what
             // continues it goes one level further.
-            _ if matches!(self.prev, Some(Tok::Assign | Tok::FatArrow)) => {
+            _ if matches!(
+                self.prev,
+                Some(Tok::Assign | Tok::AssignOp(_) | Tok::FatArrow)
+            ) =>
+            {
                 (self.line_indent + 1, self.line_indent + 1)
             }
             _ if self.continues(u, units.get(k + 1)) => (base + 1, base),
@@ -564,10 +568,17 @@ impl Formatter {
             Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
             // The `*` before labelled parameters, not a product.
             Tok::Star if next.is_some_and(|n| matches!(n.tok, Tok::Comma | Tok::RParen)) => false,
-            t => binary(t) && *t != Tok::Minus || matches!(t, Tok::Assign | Tok::Arrow),
+            t => {
+                binary(t) && *t != Tok::Minus
+                    || matches!(t, Tok::Assign | Tok::AssignOp(_) | Tok::Arrow)
+            }
         };
         let after = self.prev.as_ref().is_some_and(|p| {
-            binary(p) || matches!(p, Tok::Assign | Tok::Arrow | Tok::FatArrow | Tok::Pipe)
+            binary(p)
+                || matches!(
+                    p,
+                    Tok::Assign | Tok::AssignOp(_) | Tok::Arrow | Tok::FatArrow | Tok::Pipe
+                )
         });
         starts || after
     }

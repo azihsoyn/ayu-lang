@@ -1,0 +1,241 @@
+// wc: the lines, words, bytes and characters of files.
+//
+//   ayu run x-cli/wc/main.ayu -- README.md SPEC.md
+//   ayu run x-cli/wc/main.ayu -- -l SPEC.md
+//   ayu build x-cli/wc/main.ayu --exe -o wc
+//
+// With no option it writes lines, words and bytes, in that order, as `wc`
+// does; with no file it reads standard input. A file is read in chunks, so
+// its size is not the memory the count takes.
+import "std/args"
+
+@arg(name: "wc", about: "Counts the lines, words, bytes and characters of files, or of standard input.")
+struct Wc derives Args {
+  @arg(positional, help: "the files to count")
+  files: Array[String]
+  @arg(short: "l", help: "the newlines")
+  lines: Bool
+  @arg(short: "w", help: "the words: runs of bytes that are not a space, a tab or a line's end")
+  words: Bool
+  @arg(short: "c", help: "the bytes")
+  bytes: Bool
+  @arg(short: "m", help: "the characters, of text in UTF-8")
+  chars: Bool
+}
+
+pub fn main() -> Int with Env, Stdio, Fs = args.run(wc)
+
+// What was counted so far; `in_word` is whether the last byte was a word's,
+// so that a word cut by the end of a chunk is one word.
+struct Counts {
+  lines: Int
+  words: Int
+  bytes: Int
+  chars: Int
+  in_word: Bool
+}
+
+fn none() -> Counts = Counts { lines: 0, words: 0, bytes: 0, chars: 0, in_word: false }
+
+// `c` and the bytes of `chunk`. A character is counted at its first byte:
+// one that does not continue another (`10xxxxxx`).
+fn counted(c: Counts, chunk: Bytes) -> Counts {
+  var lines = c.lines
+  var words = c.words
+  var chars = c.chars
+  var in_word = c.in_word
+  let n = chunk.len()
+  var i = 0
+  while i < n {
+    let b = chunk.at(i)
+    if b == 10 {
+      lines = lines + 1
+    }
+    if b == 32 || (b >= 9 && b <= 13) {
+      in_word = false
+    } else if !in_word {
+      in_word = true
+      words = words + 1
+    }
+    if b.bit_and(192) != 128 {
+      chars = chars + 1
+    }
+    i = i + 1
+  }
+  Counts { lines: lines, words: words, bytes: c.bytes + n, chars: chars, in_word: in_word }
+}
+
+// `counted` without the words, which is most of its work: for `-l`, `-m`
+// and `-c`, alone or together.
+fn counted_without_words(c: Counts, chunk: Bytes) -> Counts {
+  var lines = c.lines
+  var chars = c.chars
+  let n = chunk.len()
+  var i = 0
+  while i < n {
+    let b = chunk.at(i)
+    lines = lines + if b == 10 { 1 } else { 0 }
+    chars = chars + if b.bit_and(192) != 128 { 1 } else { 0 }
+    i = i + 1
+  }
+  Counts { lines: lines, words: c.words, bytes: c.bytes + n, chars: chars, in_word: false }
+}
+
+// The counts of the file at `path`. Its bytes alone are its size, which
+// reads none of it.
+fn of_file(w: Wc, path: String) -> Result[Counts, String] with Fs {
+  let all = !w.lines && !w.words && !w.bytes && !w.chars
+  if w.words || all {
+    fold_chunks(path, none(), fn(c: Counts, chunk: Bytes) -> Step[Counts] { Continue(counted(c, chunk)) })
+  } else if w.lines || w.chars {
+    fold_chunks(path, none(), fn(c: Counts, chunk: Bytes) -> Step[Counts] { Continue(counted_without_words(c, chunk)) })
+  } else {
+    let (size, _) = file_size(path)?
+    Ok(Counts { lines: 0, words: 0, bytes: size, chars: 0, in_word: false })
+  }
+}
+
+fn sum(a: Counts, b: Counts) -> Counts =
+  Counts { lines: a.lines + b.lines, words: a.words + b.words, bytes: a.bytes + b.bytes, chars: a.chars + b.chars, in_word: false }
+
+// The counts that were asked for, in the order `wc` writes them.
+fn chosen(w: Wc, c: Counts) -> Array[Int] {
+  let all = !w.lines && !w.words && !w.bytes && !w.chars
+  var out: Array[Int] = []
+  if w.lines || all {
+    out = out.push(c.lines)
+  }
+  if w.words || all {
+    out = out.push(c.words)
+  }
+  if w.bytes || all {
+    out = out.push(c.bytes)
+  }
+  if w.chars {
+    out = out.push(c.chars)
+  }
+  out
+}
+
+// One line of the report: each number to the right of a column `width`
+// wide, then the name, if there is one.
+fn line(numbers: Array[Int], width: Int, name: String) -> String {
+  var out = ""
+  for n in numbers {
+    let text = n.to_string()
+    if out != "" {
+      out = out + " "
+    }
+    out = out + " ".repeat(width - text.len()) + text
+  }
+  if name == "" { out } else { out + " " + name }
+}
+
+// The report of `rows`, each a name and its counts: one number alone is
+// written as it is, and several are in columns as wide as the largest.
+fn report(w: Wc, rows: Array[(String, Counts)]) -> Array[String] {
+  var width = 1
+  var one = rows.len() == 1
+  for (_, c) in rows {
+    let numbers = chosen(w, c)
+    one = one && numbers.len() == 1
+    for n in numbers {
+      width = width.max(n.to_string().len())
+    }
+  }
+  let column = if one { 1 } else { width }
+  rows.map(fn((name, c): (String, Counts)) -> String { line(chosen(w, c), column, name) })
+}
+
+fn wc(w: Wc) -> Result[(), String] with Stdio, Fs {
+  if w.files.is_empty() {
+    for l in report(w, [("", counted(none(), read_input().to_bytes()))]) {
+      print(l)
+    }
+    return Ok(())
+  }
+  var rows: Array[(String, Counts)] = []
+  var total = none()
+  var failed = 0
+  for path in w.files {
+    match of_file(w, path) {
+      Ok(c) => {
+        rows = rows.push((path, c))
+        total = sum(total, c)
+      }
+      Err(why) => {
+        eprint("wc: ${why}")
+        failed = failed + 1
+      }
+    }
+  }
+  if w.files.len() > 1 {
+    rows = rows.push(("total", total))
+  }
+  for l in report(w, rows) {
+    print(l)
+  }
+  if failed > 0 { Err("wc: ${failed} of the files could not be read") } else { Ok(()) }
+}
+
+fn of(text: String) -> Counts = counted(none(), text.to_bytes())
+
+fn flags(lines: Bool, words: Bool, bytes: Bool, chars: Bool) -> Wc =
+  Wc { files: [], lines: lines, words: words, bytes: bytes, chars: chars }
+
+test "lines are newlines, and a last line without one is not a line" {
+  assert_eq(of("").lines, 0)
+  assert_eq(of("one\ntwo\n").lines, 2)
+  assert_eq(of("one\ntwo").lines, 1)
+}
+
+test "words are separated by spaces, tabs and the ends of lines" {
+  assert_eq(of("").words, 0)
+  assert_eq(of("   \n\t ").words, 0)
+  assert_eq(of("one two\tthree\nfour\r\nfive").words, 5)
+  assert_eq(of("  padded  ").words, 1)
+}
+
+test "characters are not bytes in UTF-8" {
+  let c = of("鮎 ayu\n")
+  assert_eq(c.bytes, 8)
+  assert_eq(c.chars, 6)
+  assert_eq(c.words, 2)
+}
+
+test "a word or a character cut by the end of a chunk is one" {
+  let whole = "one two 鮎魚 three\n".to_bytes()
+  var at = 0
+  while at <= whole.len() {
+    let c = counted(counted(none(), whole.subbytes(0, at)), whole.subbytes(at, whole.len()))
+    assert_eq((c.lines, c.words, c.bytes, c.chars), (1, 4, 21, 17))
+    at = at + 1
+  }
+}
+
+test "without the words, the other counts are the same" {
+  let text = "one two 鮎魚 three\nfour\n\n".to_bytes()
+  let a = counted(none(), text)
+  let b = counted_without_words(none(), text)
+  assert_eq((b.lines, b.bytes, b.chars), (a.lines, a.bytes, a.chars))
+}
+
+test "the counts asked for, in wc's order" {
+  let c = of("one two\nthree\n")
+  assert_eq(chosen(flags(false, false, false, false), c), [2, 3, 14])
+  assert_eq(chosen(flags(true, false, false, false), c), [2])
+  assert_eq(chosen(flags(false, true, true, false), c), [3, 14])
+  assert_eq(chosen(flags(true, true, true, true), c), [2, 3, 14, 14])
+}
+
+test "one number is written as it is, and several in columns" {
+  let small = of("a\n")
+  let large = of("one two three four five six seven eight nine ten\n")
+  assert_eq(report(flags(true, false, false, false), [("f", small)]), ["1 f"])
+  assert_eq(report(flags(false, false, false, false), [("f", small)]), ["1 1 2 f"])
+  assert_eq(report(flags(false, false, false, false), [("", small)]), ["1 1 2"])
+  assert_eq(
+    report(flags(false, false, false, false), [("f", small), ("g", large), ("total", sum(small, large))])
+    [" 1  1  2 f", " 1 10 49 g", " 2 11 51 total"]
+  )
+}

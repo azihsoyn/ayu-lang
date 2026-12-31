@@ -1,7 +1,7 @@
 # The checks of std/xml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "cd7734f89931cd8a"
+hash = "fbf2c6acc8a36eea"
 prelude = [
   "Array.eq",
   "Array.slice",
@@ -89,10 +89,11 @@ prelude = [
   "list_len",
   "list_map",
   "map_find",
-  "map_index",
-  "map_place",
-  "map_same",
-  "map_slot",
+  "map_free",
+  "map_room",
+  "map_spread",
+  "map_tag",
+  "map_zero",
   "option_is_none",
   "option_is_some",
   "option_unwrap_or",

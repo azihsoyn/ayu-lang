@@ -5607,10 +5607,10 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
   Null
 }
 
-// A parse whose caller only looks up children of the root. Children are
-// ordinary values, so they can outlive the tape.
+// The position belongs to the same checked tape for the whole path.
+// Only the last lookup needs to construct a Value.
 enum ReadRoot {
-  IndexedRoot(Doc)
+  IndexedRoot(Doc, Int)
   BuiltRoot(Value)
 }
 
@@ -5620,19 +5620,56 @@ fn read_root(source: String) -> Result[ReadRoot, Error] {
   let b = source.to_bytes()
   if b.len() >= 32768 && prefer_tape(b) {
     match tape_of(b, true) {
-      Some(d) => return Ok(IndexedRoot(d))
+      Some(d) => return Ok(IndexedRoot(d, d.root()))
       None => {}
     }
   }
   Ok(BuiltRoot(parse_recursive(b, true)?))
 }
 
+fn indexed_item(d: Doc, parent: Int, index: Int) -> Int {
+  if index < 0 || !d.is_array(parent) { return -1 }
+  var p = d.first(parent)
+  var i = 0
+  while p >= 0 && i < index {
+    p = d.next(p)
+    i = i + 1
+  }
+  p
+}
+
+// Called by the compiler after type checking (src/json_root.rs).
+@allow(unused_function)
+fn child_get(r: ReadRoot, name: String) -> Option[ReadRoot] = match r {
+  BuiltRoot(v) => match v.get(name) {
+    Some(child) => Some(BuiltRoot(child))
+    None => None
+  }
+  IndexedRoot(d, parent) => {
+    let p = d.get(parent, name)
+    if p < 0 { None } else { Some(IndexedRoot(d, p)) }
+  }
+}
+
+// Called by the compiler after type checking (src/json_root.rs).
+@allow(unused_function)
+fn child_item(r: ReadRoot, index: Int) -> Option[ReadRoot] = match r {
+  BuiltRoot(v) => match v.item(index) {
+    Some(child) => Some(BuiltRoot(child))
+    None => None
+  }
+  IndexedRoot(d, parent) => {
+    let p = indexed_item(d, parent, index)
+    if p < 0 { None } else { Some(IndexedRoot(d, p)) }
+  }
+}
+
 // Called by the compiler after type checking (src/json_root.rs).
 @allow(unused_function)
 fn root_get(r: ReadRoot, name: String) -> Option[Value] = match r {
   BuiltRoot(v) => v.get(name)
-  IndexedRoot(d) => {
-    let p = d.get(d.root(), name)
+  IndexedRoot(d, parent) => {
+    let p = d.get(parent, name)
     if p < 0 { None } else { Some(d.to_value(p)) }
   }
 }
@@ -5641,15 +5678,8 @@ fn root_get(r: ReadRoot, name: String) -> Option[Value] = match r {
 @allow(unused_function)
 fn root_item(r: ReadRoot, index: Int) -> Option[Value] = match r {
   BuiltRoot(v) => v.item(index)
-  IndexedRoot(d) => {
-    let root = d.root()
-    if index < 0 || !d.is_array(root) { return None }
-    var p = d.first(root)
-    var i = 0
-    while p >= 0 && i < index {
-      p = d.next(p)
-      i = i + 1
-    }
+  IndexedRoot(d, parent) => {
+    let p = indexed_item(d, parent, index)
     if p < 0 { None } else { Some(d.to_value(p)) }
   }
 }

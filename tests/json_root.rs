@@ -26,11 +26,27 @@ fn keep(text: String) -> Option[json.Value] = match json.parse(text) {
   Err(_) => None
 }
 
+fn nested(s: String, i: Int) -> Option[json.Value] = match json.parse(s) {
+  Ok(v) => match v.get("rows") {
+    Some(rows) => match rows.item(i) {
+      Some(row) => if row.get("x") == Some(json.Int(3)) { row.get("field") } else { None }
+      None => None
+    }
+    None => None
+  }
+  Err(_) => None
+}
+
 pub fn main() -> Int {
   var rows: Array[String] = []
   for i in 0..1200 { rows = rows.push("{\"field\":\"a long string with a value\",\"x\":3}") }
   let array = "[" + rows.join(",") + "]"
   let obj = "{\"rows\":" + array + ",\"\\u0078\":3,\"empty\":null}"
+  let saved = nested(obj, 1199)
+  if nested(obj, -1) != None || nested(obj, 1200) != None { return 7 }
+  if nested("{\"rows\":[" + rows.at(0) + "]}", 0) != saved { return 8 }
+  if nested(obj + "!", 0) != None || nested("{}", 0) != None { return 9 }
+  if saved != Some(json.String("a long string with a value")) { return 10 }
   let child = take(array, 1199)
   let last = pick(obj, "rows")
   if !both(obj) || pick(obj, "empty") != Some(json.Null) { return 1 }
@@ -46,7 +62,7 @@ pub fn main() -> Int {
 }
 
 #[test]
-fn only_a_single_projection_can_use_the_tape() {
+fn distinct_fields_and_nested_lookups_can_use_the_tape() {
     use ayu::typeck::{Callee, TExpr, TExprKind, for_each_child_ref};
     fn calls(e: &TExpr, target: usize) -> bool {
         let mut found = matches!(e.kind, TExprKind::Call(Callee::Func(g), _) if g == target);
@@ -57,6 +73,25 @@ fn only_a_single_projection_can_use_the_tape() {
         r#"
 import "std/json"
 
+fn nested(s: String, i: Int) -> Option[json.Value] = match json.parse(s) {
+  Ok(v) => match v.get("rows") {
+    Some(rows) => match rows.item(i) {
+      Some(row) => if row.get("x") == Some(json.Int(3)) { row.get("field") } else { None }
+      None => None
+    }
+    None => None
+  }
+  Err(_) => None
+}
+
+pub fn multi(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => v.get("x") == v.get("y")
+  Err(_) => false
+}
+pub fn duplicate(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => v.get("x") == v.get("x")
+  Err(_) => false
+}
 pub fn one(s: String) -> Option[json.Value] = match json.parse(s) {
   Ok(v) => v.get("x")
   Err(_) => None
@@ -84,13 +119,25 @@ pub fn repeated(s: String) -> Int = match json.parse(s) {
     )
     .unwrap();
     let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
-    for name in ["one", "escape", "twice", "repeated"] {
+    for name in [
+        "one",
+        "nested",
+        "multi",
+        "duplicate",
+        "escape",
+        "twice",
+        "repeated",
+    ] {
         let body = &p.funcs[id(name)].body;
         assert_eq!(
             calls(body, id("std/json:read_root")),
-            name == "one",
+            matches!(name, "one" | "nested" | "multi"),
             "{name}"
         );
-        assert_eq!(calls(body, id("std/json.parse")), name != "one", "{name}");
+        assert_eq!(
+            calls(body, id("std/json.parse")),
+            !matches!(name, "one" | "nested" | "multi"),
+            "{name}"
+        );
     }
 }

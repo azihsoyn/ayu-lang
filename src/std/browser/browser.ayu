@@ -916,7 +916,8 @@ pub fn dispatch_derived[S](app: App[S], handler: Int) -> App[S] with Dom {
       waiting_for(app, app.waiting.filter(fn(w: Awaited[S]) -> Bool { w.id != n }), app.next_id)
     }
     // What the page held for JavaScript (std/js), when its element has gone: -11
-    // is what a mount gave, to run; -12 is a function, to let go of.
+    // is what a mount gave, to run; -12 is a function, to let go of; -13 is
+    // the numbers of values that only the page still held, and how many.
     -11 => {
       let undo: fn() with Dom = dom_unpark()
       undo()
@@ -924,6 +925,12 @@ pub fn dispatch_derived[S](app: App[S], handler: Int) -> App[S] with Dom {
     }
     -12 => {
       let _: fn() with Dom = dom_unpark()
+      app
+    }
+    -13 => {
+      for _ in 0..dom_value().to_int().unwrap_or(0) {
+        let _: String = dom_unpark()
+      }
       app
     }
     -4 => match app.keeper {

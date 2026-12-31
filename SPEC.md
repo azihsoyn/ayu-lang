@@ -5995,12 +5995,55 @@ impl Place {
     event's does: the part's value is the one there is when it is called, not the one there
     was when it was given.
   - **`ayu:mount=${open}`** runs `open` when the element is shown; what it gives is kept
-    for the other two. **`ayu:update=${move}`** runs when a field that `move` reads, itself or
-    in the methods it calls, has changed: the compiler finds which, and there is no list to
-    write. Without one, a change of what `open` reads undoes and makes again (a chart that is
-    cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
+    for the other two. It is of any type: a `js.Value`, or one of the program's own, such as
+    a struct with the map and an array of its markers (below).
+    The three functions have to agree on it. **`ayu:update=${move}`** runs when a field that
+    `move` reads, itself or in the methods it calls, has changed: the compiler finds which,
+    and there is no list to write. What `move` gives is kept from then on; one that gives
+    nothing leaves what is kept as it is. Without an `ayu:update`, a change of what `open`
+    reads undoes and makes again (a chart that is cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
     part last had on the page. What these read has to derive `Json`, by which a change is
     told. `ayu lint` finds an `ayu:mount` without an `ayu:unmount` (`no_unmount`).
+    An error of JavaScript's in `move` leaves what was kept before it, which `close` gets.
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/js"
+
+struct Drawn derives With { map: js.Value, pins: Array[js.Value] }
+
+struct Shops derives With { names: Array[String] }
+
+impl Shops {
+  fn view(self) -> html.Html[Shops] =
+    <div ayu:mount=${open} ayu:update=${change} ayu:unmount=${close}></div>
+
+  fn open(self, element: js.Value) -> Drawn with Dom {
+    let map = element.makeMap()
+    Drawn { map: map, pins: self.pins(map) }
+  }
+
+  fn change(self, drawn: Drawn) -> Drawn with Dom {
+    for pin in drawn.pins { pin.remove() }
+    drawn.with(pins: self.pins(drawn.map))
+  }
+
+  fn close(self, drawn: Drawn) with Dom {
+    drawn.map.remove()
+  }
+
+  fn pins(self, map: js.Value) -> Array[js.Value] with Dom = self.names.map(fn(name) { map.addPin(name) })
+}
+
+pub fn main() -> browser.App[Shops] with Dom =
+  browser.page_app(Shops { names: ["a", "b"] }, Shops.view, fn(s, _) { s })
+```
+
+    It is no part of the component's value: the page does not show it, and a server that
+    draws the page has none. A value of JavaScript's is held for as long as something of the
+    program has it (what is kept, or a function given to JavaScript), and no longer: the
+    pins that `change` took away are JavaScript's to free.
   - A server that draws the page, and `ayu test`, have no JavaScript: the element is drawn
     and the three do not run. A test calls a function such as `clicked` with
     `js.of({ latlng: { lat: 1.5, lng: 2.0 } })`; a call that needs a library stops it, and

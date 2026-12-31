@@ -1,0 +1,59 @@
+import "./vendor/pins.js"
+import "std/browser"
+import "std/html"
+import "std/js"
+
+// What the page keeps for the board: a type of the program's own.
+struct Drawn { board: js.Value, pins: Array[js.Value], first: Option[js.Value], updates: Int }
+
+struct Board derives With { names: Array[String], said: String, n: Int }
+
+impl Board {
+  fn view(self) -> html.Html[Board] =
+    <section>
+      <div ayu:mount=${open} ayu:update=${change} ayu:unmount=${close}></div>
+      <p>${said}</p>
+      <button id="n" onclick=${with(n: n + 1)}>n</button>
+      <button id="more" onclick=${with(names: names.push("p${names.len()}"))}>more</button>
+      <button id="same" onclick=${with(names: names.reverse())}>same</button>
+      <button id="bad" onclick=${with(names: ["x", "bad"])}>bad</button>
+    </section>
+
+  fn open(self, element: js.Value) -> Drawn with Dom {
+    let made = self.made()
+    Drawn { board: pins.Board.new(element, {}), pins: made, first: made.get(0), updates: 0 }
+  }
+
+  fn change(self, drawn: Drawn) -> Drawn with Dom {
+    for p in drawn.pins { p.remove() }
+    let made = self.made()
+    drawn.board.moveTo(drawn.first.and_then(fn(p) { p.name.to_text() }).unwrap_or("none"))
+    Drawn { board: drawn.board, pins: made, first: made.get(0), updates: drawn.updates + 1 }
+  }
+
+  fn close(self, drawn: Drawn) with Dom {
+    for p in drawn.pins { p.remove() }
+    pins.log.push("close ${drawn.updates}")
+    drawn.board.remove()
+  }
+
+  // Each pin's function has the pin itself.
+  fn made(self) -> Array[js.Value] with Dom =
+    self.names.map(fn(name) {
+      let pin = pins.Pin.new(name)
+      pin.on(fn(b: Board, times: js.Value) -> Board with Dom {
+        b.with(said: "${pin.name.to_text().unwrap_or("gone")} ${times.to_int().unwrap_or(0)}")
+      })
+    })
+}
+
+struct Page derives With { open: Bool, board: Board }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main><button id="open" onclick=${with(open: !open)}>open</button>$if open { <Board ${board} /> }</main>
+}
+
+fn first() -> Page = Page { open: true, board: Board { names: ["a", "b"], said: "-", n: 0 } }
+
+pub fn main() -> browser.App[Page] with Dom = browser.page_app(first(), Page.view, fn(p, _) { p })

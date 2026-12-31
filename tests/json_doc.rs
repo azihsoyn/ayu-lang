@@ -640,6 +640,13 @@ pub fn main() with Stdio {
   // Mix plain, empty and escaped field values in the packed reader.
   let mixed = "{\"plain\":\"abcdefghijklmnopqrstuvwxyz\",\"empty\":\"\",\"escaped\":\"a\\nb\"},"
   check_large("[" + mixed.repeat(1024) + "{\"last\":\"done\"}]")
+  // Numeric records, sparse records and arrays of bare numbers.
+  for row in ["{\"field0\":1000000,\"field1\":1000001,\"field2\":1000002},", "{\"k\":\"" + "a".repeat(100) + "\"},", "[123456.25,123456.50,123456.75],"] {
+    let prefix = "[" + row.repeat(1200)
+    for tail in ["null]", "{\"x\":1,\"x\":2}]", "1e+]"] {
+      check_large(prefix + tail)
+    }
+  }
   // The sparse sample has seven colons and eight object openings.
   // The dense one has over 64 quotes. Check errors in the tail too.
   let sparse = ("{\"a\":0}" + " ".repeat(60) + ",").repeat(513)

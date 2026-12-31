@@ -688,7 +688,12 @@ fn prefer_tape(b: Bytes) -> Bool {
   }
   // Include object openings so a sample of many small objects still
   // qualifies. Packed masks leave room for more short strings.
-  fields_and_objects >= 12 && digits < 128 && quotes < 96
+  // One field or object per region on average is enough for sparse records.
+  // With many digits, require three such markers and two quoted strings
+  // per region on average. This keeps dense numeric arrays on the recursive
+  // reader while letting the tape decode integer fields directly.
+  let records = fields_and_objects >= 24 && quotes >= 32
+  fields_and_objects >= 8 && (digits < 128 || records) && quotes < 96
 }
 
 // The value of the text `b`. With `valid`, `b` is UTF-8 already (it was a

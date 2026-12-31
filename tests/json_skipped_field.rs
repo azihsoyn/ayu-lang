@@ -234,10 +234,10 @@ pub fn main() with Stdio {{
 /// object or array, is what `parse` and `from_json` read: nested types,
 /// arrays, `Option`, escapes, numbers of each kind and space anywhere, with
 /// the skipped value first, between the fields, last, or only deep inside.
-/// Where only what a skipped value's numbers or names are is not JSON (a
-/// name twice, `01`), `read` takes it for now ("one refuses": `parse`
-/// does); where its grammar is not (`[1,]`, `[1 2]`, `{"a" 1}`, `[1}`), or
-/// a string's escape (`"\x"`, half a surrogate pair), both refuse.
+/// Where only a name twice makes a skipped value not JSON, `read` takes it
+/// for now ("one refuses": `parse` does); where its grammar is not (`[1,]`,
+/// `[1 2]`, `{"a" 1}`, `[1}`), or a string's escape (`"\x"`, half a
+/// surrogate pair), or a number or literal (`01`, `1.`, `tru`), both refuse.
 #[test]
 fn a_read_by_places_reads_what_parse_reads() {
     let program = r#"
@@ -287,6 +287,26 @@ pub fn main() with Stdio {
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[\"\\u12G4\"]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[\"a\\\\\\x\"]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[\"\\ud83d\\ude00 \\n\\/\\\\x\"]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[tru]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[nul]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[falsy]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[truex]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[-]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1.]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1e]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[.5]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[+1]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[0x10]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1.5.2]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[00]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[-01]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1e+]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[NaN]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[12345678901234567890x]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[12345678901234567890]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1234567890123456789012345678]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[true false]}",
+    "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[0, -0, 0.5, -1.5e-3, 1E+2, 123456789012345678, 1234567890123456, true , false ,null ]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1,]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[1 2]}",
     "{\"id\":1,\"name\":\"n\",\"ratio\":1,\"ok\":true,\"tags\":[],\"inner\":{\"n\":1,\"s\":\"s\"},\"maybe\":null,\"list\":[],\"x\":[,1]}",
@@ -327,7 +347,7 @@ pub fn main() with Stdio {
             "\\\"last\\\":{",
             &format!("\\\"last\\\":{{\\\"pad\\\":\\\"{pad}\\\","),
         );
-    assert_eq!(program.matches(&pad).count(), 27, "each text padded once");
+    assert_eq!(program.matches(&pad).count(), 47, "each text padded once");
     let out: Vec<String> = printed(&program).iter().map(|v| v.to_string()).collect();
     assert_eq!(
         out,
@@ -336,7 +356,27 @@ pub fn main() with Stdio {
             "same",
             "same",
             "one refuses",
-            "one refuses",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "same",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
+            "both refuse",
             "both refuse",
             "both refuse",
             "both refuse",

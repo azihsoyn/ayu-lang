@@ -1035,10 +1035,9 @@ Reads text as a `T`: `let todos: Array[Todo] = json.read(text)?`.
 
 A field the type does not have is passed over by its grammar (values,
 names, `:` and `,` where they must be, brackets that close), as
-simdjson's On-Demand does, and its strings' escapes are checked: for now
-what its numbers and literals are is not checked further, so `read` takes
-some texts that `parse` refuses (a bad number, or a name twice, inside
-such a value).
+simdjson's On-Demand does, with its numbers, literals and strings' escapes
+checked. Its objects' names are not compared, as there, so `read` takes a
+text that `parse` refuses for a name twice inside such a value.
 It never refuses a text that `parse` reads. `read_bytes` checks such a
 value as `parse` does.
 

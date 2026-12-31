@@ -3227,7 +3227,7 @@ The size of the file at `path`, in bytes, and its version.
 fn fold_chunks[S](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, String] with Fs, e
 ```
 
-Folds `f` over the file at `path`: the host reads it in chunks of 64 KiB
+Folds `f` over the file at `path`: the host reads it in chunks of 256 KiB
 and calls `f` with the state so far and each chunk, until the end or a
 `Stop`, and gives the last state. A chunk may end anywhere, inside a
 UTF-8 character too. The file changing under the fold, and the task

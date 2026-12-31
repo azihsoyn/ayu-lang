@@ -70,7 +70,7 @@
 ///   csv.fold_file(path, 0, fn(sum: Int, c: Customer) -> Step[Int] { Continue(sum + c.seats) })
 /// ```
 ///
-/// What is held is a chunk (64 KiB) and the row being read, whatever the
+/// What is held is a chunk (256 KiB) and the row being read, whatever the
 /// file's size: a file of 328 MB (6,000,000 rows of five fields) was read in
 /// 2.0 s as texts and in 7.2 s as a type, in 53 MB of memory for the whole
 /// process, on an arm64 Mac in a release build. A row that is not a `T`, or

@@ -32,11 +32,11 @@ executable of `ayu build --exe --release`; the counts are equal):
 
 | | this | BSD `wc` (macOS) | GNU `wc` 9.12 |
 | --- | --- | --- | --- |
-| lines, words and bytes | 36 ms | 57 ms | 58 ms |
-| `-l` | 26 ms | 31 ms | 11 ms |
-| `-w` | 38 ms | 58 ms | 61 ms |
+| lines, words and bytes | 28 ms | 57 ms | 58 ms |
+| `-l` | 20 ms | 31 ms | 11 ms |
+| `-w` | 30 ms | 58 ms | 61 ms |
 | `-c` | 11 ms | 4 ms | 5 ms |
-| `-m` | 35 ms | 135 ms | 58 ms |
+| `-m` | 27 ms | 135 ms | 58 ms |
 
 An executable that does nothing takes about 4 ms more to start than one written in C,
 which is in each of these. It looks at eight bytes at a time (`Bytes.word_at` and

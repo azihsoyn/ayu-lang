@@ -2667,7 +2667,7 @@ Rules:
     ```
 
     - **Reading is a fold.** `fold_chunks(path, init, f)`, with `f: fn(S, Bytes) ->
-      Step[S]`: the host reads the file in chunks of 64 KiB, in order, and calls `f` with
+      Step[S]`: the host reads the file in chunks of 256 KiB, in order, and calls `f` with
       the state so far and the chunk; `f` returns `Continue(state)` or `Stop(state)`
       (`pub enum Step[S]` in the prelude), and the call returns the last state, in a
       `Result[S, String]`. A chunk may end anywhere, inside a UTF-8 character or a CSV

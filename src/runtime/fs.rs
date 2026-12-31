@@ -233,8 +233,10 @@ fn list_dir(path: &str, dir: &std::path::Path) -> Result<Vec<u8>, String> {
 // the last call renames into place; the host removes it on an error, a
 // cancellation, or the end of the task that made it (a trap too).
 
-/// How many bytes a chunk of a fold is at most: 64 KiB.
-pub const CHUNK: u64 = 64 * 1024;
+/// How many bytes a chunk of a fold is at most: 256 KiB. Each chunk opens
+/// the file and closes it, which at 64 KiB was about a fifth of what
+/// `x-cli/wc` takes over a file of 47 MB.
+pub const CHUNK: u64 = 256 * 1024;
 
 /// The chunk size: [`CHUNK`], or a test's (`AYU_TEST_FS_CHUNK`, which only
 /// the tests set: a small file read in many chunks).

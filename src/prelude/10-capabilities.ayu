@@ -87,7 +87,7 @@ pub fn file_size(path: String) -> Result[(Int, FileVersion), String] with Fs {
   }
 }
 
-/// Folds `f` over the file at `path`: the host reads it in chunks of 64 KiB
+/// Folds `f` over the file at `path`: the host reads it in chunks of 256 KiB
 /// and calls `f` with the state so far and each chunk, until the end or a
 /// `Stop`, and gives the last state. A chunk may end anywhere, inside a
 /// UTF-8 character too. The file changing under the fold, and the task

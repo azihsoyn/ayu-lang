@@ -790,3 +790,21 @@ pub fn main() with Stdio {
     );
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
+
+#[test]
+fn a_fraction_needs_digits_and_stops_at_the_first_other_byte() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for digits in 0..19 {
+    let n = "7".repeat(digits)
+    for tail in ["", "e-2", "E+", "x", ",123456789]", "]        ", "e+3,987654321]"] {
+      same("1." + n + tail)
+      same("[-0." + n + tail)
+    }
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}

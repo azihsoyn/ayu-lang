@@ -239,6 +239,21 @@ pub fn check_path(
     })
 }
 
+/// [`check_path`] without the Perceus pass, which plans memory for the code
+/// that is generated and refuses nothing: for a caller that only reports
+/// what the checks found, as `ayu check` does. The program it gives is not
+/// one to generate code from.
+pub fn check_path_unplanned(
+    path: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+        check_program_planned(program, mode, files, versions, |_| {}, false)
+    })
+}
+
 /// [`check_path`], letting `edit` change the program as it was read, before
 /// it is checked: `ayu screens` adds a function to it.
 pub fn check_path_edited(
@@ -330,11 +345,23 @@ fn check_program(
 }
 
 fn check_program_with(
+    program: ast::Program,
+    mode: Mode,
+    files: &[std::path::PathBuf],
+    versions: lang_version::Versions,
+    before: impl FnOnce(&mut typeck::TProgram),
+) -> Result<typeck::TProgram, CompileError> {
+    check_program_planned(program, mode, files, versions, before, true)
+}
+
+/// [`check_program_with`]; `planned` is whether the Perceus pass runs.
+fn check_program_planned(
     mut program: ast::Program,
     mode: Mode,
     files: &[std::path::PathBuf],
     versions: lang_version::Versions,
     before: impl FnOnce(&mut typeck::TProgram),
+    planned: bool,
 ) -> Result<typeck::TProgram, CompileError> {
     prepare(&mut program)?;
     program.items.retain(|item| match item {
@@ -387,8 +414,10 @@ fn check_program_with(
     phase("linear types", || linear::check(&program, &typed))?;
     phase("time zones", || tzdata::check(&typed))?;
     before(&mut typed);
-    typed.regions = true;
-    phase("perceus", || perceus::optimize(&mut typed));
+    if planned {
+        typed.regions = true;
+        phase("perceus", || perceus::optimize(&mut typed));
+    }
     Ok(typed)
 }
 

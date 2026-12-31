@@ -393,7 +393,7 @@ fn whole_state_lists(e: parser.Expr, state: String, lists: Array[String], out: A
     }
   }
   match e.kind {
-    parser.EMethod(recv, m, args) if list_of(recv).is_some() && ["len", "at", "get", "last", "is_empty", "take", "window"].contains(m) => args.fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_state_lists(c, state, lists, o) }),
+    parser.EMethod(recv, m, args) if list_of(recv).is_some() && ["len", "at", "get", "last", "is_empty", "take", "window", "?at"].contains(m) => args.fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_state_lists(c, state, lists, o) }),
     _ => match list_of(e) {
       Some(f) => if out.contains(f) { out } else { out.push(f) },
       None => page_children(e).fold(out, fn(o: Array[String], c: parser.Expr) -> Array[String] { whole_state_lists(c, state, lists, o) }),

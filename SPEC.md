@@ -1859,8 +1859,24 @@ expression.
 - **`x += v` is `x = x + v`**, and so are `-=`, `*=`, `/=` and `%=`: the same operator,
   with the same checks and the same traits, on a `var` (`tests/op_assign.rs`). `v` is all
   that follows, so `x *= a + b` is `x = x * (a + b)`. `x` is read before `v`, and a `v`
-  that assigns `x` itself is an error. The left side is a variable: a field (`p.x += 1`)
-  or an element is not one.
+  that assigns `x` itself is an error.
+- **`xs[i]` is `xs.at(i)`**, of an `Array`, a `Slice` and `Bytes`, with the same check that
+  `i` is in range. The `[` touches what it is an index of: `xs [i]` is two expressions. A
+  `Map` has no `m[k]`: a key may not be there, which `m.get(k)` says.
+- **A part of a `var` is assigned too** (`tests/assign_places.rs`): a field of a struct
+  (`p.x = v`), an element (`xs[i] = v`, which is `xs = xs.set(i, v)`), and a part of a part
+  (`m.orders[i].status = v`), with `=` or with `+=` and the others. What changes is the
+  variable the place starts with, and no other: `let q = p` before `p.x = 2` keeps its `x`.
+  `p.x = v` gives `p` a struct whose other fields are as they were, and does not need
+  `derives With`; a `where` of the struct is checked at each assignment, so two fields that
+  must change together are changed by a struct literal or `p.with(a: ..., b: ...)`.
+  - The indexes are worked out first, from left to right and each once; then what the place
+    holds is read, where it is needed (`+=`, or a part of a part); then `v`; then the
+    variable is assigned. A `v` that assigns the variable is an error.
+  - Not assigned: a part of a `let` or of a parameter, a part of a tuple or a newtype, an
+    element of a `Slice`, and a field of another package's struct that is `opaque` or has a
+    `private` field. `v` cannot call what needs `Dom`, which may ask the server (§10.4):
+    `x.with(f: ...)` is where such an answer comes back to.
 
 ```ayu
 enum Shape {

@@ -836,7 +836,7 @@ fn whole_state_lists(e: &Expr, state: &str, lists: &[String], out: &mut Vec<Stri
         ExprKind::Method(recv, m, _)
             if list_of(recv).is_some()
                 && ["len", "at", "get", "last", "is_empty", "take", "window"]
-                    .contains(&m.as_str()) =>
+                    .contains(&by_name(m)) =>
         {
             for c in children(e).into_iter().skip(1) {
                 whole_state_lists(c, state, lists, out);
@@ -1585,7 +1585,7 @@ impl Gen {
             ExprKind::Method(recv, m, a) => {
                 let of = self.body_type(recv, names)?;
                 if let Some(item) = array_of(&of) {
-                    return match m.as_str() {
+                    return match by_name(m) {
                         "filter" | "reverse" | "sort" | "sort_by" | "take" | "window" | "push"
                         | "concat" | "set" => Some(of),
                         "enumerate" => Some(format!("Array[(Int, {item})]")),
@@ -2701,6 +2701,16 @@ fn names(e: &Expr, x: &str) -> bool {
     found
 }
 
+/// The method `m` is: `xs[i]` and `xs[i] = v` call `at` and `set` by names
+/// of their own.
+fn by_name(m: &str) -> &str {
+    match m {
+        crate::parser::INDEXED => "at",
+        crate::parser::ELEMENT_PUT => "set",
+        _ => m,
+    }
+}
+
 /// One element's step of an accumulator `v`: `(key, value)` for
 /// `v = v.set(k, v.at(k) + e)`, `(None, value)` for `v = v + e`.
 fn sum_step(st: &Expr, v: &str) -> Option<(Option<Expr>, Expr)> {
@@ -2715,7 +2725,7 @@ fn sum_step(st: &Expr, v: &str) -> Option<(Option<Expr>, Expr)> {
         ExprKind::Binary(BinOp::Add, a, b) if is_v(a) && !names(b, v) => {
             Some((None, (**b).clone()))
         }
-        ExprKind::Method(recv, m, args) if m == "set" && args.len() == 2 && is_v(recv) => {
+        ExprKind::Method(recv, m, args) if by_name(m) == "set" && args.len() == 2 && is_v(recv) => {
             let k = &args[0];
             let ExprKind::Binary(BinOp::Add, a, b) = &plain(&args[1]).kind else {
                 return None;
@@ -2723,7 +2733,7 @@ fn sum_step(st: &Expr, v: &str) -> Option<(Option<Expr>, Expr)> {
             let ExprKind::Method(r2, at, aargs) = &plain(a).kind else {
                 return None;
             };
-            if at != "at" || aargs.len() != 1 || !is_v(r2) || !same_path(&aargs[0], k) {
+            if by_name(at) != "at" || aargs.len() != 1 || !is_v(r2) || !same_path(&aargs[0], k) {
                 return None;
             }
             if names(k, v) || names(b, v) {

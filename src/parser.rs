@@ -798,6 +798,23 @@ impl Parser<'_> {
         Ok(())
     }
 
+    /// Whether nothing stands between the current token and the one before.
+    fn touching(&self) -> bool {
+        self.pos > 0 && self.tokens[self.pos - 1].end == self.tokens[self.pos].start
+    }
+
+    /// At the `[` of `xs[i]`: it touches the end of a value. `xs [i]` is two
+    /// expressions.
+    fn at_index(&self) -> bool {
+        if self.peek() != &Tok::LBracket || !self.touching() {
+            return false;
+        }
+        let prev = &self.tokens[self.pos - 1];
+        self.src[prev.start..prev.end].ends_with(|c: char| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ')' | ']' | '?' | '"')
+        }) && !self.src[prev.start..prev.end].starts_with(|c: char| c.is_ascii_uppercase())
+    }
+
     fn unexpected(&self, what: &str) -> CompileError {
         let found = match self.peek() {
             // As written: `1e5`, not `100000.0`.
@@ -812,8 +829,8 @@ impl Parser<'_> {
     }
 
     /// What was likely meant, for a mistake that other languages make
-    /// natural: `xs[0]`, `p.x = 2`, `0xff`, a header's clauses out
-    /// of order, a struct literal in the head of an `if`.
+    /// natural: `if p.x = 2`, `0xff`, a header's clauses out of order, a
+    /// struct literal in the head of an `if`.
     fn hint(&self, what: &str) -> String {
         // Tokens already read gave their payloads away (`bump`): what they
         // were is read from the source.
@@ -824,18 +841,16 @@ impl Parser<'_> {
                 .map_or("", |t| &self.src[t.start..t.end])
         };
         let cur = &self.tokens[self.pos];
-        let touching = self.pos > 0 && self.tokens[self.pos - 1].end == cur.start;
+        let touching = self.touching();
         let name = |t: &str| t.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
         let upper = |t: &str| t.starts_with(|c: char| c.is_ascii_uppercase());
         let prev = text(1);
         match &cur.tok {
-            Tok::LBracket
-                if touching && (name(prev) || matches!(prev, ")" | "]") || prev.ends_with('"')) =>
-            {
-                "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)".to_string()
+            Tok::Assign if name(prev) && text(2) == "." => {
+                "; an assignment is a statement, not a value: it goes on a line of a block or after an arm's `=>`; to compare, write `==`".to_string()
             }
-            Tok::Assign | Tok::AssignOp(_) if name(prev) && text(2) == "." => {
-                "; a field is not assigned on its own: make a new value of the struct, with the field changed".to_string()
+            Tok::AssignOp(_) if name(prev) && text(2) == "." => {
+                "; an assignment is a statement, not a value: it goes on a line of a block or after an arm's `=>`".to_string()
             }
             Tok::Lower(w) if touching && prev == "0" && w.starts_with(['x', 'b', 'o']) => {
                 "; Ayu has no hexadecimal, binary or octal literals yet: write the number in decimal".to_string()
@@ -2952,7 +2967,90 @@ impl Parser<'_> {
         if let (Tok::Lower(name), &Tok::AssignOp(op)) = (self.peek().clone(), self.peek_at(1)) {
             return self.assign_op(name, op);
         }
-        self.expr()
+        let start = self.pos;
+        let place = matches!(self.peek(), Tok::Lower(_));
+        let e = self.expr()?;
+        if place
+            && matches!(self.peek(), Tok::Assign | Tok::AssignOp(_))
+            && let Some((name, span, steps)) = place_of(&e)
+        {
+            return self.assign_place(start, name, span, steps);
+        }
+        Ok(e)
+    }
+
+    /// `p.x = expr`, `xs[i] = expr`, `m.rows[i].n += expr`, at the operator:
+    /// an assignment to the variable that the place starts with, of its value
+    /// with that part changed. The indexes are worked out first, each once,
+    /// unless reading them again is the same.
+    fn assign_place(
+        &mut self,
+        start: usize,
+        name: String,
+        span: Span,
+        mut steps: Vec<PlaceStep>,
+    ) -> PResult<Expr> {
+        let shown = {
+            let (from, to) = (self.tokens[start].start, self.tokens[self.pos - 1].end);
+            self.src[from..to].to_string()
+        };
+        let op = match self.peek() {
+            Tok::AssignOp(op) => Some(*op),
+            _ => None,
+        };
+        let at = self.bump().span;
+        let rhs = self.expr()?;
+        let text = format!("{shown} {}=", op.map_or("", |op| op.symbol()));
+        not_assigned_in(&rhs, &name, &text)?;
+        let mut stmts = Vec::new();
+        let again = |e: &Expr| {
+            let mut e = e;
+            while let ExprKind::Field(of, _) = &e.kind {
+                e = of;
+            }
+            matches!(e.kind, ExprKind::Var(_) | ExprKind::Int(_))
+        };
+        if !steps.iter().all(|s| match s {
+            PlaceStep::Index(i, _) => again(i),
+            PlaceStep::Field(..) => true,
+        }) {
+            for step in &mut steps {
+                if let PlaceStep::Index(i, _) = step {
+                    let temp = Expr {
+                        kind: ExprKind::Var(format!("?i{}", stmts.len())),
+                        span: i.span,
+                    };
+                    let value = std::mem::replace(i, temp);
+                    stmts.push(Stmt::Let {
+                        name: format!("?i{}", stmts.len()),
+                        mutable: false,
+                        ty: None,
+                        span: value.span,
+                        value,
+                    });
+                }
+            }
+        }
+        let root = Expr {
+            kind: ExprKind::Var(name.clone()),
+            span,
+        };
+        let set = Expr {
+            kind: ExprKind::Assign(name, Box::new(changed_at(root, &steps, op, rhs, at))),
+            span,
+        };
+        Self::link(&mut None, &set, [], at)?;
+        if stmts.is_empty() {
+            return Ok(set);
+        }
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts,
+                tail: Some(Box::new(set)),
+                span,
+            }),
+            span,
+        })
     }
 
     /// `name += expr` is `name = name + expr`, and so for the others. The
@@ -2962,24 +3060,7 @@ impl Parser<'_> {
         let span = self.bump().span;
         let at = self.bump().span;
         let rhs = self.expr()?;
-        let mut assigned = None;
-        crate::budget::walk(&rhs, &mut |e| {
-            if matches!(&e.kind, ExprKind::Assign(n, _) if *n == name) {
-                let first: &mut Span = assigned.get_or_insert(e.span);
-                if (e.span.line, e.span.col) < (first.line, first.col) {
-                    *first = e.span;
-                }
-            }
-        });
-        if let Some(inside) = assigned {
-            return Err(CompileError::new(
-                inside,
-                format!(
-                    "`{name}` is assigned inside `{name} {}= ...`, which has read it already: assign it on a line of its own",
-                    op.symbol()
-                ),
-            ));
-        }
+        not_assigned_in(&rhs, &name, &format!("{name} {}=", op.symbol()))?;
         let lhs = Expr {
             kind: ExprKind::Var(name.clone()),
             span,
@@ -3164,7 +3245,20 @@ impl Parser<'_> {
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
         let mut tall = None;
-        while matches!(self.peek(), Tok::Dot | Tok::LParen | Tok::Question) {
+        while matches!(self.peek(), Tok::Dot | Tok::LParen | Tok::Question) || self.at_index() {
+            if self.peek() == &Tok::LBracket {
+                let span = self.bump().span;
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                let index = self.expr()?;
+                self.no_struct = saved;
+                self.expect(Tok::RBracket, "']'")?;
+                Self::link(&mut tall, &e, [&index], span)?;
+                e = Expr {
+                    kind: ExprKind::Method(Box::new(e), INDEXED.into(), vec![index]),
+                    span,
+                };
+                continue;
+            }
             if self.peek() == &Tok::Question {
                 let span = self.bump().span;
                 Self::link(&mut tall, &e, [], span)?;
@@ -4847,6 +4941,104 @@ fn fields_changed(of: Option<Expr>, args: Vec<Expr>, span: Span) -> PResult<Expr
         given.push(field);
     }
     Ok(e.expect("one field at least"))
+}
+
+/// What `xs[i]` calls: `at`, of the types that have elements by number. A
+/// program cannot write its name.
+pub const INDEXED: &str = "?at";
+/// What `xs[i] = v` calls: `set`, of the same types.
+pub const ELEMENT_PUT: &str = "?set";
+/// Before a field's name, what `p.x = v` calls: a copy of `p` with it changed.
+pub const FIELD_PUT: &str = "?put_";
+
+/// A part of a value that an assignment names.
+enum PlaceStep {
+    Field(String, Span),
+    Index(Expr, Span),
+}
+
+/// `m.rows[i].n`: the variable `m`, and the way from it to the part.
+/// `None` where `e` is not a part of a variable.
+fn place_of(e: &Expr) -> Option<(String, Span, Vec<PlaceStep>)> {
+    let mut steps = Vec::new();
+    let mut e = e;
+    loop {
+        e = match &e.kind {
+            ExprKind::Field(of, f) => {
+                steps.push(PlaceStep::Field(f.clone(), e.span));
+                of
+            }
+            ExprKind::Method(of, m, args) if m == INDEXED => {
+                steps.push(PlaceStep::Index(args[0].clone(), e.span));
+                of
+            }
+            ExprKind::Var(name) if !steps.is_empty() => {
+                steps.reverse();
+                return Some((name.clone(), e.span, steps));
+            }
+            _ => return None,
+        };
+    }
+}
+
+/// `of` with the part at the end of `steps` changed to `rhs`, or to `op` of
+/// itself and `rhs`: `m.?put_rows(m.rows.?set(i, m.rows.?at(i).?put_n(rhs)))`.
+fn changed_at(of: Expr, steps: &[PlaceStep], op: Option<BinOp>, rhs: Expr, at: Span) -> Expr {
+    let Some((step, rest)) = steps.split_first() else {
+        return match op {
+            None => rhs,
+            Some(op) => Expr {
+                kind: ExprKind::Binary(op, Box::new(of), Box::new(rhs)),
+                span: at,
+            },
+        };
+    };
+    let reads = !rest.is_empty() || op.is_some();
+    let (span, method, mut args, part) = match step {
+        PlaceStep::Field(f, span) => (
+            *span,
+            format!("{FIELD_PUT}{f}"),
+            vec![],
+            reads.then(|| ExprKind::Field(Box::new(of.clone()), f.clone())),
+        ),
+        PlaceStep::Index(i, span) => (
+            *span,
+            ELEMENT_PUT.to_string(),
+            vec![i.clone()],
+            reads.then(|| ExprKind::Method(Box::new(of.clone()), INDEXED.into(), vec![i.clone()])),
+        ),
+    };
+    args.push(match part {
+        Some(kind) => changed_at(Expr { kind, span }, rest, op, rhs, at),
+        None => rhs,
+    });
+    Expr {
+        kind: ExprKind::Method(Box::new(of), method, args),
+        span,
+    }
+}
+
+/// An error where `rhs`, the right side of the assignment that starts with
+/// `text`, assigns `name`, whose value the assignment has read.
+fn not_assigned_in(rhs: &Expr, name: &str, text: &str) -> PResult<()> {
+    let mut assigned = None;
+    crate::budget::walk(rhs, &mut |e| {
+        if matches!(&e.kind, ExprKind::Assign(n, _) if n == name) {
+            let first: &mut Span = assigned.get_or_insert(e.span);
+            if (e.span.line, e.span.col) < (first.line, first.col) {
+                *first = e.span;
+            }
+        }
+    });
+    match assigned {
+        None => Ok(()),
+        Some(inside) => Err(CompileError::new(
+            inside,
+            format!(
+                "`{name}` is assigned inside `{text} ...`, which has read it already: assign it on a line of its own"
+            ),
+        )),
+    }
 }
 
 /// The first name `p` binds, and where.

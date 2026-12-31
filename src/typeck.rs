@@ -2448,6 +2448,13 @@ enum Witness {
     Ctor(usize, usize, Option<Vec<Witness>>),
 }
 
+/// Whether `value` is what an assignment to a part of a variable gives it:
+/// `xs.?set(i, v)`, `p.?put_f(v)`.
+fn puts_a_part(value: &Expr) -> bool {
+    matches!(&value.kind, ExprKind::Method(_, m, _)
+        if m == crate::parser::ELEMENT_PUT || m.starts_with(crate::parser::FIELD_PUT))
+}
+
 /// Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
 pub(crate) fn is_tuple(name: &str) -> bool {
     name.strip_prefix("Tuple")
@@ -11086,7 +11093,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 return self.call_closure(callee, "this function value", args, span);
             }
             ExprKind::Assign(name, value) => {
-                let value = self.expr(value)?;
+                let value = if puts_a_part(value) {
+                    self.part_put(value)?
+                } else {
+                    self.expr(value)?
+                };
                 let v = self.lookup(name, span)?;
                 if !v.mutable {
                     return self.err(
@@ -11333,6 +11344,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     },
                     ty,
                 )
+            }
+            ExprKind::Method(obj, method, args)
+                if method == crate::parser::INDEXED || method == crate::parser::ELEMENT_PUT =>
+            {
+                return self.element(obj, method, args, span);
+            }
+            ExprKind::Method(obj, method, args)
+                if let Some(field) = method.strip_prefix(crate::parser::FIELD_PUT) =>
+            {
+                return self.field_put(obj, field, &args[0], span);
             }
             // A part's next value that asks the server, put in its field:
             // the answer comes back there.
@@ -12551,6 +12572,176 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         };
         self.expr(&then)
+    }
+
+    /// The value of `xs[i] = e` or `p.x = e`, whose `e` may not ask the
+    /// server: its answer comes when the variable is no more.
+    fn part_put(&mut self, value: &Expr) -> Result<TExpr, CompileError> {
+        if self.event_probe.is_some_and(|(d, _)| d >= self.outer.len()) {
+            return self.expr(value);
+        }
+        let outer = self.event_probe.replace((self.outer.len(), false));
+        let put = self.expr(value);
+        let used = std::mem::replace(&mut self.event_probe, outer).is_some_and(|(_, u)| u);
+        if used {
+            put?;
+            let field = match &value.kind {
+                ExprKind::Method(_, m, _) => m.strip_prefix(crate::parser::FIELD_PUT),
+                _ => None,
+            };
+            let field = field.unwrap_or("f");
+            return self.err(
+                value.span,
+                format!("what is assigned to a part of a variable cannot call what needs `Dom`, which may ask the server; write `x.with({field}: ...)` of a `let x`, whose type `derives With`: the answer comes back to the field"),
+            );
+        }
+        put
+    }
+
+    /// `xs[i]`, and the value of `xs[i] = v`: `at` and `set` of a type that
+    /// has elements by number.
+    fn element(
+        &mut self,
+        obj: &Expr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let put = method == crate::parser::ELEMENT_PUT;
+        let obj = self.expr(obj)?;
+        let oty = self.known(obj.ty, span)?;
+        let head = match self.types.kind(oty) {
+            TyKind::Adt(a, _) => self.g.adts[*a].name.clone(),
+            _ => String::new(),
+        };
+        match head.as_str() {
+            "Array" | "Bytes" => {}
+            "Slice" if !put => {}
+            "Slice" => {
+                return self.err(
+                    span,
+                    "a Slice is read only, so its elements are not assigned; `to_array()` gives an Array of them",
+                );
+            }
+            "Map" => {
+                return self.err(
+                    span,
+                    "a Map has no `[]`: `m.get(k)` reads a key, which may not be there, and `m = m.insert(k, v)` sets one",
+                );
+            }
+            _ => {
+                let n = self.name(oty);
+                return self.err(
+                    span,
+                    format!("type {n} has no `[]`: it is of an Array, a Slice and Bytes"),
+                );
+            }
+        }
+        self.method(obj, if put { "set" } else { "at" }, args, span)
+    }
+
+    /// The value of `p.f = v`: the struct with that field changed, its
+    /// `where` checked.
+    fn field_put(
+        &mut self,
+        obj: &Expr,
+        field: &str,
+        value: &Expr,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let of = self.expr(obj)?;
+        let oty = self.known(of.ty, span)?;
+        let n = self.name(oty);
+        let TyKind::Adt(adt, targs) = self.types.kind(oty) else {
+            return self.err(span, format!("type {n} has no fields to assign"));
+        };
+        let (adt, targs) = (*adt, targs.clone());
+        let fields = match &self.g.adts[adt].kind {
+            AdtKind::Struct { fields }
+                if !is_tuple(&self.g.adts[adt].name) && !self.g.newtypes.contains(&adt) =>
+            {
+                fields.clone()
+            }
+            _ => {
+                return self.err(
+                    span,
+                    format!("only a struct's fields are assigned, and '{n}' is not a struct with named fields; assign a new value"),
+                );
+            }
+        };
+        let Some(at) = fields.iter().position(|(f, _)| f == field) else {
+            return self.err(span, format!("struct '{n}' has no field '{field}'"));
+        };
+        // The name follows the dot.
+        self.sites.fields.push(FieldUse {
+            at: Span {
+                col: span.col + 1,
+                ..span
+            },
+            adt,
+            field: at,
+        });
+        if let Some(ins) = self.foreign_insides(adt) {
+            let why = if ins.opaque {
+                "it is opaque".to_string()
+            } else {
+                format!("its field '{}' is private", ins.private[0])
+            };
+            return self.err(
+                span,
+                format!("a field of '{n}' cannot be assigned outside its package {:?}: {why}; use a function of the package that gives a changed one", ins.package),
+            );
+        }
+        // Read again for each field: a variable, or one made for it.
+        let mut stmts = Vec::new();
+        let from = match of.kind {
+            TExprKind::Local(l) => l,
+            _ => {
+                let l = self.new_local(oty, None, span);
+                stmts.push(TExpr {
+                    kind: TExprKind::SetLocal(l, Box::new(of)),
+                    ty: Types::UNIT,
+                    span,
+                });
+                l
+            }
+        };
+        let targs = self.read_args(&targs);
+        let mut values = Vec::new();
+        for (i, (_, fty)) in fields.iter().enumerate() {
+            let ty = self.types.subst(*fty, &targs);
+            if i == at {
+                let v = self.expr(value)?;
+                if !self.sub(v.ty, ty) {
+                    self.expect(ty, &v, value.span)?;
+                }
+                values.push(v);
+                continue;
+            }
+            let obj = TExpr {
+                kind: TExprKind::Local(from),
+                ty: oty,
+                span,
+            };
+            values.push(TExpr {
+                kind: TExprKind::Load {
+                    obj: Box::new(obj),
+                    offset: SLOT * i as u32,
+                    take: false,
+                },
+                ty,
+                span,
+            });
+        }
+        let new = self.checked(adt, oty, values, span)?;
+        if stmts.is_empty() {
+            return Ok(new);
+        }
+        Ok(TExpr {
+            kind: TExprKind::Block(stmts, Some(Box::new(new))),
+            ty: oty,
+            span,
+        })
     }
 
     /// `x.with(f: e)`, `e` asking the server (it calls something that needs

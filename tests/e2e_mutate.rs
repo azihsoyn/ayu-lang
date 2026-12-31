@@ -219,3 +219,26 @@ fn an_operator_that_assigns_is_changed() {
     assert!(out.contains("3 mutants: 2 caught"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An index and an operator of an assignment to a part of a variable are
+/// each one mutant, though the part is read and written.
+#[test]
+fn an_assignment_to_a_part_has_each_mutant_once() {
+    let dir = project(
+        "assigns-parts",
+        &[
+            ("ayu.toml", "[package]\nname = \"shop\"\nayu = \"0.1\"\n"),
+            (
+                "total/total.ayu",
+                "pub fn total(n: Int) -> Int {\n  var t = [[1, 2], [3, 4]]\n  t[n - 1][0] += 5\n  t[1][0]\n}\n",
+            ),
+            (
+                "total/total_test.ayu",
+                "test \"totals\" {\n  assert(total(2) == 8)\n}\n",
+            ),
+        ],
+    );
+    let (_, out) = ayu(&dir, &["--mutate"]);
+    assert!(out.contains("2 mutants: 2 caught"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

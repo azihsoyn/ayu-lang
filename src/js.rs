@@ -25,6 +25,8 @@ pub const HOOKS: [&str; 3] = ["ayu:mount", "ayu:update", "ayu:unmount"];
 /// of what they are.
 pub const READS: &str = "std/js.reads";
 pub const DRAWN: &str = "std/js.drawn";
+/// An `ayu:update` that gives nothing, as one that gives what it was given.
+pub const SAME: &str = "std/js.same";
 /// The type of JavaScript's values, and those of its methods that are Ayu's.
 pub const VALUE: &str = "std/js.Value";
 pub const OWN_METHODS: [&str; 4] = ["to_int", "to_float", "to_bool", "to_text"];

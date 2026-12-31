@@ -135,7 +135,8 @@ struct Known {
     /// The types with parameters of their own.
     generic: HashSet<String>,
     /// Each type's methods, `view` with its parameters and what it gives.
-    methods: HashMap<String, HashSet<String>>,
+    /// Each says whether it gives a value.
+    methods: HashMap<String, HashMap<String, bool>>,
     views: HashMap<String, Vec<Param>>,
     /// The package's own functions and constants.
     functions: HashSet<String>,
@@ -254,7 +255,11 @@ impl Known {
             let params = f.params.iter().skip(1).cloned().collect();
             self.views.insert(of.clone(), params);
         }
-        self.methods.entry(of).or_default().insert(o.method.clone());
+        let gives = !matches!(f.ret, None | Some(TypeExpr::Unit(_)));
+        self.methods
+            .entry(of)
+            .or_default()
+            .insert(o.method.clone(), gives);
     }
 }
 
@@ -302,7 +307,7 @@ impl Names<'_> {
                 .known
                 .methods
                 .get(&self.me)
-                .is_some_and(|ms| ms.contains(name))
+                .is_some_and(|ms| ms.contains_key(name))
     }
 
     /// Whether `name`, a `what` of `self`, is meant; an error where it may
@@ -418,7 +423,12 @@ impl Names<'_> {
                         Some((m, at)) => {
                             let ex = |kind| Expr { kind, span: at };
                             let of = ex(ExprKind::Ctor(self.me.clone(), Vec::new()));
-                            let f = ex(ExprKind::Field(Box::new(of), m));
+                            // An update that gives nothing keeps what there is.
+                            let same = k == 1 && !self.known.methods[&self.me][&m];
+                            let mut f = ex(ExprKind::Field(Box::new(of), m));
+                            if same {
+                                f = ex(ExprKind::Call(crate::js::SAME.into(), vec![f]));
+                            }
                             if k == 0 {
                                 f
                             } else {

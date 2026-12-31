@@ -612,7 +612,7 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       call_value(fx, after, callee, "this function value", args, s)
     },
     parser.EAssign(name, value) => {
-      let (valued, v) = expr(fx, st, value)?
+      let (valued, v) = if puts_a_part(value) { part_put(fx, st, value)? } else { expr(fx, st, value)? }
       let (after, found) = look_up(valued, name, s)?
       match found {
         None => wrong(s, "unknown variable '${name}'"),
@@ -679,6 +679,8 @@ fn expr(fx: Fx, st: St, e: parser.Expr) -> Result[(St, TExpr), Stop] {
       },
     },
     parser.ECall(name, args) => call(fx, st, name, args, None, s),
+    parser.EMethod(obj, name, args) if name == "?at" || name == "?set" => element_at(fx, st, obj, name == "?set", args, s),
+    parser.EMethod(obj, name, Cons(value, Nil)) if name.starts_with("?put_") => field_put(fx, st, obj, name.substring("?put_".len(), name.len()), value, s),
     parser.EMethod(obj, name, args) => match put_in_field(name, args) {
       Some(arg) if may_probe(st) => with_asking(fx, st, e, obj, name, arg),
       _ => method(fx, st, obj, name, args, s),
@@ -1227,7 +1229,11 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
     _ => {},
   }
   let (valued, on) = expr(fx, st, obj)?
-  let after = decided(valued, on.ty)
+  method_of_value(fx, decided(valued, on.ty), on, name, args, s)
+}
+
+// `on.name(args)`, `on` checked already and its type decided.
+fn method_of_value(fx: Fx, after: St, on: TExpr, name: String, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
   let have = settled(after.vars, on.ty)
   if is_js_value(fx, have) && !js_own_methods().contains(name) {
     return js_call(fx, after, on, name, args, s)

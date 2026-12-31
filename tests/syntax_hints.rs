@@ -6,20 +6,16 @@ use common::*;
 fn common_mistakes_are_named() {
     for (src, want) in [
         (
-            "pub fn main() with Stdio {\n  let xs = [1, 2, 3]\n  print(xs[0])\n}",
-            "Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)",
-        ),
-        (
             "pub fn main() with Stdio {\n  var x = 0\n  let y = x += 1\n}",
             "`x += ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
         ),
         (
-            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  p.x += 2\n}",
-            "a field is not assigned on its own",
+            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  if p.x += 2 { }\n}",
+            "expected '{', found '+='; an assignment is a statement, not a value",
         ),
         (
-            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  p.x = 2\n}",
-            "a field is not assigned on its own",
+            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  if p.x = 2 { }\n}",
+            "an assignment is a statement, not a value: it goes on a line of a block or after an arm's `=>`; to compare, write `==`",
         ),
         (
             "fn g(*, x: Int) -> Int = x\npub fn main() {\n  var x = 0\n  let y = g(x = 5)\n}",

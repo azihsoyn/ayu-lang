@@ -254,7 +254,7 @@ fn body_type(g: LetGen, e: parser.Expr, names: List[(String, String)]) -> Option
   },
   parser.EMethod(recv, m, a) => match body_type(g, recv, names) {
     Some(of) => match array_item(of) {
-      Some(item) => if ["filter", "reverse", "sort", "sort_by", "take", "window", "push", "concat", "set"].contains(m) {
+      Some(item) => if ["filter", "reverse", "sort", "sort_by", "take", "window", "push", "concat", "set", "?set"].contains(m) {
         Some(of)
       } else if m == "enumerate" {
         Some("Array[(Int, ${item})]")
@@ -668,13 +668,13 @@ fn sum_step(st: parser.Expr, v: String) -> Option[(Option[parser.Expr], parser.E
   let is_v = fn(e: parser.Expr) -> Bool { is_var_of(e, v) }
   match plain_of(value).kind {
     parser.EBinary("+", a, b) if is_v(a) && !names_var(b, v) => Some((None, b)),
-    parser.EMethod(recv, "set", Cons(k, Cons(x, Nil))) if is_v(recv) => {
+    parser.EMethod(recv, m, Cons(k, Cons(x, Nil))) if (m == "set" || m == "?set") && is_v(recv) => {
       let (a, b) = match plain_of(x).kind {
         parser.EBinary("+", a, b) => (a, b),
         _ => return None,
       }
       let ok = match plain_of(a).kind {
-        parser.EMethod(r2, "at", Cons(ak, Nil)) => is_v(r2) && same_path(ak, k),
+        parser.EMethod(r2, m, Cons(ak, Nil)) => (m == "at" || m == "?at") && is_v(r2) && same_path(ak, k),
         _ => false,
       }
       if !ok || names_var(k, v) || names_var(b, v) {

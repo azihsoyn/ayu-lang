@@ -7,7 +7,7 @@ use common::*;
 fn tokens_are_named_as_written() {
     for (src, want) in [
         (
-            "pub fn main() with Stdio {\n  let xs = [1, 2, 3]\n  print(xs[0])\n}",
+            "pub fn main() with Stdio {\n  let xs = [1, 2, 3]\n  print(xs [0])\n}",
             "expected ')', found '['",
         ),
         (

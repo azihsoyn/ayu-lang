@@ -511,6 +511,13 @@ pub const TRACE_MODULE: &str = "ayu:trace";
 pub struct Options {
     /// Put a trace point at the entry and exit of every function.
     pub trace: bool,
+    /// With `trace`: expand small functions in place and compile functions
+    /// again for the closures they are called with, as a module without
+    /// trace points does. A function expanded in place then has no span of
+    /// its own (SPEC §12.7). For a module that is deployed (`ayu build`),
+    /// whose tracing is most often off; a run made to trace keeps a span
+    /// for every function.
+    pub expand: bool,
     /// Route every point where threads synchronize through `ayu:sched`
     /// imports, so the host's deterministic scheduler decides who runs
     /// (SPEC §8.5). Used by `ayu test`.
@@ -558,6 +565,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             trace: true,
+            expand: false,
             sched: false,
             page: false,
             record: false,
@@ -1245,14 +1253,16 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
-    // With trace points every call is a span, so none is left out; nor is a
-    // function that says `Log`, whose call sets the log level.
+    // With trace points every call is a span, so none is left out, unless
+    // the module is built to expand them (`Options::expand`): a function
+    // expanded in place then has no span of its own. Nor is a function
+    // that says `Log`, whose call sets the log level.
     let inline: Vec<bool> = program
         .funcs
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            !options.trace
+            (!options.trace || options.expand)
                 && (f.log_level.is_none() || log_global.is_none())
                 && inlinable(f, i, unboxed[i])
         })
@@ -1287,8 +1297,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .map(|f| owners(&program.types, f))
         .collect();
     // With trace points or `ayu why`, each function is compiled once: its
-    // sites are its own.
-    let known = if options.trace || options.why {
+    // sites are its own. (Where a module with trace points expands, a copy
+    // is a span of its function's name, and a closure's body written in
+    // it has none.)
+    let known = if (options.trace && !options.expand) || options.why {
         Known::default()
     } else {
         Known::find(program, &live, &unboxed, &inline, |g| {
@@ -18739,7 +18751,9 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
 /// does not grow. The one thing in it that can fail is a unary `-` of an
 /// `Int` that may be `MIN` (SPEC §4): expanded in place, it fails at its
 /// own site, which names `f`, as it would in a call of `f`. (Only a
-/// backtrace would show the call, and trace points turn expanding off.)
+/// backtrace would show the call, or a trace: expanded in place, it has
+/// no span of its own, so a module with trace points expands only where
+/// it is built to, [`Options::expand`].)
 ///
 /// With `results`, `f` returns a `Result` or an `Option` without its cell
 /// (see [`unboxed_variants`]), and its body may also build one (`Ok(d)`),

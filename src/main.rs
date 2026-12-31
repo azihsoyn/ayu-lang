@@ -369,6 +369,9 @@ fn real_main() -> Result<()> {
             let options = codegen::Options {
                 // Pages do not trace yet.
                 trace: trace && !web,
+                // A module to deploy: small functions are expanded in
+                // place and have no span of their own.
+                expand: true,
                 compact: web,
                 page: web,
                 // A page built for debugging counts what it copies.

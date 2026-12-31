@@ -117,6 +117,68 @@ fn tracing_is_off_unless_the_host_enables_it() {
     assert!(host.trace.unwrap().events.is_empty());
 }
 
+/// `ayu build`'s module expands small functions in place, as a module
+/// without trace points does, and such a function has no span of its own
+/// (SPEC §12.7). What is not expanded keeps its span, with the right
+/// parent, and a failure still marks every span that is open: the known
+/// failure of leaving spans out is a trace whose spans no longer nest, or a
+/// parent that never closes.
+#[test]
+fn a_module_built_to_deploy_leaves_out_the_spans_of_what_it_expands() {
+    let src = "
+fn double(n: Int) -> Int = n * 2
+fn sum_to(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + double(i)
+    i = i + 1
+  }
+  total
+}
+fn pos(n: Int where n > 0) -> Int = n
+fn go(x: Int) -> Int = sum_to(x) + pos(x - 5)
+pub fn main() -> Int = go(8)
+pub fn fails() -> Int = go(3)";
+    let program = ayu::check_to_compile(src, ayu::Mode::Build).unwrap();
+    let built = |expand: bool| {
+        let options = ayu::codegen::Options {
+            trace: true,
+            expand,
+            ..ayu::codegen::Options::default()
+        };
+        let wasm = ayu::codegen::generate(&program, options);
+        wasmparser::validate(&wasm).expect("generated module must validate");
+        wasm
+    };
+    // A run made to trace has a span for every function.
+    let every = tree(&spans_of(&built(false), "main", &[]));
+    assert_eq!(
+        every.iter().filter(|s| s.starts_with("double <- ")).count(),
+        8
+    );
+    assert!(every.contains(&"go <- main".to_string()), "{every:?}");
+    // The module to deploy: `double` and `go` are written where they are
+    // called. `sum_to`, with its loop, and `pos`, with its `requires`, are
+    // calls, and the parent of their spans is the function that `go` was
+    // written in.
+    let module = built(true);
+    let (result, _) = run(&module, "main", &[], false).unwrap();
+    assert_eq!(result, Some(59));
+    assert_eq!(
+        tree(&spans_of(&module, "main", &[])),
+        ["main <- -", "sum_to <- main", "pos <- main"]
+    );
+    // A failure under what was expanded marks the spans that are open.
+    let spans = spans_of(&module, "fails", &[]);
+    assert_eq!(
+        tree(&spans),
+        ["fails <- - !", "sum_to <- fails", "pos <- fails !"]
+    );
+    let error = spans[2].error.as_ref().unwrap();
+    assert!(error.contains("'pos' requires n > 0"), "{error}");
+}
+
 /// What an export sends, for each version of OpenTelemetry's conventions
 /// Ayu writes (SPEC §12.7): kept in tests/data/otlp, so that a changed name
 /// or shape shows in a pull request's diff. `AYU_UPDATE_SNAPSHOTS=1` writes

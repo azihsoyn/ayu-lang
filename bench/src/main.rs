@@ -229,6 +229,8 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
         &typed,
         ayu::codegen::Options {
             trace,
+            // As `ayu build` builds.
+            expand: true,
             ..ayu::codegen::Options::default()
         },
     );
@@ -281,6 +283,8 @@ fn build(b: &Bench, trace: bool) -> Result<Vec<u8>, String> {
         &typed,
         ayu::codegen::Options {
             trace,
+            // As `ayu build` builds.
+            expand: true,
             ..ayu::codegen::Options::default()
         },
     ))

@@ -12,7 +12,7 @@ struct Declared {
   fields: Map[String, List[parser.Field]]
   // The types with parameters of their own.
   generic: Map[String, Bool]
-  // Each type's methods, as `Type.name`.
+  // Each type's methods, as `Type.name`: whether each gives a value.
   methods: Map[String, Bool]
   // Each type's `view`: its parameters, and what it gives.
   views: Map[String, List[parser.Param]]
@@ -53,6 +53,12 @@ fn declaring(d: Declared, it: parser.Item) -> Declared = match it {
   _ => d,
 }
 
+// Whether a function said to give `ret` gives a value.
+fn gives(ret: Option[parser.TypeExpr]) -> Bool = match ret {
+  None | Some(parser.TUnit(_)) => false,
+  _ => true,
+}
+
 fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
   None => if f.package == "" && f.test_name.is_none() {
     Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true), bodies: d.bodies }
@@ -68,7 +74,7 @@ fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
           Nil => Nil,
         })
       } else { d.views }
-      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", true), views: views, functions: d.functions, bodies: d.bodies }
+      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", gives(f.ret)), views: views, functions: d.functions, bodies: d.bodies }
     },
     _ => d,
   },
@@ -184,7 +190,10 @@ fn js_hooked(n: Seen, callee: String, args: List[parser.Expr], s: parser.Span) -
   for (k, h) in hooks.enumerate() {
     given = given.push(match h {
       Some((m, here)) => {
-        let f = at(parser.EField(at(parser.ECtor(n.me, Nil), here), m), here)
+        let named = at(parser.EField(at(parser.ECtor(n.me, Nil), here), m), here)
+        // An update that gives nothing keeps what there is.
+        let same = k == 1 && n.known.methods.get("${n.me}.${m}") == Some(false)
+        let f = if same { at(parser.ECall("std/js.same", [named].to_list()), here) } else { named }
         if k == 0 { f } else { at(parser.ECtor("Some", [f].to_list()), here) }
       },
       None => at(parser.ECtor("None", Nil), s),

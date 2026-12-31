@@ -9,10 +9,10 @@
 ### Value
 
 ```ayu fragment
-pub opaque struct Value { id: Int }
+pub opaque struct Value { id: String }
 ```
 
-A value of JavaScript's, held by the page while what it belongs to is shown.
+A value of JavaScript's, held by the page for as long as the program has it.
 
 ### Arg
 
@@ -246,11 +246,21 @@ that it (or else `ayu:mount`'s) reads; and those `ayu:unmount`'s does.
 ### drawn
 
 ```ayu fragment
-fn js.drawn[S](now: S, mount: fn(S, js.Value) -> js.Value with Dom, update: Option[fn(S, js.Value) with Dom], unmount: Option[fn(S, js.Value) with Dom]) -> html.Attr[S]
+fn js.drawn[S, M](now: S, mount: fn(S, js.Value) -> M with Dom, update: Option[fn(S, M) -> M with Dom], unmount: Option[fn(S, M) with Dom]) -> html.Attr[S]
 ```
 
 `ayu:mount=${mount} ayu:update=${update} ayu:unmount=${unmount}`: `mount`
 runs when the element is shown, and what it gives is kept for the others.
-`update` runs when a value that it reads has changed; without one, `unmount`
+`update` runs when a value that it reads has changed, and what it gives is
+kept from then on (see `same`); without one, `unmount`
 and `mount` run again when a value that `mount` reads has. `unmount` runs when
 the element goes. (Written by the compiler.)
+
+### same
+
+```ayu fragment
+fn js.same[S, M](update: fn(S, M) with Dom) -> fn(S, M) -> M with Dom
+```
+
+An `update` that gives nothing: what is kept stays the same. (Written by the
+compiler.)

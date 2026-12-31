@@ -108,6 +108,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     SAID.set(said);
                     return Ok(());
                 }
+                // The text of a value's number, which the page would hold.
+                // (Nothing here lets go of a value before the program ends.)
+                if kind == "own" {
+                    PARKED.set(BEFORE.get());
+                    return Ok(());
+                }
                 if kind == "js" {
                     SAID.set(Some(js(&text).map_err(wasmtime::Error::msg)?));
                     return Ok(());
@@ -152,7 +158,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     // requests): held as `ayu.js` holds it. Nothing held means `browser.fetch`
     // was called outside an event of a page, which stops the program.
     linker
-        .func_wrap(m, "park", |p: i32| PARKED.set(p))
+        .func_wrap(m, "park", |p: i32| BEFORE.set(PARKED.replace(p)))
         .map_err(e)?;
     linker
         .func_wrap(m, "unpark", || -> wasmtime::Result<i32> {
@@ -297,4 +303,6 @@ thread_local! {
     static JOBS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static SAID: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     static PARKED: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    /// What was held before that.
+    static BEFORE: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
 }

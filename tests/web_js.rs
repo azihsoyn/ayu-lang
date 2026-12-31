@@ -8,6 +8,7 @@ use common::*;
 const PINS: &str = include_str!("data/js/vendor/pins.js");
 
 const APP: &str = include_str!("data/js/app.ayu");
+const KEPT: &str = include_str!("data/js/kept.ayu");
 const NUMBERS: &str = include_str!("data/js/numbers.ayu");
 
 fn project(name: &str, app: &str) -> std::path::PathBuf {
@@ -360,4 +361,124 @@ say("goes on");
             "goes on: - 1",
         ],
     );
+}
+
+/// React's ref whose parts have to be kept in step by hand: what `ayu:mount`
+/// gives is of a type of the program's own, and `ayu:update` gives the next.
+#[test]
+fn what_is_kept_is_a_value_of_the_program_s_own_type() {
+    app_says(
+        KEPT,
+        "kept",
+        r#"
+log();
+click("n");
+await wait(5);
+log();
+click("more");
+await wait(5);
+log();
+click("same");
+await wait(5);
+log();
+click("open");
+await wait(5);
+log();
+console.log(failures.join());
+"#,
+        &[
+            "new DIV {}",
+            "",
+            "remove a; remove b; moveTo \"a\"",
+            "remove a; remove b; remove p2; moveTo \"a\"",
+            "remove p2; remove b; remove a; close 2; remove",
+            "",
+        ],
+    );
+}
+
+/// A leak: each update makes values and lets the last ones go, and the page
+/// still has them all. And the other way: a value that a function has, let go
+/// of with the update that made it, so that the function finds another.
+#[test]
+fn values_that_nothing_keeps_are_let_go_of() {
+    app_says(
+        KEPT,
+        "leak",
+        r#"
+import v8 from "node:v8";
+import vm from "node:vm";
+v8.setFlagsFromString("--expose-gc");
+const gc = vm.runInNewContext("gc");
+const settled = async () => { for (let i = 0; i < 4; i++) { gc(); await wait(5); } };
+for (let i = 0; i < 100; i++) { click("same"); await wait(0); }
+await settled();
+console.log(pins.left());
+pins.Pin.last(1);
+await wait(5);
+say("pressed");
+click("open");
+pins.Pin.last = null;
+await settled();
+console.log(pins.left(), failures.join());
+"#,
+        &["2", "pressed: b 1", "0 "],
+    );
+}
+
+/// An error half way through an update: what was kept before it is what is
+/// undone, not what the update would have made of `undefined`.
+#[test]
+fn an_update_that_fails_keeps_what_there_was() {
+    app_says(
+        KEPT,
+        "kept-error",
+        r#"
+log();
+click("more");
+await wait(5);
+log();
+click("bad");
+await wait(5);
+log();
+console.log(failures.length);
+click("open");
+await wait(5);
+log();
+console.log(failures.length);
+"#,
+        &[
+            "new DIV {}",
+            "remove a; remove b; moveTo \"a\"",
+            "remove a; remove b; remove p2",
+            "1",
+            "remove a; remove b; remove p2; close 1; remove",
+            "1",
+        ],
+    );
+}
+
+#[test]
+fn functions_that_do_not_agree_on_what_is_kept_are_an_error() {
+    let dir = project("agree", KEPT);
+    let app = dir.join("app.ayu");
+    let cases = [
+        (
+            "fn close(self, drawn: Drawn) with Dom",
+            "fn close(self, drawn: js.Value) with Dom",
+            "14:65: type mismatch: expected Option[fn(Board, Drawn) with Dom], found Option[fn(Board, std/js.Value) with Dom]",
+        ),
+        (
+            "fn change(self, drawn: Drawn) -> Drawn with Dom {",
+            "fn change(self, drawn: Drawn) -> Int with Dom {\n    return 1",
+            "14:43: type mismatch: expected Option[fn(Board, Drawn) -> Drawn with Dom], found Option[fn(Board, Drawn) -> Int with Dom]",
+        ),
+    ];
+    for (from, to, says) in cases {
+        assert!(KEPT.contains(from));
+        std::fs::write(&app, KEPT.replacen(from, to, 1)).unwrap();
+        let (ok, out, err) = ayu_cli(&["check", app.to_str().unwrap()]);
+        assert!(!ok && err.contains(says), "wanted {says:?}:\n{out}{err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

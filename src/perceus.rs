@@ -30,7 +30,8 @@ use crate::typeck::StrOp;
 
 use crate::codegen::{managed, owners};
 use crate::typeck::{
-    ArrayOp, BenchOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
+    AdtDef, AdtKind, ArrayOp, BenchOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child,
+    for_each_child_ref,
 };
 use crate::types::{Ty, TyKind, Types};
 
@@ -275,6 +276,9 @@ pub fn optimize(prog: &mut TProgram) {
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
             read_fields(c);
         }
+    }
+    capture_fields(prog);
+    for f in &mut prog.funcs {
         let first = f.params.len() as u32;
         let locals = &mut f.locals;
         let mut new_local = |ty| {
@@ -372,6 +376,276 @@ pub fn optimize(prog: &mut TProgram) {
         f.locals
             .extend(std::iter::repeat_n(crate::types::Types::BOOL, added));
     }
+}
+
+/// Has a closure capture the fields it reads of a variable, where it reads
+/// nothing else of it: `fn(x) { x + b.k }` takes `b.k` with it, not `b`.
+/// Holding all of `b` would keep its other fields shared for as long as the
+/// closure lives, so the function that made it would copy them where it
+/// changes them (`b.xs.set(i, x)`).
+///
+/// The variables a closure captures are set before it is made and no value
+/// changes, so reading the field earlier gives the same. A variable read
+/// through many fields stays as it is: each would be a slot, and a reference
+/// to count where it holds one.
+fn capture_fields(prog: &mut TProgram) {
+    // How many expressions make each closure: one, unless it was copied.
+    let mut made = vec![0u32; prog.funcs.len()];
+    for f in &prog.funcs {
+        for e in contracts_and_body(f) {
+            each(e, &mut |e| {
+                if let TExprKind::MakeClosure { func, .. } = &e.kind {
+                    made[*func] += 1;
+                }
+            });
+        }
+    }
+    // What each closure captures now, until the expression that makes it is
+    // found. A closure's own closures come before it, so that what it holds
+    // for them is already read by field when it is looked at.
+    let mut now: HashMap<usize, Vec<Captured>> = HashMap::new();
+    for i in 0..prog.funcs.len() {
+        if !prog.funcs[i].closure || made[i] != 1 {
+            continue;
+        }
+        recapture(&mut prog.funcs[i].body, &mut now);
+        if let Some(fields) = fields_captured(&prog.types, &prog.adts, &mut prog.funcs[i]) {
+            now.insert(i, fields);
+        }
+    }
+    for f in &mut prog.funcs {
+        if now.is_empty() {
+            break;
+        }
+        recapture(&mut f.body, &mut now);
+        for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
+            recapture(c, &mut now);
+        }
+    }
+}
+
+/// A path of fields: the offset of each, and its type.
+type Fields = Vec<(u32, Ty)>;
+
+/// What a closure captures: the place, among those it captured before, of a
+/// variable, and the fields that lead from it to the value.
+type Captured = (usize, Fields);
+
+/// The most fields of one variable that a closure captures in its place.
+const FIELDS_CAPTURED: usize = 4;
+
+/// The most of those that hold a reference to count.
+const COUNTED_CAPTURED: usize = 2;
+
+/// Has each closure made in `e` that is in `now` capture what that says.
+fn recapture(e: &mut TExpr, now: &mut HashMap<usize, Vec<Captured>>) {
+    if let TExprKind::MakeClosure { func, captures, .. } = &mut e.kind
+        && let Some(fields) = now.remove(func)
+    {
+        *captures = fields
+            .into_iter()
+            .map(|(k, path)| read_path(captures[k].clone(), &path))
+            .collect();
+    }
+    for_each_child(e, &mut |c| recapture(c, now));
+}
+
+/// `e.f.g`, for the path `f`, `g`.
+fn read_path(e: TExpr, path: &[(u32, Ty)]) -> TExpr {
+    let span = e.span;
+    path.iter().fold(e, |obj, (offset, ty)| TExpr {
+        kind: TExprKind::Load {
+            obj: Box::new(obj),
+            offset: *offset,
+            take: false,
+        },
+        ty: *ty,
+        span,
+    })
+}
+
+/// The variable `e` is, or is a field of, or a field of one, and the way to
+/// it. Only a struct's or a tuple's field counts: it is there whatever the
+/// value is.
+fn variable_read(types: &Types, adts: &[AdtDef], e: &TExpr) -> Option<(u32, Fields)> {
+    match &e.kind {
+        TExprKind::Local(i) => Some((*i, Vec::new())),
+        TExprKind::Load {
+            obj,
+            offset,
+            take: false,
+        } => {
+            let TyKind::Adt(a, _) = types.kind(obj.ty) else {
+                return None;
+            };
+            if !matches!(adts[*a].kind, AdtKind::Struct { .. }) {
+                return None;
+            }
+            let (i, mut path) = variable_read(types, adts, obj)?;
+            path.push((*offset, e.ty));
+            Some((i, path))
+        }
+        _ => None,
+    }
+}
+
+/// Has the closure `f` read fields where it captured the variables they are
+/// of, and gives what it captures then; `None` if nothing changes.
+fn fields_captured(
+    types: &Types,
+    adts: &[AdtDef],
+    f: &mut crate::typeck::TFunc,
+) -> Option<Vec<Captured>> {
+    // What it captured is copied into variables first (`make_closure` in
+    // src/typeck.rs).
+    let TExprKind::Block(stmts, Some(body)) = &mut f.body.kind else {
+        return None;
+    };
+    let mut held = Vec::new();
+    for (k, st) in stmts.iter().enumerate() {
+        match &st.kind {
+            TExprKind::SetLocal(l, v)
+                if matches!(&v.kind, TExprKind::Load { obj, offset, .. }
+                    if matches!(obj.kind, TExprKind::Local(0))
+                        && *offset == crate::typeck::CLOSURE_ENV + crate::typeck::SLOT * k as u32) =>
+            {
+                held.push(*l);
+            }
+            _ => return None,
+        }
+    }
+    // The paths each is read by; `None` once it is used in another way.
+    let mut read: HashMap<u32, Option<Vec<Fields>>> =
+        held.iter().map(|l| (*l, Some(Vec::new()))).collect();
+    paths_read(types, adts, body, &mut read);
+    let mut captured: Vec<Captured> = Vec::new();
+    // For each variable read by field: the variables that hold those.
+    let mut instead: HashMap<u32, Vec<(Fields, u32)>> = HashMap::new();
+    let mut into = Vec::new();
+    for (k, l) in held.iter().enumerate() {
+        // (A field of a field that is captured is read out of that.)
+        let mut paths: Vec<Fields> = Vec::new();
+        for p in read.remove(l).flatten().unwrap_or_default() {
+            if !paths.iter().any(|q| leads(q, &p)) {
+                paths.retain(|q| !leads(&p, q));
+                paths.push(p);
+            }
+        }
+        let counted = |p: &Fields| p.last().is_some_and(|(_, t)| managed(types, *t));
+        if paths.is_empty()
+            || paths.len() > FIELDS_CAPTURED
+            || paths.iter().filter(|p| counted(p)).count() > COUNTED_CAPTURED
+        {
+            captured.push((k, Vec::new()));
+            into.push(*l);
+            continue;
+        }
+        for (n, p) in paths.into_iter().enumerate() {
+            let ty = p.last().expect("a field").1;
+            // The first is held where the variable was, no longer by its
+            // name.
+            let to = if n == 0 {
+                f.locals[*l as usize - f.params.len()] = ty;
+                if let Some(name) = f.local_names.get_mut(*l as usize) {
+                    name.0 = None;
+                }
+                *l
+            } else {
+                f.locals.push(ty);
+                (f.params.len() + f.locals.len()) as u32 - 1
+            };
+            instead.entry(*l).or_default().push((p.clone(), to));
+            captured.push((k, p));
+            into.push(to);
+        }
+    }
+    if instead.is_empty() {
+        return None;
+    }
+    read_instead(types, adts, body, &instead);
+    let env = match &stmts[0].kind {
+        TExprKind::SetLocal(_, v) => match &v.kind {
+            TExprKind::Load { obj, .. } => (**obj).clone(),
+            _ => unreachable!("it was read out of the closure"),
+        },
+        _ => unreachable!("it was read out of the closure"),
+    };
+    let local_ty = |l: u32| f.locals[l as usize - f.params.len()];
+    *stmts = into
+        .iter()
+        .enumerate()
+        .map(|(k, l)| TExpr {
+            kind: TExprKind::SetLocal(
+                *l,
+                Box::new(read_path(
+                    env.clone(),
+                    &[(
+                        crate::typeck::CLOSURE_ENV + crate::typeck::SLOT * k as u32,
+                        local_ty(*l),
+                    )],
+                )),
+            ),
+            ty: Types::UNIT,
+            span: env.span,
+        })
+        .collect();
+    Some(captured)
+}
+
+/// Whether the path `p` is `q` or leads on from it.
+fn leads(q: &[(u32, Ty)], p: &[(u32, Ty)]) -> bool {
+    q.len() <= p.len() && q.iter().zip(p).all(|(a, b)| a.0 == b.0)
+}
+
+/// Adds to `read` the paths by which `e` reads the variables in it.
+fn paths_read(
+    types: &Types,
+    adts: &[AdtDef],
+    e: &TExpr,
+    read: &mut HashMap<u32, Option<Vec<Fields>>>,
+) {
+    if let Some((l, path)) = variable_read(types, adts, e) {
+        if let Some(paths) = read.get_mut(&l) {
+            if path.is_empty() {
+                *paths = None;
+            } else if let Some(paths) = paths {
+                paths.push(path);
+            }
+        }
+        return;
+    }
+    if let TExprKind::Move(l) | TExprKind::SetLocal(l, _) | TExprKind::ForChan { var: l, .. } =
+        &e.kind
+        && let Some(paths) = read.get_mut(l)
+    {
+        *paths = None;
+    }
+    for_each_child_ref(e, &mut |c| paths_read(types, adts, c, read));
+}
+
+/// Has `e` read the fields in `instead` from the variables that hold them.
+fn read_instead(
+    types: &Types,
+    adts: &[AdtDef],
+    e: &mut TExpr,
+    instead: &HashMap<u32, Vec<(Fields, u32)>>,
+) {
+    if let Some((l, path)) = variable_read(types, adts, e) {
+        if let Some(held) = instead.get(&l) {
+            let (p, to) = held
+                .iter()
+                .find(|(p, _)| leads(p, &path))
+                .expect("every path it is read by is captured");
+            let at = TExpr {
+                kind: TExprKind::Local(*to),
+                ty: p.last().expect("a field").1,
+                span: e.span,
+            };
+            *e = read_path(at, &path[p.len()..]);
+        }
+        return;
+    }
+    for_each_child(e, &mut |c| read_instead(types, adts, c, instead));
 }
 
 /// Decides which locals are borrowed, and makes every call that passes a

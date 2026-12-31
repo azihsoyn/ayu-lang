@@ -4528,7 +4528,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     borrowed too, under the rule for borrowed variables above, so a call that only
     looks at what was captured counts none of it (`std/http`'s handler captures the
     route tree and five values more; `routes` in `bench/` took 7.5 ms for 7.9, and
-    `topk` 17.5 for 18.1: `tests/closure_captures_borrowed.rs`). A call through a variable (`f(x)`, in a loop
+    `topk` 17.5 for 18.1: `tests/closure_captures_borrowed.rs`). Where
+    the body only reads fields of a variable, the closure captures those fields and not
+    the variable, so its other fields are not shared by it
+    (`tests/closure_captures_fields.rs`). A call through a variable (`f(x)`, in a loop
     of `map`) adds no reference, as the variable holds the closure until the call
     returns: its reads in the arguments are then not moves (`f(f(x))`), and if an
     argument assigns it, the call takes a reference of its own. A closure that is not

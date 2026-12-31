@@ -81,14 +81,21 @@ fn counted_without_words(c: Counts, chunk: Bytes) -> Counts {
   Counts { lines: lines, words: c.words, bytes: c.bytes + n, chars: chars, in_word: false }
 }
 
+// The newlines alone, eight bytes at a time (`Bytes.count`): for `-l`, with
+// `-c` or without.
+fn counted_lines(c: Counts, chunk: Bytes) -> Counts =
+  Counts { lines: c.lines + chunk.count(10), words: c.words, bytes: c.bytes + chunk.len(), chars: c.chars, in_word: false }
+
 // The counts of the file at `path`. Its bytes alone are its size, which
 // reads none of it.
 fn of_file(w: Wc, path: String) -> Result[Counts, String] with Fs {
   let all = !w.lines && !w.words && !w.bytes && !w.chars
   if w.words || all {
     fold_chunks(path, none(), fn(c: Counts, chunk: Bytes) -> Step[Counts] { Continue(counted(c, chunk)) })
-  } else if w.lines || w.chars {
+  } else if w.chars {
     fold_chunks(path, none(), fn(c: Counts, chunk: Bytes) -> Step[Counts] { Continue(counted_without_words(c, chunk)) })
+  } else if w.lines {
+    fold_chunks(path, none(), fn(c: Counts, chunk: Bytes) -> Step[Counts] { Continue(counted_lines(c, chunk)) })
   } else {
     let (size, _) = file_size(path)?
     Ok(Counts { lines: 0, words: 0, bytes: size, chars: 0, in_word: false })
@@ -218,6 +225,23 @@ test "without the words, the other counts are the same" {
   let a = counted(none(), text)
   let b = counted_without_words(none(), text)
   assert_eq((b.lines, b.bytes, b.chars), (a.lines, a.bytes, a.chars))
+}
+
+test "the lines alone are the same, in chunks of any length" {
+  // Lengths around eight bytes, which `Bytes.count` reads at a time, with
+  // the newline at each place of them.
+  let text = "a\nbb\n\nccc鮎\ndddddddd\n\n\neeeeeeeeeeeeeeeee\nlast".to_bytes()
+  var from = 0
+  while from < text.len() {
+    var to = from
+    while to <= text.len() {
+      let part = text.subbytes(from, to)
+      let c = counted_lines(none(), part)
+      assert_eq((c.lines, c.bytes), (counted(none(), part).lines, part.len()))
+      to = to + 1
+    }
+    from = from + 1
+  }
 }
 
 test "the counts asked for, in wc's order" {

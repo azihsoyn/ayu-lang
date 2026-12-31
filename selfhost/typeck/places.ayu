@@ -1,0 +1,117 @@
+// Parts of a value: `xs[i]`, and what `xs[i] = v` and `p.x = v` give the
+// variable they start with (`puts_a_part`, `part_put`, `element` and
+// `field_put` of src/typeck.rs).
+
+import "parser"
+
+// Whether `value` is what an assignment to a part of a variable gives it:
+// `xs.?set(i, v)`, `p.?put_f(v)`.
+fn puts_a_part(value: parser.Expr) -> Bool = match value.kind {
+  parser.EMethod(_, name, _) => name == "?set" || name.starts_with("?put_"),
+  _ => false,
+}
+
+// The value of `xs[i] = e` or `p.x = e`, whose `e` may not ask the server:
+// its answer comes when the variable is no more.
+fn part_put(fx: Fx, st: St, value: parser.Expr) -> Result[(St, TExpr), Stop] {
+  if !may_probe(st) {
+    return expr(fx, st, value)
+  }
+  let (after, put, used) = probing(st, depth(st), fn(began: St) -> Result[(St, TExpr), Stop] { expr(fx, began, value) })?
+  if used {
+    let field = match value.kind {
+      parser.EMethod(_, name, _) if name.starts_with("?put_") => name.substring("?put_".len(), name.len()),
+      _ => "f",
+    }
+    return wrong(value.span, "what is assigned to a part of a variable cannot call what needs `Dom`, which may ask the server; write `x.with(${field}: ...)` of a `let x`, whose type `derives With`: the answer comes back to the field")
+  }
+  Ok((after, put))
+}
+
+// `xs[i]`, and the value of `xs[i] = v`: `at` and `set` of a type that has
+// elements by number.
+fn element_at(fx: Fx, st: St, obj: parser.Expr, put: Bool, args: List[parser.Expr], s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (valued, on) = expr(fx, st, obj)?
+  let after = decided(valued, on.ty)
+  let have = settled(after.vars, on.ty)
+  let head = match have {
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
+    TyAdt(a, _) => fx.g.adts.at(a).name,
+    _ => "",
+  }
+  if head == "Slice" && put {
+    return wrong(s, "a Slice is read only, so its elements are not assigned; `to_array()` gives an Array of them")
+  }
+  if head == "Map" {
+    return wrong(s, "a Map has no `[]`: `m.get(k)` reads a key, which may not be there, and `m = m.insert(k, v)` sets one")
+  }
+  if head != "Array" && head != "Bytes" && head != "Slice" {
+    return wrong(s, "type ${ty_named(fx, have)} has no `[]`: it is of an Array, a Slice and Bytes")
+  }
+  method_of_value(fx, after, on, if put { "set" } else { "at" }, args, s)
+}
+
+// The value of `p.f = v`: the struct with that field changed, its `where`
+// checked.
+fn field_put(fx: Fx, st: St, obj: parser.Expr, name: String, value: parser.Expr, s: parser.Span) -> Result[(St, TExpr), Stop] {
+  let (valued, of) = expr(fx, st, obj)?
+  let have = settled(valued.vars, of.ty)
+  let shown = ty_named(fx, have)
+  let (adt, targs) = match have {
+    TyAdt(a, xs) => (a, xs),
+    TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, valued, have)}; add a type annotation"),
+    _ => return wrong(s, "type ${shown} has no fields to assign"),
+  }
+  let def = fx.g.adts.at(adt)
+  let facts = facts_of(fx, def.name)
+  let fields = match def.kind {
+    KStruct(fs) if !is_tuple(def.name) && !facts.newtype_of => fs,
+    _ => return wrong(s, "only a struct's fields are assigned, and '${shown}' is not a struct with named fields; assign a new value"),
+  }
+  let at = match find_field(fields, name, 0) {
+    Some((i, _)) => i,
+    None => return wrong(s, "struct '${shown}' has no field '${name}'"),
+  }
+  match foreign_insides(fx, def.name) {
+    Some(ins) => {
+      let why = if ins.opaque { "it is opaque" } else { "its field '${private_field(ins)}' is private" }
+      return wrong(s, "a field of '${shown}' cannot be assigned outside its package ${debug_text(ins.package)}: ${why}; use a function of the package that gives a changed one")
+    },
+    None => {},
+  }
+  // Read again for each field: a variable, or one made for it.
+  let (kept, from, stmts) = match of.kind {
+    XLocal(l) => (valued, l, Nil),
+    _ => {
+      let (made, l) = new_local(valued, have)
+      (made, l, Cons(TExpr { kind: XSet(l, of), ty: TyUnit, span: s }, Nil))
+    },
+  }
+  let fixed = freeze_last(kept, targs)
+  let known = targs.map(fn(a: Ty) -> Ty { settled(fixed.vars, a) })
+  var now = fixed
+  var values: Array[TExpr] = []
+  var i = 0
+  for f in fields {
+    let ty = subst(f.1, known)
+    if i == at {
+      let (after, v) = expr(fx, now, value)?
+      let (tried, fits) = sub_type(after.vars, v.ty, ty)
+      now = if fits { with_vars(after, tried) } else { expect(fx, after, ty, v, value.span)? }
+      values = values.push(v)
+    } else {
+      values = values.push(TExpr { kind: XLoad(TExpr { kind: XLocal(from), ty: have, span: s }, i), ty: ty, span: s })
+    }
+    i = i + 1
+  }
+  let (done, new) = if facts.checked {
+    checked_struct(fx, now, def.name, have, values.to_list(), s)?
+  } else {
+    let (made, tmp) = new_local(now, have)
+    (made, TExpr { kind: XAlloc(tmp, values.to_list()), ty: have, span: s })
+  }
+  if stmts.is_empty() {
+    return Ok((done, new))
+  }
+  Ok((done, TExpr { kind: XBlock(stmts, Some(new)), ty: have, span: s }))
+}

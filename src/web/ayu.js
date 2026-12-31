@@ -467,8 +467,11 @@ export async function start(source, mount, options = {}) {
   // What std/js holds of JavaScript's for an element (`ayu:mount`), by number:
   // its values, and the app's functions JavaScript may call.
   let held = null;
+  // A function that JavaScript let go of is let go of here too.
+  const finals = typeof FinalizationRegistry === "function" && new FinalizationRegistry(([it, n]) => it.forget(n));
   const mounted = (node, said) => {
-    const it = { values: [undefined, node], functions: [], undo: 0, gone: false, called: null };
+    const it = { values: new Map([[1, node]]), next: 2, owned: new Map(), functions: [], given: [], kept: 0, undo: 0, gone: false, called: null };
+    it.hold = (x) => (it.values.set(it.next, x), it.next++);
     // `said` runs the app, whose calls of std/js are about `it`.
     it.say = (text) => {
       if (it.gone) return;
@@ -479,15 +482,29 @@ export async function start(source, mount, options = {}) {
         held = null;
       }
     };
-    // What a mount or an update makes on the way is let go of after it, but
-    // for a mount's, which what it gives may be of.
+    // A value is let go of once only the page has its number: what a function
+    // made on the way, and what the one after it no longer keeps.
+    it.sweep = () => queueMicrotask(() => {
+      const alone = [];
+      for (const [n, p] of it.owned) {
+        if (view.holders(p) !== 1) continue;
+        alone.push(p);
+        it.owned.delete(n);
+        it.values.delete(n);
+      }
+      if (!alone.length || handle === null) return;
+      view.alone = alone;
+      view.dispatch(-13, String(alone.length));
+    });
     const run = (what) => queueMicrotask(() => {
       if (it.gone || it.broken) return;
-      const from = it.values.length;
-      it.say(`${what}\n${it.made ?? 0}`);
-      it.values.length = from;
+      it.say(what);
+      it.sweep();
     });
-    queueMicrotask(() => it.say("mount\n1"));
+    queueMicrotask(() => {
+      it.say("mount\n1");
+      it.sweep();
+    });
     // What the functions of `node` read has changed, from `was` to `now`:
     // whether that is seen to without making it again.
     it.again = (was, now) => {
@@ -510,40 +527,51 @@ export async function start(source, mount, options = {}) {
       }
     };
     it.drop = (p) => queueMicrotask(() => drop(p, -12));
+    it.forget = (n) => {
+      if (--it.given[n] || it.gone) return;
+      drop(it.functions[n], -12);
+      it.functions[n] = 0;
+      it.sweep();
+    };
     it.stop = () => {
       queueMicrotask(() => {
         if (it.gone) return;
         // (After an error, what there is to undo is what it made, if it did.)
         it.undoing = true;
-        drop(it.undo, it.broken && it.values[it.made] == null ? -12 : -11);
+        const made = [...it.owned].some(([n, p]) => view.holders(p) > 1 && it.values.get(n) != null);
+        drop(it.undo, it.broken && !made ? -12 : -11);
         it.gone = true;
-        for (const p of it.functions) drop(p, -12);
+        for (const p of [it.kept, ...it.functions]) drop(p, -12);
+        it.sweep();
       });
     };
     return it;
   };
-  const hold = (x) => String(held.values.push(x) - 1);
+  const hold = (x) => String(held.hold(x));
+  view.own = (n, p) => held.owned.set(n, p);
   // An `Arg` of std/js.
   const given = (a) => {
-    if ("$js" in a) return held.values[a.$js];
+    if ("$js" in a) return held.values.get(a.$js);
     if ("$data" in a) return a.$data;
     if ("$array" in a) return a.$array.map(given);
     if ("$object" in a) return Object.fromEntries(a.$object.map(([k, v]) => [k, given(v)]));
     const it = held;
     const n = a.$function;
     // (Not in the middle of what the app does: once that is over.)
-    return (...args) => {
+    const f = (...args) => {
       const call = () => {
         if (it.gone || it.broken) return;
-        const from = it.values.length;
-        const ids = args.map((x) => it.values.push(x) - 1);
+        const ids = args.map(it.hold);
         it.called = n;
         it.say(`call\n${ids.join(" ")}`);
-        it.values.length = from;
+        it.sweep();
       };
       if (held || handle === null) queueMicrotask(call);
       else call();
     };
+    it.given[n] = (it.given[n] ?? 0) + 1;
+    if (finals) finals.register(f, [it, n]);
+    return f;
   };
   // An error of JavaScript's ends what `held` does with it, not the app: it is
   // said once, and from then on each value asked for is `undefined`, but for
@@ -576,24 +604,28 @@ export async function start(source, mount, options = {}) {
     if (op === "of") return hold(given(id));
     if (op === "bytes") return hold(id);
     if (op === "floats") return hold(Array.from(new Float64Array(id.buffer)));
-    if (op === "get") return hold(held.values[id]?.[rest[0]]);
+    if (op === "get") return hold(held.values.get(id)?.[rest[0]]);
     // (Said by the name the program has: this code's own says nothing.)
     const callable = (f, name) => {
       if (typeof f !== "function") throw new TypeError(`${name} is not a function of the JavaScript value it is called on`);
       return f;
     };
     if (op === "call") {
-      const on = held.values[id];
+      const on = held.values.get(id);
       return hold(callable(on?.[rest[0]], rest[0]).apply(on, given(rest[1])));
     }
-    if (op === "new") return hold(new (callable(held.values[id], "new"))(...given(rest[0])));
-    const v = held.values[id];
+    if (op === "new") return hold(new (callable(held.values.get(id), "new"))(...given(rest[0])));
+    const v = held.values.get(id);
     if (op === "int") return Number.isSafeInteger(v) ? `=${v}` : "";
     if (op === "float") return Number.isFinite(v) ? `=${v}` : "";
     if (op === "bool") return typeof v === "boolean" ? `=${v}` : "";
     if (op === "text") return typeof v === "string" ? `=${v}` : "";
     if (op === "function") return String(held.functions.push(parked) - 1);
-    if (op === "made") held.made = id;
+    if (op === "made") held.kept = parked;
+    if (op === "kept") {
+      view.park(held.kept);
+      held.kept = 0;
+    }
     if (op === "undo") {
       if (held.undo) held.drop(held.undo);
       held.undo = parked;
@@ -967,6 +999,7 @@ export function hostImports(print = console.log, view = null, eprint = console.e
   let stack = [{ children: [] }];
   // What `dom_park` holds (see `park`).
   let parked = 0;
+  let before = 0;
   // ayu:jobs {
   let jobsMade = 0;
   // ayu:jobs }
@@ -1066,11 +1099,13 @@ export function hostImports(print = console.log, view = null, eprint = console.e
       // What std/browser holds while an event runs (`dom_park`): a value of
       // its own, as a pointer, with a reference that `unpark` gives back.
       park: (p) => {
+        before = parked;
         parked = p;
       },
       // Nothing held: `browser.fetch` was called by neither an event nor
       // `opened` of an app made with `browser.page_app`.
       unpark: () => {
+        if (view?.alone?.length) return view.alone.pop();
         if (parked === 0) throw new Error("browser.fetch is called by an event, or by `opened`, of an app made with browser.page_app");
         const p = parked;
         parked = 0;
@@ -1142,7 +1177,14 @@ export function hostImports(print = console.log, view = null, eprint = console.e
         if (what === "js") {
           const [op, ...args] = JSON.parse(str(text));
           if (view) view.value = view.js(op, args, parked);
-          if (op === "function" || op === "undo" || op === "keep") parked = 0;
+          if (op === "function" || op === "undo" || op === "keep" || op === "made") parked = 0;
+          return;
+        }
+        // The text of a value's number, which `park` holds until the program
+        // has it no more. (What was held before it is as it was.)
+        if (what === "own") {
+          view?.own(Number(str(text)), parked);
+          parked = before;
           return;
         }
         // ayu:full }
@@ -1288,7 +1330,11 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     },
   };
   // ayu:full {
-  if (view) view.park = imports["ayu:dom"].park;
+  if (view) {
+    view.park = imports["ayu:dom"].park;
+    // How many hold what is at `p` in the program's memory (its header).
+    view.holders = (p) => new DataView(host.memory.buffer).getInt32(p - 4, true);
+  }
   // ayu:full }
   // ayu:jobs {
   if (view) view.host = host;

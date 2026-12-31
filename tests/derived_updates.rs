@@ -1125,7 +1125,7 @@ fn a_filter_a_for_goes_through_is_followed_by_place() {
 /// (per group, and in all) is read as `sum_by` and a fold that adds, and
 /// one that pushes the first k of a sorted list as `sort_by(c).take(k)`, so
 /// they follow the rows; a loop that keeps a largest is not, and the build
-/// says why.
+/// says why. (`count[k] += 1` is read as `count = count.set(k, count.at(k) + 1)`.)
 #[test]
 fn loops_of_the_programs_functions_are_read_as_operators() {
     let fns = r#"fn totals(rows: Array[Row]) -> Array[Total] {
@@ -1133,7 +1133,7 @@ fn loops_of_the_programs_functions_are_read_as_operators() {
   var sum: Array[Int] = Array.filled(10, 0)
   var all = 0
   for r in rows {
-    count = count.set(r.cat, count.at(r.cat) + 1)
+    count[r.cat] += 1
     sum = sum.set(r.cat, sum.at(r.cat) + r.value)
     all = all + r.value
   }

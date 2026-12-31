@@ -1,0 +1,112 @@
+// `xs[i]`, `xs[i] = v` and `p.x = v`, wherever a place may be
+// (tests/assign_places.rs).
+
+struct Order {
+  id: Int
+  tags: Array[Int]
+}
+
+struct Model {
+  orders: Array[Order]
+  ships: Int
+  name: String
+}
+
+struct Span {
+  from: Int
+  to: Int
+} where from <= to
+
+struct Pair[A, B] {
+  a: A
+  b: B
+}
+
+fn model() -> Model = Model {
+  orders: [Order { id: 1, tags: [1, 2, 3] }, Order { id: 2, tags: [4, 5, 6] }]
+  ships: 0
+  name: "m"
+}
+
+pub fn reading(i: Int) -> Int {
+  let xs = [10, 20, 30]
+  let grid = [[1, 2], [3, 4]]
+  let b = "abc".to_bytes()
+  xs[i] + grid[1][i] + xs.slice(1, 3)[i] + b[i] + [7, 8][i] + model().orders[i].tags[i + 1]
+}
+
+pub fn element(i: Int) -> Int {
+  var xs = [1, 2, 3]
+  let before = xs
+  xs[i] = 10
+  xs[i] += 5
+  xs[2] *= 2
+  xs[0] * 100 + xs[1] * 10 + xs[2] + before[i]
+}
+
+pub fn field(n: Int) -> Int {
+  var m = model()
+  let before = m
+  m.ships = n
+  m.ships += 1
+  m.name += "x"
+  m.ships * 100 + m.name.len() * 10 + before.ships + before.name.len()
+}
+
+pub fn nested(i: Int) -> Int {
+  var m = model()
+  let before = m
+  m.orders[i].id = 7
+  m.orders[i].tags[2] += 10
+  m.orders[i].tags[0] = m.orders[1 - i].tags[0]
+  m.orders[i].id * 10000 + m.orders[i].tags[2] * 100 + m.orders[i].tags[0] * 10 + before.orders[i].tags[2]
+}
+
+// The indexes are worked out once, from left to right.
+pub fn once(n: Int) -> Int with Stdio {
+  let next = fn(i: Int) -> Int {
+    print("index ${i}")
+    i
+  }
+  var grid = [[1, 2], [3, 4]]
+  grid[next(n)][next(1 - n)] += {
+    print("value")
+    5
+  }
+  grid[0][1] * 10 + grid[1][0]
+}
+
+// The right side may assign another variable, an index too.
+pub fn moving(n: Int) -> Int {
+  var i = n
+  var xs = [1, 2, 3]
+  xs[i] = {
+    i += 1
+    i * 10
+  }
+  xs[n] + i
+}
+
+pub fn arms(n: Int) -> Int {
+  var counts = [0, 0]
+  for x in 0..n {
+    match x % 2 {
+      0 => counts[0] += x,
+      _ => counts[1] += 1,
+    }
+  }
+  counts[0] * 10 + counts[1]
+}
+
+pub fn checked(n: Int) -> Int {
+  var s = Span { from: 0, to: 10 }
+  s.from = n
+  s.to - s.from
+}
+
+pub fn generic(n: Int) -> Int {
+  var p = Pair { a: [n], b: None }
+  p.b = Some("ab")
+  p.a[0] += 1
+  p.a[0] + p.b.map(fn(s: String) -> Int { s.len() }).unwrap_or(0)
+}

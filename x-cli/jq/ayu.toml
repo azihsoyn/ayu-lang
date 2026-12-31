@@ -4,5 +4,9 @@ name = "jq"
 version = "0.1.0"
 ayu = "0.1"
 
+# `json.Doc`: values are read where the text is, without a tree of them.
+[experimental]
+features = ["json_doc"]
+
 [standards]
 otel = "1.45"

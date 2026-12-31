@@ -1878,8 +1878,24 @@ expression.
 - **`x += v` is `x = x + v`**, and so are `-=`, `*=`, `/=` and `%=`: the same operator,
   with the same checks and the same traits, on a `var` (`tests/op_assign.rs`). `v` is all
   that follows, so `x *= a + b` is `x = x * (a + b)`. `x` is read before `v`, and a `v`
-  that assigns `x` itself is an error. The left side is a variable: a field (`p.x += 1`)
-  or an element is not one.
+  that assigns `x` itself is an error.
+- **`xs[i]` is `xs.at(i)`**, of an `Array`, a `Slice` and `Bytes`, with the same check that
+  `i` is in range. The `[` touches what it is an index of: `xs [i]` is two expressions. A
+  `Map` has no `m[k]`: a key may not be there, which `m.get(k)` says.
+- **A part of a `var` is assigned too** (`tests/assign_places.rs`): a field of a struct
+  (`p.x = v`), an element (`xs[i] = v`, which is `xs = xs.set(i, v)`), and a part of a part
+  (`m.orders[i].status = v`), with `=` or with `+=` and the others. What changes is the
+  variable the place starts with, and no other: `let q = p` before `p.x = 2` keeps its `x`.
+  `p.x = v` gives `p` a struct whose other fields are as they were, and does not need
+  `derives With`; a `where` of the struct is checked at each assignment, so two fields that
+  must change together are changed by a struct literal or `p.with(a: ..., b: ...)`.
+  - The indexes are worked out first, from left to right and each once; then what the place
+    holds is read, where it is needed (`+=`, or a part of a part); then `v`; then the
+    variable is assigned. A `v` that assigns the variable is an error.
+  - Not assigned: a part of a `let` or of a parameter, a part of a tuple or a newtype, an
+    element of a `Slice`, and a field of another package's struct that is `opaque` or has a
+    `private` field. `v` cannot call what needs `Dom`, which may ask the server (§10.4):
+    `x.with(f: ...)` is where such an answer comes back to.
 
 ```ayu
 enum Shape {
@@ -5995,12 +6011,55 @@ impl Place {
     event's does: the part's value is the one there is when it is called, not the one there
     was when it was given.
   - **`ayu:mount=${open}`** runs `open` when the element is shown; what it gives is kept
-    for the other two. **`ayu:update=${move}`** runs when a field that `move` reads, itself or
-    in the methods it calls, has changed: the compiler finds which, and there is no list to
-    write. Without one, a change of what `open` reads undoes and makes again (a chart that is
-    cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
+    for the other two. It is of any type: a `js.Value`, or one of the program's own, such as
+    a struct with the map and an array of its markers (below).
+    The three functions have to agree on it. **`ayu:update=${move}`** runs when a field that
+    `move` reads, itself or in the methods it calls, has changed: the compiler finds which,
+    and there is no list to write. What `move` gives is kept from then on; one that gives
+    nothing leaves what is kept as it is. Without an `ayu:update`, a change of what `open`
+    reads undoes and makes again (a chart that is cheap to make). **`ayu:unmount=${close}`** runs when the element goes, with the value the
     part last had on the page. What these read has to derive `Json`, by which a change is
     told. `ayu lint` finds an `ayu:mount` without an `ayu:unmount` (`no_unmount`).
+    An error of JavaScript's in `move` leaves what was kept before it, which `close` gets.
+
+```ayu
+import "std/browser"
+import "std/html"
+import "std/js"
+
+struct Drawn derives With { map: js.Value, pins: Array[js.Value] }
+
+struct Shops derives With { names: Array[String] }
+
+impl Shops {
+  fn view(self) -> html.Html[Shops] =
+    <div ayu:mount=${open} ayu:update=${change} ayu:unmount=${close}></div>
+
+  fn open(self, element: js.Value) -> Drawn with Dom {
+    let map = element.makeMap()
+    Drawn { map: map, pins: self.pins(map) }
+  }
+
+  fn change(self, drawn: Drawn) -> Drawn with Dom {
+    for pin in drawn.pins { pin.remove() }
+    drawn.with(pins: self.pins(drawn.map))
+  }
+
+  fn close(self, drawn: Drawn) with Dom {
+    drawn.map.remove()
+  }
+
+  fn pins(self, map: js.Value) -> Array[js.Value] with Dom = self.names.map(fn(name) { map.addPin(name) })
+}
+
+pub fn main() -> browser.App[Shops] with Dom =
+  browser.page_app(Shops { names: ["a", "b"] }, Shops.view, fn(s, _) { s })
+```
+
+    It is no part of the component's value: the page does not show it, and a server that
+    draws the page has none. A value of JavaScript's is held for as long as something of the
+    program has it (what is kept, or a function given to JavaScript), and no longer: the
+    pins that `change` took away are JavaScript's to free.
   - A server that draws the page, and `ayu test`, have no JavaScript: the element is drawn
     and the three do not run. A test calls a function such as `clicked` with
     `js.of({ latlng: { lat: 1.5, lng: 2.0 } })`; a call that needs a library stops it, and

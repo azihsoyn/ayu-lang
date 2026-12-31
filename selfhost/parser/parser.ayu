@@ -229,8 +229,8 @@ fn unexpected[T](c: Cx, i: Int, what: String) -> Result[T, ParseError] =
   fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}")
 
 // What was likely meant, for a mistake that other languages make natural:
-// `xs[0]`, `p.x = 2`, `0xff`, a header's clauses out of order, a struct
-// literal in the head of an `if`.
+// `if p.x = 2`, `0xff`, a header's clauses out of order, a struct literal in
+// the head of an `if`.
 fn hint(c: Cx, i: Int, what: String) -> String {
   let text = fn(back: Int) -> String {
     if i - back < 0 {
@@ -246,13 +246,8 @@ fn hint(c: Cx, i: Int, what: String) -> String {
   let touching = i > 0 && c.ts.at(i - 1).end == c.ts.at(i).start
   let prev = text(1)
   match tok(c, i) {
-    lexer.Punct("[") => if touching && (name(prev) || prev == ")" || prev == "]" || prev.ends_with("\"")) {
-      "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)"
-    } else {
-      ""
-    },
     lexer.Punct(p) if p == "=" || assign_op(c, i) != "" => if name(prev) && text(2) == "." {
-      "; a field is not assigned on its own: make a new value of the struct, with the field changed"
+      "; an assignment is a statement, not a value: it goes on a line of a block or after an arm's `=>`${if p == "=" { "; to compare, write `==`" } else { "" }}"
     } else {
       ""
     },
@@ -2471,8 +2466,160 @@ fn statement_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   }
   match (tok(c, i), assign_op(c, i + 1)) {
     (lexer.Lower(name), op) if op != "" => changed(c, i, name, op),
+    (lexer.Lower(_), _) => {
+      let (e, j) = expr(c, i, false)?
+      if !punct(c, j, "=") && assign_op(c, j) == "" {
+        return Ok((e, j))
+      }
+      match place_of(e, Nil) {
+        Some(place) => assign_place(c, i, j, place),
+        None => Ok((e, j)),
+      }
+    },
     _ => expr(c, i, false),
   }
+}
+
+// A part of a value that an assignment names: a field, or the element at an
+// index.
+enum PlaceStep {
+  PlaceField(String, Span)
+  PlaceIndex(Expr, Span)
+}
+
+struct PartOf {
+  name: String
+  span: Span
+  steps: List[PlaceStep]
+}
+
+// `m.rows[i].n`: the variable `m`, and the way from it to the part, before
+// `steps`. `None` where `e` is not a part of a variable.
+fn place_of(e: Expr, steps: List[PlaceStep]) -> Option[PartOf] = match e.kind {
+  EField(of, f) => place_of(of, Cons(PlaceField(f, e.span), steps)),
+  EMethod(of, "?at", Cons(i, Nil)) => place_of(of, Cons(PlaceIndex(i, e.span), steps)),
+  EVar(name) if !steps.is_empty() => Some(PartOf { name: name, span: e.span, steps: steps }),
+  _ => None,
+}
+
+// Whether reading the index `e` again is the same.
+fn reads_again(e: Expr) -> Bool = match e.kind {
+  EField(of, _) => reads_again(of),
+  EVar(_) => true,
+  EInt(_) => true,
+  _ => false,
+}
+
+// `p.x = expr`, `xs[i] = expr`, `m.rows[i].n += expr`, with the operator at
+// `j`: an assignment to the variable that the place starts with, of its value
+// with that part changed. The indexes are worked out first, each once, unless
+// reading them again is the same.
+fn assign_place(c: Cx, i: Int, j: Int, place: PartOf) -> Result[(Expr, Int), ParseError] {
+  let op = assign_op(c, j)
+  let at = span(c, j)
+  let (rhs, k) = expr(c, j + 1, false)?
+  let shown = c.src.substring(c.ts.at(i).start, c.ts.at(j - 1).end)
+  not_assigned_in(c, j + 1, k, place.name, "${shown} ${op}=")?
+  let plain = place.steps.all(fn(s: PlaceStep) -> Bool {
+    match s {
+      PlaceIndex(index, _) => reads_again(index),
+      PlaceField(_, _) => true,
+    }
+  })
+  var lets: Array[Stmt] = Array.new()
+  var steps: Array[PlaceStep] = Array.new()
+  for step in place.steps {
+    steps = steps.push(match step {
+      PlaceIndex(index, s) if !plain => {
+        let temp = "?i${lets.len()}"
+        lets = lets.push(SLet(LetStmt { name: temp, mutable: false, ty: None, value: index, span: index.span }))
+        PlaceIndex(Expr { kind: EVar(temp), span: index.span }, s)
+      },
+      _ => step,
+    })
+  }
+  let root = Expr { kind: EVar(place.name), span: place.span }
+  let set = Expr { kind: EAssign(place.name, changed_at(root, steps.to_list(), op, rhs, at)), span: place.span }
+  link(-1, set, Nil, at)?
+  if lets.is_empty() {
+    return Ok((set, k))
+  }
+  Ok((Expr { kind: EBlock(Block { stmts: lets.to_list(), tail: Some(set), span: place.span }), span: place.span }, k))
+}
+
+// `of` with the part at the end of `steps` changed to `rhs`, or to `op` of
+// itself and `rhs`: `m.?put_rows(m.rows.?set(i, m.rows.?at(i).?put_n(rhs)))`.
+fn changed_at(of: Expr, steps: List[PlaceStep], op: String, rhs: Expr, at: Span) -> Expr = match steps {
+  Nil => if op == "" {
+    rhs
+  } else {
+    Expr { kind: EBinary(op, of, rhs), span: at }
+  },
+  Cons(PlaceField(f, s), rest) => {
+    let part = changed_at(Expr { kind: EField(of, f), span: s }, rest, op, rhs, at)
+    Expr { kind: EMethod(of, "?put_${f}", Cons(part, Nil)), span: s }
+  },
+  Cons(PlaceIndex(index, s), rest) => {
+    let part = changed_at(Expr { kind: EMethod(of, "?at", Cons(index, Nil)), span: s }, rest, op, rhs, at)
+    Expr { kind: EMethod(of, "?set", Cons(index, Cons(part, Nil))), span: s }
+  },
+}
+
+// An error where the tokens from `from` to `to`, the right side of the
+// assignment that starts with `text`, assign `name` or a part of it, whose
+// value the assignment has read.
+fn not_assigned_in(c: Cx, from: Int, to: Int, name: String, text: String) -> Result[(), ParseError] {
+  for k in from..to {
+    let named = match tok(c, k) {
+      lexer.Lower(n) => n == name,
+      _ => false,
+    }
+    if named && !punct(c, k - 1, ".") && !kw(c, k - 1, "let") && !kw(c, k - 1, "var") {
+      let end = place_end(c, k + 1)
+      if end < to && (punct(c, end, "=") || assign_op(c, end) != "") {
+        return fail(span(c, k), "`${name}` is assigned inside `${text} ...`, which has read it already: assign it on a line of its own")
+      }
+    }
+  }
+  Ok(())
+}
+
+// Past the fields and indexes at `i`: the `.rows[i].n` of `m.rows[i].n = 1`.
+fn place_end(c: Cx, i: Int) -> Int {
+  var j = i
+  while true {
+    if punct(c, j, ".") {
+      j = j + 2
+    } else if at_index(c, j) {
+      var open = 1
+      j = j + 1
+      while open > 0 && j < c.ts.len() {
+        if punct(c, j, "[") {
+          open = open + 1
+        } else if punct(c, j, "]") {
+          open = open - 1
+        }
+        j = j + 1
+      }
+    } else {
+      break
+    }
+  }
+  j
+}
+
+// At the `[` of `xs[i]`: it touches the end of a value. `xs [i]` is two
+// expressions.
+fn at_index(c: Cx, i: Int) -> Bool {
+  if i == 0 || !punct(c, i, "[") || c.ts.at(i - 1).end != c.ts.at(i).start {
+    return false
+  }
+  let t = c.src.substring(c.ts.at(i - 1).start, c.ts.at(i - 1).end).to_bytes()
+  let last = t.at(t.len() - 1)
+  let first = t.at(0)
+  let word = (last >= 97 && last <= 122) || (last >= 48 && last <= 57) || last == 95
+  let closes = last == 41 || last == 93 || last == 63 || last == 34
+  (word || closes) && !(first >= 65 && first <= 90)
 }
 
 // The operator of `+=`, `-=`, `*=`, `/=` or `%=` at `i`, or "".
@@ -2490,16 +2637,7 @@ fn assign_op(c: Cx, i: Int) -> String = match tok(c, i) {
 // is added to would not be seen.
 fn changed(c: Cx, i: Int, name: String, op: String) -> Result[(Expr, Int), ParseError] {
   let (rhs, j) = expr(c, i + 2, false)?
-  for k in i + 2..j {
-    let named = match tok(c, k) {
-      lexer.Lower(n) => n == name,
-      _ => false,
-    }
-    let assigned = punct(c, k + 1, "=") || assign_op(c, k + 1) != ""
-    if named && assigned && !kw(c, k - 1, "let") && !kw(c, k - 1, "var") {
-      return fail(span(c, k), "`${name}` is assigned inside `${name} ${op}= ...`, which has read it already: assign it on a line of its own")
-    }
-  }
+  not_assigned_in(c, i + 2, j, name, "${name} ${op}=")?
   let lhs = Expr { kind: EVar(name), span: span(c, i) }
   link(-1, lhs, [rhs].to_list(), span(c, i + 1))?
   let value = Expr { kind: EBinary(op, lhs, rhs), span: span(c, i + 1) }
@@ -2665,9 +2803,14 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
   var e = first
   var j = j0
   var tall = -1
-  while punct(c, j, ".") || punct(c, j, "(") || punct(c, j, "?") {
+  while punct(c, j, ".") || punct(c, j, "(") || punct(c, j, "?") || at_index(c, j) {
     let s = span(c, j)
-    if punct(c, j, "?") {
+    if punct(c, j, "[") {
+      let (index, k) = expr(c, j + 1, false)?
+      j = expect(c, k, "]", "']'")?
+      tall = link(tall, e, Cons(index, Nil), s)?
+      e = Expr { kind: EMethod(e, "?at", Cons(index, Nil)), span: s }
+    } else if punct(c, j, "?") {
       tall = link(tall, e, Nil, s)?
       e = Expr { kind: ETry(e), span: s }
       j = j + 1

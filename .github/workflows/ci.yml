@@ -165,6 +165,29 @@ jobs:
           "$AYU" endpoints examples/api/main.ayu > /tmp/endpoints.json
           "$AYU" run x/openapi/main.ayu -- /tmp/endpoints.json Todos 1.0.0 | diff - x/openapi/example.json
           "$AYU" run x/map/main.ayu -- x/map/example/web/ayu.toml examples/api/ayu.toml@127.0.0.1 | diff - x/map/example.mmd
+      - name: Command-line programs (x-cli)
+        # Programs written in Ayu, like the ones a system has. Each must be
+        # formatted and pass its tests, with the lint findings that
+        # tests/lint_kept.txt keeps; `wc` must count this repository's
+        # SPEC.md as the system's `wc` does.
+        run: |
+          "$AYU" fmt --check x-cli
+          for d in x-cli/*/; do
+            "$AYU" lint "$d"
+            "$AYU" test "$d"main.ayu
+          done
+          for flag in -l -w -c -m; do
+            test "$("$AYU" run x-cli/wc/main.ayu -- $flag SPEC.md)" = "$(wc $flag SPEC.md | sed 's/^ *//')"
+          done
+          # `jq` must write what the system's jq writes, of a document kept here.
+          for filter in . '.paths[]' '.components.schemas[] | select(.type == "object") | {type, required}'; do
+            jq "$filter" x/openapi/example.json > /tmp/jq.want
+            "$AYU" run x-cli/jq/main.ayu -- "$filter" x/openapi/example.json | diff - /tmp/jq.want
+            jq -c "$filter" x/openapi/example.json > /tmp/jq.want
+            "$AYU" run x-cli/jq/main.ayu -- -c "$filter" x/openapi/example.json | diff - /tmp/jq.want
+          done
+          jq -r .openapi x/openapi/example.json > /tmp/jq.want
+          "$AYU" run x-cli/jq/main.ayu -- -r .openapi x/openapi/example.json | diff - /tmp/jq.want
       - name: Run the tour's lessons (tour)
         # The lessons are the site's tour. Each must run, pass its tests and be
         # formatted, so a change to the language cannot leave one out of date.

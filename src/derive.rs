@@ -2413,6 +2413,7 @@ pub fn yielded(program: &Program) -> Option<(Program, Vec<GaveWay>)> {
             imports: program.imports.clone(),
             items,
             hides: Vec::new(),
+            texts: None,
         },
         other_types,
     ))

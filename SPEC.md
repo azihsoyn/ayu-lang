@@ -544,7 +544,8 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `s.to_bytes()`, a string's UTF-8 bytes.
 - Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
   `fold(init, f)`, `to_list()`, `subbytes(from, to)` (clamped, as `substring` on a string),
-  `concat(other)`, `==` and `"${b}"` (below). `subbytes` and `concat` copy
+  `concat(other)`, `count(byte)` (how many of the bytes are `byte`, read eight at a
+  time), `==` and `"${b}"` (below). `subbytes` and `concat` copy
   their bytes at once (`memory.copy`, through a primitive of the prelude's that checks
   its range itself): a megabyte is cut out in 12 microseconds, where a loop that
   pushed each byte took 730 (`tests/bytes_append.rs`).
@@ -4513,14 +4514,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     variable, which keeps the value alive during the call; any other argument is first
     stored in a new one (before the `match` when the call is what a `match` is on, so
     that it still takes an `Option` or a `Result` without a cell: `match
-    node.fixed.get(part)`, `tests/match_on_lent_call.rs`), and a variable read there for the last time is dropped after
-    the call: always when it is the last argument, and whatever the other arguments are
-    when the call returns a value with a reference count, which may be a part of what
-    was lent (`held.unwrap_or(default)` gives what `held` had: it is then the only
-    reference, and `push` on it is in place), or when the argument was a field
-    (`count(b.items, x)`: the field can then move out of `b` and be changed in place,
-    as `var items = b.items` then `items.push(x)` does). Otherwise a variable lent
-    before another argument stays until it is assigned again or the function returns. With these two, `length`, `sum` and `contains` on a list, and `size` on a
+    node.fixed.get(part)`, `tests/match_on_lent_call.rs`), and a variable read there for the last time is dropped
+    after the call. So what it held is no longer shared by it, and can be changed in
+    place: the list in `[b.items].any(f)` before `b.items.push(x)`, a field lent by
+    itself (`count(b.items, x)`), and what a call gives of what it was lent
+    (`held.unwrap_or(default)`) (`tests/lent_let_go.rs`). With these two, `length`, `sum` and `contains` on a list, and `size` on a
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
   - **Closure calls.** A closure's body borrows the closure: it reads the captured
@@ -4528,7 +4526,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     borrowed too, under the rule for borrowed variables above, so a call that only
     looks at what was captured counts none of it (`std/http`'s handler captures the
     route tree and five values more; `routes` in `bench/` took 7.5 ms for 7.9, and
-    `topk` 17.5 for 18.1: `tests/closure_captures_borrowed.rs`). A call through a variable (`f(x)`, in a loop
+    `topk` 17.5 for 18.1: `tests/closure_captures_borrowed.rs`). Where
+    the body only reads fields of a variable, the closure captures those fields and not
+    the variable, so its other fields are not shared by it
+    (`tests/closure_captures_fields.rs`). A call through a variable (`f(x)`, in a loop
     of `map`) adds no reference, as the variable holds the closure until the call
     returns: its reads in the arguments are then not moves (`f(f(x))`), and if an
     argument assigns it, the call takes a reference of its own. A closure that is not
@@ -10176,6 +10177,23 @@ Implemented so far:
     `ayu.toml` and `ayu.lock`, or that there were none. It is used only if all of them are
     as they were, and only by the compiler that made it.
   - The oldest entries go once they pass 256 MB. `AYU_NO_CACHE` turns this cache off too.
+- **The functions whose check passed** are kept by `ayu check` in
+  `$AYU_HOME/cache/checked`, one file per program, so a function that did not change is
+  not type-checked again. What `ayu check` reports is what a check of everything reports.
+  - A program's text is of two kinds: the body of each function that is not generic, by
+    itself, and everything else (types, signatures, impls, constants, imports, the bodies
+    of generic functions). Comments and blank space are in neither. A change to one body
+    checks that body; a change to anything else checks every function, since it can
+    change what any body means.
+  - A record is used only by the compiler that wrote it, and is written only after a
+    check that passed with no typed hole. A test's body is always checked.
+  - The limit on a program's generic instances (10,000) counts those of the bodies left
+    out as well; where that reaches it, every function is checked.
+  - Every function is checked in a program where a test mocks a function, one that uses
+    `std/html`, `std/browser` or JavaScript, and one with a `linear` type: there a check
+    of one body reads other bodies. So are those of `ayu check --verify`, `--coverage`
+    and `--db`, and of every other command.
+  - `AYU_NO_CACHE` turns it off.
 - **`AYU_TIMINGS=1`** prints how long each phase took: load and parse, type check,
   perceus, codegen and Wasm compile.
 

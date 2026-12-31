@@ -797,3 +797,45 @@ pub fn main() with Stdio {
     );
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
+
+/// Padding a short run with zeroes must discard every byte after the
+/// digits, even if another number starts in the same eight-byte load.
+#[test]
+fn a_short_integer_does_not_absorb_the_next_token() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for digits in 1..9 {
+    let n = "10987654".substring(0, digits)
+    for sign in ["", "-"] {
+      for pad in 0..8 {
+        let prefix = "[" + " ".repeat(55 + pad) + sign + n
+        for tail in [",987654321]", ".25,99999999]", "e-2,77777777]", "x,12345678]", " 76543210]", "]        "] {
+          same(prefix + tail)
+        }
+      }
+    }
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+#[test]
+fn a_fraction_needs_digits_and_stops_at_the_first_other_byte() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  for digits in 0..19 {
+    let n = "7".repeat(digits)
+    for tail in ["", "e-2", "E+", "x", ",123456789]", "]        ", "e+3,987654321]"] {
+      same("1." + n + tail)
+      same("[-0." + n + tail)
+    }
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}

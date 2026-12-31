@@ -1,7 +1,7 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "a54bb954ad9ee24c"
+hash = "0bbfb4e81c234586"
 prelude = [
   "Int.compare",
   "array_all",
@@ -32,6 +32,7 @@ proved = [
   { fn = "std/gzip:backwards", kind = "shift", nth = 1, check = "shift_left" },
   { fn = "std/gzip:block", kind = "overflow", nth = 0, check = "*" },
   { fn = "std/gzip:block", kind = "overflow", nth = 1, check = "*" },
+  { fn = "std/gzip:block", kind = "overflow", nth = 2, check = "*" },
   { fn = "std/gzip:block", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/gzip:block", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/gzip:block", kind = "overflow", nth = 4, check = "+" },

@@ -12,6 +12,30 @@ pub struct Program {
     pub items: Vec<Item>,
     /// Names in markup that hide `self`'s, for `ayu lint` (`crate::tags`).
     pub hides: Vec<crate::tags::Hide>,
+    /// Of a file that was parsed, or of a program whose files all were: what
+    /// tells whether a function's check can be the last one's
+    /// (`crate::checked`).
+    pub texts: Option<Texts>,
+}
+
+/// A program's text in two kinds, each hashed: the bodies of the functions
+/// that are checked once each, and everything else (types, signatures,
+/// impls, the bodies of generic functions). A change to the second kind can
+/// change what any body means; a change to a body changes that body only.
+#[derive(Debug, Clone, Default)]
+pub struct Texts {
+    pub rest: u64,
+    pub bodies: Vec<FnBody>,
+}
+
+/// The body of a function that is not generic, as written.
+#[derive(Debug, Clone)]
+pub struct FnBody {
+    /// The function's [`FnDecl::span`] and name.
+    pub span: Span,
+    pub name: String,
+    /// Of its tokens, its name, and which of the file's bodies it is.
+    pub key: u64,
 }
 
 /// `import "path"` or `import "path" as name`, at the top of a file.

@@ -10,6 +10,7 @@ Ayu is a programming language that compiles to WebAssembly. The compiler is writ
 | What works today, feature by feature | [docs/language.md](docs/language.md) |
 | Ayu code | [examples/](examples), [src/prelude/](src/prelude) (the standard library written in Ayu, one file per topic), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
 | Tools built on Ayu that are not part of it | [x/](x): Ayu programs that read what the compiler writes out, such as an OpenAPI document from `ayu endpoints` |
+| Command-line programs written in Ayu | [x-cli/](x-cli): one directory each, such as `wc`, compared with the programs they are like |
 | How fast it is | [bench/](bench): `cargo run --release -p ayu-bench` compares each program with the same algorithm in Rust |
 | How to work on web apps and their speed | [src/web/AGENTS.md](src/web/AGENTS.md): `std/html`, `std/browser`, `ayu.js`, derived updates, measuring pages, and what was learnt |
 | The compiler's stages | [docs/internals.md](docs/internals.md): lexer, parser, typeck, codegen |
@@ -60,7 +61,7 @@ CI runs these three, with warnings as errors.
   `tests/docs.rs` checks the generated pages' blocks like SPEC's.
 - The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
   (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),
-  `examples/`, `tour/`, `selfhost/` and `x/`. Its findings must be those
+  `examples/`, `tour/`, `selfhost/`, `x/` and `x-cli/`. Its findings must be those
   [tests/lint_kept.txt](tests/lint_kept.txt) keeps, without line and column: a new one
   fails, and so does a fixed one still listed. Fix a new finding, or keep it with
   `AYU_BLESS=1 cargo test --test lint`, which writes the file; its diff is part of the
@@ -154,7 +155,7 @@ keeps it moving without the maintainer:
   the other agents on the machine, and say when they are done. While one of them is
   timing a benchmark, hold your builds: its numbers must not carry your load.
 - **Run the Ayu-level steps of CI locally too**, not only `cargo test`. These are the
-  examples' tests, `ayu test selfhost/*/`, `ayu test x/*/main.ayu`, and `ayu run` /
+  examples' tests, `ayu test selfhost/*/`, `ayu test x/*/main.ayu`, `ayu test x-cli/*/main.ayu`, and `ayu run` /
   `ayu test` on `tour/*.ayu` (see `.github/workflows/ci.yml`). `tests/e2e_db.rs` needs
   Postgres and runs only in CI.
 - **A standard package's tests** run one file at a time
@@ -216,7 +217,7 @@ The work is split in areas, each usually held by one agent at a time:
 | Area | Files |
 | --- | --- |
 | The language | `src/lexer.rs`, `src/parser.rs`, `src/typeck.rs` and `src/typeck/`, `src/codegen.rs`, `src/prelude/`, `src/docs.rs`, and their `selfhost/` stages |
-| The standard library and tools | `src/std/`, `src/derive.rs`, `src/package.rs`, `src/endpoints.rs`, `src/db*.rs`, `src/lint.rs`, `src/lsp*`, `src/mcp.rs`, `ayu test` (`src/testplan.rs`, `src/testcache.rs`, `src/runtime/{testing,cases,kept}.rs`), `editors/`, `examples/`, `x/`, `tour/`, `site/`, `docs/` |
+| The standard library and tools | `src/std/`, `src/derive.rs`, `src/package.rs`, `src/endpoints.rs`, `src/db*.rs`, `src/lint.rs`, `src/lsp*`, `src/mcp.rs`, `ayu test` (`src/testplan.rs`, `src/testcache.rs`, `src/runtime/{testing,cases,kept}.rs`), `editors/`, `examples/`, `x/`, `x-cli/`, `tour/`, `site/`, `docs/` |
 | Performance | `bench/`, and measured changes anywhere, one per pull request |
 
 - An agent that has to change a file of another area tells that area's agent what it

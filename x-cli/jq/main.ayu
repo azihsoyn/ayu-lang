@@ -1,0 +1,493 @@
+// jq: a part of it. Each JSON value of the input goes through a filter, and
+// what comes out is written as JSON, one value a line.
+//
+//   ayu run x-cli/jq/main.ayu -- -r .level events.ndjson
+//   ayu run x-cli/jq/main.ayu -- -c 'select(.status >= 400) | {id, level, ms}' events.ndjson
+//   ayu run x-cli/jq/main.ayu -- -r '.[] | select(.status >= 500) | .id' array.json
+//
+// The filter is stages joined by `|`:
+//
+//   .            the value itself
+//   .a.b         a field of an object, and a field of that; null where there is none
+//   .[]  .a[]    each item of an array, or each value of an object
+//   select(.a >= 1)    the value, if the comparison holds: == != < <= > >=
+//                      of a path and a number, a string, true, false or null
+//   {a, b: .c.d}       an object of those fields
+//
+// The input is a value a line, read as the file is read, or else one value
+// in the whole file. With `-c` a value is written on one line, and else
+// indented as jq does.
+import "std/args"
+import "std/json"
+
+@arg(name: "jq", about: "Puts each JSON value of the input through a filter, and writes what comes out.")
+struct Jq derives Args {
+  @arg(positional, help: "the filter, then the files; with no file, standard input")
+  given: Array[String]
+  @arg(short: "r", help: "a string that comes out is written as its text, not as JSON")
+  raw: Bool
+  @arg(short: "c", help: "each value on one line, not indented")
+  compact: Bool
+}
+
+pub fn main() -> Int with Env, Stdio, Fs = args.run(jq)
+
+// One part of a path: a field's name, or each item.
+enum Part {
+  Field(String)
+  Each
+}
+
+enum Op {
+  Eq
+  Ne
+  Lt
+  Le
+  Gt
+  Ge
+}
+
+// One stage of a filter.
+enum Stage {
+  Path(Array[Part])
+  Select(Array[Part], Op, json.Value)
+  Object(Array[(String, Array[Part])])
+}
+
+fn is_name_char(c: Char) -> Bool = c.is_alpha() || c.is_digit() || c == '_'
+
+// `.`, `.a.b`, `.[]`, `.a[].b`: the steps of a path.
+fn path(text: String) -> Result[Array[Part], String] {
+  let cs = text.chars()
+  if cs.is_empty() || cs.at(0) != '.' {
+    return Err("a path starts with a dot: `${text}`")
+  }
+  var steps: Array[Part] = []
+  var i = 0
+  while i < cs.len() {
+    if cs.at(i) == '.' {
+      i = i + 1
+      var name = ""
+      while i < cs.len() && is_name_char(cs.at(i)) {
+        name = name + cs.at(i).to_string()
+        i = i + 1
+      }
+      if name != "" {
+        steps = steps.push(Field(name))
+      } else if i < cs.len() && cs.at(i) == '.' {
+        return Err("a name is missing after a dot: `${text}`")
+      }
+    } else if cs.at(i) == '[' && i + 1 < cs.len() && cs.at(i + 1) == ']' {
+      steps = steps.push(Each)
+      i = i + 2
+    } else {
+      return Err("a path is names with dots, and `[]`: `${text}`")
+    }
+  }
+  Ok(steps)
+}
+
+// Where the comparison of a `select` is, outside a string, and which.
+fn operator(text: String) -> Option[(Int, Int, Op)] {
+  let cs = text.chars()
+  var quoted = false
+  var i = 0
+  while i < cs.len() {
+    let c = cs.at(i)
+    if c == '"' {
+      quoted = !quoted
+    } else if !quoted {
+      let next = if i + 1 < cs.len() { cs.at(i + 1) } else { ' ' }
+      if c == '=' && next == '=' {
+        return Some((i, 2, Eq))
+      }
+      if c == '!' && next == '=' {
+        return Some((i, 2, Ne))
+      }
+      if c == '<' {
+        return Some(if next == '=' { (i, 2, Le) } else { (i, 1, Lt) })
+      }
+      if c == '>' {
+        return Some(if next == '=' { (i, 2, Ge) } else { (i, 1, Gt) })
+      }
+    }
+    i = i + 1
+  }
+  None
+}
+
+fn comparing(inner: String) -> Result[Stage, String] {
+  match operator(inner) {
+    None => Err("select compares a path with a value: `select(.status >= 400)`")
+    Some((at, len, op)) => {
+      let steps = path(inner.substring(0, at).trim())?
+      match json.parse(inner.substring(at + len, inner.len()).trim()) {
+        Ok(v) => Ok(Select(steps, op, v))
+        Err(_) => Err("select compares with a number, a string, true, false or null")
+      }
+    }
+  }
+}
+
+// `{a, b: .c.d}`: each name, and where its value is.
+fn object(inner: String) -> Result[Stage, String] {
+  var fields: Array[(String, Array[Part])] = []
+  for part in inner.split(",") {
+    let (name, from) = match part.split_once(":") {
+      Some((name, from)) => (name.trim().replace("\"", ""), from.trim())
+      None => (part.trim(), "." + part.trim())
+    }
+    if name == "" {
+      return Err("an object's field has a name: `{id, level: .lvl}`")
+    }
+    fields = fields.push((name, path(from)?))
+  }
+  Ok(Object(fields))
+}
+
+// The stages of a filter.
+fn filter(text: String) -> Result[Array[Stage], String] {
+  var stages: Array[Stage] = []
+  for part in text.split("|") {
+    let t = part.trim()
+    let stage = if t.starts_with("select(") && t.ends_with(")") {
+      comparing(t.substring(7, t.len() - 1))?
+    } else if t.starts_with("{") && t.ends_with("}") {
+      object(t.substring(1, t.len() - 1))?
+    } else {
+      Path(path(t)?)
+    }
+    stages = stages.push(stage)
+  }
+  Ok(stages)
+}
+
+fn kind(v: json.Value) -> String = match v {
+  json.Null => "null"
+  json.Bool(_) => "boolean"
+  json.Int(_) => "number"
+  json.Float(_) => "number"
+  json.String(_) => "string"
+  json.Array(_) => "array"
+  json.Object(_) => "object"
+}
+
+// What `steps` from `at` on find in `v`, added to `out`.
+fn follow(v: json.Value, steps: Array[Part], at: Int, out: Array[json.Value]) -> Result[Array[json.Value], String] {
+  if at == steps.len() {
+    return Ok(out.push(v))
+  }
+  match steps.at(at) {
+    Field(name) => match v {
+      json.Object(_) => follow(v.get(name).unwrap_or(json.Null), steps, at + 1, out)
+      json.Null => follow(json.Null, steps, at + 1, out)
+      other => Err("Cannot index ${kind(other)} with \"${name}\"")
+    }
+    Each => match v {
+      json.Array(items) => {
+        var found = out
+        for item in items {
+          found = follow(item, steps, at + 1, found)?
+        }
+        Ok(found)
+      }
+      json.Object(fields) => {
+        var found = out
+        for (_, item) in fields {
+          found = follow(item, steps, at + 1, found)?
+        }
+        Ok(found)
+      }
+      other => Err("Cannot iterate over ${kind(other)}")
+    }
+  }
+}
+
+// jq's order of values of different kinds: null, false, true, numbers,
+// strings, arrays, objects.
+fn rank(v: json.Value) -> Int = match v {
+  json.Null => 0
+  json.Bool(b) => if b { 2 } else { 1 }
+  json.Int(_) => 3
+  json.Float(_) => 3
+  json.String(_) => 4
+  json.Array(_) => 5
+  json.Object(_) => 6
+}
+
+fn number(v: json.Value) -> Float = match v {
+  json.Int(n) => n.to_float()
+  json.Float(f) => f
+  _ => 0.0
+}
+
+// Less than 0, 0 or more: `a` before, equal to or after `b`. Arrays and
+// objects are only equal or not: a `select` here compares with neither.
+fn order(a: json.Value, b: json.Value) -> Int {
+  let (ra, rb) = (rank(a), rank(b))
+  if ra != rb {
+    return ra - rb
+  }
+  match (a, b) {
+    (json.Int(x), json.Int(y)) => x.compare(y)
+    (json.String(x), json.String(y)) => if x == y { 0 } else if x < y { -1 } else { 1 }
+    _ => if ra == 3 { number(a).compare(number(b)) } else if a == b { 0 } else { 1 }
+  }
+}
+
+fn holds(op: Op, a: json.Value, b: json.Value) -> Bool {
+  let o = order(a, b)
+  match op {
+    Eq => o == 0
+    Ne => o != 0
+    Lt => o < 0
+    Le => o <= 0
+    Gt => o > 0
+    Ge => o >= 0
+  }
+}
+
+// What the stages from `at` on make of `v`, added to `out`.
+fn through(v: json.Value, stages: Array[Stage], at: Int, out: Array[json.Value]) -> Result[Array[json.Value], String] {
+  if at == stages.len() {
+    return Ok(out.push(v))
+  }
+  match stages.at(at) {
+    Path(steps) => {
+      var found = out
+      for next in follow(v, steps, 0, [])? {
+        found = through(next, stages, at + 1, found)?
+      }
+      Ok(found)
+    }
+    Select(steps, op, against) => {
+      var found = out
+      for got in follow(v, steps, 0, [])? {
+        if holds(op, got, against) {
+          found = through(v, stages, at + 1, found)?
+        }
+      }
+      Ok(found)
+    }
+    Object(fields) => {
+      var made: Array[(String, json.Value)] = []
+      for (name, steps) in fields {
+        match follow(v, steps, 0, [])?.get(0) {
+          Some(got) => { made = made.push((name, got)) }
+          None => return Ok(out)
+        }
+      }
+      through(json.Object(made), stages, at + 1, out)
+    }
+  }
+}
+
+// How what comes out is written: a string as its text, and a value on one
+// line or, as jq writes it when not asked, indented.
+struct How {
+  raw: Bool
+  compact: Bool
+}
+
+// A value that came out, as it is written.
+fn shown(v: json.Value, how: How) -> String = match v {
+  json.String(s) => if how.raw { s } else { json.write(v) }
+  json.Array(_) => if how.compact { json.write(v) } else { json.pretty(v) }
+  json.Object(_) => if how.compact { json.write(v) } else { json.pretty(v) }
+  _ => json.write(v)
+}
+
+// The lines that one value of the input writes.
+fn lines_of(v: json.Value, stages: Array[Stage], how: How) -> Result[Array[String], String] =
+  Ok(through(v, stages, 0, [])?.map(fn(out: json.Value) -> String { shown(out, how) }))
+
+// What is carried from one chunk of a file to the next: the bytes of a line
+// that has not ended, how many lines were written, and what went wrong.
+struct Read {
+  rest: Bytes
+  written: Int
+  failed: Option[String]
+}
+
+// The whole lines of `r.rest` and `chunk`, each a value, written out.
+fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with Stdio {
+  let all = if r.rest.is_empty() { chunk } else { r.rest.concat(chunk) }
+  var written = r.written
+  // What this chunk's values write, written at once at its end.
+  var out: Array[String] = []
+  var from = 0
+  var i = 0
+  while i < all.len() {
+    if all.at(i) == 10 {
+      if i > from {
+        match json.parse_bytes(all.subbytes(from, i)) {
+          Ok(v) => match lines_of(v, stages, how) {
+            Ok(lines) => {
+              for l in lines {
+                out = out.push(l)
+              }
+              written = written + 1
+            }
+            Err(why) => {
+              said(out)
+              return Read { rest: Bytes.new(), written: written, failed: Some(why) }
+            }
+          }
+          Err(e) => {
+            said(out)
+            return Read { rest: Bytes.new(), written: written, failed: Some(e.message) }
+          }
+        }
+      }
+      from = i + 1
+    }
+    i = i + 1
+  }
+  // A megabyte with no line's end in it is not a value a line: the whole
+  // file is one value, and is read at once rather than joined chunk by chunk.
+  if from == 0 && written == 0 && all.len() > 1048576 {
+    return Read { rest: Bytes.new(), written: 0, failed: Some("a line of more than a megabyte") }
+  }
+  said(out)
+  Read { rest: all.subbytes(from, all.len()), written: written, failed: None }
+}
+
+// Writes `lines`, each on its own.
+fn said(lines: Array[String]) with Stdio {
+  if !lines.is_empty() {
+    print(lines.join("\n"))
+  }
+}
+
+// One file: a value a line, as it is read; if its first line is no value,
+// the whole file as one.
+fn file(path: String, stages: Array[Stage], how: How) -> Result[(), String] with Stdio, Fs {
+  let start = Read { rest: Bytes.new(), written: 0, failed: None }
+  let r = fold_chunks(path, start, fn(r: Read, chunk: Bytes) -> Step[Read] {
+    let next = lines_in(r, chunk, stages, how)
+    if next.failed.is_some() { Stop(next) } else { Continue(next) }
+  })?
+  // A last line without its end.
+  let r = if r.failed.is_none() && !r.rest.is_empty() { lines_in(r, "\n".to_bytes(), stages, how) } else { r }
+  match r.failed {
+    None => Ok(())
+    Some(why) => {
+      if r.written > 0 {
+        return Err("jq: ${why}")
+      }
+      whole(read_file(path)?, stages, how)
+    }
+  }
+}
+
+// `text` as one value.
+fn whole(text: String, stages: Array[Stage], how: How) -> Result[(), String] with Stdio {
+  match json.parse(text) {
+    Ok(v) => {
+      for l in lines_of(v, stages, how).map_err(fn(why: String) -> String { "jq: ${why}" })? {
+        print(l)
+      }
+      Ok(())
+    }
+    Err(e) => Err("jq: the input is not JSON: ${e.message}")
+  }
+}
+
+fn jq(j: Jq) -> Result[(), String] with Stdio, Fs {
+  let stages = match j.given.get(0) {
+    Some(text) => filter(text).map_err(fn(why: String) -> String { "jq: ${why}" })?
+    None => return Err("jq: a filter is needed: `jq .name file.json`")
+  }
+  let how = How { raw: j.raw, compact: j.compact }
+  if j.given.len() == 1 {
+    let text = read_input()
+    let start = Read { rest: Bytes.new(), written: 0, failed: None }
+    let r = lines_in(start, (text + "\n").to_bytes(), stages, how)
+    return match r.failed {
+      None => Ok(())
+      Some(why) => if r.written > 0 { Err("jq: ${why}") } else { whole(text, stages, how) }
+    }
+  }
+  var i = 1
+  while i < j.given.len() {
+    file(j.given.at(i), stages, how)?
+    i = i + 1
+  }
+  Ok(())
+}
+
+// What `filter_text` writes for the one value `input`, or the error.
+fn run(filter_text: String, input: String, raw: Bool) -> Array[String] {
+  let how = How { raw: raw, compact: true }
+  let stages = match filter(filter_text) {
+    Ok(s) => s
+    Err(why) => return ["error: ${why}"]
+  }
+  match json.parse(input) {
+    Ok(v) => match lines_of(v, stages, how) {
+      Ok(lines) => lines
+      Err(why) => ["error: ${why}"]
+    }
+    Err(e) => ["error: ${e.message}"]
+  }
+}
+
+test "a path finds a field, and null where there is none" {
+  let v = "{\"a\":{\"b\":[1,2]},\"s\":\"x\"}"
+  assert_eq(run(".", v, false), [v])
+  assert_eq(run(".a.b", v, false), ["[1,2]"])
+  assert_eq(run(".s", v, false), ["\"x\""])
+  assert_eq(run(".s", v, true), ["x"])
+  assert_eq(run(".none", v, false), ["null"])
+  assert_eq(run(".none.deeper", v, false), ["null"])
+  assert_eq(run(".s.deeper", v, false), ["error: Cannot index string with \"deeper\""])
+}
+
+test "each item of an array, and each value of an object" {
+  assert_eq(run(".[]", "[1,\"a\",null]", false), ["1", "\"a\"", "null"])
+  assert_eq(run(".a[].n", "{\"a\":[{\"n\":1},{\"n\":2}]}", false), ["1", "2"])
+  assert_eq(run(".[]", "{\"a\":1,\"b\":2}", false), ["1", "2"])
+  assert_eq(run(".[]", "3", false), ["error: Cannot iterate over number"])
+}
+
+test "select keeps the values a comparison holds for" {
+  let v = "[{\"s\":200},{\"s\":404},{\"s\":500},{\"t\":1}]"
+  assert_eq(run(".[] | select(.s >= 400)", v, false), ["{\"s\":404}", "{\"s\":500}"])
+  assert_eq(run(".[] | select(.s == 200) | .s", v, false), ["200"])
+  assert_eq(run(".[] | select(.s != 200) | .t", v, false), ["null", "null", "1"])
+  // null is before every number, as in jq.
+  assert_eq(run(".[] | select(.s < 300)", v, false), ["{\"s\":200}", "{\"t\":1}"])
+  assert_eq(run(".[] | select(.n == \"a|b\")", "[{\"n\":\"a|b\"}]", false).len(), 1)
+}
+
+test "numbers compare by value, and kinds in jq's order" {
+  assert_eq(run("select(. == 1.0)", "1", false), ["1"])
+  assert_eq(run("select(. < 1.5)", "1", false), ["1"])
+  assert_eq(run("select(. > 1)", "\"a\"", false), ["\"a\""])
+  assert_eq(run("select(. < \"b\")", "\"a\"", false), ["\"a\""])
+  assert_eq(run("select(. > null)", "false", false), ["false"])
+  assert_eq(run("select(. > true)", "false", false), [])
+}
+
+test "an object of fields" {
+  let v = "{\"id\":7,\"level\":\"WARN\",\"ms\":12,\"more\":{\"x\":true}}"
+  assert_eq(run("{id, level, ms}", v, false), ["{\"id\":7,\"level\":\"WARN\",\"ms\":12}"])
+  assert_eq(run("{id, deep: .more.x, none}", v, false), ["{\"id\":7,\"deep\":true,\"none\":null}"])
+}
+
+test "indented as jq does, unless asked for one line" {
+  let v = json.parse("{\"a\":[1,{\"b\":[]}],\"c\":{}}").unwrap_or(json.Null)
+  assert_eq(shown(v, How { raw: false, compact: true }), "{\"a\":[1,{\"b\":[]}],\"c\":{}}")
+  assert_eq(
+    shown(v, How { raw: false, compact: false })
+    "{\n  \"a\": [\n    1,\n    {\n      \"b\": []\n    }\n  ],\n  \"c\": {}\n}"
+  )
+  assert_eq(shown(json.String("x"), How { raw: true, compact: false }), "x")
+}
+
+test "a filter that is not one says why" {
+  assert_eq(run("level", "1", false), ["error: a path starts with a dot: `level`"])
+  assert_eq(run("select(.a)", "1", false), ["error: select compares a path with a value: `select(.status >= 400)`"])
+  assert_eq(run("select(.a > x)", "1", false), ["error: select compares with a number, a string, true, false or null"])
+  assert_eq(run(".a..b", "1", false), ["error: a name is missing after a dot: `.a..b`"])
+}

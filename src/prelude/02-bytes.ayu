@@ -18,6 +18,43 @@ pub fn bytes_is_empty(b: Bytes) -> Bool
   ensures result == (b.len() == 0)
   = b.len() == 0
 
+/// How many of the bytes are `byte`. It reads eight bytes at a time, so
+/// counting the lines of a text this way is several times as fast as a loop
+/// over `at`.
+///
+/// ```ayu run
+/// pub fn main() with Stdio {
+///   let text = "one\ntwo\nthree\n".to_bytes()
+///   print("${text.count(10)} lines")
+/// }
+/// ```
+/// ```output
+/// 3 lines
+/// ```
+pub fn bytes_count(b: Bytes, byte: Int where 0 <= byte && byte <= 255) -> Int
+  ensures 0 <= result && result <= b.len()
+{
+  let n = b.len()
+  let each = byte.wrapping_mul(72340172838076673)
+  var found = 0
+  var i = 0
+  while i + 8 <= n {
+    // A byte of `x` is 0 where the byte is `byte`; `t` has the top bit of
+    // each byte that is not 0, and no carry leaves a byte.
+    let x = b.raw_word(i).bit_xor(each)
+    let t = x.bit_and(9187201950435737471).wrapping_add(9187201950435737471).bit_or(x).bit_or(9187201950435737471)
+    found = found + t.bit_not().count_ones()
+    i = i + 8
+  }
+  while i < n {
+    if b.raw_get(i) == byte {
+      found = found + 1
+    }
+    i = i + 1
+  }
+  found
+}
+
 /// `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
 pub fn filled_bytes(n: Int, x: Int where 0 <= x && x <= 255) -> Bytes
   ensures result.len() == if n > 0 { n } else { 0 }

@@ -745,9 +745,13 @@ fn callers_of(p: ir.Program) -> Array[List[Int]] = p.funcs.enumerate().fold(p.fu
   })
 })
 
+// Whether `hoist` changes anything of `f`. (A function of its own: the list made
+// here would live until `hoist_fn` returns, and share the body it changes.)
+fn hoists_any(params: Array[Array[Bool]], f: ir.Fn) -> Bool = contracts_and_body(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, fn(x: ir.Expr) -> Bool { hoists(params, x) }) })
+
 fn hoist_fn(params: Array[Array[Bool]], mine: Array[Bool], f: ir.Fn) -> ir.Fn {
   // (What is hoisted inside a call leaves what is asked of the call as it was.)
-  let any = contracts_and_body(f).any(fn(e: ir.Expr) -> Bool { ir.has(e, fn(x: ir.Expr) -> Bool { hoists(params, x) }) })
+  let any = hoists_any(params, f)
   let go = fn(s: Hoist, x: ir.Expr) -> (Hoist, ir.Expr) { if any { hoist(params, mine, s, x) } else { (s, x) } }
   let (a, body) = go(Hoist { locals: f.locals, lent: [], first: f.locals.len() }, f.body)
   let (b, needs) = in_order(f.needs, a, go)

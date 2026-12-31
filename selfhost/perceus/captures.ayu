@@ -1,0 +1,295 @@
+// `capture_fields` of `src/perceus.rs`: a closure captures the fields it
+// reads of a variable, where it reads nothing else of it.
+// `fn(x) { x + b.k }` takes `b.k` with it, not `b`: holding all of `b` would
+// keep its other fields shared for as long as the closure lives, so the
+// function that made it would copy them where it changes them.
+
+import "ir"
+import "typeck"
+
+// The most fields of one variable that a closure captures in its place, and
+// the most of those that hold a reference to count.
+fn fields_most() -> Int = 4
+
+fn counted_most() -> Int = 2
+
+// What a closure captures: the place, among those it captured before, of a
+// variable, and the fields that lead from it to the value, each with its
+// type.
+struct Captured {
+  place: Int
+  path: List[(Int, typeck.Ty)]
+}
+
+// A field that a closure's body reads of a variable, and the variable that
+// holds it now.
+struct Held {
+  of: Int
+  path: List[(Int, typeck.Ty)]
+  now: Int
+}
+
+fn capture_fields(adts: Array[typeck.AdtDef], funcs: Array[ir.Fn]) -> Array[ir.Fn] {
+  // The functions with a closure that captures a struct: most have none, and
+  // are not gone through.
+  var makes: Map[String, Bool] = Map.new()
+  for i in 0..funcs.len() {
+    if holds_struct(adts, funcs.at(i)) {
+      makes = makes.insert(function_of(funcs.at(i).name), true)
+    }
+  }
+  if makes.is_empty() {
+    return funcs
+  }
+  // The function that makes each closure: -1 for none, and -2 where more
+  // than one expression does (it was copied).
+  var makers = funcs.map(fn(_: ir.Fn) -> Int { -1 })
+  for i in 0..funcs.len() {
+    if makes.contains(function_of(funcs.at(i).name)) {
+      makers = contracts_and_body(funcs.at(i)).fold(makers, fn(all: Array[Int], e: ir.Expr) -> Array[Int] { makers_in(i, e, all) })
+    }
+  }
+  // What each closure captures now, until the expression that makes it is
+  // found. A closure's own closures come before it, so that what it holds for
+  // them is already read by field when it is looked at.
+  var now: Map[Int, List[Captured]] = Map.new()
+  var asked = none(funcs.len())
+  var out: Array[ir.Fn] = []
+  for (i, f) in funcs.enumerate() {
+    if makers.at(i) < 0 || !(asked.at(i) || holds_struct(adts, f)) {
+      out = out.push(f)
+      continue
+    }
+    let (left, own) = if asked.at(i) { recaptured(now, f) } else { (now, f) }
+    now = left
+    asked = asked.set(i, false)
+    match fields_captured(adts, own) {
+      Some((g, fields)) => {
+        now = now.insert(i, fields)
+        asked = asked.set(makers.at(i), true)
+        out = out.push(g)
+      },
+      None => out = out.push(own),
+    }
+  }
+  if now.is_empty() {
+    return out
+  }
+  let (left, last) = (now, asked)
+  out.enumerate().map(fn(x: (Int, ir.Fn)) -> ir.Fn { if last.at(x.0) { recaptured(left, x.1).1 } else { x.1 } })
+}
+
+// The name of the function that `name`, or a closure in it (`12[Int]#0`), is
+// of.
+fn function_of(name: String) -> String = match name.find("#") {
+  Some(at) => name.substring(0, at),
+  None => name,
+}
+
+// Whether `f` is a closure that captured a struct or a tuple.
+fn holds_struct(adts: Array[typeck.AdtDef], f: ir.Fn) -> Bool = f.closure && match f.body.kind {
+  ir.EBlock(stmts, Some(_)) => stmts.any(fn(st: ir.Expr) -> Bool {
+    match st.kind {
+      ir.ESet(_, v) => is_struct(adts, v.ty),
+      _ => false,
+    }
+  }),
+  _ => false,
+}
+
+fn is_struct(adts: Array[typeck.AdtDef], t: typeck.Ty) -> Bool = match t {
+  typeck.TyAdt(a, _) => match adts.at(a).kind {
+    typeck.KStruct(_) => true,
+    _ => false,
+  },
+  _ => false,
+}
+
+fn makers_in(i: Int, e: ir.Expr, all: Array[Int]) -> Array[Int] = ir.each(e, all, fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
+  match x.kind {
+    ir.EClosure(g, _, _) => now.set(g, if now.at(g) == -1 { i } else { -2 }),
+    _ => now,
+  }
+})
+
+// Has each closure made in `f` that is in `now` capture what that says.
+fn recaptured(now: Map[Int, List[Captured]], f: ir.Fn) -> (Map[Int, List[Captured]], ir.Fn) {
+  let (a, body) = recapture(now, f.body)
+  let (b, needs) = in_order(f.needs, a, recapture)
+  let (c, promises) = in_order(f.promises, b, recapture)
+  (c, with_body(f, f.locals, body, needs, promises))
+}
+
+fn recapture(now: Map[Int, List[Captured]], e: ir.Expr) -> (Map[Int, List[Captured]], ir.Expr) {
+  match e.kind {
+    ir.EClosure(g, tmp, xs) => match now.get(g) {
+      Some(fields) => {
+        let before = xs.to_array()
+        let taken = fields.map(fn(c: Captured) -> ir.Expr { read_path(before.at(c.place), c.path) })
+        return ir.rewrite(with_kind(e, ir.EClosure(g, tmp, taken)), now.remove(g), recapture)
+      },
+      None => {},
+    },
+    _ => {},
+  }
+  ir.rewrite(e, now, recapture)
+}
+
+// `e.f.g`, for the path `f`, `g`.
+fn read_path(e: ir.Expr, path: List[(Int, typeck.Ty)]) -> ir.Expr = path.fold(e, fn(x: ir.Expr, f: (Int, typeck.Ty)) -> ir.Expr {
+  ir.Expr { id: 0, kind: ir.ELoad(x, f.0, false), ty: f.1, span: x.span }
+})
+
+// The variable `e` is, or is a field of, or a field of one, and the way to
+// it, before `rest`. Only a struct's or a tuple's field counts: it is there
+// whatever the value is.
+fn variable_read(adts: Array[typeck.AdtDef], e: ir.Expr, rest: List[(Int, typeck.Ty)]) -> Option[(Int, List[(Int, typeck.Ty)])] = match e.kind {
+  ir.ELocal(i) => Some((i, rest)),
+  ir.ELoad(x, at, false) if is_struct(adts, x.ty) => variable_read(adts, x, Cons((at, e.ty), rest)),
+  _ => None,
+}
+
+// Whether the path `p` is `q` or leads on from it.
+fn leads(q: List[(Int, typeck.Ty)], p: List[(Int, typeck.Ty)]) -> Bool = match (q, p) {
+  (Nil, _) => true,
+  (Cons(a, more), Cons(b, rest)) => a.0 == b.0 && leads(more, rest),
+  _ => false,
+}
+
+// The variables that the closure `f` copies what it captured into, first of
+// all (`closure` in selfhost/typeck/closures.ayu).
+fn copied_first(stmts: List[ir.Expr]) -> Option[Array[Int]] {
+  var out: Array[Int] = []
+  for st in stmts {
+    match st.kind {
+      ir.ESet(l, v) => match v.kind {
+        ir.ELoad(x, at, _) if var_of(x) == Some(0) && at == (out.len() + 1) * ir.slot() => out = out.push(l),
+        _ => return None,
+      },
+      _ => return None,
+    }
+  }
+  Some(out)
+}
+
+// The closure `f` with fields read where it captured the variables they are
+// of, and what it captures then; `None` if nothing changes.
+fn fields_captured(adts: Array[typeck.AdtDef], f: ir.Fn) -> Option[(ir.Fn, List[Captured])] {
+  let (stmts, body) = match f.body.kind {
+    ir.EBlock(xs, Some(tail)) => (xs, tail),
+    _ => return None,
+  }
+  let held = copied_first(stmts)?
+  // The paths each is read by; `None` once it is used in another way.
+  let read = paths_read(adts, held, held.map(fn(_: Int) -> Option[List[List[(Int, typeck.Ty)]]] { Some(Nil) }), body)
+  var captured: Array[Captured] = []
+  var instead: List[Held] = Nil
+  var into: Array[Int] = []
+  var locals = f.locals
+  var named = f.named
+  for k in 0..held.len() {
+    let l = held.at(k)
+    let paths = shortest(read.at(k).unwrap_or(Nil))
+    let many = too_many(paths)
+    if paths.is_empty() || many {
+      captured = captured.push(Captured { place: k, path: Nil })
+      into = into.push(l)
+      continue
+    }
+    for (n, p) in paths.enumerate() {
+      // The first is held where the variable was, no longer by its name.
+      let to = if n == 0 { l } else { locals.len() }
+      if n == 0 {
+        locals = locals.set(l, last_type(p))
+        named = named.remove(l)
+      } else {
+        locals = locals.push(last_type(p))
+      }
+      instead = Cons(Held { of: l, path: p, now: to }, instead)
+      captured = captured.push(Captured { place: k, path: p })
+      into = into.push(to)
+    }
+  }
+  if instead.is_empty() {
+    return None
+  }
+  let env = match stmts {
+    Cons(st, _) => match st.kind {
+      ir.ESet(_, v) => match v.kind {
+        ir.ELoad(x, _, _) => x,
+        _ => return None,
+      },
+      _ => return None,
+    },
+    Nil => return None,
+  }
+  let types = locals
+  let first = into.enumerate().map(fn(x: (Int, Int)) -> ir.Expr {
+    let value = read_path(env, Cons(((x.0 + 1) * ir.slot(), types.at(x.1)), Nil))
+    ir.Expr { id: 0, kind: ir.ESet(x.1, value), ty: typeck.TyUnit, span: env.span }
+  })
+  let whole = with_kind(f.body, ir.EBlock(first.to_list(), Some(read_instead(adts, instead, body))))
+  let g = ir.Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: locals, named: named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: whole, size: f.size, borrowed: f.borrowed, sure: f.sure }
+  Some((g, captured.to_list()))
+}
+
+// Whether the fields at `paths` are more than a closure captures in place of
+// the variable they are of.
+fn too_many(paths: List[List[(Int, typeck.Ty)]]) -> Bool = paths.len() > fields_most() || paths.filter(fn(p: List[(Int, typeck.Ty)]) -> Bool { ir.managed(last_type(p)) }).len() > counted_most()
+
+fn last_type(p: List[(Int, typeck.Ty)]) -> typeck.Ty = match p {
+  Cons(f, Nil) => f.1,
+  Cons(_, rest) => last_type(rest),
+  Nil => typeck.TyUnit,
+}
+
+// What is left of the path `p`, which leads on from `q`.
+fn beyond(q: List[(Int, typeck.Ty)], p: List[(Int, typeck.Ty)]) -> List[(Int, typeck.Ty)] = match (q, p) {
+  (Cons(_, more), Cons(_, rest)) => beyond(more, rest),
+  _ => p,
+}
+
+// Where `l` is in `held`, or -1.
+fn place_in(held: Array[Int], l: Int) -> Int {
+  for k in 0..held.len() {
+    if held.at(k) == l {
+      return k
+    }
+  }
+  -1
+}
+
+// The paths of `found`, which has the last first, in the order they were
+// found, without those that lead on from another: a field of a field that is
+// captured is read out of that.
+fn shortest(found: List[List[(Int, typeck.Ty)]]) -> List[List[(Int, typeck.Ty)]] = found.reverse().fold([], fn(all: Array[List[(Int, typeck.Ty)]], p: List[(Int, typeck.Ty)]) -> Array[List[(Int, typeck.Ty)]] {
+  if all.any(fn(q: List[(Int, typeck.Ty)]) -> Bool { leads(q, p) }) { all } else { all.filter(fn(q: List[(Int, typeck.Ty)]) -> Bool { !leads(p, q) }).push(p) }
+}).to_list()
+
+// `read` with the paths by which `e` reads the variables `held`.
+fn paths_read(adts: Array[typeck.AdtDef], held: Array[Int], read: Array[Option[List[List[(Int, typeck.Ty)]]]], e: ir.Expr) -> Array[Option[List[List[(Int, typeck.Ty)]]]] {
+  match variable_read(adts, e, Nil) {
+    Some((l, path)) => {
+      let k = place_in(held, l)
+      if k < 0 {
+        return read
+      }
+      let before = read.at(k)
+      return read.set(k, if path.is_empty() { None } else { before.map(fn(all: List[List[(Int, typeck.Ty)]]) -> List[List[(Int, typeck.Ty)]] { Cons(path, all) }) })
+    },
+    None => {},
+  }
+  ir.over(e, read, fn(now: Array[Option[List[List[(Int, typeck.Ty)]]]], x: ir.Expr) -> Array[Option[List[List[(Int, typeck.Ty)]]]] { paths_read(adts, held, now, x) })
+}
+
+// `e` with the fields in `instead` read from the variables that hold them.
+fn read_instead(adts: Array[typeck.AdtDef], instead: List[Held], e: ir.Expr) -> ir.Expr {
+  match variable_read(adts, e, Nil) {
+    Some((l, path)) => return match instead.find(fn(h: Held) -> Bool { h.of == l && leads(h.path, path) }) {
+      Some(h) => read_path(ir.Expr { id: 0, kind: ir.ELocal(h.now), ty: last_type(h.path), span: e.span }, beyond(h.path, path)),
+      None => e,
+    },
+    None => {},
+  }
+  ir.rewrite(e, false, fn(_: Bool, x: ir.Expr) -> (Bool, ir.Expr) { (false, read_instead(adts, instead, x)) }).1
+}

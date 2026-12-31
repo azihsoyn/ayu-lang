@@ -179,6 +179,7 @@ pub fn mark_page(main: &mut [Item], imported: &[Item], versions: &Versions) {
         imports: Vec::new(),
         items: imported.iter().chain(main.iter()).cloned().collect(),
         hides: Vec::new(),
+        texts: None,
     };
     program
         .items

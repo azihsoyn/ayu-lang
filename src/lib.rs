@@ -15,6 +15,7 @@ pub mod admin;
 pub mod ast;
 pub mod budget;
 pub mod caps;
+pub mod checked;
 pub mod cli;
 pub mod coalesce;
 pub mod codegen;
@@ -250,8 +251,50 @@ pub fn check_path_unplanned(
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
     on_compiler_stack(|| {
-        let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
-        check_program_planned(program, mode, files, versions, |_| {}, false)
+        let (mut program, versions) =
+            phase("load and parse", || package::load_versioned(path, files))?;
+        // What a check of one body reads from the others, which the records
+        // do not know: JavaScript's types are followed from call to call,
+        // and so is what a page shows.
+        let across = files.iter().any(|f| {
+            let f = f.to_string_lossy();
+            f.contains("/html/") || f.contains("/browser/") || !f.ends_with(".ayu")
+        }) || program.items.iter().any(|item| match item {
+            ast::Item::Struct(s) => s.attrs.iter().any(|a| a.name == parser::LINEAR_ATTR),
+            ast::Item::Enum(e) => e.attrs.iter().any(|a| a.name == parser::LINEAR_ATTR),
+            _ => false,
+        });
+        let texts = program.texts.take().filter(|_| !across);
+        let records = texts.as_ref().and_then(|texts| {
+            // (A map's entries come in no order of their own.)
+            let mut packages: Vec<_> = versions.packages.iter().collect();
+            packages.sort_by(|a, b| a.0.cmp(b.0));
+            let more = format!("{mode:?} {:?} {packages:?}", versions.main);
+            checked::Records::open(path, texts, &more)
+        });
+        let mut passed = match (&records, &texts) {
+            (Some(records), Some(texts)) => records.passed(texts),
+            _ => Default::default(),
+        };
+        let typed =
+            match check_program_passed(program, mode, files, versions, |_| {}, false, &passed) {
+                // The limit on generic instances is the whole program's, and
+                // the bodies left out are counted as at most what they made:
+                // past it, a check of everything says whether it is reached.
+                Err(e) if e.message == typeck::TOO_MANY && !passed.fns.is_empty() => {
+                    passed = Default::default();
+                    files.clear();
+                    let (program, versions) = package::load_versioned(path, files)?;
+                    check_program_passed(program, mode, files, versions, |_| {}, false, &passed)?
+                }
+                typed => typed?,
+            };
+        if let (Some(records), Some(texts)) = (&records, &texts)
+            && typed.holes.is_empty()
+        {
+            records.keep(texts, passed.made + passed.now.get());
+        }
+        Ok(typed)
     })
 }
 
@@ -357,12 +400,34 @@ fn check_program_with(
 
 /// [`check_program_with`]; `planned` is whether the Perceus pass runs.
 fn check_program_planned(
+    program: ast::Program,
+    mode: Mode,
+    files: &[std::path::PathBuf],
+    versions: lang_version::Versions,
+    before: impl FnOnce(&mut typeck::TProgram),
+    planned: bool,
+) -> Result<typeck::TProgram, CompileError> {
+    check_program_passed(
+        program,
+        mode,
+        files,
+        versions,
+        before,
+        planned,
+        &Default::default(),
+    )
+}
+
+/// [`check_program_planned`], without the bodies of the functions in
+/// `passed` ([`typeck::check_but`]).
+fn check_program_passed(
     mut program: ast::Program,
     mode: Mode,
     files: &[std::path::PathBuf],
     versions: lang_version::Versions,
     before: impl FnOnce(&mut typeck::TProgram),
     planned: bool,
+    passed: &typeck::Passed,
 ) -> Result<typeck::TProgram, CompileError> {
     prepare(&mut program)?;
     program.items.retain(|item| match item {
@@ -391,11 +456,11 @@ fn check_program_planned(
         })
         .collect();
     let mut typed = phase("type check", || {
-        typeck::check_versioned(&program, &names, versions.clone())
+        typeck::check_but(&program, &names, versions.clone(), passed)
     })?;
     if pii_mark::mark(&mut program.items, &pii_mark::elements(&typed)) {
         typed = phase("type check", || {
-            typeck::check_versioned(&program, &names, versions)
+            typeck::check_but(&program, &names, versions, passed)
         })?;
     }
     // `same as` runs both functions only in a test (SPEC §7, `same as`).

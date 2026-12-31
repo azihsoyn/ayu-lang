@@ -1,7 +1,7 @@
 # The checks of std/config that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "c9b2b582b4382e2b"
+hash = "d4ea359db4ca94a9"
 prelude = [
   "Int.compare",
   "Int.eq",
@@ -73,10 +73,11 @@ prelude = [
   "list_reverse",
   "list_to_array",
   "map_find",
-  "map_index",
-  "map_place",
-  "map_same",
-  "map_slot",
+  "map_free",
+  "map_room",
+  "map_spread",
+  "map_tag",
+  "map_zero",
   "option_is_none",
   "option_is_some",
   "option_unwrap_or",

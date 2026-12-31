@@ -5192,9 +5192,27 @@ fn bytes_json_tape_function() -> Function {
                 .if_(BlockType::Empty);
             s.local_get(q).i32_const(1).i32_add().local_set(k);
             s.else_();
-            // Eight digits at a time while they are eight and within 18:
-            // read as fast_float and simdjson read them (three multiplies),
-            // then the rest one at a time.
+            // Convert eight digits as fast_float and simdjson do (three
+            // multiplies). The input bytes have already had '0' removed.
+            let eight = |s: &mut InstructionSink<'_>| {
+                s.i64_const(2561)
+                    .i64_mul()
+                    .i64_const(8)
+                    .i64_shr_u()
+                    .i64_const(0x00FF_00FF_00FF_00FF)
+                    .i64_and()
+                    .i64_const(6_553_601)
+                    .i64_mul()
+                    .i64_const(16)
+                    .i64_shr_u()
+                    .i64_const(0x0000_FFFF_0000_FFFF)
+                    .i64_and()
+                    .i64_const(42_949_672_960_001)
+                    .i64_mul()
+                    .i64_const(32)
+                    .i64_shr_u();
+            };
+            s.block(BlockType::Empty);
             s.block(BlockType::Empty).loop_(BlockType::Empty);
             {
                 s.local_get(k)
@@ -5222,31 +5240,34 @@ fn bytes_json_tape_function() -> Function {
                     .i64_or()
                     .i64_const(0x8080_8080_8080_8080_u64 as i64)
                     .i64_and()
+                    .local_tee(hh)
                     .i64_eqz()
                     .i32_eqz()
-                    .br_if(1);
-                s.local_get(v)
-                    .i64_const(100_000_000)
-                    .i64_mul()
-                    .local_get(x)
-                    .i64_const(2561)
-                    .i64_mul()
-                    .i64_const(8)
-                    .i64_shr_u()
-                    .i64_const(0x00FF_00FF_00FF_00FF)
-                    .i64_and()
-                    .i64_const(6_553_601)
-                    .i64_mul()
-                    .i64_const(16)
-                    .i64_shr_u()
-                    .i64_const(0x0000_FFFF_0000_FFFF)
-                    .i64_and()
-                    .i64_const(42_949_672_960_001)
-                    .i64_mul()
-                    .i64_const(32)
-                    .i64_shr_u()
-                    .i64_add()
-                    .local_set(v);
+                    .if_(BlockType::Empty);
+                // A partial first word has 1..7 digits (the first is
+                // checked above). The first non-digit sets bit 8*n + 7.
+                // Shift left by 64 - 8*n to discard the suffix and pad
+                // the decimal digits with zeroes on the left.
+                s.local_get(k).local_get(q).i32_ne().br_if(2);
+                s.local_get(hh)
+                    .i64_ctz()
+                    .local_tee(hh)
+                    .i32_wrap_i64()
+                    .i32_const(3)
+                    .i32_shr_u()
+                    .local_set(nd);
+                s.local_get(x)
+                    .i64_const(71)
+                    .local_get(hh)
+                    .i64_sub()
+                    .i64_shl();
+                eight(&mut s);
+                s.local_set(v);
+                s.local_get(k).local_get(nd).i32_add().local_set(k);
+                s.br(3).end();
+                s.local_get(v).i64_const(100_000_000).i64_mul().local_get(x);
+                eight(&mut s);
+                s.i64_add().local_set(v);
                 s.local_get(k).i32_const(8).i32_add().local_set(k);
                 s.br(0);
             }
@@ -5282,6 +5303,7 @@ fn bytes_json_tape_function() -> Function {
                 s.br(0);
             }
             s.end().end();
+            s.end();
             s.end();
             s.local_get(k).local_get(q).i32_sub().local_set(nd);
             byte_at(&mut s, k, d);

@@ -1,8 +1,10 @@
-//! A `Map`'s index keeps the top half of each entry's hash beside its place
-//! (the prelude's `map_slot`), so a search passes other entries without
-//! reading them. Whatever the hashes are (all the same, the same below and
-//! different above, the same above and different below, or negative), a map
-//! holds what was put in it.
+//! A `Map`'s table is slots in groups of eight, each with a byte of its
+//! entry's hash (the prelude's `map_tag`), so a search reads only the
+//! entries whose byte agrees, and a removed entry's slot in a full group
+//! stays marked so that searches pass it. Whatever the hashes are (all the
+//! same, the same below and different above, the same above and different
+//! below, or negative), a map holds what was put in it, and a map kept
+//! from before a change is as it was.
 mod common;
 
 fn call(wasm: &[u8], name: &str, args: &[i64]) -> i64 {
@@ -108,6 +110,44 @@ pub fn steps(seed: Int, n: Int, keys: Int, kind: Int) -> Int {
   }
   wrong
 }
+
+// A map kept while another is made from it by inserts and removals, again
+// and again at the same size, so that slots of removed entries fill the
+// table: how many of the kept map's lookups are wrong afterwards, with
+// those of keys neither map has, which must end.
+pub fn kept(keys: Int, rounds: Int, kind: Int) -> Int {
+  var old: Map[Key, Int] = Map.new()
+  var id = 0
+  while id < keys {
+    old = old.insert(Key { id: id, kind: kind }, id * 3)
+    id = id + 1
+  }
+  var m = old
+  var r = 0
+  while r < rounds {
+    // One key out, another in: `keys` entries at each step.
+    m = m.remove(Key { id: r, kind: kind })
+    m = m.insert(Key { id: r + keys, kind: kind }, r)
+    r = r + 1
+  }
+  var wrong = 0
+  id = 0
+  while id < keys + rounds {
+    let was = if id < keys { id * 3 } else { -1 }
+    if old.get(Key { id: id, kind: kind }).unwrap_or(-1) != was {
+      wrong = wrong + 1
+    }
+    let now = if id >= rounds { if id < keys { id * 3 } else { id - keys } } else { -1 }
+    if m.get(Key { id: id, kind: kind }).unwrap_or(-1) != now {
+      wrong = wrong + 1
+    }
+    id = id + 1
+  }
+  if old.len() != keys || m.len() != keys {
+    wrong = wrong + 1
+  }
+  wrong
+}
 "#;
 
 #[test]
@@ -126,6 +166,30 @@ fn a_map_holds_what_was_put_in_it_whatever_the_hashes() {
                 call(&wasm, "steps", &[seed, 6000, keys, kind]),
                 0,
                 "hashes of kind {kind}, {keys} keys, seed {seed}"
+            );
+        }
+    }
+}
+
+/// hashbrown and Abseil mark a removed entry's slot so that searches pass
+/// it; a table where such slots are not counted fills with them, and a
+/// search for a missing key then never ends.
+#[test]
+fn removals_at_a_constant_size_leave_searches_an_end_and_the_old_map_alone() {
+    let typed = ayu::check_with_prelude_fns(SRC, ayu::Mode::Build, &["chosen"]).unwrap();
+    let wasm = ayu::generate_with(
+        &typed,
+        ayu::codegen::Options {
+            trace: false,
+            ..Default::default()
+        },
+    );
+    for kind in 0..5 {
+        for (keys, rounds) in [(1, 50), (6, 300), (7, 300), (48, 2000), (300, 1000)] {
+            assert_eq!(
+                call(&wasm, "kept", &[keys, rounds, kind]),
+                0,
+                "hashes of kind {kind}, {keys} keys, {rounds} rounds"
             );
         }
     }

@@ -5,11 +5,18 @@
 // nothing else holds is changed in place, as an `Array` is.
 //
 // It is a hash table: the entries are side by side in `keys`, `vals` and
-// `hashes`, in no order that means anything, and `index` (a power of two
-// long, `mask` one less) has for a hash the place of its entry plus one, or
-// 0, found by looking from the hash's slot onward. A slot also keeps the
-// top half of its entry's hash, above the place (`map_slot`), so a search
-// passes the entries of other hashes without reading them. So a lookup, an insert
+// `hashes`, in no order that means anything. The table itself is slots in
+// groups of eight (`mask` is the number of groups less one, a power of two).
+// A slot has a byte in `tags`, one word of it a group, and the place of its
+// entry in `index`. The byte is 0 for a slot never used, 127 for one whose
+// entry was removed, and otherwise the top seven bits of the entry's hash
+// with 128 (`map_tag`). An entry is in the first group with a free slot
+// when it is put in, looking from the group its hash's low bits name. So a
+// search reads one word for eight slots, compares it with the key's tag in
+// a few instructions (`map_zero`), and reads only the entries whose tag
+// agrees: most searches end in the first group, with a branch that goes
+// the same way each time. (The scheme of Abseil's Swiss tables and Rust's
+// hashbrown, here with a word in place of a vector.) So a lookup, an insert
 // and a removal take a constant number of steps on average. What a program
 // sees depends on the keys and values alone, never on the hashes or on the
 // order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
@@ -22,18 +29,21 @@
 /// insert and a removal take a constant number of steps on average. Walks
 /// (`keys`, `entries`, `fold`, `for`, `Show`) go in key order.
 pub struct Map[K, V] {
+  tags: Array[Int],
   index: Array[Int],
   hashes: Array[Int],
   keys: Array[K],
   vals: Array[V],
   mask: Int,
+  // How many slots are of removed entries.
+  dead: Int,
   ordered: Bool,
 }
 
 impl[K: Hash + Eq + Ord, V] Map[K, V] {
   /// A map with no keys.
   pub fn new() -> Map[K, V] =
-    Map { index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 7, ordered: true }
+    Map { tags: Array.filled(1, 0), index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 0, dead: 0, ordered: true }
 
   /// How many keys it has.
   pub fn len(self) -> Int = self.keys.len()
@@ -63,89 +73,93 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     // Variables that are assigned again, so that the map is owned and its
     // arrays move out of it: one that nothing else holds is changed in
     // place.
-    var index = self.index
-    var hashes = self.hashes
-    var keys = self.keys
-    var vals = self.vals
-    var mask = self.mask
-    let ordered = self.ordered
-    var i = h.bit_and(mask)
-    while true {
-      let p = index.raw_get(i)
-      if p == 0 {
-        let n = keys.len()
-        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
-        hashes = hashes.raw_push(h)
-        keys = keys.raw_push(key)
-        vals = vals.raw_push(value)
-        // Three quarters full at most.
-        if (n + 1) * 4 > (mask + 1) * 3 {
-          mask = mask * 2 + 1
-          index = map_index(hashes, mask)
-        } else {
-          index = index.raw_set(i, map_slot(h, n))
-        }
-        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
-      }
-      if map_same(p, h) && keys.raw_get(map_place(p)) == key {
-        vals = vals.raw_set(map_place(p), value)
-        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
-      }
-      i = (i + 1).bit_and(mask)
-    }
-    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
-  }
-
-  /// The map without `key`.
-  pub fn remove(self, key: K) -> Map[K, V] {
-    let h = key.hash(HashState(hash_seed())).0
+    var tags = self.tags
     var index = self.index
     var hashes = self.hashes
     var keys = self.keys
     var vals = self.vals
     let mask = self.mask
+    let dead = self.dead
     let ordered = self.ordered
-    // The slot of the key's entry.
-    var i = h.bit_and(mask)
-    var at = 0 - 1
-    while at < 0 {
-      let p = index.raw_get(i)
-      if p == 0 {
-        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
-      }
-      if map_same(p, h) && keys.raw_get(map_place(p)) == key {
-        at = map_place(p)
-      } else {
-        i = (i + 1).bit_and(mask)
-      }
-    }
-    // The slots after it move back over the gap, each as far as its own
-    // hash allows, so every entry is still found from its hash's slot.
-    var j = i
-    var going = true
-    while going {
-      j = (j + 1).bit_and(mask)
-      let q = index.raw_get(j)
-      if q == 0 {
-        going = false
-      } else {
-        let home = hashes.raw_get(map_place(q)).bit_and(mask)
-        if (j - home).bit_and(mask) >= (j - i).bit_and(mask) {
-          index = index.raw_set(i, q)
-          i = j
+    // The search of `map_find`, which also keeps the first slot without
+    // an entry that it passes: where the key goes if it is new.
+    let tag = map_tag(h).wrapping_mul(72340172838076673)
+    var g = h.bit_and(mask)
+    var free = 0 - 1
+    var looking = true
+    while looking {
+      let w = tags.raw_get(g)
+      var like = map_zero(w.bit_xor(tag))
+      while like != 0 {
+        let at = index.raw_get(g.shift_left(3).bit_or(like.trailing_zeros().shift_right(3)))
+        if keys.raw_get(at) == key {
+          vals = vals.raw_set(at, value)
+          return Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: dead, ordered: ordered }
         }
+        like = like.bit_and(like.wrapping_sub(1))
+      }
+      let none = w.bit_not().bit_and(-9187201950435737472)
+      if free < 0 && none != 0 {
+        free = g.shift_left(3).bit_or(none.trailing_zeros().shift_right(3))
+      }
+      if map_zero(w) != 0 {
+        looking = false
+      } else {
+        g = (g + 1).bit_and(mask)
       }
     }
-    index = index.raw_set(i, 0)
+    let n = keys.len()
+    let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+    hashes = hashes.raw_push(h)
+    keys = keys.raw_push(key)
+    vals = vals.raw_push(value)
+    // Three quarters used at most, the slots of removed entries counted.
+    if (n + 1 + dead) * 4 > (mask + 1) * 24 {
+      return map_spread(hashes, keys, vals, map_room(n + 1, mask), still)
+    }
+    let fg = free.shift_right(3)
+    let by = free.bit_and(7) * 8
+    let fw = tags.raw_get(fg)
+    let was = fw.shift_right_unsigned(by).bit_and(255)
+    tags = tags.raw_set(fg, fw.bit_xor(was.bit_xor(map_tag(h)).shift_left(by)))
+    index = index.raw_set(free, n)
+    Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: if was == 0 { dead } else { dead - 1 }, ordered: still }
+  }
+
+  /// The map without `key`.
+  pub fn remove(self, key: K) -> Map[K, V] {
+    let h = key.hash(HashState(hash_seed())).0
+    var tags = self.tags
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    let mask = self.mask
+    var dead = self.dead
+    let ordered = self.ordered
+    let slot = map_seek(tags, index, keys, mask, key, h)
+    if slot < 0 {
+      return Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: dead, ordered: ordered }
+    }
+    let at = index.raw_get(slot)
+    // Its slot is free again. A group that was never full ends every
+    // search that reaches it, so the slot can be as one never used; in a
+    // full one, searches for the entries put further on must still pass.
+    let g = slot.shift_right(3)
+    let by = slot.bit_and(7) * 8
+    let w = tags.raw_get(g)
+    let was = w.shift_right_unsigned(by).bit_and(255)
+    if map_zero(w) != 0 {
+      tags = tags.raw_set(g, w.bit_xor(was.shift_left(by)))
+    } else {
+      tags = tags.raw_set(g, w.bit_xor(was.bit_xor(127).shift_left(by)))
+      dead = dead + 1
+    }
     // The last entry takes the place of the one removed.
     let last = keys.len() - 1
     if at != last {
-      var s = hashes.raw_get(last).bit_and(mask)
-      while map_place(index.raw_get(s)) != last {
-        s = (s + 1).bit_and(mask)
-      }
       let moved_hash = hashes.raw_get(last)
-      index = index.raw_set(s, map_slot(moved_hash, at))
+      index = index.raw_set(map_slot_of(tags, index, mask, moved_hash, last), at)
       let moved_key = keys.raw_get(last)
       let moved_val = vals.raw_get(last)
       hashes = hashes.raw_set(at, moved_hash)
@@ -155,7 +169,7 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
     hashes = hashes.raw_pop()
     keys = keys.raw_pop()
     vals = vals.raw_pop()
-    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered && at == last }
+    Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: dead, ordered: ordered && at == last }
   }
 
   /// The keys, in order.
@@ -209,48 +223,65 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   /// empty slot), or the map is one entry shorter when it has no other.
   pub fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
     let h = key.hash(HashState(hash_seed())).0
+    var tags = self.tags
     var index = self.index
     var hashes = self.hashes
     var keys = self.keys
     var vals = self.vals
-    var mask = self.mask
+    let mask = self.mask
+    let dead = self.dead
     let ordered = self.ordered
-    var i = h.bit_and(mask)
-    while true {
-      let p = index.raw_get(i)
-      if p == 0 {
-        let value = f(None)
-        let n = keys.len()
-        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
-        hashes = hashes.raw_push(h)
-        keys = keys.raw_push(key)
-        vals = vals.raw_push(value)
-        // Three quarters full at most.
-        if (n + 1) * 4 > (mask + 1) * 3 {
-          mask = mask * 2 + 1
-          index = map_index(hashes, mask)
-        } else {
-          index = index.raw_set(i, map_slot(h, n))
+    let tag = map_tag(h).wrapping_mul(72340172838076673)
+    var g = h.bit_and(mask)
+    var free = 0 - 1
+    var looking = true
+    while looking {
+      let w = tags.raw_get(g)
+      var like = map_zero(w.bit_xor(tag))
+      while like != 0 {
+        let at = index.raw_get(g.shift_left(3).bit_or(like.trailing_zeros().shift_right(3)))
+        if keys.raw_get(at) == key {
+          let n = vals.len()
+          let old = vals.raw_get(at)
+          if n == 1 {
+            vals = vals.raw_pop()
+            vals = vals.raw_push(f(Some(old)))
+          } else {
+            let other = vals.raw_get(if at == 0 { n - 1 } else { 0 })
+            vals = vals.raw_set(at, other)
+            vals = vals.raw_set(at, f(Some(old)))
+          }
+          return Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: dead, ordered: ordered }
         }
-        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
+        like = like.bit_and(like.wrapping_sub(1))
       }
-      if map_same(p, h) && keys.raw_get(map_place(p)) == key {
-        let at = map_place(p)
-        let n = vals.len()
-        let old = vals.raw_get(at)
-        if n == 1 {
-          vals = vals.raw_pop()
-          vals = vals.raw_push(f(Some(old)))
-        } else {
-          let other = vals.raw_get(if at == 0 { n - 1 } else { 0 })
-          vals = vals.raw_set(at, other)
-          vals = vals.raw_set(at, f(Some(old)))
-        }
-        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      let none = w.bit_not().bit_and(-9187201950435737472)
+      if free < 0 && none != 0 {
+        free = g.shift_left(3).bit_or(none.trailing_zeros().shift_right(3))
       }
-      i = (i + 1).bit_and(mask)
+      if map_zero(w) != 0 {
+        looking = false
+      } else {
+        g = (g + 1).bit_and(mask)
+      }
     }
-    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+    let value = f(None)
+    let n = keys.len()
+    let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+    hashes = hashes.raw_push(h)
+    keys = keys.raw_push(key)
+    vals = vals.raw_push(value)
+    // Three quarters used at most, the slots of removed entries counted.
+    if (n + 1 + dead) * 4 > (mask + 1) * 24 {
+      return map_spread(hashes, keys, vals, map_room(n + 1, mask), still)
+    }
+    let fg = free.shift_right(3)
+    let by = free.bit_and(7) * 8
+    let fw = tags.raw_get(fg)
+    let was = fw.shift_right_unsigned(by).bit_and(255)
+    tags = tags.raw_set(fg, fw.bit_xor(was.bit_xor(map_tag(h)).shift_left(by)))
+    index = index.raw_set(free, n)
+    Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: if was == 0 { dead } else { dead - 1 }, ordered: still }
   }
 
   /// The map of the pairs; a later pair's value wins over an earlier one's.
@@ -275,46 +306,112 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
 // arrays: the map is lent, and no reference to an array is taken that
 // would make the caller's next change copy it.)
 fn map_find[K: Eq, V](m: Map[K, V], key: K, h: Int) -> Int {
-  var i = h.bit_and(m.mask)
+  let tag = map_tag(h).wrapping_mul(72340172838076673)
+  var g = h.bit_and(m.mask)
   while true {
-    let p = m.index.raw_get(i)
-    if p == 0 {
+    let w = m.tags.raw_get(g)
+    var like = map_zero(w.bit_xor(tag))
+    while like != 0 {
+      let at = m.index.raw_get(g.shift_left(3).bit_or(like.trailing_zeros().shift_right(3)))
+      if m.keys.raw_get(at) == key {
+        return at
+      }
+      like = like.bit_and(like.wrapping_sub(1))
+    }
+    if map_zero(w) != 0 {
       return 0 - 1
     }
-    if map_same(p, h) && m.keys.raw_get(map_place(p)) == key {
-      return map_place(p)
-    }
-    i = (i + 1).bit_and(m.mask)
+    g = (g + 1).bit_and(m.mask)
   }
   0 - 1
 }
 
-// What the index keeps for the entry at `at` whose hash is `h`: the place
-// plus one in the low 32 bits (an array has fewer elements than that), and
-// the hash's top 32 above them. Never 0, which is an empty slot.
-fn map_slot(h: Int, at: Int) -> Int = h.bit_and(-4294967296).bit_or(at + 1)
+// The slot of `key`'s entry, or -1: `map_find` for a map taken apart.
+fn map_seek[K: Eq](tags: Array[Int], index: Array[Int], keys: Array[K], mask: Int, key: K, h: Int) -> Int {
+  let tag = map_tag(h).wrapping_mul(72340172838076673)
+  var g = h.bit_and(mask)
+  while true {
+    let w = tags.raw_get(g)
+    var like = map_zero(w.bit_xor(tag))
+    while like != 0 {
+      let slot = g.shift_left(3).bit_or(like.trailing_zeros().shift_right(3))
+      if keys.raw_get(index.raw_get(slot)) == key {
+        return slot
+      }
+      like = like.bit_and(like.wrapping_sub(1))
+    }
+    if map_zero(w) != 0 {
+      return 0 - 1
+    }
+    g = (g + 1).bit_and(mask)
+  }
+  0 - 1
+}
 
-// The place of the entry a slot is for.
-fn map_place(slot: Int) -> Int = slot.bit_and(4294967295) - 1
+// The slot of the entry at `place`, whose hash is `h`.
+fn map_slot_of(tags: Array[Int], index: Array[Int], mask: Int, h: Int, place: Int) -> Int {
+  let tag = map_tag(h).wrapping_mul(72340172838076673)
+  var g = h.bit_and(mask)
+  while true {
+    var like = map_zero(tags.raw_get(g).bit_xor(tag))
+    while like != 0 {
+      let slot = g.shift_left(3).bit_or(like.trailing_zeros().shift_right(3))
+      if index.raw_get(slot) == place {
+        return slot
+      }
+      like = like.bit_and(like.wrapping_sub(1))
+    }
+    g = (g + 1).bit_and(mask)
+  }
+  0 - 1
+}
 
-// Whether a slot's entry may have the hash `h`: their top halves agree.
-// The keys decide; two hashes that differ here are of different keys.
-fn map_same(slot: Int, h: Int) -> Bool = slot.bit_xor(h).shift_right_unsigned(32) == 0
+// The slot a new entry of hash `h` goes in: the first without an entry,
+// from its group onward. There is one: a quarter of the slots have none.
+fn map_free(tags: Array[Int], mask: Int, h: Int) -> Int {
+  var g = h.bit_and(mask)
+  while true {
+    // The bytes below 128: never used, or of a removed entry.
+    let free = tags.raw_get(g).bit_not().bit_and(-9187201950435737472)
+    if free != 0 {
+      return g.shift_left(3).bit_or(free.trailing_zeros().shift_right(3))
+    }
+    g = (g + 1).bit_and(mask)
+  }
+  0 - 1
+}
 
-// An index of `mask + 1` slots for the entries with these hashes.
-fn map_index(hashes: Array[Int], mask: Int) -> Array[Int] {
-  var index = Array.filled(mask + 1, 0)
+// The byte of a slot whose entry has the hash `h`: the hash's top seven
+// bits, which the group's number does not use, and 128.
+fn map_tag(h: Int) -> Int = h.shift_right_unsigned(57).bit_or(128)
+
+// The bytes of `w` that are 0, each as its top bit (the others 0). A byte
+// that is 1, above one that is 0, shows too: no slot's byte is 1, and where
+// `w` is a group's word less a tag in each byte, such a byte is the slot of
+// an entry with another tag, whose key then differs.
+fn map_zero(w: Int) -> Int =
+  w.wrapping_sub(72340172838076673).bit_and(w.bit_not()).bit_and(-9187201950435737472)
+
+// The mask of a table for `n` entries that had `mask`: twice the groups
+// when over half the slots have entries, and else the same number, which
+// only drops the slots of removed entries.
+fn map_room(n: Int, mask: Int) -> Int = if n * 2 > (mask + 1) * 8 { mask * 2 + 1 } else { mask }
+
+// A map of these entries with a new table of `mask + 1` groups.
+fn map_spread[K, V](hashes: Array[Int], keys: Array[K], vals: Array[V], mask: Int, ordered: Bool) -> Map[K, V] {
+  var tags = Array.filled(mask + 1, 0)
+  var index = Array.filled((mask + 1) * 8, 0)
   var at = 0
   let n = hashes.len()
   while at < n {
-    var i = hashes.raw_get(at).bit_and(mask)
-    while index.raw_get(i) != 0 {
-      i = (i + 1).bit_and(mask)
-    }
-    index = index.raw_set(i, map_slot(hashes.raw_get(at), at))
+    let h = hashes.raw_get(at)
+    let free = map_free(tags, mask, h)
+    let g = free.shift_right(3)
+    tags = tags.raw_set(g, tags.raw_get(g).bit_or(map_tag(h).shift_left(free.bit_and(7) * 8)))
+    index = index.raw_set(free, at)
     at = at + 1
   }
-  index
+  Map { tags: tags, index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, dead: 0, ordered: ordered }
 }
 
 // The places of the entries, in the order of their keys: a merge sort,

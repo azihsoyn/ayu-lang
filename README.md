@@ -200,6 +200,10 @@ pass, from Geoff Langdale and Daniel Lemire,
 [Parsing Gigabytes of JSON per Second](https://arxiv.org/abs/1902.08318)
 (`src/runtime/jsonskip.rs`), and its UTF-8 by the
 [simdutf8](https://github.com/rusticstuff/simdutf8) crate (MIT or Apache-2.0).
+A `Map` is searched eight slots at a time by a byte of each entry's hash, the scheme of
+Abseil's [Swiss tables](https://abseil.io/about/design/swisstables) and Rust's
+[hashbrown](https://github.com/rust-lang/hashbrown), written in Ayu from their description
+with a word in place of a vector (`src/prelude/17-map.ayu`).
 
 ## License
 

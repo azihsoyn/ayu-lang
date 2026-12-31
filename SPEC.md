@@ -544,7 +544,8 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   `s.to_bytes()`, a string's UTF-8 bytes.
 - Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
   `fold(init, f)`, `to_list()`, `subbytes(from, to)` (clamped, as `substring` on a string),
-  `concat(other)`, `==` and `"${b}"` (below). `subbytes` and `concat` copy
+  `concat(other)`, `count(byte)` (how many of the bytes are `byte`, read eight at a
+  time), `==` and `"${b}"` (below). `subbytes` and `concat` copy
   their bytes at once (`memory.copy`, through a primitive of the prelude's that checks
   its range itself): a megabyte is cut out in 12 microseconds, where a loop that
   pushed each byte took 730 (`tests/bytes_append.rs`).

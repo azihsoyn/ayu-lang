@@ -390,3 +390,46 @@ test "one digit is the whole text, or the text is cut off after it" {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }
 }
+
+/// A comma belongs to the number loop only after a whole token. Check
+/// that the first item handed back to the ordinary reader is not lost.
+#[test]
+fn short_numbers_in_arrays_stop_at_the_right_separator() {
+    let cases = tests(
+        r#"
+import "std/json"
+
+test "mixed tails, whitespace, signed zero and the eight-digit boundary" {
+  for tail in ["9.12345678", "12345678", "1.2e-10", "0E+4", "12.5", "[3,4]", "{\"k\":false}", "\"text\"", "null", " true"] {
+    let s = "[0,-1,9999999,-9.1234567,-0.0," + tail + ",5,6]            "
+    // A space before the first comma forces the general number reader.
+    let slow = "[0 ,-1,9999999,-9.1234567,-0.0," + tail + ",5,6]            "
+    assert(json.parse(s).is_ok())
+    assert(json.parse(s) == json.parse(slow))
+    assert(json.parse_bytes(s.to_bytes()) == json.parse(slow))
+    match json.parse(s) {
+      Ok(json.Array(xs)) => match xs.at(4) {
+        json.Float(x) => assert(1.0 / x < 0.0)
+        _ => assert(false)
+      }
+      _ => assert(false)
+    }
+  }
+}
+
+test "invalid continuations after a numeric prefix" {
+  for bad in ["01", "-00", "00.1", "1.", "-.5", "-", "+1", "2e", "1.0E+", "3/", "7.2:", "1 2", "", ",0"] {
+    assert(json.parse("[1,2,-3.5," + bad + "]             ").is_err())
+  }
+  for cut in ["[1,2,", "[1,2,-", "[1,2,0.", "[1,2,3   ", "[1234567,0.1234567,"] {
+    assert(json.parse(cut).is_err())
+    assert(json.parse(cut + "            ").is_err())
+  }
+}
+"#,
+    );
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        assert!(case.failure.is_none(), "{}: {:?}", case.name, case.failure);
+    }
+}

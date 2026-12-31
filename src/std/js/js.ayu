@@ -1,8 +1,10 @@
 import "std/html"
 import "std/json"
 
-/// A value of JavaScript's, held by the page while what it belongs to is shown.
-pub opaque struct Value { id: Int }
+// (`id` is the number the page has it by, as text: the page holds the text
+// too, and lets go of the value once it alone does.)
+/// A value of JavaScript's, held by the page for as long as the program has it.
+pub opaque struct Value { id: String }
 
 /// What is given to JavaScript.
 pub opaque struct Arg { json: String }
@@ -79,7 +81,7 @@ pub fn made(v: Value, args: Array[Arg], at: String) -> Value with Dom = asked("n
 
 /// What JavaScript called a function with, the `i`th; `undefined` if it gave
 /// fewer.
-pub fn argument(args: Array[Value], i: Int) -> Value = args.get(i).unwrap_or(Value { id: 0 })
+pub fn argument(args: Array[Value], i: Int) -> Value = args.get(i).unwrap_or(Value { id: "0" })
 
 impl Value {
   /// The number it is, if it is a whole one.
@@ -103,7 +105,17 @@ impl Value {
 
 fn asked(op: String, args: Array[String]) -> Value with Dom {
   dom_emit("js", "[\"${op}\",${args.join(",")}]")
-  Value { id: dom_value().to_int().unwrap_or(0) }
+  numbered(dom_value().to_int().unwrap_or(0))
+}
+
+// The value the page has by the number `n`. The page is given the text too, to
+// see when nothing else has it: whatever holds the value (a struct, an array,
+// a function) holds that.
+fn numbered(n: Int) -> Value with Dom {
+  let id = "${n}"
+  dom_park(id)
+  dom_emit("own", id)
+  Value { id: id }
 }
 
 /// A value that `ayu:mount`'s function reads, to see whether it has changed.
@@ -151,51 +163,68 @@ pub fn reads(updates: Bool, main: Array[String], undo: Array[String]) -> String 
 
 /// `ayu:mount=${mount} ayu:update=${update} ayu:unmount=${unmount}`: `mount`
 /// runs when the element is shown, and what it gives is kept for the others.
-/// `update` runs when a value that it reads has changed; without one, `unmount`
+/// `update` runs when a value that it reads has changed, and what it gives is
+/// kept from then on (see `same`); without one, `unmount`
 /// and `mount` run again when a value that `mount` reads has. `unmount` runs when
 /// the element goes. (Written by the compiler.)
-pub fn drawn[S](
+pub fn drawn[S, M](
   now: S
-  mount: fn(S, Value) -> Value with Dom
-  update: Option[fn(S, Value) with Dom]
-  unmount: Option[fn(S, Value) with Dom]
+  mount: fn(S, Value) -> M with Dom
+  update: Option[fn(S, M) -> M with Dom]
+  unmount: Option[fn(S, M) with Dom]
 ) -> html.Attr[S] =
   html.Do("ayu:heard", "", fn(said: String) -> S with Dom { heard(now, said, mount, update, unmount) })
 
-fn heard[S](
+/// An `update` that gives nothing: what is kept stays the same. (Written by the
+/// compiler.)
+pub fn same[S, M](update: fn(S, M) with Dom) -> fn(S, M) -> M with Dom =
+  fn(now: S, kept: M) -> M with Dom {
+    update(now, kept)
+    kept
+  }
+
+fn heard[S, M](
   now: S
   said: String
-  mount: fn(S, Value) -> Value with Dom
-  update: Option[fn(S, Value) with Dom]
-  unmount: Option[fn(S, Value) with Dom]
+  mount: fn(S, Value) -> M with Dom
+  update: Option[fn(S, M) -> M with Dom]
+  unmount: Option[fn(S, M) with Dom]
 ) -> S with Dom {
   let (what, rest) = said.split_once("\n").unwrap_or((said, ""))
-  let ids = rest.split(" ").filter(fn(x: String) -> Bool { x != "" }).map(fn(x: String) -> Value { Value { id: x.to_int().unwrap_or(0) } })
+  let ids = rest.split(" ").filter(fn(x: String) -> Bool { x != "" }).map(fn(x: String) -> Value with Dom { numbered(x.to_int().unwrap_or(0)) })
   if what != "call" {
     let made = if what == "mount" {
-      let made = mount(now, ids.at(0))
-      dom_emit("js", "[\"made\",${made.id}]")
-      made
+      mount(now, ids.at(0))
     } else {
-      ids.at(0)
-    }
-    if what == "update" {
+      // The page holds it, in a function that gives it.
+      let asked: Array[html.Asked[S]] = dom_unpark()
+      dom_emit("js", "[\"kept\"]")
+      let kept: fn() -> M with Dom = dom_unpark()
+      dom_park(asked)
+      let had = kept()
       match update {
-        Some(f) => f(now, made)
-        None => {}
+        Some(f) if what == "update" => {
+          let next = f(now, had)
+          // (What it made of an error's `undefined` is not kept.)
+          if broken() { had } else { next }
+        }
+        _ => had
       }
     }
+    let asked: Array[html.Asked[S]] = dom_unpark()
+    let keep: fn() -> M with Dom = fn() -> M with Dom { made }
+    dom_park(keep)
+    dom_emit("js", "[\"made\"]")
     // How to undo it, with the value as it is now.
     match unmount {
       Some(f) => {
         let undo: fn() with Dom = fn() with Dom { f(now, made) }
-        let asked: Array[html.Asked[S]] = dom_unpark()
         dom_park(undo)
         dom_emit("js", "[\"undo\"]")
-        dom_park(asked)
       }
       None => {}
     }
+    dom_park(asked)
     return now
   }
   // The page holds the function: it is taken for the call, and given back.
@@ -209,12 +238,17 @@ fn heard[S](
   dom_emit("js", "[\"keep\"]")
   // After an error of JavaScript's it was given `undefined`: what it made of
   // that is not kept, nor what it asked for.
-  dom_emit("js", "[\"broken\"]")
-  if dom_value() == "" {
-    dom_park(more)
-    next
-  } else {
+  if broken() {
     dom_park(asked)
     now
+  } else {
+    dom_park(more)
+    next
   }
+}
+
+// Whether an error of JavaScript's ended what the element does with it.
+fn broken() -> Bool with Dom {
+  dom_emit("js", "[\"broken\"]")
+  dom_value() != ""
 }

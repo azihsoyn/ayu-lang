@@ -1523,6 +1523,14 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
             "'auth.Token' is a constructor of 'auth.Token', which is opaque",
         ),
         (
+            "pub fn main() -> Int {\n  var u = auth.user(\"x\")\n  u.name = \"y\"\n  u.name.len()\n}",
+            "a field of 'auth.User' cannot be assigned outside its package \"auth\": its field 'hash' is private",
+        ),
+        (
+            "fn f(a: auth.Admin) {\n  var b = a\n  b.id = 1\n}",
+            "a field of 'auth.Admin' cannot be assigned outside its package \"auth\": it is opaque",
+        ),
+        (
             "pub fn main() -> Int = auth.token().0",
             "'auth.Token' is opaque, so the value it wraps is hidden outside its package \"auth\"; use its methods",
         ),

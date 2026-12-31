@@ -96,7 +96,7 @@ pub fn format(src: &str) -> Result<String, CompileError> {
         let starts_line = f.line.is_empty();
         if starts_line {
             f.start_line(u, &units, k);
-        } else if f.space_before(u) {
+        } else if f.space_before(u, prev_end == u.start) {
             f.line.push(' ');
         }
         f.prev_unary = matches!(u.tok, Tok::Bang)
@@ -583,7 +583,8 @@ impl Formatter {
         starts || after
     }
 
-    fn space_before(&self, u: &Unit) -> bool {
+    /// `touches`: nothing stands between the token before and `u`.
+    fn space_before(&self, u: &Unit, touches: bool) -> bool {
         use Tok::*;
         let Some(prev) = &self.prev else {
             return false;
@@ -595,6 +596,15 @@ impl Formatter {
         if matches!((prev, &u.tok), (Comma, DotDot)) {
             return true;
         }
+        // `xs[i]` is an index; `xs [i]` is not, and stays an error.
+        if u.tok == LBracket
+            && matches!(
+                prev,
+                Lower(_) | RBracket | RParen | Question | Int(_) | Str(_) | StrEnd(_)
+            )
+        {
+            return !touches;
+        }
         !matches!(
             (prev, &u.tok),
             (
@@ -605,7 +615,7 @@ impl Formatter {
                     Lower(_) | Upper(_) | RParen | RBracket | Fn | School,
                     LParen
                 )
-                | (Lower(_) | Upper(_) | RBracket, LBracket)
+                | (Upper(_), LBracket)
                 | (LBrace, RBrace)
         )
     }

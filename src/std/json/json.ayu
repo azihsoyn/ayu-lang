@@ -5514,6 +5514,79 @@ impl Doc {
   /// if `p` is none.
   pub fn to_value(self, p: Int) -> Value =
     if p < 0 { Null } else { value_at(self.text, self.tape, self.texts, self.floats, place_at(p)) }
+
+  /// The value at `p` as JSON text without spaces, as `write` writes
+  /// `to_value(p)`, without making that tree; `null` if `p` is none.
+  pub fn write(self, p: Int) -> String =
+    if p < 0 { "null" } else { finish(emit_at(Bytes.new(), self.text, self.tape, self.texts, self.floats, place_at(p), -1)) }
+
+  /// As `write`, for people: one item per line, indented by two spaces, as
+  /// `pretty` writes `to_value(p)`.
+  pub fn pretty(self, p: Int) -> String =
+    if p < 0 { "null" } else { finish(emit_at(Bytes.new(), self.text, self.tape, self.texts, self.floats, place_at(p), 0)) }
+}
+
+// The string or name at entry `i`, between quotes. One without escapes in
+// the text holds nothing that is written another way (the quote, the
+// backslash, what is below U+0020), so its bytes are copied.
+fn emit_text_at(out: Bytes, b: Bytes, t: Array[Int], texts: Array[String], i: Int) -> Bytes {
+  if i < 0 || i >= t.len() - 1 {
+    return put_quoted(out, tape_text(b, t, texts, i))
+  }
+  let e = t.at(i)
+  let k = e.bit_and(15)
+  let at = e.shift_right(4)
+  let n = t.at(i + 1)
+  if (k == 5 || k == 6) && 0 <= at && 0 <= n && n <= b.len() - at {
+    return out.push(34).raw_append(b, at, at + n).push(34)
+  }
+  put_quoted(out, tape_text(b, t, texts, i))
+}
+
+// What `emit` writes for `value_at` of entry `i`, from the tape.
+fn emit_at(out: Bytes, b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float], i: Int, depth: Int) -> Bytes {
+  if i < 0 || i >= t.len() - 1 {
+    return put(out, "null")
+  }
+  let e = t.at(i)
+  let k = e.bit_and(15)
+  if k == 9 || k == 8 {
+    let end = end_of(e)
+    if end <= i + 1 {
+      return put(out, if k == 9 { "{}" } else { "[]" })
+    }
+    var o = out.push(if k == 9 { 123 } else { 91 })
+    var j = i + 1
+    var first = true
+    while i < j && j < end && j < t.len() - 1 {
+      o = line(if first { o } else { o.push(44) }, inner(depth))
+      first = false
+      if k == 9 {
+        o = emit_text_at(o, b, t, texts, j).push(58)
+        if depth >= 0 {
+          o = o.push(32)
+        }
+        j = j + 2
+      }
+      o = emit_at(o, b, t, texts, floats, j, inner(depth))
+      j = entry_after(t, j)
+    }
+    return line(o, depth).push(if k == 9 { 125 } else { 93 })
+  }
+  if k == 3 {
+    return put_int(out, t.at(i + 1))
+  }
+  if k == 5 || k == 10 {
+    return emit_text_at(out, b, t, texts, i)
+  }
+  if k == 1 || k == 2 {
+    return put(out, if k == 1 { "true" } else { "false" })
+  }
+  if k == 0 {
+    return put(out, "null")
+  }
+  // The other numbers, as `value_at` reads them.
+  emit(out, value_at(b, t, texts, floats, i), depth)
 }
 
 fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float], i: Int) -> Value {

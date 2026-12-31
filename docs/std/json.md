@@ -1521,3 +1521,21 @@ fn json.Doc.to_value(self: json.Doc, p: Int) -> json.Value
 
 The value at `p` as a `Value`, a tree of it and all it holds; `Null`
 if `p` is none.
+
+### Doc.write
+
+```ayu fragment
+fn json.Doc.write(self: json.Doc, p: Int) -> String
+```
+
+The value at `p` as JSON text without spaces, as `write` writes
+`to_value(p)`, without making that tree; `null` if `p` is none.
+
+### Doc.pretty
+
+```ayu fragment
+fn json.Doc.pretty(self: json.Doc, p: Int) -> String
+```
+
+As `write`, for people: one item per line, indented by two spaces, as
+`pretty` writes `to_value(p)`.

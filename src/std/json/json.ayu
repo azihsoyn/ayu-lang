@@ -703,6 +703,10 @@ fn parse_text(b: Bytes, valid: Bool) -> Result[Value, Error] {
       None => {}
     }
   }
+  parse_recursive(b, valid)
+}
+
+fn parse_recursive(b: Bytes, valid: Bool) -> Result[Value, Error] {
   let Parsed { value: v, next: at } = element(b, skip_run(b, 0), 0, valid)?
   let end = skip_run(b, at)
   if end < b.len() {
@@ -5601,4 +5605,51 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
     return Bool(false)
   }
   Null
+}
+
+// A parse whose caller only looks up children of the root. Children are
+// ordinary values, so they can outlive the tape.
+enum ReadRoot {
+  IndexedRoot(Doc)
+  BuiltRoot(Value)
+}
+
+// Called by the compiler after type checking (src/json_root.rs).
+@allow(unused_function)
+fn read_root(source: String) -> Result[ReadRoot, Error] {
+  let b = source.to_bytes()
+  if b.len() >= 32768 && prefer_tape(b) {
+    match tape_of(b, true) {
+      Some(d) => return Ok(IndexedRoot(d))
+      None => {}
+    }
+  }
+  Ok(BuiltRoot(parse_recursive(b, true)?))
+}
+
+// Called by the compiler after type checking (src/json_root.rs).
+@allow(unused_function)
+fn root_get(r: ReadRoot, name: String) -> Option[Value] = match r {
+  BuiltRoot(v) => v.get(name)
+  IndexedRoot(d) => {
+    let p = d.get(d.root(), name)
+    if p < 0 { None } else { Some(d.to_value(p)) }
+  }
+}
+
+// Called by the compiler after type checking (src/json_root.rs).
+@allow(unused_function)
+fn root_item(r: ReadRoot, index: Int) -> Option[Value] = match r {
+  BuiltRoot(v) => v.item(index)
+  IndexedRoot(d) => {
+    let root = d.root()
+    if index < 0 || !d.is_array(root) { return None }
+    var p = d.first(root)
+    var i = 0
+    while p >= 0 && i < index {
+      p = d.next(p)
+      i = i + 1
+    }
+    if p < 0 { None } else { Some(d.to_value(p)) }
+  }
 }

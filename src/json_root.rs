@@ -1,0 +1,209 @@
+//! Delay building a JSON tree for paths of field and item lookups.
+//! Run before ownership analysis so extracted values have ordinary lifetimes.
+use crate::typeck::{Callee, TExpr, TExprKind as E, TPat, TProgram, for_each_child};
+use crate::types::Ty;
+
+struct Root {
+    parse: usize,
+    read: usize,
+    result: Ty,
+    root: Ty,
+    value: Ty,
+    child: Ty,
+    methods: Vec<(usize, usize, usize)>,
+}
+
+pub fn lower(prog: &mut TProgram) {
+    let find = |name: &str| prog.funcs.iter().position(|f| f.name == name);
+    let (Some(parse), Some(read), Some(get), Some(item)) = (
+        find("std/json.parse"),
+        find("std/json:read_root"),
+        find("std/json:root_get"),
+        find("std/json:root_item"),
+    ) else {
+        return;
+    };
+    let (Some(child_get), Some(child_item)) =
+        (find("std/json:child_get"), find("std/json:child_item"))
+    else {
+        return;
+    };
+    let root = prog.funcs[get].params[0];
+    let mut methods = Vec::new();
+    for (name, target, child) in [
+        ("std/json:Value.get", get, child_get),
+        ("std/json:Value.item", item, child_item),
+    ] {
+        if let Some(id) = find(name) {
+            methods.push((id, target, child));
+        }
+    }
+    let Some(&(method, _, _)) = methods.first() else {
+        return;
+    };
+    let plan = Root {
+        parse,
+        read,
+        result: prog.funcs[read].ret,
+        child: prog.funcs[child_get].ret,
+        root,
+        value: prog.funcs[method].params[0],
+        methods,
+    };
+    for f in &mut prog.funcs {
+        if f.name.starts_with("std/") || !f.ensures.is_empty() {
+            continue;
+        }
+        plan.walk(&mut f.body, f.params.len() as u32, &mut f.locals);
+    }
+}
+
+// Local numbers are unique within a function. Stage type changes alongside
+// the copied arm so a failed rewrite leaves all of its bindings unchanged.
+struct Path {
+    bindings: Vec<(u32, Ty)>,
+    reads: Vec<(u32, Option<String>)>,
+}
+
+impl Root {
+    fn receiver(&self, e: &TExpr, path: &Path) -> Option<u32> {
+        if let E::Call(Callee::Func(_), args) = &e.kind
+            && let [receiver, _] = args.as_slice()
+            && let E::Local(id) = receiver.kind
+            && path.bindings.contains(&(id, self.root))
+        {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn lookup(&self, e: &mut TExpr, path: &mut Path, id: u32, nested: bool) -> bool {
+        let E::Call(Callee::Func(g), args) = &mut e.kind else {
+            return false;
+        };
+        let Some(&(_, leaf, child)) = self.methods.iter().find(|(from, _, _)| from == g) else {
+            return false;
+        };
+        // Array positions require a scan. Only distinct literal field names
+        // can repeat a lookup on the same parent without rebuilding a child.
+        let key = match &args[1].kind {
+            E::Str(s) => Some(s.clone()),
+            _ => None,
+        };
+        if path
+            .reads
+            .iter()
+            .any(|(l, k)| *l == id && (k.is_none() || key.is_none() || *k == key))
+        {
+            return false;
+        }
+        path.reads.push((id, key));
+        *g = if nested { child } else { leaf };
+        args[0].ty = self.root;
+        if nested {
+            e.ty = self.child;
+        }
+        self.replace(&mut args[1], path)
+    }
+
+    fn replace(&self, e: &mut TExpr, path: &mut Path) -> bool {
+        if let Some(id) = self.receiver(e, path) {
+            return self.lookup(e, path, id, false);
+        }
+        match &mut e.kind {
+            E::While(..) | E::ForChan { .. } => return false,
+            E::Local(l) | E::SetLocal(l, _) if path.bindings.contains(&(*l, self.root)) => {
+                return false;
+            }
+            E::Match {
+                scrut, local, arms, ..
+            } if self.receiver(scrut, path).is_some() => {
+                let Some(parent) = self.receiver(scrut, path) else {
+                    return false;
+                };
+                if arms.len() == 2
+                    && arms
+                        .iter()
+                        .any(|a| matches!(a.pat, TPat::Ctor { tag: Some(0), .. }))
+                    && arms.iter().all(|a| a.guard.is_none())
+                    && let Some(arm) = arms
+                        .iter_mut()
+                        .find(|a| matches!(a.pat, TPat::Ctor { tag: Some(1), .. }))
+                    && let TPat::Ctor { fields, .. } = &mut arm.pat
+                    && let [(TPat::Bind(id), ty)] = fields.as_mut_slice()
+                    && *ty == self.value
+                {
+                    if !self.lookup(scrut, path, parent, true) {
+                        return false;
+                    }
+                    *ty = self.root;
+                    path.bindings.push((*id, self.root));
+                    path.bindings.push((*local, self.child));
+                    return arms.iter_mut().all(|a| self.replace(&mut a.body, path));
+                }
+            }
+            _ => {}
+        }
+        let mut ok = true;
+        for_each_child(e, &mut |c| ok = ok && self.replace(c, path));
+        ok
+    }
+
+    fn walk(&self, e: &mut TExpr, params: u32, locals: &mut [Ty]) {
+        for_each_child(e, &mut |x| self.walk(x, params, locals));
+        let E::Match {
+            scrut, local, arms, ..
+        } = &mut e.kind
+        else {
+            return;
+        };
+        let E::Call(Callee::Func(g), _) = &mut scrut.kind else {
+            return;
+        };
+        if *g != self.parse || arms.len() != 2 || arms.iter().any(|a| a.guard.is_some()) {
+            return;
+        }
+        let [ok, err] = arms.as_mut_slice() else {
+            return;
+        };
+        if !matches!(err.pat, TPat::Ctor { tag: Some(1), .. }) {
+            return;
+        }
+        let TPat::Ctor {
+            tag: Some(0),
+            fields,
+        } = &mut ok.pat
+        else {
+            return;
+        };
+        let [(TPat::Bind(id), ty)] = fields.as_mut_slice() else {
+            return;
+        };
+        if *ty != self.value || *id < params || *local < params {
+            return;
+        }
+        // Keep the original arm if the root escapes or another use needs
+        // the whole tree. The error arm has the same payload in both results.
+        let mut body = ok.body.clone();
+        let mut path = Path {
+            bindings: vec![(*id, self.root)],
+            reads: Vec::new(),
+        };
+        if !self.replace(&mut body, &mut path)
+            || path.bindings.iter().any(|(l, t)| {
+                *l < params || (*t == self.root && !path.reads.iter().any(|(id, _)| id == l))
+            })
+        {
+            return;
+        }
+        ok.body = body;
+        *ty = self.root;
+        for (l, t) in path.bindings {
+            locals[(l - params) as usize] = t;
+        }
+        locals[(*local - params) as usize] = self.result;
+        scrut.ty = self.result;
+        *g = self.read;
+    }
+}

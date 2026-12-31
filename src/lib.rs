@@ -52,6 +52,7 @@ pub mod holes;
 pub mod hot_lines;
 pub mod js;
 pub mod json;
+mod json_root;
 pub mod lang_version;
 pub mod layout;
 pub mod lexer;
@@ -415,6 +416,7 @@ fn check_program_planned(
     phase("time zones", || tzdata::check(&typed))?;
     before(&mut typed);
     if planned {
+        json_root::lower(&mut typed);
         typed.regions = true;
         phase("perceus", || perceus::optimize(&mut typed));
     }

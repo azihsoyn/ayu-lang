@@ -2203,8 +2203,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     or of a standard package that is small and calls a parameter it never assigns, given
     a closure literal or a variable set once to one; a program's own function is
     compiled once (its name is in the module once, which is how the host tells whose
-    code a frame is, §12.5). With trace points (`ayu build`) every function is compiled
-    once too, so its spans are its own. In that copy, a closure whose body is small
+    code a frame is, §12.5). In a run made to trace (`ayu run --trace`, §12.7)
+    every function is compiled once too, so its spans are its own. In that copy, a closure whose body is small
     and only computes with numbers (arithmetic, comparisons and `if` over its
     parameters and the numbers it captured, as `fn(x) { x * 3 + r }`, and calls of
     functions as small) is not called at all: its body stands where the call was, as if
@@ -8535,6 +8535,18 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   an OTLP endpoint) or records (for `ayu replay --trace`). `ayu build` keeps them, so
   a deployed module can be traced by turning `ayu_trace` on; `ayu build --no-trace`
   removes them.
+  **A module built to deploy leaves out the spans of what it expands.** A run made to
+  trace has a span for every function, since that is what it is for. `ayu build`'s
+  module is most often run with tracing off, so it expands a small function in place
+  and compiles a function again for the closure it is called with, as the next
+  paragraph says a module without trace points does: a function written in place of
+  its calls then has no span of its own, and neither has a closure whose body is
+  written into the function it was given to. What stays a call keeps its span, and
+  its parent is the function the expanded one was written in (`tests/e2e_tracing.rs`).
+  Before this, a module with trace points expanded nothing, and what it built read
+  JSON about half as fast as the same program under `ayu run` (`json.read` 18 ms
+  against 8, a 2 MB file of numbers 45 ms against 22): a span for each call of a
+  three-instruction function cost every deployed program that, traced or not.
   A module without trace points also has the body of a small function of numbers in
   place of each call of it: a function whose parameters and result are `Int`, `Float`,
   `Bool` or `Char`, and whose body only compares them, chooses, adds, subtracts,
@@ -8545,8 +8557,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   allocates nothing and counts no reference, and where it can fail (an overflow, `-x`
   of the least `Int`, a shift by more than 63) it fails at the same place with the same
   message (`tests/inline_arith.rs`), so
-  the expansion cannot be observed; with trace points every call is a span, and stays
-  a call. A check that returns a `Result` or an `Option` is expanded the same way when
+  the expansion cannot be observed; in a run made to trace every call is a span, and
+  stays a call. A check that returns a `Result` or an `Option` is expanded the same way when
   each way through it ends in a constructor or a call (`if d >= 0 && d <= 9 { Ok(d) }
   else { Err("not a digit") }`): the caller then tests a tag it can see being set
   (§9), and where the caller takes the result apart with a `match` or a `?`, a way

@@ -1,0 +1,40 @@
+import "std/browser"
+import "std/html"
+import "ui"
+
+struct Tree derives With { id: Int, kids: Array[Tree] }
+
+impl Tree {
+  fn view(self) -> html.Html[Tree] =
+    <li><ui.Money amount=${id} />$for k in kids key k.id { <ul><Tree ${k} /></ul> }</li>
+}
+
+struct Line derives Eq, With { id: Int, n: Int }
+
+impl Line {
+  fn view(self) -> html.Html[Line] =
+    <p>
+      <button onclick=${with(n: n + 1)}>+</button>
+      $if n == 0 { <i>none</i> } else if n == 1 {
+        <ayu:give lang=${ui.En}><b>one</b><ui.Money amount=${n} /></ayu:give>
+      } else { <ui.Money amount=${n} /> }
+    </p>
+}
+
+struct App derives With { lang: ui.Lang, tree: Tree, lines: Array[Line], panel: ui.Panel }
+
+impl App {
+  fn view(self) -> html.Html[App] =
+    <ayu:give lang=${if lang == ui.Ja { ui.Ja } else { ui.En }}>
+      <main>
+        <button onclick=${with(lang: if lang == ui.Ja { ui.En } else { ui.Ja })}>lang</button>
+        <Tree />
+        $for l in lines key l.id { <Line ${l} /> }
+        <ui.Panel title="panel"><p><ui.Money amount=${7} /></p></ui.Panel>
+        <ayu:give lang=${ui.En}><ui.Money amount=${1} />, <ui.Money amount=${2} lang=${ui.Ja} /></ayu:give>
+      </main>
+    </ayu:give>
+}
+
+pub fn main() -> browser.App[App] with Dom =
+  browser.page_app(App { lang: ui.Ja, tree: Tree { id: 10, kids: [Tree { id: 11, kids: [] }] }, lines: [Line { id: 1, n: 0 }, Line { id: 2, n: 5 }], panel: ui.Panel { open: false } }, App.view, fn(a, _u) { a })

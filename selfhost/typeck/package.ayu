@@ -200,7 +200,7 @@ fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[L
       items = items.push(if js { js_from_root(it, dir) } else { it })
     }
   }
-  items = resolve_tags(styles_read(items.to_list(), path)?, now.items)?.to_array()
+  items = resolve_tags(styles_read(items.to_list(), path)?, now.items, path)?.to_array()
   let own = if path == "" {
     let (mine, theirs, report) = if now.pages {
       match page_derived(items.to_list(), now.items, now.names_pii) {
@@ -522,7 +522,7 @@ fn add_app_dispatch(items: List[parser.Item], imported: Array[parser.Item]) -> L
     _ => f.body,
   }
   let params = match f.params {
-    Cons(first, rest) => Cons(parser.Param { name: first.name, ty: ret, span: first.span, labelled: first.labelled }, rest),
+    Cons(first, rest) => Cons(parser.Param { name: first.name, ty: ret, span: first.span, labelled: first.labelled, given: first.given }, rest),
     Nil => Nil,
   }
   let dispatch = parser.FnDecl {

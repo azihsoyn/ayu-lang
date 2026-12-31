@@ -612,7 +612,7 @@ fn narrowing(s: parser.StructDecl, sources: List[parser.TypeExpr], origins: List
 fn with_sources(f: parser.FnDecl, sources: List[parser.TypeExpr]) -> parser.FnDecl {
   let params = f.params.zip(sources).map(fn(x: (parser.Param, parser.TypeExpr)) -> parser.Param {
     let (p, source) = x
-    parser.Param { name: p.name, ty: source, span: p.span, labelled: p.labelled }
+    parser.Param { name: p.name, ty: source, span: p.span, labelled: p.labelled, given: p.given }
   })
   parser.FnDecl {
     name: f.name,

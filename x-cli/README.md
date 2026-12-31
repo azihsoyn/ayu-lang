@@ -66,13 +66,13 @@ the whole file. The rest of jq is not here: no `,`, no arithmetic, no functions,
 written as std/json writes it (`1000.0` where jq 1.7 keeps `1E+3`).
 
 On 100,000 records (22 MB), a value a line (`events.ndjson`) and as one array
-(`array.json`), against jq 1.7.1 (an Apple M-series laptop, the best of 5 runs, the
+(`array.json`), against jq 1.7.1 (an Apple M-series laptop, the best of 9 runs, the
 executable of `ayu build --exe --release`; the outputs are equal byte for byte):
 
 | | this | jq |
 | --- | --- | --- |
-| `-r .level` | 125 ms | 218 ms |
-| `-c 'select(.status >= 400) \| {id, level, ms}'` | 117 ms | 249 ms |
-| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 100 ms | 270 ms |
-| `-c .` | 218 ms | 572 ms |
-| `.` | 236 ms | 646 ms |
+| `-r .level` | 106 ms | 217 ms |
+| `-c 'select(.status >= 400) \| {id, level, ms}'` | 113 ms | 244 ms |
+| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 97 ms | 246 ms |
+| `-c .` | 196 ms | 572 ms |
+| `.` | 209 ms | 640 ms |

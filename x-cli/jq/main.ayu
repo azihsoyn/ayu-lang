@@ -323,7 +323,9 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
         match json.parse_bytes(all.subbytes(from, i)) {
           Ok(v) => match lines_of(v, stages, how) {
             Ok(lines) => {
-              out = out.concat(lines)
+              for l in lines {
+                out = out.push(l)
+              }
               written = written + 1
             }
             Err(why) => {

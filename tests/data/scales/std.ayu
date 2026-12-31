@@ -42,8 +42,17 @@ test "yaml: a string in quotes of n lines" {
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "s: \"" + lines(n, fn(i: Int) -> String { "word ${i}" }) + "\"" }, run: yaml.parse)
 }
 
+// `json.parse` has two readers, and chooses by the text's size (from 32 KiB)
+// and what a sample of it holds. Each test stays with one reader at its
+// three sizes: a step from one to the other is not how either grows.
 test "json: an object of n keys" {
-  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "{" + lines(n, fn(i: Int) -> String { "\"k${i}\": ${i}," }) + "\"end\": 0}" }, run: json.parse)
+  // The reader of large texts: 4,000 keys are past 32 KiB.
+  assert_scales(GrowsLinear, from: 4000, make: fn(n: Int) -> String { "{" + lines(n, fn(i: Int) -> String { "\"k${i}\": ${i}," }) + "\"end\": 0}" }, run: json.parse)
+}
+
+test "json: an object of n keys, read value by value" {
+  // So many strings that the sample keeps the other reader, at any size.
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "{" + lines(n, fn(i: Int) -> String { "\"k${i}\": \"v\"," }) + "\"end\": 0}" }, run: json.parse)
 }
 
 test "db: a statement of n rows" {

@@ -1189,6 +1189,13 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
       let Parsed { value: x, next: end } = number(b, i)?
       fields = fields.push((name, x))
       at = end
+    } else if first == 91 && depth < max_depth() && i <= b.len() - 12 && (byte(b, i + 1) == 45 || is_digit(byte(b, i + 1))) {
+      // A numeric array cannot reuse names from the previous field. The
+      // test leaves room for the opening bracket and the first
+      // numeric_items load.
+      let Parsed { value: x, next: end } = numeric_items(b, i + 1, depth + 1, valid)?
+      fields = fields.push((name, x))
+      at = end
     } else if opens(first) {
       let Parsed { value: x, next: end } = nested_field(b, i, depth, valid, like, if known >= 0 { next - 1 } else { -1 }, fields)?
       fields = fields.push((name, x))

@@ -391,6 +391,31 @@ test "one digit is the whole text, or the text is cut off after it" {
     }
 }
 
+#[test]
+fn a_numeric_field_can_end_in_another_kind_of_value() {
+    let cases = tests(
+        r#"
+import "std/json"
+
+test "numeric field arrays agree with the general reader" {
+  for rest in ["]", ",1.5,-0.0]", ",null,true]", ",[1,2],{\"x\":3}]", ",2e-4]"] {
+    let suffix = "-1" + rest + ",\"other\":[0,2,3]}"
+    let direct = "{\"a\":[" + suffix
+    let spaced = "{\"a\":[ " + suffix
+    assert(json.parse(direct).is_ok())
+    assert(json.parse(direct) == json.parse(spaced))
+    assert(json.parse_bytes(direct.to_bytes()) == json.parse(spaced))
+  }
+  for bad in ["-", "01", "1,", "1e", "2 3", "3,4,"] {
+    assert(json.parse("{\"a\":[" + bad + "],\"other\":true}").is_err())
+  }
+}
+"#,
+    );
+    assert_eq!(cases.len(), 1);
+    assert!(cases[0].failure.is_none(), "{:?}", cases[0].failure);
+}
+
 /// A comma belongs to the number loop only after a whole token. Check
 /// that the first item handed back to the ordinary reader is not lost.
 #[test]

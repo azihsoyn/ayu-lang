@@ -511,7 +511,13 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             let mut files = Vec::new();
-            let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
+            // Only the reports that read the planned program need the pass
+            // that plans its memory.
+            let result = if verify || coverage || db.is_some() {
+                ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files)
+            } else {
+                ayu::check_path_unplanned(Path::new(input), ayu::Mode::Test, &mut files)
+            };
             if json {
                 let (goals, unreached) = match (&result, verify) {
                     (Ok(program), true) => match ayu::verify::verify_program(program) {

@@ -5123,6 +5123,7 @@ fn bytes_json_tape_function() -> Function {
             // each byte that is not a digit (a carry it makes changes only
             // those after it), and the first of them found by its zeros.
             let skip_digits = |s: &mut InstructionSink<'_>| {
+                s.block(BlockType::Empty);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.local_get(k)
                     .i32_const(8)
@@ -5151,7 +5152,14 @@ fn bytes_json_tape_function() -> Function {
                     .local_get(k)
                     .i32_add()
                     .local_set(k);
+                // The word already found the first non-digit within the buffer.
                 s.local_get(run).i32_const(8).i32_eq().br_if(0);
+                s.local_get(base)
+                    .local_get(k)
+                    .i32_add()
+                    .i32_load8_u(mem(0, 0))
+                    .local_set(d);
+                s.br(2);
                 s.end().end();
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 byte_at(s, k, d);
@@ -5160,6 +5168,7 @@ fn bytes_json_tape_function() -> Function {
                 s.local_get(k).i32_const(1).i32_add().local_set(k);
                 s.br(0);
                 s.end().end();
+                s.end();
             };
             s.local_get(c)
                 .i32_const(b'-' as i32)
@@ -5183,9 +5192,27 @@ fn bytes_json_tape_function() -> Function {
                 .if_(BlockType::Empty);
             s.local_get(q).i32_const(1).i32_add().local_set(k);
             s.else_();
-            // Eight digits at a time while they are eight and within 18:
-            // read as fast_float and simdjson read them (three multiplies),
-            // then the rest one at a time.
+            // Convert eight digits as fast_float and simdjson do (three
+            // multiplies). The input bytes have already had '0' removed.
+            let eight = |s: &mut InstructionSink<'_>| {
+                s.i64_const(2561)
+                    .i64_mul()
+                    .i64_const(8)
+                    .i64_shr_u()
+                    .i64_const(0x00FF_00FF_00FF_00FF)
+                    .i64_and()
+                    .i64_const(6_553_601)
+                    .i64_mul()
+                    .i64_const(16)
+                    .i64_shr_u()
+                    .i64_const(0x0000_FFFF_0000_FFFF)
+                    .i64_and()
+                    .i64_const(42_949_672_960_001)
+                    .i64_mul()
+                    .i64_const(32)
+                    .i64_shr_u();
+            };
+            s.block(BlockType::Empty);
             s.block(BlockType::Empty).loop_(BlockType::Empty);
             {
                 s.local_get(k)
@@ -5213,31 +5240,34 @@ fn bytes_json_tape_function() -> Function {
                     .i64_or()
                     .i64_const(0x8080_8080_8080_8080_u64 as i64)
                     .i64_and()
+                    .local_tee(hh)
                     .i64_eqz()
                     .i32_eqz()
-                    .br_if(1);
-                s.local_get(v)
-                    .i64_const(100_000_000)
-                    .i64_mul()
-                    .local_get(x)
-                    .i64_const(2561)
-                    .i64_mul()
-                    .i64_const(8)
-                    .i64_shr_u()
-                    .i64_const(0x00FF_00FF_00FF_00FF)
-                    .i64_and()
-                    .i64_const(6_553_601)
-                    .i64_mul()
-                    .i64_const(16)
-                    .i64_shr_u()
-                    .i64_const(0x0000_FFFF_0000_FFFF)
-                    .i64_and()
-                    .i64_const(42_949_672_960_001)
-                    .i64_mul()
-                    .i64_const(32)
-                    .i64_shr_u()
-                    .i64_add()
-                    .local_set(v);
+                    .if_(BlockType::Empty);
+                // A partial first word has 1..7 digits (the first is
+                // checked above). The first non-digit sets bit 8*n + 7.
+                // Shift left by 64 - 8*n to discard the suffix and pad
+                // the decimal digits with zeroes on the left.
+                s.local_get(k).local_get(q).i32_ne().br_if(2);
+                s.local_get(hh)
+                    .i64_ctz()
+                    .local_tee(hh)
+                    .i32_wrap_i64()
+                    .i32_const(3)
+                    .i32_shr_u()
+                    .local_set(nd);
+                s.local_get(x)
+                    .i64_const(71)
+                    .local_get(hh)
+                    .i64_sub()
+                    .i64_shl();
+                eight(&mut s);
+                s.local_set(v);
+                s.local_get(k).local_get(nd).i32_add().local_set(k);
+                s.br(3).end();
+                s.local_get(v).i64_const(100_000_000).i64_mul().local_get(x);
+                eight(&mut s);
+                s.i64_add().local_set(v);
                 s.local_get(k).i32_const(8).i32_add().local_set(k);
                 s.br(0);
             }
@@ -5274,6 +5304,7 @@ fn bytes_json_tape_function() -> Function {
             }
             s.end().end();
             s.end();
+            s.end();
             s.local_get(k).local_get(q).i32_sub().local_set(nd);
             byte_at(&mut s, k, d);
             s.local_get(d)
@@ -5282,12 +5313,11 @@ fn bytes_json_tape_function() -> Function {
                 .if_(BlockType::Empty);
             {
                 s.local_get(k).i32_const(1).i32_add().local_set(k);
-                byte_at(&mut s, k, d);
-                digit(&mut s);
-                s.i32_eqz().if_(BlockType::Empty);
+                s.local_get(k).local_set(q);
+                skip_digits(&mut s);
+                s.local_get(k).local_get(q).i32_eq().if_(BlockType::Empty);
                 fail(&mut s);
                 s.end();
-                skip_digits(&mut s);
                 s.local_get(fl).i32_const(1).i32_or().local_set(fl);
             }
             s.end();

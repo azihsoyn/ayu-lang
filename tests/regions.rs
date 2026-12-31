@@ -454,6 +454,32 @@ pub fn f(n: Int) -> Int {
     // A small first round switches to ordinary drops, then back to a
     // region. Poisoning catches a later release of a forgotten payload.
     assert_eq!(call(&src, "f", &[140]), Some(100));
+    check_ignored_patterns(&src);
+}
+
+#[test]
+fn assigned_and_returned_matches_forget_only_the_region_payload() {
+    poisoned();
+    for body in [
+        "let n = match build(i) { Ok(_) => 1, Err(_) => -1, }\n  n + 2",
+        "match build(i) { Ok(_) => 3, Err(_) => 1, }",
+    ] {
+        let src = program(&format!(
+            r#"
+fn build(n: Int) -> Result[Tree, Int] {{
+  if n == 0 {{ Err(0) }} else {{ Ok(make("leaf", n)) }}
+}}
+pub fn f(i: Int) -> Int {{ {body} }}
+"#
+        ));
+        assert_eq!(regions(&src), 1);
+        check_ignored_patterns(&src);
+        assert_eq!(call(&src, "f", &[0]), Some(1));
+        assert_eq!(call(&src, "f", &[6]), Some(3));
+    }
+}
+
+fn check_ignored_patterns(src: &str) {
     use ayu::typeck::{TExpr, TExprKind, TPat, for_each_child_ref};
     fn patterns(e: &TExpr, counts: &mut (usize, usize)) {
         if let TExprKind::Match { arms, .. } = &e.kind
@@ -467,7 +493,7 @@ pub fn f(n: Int) -> Int {
         }
         for_each_child_ref(e, &mut |c| patterns(c, counts));
     }
-    let typed = ayu::check(&src).unwrap();
+    let typed = ayu::check(src).unwrap();
     let mut counts = (0, 0);
     patterns(
         &typed.funcs.iter().find(|f| f.name == "f").unwrap().body,

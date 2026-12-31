@@ -432,7 +432,13 @@ fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr
   var ignored: Array[Int] = []
   for j in 0..range_stmts.len() {
     let stmt = range_stmts.at(j)
-    match stmt.kind {
+    // An assignment, including the one for a block's value, evaluates
+    // its right side once per opening too.
+    let value = match stmt.kind {
+      ir.ESet(_, rhs) => rhs,
+      _ => stmt,
+    }
+    match value.kind {
       ir.EMatch(x, tmp, arms, reuse) if direct_call(x) && arms.all(fn(a: ir.Arm) -> Bool { a.guard.is_none() }) => {
         var changed: Array[ir.Arm] = []
         for a in arms {
@@ -456,7 +462,12 @@ fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr
             _ => changed = changed.push(a),
           }
         }
-        range_stmts = range_stmts.set(j, at_of(ir.EMatch(x, tmp, changed.to_list(), reuse), stmt.ty, stmt.span))
+        let result = at_of(ir.EMatch(x, tmp, changed.to_list(), reuse), value.ty, value.span)
+        let updated = match stmt.kind {
+          ir.ESet(l, _) => at_of(ir.ESet(l, result), stmt.ty, stmt.span),
+          _ => result,
+        }
+        range_stmts = range_stmts.set(j, updated)
       },
       _ => {},
     }

@@ -700,7 +700,13 @@ impl Place<'_> {
             // call cannot keep a reference from outside (checked by range).
             let mut ignored = Vec::new();
             for stmt in &mut range {
-                let TExprKind::Match { scrut, arms, .. } = &mut stmt.kind else {
+                // An assignment evaluates its right side once too. This also
+                // covers the local that tail introduces for a block's value.
+                let value = match &mut stmt.kind {
+                    TExprKind::SetLocal(_, rhs) => rhs.as_mut(),
+                    _ => stmt,
+                };
+                let TExprKind::Match { scrut, arms, .. } = &mut value.kind else {
                     continue;
                 };
                 if !matches!(scrut.kind, TExprKind::Call(Callee::Func(_), _))

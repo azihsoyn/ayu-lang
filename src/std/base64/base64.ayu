@@ -97,7 +97,7 @@ fn encoded(data: Bytes, c62: Int, c63: Int, padded: Bool) -> String
     let x = data.at(i).shift_left(16).bit_or(data.at(i + 1).shift_left(8)).bit_or(data.at(i + 2))
     out = out.push(digit(x.shift_right(18), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
     out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
-    i = i + 3
+    i += 3
   }
   if n - i == 1 {
     let x = data.at(i).shift_left(4)
@@ -129,7 +129,7 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
       while digits > 0 && b.at(digits - 1) == 61
         invariant digits <= n
       {
-        digits = digits - 1
+        digits -= 1
       }
       check(b, digits, c62, c63, padded)?
       return Err(Error { at: n, message: "the text is not digits in fours: it is cut, or its padding (`=`) is missing or too long" })
@@ -156,7 +156,7 @@ fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Erro
     }
     let x = v0.shift_left(18).bit_or(v1.shift_left(12)).bit_or(v2.shift_left(6)).bit_or(v3)
     out = out.push(x.shift_right(16).bit_and(255)).push(x.shift_right(8).bit_and(255)).push(x.bit_and(255))
-    i = i + 4
+    i += 4
   }
   check(b, end, c62, c63, padded)?
   // The last digits, two or three of them: one byte or two, and bits no
@@ -193,7 +193,7 @@ fn check(b: Bytes, end: Int, c62: Int, c63: Int, padded: Bool) -> Result[(), Err
     if value(c, c62, c63) < 0 {
       return Err(Error { at: i, message: not_a_digit(c, padded) })
     }
-    i = i + 1
+    i += 1
   }
   Ok(())
 }

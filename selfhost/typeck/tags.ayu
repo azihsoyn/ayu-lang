@@ -152,7 +152,7 @@ fn reads_of(d: Declared, of: String, name: String) -> Option[List[String]] {
         None => return None,
       }
     }
-    k = k + 1
+    k += 1
   }
   let found = r.fields
   if r.whole { None } else { Some(fields.map(fn(f: parser.Field) -> String { f.name }).filter(fn(f: String) -> Bool { found.contains(f) })) }

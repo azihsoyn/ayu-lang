@@ -97,7 +97,7 @@ pub fn parse(text: String) -> Result[Uuid, Error] {
       } else {
         lo = lo.shift_left(4).bit_or(d)
       }
-      n = n + 1
+      n += 1
     }
   }
   Ok(Uuid { hi: hi, lo: lo })
@@ -206,7 +206,7 @@ fn hex16(x: Int) -> String {
   var s = ""
   for i in 0..16 {
     let d = x.shift_right_unsigned(60 - 4 * i).bit_and(15)
-    s = s + digits.substring(d, d + 1)
+    s += digits.substring(d, d + 1)
   }
   s
 }

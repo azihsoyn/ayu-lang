@@ -219,7 +219,7 @@ fn check_numbers(n: Bytes, e: Bytes) -> Result[Int, Error] {
 fn bit_length(magnitude: Bytes) -> Int {
   var i = 0
   while i < magnitude.len() && magnitude.get(i) == Some(0) {
-    i = i + 1
+    i += 1
   }
   if i == magnitude.len() {
     return 0
@@ -227,7 +227,7 @@ fn bit_length(magnitude: Bytes) -> Int {
   var top = magnitude.get(i).unwrap_or(0)
   var bits = 0
   while top > 0 {
-    bits = bits + 1
+    bits += 1
     top = top.shift_right(1)
   }
   (magnitude.len() - i - 1) * 8 + bits

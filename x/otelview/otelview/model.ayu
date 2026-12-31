@@ -186,7 +186,7 @@ pub fn read_metrics(body: String) -> Result[Run, String] {
 fn measured(benches: Array[Bench], name: String, metric: String, v: Float) -> Array[Bench] {
   var i = 0
   while i < benches.len() && benches.at(i).name != name {
-    i = i + 1
+    i += 1
   }
   let b = if i < benches.len() {
     benches.at(i)
@@ -258,7 +258,7 @@ fn under(all: Array[Span], s: Span, top: String) -> Bool {
       Some(p) => at = p
       None => return false
     }
-    steps = steps + 1
+    steps += 1
   }
   false
 }
@@ -293,7 +293,7 @@ fn with_spans(runs: Array[Run], run: Run) -> Array[Run] {
       if r.kind == Benches && r.service == run.service && r.spans.is_empty() {
         return runs.set(i, Run { kind: Benches, service: r.service, title: run.title, at: r.at, spans: run.spans, cases: run.cases, benches: r.benches })
       }
-      i = i - 1
+      i -= 1
     }
   }
   runs.push(run)
@@ -332,7 +332,7 @@ pub fn change(st: Store, index: Int, b: Bench) -> Option[Float] {
         None => {}
       }
     }
-    i = i - 1
+    i -= 1
   }
   None
 }

@@ -38,8 +38,8 @@ fn sum_to(n: Int where n >= 0 && n <= 1000000) -> Int
     invariant s == i * (i + 1) / 2
     decreases n - i
   {
-    i = i + 1
-    s = s + i
+    i += 1
+    s += i
   }
   s
 }

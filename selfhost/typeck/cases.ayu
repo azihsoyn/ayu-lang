@@ -15,7 +15,7 @@ fn lower_tests(items: List[parser.Item]) -> Result[List[parser.Item], TypeError]
           out = out.push(parser.FnItem(with_mark(case_body(f, c), "body", tests, j, c)))
           out = out.push(parser.FnItem(with_mark(inputs_first(case_test(f, c, tests, j)?), "case", tests, j, c)))
         }
-        tests = tests + 1
+        tests += 1
       },
       parser.FnItem(f) => {
         out = out.push(parser.FnItem(inputs_first(f)))

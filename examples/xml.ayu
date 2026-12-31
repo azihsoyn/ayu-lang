@@ -221,7 +221,7 @@ fn fed(b: Bytes, size: Int, start: xml.Reader) -> Result[Array[xml.Event], xml.E
       out = out.push(e)
     }
     r = next
-    i = i + size
+    i += size
   }
   for e in r.finish()? {
     out = out.push(e)
@@ -282,7 +282,7 @@ test "a part may end in a character, a line end or a reference" {
       Err(e) => "${e}"
     }
     assert_eq(got, "3")
-    i = i + 1
+    i += 1
   }
   assert_eq(chunked(text, 1), Ok([xml.Start(xml.element("a")), xml.Content(xml.Text("é\n&")), xml.End(xml.Name { space: "", local: "a" })]))
 }

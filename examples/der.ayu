@@ -150,7 +150,7 @@ test "what is read is bounded" {
   var deep = "3000"
   var size = 0
   for _ in 0..32 {
-    size = size + 2
+    size += 2
     deep = "30" + hash.hex(Bytes.new().push(size)) + deep
   }
   assert_eq(read_hex(deep), "byte 64: values nest more than 32 deep")

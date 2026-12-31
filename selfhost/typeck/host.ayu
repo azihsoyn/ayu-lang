@@ -244,7 +244,7 @@ fn method_calls(fx: Fx, head: String, basic: Bool) -> List[String] {
             has = has.push("${name}(${params.join(", ")})")
           }
         }
-        fi = fi + 1
+        fi += 1
       }
     },
     None => {},

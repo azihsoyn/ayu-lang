@@ -713,10 +713,10 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
     text = text.push(piece)
     match q.parts.get(at) {
       Some(part) => {
-        at = at + 1
+        at += 1
         match part.kind {
           Value(p) => {
-            count = count + 1
+            count += 1
             text = text.push(placeholder(count))
             params = params.push(p)
           }
@@ -1992,7 +1992,7 @@ pub fn read_rows[T: Row](text: String) -> Result[Array[T], Error] {
       Err(Row(why)) => return Err(Row(json.Error { path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }), message: why.message, found: None }))
       Err(e) => return Err(e)
     }
-    at = at + 1
+    at += 1
   }
   Ok(out)
 }

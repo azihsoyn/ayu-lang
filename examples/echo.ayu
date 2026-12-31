@@ -28,7 +28,7 @@ fn serve_on(server: Listener, n: Int) -> Result[Int, String] with Net, Spawn {
   var served = 0
   while served < n {
     spawn handle(server.accept()?)
-    served = served + 1
+    served += 1
   }
   server.close()
   Ok(served)

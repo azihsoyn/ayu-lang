@@ -46,7 +46,7 @@ fn check_field_labels(ctor: String, names: List[Option[String]], labels: List[(O
       Some(l) => field_label(ctor, names, i, l, at)?,
       None => {},
     }
-    i = i + 1
+    i += 1
   }
   Ok(())
 }
@@ -54,7 +54,7 @@ fn check_field_labels(ctor: String, names: List[Option[String]], labels: List[(O
 fn all_labelled(ctor: String, names: List[Option[String]], labels: List[(Option[String], parser.Span)], s: parser.Span) -> Result[(), Stop] {
   var i = 0
   for (label, name) in labels.map(fn(x: (Option[String], parser.Span)) -> Option[String] { x.0 }).zip(names) {
-    i = i + 1
+    i += 1
     match (label, name) {
       (None, Some(n)) => {
         let shape = names.map(fn(x: Option[String]) -> String {

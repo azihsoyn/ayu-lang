@@ -19,7 +19,7 @@ fn base64(data: Bytes) -> String {
     let third = if left > 1 { digit(n.shift_right(6).bit_and(63)) } else { "=" }
     let fourth = if left > 2 { digit(n.bit_and(63)) } else { "=" }
     out = Cons(fourth, Cons(third, Cons(digit(n.shift_right(12).bit_and(63)), Cons(digit(n.shift_right(18)), out))))
-    i = i + 3
+    i += 3
   }
   out.reverse().join("")
 }
@@ -40,7 +40,7 @@ fn hex(n: Int) -> String {
   while shift < 64 {
     let d = n.shift_right_unsigned(shift).bit_and(15)
     out = Cons("0123456789abcdef".substring(d, d + 1), out)
-    shift = shift + 4
+    shift += 4
   }
   out.join("")
 }

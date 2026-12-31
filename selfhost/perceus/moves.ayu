@@ -362,7 +362,7 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Ex
   var k = 0
   for x in xs {
     firsts = firsts.push(lent(k, x))
-    k = k + 1
+    k += 1
   }
   var live = after
   // The arguments walked first, from the last.
@@ -373,7 +373,7 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Ex
     match rest {
       Cons(x, tail) => {
         rest = tail
-        k = k - 1
+        k -= 1
         if firsts.at(k) {
           let (y, before) = walk(p, x, live, mark)
           middle = Cons(y, middle)
@@ -395,7 +395,7 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Ex
     match rest {
       Cons(x, tail) => {
         rest = tail
-        k = k - 1
+        k -= 1
         if firsts.at(k) {
           out = Cons(x, out)
         } else {

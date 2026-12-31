@@ -11,7 +11,7 @@ fn bytes(step: Int) -> Bytes {
   var i = 0
   while i < 256 {
     out = out.push(i)
-    i = i + step
+    i += step
   }
   out
 }
@@ -80,7 +80,7 @@ test "every byte comes back, in every place of three" {
   var i = 0
   while i < 64 {
     all = all.push(i.shift_left(2).bit_or(i.shift_right(4))).push(i.bit_and(15).shift_left(4).bit_or(i.shift_right(2))).push(i.bit_and(3).shift_left(6).bit_or(i))
-    i = i + 1
+    i += 1
   }
   assert_eq(base64.decode(base64.encode(all)), Ok(all))
   assert_eq(base64.encode(Bytes.new().push(0).push(16).push(131).push(16).push(81).push(135)), "ABCDEFGH")

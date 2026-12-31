@@ -11,7 +11,7 @@ pub fn fib_iter(n: Int) -> Int {
     let next = a + b
     a = b
     b = next
-    i = i + 1
+    i += 1
   }
   a
 }
@@ -20,7 +20,7 @@ pub fn main() with Stdio {
   var i = 0
   while i <= 10 {
     print(fib(i))
-    i = i + 1
+    i += 1
   }
 }
 
@@ -36,7 +36,7 @@ test "both versions agree" {
   var n = 0
   while n <= 20 {
     assert_eq(fib(n), fib_iter(n))
-    n = n + 1
+    n += 1
   }
 }
 

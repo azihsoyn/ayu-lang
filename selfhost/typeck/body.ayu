@@ -806,7 +806,7 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
       },
       None => return wrong(s, "missing field '${missing}' in '${name}'"),
     }
-    i = i + 1
+    i += 1
   }
   let ty = TyAdt(adt, targs)
   if facts.checked {
@@ -896,7 +896,7 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
     let n = args.len()
     var at = 0
     while at < n && at.to_string() != name {
-      at = at + 1
+      at += 1
     }
     if at == n {
       return wrong(s, "a tuple of type ${shown} has the fields 0 to ${n - 1}, not '${name}'")
@@ -1402,7 +1402,7 @@ fn template(fx: Fx, st: St, parts: List[parser.Expr], s: parser.Span) -> Result[
         out = Some(e(XBinary("+", chain, part), TyStr))
       },
     }
-    i = i + 1
+    i += 1
   }
   // One value alone is where the whole string is.
   let text = match out {
@@ -1541,7 +1541,7 @@ fn check_fn(g: Globals, prelude_from: Int, in_prelude: Bool, fi: Int, declared: 
     for c in fitted.bounded {
       let (now, unmet, undecided) = bound_fits(fx, vars, c.callee, c.targs)
       vars = now
-      open = open + undecided
+      open += undecided
       match unmet {
         Some(u) => match u.how {
           FitMany(_) if unclear.is_none() => unclear = Some((c, u)),

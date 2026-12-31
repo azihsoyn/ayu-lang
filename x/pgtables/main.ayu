@@ -185,7 +185,7 @@ fn with_imports(ty: String) -> (String, Array[String]) {
       out = out + word + "${c}"
       word = ""
     } else {
-      word = word + "${c}"
+      word += "${c}"
     }
   }
   (out.trim(), imports)
@@ -216,16 +216,16 @@ fn constants(table: String, rules: Array[Rule]) -> String {
     // change what it names when another is added.
     let shared = name != rule.name && rules.any(fn(r: Rule) -> Bool { r.name != rule.name && !partitioned_key(r) && ayu_name(r.name) == name })
     if partitioned_key(rule) {
-      out = out + "// ${about(rule)}, without a constant: an error names the index of the partition.\n"
+      out += "// ${about(rule)}, without a constant: an error names the index of the partition.\n"
     } else if shared || name.replace("_", "") == "" {
-      out = out + "// ${about(rule)}, without a constant: ${literal(rule.name)} has no name of its own in Ayu.\n"
+      out += "// ${about(rule)}, without a constant: ${literal(rule.name)} has no name of its own in Ayu.\n"
     } else if same.at(0).table == table {
-      out = out + "// ${same.map(about).join("; ")}\n"
+      out += "// ${same.map(about).join("; ")}\n"
       match rule.kind {
-        Reference(_, to, true) => { out = out + "// (An error of a row of ${to.replace("\n", " ")} that is still referred to may have another name, of a partition.)\n" }
+        Reference(_, to, true) => { out += "// (An error of a row of ${to.replace("\n", " ")} that is still referred to may have another name, of a partition.)\n" }
         _ => {}
       }
-      out = out + "pub const ${name}: String = ${literal(rule.name)}\n"
+      out += "pub const ${name}: String = ${literal(rule.name)}\n"
     }
   }
   if out == "" { "" } else { "\n" + out }
@@ -305,7 +305,7 @@ fn written(all: Array[Column], rules: Array[Rule], settings: Settings) -> Result
       Some(t) => t.pii.unwrap_or([])
       None => []
     }
-    body = body + "\n@table(${literal(table)})\npub struct ${struct_of(table, by)} derives Table, Row {\n"
+    body += "\n@table(${literal(table)})\npub struct ${struct_of(table, by)} derives Table, Row {\n"
     for c in all.filter(fn(c: Column) -> Bool { c.table == table }) {
       let (bare, from) = with_imports(own.get_or(c.name, ayu_type(c.ty, types)))
       for path in from {
@@ -318,9 +318,9 @@ fn written(all: Array[Column], rules: Array[Rule], settings: Settings) -> Result
       let shown = if pii.contains(c.name) { "PII[${bare}]" } else { bare }
       let field = ayu_name(c.name)
       if field != c.name {
-        body = body + "  @column(${literal(c.name)})\n"
+        body += "  @column(${literal(c.name)})\n"
       }
-      body = body + "  ${field}: ${if c.nullable { "Option[${shown}]" } else { shown }}\n"
+      body += "  ${field}: ${if c.nullable { "Option[${shown}]" } else { shown }}\n"
     }
     body = body + "}\n" + constants(table, rules)
   }

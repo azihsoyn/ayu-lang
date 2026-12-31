@@ -151,7 +151,7 @@ fn numbered(prefix: String, n: Int) -> List[String] {
   var k = 0
   while k < n {
     out = out.push("${prefix}${k}")
-    k = k + 1
+    k += 1
   }
   out.to_list()
 }
@@ -332,7 +332,7 @@ fn has_control(s: String) -> Bool {
     if b.at(k) < 32 {
       return true
     }
-    k = k + 1
+    k += 1
   }
   false
 }
@@ -430,7 +430,7 @@ fn cased(own: String, rule: String) -> String {
         if words > 0 && between != 0 {
           out = out.push(between)
         }
-        words = words + 1
+        words += 1
       }
       let upper = if rule == "SCREAMING_SNAKE_CASE" {
         true
@@ -449,7 +449,7 @@ fn cased(own: String, rule: String) -> String {
         x
       })
     }
-    i = i + 1
+    i += 1
   }
   if out.len() == 0 {
     return own
@@ -517,7 +517,7 @@ fn json_names(of: List[(String, List[Attribute])], what: String, plural: String,
           None => {}
         }
       }
-      k = k + 1
+      k += 1
     }
     seen = seen.push((name, own, arg))
   }
@@ -801,8 +801,8 @@ fn enum_json(d: EnumDecl, names: List[String], t: String, strict: Bool) -> Strin
       } else {
         "json.Object([(\"type\", json.String(\"${key}\"))])"
       }
-      write = write + "    ${name} => ${written}\n"
-      read = read + "    if name == \"${key}\" { return Ok(${name}) }\n"
+      write += "    ${name} => ${written}\n"
+      read += "    if name == \"${key}\" { return Ok(${name}) }\n"
     } else {
       // What the constructor holds, as JSON, and each of its values read
       // from `value`, the JSON of the object's field "value".
@@ -847,8 +847,8 @@ fn enum_json(d: EnumDecl, names: List[String], t: String, strict: Bool) -> Strin
         held = "json.Array([${items.join(", ")}])"
         before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"
       }
-      write = write + "    ${ctor_text(v, vars)} => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
-      read = read + "    if name == \"${key}\" {\n      ${before}\n      return Ok(${ctor_text(v, values)})\n    }\n"
+      write += "    ${ctor_text(v, vars)} => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
+      read += "    if name == \"${key}\" {\n      ${before}\n      return Ok(${ctor_text(v, values)})\n    }\n"
     }
   }
   let name_from = if plain {
@@ -936,13 +936,13 @@ fn wild(s: String) -> String {
     if b.at(k) == 95 {
       var e = k + 1
       while e < b.len() && digit(b.at(e)) {
-        e = e + 1
+        e += 1
       }
       parts = parts.push(s.substring(from, k + 1))
       from = e
       k = e
     } else {
-      k = k + 1
+      k += 1
     }
   }
   parts.push(s.substring(from, b.len())).to_list().join("")
@@ -974,7 +974,7 @@ fn derive_escape(s: String) -> String {
       out = out + s.substring(from, k) + "\\"
       from = k
     }
-    k = k + 1
+    k += 1
   }
   out + s.substring(from, b.len())
 }
@@ -992,7 +992,7 @@ fn literal(s: String) -> String {
       out = out + s.substring(from, k) + "\\"
       from = k
     }
-    k = k + 1
+    k += 1
   }
   out + s.substring(from, b.len())
 }
@@ -1169,7 +1169,7 @@ fn xml_local(arg: AttrArg, s: String) -> Result[(), ParseError] {
     let c = b.at(k)
     let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
     ok = letter || (k > 0 && ((c >= 48 && c <= 57) || c == 45 || c == 46))
-    k = k + 1
+    k += 1
   }
   if ok { Ok(()) } else { fail(arg.span, "`name` is an XML name without a prefix (a namespace is `space: \"uri\"`)") }
 }
@@ -1573,7 +1573,7 @@ fn kebab(name: String) -> String {
     } else {
       out = out.push(c)
     }
-    i = i + 1
+    i += 1
   }
   out.decode_utf8().unwrap_or(name)
 }
@@ -1650,7 +1650,7 @@ fn args_enum(d: EnumDecl) -> Result[String, ParseError] {
       _ => return fail(v.span, "a command holds one value, whose type derives Args, or none")
     }
     arms = arms.push(arm)
-    i = i + 1
+    i += 1
   }
   Ok("fn parse_args(list: Array[String], program: String) -> args.Parsed[${t}] {\n    let name = if program == \"\" { \"${literal(name)}\" } else { program }\n    match args.choose(list, name, \"${literal(about)}\", [${subs.join(", ")}]) {\n    ${arms.join("\n    ")}\n    args.Chose(_, _) => args.Wrong(\"\")\n    args.Stop(text, true) => args.Help(text)\n    args.Stop(text, false) => args.Wrong(text)\n  }\n}")
 }
@@ -2045,7 +2045,7 @@ fn all_bytes(text: String, ok: fn(Int) -> Bool) -> Bool {
     if !ok(b.at(k)) {
       return false
     }
-    k = k + 1
+    k += 1
   }
   true
 }
@@ -2069,7 +2069,7 @@ fn route_order(a: RouteOf, b: RouteOf) -> Int {
       (Param(_, _), Fixed(_)) => return 1
       _ => {}
     }
-    i = i + 1
+    i += 1
   }
   let a_rest = a.rest.0 != ""
   let b_rest = b.rest.0 != ""
@@ -2238,7 +2238,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       var j = 0
       while meet && j < a.segs.len() {
         meet = segs_meet(a.segs.at(j), b.segs.at(j))
-        j = j + 1
+        j += 1
       }
       if meet && route_order(a, b) == 0 {
         var example: Array[String] = Array.new()
@@ -2251,14 +2251,14 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
             (_, Param(_, true)) => "0"
             _ => "x"
           })
-          j = j + 1
+          j += 1
         }
         let what = if a.rest.0 != "" { "both take the rest of the path after" } else { "are both the page at" }
         return fail(a.variant.span, "'${b.variant.name}' (`${b.path}`) and '${a.variant.name}' (`${a.path}`) ${what} `/${example.join("/")}`: give one a fixed segment where the other has a parameter, or a path of its own")
       }
-      k = k + 1
+      k += 1
     }
-    i = i + 1
+    i += 1
   }
   let t = d.name
   let order = routes.sort_by(route_order)
@@ -2273,7 +2273,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
         Fixed(f) => checks = checks.push("s.at(from + ${j}) == \"${f}\"")
         Param(_, _) => {}
       }
-      j = j + 1
+      j += 1
     }
     // Each field's value, and the reads that may find none, outermost first.
     var values: Array[String] = Array.new()
@@ -2288,7 +2288,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
         if is_param(r.segs.at(j), name) {
           place = j
         }
-        j = j + 1
+        j += 1
       }
       if place >= 0 {
         match r.segs.at(place) {
@@ -2324,9 +2324,9 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     while m >= 0 {
       let (what, pattern) = reads.at(m)
       body = "match ${what} {\n${pattern} => {\n${body}\n}\n_ => {}\n}"
-      m = m - 1
+      m -= 1
     }
-    parse = parse + "if ${checks.join(" && ")} {\n${nested}${body}\n}\n"
+    parse += "if ${checks.join(" && ")} {\n${nested}${body}\n}\n"
   }
   var href = ""
   for r in routes {
@@ -2337,8 +2337,8 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     var text = ""
     for s in r.segs {
       match s {
-        Fixed(f) => text = text + "/${f}"
-        Param(n, true) => text = text + "/\${p_${n}}"
+        Fixed(f) => text += "/${f}"
+        Param(n, true) => text += "/\${p_${n}}"
         Param(n, false) => {
           pieces = pieces.push("\"${text}/\"")
           pieces = pieces.push("url.encode(p_${n})")
@@ -2357,7 +2357,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       if !r.segs.any(fn(s: Seg) -> Bool { is_param(s, name) }) && r.rest.0 != name {
         let (kind, optional) = query_kind(f.1)
         let shown = fn(x: String) -> String { if kind == "string" { x } else { "\"\${${x}}\"" } }
-        query = query + if optional {
+        query += if optional {
           "match p_${name} {\nSome(x) => {\nh = url.route_query(h, \"${name}\", ${shown("x")})\n}\nNone => {}\n}\n"
         } else {
           "h = url.route_query(h, \"${name}\", ${shown("p_${name}")})\n"
@@ -2365,7 +2365,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       }
     }
     let arm = if query == "" { p } else { "{\nvar h = ${p}\n${query}h\n}" }
-    href = href + "${ctor_text(v, vars)} => ${arm}\n"
+    href += "${ctor_text(v, vars)} => ${arm}\n"
   }
   Ok("fn parse_at(s: Array[String], from: Int, u: url.Url) -> Option[${t}] {\nlet n = s.len() - from\n${parse}None\n}\nfn href(self) -> String = match self {\n${href}}")
 }

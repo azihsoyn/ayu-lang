@@ -9,7 +9,7 @@ fn is_prime(n: Int) -> Bool {
     if n % d == 0 {
       return false
     }
-    d = d + 1
+    d += 1
   }
   true
 }
@@ -20,6 +20,6 @@ pub fn main() with Stdio {
     if is_prime(n) {
       print(n)
     }
-    n = n + 1
+    n += 1
   }
 }

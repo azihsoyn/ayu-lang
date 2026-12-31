@@ -202,10 +202,10 @@ pub fn read(data: Bytes, *, limit: Int where limit >= 0) -> Result[Array[File], 
         return Err(TooLarge(limit))
       }
       let bytes = contents(data, e, k, start)?
-      total = total + bytes.len()
+      total += bytes.len()
       out = out.push(File { name: e.name, bytes: bytes })
     }
-    k = k + 1
+    k += 1
   }
   // No entry's bytes are another's, nor the directory's.
   var reached = 0
@@ -241,7 +241,7 @@ fn directory_end(d: Bytes) -> Result[End, Error] {
     if u32(d, at) == 101010256 && at + 22 + u16(d, at + 20) == n {
       e = at
     }
-    at = at - 1
+    at -= 1
   }
   if e < 0 {
     return Err(NotZip)
@@ -318,7 +318,7 @@ fn directory(d: Bytes, end: End) -> Result[Array[Entry], Error] {
     }
     out = out.push(entry(d, p, k)?)
     p = next
-    k = k + 1
+    k += 1
   }
   if out.len() != end.count {
     return Err(Damaged("the directory has ${out.len()} entries, and its end says ${end.count}"))
@@ -370,11 +370,11 @@ fn entry(d: Bytes, p: Int, k: Int) -> Result[Entry, Error]
     var q = from
     if size == full {
       size = if q <= to - 8 { u64(d, q) } else { -1 }
-      q = q + 8
+      q += 8
     }
     if packed == full {
       packed = if q <= to - 8 { u64(d, q) } else { -1 }
-      q = q + 8
+      q += 8
     }
     if at == full {
       at = if q <= to - 8 { u64(d, q) } else { -1 }
@@ -476,7 +476,7 @@ fn names_apart(entries: Array[Entry]) -> Result[(), Error] {
       None => {}
     }
     named = named.push((e.name, e.folder))
-    k = k + 1
+    k += 1
   }
   match clash(named) {
     Some(why) => Err(Refused(why))
@@ -503,7 +503,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
     if c == 58 {
       return Some("has a colon, a drive or a stream on Windows")
     }
-    i = i + 1
+    i += 1
   }
   if name.starts_with("/") {
     return Some("is from the root")
@@ -519,7 +519,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
     if part == "." || part == ".." {
       return Some("has a part that is . or ..")
     }
-    j = j + 1
+    j += 1
   }
   None
 }
@@ -540,7 +540,7 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
     } else {
       files = files.insert(key, k)
     }
-    k = k + 1
+    k += 1
   }
   k = 1
   for item in named {
@@ -552,9 +552,9 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
       if files.contains(path) {
         return Some("entry ${k} is in a folder that is a file")
       }
-      j = j + 1
+      j += 1
     }
-    k = k + 1
+    k += 1
   }
   None
 }
@@ -566,7 +566,7 @@ fn folder_name(name: String) -> String {
   var j = 1
   while j < parts.len() - 1 {
     out = out + "/" + parts.at(j)
-    j = j + 1
+    j += 1
   }
   out
 }
@@ -605,7 +605,7 @@ pub fn write(files: Array[(String, Bytes)]) -> Result[Bytes, Error] {
       return Err(Refused("the name of file ${k} is longer than 65535 bytes"))
     }
     named = named.push((f.0, false))
-    k = k + 1
+    k += 1
   }
   match clash(named) {
     Some(why) => return Err(Refused(why))
@@ -651,7 +651,7 @@ fn le(b: Bytes, v: Int, n: Int) -> Bytes {
   while i < n {
     out = out.push(x.bit_and(255))
     x = x.shift_right(8)
-    i = i + 1
+    i += 1
   }
   out
 }
@@ -737,7 +737,7 @@ impl Writer {
         return Err(Refused("entry ${k} is in a folder that is a file"))
       }
       folders = folders.insert(path, k)
-      j = j + 1
+      j += 1
     }
     let (ended, done) = self.end_file()?
     // Version 2.0, sizes after the data and UTF-8 names (flags 8 and

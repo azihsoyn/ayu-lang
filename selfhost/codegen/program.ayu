@@ -184,7 +184,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   for (k, t) in f.locals.enumerate() {
     locals = locals.push(next)
     if k >= f.params || has_value(t) {
-      next = next + 1
+      next += 1
     }
   }
   let kept = ir.each(f.body, Nil, fn(all: List[Int], e: ir.Expr) -> List[Int] {

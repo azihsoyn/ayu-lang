@@ -1401,7 +1401,7 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
     match whole {
       Some(f) => {
         let v = of_version(f)
-        count = count + 1
+        count += 1
         parts = parts.push(if check {
           if f.columns.is_empty() { checked_call(f, v) } else { checked_columns(f, v) }
         } else if !f.columns.is_empty() {
@@ -1421,7 +1421,7 @@ fn generated(given: Array[String]) -> Result[String, String] with Fs, Stdio {
         of.fold(v, fn(v: Int, f: Function) -> Int { if v == 0 || of_version(f) < v { of_version(f) } else { v } })
       })
       parts = parts.push((if window { written_window(name, forms.get(0).unwrap_or([])) } else if within { written_within(name, forms.get(0).unwrap_or([]), from, oldest) } else { written(name, forms, from, oldest) }) + "\n")
-      count = count + 1
+      count += 1
     }
   }
   let operators = operators_of(catalog_of(newest, "pg_operator")?)

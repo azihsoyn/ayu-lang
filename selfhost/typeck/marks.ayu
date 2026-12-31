@@ -56,7 +56,7 @@ fn has_personal(g: Globals, t: Ty) -> Bool {
       },
       _ => {},
     }
-    k = k + 1
+    k += 1
   }
   false
 }

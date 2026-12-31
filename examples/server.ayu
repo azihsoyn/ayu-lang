@@ -196,7 +196,7 @@ test "what is sent, and what is read" {
 fn lines_of(n: Int) -> String {
   var text = ""
   for i in 0..n {
-    text = text + "line ${i % 10} of the report\n"
+    text += "line ${i % 10} of the report\n"
   }
   text
 }

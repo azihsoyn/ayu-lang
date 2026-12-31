@@ -254,7 +254,7 @@ fn index_of(xs: Array[Int], x: Int) -> Option[Int] {
     if y == x {
       return Some(i)
     }
-    i = i + 1
+    i += 1
   }
   None
 }
@@ -538,7 +538,7 @@ fn rewrite_counts(st: Inc) -> Inc {
       }
       holes = holes.push(count_lens(whole_lists(h, st.plan.defs), st.plan.filters))
     }
-    i = i + 1
+    i += 1
   }
   st.with(g: st.g.with(holes: holes), plan: st.plan.with(page_whole: page_whole))
 }
@@ -755,7 +755,7 @@ fn plan_inc(st0: Inc, markup: parser.Expr, types: Array[String]) -> (Inc, Option
     let (name, h, _) = l
     let v = plain_of(st.g.holes.get(h).unwrap_or(markup))
     let t = types.get(i).unwrap_or("")
-    i = i + 1
+    i += 1
     let (st1, kind) = follow_let(st, name, v, t)
     let (st2, k) = match kind {
       Some(k) => (st1, k),
@@ -842,50 +842,50 @@ fn inc_fns(g: LetGen, plan: IncPlan, env_ty: String, pat: String) -> String {
     let (name, k) = nk
     match k {
       KFilter(src, pred) => {
-        make = make + "let ayu_f_${name} = ${src_list(src, st)}.filter(ayu_hole(${pred}))\n let ${name} = ayu_f_${name}.len()\n "
-        step = step + "let ayu_f_${name} = browser.d_filter(${src_delta(src)}, ayu_hole(${pred}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
+        make += "let ayu_f_${name} = ${src_list(src, st)}.filter(ayu_hole(${pred}))\n let ${name} = ayu_f_${name}.len()\n "
+        step += "let ayu_f_${name} = browser.d_filter(${src_delta(src)}, ayu_hole(${pred}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
         match plan.positional.find(fn(x: (String, String, String, Int)) -> Bool { x.0 == name }) {
           Some((_, _, f, place)) => {
             let bit = 1.shift_left(field_at(g, f).unwrap_or(0))
             let runs = if plan.pos_runs.contains(name) { "_runs" } else { "" }
-            make = make + "let (ayu_pl_${name}, ayu_fw_${name}) = browser.pos_make${runs}(${st}.${f}, ayu_hole(${pred}))\n let ayu_h_${name}: Array[Int] = [4]\n "
-            step = step + "let (ayu_pl_${name}, ayu_fw_${name}, ayu_h_${name}) = match browser.pos_step${runs}(ayu_o_ayu_pl_${name}, ayu_o_ayu_fw_${name}, ${st}.${f}, ayu_changed.bit_and(${bit}) != 0, ayu_hints, ${place}, ayu_hole(${pred})) {\n Some(ayu_r) => ayu_r\n None => ${again}\n }\n "
+            make += "let (ayu_pl_${name}, ayu_fw_${name}) = browser.pos_make${runs}(${st}.${f}, ayu_hole(${pred}))\n let ayu_h_${name}: Array[Int] = [4]\n "
+            step += "let (ayu_pl_${name}, ayu_fw_${name}, ayu_h_${name}) = match browser.pos_step${runs}(ayu_o_ayu_pl_${name}, ayu_o_ayu_fw_${name}, ${st}.${f}, ayu_changed.bit_and(${bit}) != 0, ayu_hints, ${place}, ayu_hole(${pred})) {\n Some(ayu_r) => ayu_r\n None => ${again}\n }\n "
           },
           None => {},
         }
       },
       KMap(src, f) => {
-        make = make + "let ayu_f_${name} = ${src_list(src, st)}.map(ayu_hole(${f}))\n let ${name} = ayu_f_${name}.len()\n "
-        step = step + "let ayu_f_${name} = browser.d_map(${src_delta(src)}, ayu_hole(${f}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
+        make += "let ayu_f_${name} = ${src_list(src, st)}.map(ayu_hole(${f}))\n let ${name} = ayu_f_${name}.len()\n "
+        step += "let ayu_f_${name} = browser.d_map(${src_delta(src)}, ayu_hole(${f}))\n let ${name} = ayu_o_${name} + ayu_f_${name}.came.len() - ayu_f_${name}.gone.len()\n "
       },
       KAny(src, pred, all, item) => {
         // What is counted: those that match, or for `all` those that do not.
         let counted = if all { "fn(ayu_x: ${item}) -> Bool { !ayu_p_${name}(ayu_x) }" } else { "ayu_p_${name}" }
         let value = if all { "== 0" } else { "> 0" }
-        make = make + "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_c_${name} = ${src_list(src, st)}.filter(${counted}).len()\n let ${name} = ayu_c_${name} ${value}\n "
-        step = step + "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_g_${name} = browser.d_filter(${src_delta(src)}, ${counted})\n let ayu_c_${name} = ayu_o_ayu_c_${name} + ayu_g_${name}.came.len() - ayu_g_${name}.gone.len()\n let ${name} = ayu_c_${name} ${value}\n "
+        make += "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_c_${name} = ${src_list(src, st)}.filter(${counted}).len()\n let ${name} = ayu_c_${name} ${value}\n "
+        step += "let ayu_p_${name} = ayu_hole(${pred})\n let ayu_g_${name} = browser.d_filter(${src_delta(src)}, ${counted})\n let ayu_c_${name} = ayu_o_ayu_c_${name} + ayu_g_${name}.came.len() - ayu_g_${name}.gone.len()\n let ${name} = ayu_c_${name} ${value}\n "
       },
       KSumBy(src, key, value) => {
-        make = make + "let ${name} = ${src_list(src, st)}.sum_by(ayu_hole(${key - 1}), ayu_hole(${key}), ayu_hole(${value}))\n "
-        step = step + "let ${name} = browser.d_sum_by(ayu_o_${name}, ${src_delta(src)}, ayu_hole(${key}), ayu_hole(${value}))\n "
+        make += "let ${name} = ${src_list(src, st)}.sum_by(ayu_hole(${key - 1}), ayu_hole(${key}), ayu_hole(${value}))\n "
+        step += "let ${name} = browser.d_sum_by(ayu_o_${name}, ${src_delta(src)}, ayu_hole(${key}), ayu_hole(${value}))\n "
       },
       KTopK(src, cmp, k) => {
         let l = src_list(src, st)
-        make = make + "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ${name} = browser.top_k(${l}, ayu_hole(${k}), ayu_hole(${cmp}))\n "
-        step = step + "let (ayu_sorted_${name}, ${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_${name}, ${src_delta(src)}, ayu_hole(${cmp}), ayu_hole(${k})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n "
+        make += "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ${name} = browser.top_k(${l}, ayu_hole(${k}), ayu_hole(${cmp}))\n "
+        step += "let (ayu_sorted_${name}, ${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_${name}, ${src_delta(src)}, ayu_hole(${cmp}), ayu_hole(${k})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n "
       },
       KWindow(src, cmp, from, n) => {
         let l = src_list(src, st)
         let d = src_delta(src)
-        make = make + "let ayu_sorted_${name} = browser.s_from(${l}.sort_by(ayu_hole(${cmp})))\n let ${name} = browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n}))\n "
+        make += "let ayu_sorted_${name} = browser.s_from(${l}.sort_by(ayu_hole(${cmp})))\n let ${name} = browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n}))\n "
         // Taken again only where the list changed or a message changed what
         // the window reads.
-        step = step + "let ayu_sorted_${name} = match browser.d_sorted(ayu_o_ayu_sorted_${name}, ${d}, ayu_hole(${cmp})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n let ${name} = if ${d}.gone.len() + ${d}.came.len() == 0 && ayu_changed.bit_and(${plan.windows}) == 0 { ayu_o_${name} } else { browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n})) }\n "
+        step += "let ayu_sorted_${name} = match browser.d_sorted(ayu_o_ayu_sorted_${name}, ${d}, ayu_hole(${cmp})) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n let ${name} = if ${d}.gone.len() + ${d}.came.len() == 0 && ayu_changed.bit_and(${plan.windows}) == 0 { ayu_o_${name} } else { browser.s_window(ayu_sorted_${name}, ayu_hole(${from}), ayu_hole(${n})) }\n "
       },
       KSum(src, init, h, minus) => {
         let op = if minus { "-" } else { "+" }
-        make = make + "let ${name} = ayu_hole(${init}) ${op} browser.sum_of(${src_list(src, st)}, ayu_hole(${h}))\n "
-        step = step + "let ${name} = ayu_o_${name} ${op} browser.d_sum(${src_delta(src)}, ayu_hole(${h}))\n "
+        make += "let ${name} = ayu_hole(${init}) ${op} browser.sum_of(${src_list(src, st)}, ayu_hole(${h}))\n "
+        step += "let ${name} = ayu_o_${name} ${op} browser.d_sum(${src_delta(src)}, ayu_hole(${h}))\n "
       },
       KExtreme(src, init, max) => {
         // The values in order, the greatest first for a max.
@@ -893,16 +893,16 @@ fn inc_fns(g: LetGen, plan: IncPlan, env_ty: String, pat: String) -> String {
         let better = if max { ">" } else { "<" }
         let value = "let ${name} = match ayu_t_${name}.get(0) {\n Some(ayu_v) => if ayu_v ${better} ayu_hole(${init}) { ayu_v } else { ayu_hole(${init}) }\n None => ayu_hole(${init})\n }\n "
         let l = src_list(src, st)
-        make = make + "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ayu_t_${name} = browser.top_k(${l}, 1, ${cmp})\n ${value}"
-        step = step + "let (ayu_sorted_${name}, ayu_t_${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_ayu_t_${name}, ${src_delta(src)}, ${cmp}, 1) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n ${value}"
+        make += "let ayu_sorted_${name} = browser.s_lazy(${l})\n let ayu_t_${name} = browser.top_k(${l}, 1, ${cmp})\n ${value}"
+        step += "let (ayu_sorted_${name}, ayu_t_${name}) = match browser.d_top(ayu_o_ayu_sorted_${name}, ayu_o_ayu_t_${name}, ${src_delta(src)}, ${cmp}, 1) {\n Some(ayu_s) => ayu_s\n None => ${again}\n }\n ${value}"
       },
       KPlaces(_, hole) => {
-        make = make + "let ${name} = ayu_hole(${hole})\n "
-        step = step + "let ${name} = ayu_hole(${hole})\n "
+        make += "let ${name} = ayu_hole(${hole})\n "
+        step += "let ${name} = ayu_hole(${hole})\n "
       },
       KOther(hole) => {
-        make = make + "let ${name} = ayu_hole(${hole})\n "
-        step = step + match kept_while(g, name, k) {
+        make += "let ${name} = ayu_hole(${hole})\n "
+        step += match kept_while(g, name, k) {
           Some(bits) => "let ${name} = if ayu_changed.bit_and(${bits}) == 0 { ayu_o_${name} } else { ayu_hole(${hole}) }\n ",
           None => "let ${name} = ayu_hole(${hole})\n ",
         }
@@ -944,22 +944,22 @@ fn inc_fns(g: LetGen, plan: IncPlan, env_ty: String, pat: String) -> String {
       _ => "browser.g_same(ayu_given.${n}, ${st}.${n})",
     }
     bits = bits.push("(if ${same} { 0 } else { ${1.shift_left(i)} })")
-    i = i + 1
+    i += 1
   }
   let seen = "let ayu_changed = ${bits.join(" + ")}\n "
   var diffs = ""
   var hints: Array[String] = []
   for f in plan.sources {
     let n = g.fields.get(f).map(fn(x: (String, parser.TypeExpr)) -> String { x.0 }).unwrap_or("")
-    diffs = diffs + "let (ayu_s_${n}, ayu_g_${n}) = browser.d_seen(ayu_given.${n}, ${st}.${n})\n "
+    diffs += "let (ayu_s_${n}, ayu_g_${n}) = browser.d_seen(ayu_given.${n}, ${st}.${n})\n "
     hints = hints.push("ayu_s_${n}")
   }
-  diffs = diffs + "let ayu_hints: Array[Array[Int]] = [${hints.join(", ")}]\n "
+  diffs += "let ayu_hints: Array[Array[Int]] = [${hints.join(", ")}]\n "
   var k = 0
   for f in plan.sources {
     let n = g.fields.get(f).map(fn(x: (String, parser.TypeExpr)) -> String { x.0 }).unwrap_or("")
-    diffs = diffs + "let ayu_d_${n} = if ayu_changed.bit_and(${1.shift_left(f)}) == 0 { browser.d_same(${st}.${n}) } else { browser.d_hinted(ayu_g_${n}, ${st}.${n}, ayu_hints, ${k}) }\n if ayu_d_${n}.whole {\n ${again}\n }\n "
-    k = k + 1
+    diffs += "let ayu_d_${n} = if ayu_changed.bit_and(${1.shift_left(f)}) == 0 { browser.d_same(${st}.${n}) } else { browser.d_hinted(ayu_g_${n}, ${st}.${n}, ayu_hints, ${k}) }\n if ayu_d_${n}.whole {\n ${again}\n }\n "
+    k += 1
   }
   "fn ayu_env_make(${st}: ${sty}) -> ${env_ty} {\n ${make}${pat}\n}\nfn ayu_env_step(ayu_old: ${env_ty}, ${st}: ${sty}, ayu_given: ${sty}) -> ${env_ty} {\n let ${old} = ayu_old\n ${seen}if ayu_changed.bit_and(${plan.params}) != 0 {\n ${again}\n }\n ${diffs}${step}${pat}\n}\n"
 }

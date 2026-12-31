@@ -43,7 +43,7 @@ fn sum_of_squares(n: Int) -> Int with Spawn {
   spawn produce(squares, n)
   var total = 0
   for v in squares {
-    total = total + v
+    total += v
   }
   total
 }

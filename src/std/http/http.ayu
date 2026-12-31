@@ -1565,10 +1565,10 @@ impl Request {
           if !proxies.contains(at) {
             return Some(at)
           }
-          i = i - 1
+          i -= 1
         }
       }
-      h = h - 1
+      h -= 1
     }
     None
   }
@@ -1791,7 +1791,7 @@ fn is_cookie_value(s: String) -> Bool {
     if !(c == 33 || (c >= 35 && c <= 43) || (c >= 45 && c <= 58) || (c >= 60 && c <= 91) || (c >= 93 && c <= 126)) {
       return false
     }
-    i = i + 1
+    i += 1
   }
   true
 }
@@ -1805,7 +1805,7 @@ fn is_cookie_domain(s: String) -> Bool {
     if !(c == 45 || c == 46 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
       return false
     }
-    i = i + 1
+    i += 1
   }
   b.len() > 0 && byte(b, 0) != 46 && byte(b, b.len() - 1) != 46
 }
@@ -1866,18 +1866,18 @@ impl Cookie {
   fn header(self) -> String {
     var out = "${self.name}=${self.value.expose()}; Path=${self.path}"
     match self.domain {
-      Some(d) => out = out + "; Domain=${d}"
+      Some(d) => out += "; Domain=${d}"
       None => {}
     }
     match self.max_age {
-      Some(n) => out = out + "; Max-Age=${n}"
+      Some(n) => out += "; Max-Age=${n}"
       None => {}
     }
     if self.secure {
-      out = out + "; Secure"
+      out += "; Secure"
     }
     if self.http_only {
-      out = out + "; HttpOnly"
+      out += "; HttpOnly"
     }
     out + match self.same_site {
       Lax => "; SameSite=Lax"
@@ -2415,10 +2415,10 @@ fn decoded(s: String, plus: Bool) -> String {
     let low = hex(byte(b, i + 2))
     if c == 37 && high >= 0 && low >= 0 {
       out = out.push(high * 16 + low)
-      i = i + 3
+      i += 3
     } else {
       out = out.push(if plus && c == 43 { 32 } else { c })
-      i = i + 1
+      i += 1
     }
   }
   match out.decode_utf8() {
@@ -2504,7 +2504,7 @@ fn weighted(params: String) -> Bool {
         if c != 48 {
           digits_nonzero = true
         }
-        i = i + 1
+        i += 1
       }
       return first == 49 || first == 48 && digits_nonzero
     }
@@ -2529,7 +2529,7 @@ fn header_in(headers: Array[(String, String)], name: String) -> Option[String] {
     if same_name(n, name) {
       return Some(value)
     }
-    i = i + 1
+    i += 1
   }
   None
 }
@@ -2574,7 +2574,7 @@ pub fn wrap[e](
     let next = wrapped
     let middleware = around.at(i)
     wrapped = fn(req: Request) -> Response with e { middleware(req, next) }
-    i = i - 1
+    i -= 1
   }
   wrapped
 }
@@ -2603,7 +2603,7 @@ fn is_under(prefix: Array[String], path: Array[String]) -> Bool {
     if prefix.at(i) != path.at(i) {
       return false
     }
-    i = i + 1
+    i += 1
   }
   true
 }
@@ -2738,7 +2738,7 @@ fn is_label(s: String) -> Bool {
     if !(c == 45 || (c >= 48 && c <= 57) || (c >= 97 && c <= 122)) {
       return false
     }
-    i = i + 1
+    i += 1
   }
   b.len() > 0
 }
@@ -3236,7 +3236,7 @@ impl[e] Routes[e] {
             }
           }
         }
-        i = i + 1
+        i += 1
       }
       let node = nodes.at(at)
       for (taken, other) in node.ends {
@@ -3418,7 +3418,7 @@ struct RoutePlace {
 fn route_place(node: RouteNode) -> RoutePlace {
   var size = 2
   while size < node.fixed.len() * 2 {
-    size = size * 2
+    size *= 2
   }
   var names: Array[String] = []
   var keys: Array[Int] = []
@@ -3474,7 +3474,7 @@ fn path_word(path: String, i: Int where i >= 0) -> Int {
   var k = n - 1
   while k >= i {
     w = w.shift_left(8).bit_or(path.byte_at(k))
-    k = k - 1
+    k -= 1
   }
   w
 }
@@ -3507,7 +3507,7 @@ fn part_at(path: String, from: Int where from >= 0) -> PartAt {
       return PartAt { end: i + n, key: key }
     }
     key = key.wrapping_mul(31).wrapping_add(w)
-    i = i + 8
+    i += 8
   }
   PartAt { end: if from > path.len() { from } else { path.len() }, key: key }
 }
@@ -3529,7 +3529,7 @@ fn part_is(path: String, from: Int where from >= 0, name: String) -> Bool {
       if path.raw_word(from + j, 8) != name.raw_word(j, 8) {
         return false
       }
-      j = j + 8
+      j += 8
     }
     return path.raw_word(end - 8, 8) == name.raw_word(n - 8, 8)
   }
@@ -3542,7 +3542,7 @@ fn part_is(path: String, from: Int where from >= 0, name: String) -> Bool {
     if path.byte_at(from + j) != name.byte_at(j) {
       return false
     }
-    j = j + 1
+    j += 1
   }
   true
 }
@@ -3604,7 +3604,7 @@ fn route_params(parts: Array[String]) -> Array[(String, Int)] {
     } else {
       between = between + part.len() + 1
     }
-    i = i + 1
+    i += 1
   }
   out
 }
@@ -3690,7 +3690,7 @@ fn is_token(s: String) -> Bool {
     if !(mark || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
       return false
     }
-    i = i + 1
+    i += 1
   }
   b.len() > 0
 }
@@ -3705,7 +3705,7 @@ fn has_control(s: String) -> Bool {
     if (c < 32 && c != 9) || c == 127 {
       return true
     }
-    i = i + 1
+    i += 1
   }
   false
 }
@@ -3728,7 +3728,7 @@ fn length_of(s: String) -> Int {
     if n <= max_body() {
       n = n * 10 + (c - 48)
     }
-    i = i + 1
+    i += 1
   }
   if b.len() == 0 { -1 } else { n }
 }
@@ -3991,7 +3991,7 @@ impl Server {
             spawn answer(conn, listener, self.limits, places, handle, on_failure, streams, stream)
             ()
           }
-          taken = taken + 1
+          taken += 1
           if taken == self.stop_after {
             listener.close()
           }
@@ -4101,7 +4101,7 @@ fn lingered(conn: Conn) with Net {
   while more && read < 262144 {
     match conn.read_bytes() {
       Ok(chunk) => {
-        read = read + chunk.len()
+        read += chunk.len()
         more = chunk.len() > 0
       }
       Err(_) => more = false
@@ -4324,7 +4324,7 @@ fn awaited(conn: Conn, listener: Listener, idle_ms: Int) -> Option[Bytes] with N
       Ok(began) => return if began.len() == 0 { None } else { Some(began) }
       Err(why) => if !too_late(why) { return None }
     }
-    waited = waited + step
+    waited += step
   }
   None
 }
@@ -4339,7 +4339,7 @@ fn blank_line(b: Bytes, from: Int) -> Int {
     if byte(b, i) == 13 && byte(b, i + 1) == 10 && byte(b, i + 2) == 13 && byte(b, i + 3) == 10 {
       return i
     }
-    i = i + 1
+    i += 1
   }
   -1
 }
@@ -4635,13 +4635,13 @@ fn hex_of(n: Int) -> String {
   while left > 0 {
     let d = left % 16
     out = out.push(if d < 10 { 48 + d } else { 87 + d })
-    left = left / 16
+    left /= 16
   }
   var text = Bytes.new()
   var i = out.len() - 1
   while i >= 0 {
     text = text.push(out.at(i))
-    i = i - 1
+    i -= 1
   }
   text.decode_utf8().unwrap_or("")
 }
@@ -4695,7 +4695,7 @@ fn fold_sized[S, e](conn: Option[Conn], early: Bytes, length: Int, init: S, f: f
     }
     // (What comes after the body is not the body's.)
     let part = if piece.len() > left { piece.subbytes(0, left) } else { piece }
-    left = left - part.len()
+    left -= part.len()
     piece = Bytes.new()
     match f(state, part) {
       Continue(s) => state = s
@@ -4744,7 +4744,7 @@ fn fold_chunked[S, e](conn: Option[Conn], early: Bytes, limit: Int, init: S, f: 
       }
       return Ok(state)
     }
-    total = total + size
+    total += size
     if total > limit {
       return Err(BodyTooLarge)
     }
@@ -4755,7 +4755,7 @@ fn fold_chunked[S, e](conn: Option[Conn], early: Bytes, limit: Int, init: S, f: 
       }
       let part = if buf.len() > left { buf.subbytes(0, left) } else { buf }
       buf = buf.subbytes(part.len(), buf.len())
-      left = left - part.len()
+      left -= part.len()
       match f(state, part) {
         Continue(s) => state = s
         Stop(s) => return Ok(s)
@@ -4779,7 +4779,7 @@ fn line_end_in(b: Bytes) -> Int {
     if byte(b, i) == 13 && byte(b, i + 1) == 10 {
       return i
     }
-    i = i + 1
+    i += 1
   }
   -1
 }
@@ -5002,43 +5002,43 @@ fn media(text: String) -> Result[(String, Array[(String, String)]), String] {
   let b = text.to_bytes()
   var i = 0
   while i < b.len() && byte(b, i) != 59 {
-    i = i + 1
+    i += 1
   }
   let kind = lower(text.substring(0, i).trim())
   var params: Array[(String, String)] = []
   var given: Map[String, Bool] = Map.new()
   while i < b.len() {
     // At a `;`.
-    i = i + 1
+    i += 1
     while byte(b, i) == 32 || byte(b, i) == 9 {
-      i = i + 1
+      i += 1
     }
     if i >= b.len() {
       return Ok((kind, params))
     }
     let from = i
     while i < b.len() && byte(b, i) != 61 && byte(b, i) != 59 {
-      i = i + 1
+      i += 1
     }
     if byte(b, i) != 61 {
       return Err("a parameter without a value")
     }
     let name = lower(text.substring(from, i).trim())
-    i = i + 1
+    i += 1
     var value = ""
     if byte(b, i) == 34 {
       let start = i + 1
       i = start
       while i < b.len() && byte(b, i) != 34 {
-        i = i + 1
+        i += 1
       }
       if i >= b.len() {
         return Err("a quoted value without its end")
       }
       value = unquoted(text.substring(start, i))
-      i = i + 1
+      i += 1
       while byte(b, i) == 32 || byte(b, i) == 9 {
-        i = i + 1
+        i += 1
       }
       if i < b.len() && byte(b, i) != 59 {
         return Err("something after a quoted value")
@@ -5046,7 +5046,7 @@ fn media(text: String) -> Result[(String, Array[(String, String)]), String] {
     } else {
       let start = i
       while i < b.len() && byte(b, i) != 59 {
-        i = i + 1
+        i += 1
       }
       value = text.substring(start, i).trim()
     }
@@ -5070,13 +5070,13 @@ fn bytes_at(b: Bytes, pattern: Bytes, from: Int) -> Int {
     if byte(b, i) == first {
       var j = 1
       while j < n && byte(b, i + j) == byte(pattern, j) {
-        j = j + 1
+        j += 1
       }
       if j == n {
         return i
       }
     }
-    i = i + 1
+    i += 1
   }
   -1
 }
@@ -5106,7 +5106,7 @@ fn feed(r: Reading, piece: Bytes) -> Result[(Reading, Array[Part]), String] {
       // `--` ends the body; spaces and tabs, then a line's end, start a part.
       var j = i
       while byte(held, j) == 32 || byte(held, j) == 9 {
-        j = j + 1
+        j += 1
       }
       if j - i > 64 {
         return Err("a boundary is followed by too many spaces")
@@ -5138,7 +5138,7 @@ fn feed(r: Reading, piece: Bytes) -> Result[(Reading, Array[Part]), String] {
       if parts >= r.most {
         return Err("the form has more than ${r.most} parts")
       }
-      parts = parts + 1
+      parts += 1
       let started = part_head(held.subbytes(i, end))?
       i = if end == i { end + 2 } else { end + 4 }
       match started {
@@ -5713,7 +5713,7 @@ fn field(b: Bytes, at: Int) -> (String, Int) {
   var n = 0
   while byte(b, i) >= 48 && byte(b, i) <= 57 {
     n = n * 10 + (byte(b, i) - 48)
-    i = i + 1
+    i += 1
   }
   let start = i + 1
   (b.subbytes(start, start + n).decode_utf8().unwrap_or(""), start + n)
@@ -5734,7 +5734,7 @@ fn response_of(b: Bytes) -> Response {
     let (value, after_value) = field(b, after_name)
     headers = headers.push((name, value))
     at = after_value
-    left = left - 1
+    left -= 1
   }
   Response { status: number(status), headers: headers, body: b.subbytes(at, b.len()), as_is: false, sent: false }
 }

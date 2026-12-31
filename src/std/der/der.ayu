@@ -197,7 +197,7 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
       }
       number = number * 128 + b.bit_and(127)
       more = b >= 128
-      i = i + 1
+      i += 1
     }
     if number < 31 {
       return fail(at, "a tag's number below 31 is written in its first byte in DER")
@@ -207,7 +207,7 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
     return fail(i, "a value was cut off: there is no length")
   }
   let lead = byte(data, i)
-  i = i + 1
+  i += 1
   var len = lead
   if lead == 128 {
     return fail(i - 1, "an indefinite length (BER), which DER does not have")
@@ -233,12 +233,12 @@ fn value_at(data: Bytes, at: Int, to: Int, depth: Int) -> Result[(Value, Int), E
       invariant (k > 0 || len == 0) && (k > 1 || len <= 255) && (k > 2 || len <= 65535) && (k > 3 || len <= 16777215)
     {
       len = len * 256 + byte(data, i + k)
-      k = k + 1
+      k += 1
     }
     if len < 128 {
       return fail(i - 1, "a length below 128 is written in one byte in DER")
     }
-    i = i + count
+    i += count
   }
   if len > to - i {
     return fail(at, "a length runs past the end: ${len} bytes, where ${to - i} are left")
@@ -399,7 +399,7 @@ fn oid(data: Bytes, from: Int, to: Int) -> Result[String, Error]
       }
       arc = 0
     }
-    i = i + 1
+    i += 1
   }
   if !start {
     return fail(to - 1, "an OBJECT IDENTIFIER whose last arc was cut off")
@@ -449,7 +449,7 @@ pub fn write(value: Value where has_der(value)) -> Bytes = match value {
 pub fn integer_unsigned(magnitude: Bytes) -> Value {
   var from = 0
   while from < magnitude.len() - 1 && byte(magnitude, from) == 0 {
-    from = from + 1
+    from += 1
   }
   let digits = if magnitude.len() == 0 { Bytes.new().push(0) } else { magnitude.subbytes(from, magnitude.len()) }
   Integer(if byte(digits, 0) >= 128 { Bytes.new().push(0).concat(digits) } else { digits })
@@ -610,7 +610,7 @@ pub fn pem(text: String) -> Result[Array[Block], Error] {
           if line.starts_with("-----") {
             return fail(at, "a BEGIN line inside a PEM block")
           }
-          body = body + line.split(" ").join("").split("\t").join("")
+          body += line.split(" ").join("").split("\t").join("")
         }
       }
     }

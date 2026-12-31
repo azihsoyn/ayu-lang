@@ -26,7 +26,7 @@ fn describe(n: Int) -> String =
 fn sum_to(n: Int) -> Int {
   var total = 0
   for i in 1..=n {
-    total = total + i
+    total += i
   }
   total
 }
@@ -49,6 +49,6 @@ pub fn main() with Stdio {
   var countdown = 3
   while countdown > 0 {
     print(countdown)
-    countdown = countdown - 1
+    countdown -= 1
   }
 }

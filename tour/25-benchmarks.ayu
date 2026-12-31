@@ -31,7 +31,7 @@ fn sum_fold(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x
 fn sum_loop(xs: List[Int]) -> Int {
   var total = 0
   for x in xs {
-    total = total + x
+    total += x
   }
   total
 }

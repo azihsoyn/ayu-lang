@@ -411,7 +411,7 @@ fn tail_kept(cx: Cx, st: St, stmts: Array[ir.Expr], tail: Option[ir.Expr]) -> (S
   // From the first statement that makes a tree, if any.
   var from = 0
   while !makes_tree(cx.p, cx.trees, with_set.at(from)) {
-    from = from + 1
+    from += 1
   }
   match range(cx, added, with_set, from) {
     Some((end, _, _)) if end == with_set.len() - 1 => (added, with_set, Some(at_of(ir.ELocal(v), t.ty, t.span))),
@@ -488,7 +488,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
         let (a, s) = place_walk(cx, st, stmts.at(i))
         st = a
         stmts = stmts.set(i, s)
-        i = i + 1
+        i += 1
       },
       Some((end, forget, lent)) => {
         let span = stmts.at(i).span
@@ -546,7 +546,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
         let choose = op_of("RegionWorth", Cons(at_site(), Nil), typeck.TyBool)
         let both = at_of(ir.EIf(choose, at_of(ir.EBlock(inside.to_list(), None), typeck.TyUnit, span), Some(at_of(ir.EBlock(plain.to_list(), None), typeck.TyUnit, span))), typeck.TyUnit, span)
         stmts = stmts.take(i).push(both).concat(stmts.window(end + 1, stmts.len() - end - 1))
-        i = i + 1
+        i += 1
       },
     }
   }

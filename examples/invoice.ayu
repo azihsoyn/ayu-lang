@@ -46,7 +46,7 @@ fn by_rate(lines: Array[Line]) -> Array[ByRate] {
   for rate in [Standard, Reduced] {
     var sum = Decimal.from(0)
     for line in lines.filter(fn(l: Line) -> Bool { l.rate == rate }) {
-      sum = sum + amount(line)
+      sum += amount(line)
     }
     if !sum.is_zero() {
       out = out.push(ByRate { rate: rate, amount: sum, tax: tax_of(sum, rate) })
@@ -101,7 +101,7 @@ test "a tax rounded on each line is another number" {
   ]
   var each = Decimal.from(0)
   for line in lines {
-    each = each + tax_of(amount(line), line.rate)
+    each += tax_of(amount(line), line.rate)
   }
   assert_eq(each, dec("21"))
   assert_eq(by_rate(lines).map(fn(p: ByRate) -> Decimal { p.tax }), [dec("23")])
@@ -114,8 +114,8 @@ test "what floats did to amounts" {
   var float_sum = 0.0
   var decimal_sum = Decimal.from(0)
   for _ in 0..10 {
-    float_sum = float_sum + 0.1
-    decimal_sum = decimal_sum + dec("0.1")
+    float_sum += 0.1
+    decimal_sum += dec("0.1")
   }
   assert(float_sum != 1.0)
   assert_eq(decimal_sum, Decimal.from(1))
@@ -135,7 +135,7 @@ fn split(sum: Decimal, ways: Int) -> Array[Decimal] {
   for _ in 0..ways {
     if left.sign() > 0 {
       out = out.push(share + cent)
-      left = left - cent
+      left -= cent
     } else {
       out = out.push(share)
     }
@@ -148,7 +148,7 @@ test "a sum split three ways loses no cent" {
   assert_eq(shares, [dec("33.34"), dec("33.33"), dec("33.33")])
   var sum = Decimal.from(0)
   for s in shares {
-    sum = sum + s
+    sum += s
   }
   assert_eq(sum, dec("100.00"))
   assert_eq(split(dec("0.02"), 3), [dec("0.01"), dec("0.01"), dec("0.00")])

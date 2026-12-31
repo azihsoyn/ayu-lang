@@ -343,7 +343,7 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
               if tested > 0 {
                 c = c.else_()
               }
-              tested = tested + 1
+              tested += 1
               c = c.local_get(kind).i32_const(n).i32_eq().if_(wasm.NoValue)
             },
             _ => {},

@@ -268,10 +268,10 @@ fn square_root(n: Int) -> Int {
   }
   var r = n.to_float().sqrt().to_int()
   while !most(r) {
-    r = r - 1
+    r -= 1
   }
   while most(r + 1) {
-    r = r + 1
+    r += 1
   }
   r
 }

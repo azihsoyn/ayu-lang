@@ -71,15 +71,15 @@ fn checked(h: Bytes) -> Bytes {
   var sum = 0
   var i = 0
   while i < 512 {
-    sum = sum + (if i >= 148 && i < 156 { 32 } else { h.at(i) })
-    i = i + 1
+    sum += (if i >= 148 && i < 156 { 32 } else { h.at(i) })
+    i += 1
   }
   let check = octal(sum, 7).push(32)
   var out = h
   var j = 0
   while j < 8 {
     out = out.set(148 + j, check.at(j))
-    j = j + 1
+    j += 1
   }
   out
 }
@@ -92,8 +92,8 @@ fn octal(v: Int, width: Int) -> Bytes {
   var i = width - 2
   while i >= 0 {
     digits = digits.set(i, 48 + x % 8)
-    x = x / 8
-    i = i - 1
+    x /= 8
+    i -= 1
   }
   digits.push(0)
 }
@@ -229,7 +229,7 @@ test "a size past 8 GiB is read in base 256, as GNU writes it" {
   var i = 125
   while i < 136 {
     h = h.set(i, 0)
-    i = i + 1
+    i += 1
   }
   h = h.set(135, 2)
   assert_eq(tar.read(ended(checked(h).concat(padded("ab".to_bytes())))), Ok([tar.File { name: "f", bytes: "ab".to_bytes() }]))

@@ -86,7 +86,7 @@ test "\\d is 0 to 9" {
 test "a pattern that would take years elsewhere" {
   var a = ""
   for _ in 0..5000 {
-    a = a + "a"
+    a += "a"
   }
   assert(!re("(a+)+$").is_match(a + "!"))
   assert(!re("(a|aa)+$").is_match(a + "!"))

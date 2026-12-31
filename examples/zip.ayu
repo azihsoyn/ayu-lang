@@ -126,7 +126,7 @@ fn rows(n: Int) -> Bytes {
   var i = 0
   while i < n {
     out = out.concat("${i},customer ${i % 7}\r\n".to_bytes())
-    i = i + 1
+    i += 1
   }
   out
 }

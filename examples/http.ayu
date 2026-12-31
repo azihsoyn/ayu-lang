@@ -15,7 +15,7 @@ fn read_head(conn: Conn) -> Result[String, String] with Net {
   var done = false
   while !done {
     let chunk = conn.read()?
-    head = head + chunk
+    head += chunk
     done = chunk == "" || head.contains("\r\n\r\n") || head.len() > 16384
   }
   Ok(head)
@@ -81,7 +81,7 @@ fn serve_on(server: Listener, n: Int) -> Result[Int, String] with Net, Spawn {
   var served = 0
   while served < n {
     spawn handle(server.accept()?)
-    served = served + 1
+    served += 1
   }
   server.close()
   Ok(served)

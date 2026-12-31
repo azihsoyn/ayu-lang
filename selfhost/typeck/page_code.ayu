@@ -36,7 +36,7 @@ fn debug_str(s: String) -> String {
   var out = "\""
   for c in s.chars() {
     let code = c.to_int()
-    out = out + (if c == '"' { "\\\"" } else if c == '\\' { "\\\\" } else if c == '\n' { "\\n" } else if c == '\t' { "\\t" } else if c == '\r' { "\\r" } else if code == 0 { "\\0" } else if code < 32 || code == 127 { "\\u{" + short_hex(code) + "}" } else { c.to_string() })
+    out += (if c == '"' { "\\\"" } else if c == '\\' { "\\\\" } else if c == '\n' { "\\n" } else if c == '\t' { "\\t" } else if c == '\r' { "\\r" } else if code == 0 { "\\0" } else if code < 32 || code == 127 { "\\u{" + short_hex(code) + "}" } else { c.to_string() })
   }
   out + "\""
 }
@@ -390,7 +390,7 @@ fn same_in(g: Gen, paths: Map[String, parser.Expr], s: parser.Span) -> parser.Ex
   for e in paths.values() {
     let one = at(parser.ECall("std/browser.g_same", [e, renewed(g, e)].to_list()), s)
     all = if i == 0 { one } else { at(parser.EBinary("&&", all, one), s) }
-    i = i + 1
+    i += 1
   }
   all
 }
@@ -797,7 +797,7 @@ fn shape_of(g: Gen, n: Node, row: Bool, new: Bool, pre: Option[parser.Expr], out
   for a in el.attrs {
     sh = shape_text(sh, " ayu-a${k}")
     more = cat(more, [q("ayu_acc = ayu_acc + browser.g_prop_value(ayu_hole(0))", [new_if(g, a, new)])].to_list())
-    k = k + 1
+    k += 1
   }
   sh = shape_text(sh, ">")
   for kid in kids {
@@ -1001,7 +1001,7 @@ fn patch(g: Gen, n: Node, p: Place) -> parser.Expr {
         let inner = at(parser.EMatch(renewed(g, on), Cons(parser.Arm { pat: renamed_pattern(a.pat), guard: None, body: patch(g, a.node, p), span: ms }, tail)), ms)
         let outer = at(parser.EMatch(on, Cons(parser.Arm { pat: a.pat, guard: None, body: inner, span: ms }, tail)), ms)
         steps = steps.push(q("if ${arm} == ${i} {\nayu_hole(0)\n}", [outer]))
-        i = i + 1
+        i += 1
       }
       q("let ${arm} = ayu_hole(0)\nif ${arm} != (ayu_hole(1)) {\nayu_hole(2)\n} else {\nayu_hole(3)\n}", [which(false), which(true), again(g, n, p), stmts_block(steps.to_list(), ms)])
     },
@@ -1087,7 +1087,7 @@ fn patch_inside(g: Gen, kids: List[Node], p: Place) -> parser.Expr {
     if i > 0 {
       index = q("ayu_hole(0) + 1", [index])
     }
-    i = i + 1
+    i += 1
     match k {
       NHole(hs, e, false) => {
         for pair in [("ayu_na${hs}", e), ("ayu_nb${hs}", renewed(g, e))] {
@@ -1131,7 +1131,7 @@ fn patch_element(g: Gen, n: Node, el: Elem, p: Place) -> parser.Expr {
           NHole(hs, _, false) => q("let _ = browser.g_text_patch(ayu_hole(0), ayu_hole(1), ayu_hole(2), ayu_hole(3))\n()", [var_named("ayu_ta${hs}", s), var_named("ayu_tb${hs}", s), place.parent, place.index]),
           _ => patch(g, k, place),
         })
-        i = i + 1
+        i += 1
       }
       // A hole that is a page or several of them: the element is drawn
       // again when what is in it changed.

@@ -5123,6 +5123,7 @@ fn bytes_json_tape_function() -> Function {
             // each byte that is not a digit (a carry it makes changes only
             // those after it), and the first of them found by its zeros.
             let skip_digits = |s: &mut InstructionSink<'_>| {
+                s.block(BlockType::Empty);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.local_get(k)
                     .i32_const(8)
@@ -5151,7 +5152,14 @@ fn bytes_json_tape_function() -> Function {
                     .local_get(k)
                     .i32_add()
                     .local_set(k);
+                // The word already found the first non-digit within the buffer.
                 s.local_get(run).i32_const(8).i32_eq().br_if(0);
+                s.local_get(base)
+                    .local_get(k)
+                    .i32_add()
+                    .i32_load8_u(mem(0, 0))
+                    .local_set(d);
+                s.br(2);
                 s.end().end();
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 byte_at(s, k, d);
@@ -5160,6 +5168,7 @@ fn bytes_json_tape_function() -> Function {
                 s.local_get(k).i32_const(1).i32_add().local_set(k);
                 s.br(0);
                 s.end().end();
+                s.end();
             };
             s.local_get(c)
                 .i32_const(b'-' as i32)
@@ -5304,12 +5313,11 @@ fn bytes_json_tape_function() -> Function {
                 .if_(BlockType::Empty);
             {
                 s.local_get(k).i32_const(1).i32_add().local_set(k);
-                byte_at(&mut s, k, d);
-                digit(&mut s);
-                s.i32_eqz().if_(BlockType::Empty);
+                s.local_get(k).local_set(q);
+                skip_digits(&mut s);
+                s.local_get(k).local_get(q).i32_eq().if_(BlockType::Empty);
                 fail(&mut s);
                 s.end();
-                skip_digits(&mut s);
                 s.local_get(fl).i32_const(1).i32_or().local_set(fl);
             }
             s.end();

@@ -4687,7 +4687,7 @@ Ordinary builds do not include the shim and pay nothing for it.
     once, before the first round: the loop is in the module twice, without these
     checks for when it holds, and as it is written for when it does not, which then
     fails at the round and the read where it would have. Only a loop with no loop in
-    it, so no body is written four times, and not in a build with trace points or
+    it, so no body is written four times, and not in a run made to trace (§12.7) or
     for `ayu why`, which keep one copy. A dot product of 64 floats out of a larger
     array takes 22% less time (`tests/loop_bounds.rs`).
   - **A read within a known length has no check.** The range analysis (§4) follows
@@ -8547,6 +8547,24 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   JSON about half as fast as the same program under `ayu run` (`json.read` 18 ms
   against 8, a 2 MB file of numbers 45 ms against 22): a span for each call of a
   three-instruction function cost every deployed program that, traced or not.
+  **In such a module tracing turned off costs a function one read.** A trace point
+  is a call of the host behind a test, and with one where a function begins and one
+  where it returns, the function's variables are alive across two calls it never
+  makes: the code generator kept them in memory through the function's loops, and a
+  dot product of 64 floats ran three times as long (`bench/programs/topk.ayu`). So
+  in `ayu build`'s module the span of a function `f` is made by a function of its
+  own, `f.traced`: `f` begins by reading whether tracing is on, and if it is, hands
+  its call to `f.traced`, which calls the host, then `f` again (marked as the call
+  that is the span's), then the host. With tracing off `f` pays that read and a
+  branch, and nothing where it returns; with it on, one call more. The spans are
+  those of a run made to trace for every function that is not expanded: early
+  returns, failures, functions that call themselves, tasks, and tracing turned off
+  by the program (`tests/e2e_tracing.rs`). Such a module is also written as one
+  without trace points in everything else that follows here and in §9 (loops
+  without their checks, a struct's memory used again, a count without a branch).
+  What the bench programs take when built this way, against built without trace
+  points: within 9% for all but a function that only calls itself (`fib`, 1.6 times:
+  the read is a third of what it does); before, up to 2.3 times.
   A module without trace points also has the body of a small function of numbers in
   place of each call of it: a function whose parameters and result are `Int`, `Float`,
   `Bool` or `Char`, and whose body only compares them, chooses, adds, subtracts,

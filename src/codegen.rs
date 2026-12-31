@@ -203,6 +203,9 @@ const PAGE_HEADER: i32 = 16;
 const PAGED_MAX: i32 = 128;
 /// String literals start here; the heap starts after them.
 const STATIC_START: u32 = PAGES_FREE + 4 * 129;
+/// What [`TRACE_ON`] holds from where the function that makes a span calls
+/// the span's function to where that one begins ([`traced_function`]).
+const TRACE_INSIDE: i32 = 2;
 /// 1 while the program has turned tracing off (`set_tracing(false)`, SPEC
 /// §12.7): a trace point calls the host only if [`TRACE_ON`] is set and
 /// this is 0. It is in memory, not a global, so that one write turns it off
@@ -517,6 +520,13 @@ pub struct Options {
     /// its own (SPEC §12.7). For a module that is deployed (`ayu build`),
     /// whose tracing is most often off; a run made to trace keeps a span
     /// for every function.
+    ///
+    /// Such a module is also written as one without trace points is in
+    /// everything else (loops without their checks, memory used again, a
+    /// count without a branch), and the span of a function is made by a
+    /// function of its own ([`traced_function`]), so that tracing turned
+    /// off costs a function one read of a global where it begins. Not with
+    /// `why`, whose hooks are those of the functions as they are written.
     pub expand: bool,
     /// Route every point where threads synchronize through `ayu:sched`
     /// imports, so the host's deterministic scheduler decides who runs
@@ -814,6 +824,11 @@ pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> 
 }
 
 fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
+    // (`ayu why`'s hooks are those of the functions as they are written.)
+    let options = Options {
+        expand: options.expand && options.trace && !options.why,
+        ..options
+    };
     if options.why && program.types.any_word() {
         // `ayu why` reads what a value is from memory, at its address.
         let mut cells = program.clone();
@@ -1377,6 +1392,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         params: &[],
         trace,
         fn_site: 0,
+        traced: None,
+        every_span: options.trace && !options.expand,
         thread_spawn,
         wake_all,
         spawn_targets: &spawn_targets,
@@ -1432,6 +1449,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
+    // The functions that make the spans of a module built to deploy
+    // ([`Ctx::trace_point`]), emitted after those: (type, code, name).
+    let first_traced = known.first + known.order.len() as u32;
+    let mut traced_bodies: Vec<(u32, Function, String)> = Vec::new();
 
     // Every function, then those compiled again for a closure.
     let jobs: Vec<(usize, Vec<(u32, usize)>)> = (0..program.funcs.len())
@@ -1616,8 +1637,30 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         } else {
             0
         };
+        // In a module built to deploy, the span is made by a function of
+        // its own, which calls this one.
+        let traced = (fn_site != 0 && options.expand).then(|| {
+            let me = if called.is_empty() {
+                import_count + i as u32
+            } else {
+                first_inner + inner_bodies.len() as u32
+            };
+            let index = first_traced + traced_bodies.len() as u32;
+            let params = wasm_params as u32;
+            traced_bodies.push((
+                ty,
+                traced_function(
+                    trace.expect("a site without trace points"),
+                    fn_site,
+                    params,
+                    me,
+                ),
+                format!("{}.traced", f.name),
+            ));
+            (index, params)
+        });
         let reuse_locals = reuse_locals(&f.body);
-        let shells = if rc.is_some() && trace.is_none() {
+        let shells = if rc.is_some() && (trace.is_none() || options.expand) {
             let found = shells_in(
                 &f.body,
                 owners,
@@ -1667,6 +1710,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 scratch
             },
             fn_site,
+            traced,
             school: (threaded && has_school(tys, &f.body)).then_some(scratch),
             scratch,
             ret: f.ret,
@@ -1687,7 +1731,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // elements an instruction (see [`float_map`]), with locals of its
         // own after the function's.
         let vector = match called[..] {
-            [(_, c)] if trace.is_none() && ctx.why.is_none() => {
+            [(_, c)] if (trace.is_none() || options.expand) && ctx.why.is_none() => {
                 float_map(tys, f, &program.funcs[c]).map(|body| (&program.funcs[c], body))
             }
             _ => None,
@@ -1790,6 +1834,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                     // The outer function traces the call; returns in the body must not.
                     let ctx = Ctx {
                         fn_site: 0,
+                        traced: None,
                         log_scope: None,
                         why: ctx.why.map(|w| WhyCtx { exit: false, ..w }),
                         ..ctx
@@ -2094,12 +2139,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             codes.function(&rc.mark_function(program, &mut rc_types, *ty));
         }
     }
-    for (ty, body, _) in &inner_bodies {
+    debug_assert_eq!(first_traced, first_inner + inner_bodies.len() as u32);
+    for (ty, body, _) in inner_bodies.iter().chain(&traced_bodies) {
         functions.function(*ty);
         codes.function(body);
     }
     if spawns {
-        let index = first_inner + inner_bodies.len() as u32;
+        let index = first_inner + (inner_bodies.len() + traced_bodies.len()) as u32;
         let ty = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
         functions.function(ty);
         // `ayu why`: the task's arguments, for the parameters of the
@@ -2217,7 +2263,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
         }
     }
-    for (_, _, n) in &inner_bodies {
+    for (_, _, n) in inner_bodies.iter().chain(&traced_bodies) {
         name(n);
     }
     if spawns {
@@ -7967,6 +8013,13 @@ struct Ctx<'a> {
     trace: Option<(u32, u32)>,
     /// The function's trace site, or 0 for no trace points.
     fn_site: u32,
+    /// Whether every function is a span and compiled as it is written: a
+    /// module with trace points that is not built to deploy
+    /// ([`Options::expand`]).
+    every_span: bool,
+    /// In a module built to deploy: the function that makes this one's
+    /// span ([`traced_function`]), and how many parameters both take.
+    traced: Option<(u32, u32)>,
     /// The `wasi.thread-spawn` import, in modules with threads.
     thread_spawn: Option<u32>,
     /// The import that wakes every thread ([`Waits`]).
@@ -8674,6 +8727,33 @@ impl Ctx<'_> {
             return;
         };
         if self.fn_site == 0 {
+            return;
+        }
+        if let Some((traced, params)) = self.traced {
+            // A module built to deploy: with tracing off, a function pays
+            // one read of a global and a branch where it begins, and
+            // nothing where it returns. No value of it is alive across a
+            // call it does not make: with the calls of both trace points
+            // in the function, its variables were kept in memory through
+            // its loops (a dot product ran three times as long).
+            //
+            // With tracing on, the function hands its call to the one that
+            // makes its span, which calls it back with `TRACE_ON` at
+            // [`TRACE_INSIDE`]: the call that is the span's.
+            if enter {
+                s.global_get(TRACE_ON);
+                s.if_(BlockType::Empty);
+                s.global_get(TRACE_ON).i32_const(TRACE_INSIDE).i32_eq();
+                s.if_(BlockType::Empty);
+                s.i32_const(1).global_set(TRACE_ON);
+                s.else_();
+                for p in 0..params {
+                    s.local_get(p);
+                }
+                s.call(traced).return_();
+                s.end();
+                s.end();
+            }
             return;
         }
         s.global_get(TRACE_ON);
@@ -12917,7 +12997,7 @@ impl Ctx<'_> {
             // (1 or 0, times the number), with no branch, which a count of
             // what a test finds would often take the wrong way.
             TExprKind::If(cond, then, None)
-                if self.trace.is_none()
+                if !self.every_span
                     && self.why.is_none()
                     && let Some((i, by)) = self.added_under(then) =>
             {
@@ -12992,7 +13072,7 @@ impl Ctx<'_> {
                 // A counted loop whose reads are all in bounds runs without
                 // their checks (see [`in_bounds_of`]); the other copy is
                 // the loop as it is written.
-                let plain = self.trace.is_none() && self.why.is_none();
+                let plain = !self.every_span && self.why.is_none();
                 let counted = plain
                     .then(|| in_bounds_of(e))
                     .flatten()
@@ -21482,5 +21562,28 @@ fn dup_function(atomic: bool) -> Function {
     s.end();
     s.end();
     s.local_get(object).end();
+    f
+}
+
+/// The function that makes the span of function `me` in a module built to
+/// deploy, of the same type: it is called only with tracing on
+/// ([`Ctx::trace_point`]), and calls `me` between the two trace points.
+fn traced_function((enter, exit): (u32, u32), site: u32, params: u32, me: u32) -> Function {
+    let mut f = Function::new([]);
+    let mut s = f.instructions();
+    let point = |s: &mut InstructionSink<'_>, import: u32| {
+        s.i32_const(0).i32_load(mem(TRACE_OFF, 2)).i32_eqz();
+        s.if_(BlockType::Empty);
+        s.i32_const(site as i32).call(import);
+        s.end();
+    };
+    point(&mut s, enter);
+    s.i32_const(TRACE_INSIDE).global_set(TRACE_ON);
+    for p in 0..params {
+        s.local_get(p);
+    }
+    s.call(me);
+    point(&mut s, exit);
+    s.end();
     f
 }

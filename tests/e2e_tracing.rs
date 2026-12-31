@@ -179,6 +179,121 @@ pub fn fails() -> Int = go(3)";
     assert!(error.contains("'pos' requires n > 0"), "{error}");
 }
 
+/// In `ayu build`'s module a function's span is made by a function of its
+/// own, so that tracing turned off costs one read where a function begins
+/// (SPEC §12.7). What is not expanded has the spans a run made to trace
+/// has: the known failures of moving trace points out of a function are a
+/// span left open by an early return or a failure, a span made twice by a
+/// function that calls itself, and a task or a program that turned tracing
+/// off still being traced.
+#[test]
+fn a_module_built_to_deploy_has_the_spans_of_what_it_does_not_expand() {
+    // (A function with a `requires` stays a call.)
+    let programs = [
+        // A function that calls itself, with a result in two values.
+        "
+fn depth(n: Int where n >= 0) -> Result[Int, String] {
+  if n == 0 {
+    return Err(\"bottom\")
+  }
+  if n == 1 {
+    return Ok(1)
+  }
+  Ok(depth(n - 1)? + 1)
+}
+pub fn main() -> Int = match depth(4) { Ok(n) => n, Err(_) => -1 } + match depth(0) { Ok(n) => n, Err(_) => -1 }",
+        // Early returns, an `ensures`, and a loop.
+        "
+fn first_neg(a: Int where a > -100, b: Int) -> Int {
+  if a < 0 {
+    return a
+  }
+  var i = 0
+  while i < b {
+    if i == 3 {
+      return i
+    }
+    i = i + 1
+  }
+  b
+}
+fn checked(x: Int where x > -100) -> Int ensures result >= -1 = first_neg(x, x + 1)
+pub fn main() -> Int = checked(1) + checked(-1) + checked(7)",
+        // A failure, two calls down.
+        "
+fn pos(n: Int where n > 0) -> Int = n
+fn go(x: Int where x < 100) -> Int = pos(x - 5) + pos(x)
+pub fn main() -> Int = go(9) + go(3)",
+        // Tracing turned off and on.
+        "
+fn leaf(n: Int where n > 0) -> Int = n + 1
+fn before(n: Int where n > 0) -> Int = leaf(n)
+fn during(n: Int where n > 0) -> Int = leaf(n + 1)
+fn after(n: Int where n > 0) -> Int = leaf(n + 2)
+pub fn main() -> Int with Log {
+  let a = before(1)
+  set_tracing(false)
+  let b = during(1)
+  set_tracing(true)
+  a + b + after(1)
+}",
+    ];
+    let built = |src: &str, expand: bool| {
+        let program = ayu::check_to_compile(src, ayu::Mode::Build).unwrap();
+        let options = ayu::codegen::Options {
+            trace: true,
+            expand,
+            ..ayu::codegen::Options::default()
+        };
+        let wasm = ayu::codegen::generate(&program, options);
+        wasmparser::validate(&wasm).expect("generated module must validate");
+        wasm
+    };
+    for src in programs {
+        let every = tree(&spans_of(&built(src, false), "main", &[]));
+        assert!(every.len() > 3, "{every:?}");
+        let module = built(src, true);
+        assert_eq!(tree(&spans_of(&module, "main", &[])), every, "{src}");
+        // With tracing off it runs the same, and records nothing.
+        let traced = run_with(&built(src, false), "main", &[], RunOptions::default())
+            .map(|r| r.0)
+            .map_err(|e| e.to_string());
+        let plain = run_with(&module, "main", &[], RunOptions::default())
+            .map(|(result, host)| {
+                assert!(host.trace.is_none());
+                result
+            })
+            .map_err(|e| e.to_string());
+        assert_eq!(plain, traced, "{src}");
+    }
+    // Each task has its own thread, and its spans.
+    let src = "
+fn leaf(n: Int where n > 0) -> Int = n + 1
+fn work(n: Int where n > 0) -> Int = leaf(n) * 2
+fn fan() -> Result[Int, String] with Spawn {
+  let a = spawn work(1)
+  let b = spawn work(2)
+  Ok(a.join()? + b.join()?)
+}
+pub fn main() -> Int with Spawn = match fan() { Ok(n) => n, Err(_) => 0 }";
+    let spans = spans_of(&built(src, true), "main", &[]);
+    let mut lines = tree(&spans);
+    lines[2..].sort();
+    assert_eq!(
+        lines,
+        [
+            "main <- -",
+            "fan <- main",
+            "leaf <- work",
+            "leaf <- work",
+            "work <- fan",
+            "work <- fan",
+        ]
+    );
+    let work: Vec<&Span> = spans.iter().filter(|s| s.name == "work").collect();
+    assert_ne!(work[0].tid, work[1].tid);
+}
+
 /// What an export sends, for each version of OpenTelemetry's conventions
 /// Ayu writes (SPEC §12.7): kept in tests/data/otlp, so that a changed name
 /// or shape shows in a pull request's diff. `AYU_UPDATE_SNAPSHOTS=1` writes

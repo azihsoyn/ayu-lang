@@ -15750,7 +15750,29 @@ impl Ctx<'_> {
             }
             if let Some(g) = &arm.guard {
                 self.expr(s, g);
-                s.i32_eqz().br_if(0);
+                s.i32_eqz();
+                // What the arm bound is let go where its guard fails: the
+                // names would keep their references to the end of the
+                // function, and the arm that does run would find those
+                // parts shared, and copy them.
+                let mut held = Vec::new();
+                crate::why::pattern_binds(&arm.pat, &mut held);
+                held.extend(arm.restore);
+                held.retain(|&l| {
+                    let ty = self.local_ty(l);
+                    self.owners.get(l as usize) == Some(&true) && self.managed(ty)
+                });
+                if held.is_empty() {
+                    s.br_if(0);
+                } else {
+                    s.if_(BlockType::Empty);
+                    for l in held {
+                        self.release_local(s, l);
+                        self.empty(s, self.local_ty(l));
+                        s.local_set(self.local(l));
+                    }
+                    s.br(1).end();
+                }
             }
             self.put_back(s, arm, *local, scrut.ty, owned);
             let token = match (reuse, crate::perceus::reuse_size(self.types, arm, scrut.ty)) {

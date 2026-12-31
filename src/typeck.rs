@@ -10374,6 +10374,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "json_places" if bytes => ArrayOp::JsonPlaces,
             "json_tape" if bytes => ArrayOp::JsonTape,
             "word" if bytes => ArrayOp::Word(site("raw_word", "0 <= index && index + 8 <= len()")),
+            // The same for programs, under a name of its own in a failure.
+            "word_at" if bytes => {
+                ArrayOp::Word(site("word_at", "0 <= index && index + 8 <= len()"))
+            }
             "append" if bytes => {
                 ArrayOp::Append(site("raw_append", "0 <= from <= to <= other.len()"))
             }

@@ -3,4 +3,7 @@
 8:38: might fail: 'push' requires 0 <= byte <= 255 (put), e.g. when b = [], x = 256
 12:4: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (bump)
 12:13: proved: 'at' requires 0 <= index < len() (bump)
-15:3: proved: ensures result == s.len() (size)
+16:4: proved: 'word_at' requires 0 <= index && index + 8 <= len() (word)
+20:4: might fail: 'word_at' requires 0 <= index && index + 8 <= len() (word_past_the_end), e.g. when b = [8, 8, 8, 8, 8, 8, 8, 8]
+23:3: proved: ensures result == s.len() (size)
+proved: 1 operation(s) do not overflow

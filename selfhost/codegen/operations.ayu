@@ -262,7 +262,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     fetch(cx, fetch(cx, fetch(cx, fetch(cx, written, ta), ta).i32_load(arr_len), tn).i32_wrap_i64().i32_add().i32_store(arr_len), ta)
   },
   // Eight bytes from `i`.
-  ("ArrayWord", Cons(b, Cons(i, _))) => {
+  (op, Cons(b, Cons(i, _))) if op == "ArrayWord" || op == "ArrayWordAt" => {
     let (tb, ti) = (tmps.at(0), tmps.at(1))
     let held = lent_over(b, Cons(i, Nil))
     let given = put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), i), ti)
@@ -462,4 +462,4 @@ fn number(cx: Cx, c: wasm.Code, e: ir.Expr, name: String) -> wasm.Code {
 }
 
 // The operations that `operation` has code for, beside `string_helper`'s.
-fn known_operations() -> Array[String] = ["ArrayGet", "ArrayTake", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayRawStringRange", "ArrayJsonUnescape", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]
+fn known_operations() -> Array[String] = ["ArrayGet", "ArrayTake", "ArrayLen", "ArrayNew", "ArraySet", "ArrayPush", "ArrayPop", "ArrayFill", "ArrayFromString", "ArrayRawString", "ArrayUtf8", "ArrayJsonPlaces", "ArrayJsonTape", "ArrayScan", "ArraySkipSpace", "ArrayAppend", "ArrayAppendStr", "ArrayAppendWord", "ArrayWord", "ArrayWordAt", "ArrayRawStringRange", "ArrayJsonUnescape", "StrLen", "StrByte", "StrWord", "StrFind", "NumIntToFloat", "NumIntToFloat32", "NumFloatToInt", "NumFloatToFloat32", "NumFloat32ToFloat", "NumFloatToBits", "NumFloatFromBits", "NumFloor", "NumCeil", "NumTrunc", "NumSqrt", "NumAbs", "NumMin", "NumMax", "NumCharToInt", "NumIntToChar", "NumWrappingAdd", "NumWrappingSub", "NumWrappingMul", "NumWrappingNeg", "NumBitAnd", "NumBitOr", "NumBitXor", "NumBitNot", "NumShiftLeft", "NumShiftRight", "NumShiftRightUnsigned", "NumRotateRight32", "NumRotateLeft32", "NumCountOnes", "NumLeadingZeros", "NumTrailingZeros", ir.unreachable_op]

@@ -549,6 +549,25 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   their bytes at once (`memory.copy`, through a primitive of the prelude's that checks
   its range itself): a megabyte is cut out in 12 microseconds, where a loop that
   pushed each byte took 730 (`tests/bytes_append.rs`).
+- Eight bytes at once: `b.word_at(i)` is the eight bytes from `i` as one `Int`, the first
+  of them its lowest byte (little-endian), so it is negative where the last is 128 or
+  more. All eight must be inside: `'word_at' requires 0 <= index && index + 8 <= len()`,
+  which does not overflow, whatever `i` is. A loop that looks at eight bytes at a time
+  with operations on bits is several times as fast as one over `at`: `x-cli/wc` counts
+  words and characters so. Go's `binary.LittleEndian.Uint64`, Rust's
+  `u64::from_le_bytes` and JavaScript's `DataView` are the same read.
+
+  ```ayu run
+  pub fn main() with Stdio {
+    let word = "ayu lang".to_bytes().word_at(0)
+    print("${word.bit_and(255)} ${word.shift_right_unsigned(56)}")
+  }
+  ```
+
+  ```output
+  97 103
+  ```
+
 - Shown: `"${b}"` is `b"..."`, the printable ASCII (0x20 to 0x7e) as it is but `"` and
   `\` escaped (`\"`, `\\`), and every other byte written one way: `\n`, `\r` and `\t`
   for 0x0a, 0x0d and 0x09, else `\x` and two hex digits in lower case (`\x00`, `\x7f`,
@@ -593,9 +612,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   (`std/json` passes indentation with it). Both read the bytes without a reference.
   `raw_append_str(s, from, to)`, also private to the standard library, appends the
   bytes of a string's range with one copy, as the prelude's `raw_append` does from
-  bytes (`std/json` writes text that needs no escape with it). `raw_word(i)` reads the
-  8 bytes from `i` at once, the first lowest, and traps unless all 8 are within the
-  bytes (`std/json` reads up to 8 digits of a number at a time with it).
+  bytes (`std/json` writes text that needs no escape with it). `raw_word(i)` is
+  `word_at(i)` under the name the standard packages call it by (`std/json` reads up to 8
+  digits of a number at a time with it).
   `raw_append_word(word, count)` appends the lowest `count` bytes of an `Int` at once,
   the lowest first, and traps unless `count` is 0 to 8 (`std/json` writes 8 digits of a
   whole number at a time with it).
@@ -3195,7 +3214,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
       is read or written without the comparison. They are counted with the contract
       checks, since an index is a `requires` of the method. The same holds for the
       range checks of the standard packages' `raw_append`, `raw_append_str`,
-      `raw_append_word` and `raw_word`
+      `raw_append_word` and `raw_word`, and for `word_at`
     - the overflow checks of `+`, `-`, `*` and unary `-` that are proved: the operator becomes its `wrapping_` form, the same where nothing
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
       check(s) proved and left out`

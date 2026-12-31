@@ -52,7 +52,7 @@ fn dump(p: Program, e: Expr) -> String {
     EAlloc(tmp, None, xs) => ("new", " ${tmp}${all(xs)}"),
     EAlloc(tmp, Some(tag), xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     ELoad(x, at, take) => (if take { "take" } else { "field" }, " ${at / slot()} ${one(x)}"),
-    EOp(name, tmps, xs) => ("op", " ${name}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    EOp(name, tmps, xs) => ("op", " ${typeck.dumped_name(name)}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
     ETask(name, tmps, xs) => (name, "${numbers(tmps)}${all(xs)}"),
     EToStr(x) => ("text", " ${one(x)}"),
     EUnary(op, x) => ("unary", " ${op} ${one(x)}"),

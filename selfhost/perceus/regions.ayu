@@ -295,7 +295,7 @@ fn reads_only(e: ir.Expr) -> Bool = match e.kind {
   // What they make out of the text is copied.
   ir.EOp(name, _, _) if name.starts_with("Str") => !ir.managed(e.ty) || copies(e),
   ir.EOp(name, _, _) if name.starts_with("Array") => match name {
-    "ArrayLen" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayWord" | "ArrayGet" => !ir.managed(e.ty),
+    "ArrayLen" | "ArrayScan" | "ArraySkipSpace" | "ArrayUtf8" | "ArrayWord" | "ArrayWordAt" | "ArrayGet" => !ir.managed(e.ty),
     "ArrayFromString" | "ArrayRawString" | "ArrayRawStringRange" | "ArrayJsonUnescape" | "ArrayJsonPlaces" | "ArrayJsonTape" => copies(e),
     _ => false,
   },

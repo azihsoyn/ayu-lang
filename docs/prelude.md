@@ -836,6 +836,10 @@ The elements as a `List`, in the same order.
 
 `at(i)`, built into the compiler.
 
+#### word_at
+
+`word_at(i)`, built into the compiler.
+
 #### set
 
 `set(i, b)`, built into the compiler.

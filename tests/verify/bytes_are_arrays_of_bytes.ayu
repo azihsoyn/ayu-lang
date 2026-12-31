@@ -11,6 +11,14 @@ fn bump(b: Bytes) -> Bytes
   requires b.len() > 0
 = b.set(0, b.at(0) % 256)
 
+fn word(b: Bytes, i: Int) -> Int
+  requires 0 <= i && i <= b.len() - 8
+= b.word_at(i)
+
+fn word_past_the_end(b: Bytes) -> Int
+  requires b.len() == 8
+= b.word_at(1)
+
 fn size(s: String) -> Int
   ensures result == s.len()
 = s.to_bytes().len()

@@ -442,6 +442,7 @@ const METHODS: &[Method] = &[
     private(R::Array, "?set", Access::Compiler, Op::Array("?set")),
     m(R::Bytes, "len", "len()", Op::Array("len")),
     m(R::Bytes, "at", "at(i)", Op::Array("at")),
+    m(R::Bytes, "word_at", "word_at(i)", Op::Array("word_at")),
     m(R::Bytes, "set", "set(i, b)", Op::Array("set")),
     m(R::Bytes, "push", "push(b)", Op::Array("push")),
     m(R::Bytes, "pop", "pop()", Op::Array("pop")),

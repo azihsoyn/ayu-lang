@@ -214,10 +214,19 @@ fn a_package_whose_sources_changed_keeps_its_checks() {
 
 /// Each package's hash covers only the parts of the prelude its functions
 /// reach, so that a change to another part leaves its proofs as they are:
-/// every prelude function a file names is found in the prelude's text.
+/// every prelude function a file names is found in the prelude's text. A
+/// stale file is not asked: it leaves no check out, and a change that
+/// removes a prelude function it names cannot write it again (the bot does,
+/// on main).
 #[test]
 fn the_proofs_place_the_prelude_functions_they_name() {
-    assert_eq!(ayu::std_proofs::unplaced(&files()), Vec::<String>::new());
+    let files = files();
+    let stale = ayu::std_proofs::stale(&files);
+    let current: Vec<_> = files
+        .into_iter()
+        .filter(|(path, _)| !stale.iter().any(|s| s == path))
+        .collect();
+    assert_eq!(ayu::std_proofs::unplaced(&current), Vec::<String>::new());
 }
 
 #[test]

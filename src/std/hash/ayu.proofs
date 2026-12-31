@@ -1,7 +1,7 @@
 # The checks of std/hash that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "bffc776e586e911f"
+hash = "26d75b85b87273a3"
 prelude = [
   "Secret.expose",
   "bytes_concat",
@@ -39,7 +39,6 @@ proved = [
   { fn = "std/hash:absorb", kind = "overflow", nth = 7, check = "+" },
   { fn = "std/hash:absorb", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/hash:absorb", kind = "overflow", nth = 9, check = "+" },
-  { fn = "std/hash:absorb", kind = "overflow", nth = 10, check = "+" },
   { fn = "std/hash:absorb", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/hash:absorb", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/hash:absorb", kind = "overflow", nth = 3, check = "-" },

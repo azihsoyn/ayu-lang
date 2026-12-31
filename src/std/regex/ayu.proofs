@@ -1,7 +1,7 @@
 # The checks of std/regex that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "266d322b2a19fb97"
+hash = "bf6c4ecbdf0e20d7"
 prelude = [
   "Int.to_string",
   "Map.get",
@@ -24,10 +24,11 @@ prelude = [
   "filled_array",
   "hidden_char",
   "map_find",
-  "map_index",
-  "map_place",
-  "map_same",
-  "map_slot",
+  "map_free",
+  "map_room",
+  "map_spread",
+  "map_tag",
+  "map_zero",
   "option_is_none",
   "option_is_some",
   "option_unwrap_or",
@@ -249,7 +250,6 @@ proved = [
   { fn = "std/regex:made", kind = "overflow", nth = 4, check = "+" },
   { fn = "std/regex:made", kind = "overflow", nth = 5, check = "+" },
   { fn = "std/regex:made", kind = "overflow", nth = 6, check = "+" },
-  { fn = "std/regex:made", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:made", kind = "requires", nth = 6, check = "'at' 0 <= index < len()" },
   { fn = "std/regex:moved", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/regex:moved", kind = "requires", nth = 0, check = "0 <= by && by <= 11" },

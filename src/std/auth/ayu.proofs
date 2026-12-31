@@ -1,7 +1,7 @@
 # The checks of std/auth that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "2a4c1a36129ce734"
+hash = "d54700c98bf29fee"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -87,10 +87,11 @@ prelude = [
   "filled_bytes",
   "hidden_char",
   "map_find",
-  "map_index",
-  "map_place",
-  "map_same",
-  "map_slot",
+  "map_free",
+  "map_room",
+  "map_spread",
+  "map_tag",
+  "map_zero",
   "option_is_none",
   "option_is_some",
   "option_ok_or",
@@ -114,7 +115,6 @@ proved = [
   { fn = "std/auth.ec_key", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.jwks", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/auth:Jwk.read_json_in", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/auth:Jwks.read_json_in", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/auth:Keys.find", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/auth:Keys.find", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

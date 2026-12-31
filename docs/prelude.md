@@ -864,6 +864,26 @@ fn is_empty(self) -> Bool
 
 Whether it has no bytes.
 
+#### count
+
+```ayu fragment
+fn count(self, byte: Int) -> Int
+```
+
+How many of the bytes are `byte`. It reads eight bytes at a time, so
+counting the lines of a text this way is several times as fast as a loop
+over `at`.
+
+```ayu run
+pub fn main() with Stdio {
+  let text = "one\ntwo\nthree\n".to_bytes()
+  print("${text.count(10)} lines")
+}
+```
+```output
+3 lines
+```
+
 #### subbytes
 
 ```ayu fragment

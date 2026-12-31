@@ -1,10 +1,10 @@
 //! A small function of numbers whose body adds, subtracts or multiplies is
 //! expanded where it is called (`inlinable` in `src/codegen.rs`), as one
-//! that only compares already was: `map_place` in the prelude's `Map` is
-//! `slot.bit_and(4294967295) - 1`. An operation of it that overflows fails
-//! at its own site, which names the function, as it does in a call. A build
-//! with trace points expands nothing: both builds must give the same result
-//! or the same failure, at the same site.
+//! that only compares already was: `map_room` in the prelude's `Map` is
+//! `if n * 2 > (mask + 1) * 8 { mask * 2 + 1 } else { mask }`. An operation
+//! of it that overflows fails at its own site, which names the function, as
+//! it does in a call. A build with trace points expands nothing: both builds
+//! must give the same result or the same failure, at the same site.
 mod common;
 use ayu::runtime::{RunOptions, Runner};
 use common::{wasm, wasm_no_trace};

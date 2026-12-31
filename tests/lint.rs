@@ -957,7 +957,7 @@ fn repository_lint_findings_are_kept() {
         .iter()
         .map(|n| PathBuf::from(format!("std/{n}")))
         .collect();
-    for dir in ["examples", "tour", "selfhost", "x"] {
+    for dir in ["examples", "tour", "selfhost", "x", "x-cli"] {
         let (mut files, mut packages) = (Vec::new(), Vec::new());
         ayu_files_and_packages(Path::new(dir), &mut files, &mut packages);
         if matches!(dir, "examples" | "tour") {

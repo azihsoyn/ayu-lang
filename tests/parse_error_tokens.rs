@@ -11,8 +11,12 @@ fn tokens_are_named_as_written() {
             "expected ')', found '['",
         ),
         (
-            "pub fn main() with Stdio {\n  var x = 0\n  x += 1\n}",
+            "pub fn main() with Stdio {\n  var x = 0\n  x + = 1\n}",
             "expected an expression, found '='",
+        ),
+        (
+            "pub fn main() with Stdio {\n  let x += 1\n}",
+            "expected '=', found '+='",
         ),
         (
             "fn f(x: Int) -> Int requires x > 0 with Stdio { x }",

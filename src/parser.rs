@@ -812,7 +812,7 @@ impl Parser<'_> {
     }
 
     /// What was likely meant, for a mistake that other languages make
-    /// natural: `xs[0]`, `x += 1`, `p.x = 2`, `0xff`, a header's clauses out
+    /// natural: `xs[0]`, `p.x = 2`, `0xff`, a header's clauses out
     /// of order, a struct literal in the head of an `if`.
     fn hint(&self, what: &str) -> String {
         // Tokens already read gave their payloads away (`bump`): what they
@@ -834,10 +834,7 @@ impl Parser<'_> {
             {
                 "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)".to_string()
             }
-            Tok::Assign if touching && matches!(prev, "+" | "-" | "*" | "/" | "%") => {
-                format!("; Ayu has no `{prev}=`: write `x = x {prev} y`")
-            }
-            Tok::Assign if name(prev) && text(2) == "." => {
+            Tok::Assign | Tok::AssignOp(_) if name(prev) && text(2) == "." => {
                 "; a field is not assigned on its own: make a new value of the struct, with the field changed".to_string()
             }
             Tok::Lower(w) if touching && prev == "0" && w.starts_with(['x', 'b', 'o']) => {
@@ -2952,7 +2949,50 @@ impl Parser<'_> {
                 span,
             });
         }
+        if let (Tok::Lower(name), &Tok::AssignOp(op)) = (self.peek().clone(), self.peek_at(1)) {
+            return self.assign_op(name, op);
+        }
         self.expr()
+    }
+
+    /// `name += expr` is `name = name + expr`, and so for the others. The
+    /// variable is read before `expr`, which cannot assign it: which of its
+    /// values is added to would not be seen.
+    fn assign_op(&mut self, name: String, op: BinOp) -> PResult<Expr> {
+        let span = self.bump().span;
+        let at = self.bump().span;
+        let rhs = self.expr()?;
+        let mut assigned = None;
+        crate::budget::walk(&rhs, &mut |e| {
+            if matches!(&e.kind, ExprKind::Assign(n, _) if *n == name) {
+                let first: &mut Span = assigned.get_or_insert(e.span);
+                if (e.span.line, e.span.col) < (first.line, first.col) {
+                    *first = e.span;
+                }
+            }
+        });
+        if let Some(inside) = assigned {
+            return Err(CompileError::new(
+                inside,
+                format!(
+                    "`{name}` is assigned inside `{name} {}= ...`, which has read it already: assign it on a line of its own",
+                    op.symbol()
+                ),
+            ));
+        }
+        let lhs = Expr {
+            kind: ExprKind::Var(name.clone()),
+            span,
+        };
+        Self::link(&mut None, &lhs, [&rhs], at)?;
+        let value = Expr {
+            kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+            span: at,
+        };
+        Ok(Expr {
+            kind: ExprKind::Assign(name, Box::new(value)),
+            span,
+        })
     }
 
     /// An error at an assignment where a value is wanted, with `hint` for
@@ -2964,6 +3004,15 @@ impl Parser<'_> {
                 self.span(),
                 format!(
                     "`{name} = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`{hint}"
+                ),
+            ));
+        }
+        if let (Tok::Lower(name), Tok::AssignOp(op)) = (self.peek(), self.peek_at(1)) {
+            return Err(CompileError::new(
+                self.span(),
+                format!(
+                    "`{name} {}= ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
+                    op.symbol()
                 ),
             ));
         }
@@ -4734,6 +4783,11 @@ fn spelling(tok: &Tok) -> Option<&'static str> {
         Tok::Percent => "%",
         Tok::Bang => "!",
         Tok::Assign => "=",
+        Tok::AssignOp(BinOp::Add) => "+=",
+        Tok::AssignOp(BinOp::Sub) => "-=",
+        Tok::AssignOp(BinOp::Mul) => "*=",
+        Tok::AssignOp(BinOp::Div) => "/=",
+        Tok::AssignOp(BinOp::Rem) => "%=",
         Tok::EqEq => "==",
         Tok::NotEq => "!=",
         Tok::Lt => "<",

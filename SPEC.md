@@ -1856,6 +1856,11 @@ expression.
   gives no value). Where a value is wanted it is an error, with what such code usually
   means: `f(x = 5)` is `f(x: 5)` (a labelled argument, §6), `if x = 5` is `if x == 5`,
   and `let y = x = 5` is two lines.
+- **`x += v` is `x = x + v`**, and so are `-=`, `*=`, `/=` and `%=`: the same operator,
+  with the same checks and the same traits, on a `var` (`tests/op_assign.rs`). `v` is all
+  that follows, so `x *= a + b` is `x = x * (a + b)`. `x` is read before `v`, and a `v`
+  that assigns `x` itself is an error. The left side is a variable: a field (`p.x += 1`)
+  or an element is not one.
 
 ```ayu
 enum Shape {

@@ -230,7 +230,7 @@
         { "name": "keyword.operator.arrow.ayu", "match": "->|=>" },
         { "name": "keyword.operator.comparison.ayu", "match": "==|!=|<=|>=|<|>" },
         { "name": "keyword.operator.logical.ayu", "match": "&&|\\|\\||!" },
-        { "name": "keyword.operator.assignment.ayu", "match": "=" },
+        { "name": "keyword.operator.assignment.ayu", "match": "[+\\-*/%]?=" },
         { "name": "keyword.operator.arithmetic.ayu", "match": "[+\\-*/%]" },
         { "name": "keyword.operator.try.ayu", "match": "\\?" }
       ]

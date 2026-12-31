@@ -1,0 +1,50 @@
+// `x += v` and the others, wherever a statement may be (tests/op_assign.rs).
+
+pub fn total(last: Int) -> Int {
+  var n = 0
+  for x in [Some(3), None, Some(last)] {
+    match x {
+      Some(v) => n += v,
+      None => n -= 1,
+    }
+  }
+  n
+}
+
+pub fn text(n: Int) -> Int {
+  var s = ""
+  for i in 0..n {
+    s += "${i},"
+  }
+  s.len()
+}
+
+pub fn float(n: Int) -> Int {
+  var f = 1.5
+  f *= n.to_float()
+  f.to_int()
+}
+
+pub fn lines(n: Int) -> Int {
+  var y = n
+  y -=
+    3
+  y += -1
+  y %= 7
+  y
+}
+
+struct Money {
+  cents: Int
+}
+
+impl Add for Money {
+  fn add(self, other: Money) -> Money = Money { cents: self.cents + other.cents }
+}
+
+pub fn money(n: Int) -> Int {
+  var all = Money { cents: 2 }
+  all += Money { cents: n }
+  all += Money { cents: n }
+  all.cents
+}

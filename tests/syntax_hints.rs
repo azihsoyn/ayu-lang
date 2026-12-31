@@ -10,12 +10,12 @@ fn common_mistakes_are_named() {
             "Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)",
         ),
         (
-            "pub fn main() with Stdio {\n  var x = 0\n  x += 1\n}",
-            "Ayu has no `+=`: write `x = x + y`",
+            "pub fn main() with Stdio {\n  var x = 0\n  let y = x += 1\n}",
+            "`x += ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`",
         ),
         (
-            "pub fn main() with Stdio {\n  var x = 9\n  x %= 2\n}",
-            "Ayu has no `%=`: write `x = x % y`",
+            "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  p.x += 2\n}",
+            "a field is not assigned on its own",
         ),
         (
             "struct P { x: Int }\npub fn main() with Stdio {\n  var p = P { x: 1 }\n  p.x = 2\n}",

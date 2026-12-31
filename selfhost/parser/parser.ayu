@@ -229,8 +229,8 @@ fn unexpected[T](c: Cx, i: Int, what: String) -> Result[T, ParseError] =
   fail(span(c, i), "expected ${what}, found ${found(c, i)}${hint(c, i, what)}")
 
 // What was likely meant, for a mistake that other languages make natural:
-// `xs[0]`, `x += 1`, `p.x = 2`, `0xff`, a header's clauses out of order, a
-// struct literal in the head of an `if`.
+// `xs[0]`, `p.x = 2`, `0xff`, a header's clauses out of order, a struct
+// literal in the head of an `if`.
 fn hint(c: Cx, i: Int, what: String) -> String {
   let text = fn(back: Int) -> String {
     if i - back < 0 {
@@ -245,16 +245,13 @@ fn hint(c: Cx, i: Int, what: String) -> String {
   let upper = fn(t: String) -> Bool { first(t) >= 65 && first(t) <= 90 }
   let touching = i > 0 && c.ts.at(i - 1).end == c.ts.at(i).start
   let prev = text(1)
-  let arith = prev == "+" || prev == "-" || prev == "*" || prev == "/" || prev == "%"
   match tok(c, i) {
     lexer.Punct("[") => if touching && (name(prev) || prev == ")" || prev == "]" || prev.ends_with("\"")) {
       "; Ayu has no `[]` indexing: write `xs.at(i)` (its index checked) or `xs.get(i)` (an `Option`)"
     } else {
       ""
     },
-    lexer.Punct("=") => if touching && arith {
-      "; Ayu has no `${prev}=`: write `x = x ${prev} y`"
-    } else if name(prev) && text(2) == "." {
+    lexer.Punct(p) if p == "=" || assign_op(c, i) != "" => if name(prev) && text(2) == "." {
       "; a field is not assigned on its own: make a new value of the struct, with the field changed"
     } else {
       ""
@@ -2472,7 +2469,41 @@ fn statement_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     let (value, j) = expr(c, i + 2, false)?
     return Ok((Expr { kind: EAssign(assigned, value), span: span(c, i) }, j))
   }
-  expr(c, i, false)
+  match (tok(c, i), assign_op(c, i + 1)) {
+    (lexer.Lower(name), op) if op != "" => changed(c, i, name, op),
+    _ => expr(c, i, false),
+  }
+}
+
+// The operator of `+=`, `-=`, `*=`, `/=` or `%=` at `i`, or "".
+fn assign_op(c: Cx, i: Int) -> String = match tok(c, i) {
+  lexer.Punct("+=") => "+",
+  lexer.Punct("-=") => "-",
+  lexer.Punct("*=") => "*",
+  lexer.Punct("/=") => "/",
+  lexer.Punct("%=") => "%",
+  _ => "",
+}
+
+// `name += expr` at `i` is `name = name + expr`, and so for the others. The
+// variable is read before `expr`, which cannot assign it: which of its values
+// is added to would not be seen.
+fn changed(c: Cx, i: Int, name: String, op: String) -> Result[(Expr, Int), ParseError] {
+  let (rhs, j) = expr(c, i + 2, false)?
+  for k in i + 2..j {
+    let named = match tok(c, k) {
+      lexer.Lower(n) => n == name,
+      _ => false,
+    }
+    let assigned = punct(c, k + 1, "=") || assign_op(c, k + 1) != ""
+    if named && assigned && !kw(c, k - 1, "let") && !kw(c, k - 1, "var") {
+      return fail(span(c, k), "`${name}` is assigned inside `${name} ${op}= ...`, which has read it already: assign it on a line of its own")
+    }
+  }
+  let lhs = Expr { kind: EVar(name), span: span(c, i) }
+  link(-1, lhs, [rhs].to_list(), span(c, i + 1))?
+  let value = Expr { kind: EBinary(op, lhs, rhs), span: span(c, i + 1) }
+  Ok((Expr { kind: EAssign(name, value), span: span(c, i) }, j))
 }
 
 // An error at an assignment where a value is wanted, with `hint` for what
@@ -2482,6 +2513,10 @@ fn no_assignment(c: Cx, i: Int, hint: String) -> Result[(), ParseError] {
   if name != "" {
     let h = hint.replace("{name}", name)
     return fail(span(c, i), "`${name} = ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`${h}")
+  }
+  match (tok(c, i), assign_op(c, i + 1)) {
+    (lexer.Lower(n), op) if op != "" => return fail(span(c, i), "`${n} ${op}= ...` is a statement, not a value: it goes on a line of a block or after an arm's `=>`"),
+    _ => {},
   }
   Ok(())
 }

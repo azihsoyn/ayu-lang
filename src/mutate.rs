@@ -129,6 +129,21 @@ fn mutant(src: &str, tokens: &[Token], e: &Expr) -> Option<Mutant> {
     };
     match &e.kind {
         ExprKind::Binary(op, a, b) => {
+            // `x += v`, whose operator is where the expression is.
+            if let Some(t) = tokens
+                .iter()
+                .find(|t| at(t.span) == at(e.span) && t.tok == Tok::AssignOp(*op))
+            {
+                let (from, to) = match op {
+                    BinOp::Add => ("+=", "-="),
+                    BinOp::Sub => ("-=", "+="),
+                    BinOp::Mul => ("*=", "/="),
+                    BinOp::Div => ("/=", "*="),
+                    BinOp::Rem => ("%=", "*="),
+                    _ => return None,
+                };
+                return found(t, from, to);
+            }
             // The operator is the last of its kind between the two sides.
             let want = token_of(*op);
             let t = tokens

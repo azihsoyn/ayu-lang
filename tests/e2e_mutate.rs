@@ -192,3 +192,30 @@ fn a_mutant_is_reached_where_its_code_runs() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `x -= v` is changed to `x += v`, whatever operators `v` has. (Here `v` is
+/// 0, so no test can tell.)
+#[test]
+fn an_operator_that_assigns_is_changed() {
+    let dir = project(
+        "assigns",
+        &[
+            ("ayu.toml", "[package]\nname = \"shop\"\nayu = \"0.1\"\n"),
+            (
+                "total/total.ayu",
+                "pub fn total(n: Int) -> Int {\n  var t = 10\n  t -= (n - 1) - 1\n  t\n}\n",
+            ),
+            (
+                "total/total_test.ayu",
+                "test \"totals\" {\n  assert(total(2) == 10)\n}\n",
+            ),
+        ],
+    );
+    let (_, out) = ayu(&dir, &["--mutate"]);
+    assert!(
+        out.contains("total.ayu:3:5: in total: `-=` as `+=`: no test failed (ran totals)"),
+        "{out}"
+    );
+    assert!(out.contains("3 mutants: 2 caught"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

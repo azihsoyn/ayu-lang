@@ -88,6 +88,8 @@ pub enum Tok {
     Percent,
     Bang,
     Assign,
+    /// `+=`, `-=`, `*=`, `/=` or `%=`: `x += v` is `x = x + v`.
+    AssignOp(crate::ast::BinOp),
     EqEq,
     NotEq,
     Lt,
@@ -1006,6 +1008,19 @@ fn keyword_token(word: &str) -> Tok {
         .expect("a keyword")
 }
 
+/// The operator that `c` before a `=` does on what is assigned.
+fn assign_op(c: u8) -> Option<crate::ast::BinOp> {
+    use crate::ast::BinOp;
+    Some(match c {
+        b'+' => BinOp::Add,
+        b'-' => BinOp::Sub,
+        b'*' => BinOp::Mul,
+        b'/' => BinOp::Div,
+        b'%' => BinOp::Rem,
+        _ => return None,
+    })
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     lex_file(src, 0)
 }
@@ -1334,6 +1349,8 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             (Tok::DotDotEq, 3)
         } else if two(b'.', b'.') {
             (Tok::DotDot, 2)
+        } else if let Some(op) = assign_op(c).filter(|_| two(c, b'=')) {
+            (Tok::AssignOp(op), 2)
         } else {
             let t = match c {
                 b'(' => Tok::LParen,

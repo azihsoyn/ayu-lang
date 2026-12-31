@@ -4411,6 +4411,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     `break` or a `continue`, the operands up to it are kept in variables of the
     compiler's own, in the order written, and the function drops them on its way out as
     it does any other variable. An expression that cannot leave is compiled as before.
+  - **Failed guards.** An arm with a guard binds its names with references of their own,
+    since a guard that fails sends the whole value on to the next arm. Where it fails,
+    they are dropped first, so that the arm that does run finds the parts unshared:
+    with `Wrap(x, _) if small(x) => ...` before `Wrap(x, i) => Wrap(grown(x), i)`, a
+    unique tree is still rebuilt in place (`tests/failed_guards.rs`).
   - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
     releases it at once, specialized to the pattern. If its count is 1, the variables
     bound to its fields take over the object's references, the other fields are dropped,

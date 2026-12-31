@@ -219,6 +219,22 @@ fn field_back(cx: Cx, c: wasm.Code, arm: ir.Arm, i: Int, t: typeck.Ty) -> wasm.C
   None => c,
 }
 
+// To the next arm if the i32 on the stack is not 0, after letting go of what
+// this one bound: its names would keep their references to the end of the
+// function, and the arm that does run would find those parts shared, and
+// copy them.
+fn guard_failed(cx: Cx, c: wasm.Code, arm: ir.Arm) -> wasm.Code {
+  let bound = match arm.restore {
+    Some(v) => ir.binds(arm.pat).append(v),
+    None => ir.binds(arm.pat),
+  }
+  let held = bound.filter(fn(l: Int) -> Bool { cx.owners.at(l) && ir.managed(cx.tys.at(l)) })
+  if held.is_empty() {
+    return c.br_if(0)
+  }
+  held.fold(c.if_(wasm.NoValue), fn(now: wasm.Code, l: Int) -> wasm.Code { put(cx, empty(cx, release_local(cx, now, l), cx.tys.at(l)), l) }).br(1).end()
+}
+
 // One arm: `done` blocks out is where the `match` ends, and 0 out is where
 // the next arm starts. One that is `sure` was looked up. Where the value is
 // `tagged`, its tag is in a local.
@@ -275,7 +291,7 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
   }
   let left = if free { put(cx, empty(cx, drop_value(cx, fetch(cx, bound, i), t), t), i) } else { bound }
   let guarded = field_back(cx, match arm.guard {
-    Some(g) => expr(cx, left, g).i32_eqz().br_if(0),
+    Some(g) => guard_failed(cx, expr(cx, left, g).i32_eqz(), arm),
     None => left,
   }, arm, i, t)
   let body = match (token, size, arm.pat) {

@@ -10176,6 +10176,23 @@ Implemented so far:
     `ayu.toml` and `ayu.lock`, or that there were none. It is used only if all of them are
     as they were, and only by the compiler that made it.
   - The oldest entries go once they pass 256 MB. `AYU_NO_CACHE` turns this cache off too.
+- **The functions whose check passed** are kept by `ayu check` in
+  `$AYU_HOME/cache/checked`, one file per program, so a function that did not change is
+  not type-checked again. What `ayu check` reports is what a check of everything reports.
+  - A program's text is of two kinds: the body of each function that is not generic, by
+    itself, and everything else (types, signatures, impls, constants, imports, the bodies
+    of generic functions). Comments and blank space are in neither. A change to one body
+    checks that body; a change to anything else checks every function, since it can
+    change what any body means.
+  - A record is used only by the compiler that wrote it, and is written only after a
+    check that passed with no typed hole. A test's body is always checked.
+  - The limit on a program's generic instances (10,000) counts those of the bodies left
+    out as well; where that reaches it, every function is checked.
+  - Every function is checked in a program where a test mocks a function, one that uses
+    `std/html`, `std/browser` or JavaScript, and one with a `linear` type: there a check
+    of one body reads other bodies. So are those of `ayu check --verify`, `--coverage`
+    and `--db`, and of every other command.
+  - `AYU_NO_CACHE` turns it off.
 - **`AYU_TIMINGS=1`** prints how long each phase took: load and parse, type check,
   perceus, codegen and Wasm compile.
 

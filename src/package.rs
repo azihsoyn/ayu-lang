@@ -287,12 +287,17 @@ impl Loader<'_> {
         }
         self.stack.push(path.to_string());
         let mut items = Vec::new();
+        // The package's files are parsed at once, each on a thread; what
+        // follows goes through them in order, so an error is the one that
+        // parsing them one after another gives.
+        let first = self.files.len() as u32;
         for (source, text) in sources {
-            let file = self.files.len() as u32;
             self.files.push(source.clone());
             self.names_pii |= !path.starts_with("std/") && text.contains("PII");
-            let tokens = lexer::lex_file(text, file)?;
-            let mut program = parser::parse_versioned(tokens, text, module, lang)?;
+        }
+        let parsed = parse_sources(sources, first, module, lang);
+        for ((source, _), program) in sources.iter().zip(parsed) {
+            let mut program = program?;
             if !module.is_empty()
                 && let Some((_, at)) = program.experimental.first()
             {
@@ -796,6 +801,68 @@ fn rename_call(mut e: crate::ast::Expr, from: &str, to: &str) -> crate::ast::Exp
     e
 }
 
+/// The files of a package, lexed and parsed, in their order; `first` is the
+/// number of the first of them among the program's files. Two files or more
+/// that are long enough to pay for it are parsed on threads, each with the
+/// compiler's stack.
+fn parse_sources(
+    sources: &[(PathBuf, String)],
+    first: u32,
+    module: &str,
+    lang: LangVersion,
+) -> Vec<Result<Program, CompileError>> {
+    let one = |i: usize| {
+        let text = &sources[i].1;
+        let tokens = lexer::lex_file(text, first + i as u32)?;
+        parser::parse_versioned(tokens, text, module, lang)
+    };
+    let bytes: usize = sources.iter().map(|(_, text)| text.len()).sum();
+    let threads = if cfg!(target_family = "wasm") || bytes < PARSED_AT_ONCE {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(sources.len())
+    };
+    if threads < 2 {
+        return (0..sources.len()).map(one).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<Result<Program, CompileError>>>> = sources
+        .iter()
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            std::thread::Builder::new()
+                .stack_size(crate::COMPILER_STACK)
+                .spawn_scoped(scope, || {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if i >= sources.len() {
+                            break;
+                        }
+                        let program = one(i);
+                        *slots[i].lock().expect("a parsing thread stopped") = Some(program);
+                    }
+                })
+                .expect("starting a parsing thread");
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.into_inner()
+                .expect("a parsing thread stopped")
+                .expect("every file was parsed")
+        })
+        .collect()
+}
+
+/// The length of a package's files, in bytes, from which they are parsed on
+/// threads: below it, starting the threads takes longer than the parsing.
+const PARSED_AT_ONCE: usize = 32 << 10;
+
 /// Reads each of `files`.
 fn read_all(files: &[PathBuf], at: Span) -> Result<Vec<(PathBuf, String)>, CompileError> {
     files
@@ -951,6 +1018,34 @@ mod tests {
         std::fs::write(dir.join("ayu.toml"), "[package]\nayu = \"9.0\"\n").unwrap();
         let e = super::load_versioned(&dir.join("main.ayu"), &mut Vec::new()).unwrap_err();
         assert!(e.message.contains("this package needs ayu 9.0"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package's files are parsed on threads; the error is still that of
+    /// the first file with one, and of what it imports before the next
+    /// file's.
+    #[test]
+    fn files_parsed_at_once_report_the_first_error() {
+        let dir = std::env::temp_dir().join(format!("ayu-package-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Long enough for threads.
+        let long = "// a line of a comment, to make the file long\n".repeat(1000);
+        assert!(long.len() > super::PARSED_AT_ONCE);
+        let bad = |name: &str| format!("{long}fn {name}( = 1\n");
+        std::fs::write(dir.join("a.ayu"), bad("a")).unwrap();
+        std::fs::write(dir.join("b.ayu"), bad("b")).unwrap();
+        std::fs::write(dir.join("c.ayu"), format!("{long}pub fn main() {{}}\n")).unwrap();
+        let mut files = Vec::new();
+        let e = super::load(&dir, &mut files).unwrap_err();
+        assert!(files[e.span.file as usize].ends_with("a.ayu"), "{e}");
+
+        // What the first file imports is loaded before the second's error.
+        std::fs::write(dir.join("a.ayu"), format!("import \"nowhere\"\n{long}")).unwrap();
+        let mut files = Vec::new();
+        let e = super::load(&dir, &mut files).unwrap_err();
+        assert!(files[e.span.file as usize].ends_with("a.ayu"), "{e}");
+        assert!(e.message.contains("nowhere"), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

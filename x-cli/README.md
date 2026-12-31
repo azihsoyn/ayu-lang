@@ -32,14 +32,15 @@ executable of `ayu build --exe --release`; the counts are equal):
 
 | | this | BSD `wc` (macOS) | GNU `wc` 9.12 |
 | --- | --- | --- | --- |
-| lines, words and bytes | 67 ms | 64 ms | 59 ms |
-| `-l` | 61 ms | 44 ms | 20 ms |
-| `-w` | 65 ms | 58 ms | 60 ms |
-| `-c` | 12 ms | 4 ms | 8 ms |
-| `-m` | 56 ms | 141 ms | 63 ms |
+| lines, words and bytes | 65 ms | 58 ms | 65 ms |
+| `-l` | 27 ms | 38 ms | 14 ms |
+| `-w` | 63 ms | 60 ms | 63 ms |
+| `-c` | 14 ms | 7 ms | 8 ms |
+| `-m` | 61 ms | 137 ms | 64 ms |
 
-About 11 ms of each is the executable starting. `-l` reads a byte at a time, where GNU's
-reads many.
+An executable that does nothing takes about 4 ms more to start than one written in C,
+which is in each of these. `-l` counts the newlines eight bytes at a time
+(`Bytes.count`), where GNU's reads more at a time than that.
 
 ## jq
 

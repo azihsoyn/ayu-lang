@@ -1358,6 +1358,16 @@ fn punct(b: Bytes, i: Int) -> String {
       "<="
     } else if c == code('>') {
       ">="
+    } else if c == code('+') {
+      "+="
+    } else if c == code('-') {
+      "-="
+    } else if c == code('*') {
+      "*="
+    } else if c == code('/') {
+      "/="
+    } else if c == code('%') {
+      "%="
     } else {
       ""
     }

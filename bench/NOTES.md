@@ -146,8 +146,20 @@ in turn): turned off costs a load and a branch more than a host that does not tr
 (0.05 ns a call). A kept span costs about 1 ns more (two atomic loads in the host), within
 the 2 ns its runs spread over.
 
-Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
-leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
+Trace points cost even when they are off, so `ayu run` leaves them out unless it traces;
+`ayu build` keeps them, and `--trace` measures that. The tables of README.md are measured
+without them.
+
+The table above was measured when a module with trace points was written with a trace
+point where each function begins and where it returns, and expanded nothing. `ayu build`
+no longer builds so (SPEC §12.7): a function as small as `tiny` is written in place of its
+call, with no span and no cost, and one that stays a call reads a global where it begins,
+and makes its span in a function of its own. The second and third rows are to be measured
+again. What the programs take built with `--trace`, against built without (the best of 15
+runs, on 2027-01-01, on a machine that was busy, so only the ratios are to be read): `fib`,
+a function that only calls itself, 1.6 times (120 ms against 76); every other program
+within 9% (`maps` 1.09, `json_read` 1.08, `json_canada` 1.07, the rest within 4%). Before,
+`json_read` took 2.3 times as long, and `topk` 1.5 times.
 
 ## Other languages
 

@@ -79,7 +79,7 @@ fn body_size(e: ir.Expr, me: Int, lent: Array[Bool], before: Int) -> Int {
   match e.kind {
     ir.EOp("ArrayLen", _, Cons(a, _)) if lent_path(a, lent) => size,
     ir.EOp("ArrayGet", _, Cons(a, rest)) if lent_path(a, lent) && number_type(e.ty) => rest.fold(size, inside),
-    ir.EOp("ArrayWord", _, Cons(a, rest)) if lent_path(a, lent) => rest.fold(size, inside),
+    ir.EOp(op, _, Cons(a, rest)) if (op == "ArrayWord" || op == "ArrayWordAt") && lent_path(a, lent) => rest.fold(size, inside),
     ir.ELoad(x, _, false) if lent_path(x, lent) && field_type(e.ty) => size,
     _ if !number_type(e.ty) && e.ty != typeck.TyUnit && e.ty != typeck.TyNever => too_much,
     // (Not itself: expanded in itself, a recursive one only grows.)

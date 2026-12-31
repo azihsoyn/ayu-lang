@@ -306,6 +306,7 @@ pub fn index_check(op: String, t: Ty) -> Option[String] = match op {
   "ArrayGet" => Some("'at' 0 <= index < len()"),
   "ArraySet" => Some(if t == bytes_type() { "'set' 0 <= index < len() && 0 <= byte <= 255" } else { "'set' 0 <= index < len()" }),
   "ArrayWord" => Some("'raw_word' 0 <= index && index + 8 <= len()"),
+  "ArrayWordAt" => Some("'word_at' 0 <= index && index + 8 <= len()"),
   "ArrayAppend" => Some("'raw_append' 0 <= from <= to <= other.len()"),
   "ArrayAppendStr" => Some("'raw_append_str' 0 <= from <= to <= text.len()"),
   "ArrayAppendWord" => Some("'raw_append_word' 0 <= count <= 8"),

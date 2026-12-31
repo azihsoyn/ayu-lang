@@ -61,6 +61,9 @@ fn operation(head: String, name: String, t: Ty) -> Option[Operation] = match "${
   "String substring" => op("StrSlice", two(TyInt, TyInt), TyStr, Nil),
   "String trim" => op("StrTrim", Nil, TyStr, Nil),
   "String to_bytes" => op("ArrayFromString", Nil, bytes_type(), two(TyStr, bytes_type())),
+  // The standard packages' `raw_word` (own.ayu) for programs, told apart by
+  // what its check says (`index_check`).
+  "Bytes word_at" => op("ArrayWordAt", one(TyInt), TyInt, two(t, TyInt)),
   _ => if head == "Array" || head == "Bytes" { array_operation(name, t, element(t)) } else { None },
 }
 
@@ -81,6 +84,10 @@ fn array_operation(name: String, t: Ty, elem: Ty) -> Option[Operation] = match n
 // An operation's name in the Rust compiler: a read that only traps past the
 // end, which no contract is checked for, is marked here with a `?`.
 fn operation_name(name: String) -> String = if name == "ArrayGet?" { "ArrayGet" } else { name }
+
+// The same as the Rust compiler's tree writes it, where `word_at` and
+// `raw_word` are one operation.
+pub fn dumped_name(name: String) -> String = if name == "ArrayWordAt" { "ArrayWord" } else { operation_name(name) }
 
 // What an array holds; a `Bytes` holds Ints.
 fn element(t: Ty) -> Ty = match t {

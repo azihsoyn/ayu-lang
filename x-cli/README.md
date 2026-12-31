@@ -27,20 +27,20 @@ none of them, lines, words and bytes. A word is a run of bytes that are not a sp
 or the end of a line (the white space of ASCII: a no-break space is part of a word). One
 number alone is written as it is; several are in columns as wide as the largest of them.
 
-On a 47 MB log of 500,000 lines (an Apple M-series laptop, the best of 9 runs each, the
+On a 47 MB log of 500,000 lines (an Apple M-series laptop, the best of 21 runs each, the
 executable of `ayu build --exe --release`; the counts are equal):
 
 | | this | BSD `wc` (macOS) | GNU `wc` 9.12 |
 | --- | --- | --- | --- |
-| lines, words and bytes | 65 ms | 58 ms | 65 ms |
-| `-l` | 27 ms | 38 ms | 14 ms |
-| `-w` | 63 ms | 60 ms | 63 ms |
-| `-c` | 14 ms | 7 ms | 8 ms |
-| `-m` | 61 ms | 137 ms | 64 ms |
+| lines, words and bytes | 36 ms | 57 ms | 58 ms |
+| `-l` | 26 ms | 31 ms | 11 ms |
+| `-w` | 38 ms | 58 ms | 61 ms |
+| `-c` | 11 ms | 4 ms | 5 ms |
+| `-m` | 35 ms | 135 ms | 58 ms |
 
 An executable that does nothing takes about 4 ms more to start than one written in C,
-which is in each of these. `-l` counts the newlines eight bytes at a time
-(`Bytes.count`), where GNU's reads more at a time than that.
+which is in each of these. It looks at eight bytes at a time (`Bytes.word_at` and
+`Bytes.count`), where GNU's `-l` reads more at a time than that.
 
 ## jq
 

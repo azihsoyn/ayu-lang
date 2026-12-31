@@ -725,10 +725,27 @@ pub fn at(n: Int, i: Int) -> Int = word(bytes(n), i)
 /// the bytes (a buffer over-read, the way of Heartbleed).
 #[test]
 fn a_word_is_eight_bytes_read_at_once_and_never_past_the_end() {
-    let src = WORD.to_string();
-    let typed = ayu::check_with_prelude_fns(&src, ayu::Mode::Build, &["word"])
+    let typed = ayu::check_with_prelude_fns(WORD, ayu::Mode::Build, &["word"])
         .unwrap_or_else(|e| panic!("compile error: {e}"));
-    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    reads_words(&typed);
+}
+
+/// `word_at` is the same read, which a program may call; its failure names
+/// it, and not the private `raw_word`.
+#[test]
+fn a_program_reads_eight_bytes_with_word_at_and_never_past_the_end() {
+    let typed = ayu::check(&WORD.replace("raw_word", "word_at"))
+        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    let wasm = reads_words(&typed);
+    let Err(e) = ayu::runtime::run(&wasm, "at", &[8, 1], false) else {
+        panic!("eight bytes from 1 of 8 are read")
+    };
+    let e = format!("{e:#}");
+    assert!(e.contains("'word_at' requires 0 <= index"), "{e}");
+}
+
+fn reads_words(typed: &ayu::typeck::TProgram) -> Vec<u8> {
+    let wasm = ayu::generate_with(typed, ayu::codegen::Options::default());
     assert_eq!(call(&wasm, "compare", &[]), 0);
     for (n, i) in [(8, 0), (9, 1), (16, 8)] {
         ayu::runtime::run(&wasm, "at", &[n, i], false)
@@ -750,6 +767,7 @@ fn a_word_is_eight_bytes_read_at_once_and_never_past_the_end() {
             "{n} bytes from {i} should trap"
         );
     }
+    wasm
 }
 
 const APPEND_WORD: &str = r#"

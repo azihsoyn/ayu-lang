@@ -1659,7 +1659,7 @@ fn dump(g: Globals, vars: Array[Option[Ty]], e: TExpr) -> String {
     XAlloc(tmp, xs) => ("new", " ${tmp}${all(xs)}"),
     XCtor(tag, tmp, xs) => ("ctor", " ${tag} ${tmp}${all(xs)}"),
     XLoad(x, i) => ("field", " ${i} ${dump(g, vars, x)}"),
-    XOp(name, tmps, xs) => ("op", " ${operation_name(name)}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
+    XOp(name, tmps, xs) => ("op", " ${dumped_name(name)}[${tmps.map(fn(i: Int) -> String { "${i}" }).join(" ")}]${all(xs)}"),
     XTask(name, tmps, xs) => (name, "${tmps.map(fn(i: Int) -> String { " ${i}" }).join("")}${all(xs)}"),
     XToStr(x) => ("text", " ${dump(g, vars, x)}"),
     XUnary(op, x) => ("unary", " ${op} ${dump(g, vars, x)}"),

@@ -181,6 +181,9 @@ struct Uses {
   times: Array[Int]
   // For each variable that a pattern binds, the variable matched on.
   part_of: Array[Option[Int]]
+  // The loops that may be counted loops over an array (see `loop_reads`),
+  // last first.
+  loops: List[(Int, Int, Int)]
 }
 
 fn uses_of(ws: Map[Int, ir.Word], f: ir.Fn) -> Uses {
@@ -189,21 +192,25 @@ fn uses_of(ws: Map[Int, ir.Word], f: ir.Fn) -> Uses {
     Some(r) => none(count).set(r, true),
     None => none(count),
   }
-  contracts_and_body(f).fold(Uses { assigned: none(count), bound: none(count), filled: filled, lending: none(count), times: Array.filled(count, 0), part_of: Array.filled(count, None) }, fn(from: Uses, e: ir.Expr) -> Uses {
+  contracts_and_body(f).fold(Uses { assigned: none(count), bound: none(count), filled: filled, lending: none(count), times: Array.filled(count, 0), part_of: Array.filled(count, None), loops: Nil }, fn(from: Uses, e: ir.Expr) -> Uses {
     ir.each(e, from, fn(u: Uses, x: ir.Expr) -> Uses {
       match x.kind {
-        ir.ESet(i, _) => Uses { assigned: u.assigned.set(i, true), bound: u.bound, filled: u.filled, lending: u.lending, times: u.times.set(i, u.times.at(i) + 1), part_of: u.part_of },
-        ir.ETask("each", Cons(i, _), _) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled.set(i, true), lending: u.lending, times: u.times, part_of: u.part_of },
+        ir.ESet(i, _) => Uses { assigned: u.assigned.set(i, true), bound: u.bound, filled: u.filled, lending: u.lending, times: u.times.set(i, u.times.at(i) + 1), part_of: u.part_of, loops: u.loops },
+        ir.ETask("each", Cons(i, _), _) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled.set(i, true), lending: u.lending, times: u.times, part_of: u.part_of, loops: u.loops },
         ir.EMatch(scrut, local, arms, _) => {
           let bound = arms.fold(u.bound, fn(now: Array[Bool], a: ir.Arm) -> Array[Bool] { setting(now, ir.binds(a.pat)) })
           let part_of = match var_of(scrut) {
             Some(v) => arms.fold(u.part_of, fn(all: Array[Option[Int]], a: ir.Arm) -> Array[Option[Int]] { ir.binds(a.pat).fold(all, fn(t: Array[Option[Int]], i: Int) -> Array[Option[Int]] { t.set(i, Some(v)) }) }),
             None => u.part_of,
           }
-          Uses { assigned: u.assigned, bound: bound, filled: u.filled, lending: u.lending.set(local, may_lend(ws, scrut, arms)), times: u.times, part_of: part_of }
+          Uses { assigned: u.assigned, bound: bound, filled: u.filled, lending: u.lending.set(local, may_lend(ws, scrut, arms)), times: u.times, part_of: part_of, loops: u.loops }
         },
         ir.EOp(name, _, Cons(a, _)) if changes_first(name) => match var_of(a) {
-          Some(i) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled, lending: u.lending, times: u.times.set(i, 2), part_of: u.part_of },
+          Some(i) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled, lending: u.lending, times: u.times.set(i, 2), part_of: u.part_of, loops: u.loops },
+          None => u,
+        },
+        ir.EWhile(_, _) => match loop_read(x) {
+          Some(l) => Uses { assigned: u.assigned, bound: u.bound, filled: u.filled, lending: u.lending, times: u.times, part_of: u.part_of, loops: Cons(l, u.loops) },
           None => u,
         },
         _ => u,
@@ -531,6 +538,9 @@ pub fn borrow(p: ir.Program) -> ir.Program {
   let uses = p.funcs.map(fn(f: ir.Fn) -> Uses { uses_of(words, f) })
   var borrowed = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Array[Bool] { candidates(x.1, uses.at(x.0), pinned.at(x.0)) })
   var updates = p.funcs.map(fn(f: ir.Fn) -> Array[Bool] { none(f.params) })
+  // The counted loops over arrays: where a loop's element must be owned, so
+  // is its array.
+  let loops = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> List[(Int, Int, Option[Int])] { loop_reads(x.1.body, uses.at(x.0).loops) })
   // A function is gone through again when it changed itself, or one that it
   // calls did.
   let callers = callers_of(p)
@@ -544,7 +554,7 @@ pub fn borrow(p: ir.Program) -> ir.Program {
       }
       stale = stale.set(i, false)
       let cx = Demote { words: words, all: borrowed, updates: updates, tuples: tuples, updated: uses.at(i).times, part_of: uses.at(i).part_of }
-      let now = demote_all(cx, Mine { borrowed: borrowed.at(i), updates: updates.at(i) }, contracts_and_body(f))
+      let now = loops_owned(f, uses.at(i).part_of, loops.at(i), demote_all(cx, Mine { borrowed: borrowed.at(i), updates: updates.at(i) }, contracts_and_body(f)))
       if now.borrowed != borrowed.at(i) || now.updates != updates.at(i) {
         borrowed = borrowed.set(i, now.borrowed)
         updates = updates.set(i, now.updates)
@@ -556,7 +566,167 @@ pub fn borrow(p: ir.Program) -> ir.Program {
   // Whoever calls a closure holds it until the call returns.
   let settled = borrowed.zip(p.funcs).map(fn(x: (Array[Bool], ir.Fn)) -> Array[Bool] { if x.1.closure { x.0.set(0, true) } else { x.0 } })
   let params = settled.zip(p.funcs).map(fn(x: (Array[Bool], ir.Fn)) -> Array[Bool] { x.0.take(x.1.params) })
-  ir.Program { globals: p.globals, funcs: p.funcs.zip(settled).map(fn(x: (ir.Fn, Array[Bool])) -> ir.Fn { hoist_fn(params, x.1, x.0) }) }
+  ir.Program { globals: p.globals, funcs: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> ir.Fn { take_in_loops(loops.at(x.0), hoist_fn(params, settled.at(x.0), x.1)) }) }
+}
+
+// ------------------------------------------------------------------ loops
+
+// The counted loops over an array in `body`, as the type checker writes `for
+// x in xs`: `while i < end { at = a.?get(i); i = i + 1; match at { ... } }`,
+// with `a` read by its length and that read only, and `i` set by its start
+// and that step only, so each element is read once. For each: `at`, `a`, and
+// the variable `a` was read from (`?for = xs`), if any.
+//
+// Where the element, or a part of it a pattern takes out, must be owned (it
+// goes to a function that builds in its memory, say), so is the array
+// (`loops_owned`), and the element is taken out of it (`take_in_loops`)
+// rather than given a reference more. Where it is only looked at, the array
+// stays borrowed, and is read as before (src/perceus.rs, `loop_reads`).
+fn loop_reads(body: ir.Expr, found: List[(Int, Int, Int)]) -> List[(Int, Int, Option[Int])] {
+  // (Most functions have none: only those that do are counted through, once
+  // for all their loops.)
+  if found.is_empty() {
+    return Nil
+  }
+  let loops = found.reverse().to_array()
+  let start = loops.map(fn(_: (Int, Int, Int)) -> Tally { Tally { reads: 0, lens: 0, sets: 0, steps: 0, from: None } })
+  let n = ir.each(body, start, fn(all: Array[Tally], e: ir.Expr) -> Array[Tally] { tallied(loops, all, e) })
+  loops.enumerate().to_list().fold(Nil, fn(out: List[(Int, Int, Option[Int])], x: (Int, (Int, Int, Int))) -> List[(Int, Int, Option[Int])] {
+    let t = n.at(x.0)
+    if t.reads == 2 && t.lens == 1 && t.sets == 1 && t.steps == 2 { Cons((x.1.0, x.1.1, t.from), out) } else { out }
+  }).reverse()
+}
+
+// Of a loop's array: its reads, its lengths, how often it is set and what to
+// (the variable, if any); and how often its index is set.
+struct Tally {
+  reads: Int
+  lens: Int
+  sets: Int
+  steps: Int
+  from: Option[Int]
+}
+
+// What `e` adds to the tally of each loop it is about.
+fn tallied(loops: Array[(Int, Int, Int)], all: Array[Tally], e: ir.Expr) -> Array[Tally] = match e.kind {
+  ir.ELocal(x) => read_of(loops, all, x),
+  ir.EMove(x) => read_of(loops, all, x),
+  ir.ESet(x, v) => {
+    var now = all
+    for k in 0..loops.len() {
+      let l = loops.at(k)
+      let t = now.at(k)
+      if l.1 == x {
+        now = now.set(k, Tally { reads: t.reads, lens: t.lens, sets: t.sets + 1, steps: t.steps, from: var_of(v) })
+      } else if l.2 == x {
+        now = now.set(k, Tally { reads: t.reads, lens: t.lens, sets: t.sets, steps: t.steps + 1, from: t.from })
+      }
+    }
+    now
+  },
+  ir.EOp("ArrayLen", _, Cons(a, _)) => match a.kind {
+    ir.ELocal(x) => {
+      var now = all
+      for k in 0..loops.len() {
+        let l = loops.at(k)
+        if l.1 == x {
+          let t = now.at(k)
+          now = now.set(k, Tally { reads: t.reads, lens: t.lens + 1, sets: t.sets, steps: t.steps, from: t.from })
+        }
+      }
+      now
+    },
+    _ => all,
+  },
+  _ => all,
+}
+
+fn read_of(loops: Array[(Int, Int, Int)], all: Array[Tally], x: Int) -> Array[Tally] {
+  var now = all
+  for k in 0..loops.len() {
+    let l = loops.at(k)
+    if l.1 == x {
+      let t = now.at(k)
+      now = now.set(k, Tally { reads: t.reads + 1, lens: t.lens, sets: t.sets, steps: t.steps, from: t.from })
+    }
+  }
+  now
+}
+
+// `while _ { at = a.?get(i); i = i + 1; ... }`: `at`, `a` and `i`.
+fn loop_read(e: ir.Expr) -> Option[(Int, Int, Int)] = match e.kind {
+  ir.EWhile(_, round) => match round.kind {
+    ir.EBlock(Cons(read, Cons(step, _)), _) => match (read.kind, step.kind) {
+      (ir.ESet(at, v), ir.ESet(j, next)) => match (v.kind, next.kind) {
+        (ir.EOp("ArrayGet", _, Cons(xs, Cons(ix, _))), ir.EBinary("+", l, r)) => match (xs.kind, ix.kind, l.kind, r.kind) {
+          (ir.ELocal(a), ir.ELocal(i), ir.ELocal(k), ir.EInt(1)) if i == j && k == i => Some((at, a, i)),
+          _ => None,
+        },
+        _ => None,
+      },
+      _ => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+// Where the element of a loop, or a part of it a pattern takes out, is owned,
+// the array it is read from is, and what that was read from.
+fn loops_owned(f: ir.Fn, part_of: Array[Option[Int]], loops: List[(Int, Int, Option[Int])], m: Mine) -> Mine = loops.fold(m, fn(now: Mine, x: (Int, Int, Option[Int])) -> Mine {
+  let (at, a, from) = x
+  let needed = f.locals.enumerate().any(fn(y: (Int, typeck.Ty)) -> Bool {
+    let of = match part_of.at(y.0) {
+      Some(w) => w == at,
+      None => false,
+    }
+    (y.0 == at || of) && !now.borrowed.at(y.0) && ir.managed(y.1)
+  })
+  if !needed {
+    now
+  } else {
+    match from {
+      Some(p) => owned(owned(now, a), p),
+      None => owned(now, a),
+    }
+  }
+})
+
+// Takes the elements out of the arrays of the loops `loop_reads` found (before
+// hoisting: `taken` looks for each loop's shape again) that the function
+// holds, not borrowed (`ArrayTake`, which still reads an
+// element as `?get` does when the array has another reference).
+fn take_in_loops(loops: List[(Int, Int, Option[Int])], f: ir.Fn) -> ir.Fn {
+  let mine = loops.filter(fn(x: (Int, Int, Option[Int])) -> Bool { !marked(f.borrowed, x.1) }).map(fn(x: (Int, Int, Option[Int])) -> Int { x.1 })
+  if mine.is_empty() {
+    f
+  } else {
+    ir.Fn { name: f.name, closure: f.closure, root: f.root, shared: f.shared, params: f.params, locals: f.locals, named: f.named, ret: f.ret, needs: f.needs, promises: f.promises, result_at: f.result_at, body: taken(mine, f.body), size: f.size, borrowed: f.borrowed, sure: f.sure }
+  }
+}
+
+fn taken(mine: List[Int], e: ir.Expr) -> ir.Expr {
+  let (_, inner) = ir.rewrite(e, 0, fn(s: Int, c: ir.Expr) -> (Int, ir.Expr) { (s, taken(mine, c)) })
+  match loop_read(inner) {
+    Some((_, a, _)) if mine.contains(a) => match inner.kind {
+      ir.EWhile(c, round) => match round.kind {
+        ir.EBlock(Cons(read, rest), tail) => match read.kind {
+          ir.ESet(at, v) => match v.kind {
+            ir.EOp(_, tmps, xs) => {
+              let took = ir.Expr { id: v.id, kind: ir.EOp("ArrayTake", tmps, xs), ty: v.ty, span: v.span }
+              let first = ir.Expr { id: read.id, kind: ir.ESet(at, took), ty: read.ty, span: read.span }
+              ir.Expr { id: inner.id, kind: ir.EWhile(c, ir.Expr { id: round.id, kind: ir.EBlock(Cons(first, rest), tail), ty: round.ty, span: round.span }), ty: inner.ty, span: inner.span }
+            },
+            _ => inner,
+          },
+          _ => inner,
+        },
+        _ => inner,
+      },
+      _ => inner,
+    },
+    _ => inner,
+  }
 }
 
 // The functions that call each function.

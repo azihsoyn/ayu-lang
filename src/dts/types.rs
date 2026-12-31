@@ -1215,7 +1215,55 @@ impl Types {
         self.fuel.set(0);
     }
 
-    fn one(&self, mut vs: Vec<V>) -> V {
+    /// Whether `a` and `b` are the same type, as far as it is read.
+    pub fn same(&self, a: &V, b: &V) -> bool {
+        self.start();
+        self.alike(a, b, 0)
+    }
+
+    fn alike(&self, a: &V, b: &V, deep: usize) -> bool {
+        if Rc::ptr_eq(&a.ty, &b.ty) && Rc::ptr_eq(&a.env, &b.env) {
+            return true;
+        }
+        if deep > 6 {
+            return false;
+        }
+        let vars = |a: &Env, b: &Env| {
+            a.vars.len() == b.vars.len()
+                && (a.vars.iter().zip(&b.vars))
+                    .all(|(x, y)| x.0 == y.0 && self.alike(&x.1, &y.1, deep + 1))
+        };
+        let each = |xs: &[V], ys: &[V]| {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| self.alike(x, y, deep + 1))
+        };
+        let decls = |xs: &Decls, ys: &Decls| {
+            xs.len() == ys.len() && (xs.iter().zip(ys)).all(|(x, y)| Rc::ptr_eq(&x.0, &y.0))
+        };
+        match (self.norm(a, deep), self.norm(b, deep)) {
+            // (Neither says anything: `Marker<any>` is `Marker<any>`.)
+            (N::Dunno, N::Dunno) => true,
+            (N::Prim(x), N::Prim(y)) => x == y,
+            (N::Str(x), N::Str(y)) | (N::Num(x), N::Num(y)) => x == y,
+            (N::Bool(x), N::Bool(y)) => x == y,
+            (N::Module(x), N::Module(y)) => x == y,
+            (N::Array(x), N::Array(y)) => self.alike(&x, &y, deep + 1),
+            (N::Tuple(xs), N::Tuple(ys))
+            | (N::Union(xs), N::Union(ys))
+            | (N::Inter(xs), N::Inter(ys)) => each(&xs, &ys),
+            (N::Keyof(x), N::Keyof(y)) => self.alike(&x, &y, deep + 1),
+            (N::Mapped(p, k, x), N::Mapped(q, l, y)) => p == q && each(&[k, x], &[l, y]),
+            (N::Fn(x, e), N::Fn(y, g)) => Rc::ptr_eq(&x, &y) && e.scope == g.scope && vars(&e, &g),
+            (N::Inst(_, xs, e), N::Inst(_, ys, g)) => decls(&xs, &ys) && vars(&e, &g),
+            (N::Value(_, xs), N::Value(_, ys)) => decls(&xs, &ys),
+            (N::Body(x, e), N::Body(y, g)) => {
+                Rc::ptr_eq(&x, &y) && e.scope == g.scope && vars(&e, &g)
+            }
+            _ => false,
+        }
+    }
+
+    /// One of `vs`, which is not known.
+    pub fn one(&self, mut vs: Vec<V>) -> V {
         if vs.len() == 1 {
             return vs.remove(0);
         }

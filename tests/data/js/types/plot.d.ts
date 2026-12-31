@@ -43,3 +43,9 @@ export declare class Plot<K extends Kind = Kind> extends Drawn {
   draw(when?: number): this;
   update(): void;
 }
+
+export declare class Mark extends Drawn {
+  constructor(x: number);
+  move(x: number): this;
+  plot(): Plot;
+}

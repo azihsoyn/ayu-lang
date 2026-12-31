@@ -1,0 +1,111 @@
+import "./vendor/plot.js"
+import "std/browser"
+import "std/html"
+import "std/js"
+
+struct Layers { marks: Array[plot.Mark], open: Option[plot.Plot] }
+
+struct Box[T] { it: T, more: Array[T] }
+
+enum Shape {
+  Dot(plot.Mark)
+  Whole(of: plot.Plot)
+  Nowhere
+}
+
+impl[T] Box[T] {
+  fn get(self) -> T = self.it
+}
+
+fn first[T](xs: Array[T]) -> Option[T] = xs.get(0)
+
+fn found(m: plot.Mark, on: Bool) -> Result[plot.Mark, String] = if on { Ok(m) } else { Err("off") }
+
+fn tried(m: plot.Mark) -> Result[Int, String] with Dom {
+  let it = found(m, true)?
+  it.move(1)
+  Ok(1)
+}
+
+fn loose(v: js.Value) -> js.Value = v
+
+fn fields(l: Layers) with Dom {
+  for m in l.marks { m.move(2) }
+  match l.open {
+    Some(p) => { p.resize(1, 2) },
+    None => {},
+  }
+}
+
+struct Board derives With { on: Bool }
+
+impl Board {
+  fn view(self) -> html.Html[Board] = <canvas ayu:mount=${draw} ayu:unmount=${clear}></canvas>
+
+  fn draw(self, canvas: js.Value) -> plot.Plot with Dom {
+    let whole = plot.Plot.new(canvas, { kind: "bar", series: [] })
+    let marks = [1, 2].map(fn(x) { plot.Mark.new(x) })
+    marks.map(fn(m) { m.move(3) })
+    marks.at(0).move(4)
+    match marks.get(1) {
+      Some(m) if self.on => { m.move(5) },
+      _ => {},
+    }
+    marks.filter(fn(m) { m.plot().draw(6); true }).map(fn(m) { m.plot() }).map(fn(p) { p.draw(7) })
+    first(marks).unwrap_or(plot.Mark.new(0)).move(8)
+    var last = plot.Mark.new(0)
+    for x in [1, 2] { last = plot.Mark.new(x) }
+    last.move(9)
+    var all = []
+    for x in [1, 2] { all = all.push(plot.Mark.new(x)) }
+    for (i, m) in all.enumerate() { m.move(10 + i) }
+    for s in [Dot(last), Whole(of: whole), Nowhere] {
+      match s {
+        Dot(m) => { m.move(20) },
+        Whole(of: p) => { p.draw(21) },
+        Nowhere => {},
+      }
+    }
+    match Map.new().insert("a", last).get("a") {
+      Some(m) => { m.move(22) },
+      None => {},
+    }
+    for p in [Some((1, last)), None] {
+      match p {
+        Some((_, m)) => { m.move(23) },
+        None => {},
+      }
+    }
+    let make = fn(x: Int) with Dom { plot.Mark.new(x) }
+    make(1).move(24)
+    let boxed = Box { it: last, more: [last] }
+    boxed.get().move(25)
+    for m in boxed.more { m.move(26) }
+    [1, 2].fold(last, fn(m, x) { m.move(27 + x) })
+    let _ = tried(last)
+    fields(Layers { marks: marks, open: Some(whole) })
+    // One of two, of which only one has it: no mistake, and `reesize` of neither.
+    let one = if self.on { plot.Mark.new(1) } else { whole }
+    one.move(30)
+    one.resize(3, 4)
+    // Something else once the loop goes round, and what `fold` goes on with.
+    var it = plot.Mark.new(1)
+    for x in [1, 2] {
+      if x > 1 { it.resize(5, 6) }
+      it = whole
+    }
+    [1, 2].fold(plot.Mark.new(1), fn(m, x) { if x > 1 { m.resize(7, 8) }; whole })
+    // With a value of which nothing is known.
+    for x in [last, loose(last)] { x.anything(1) }
+    let free: Array[js.Value] = [last]
+    for x in free { x.anything(2) }
+    whole
+  }
+
+  fn clear(self, p: plot.Plot) with Dom {
+    p.remove()
+  }
+}
+
+pub fn main() -> browser.App[Board] with Dom =
+  browser.page_app(Board { on: true }, Board.view, fn(p, _) { p })

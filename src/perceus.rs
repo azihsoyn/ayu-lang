@@ -342,23 +342,9 @@ pub fn optimize(prog: &mut TProgram) {
                     .is_some_and(|(name, ..)| matches!(name, Some(n) if !n.starts_with('?')))
             })
             .collect();
-        // The compiler's own locals that hold a field read and nothing
-        // else: an argument that was `b.items`, kept for a call.
-        let mut parts = vec![true; owners.len()];
-        each(&f.body, &mut |e| {
-            if let TExprKind::SetLocal(i, v) = &e.kind
-                && field_path(v).is_none()
-            {
-                parts[*i as usize] = false;
-            }
-        });
-        for (i, part) in parts.iter_mut().enumerate() {
-            *part &= i >= f.params.len() && !named[i];
-        }
         let pass = Pass {
             candidates: &candidates,
             named: &named,
-            parts: &parts,
             temps_only: Default::default(),
             exit: &exit,
             borrowed: &borrowed,
@@ -2138,9 +2124,6 @@ struct Pass<'a> {
     /// Which locals the program named: the others are the compiler's own
     /// (what `?` keeps its `Result` in).
     named: &'a [bool],
-    /// Which of the compiler's own locals hold only a field of a variable
-    /// (an argument such as `b.items`, kept for a call).
-    parts: &'a [bool],
     /// Inside a `send` or a `recv`: only the compiler's own locals move.
     /// A variable of the program read there keeps its reference to the end
     /// of its scope, as before these were walked, so that what a program
@@ -2196,7 +2179,6 @@ impl Pass<'_> {
             live.insert_part(i, path);
             return live;
         }
-        let returns_managed = managed(self.types, e.ty);
         match &mut e.kind {
             TExprKind::Local(i) => {
                 let i = *i;
@@ -2224,26 +2206,17 @@ impl Pass<'_> {
             TExprKind::Call(callee, xs) => {
                 let borrowed = borrowed_params(*callee, self.params, self.types);
                 let lent = |k: usize, a: &TExpr| borrowed.get(k) == Some(&true) && var(a).is_some();
-                // A lent variable that is let go when the call returns, if
-                // nothing after the call reads it again. When the call
-                // returns a managed value: that may be a part of what it
-                // was lent (`held.unwrap_or(default)`), to be changed in
-                // place next. And a variable of the compiler's own that
-                // holds an argument which was a field (`count(b.items, x)`
-                // lends a reference to the field): nothing else reads it,
-                // and while it is held the field cannot be changed in place
-                // (`var items = b.items`, then `items.push(x)`). Letting it
-                // go frees nothing, as the object holds the field too.
-                // A variable passed twice is dropped once.
-                let early = |k: usize, a: &TExpr| {
-                    lent(k, a)
-                        && (returns_managed
-                            || var(a).is_some_and(|v| self.parts.get(v as usize) == Some(&true)))
-                };
+                // A lent variable is let go when the call returns, if nothing
+                // after the call reads it again: held to the end of the
+                // function, it would keep what it holds shared (a list made
+                // of `b.items` to look at, then `b.items.push(x)`), and what
+                // the call returns may be a part of it, to be changed in
+                // place next (`held.unwrap_or(default)`). A variable passed
+                // twice is dropped once.
                 let mut live = after.clone();
                 // Those reads come last, whatever the other arguments are.
                 for k in (0..xs.len()).rev() {
-                    if early(k, &xs[k]) {
+                    if lent(k, &xs[k]) {
                         live = self.walk(&mut xs[k], &live, mark);
                     }
                 }
@@ -2257,20 +2230,11 @@ impl Pass<'_> {
                         .and_then(|r| r.as_ref()),
                     _ => None,
                 };
-                // The other arguments run before, with those held. Another
-                // variable lent before another argument stays until it is
-                // assigned again or the function returns.
+                // The other arguments run before, with those held.
                 for k in (0..xs.len()).rev() {
-                    if early(k, &xs[k]) {
+                    if lent(k, &xs[k]) {
                         continue;
                     }
-                    let mut held = live.clone();
-                    xs[..k]
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, a)| lent(*j, a) && !early(*j, a))
-                        .filter_map(|(_, a)| var(a))
-                        .for_each(|v| held.insert(v));
                     // A variable passed to a parameter the callee reads only
                     // some fields of is live before the call by those
                     // fields, and by itself (`SHELL`): the call still needs
@@ -2283,18 +2247,17 @@ impl Pass<'_> {
                         let i = var(&xs[k]).expect("a variable");
                         if mark
                             && matches!(xs[k].kind, TExprKind::Local(_))
-                            && self.last_use(i, &held)
+                            && self.last_use(i, &live)
                         {
                             xs[k].kind = TExprKind::Move(i);
                         }
-                        held.insert_part(i, vec![SHELL]);
+                        live.insert_part(i, vec![SHELL]);
                         for p in paths {
-                            held.insert_part(i, p.clone());
+                            live.insert_part(i, p.clone());
                         }
-                        live = held;
                         continue;
                     }
-                    live = self.walk(&mut xs[k], &held, mark);
+                    live = self.walk(&mut xs[k], &live, mark);
                 }
                 live
             }

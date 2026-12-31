@@ -87,9 +87,6 @@ struct Pass {
   candidates: Array[Bool]
   // Those that the program named; the others are the compiler's own.
   named: Array[Bool]
-  // Those of the compiler's own that hold only a field of a variable (an
-  // argument such as `b.items`, kept for a call).
-  parts: Array[Bool]
   // Inside a `send` or a `recv`: only the compiler's own locals move.
   temps_only: Bool
   // What is live when the function returns.
@@ -105,9 +102,9 @@ struct Pass {
   loops: List[(Live, Live)]
 }
 
-fn temps(p: Pass) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: p.loops }
+fn temps(p: Pass) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, temps_only: true, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: p.loops }
 
-fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, parts: p.parts, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: Cons((after, head), p.loops) }
+fn in_loop(p: Pass, after: Live, head: Live) -> Pass = Pass { words: p.words, candidates: p.candidates, named: p.named, temps_only: p.temps_only, exit: p.exit, borrowed: p.borrowed, params: p.params, reads: p.reads, adts: p.adts, loops: Cons((after, head), p.loops) }
 
 // Whether a read of the variable `i` may become a move here.
 fn may_move(p: Pass, i: Int) -> Bool = marked(p.candidates, i) && !(p.temps_only && marked(p.named, i))
@@ -180,11 +177,11 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
     },
     ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit | ir.EHole(_) | ir.EDebug | ir.ECaseValue => (e, after),
     ir.ECall(g, xs) => {
-      let (ys, live) = walk_args(p, Some(g), borrowed_args(e, p.params), counted, xs, after, mark)
+      let (ys, live) = walk_args(p, Some(g), borrowed_args(e, p.params), xs, after, mark)
       (with_kind(e, ir.ECall(g, ys)), live)
     },
     ir.EBuiltin(name, xs) => {
-      let (ys, live) = walk_args(p, None, borrowed_args(e, p.params), counted, xs, after, mark)
+      let (ys, live) = walk_args(p, None, borrowed_args(e, p.params), xs, after, mark)
       (with_kind(e, ir.EBuiltin(name, ys)), live)
     },
     // The array is read after the index: it stays alive while the index is
@@ -339,22 +336,16 @@ fn joined(xs: List[ir.Expr], ys: List[ir.Expr]) -> List[ir.Expr] = xs.reverse().
 // A call's arguments. A variable passed to a borrowed parameter is read when
 // the call is made, after every argument: `f(b, g(b))` must not move `b`
 // into `g`. One is let go when the call returns, if nothing after it reads
-// it again, where the result may be a part of it, or where it only holds a
-// field for this call.
-fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], gives_counted: Bool, xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) {
+// it again: held on, it would keep what it holds shared.
+fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Expr], after: Live, mark: Bool) -> (List[ir.Expr], Live) {
   let lent = fn(k: Int, a: ir.Expr) -> Bool { marked(borrowed, k) && is_var(a) }
-  let early = fn(k: Int, a: ir.Expr) -> Bool { lent(k, a) && (gives_counted || var_of(a).map(fn(v: Int) -> Bool { marked(p.parts, v) }).unwrap_or(false)) }
   // What each argument is, found before any is walked: the arguments go
   // through lists, each taken out as it is walked, so that what an argument
   // holds is not shared with the list while it is rewritten.
   var firsts: Array[Bool] = []
-  // The variable of each argument lent and not walked first, -1 for the rest.
-  var kept: Array[Int] = []
   var k = 0
   for x in xs {
-    let first = early(k, x)
-    firsts = firsts.push(first)
-    kept = kept.push(if lent(k, x) && !first { var_of(x).unwrap_or(-1) } else { -1 })
+    firsts = firsts.push(lent(k, x))
     k = k + 1
   }
   var live = after
@@ -392,14 +383,6 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], gives_counted:
         if firsts.at(k) {
           out = Cons(x, out)
         } else {
-          // Those lent before this one are held while it runs.
-          var held = live
-          for i in 0..k {
-            let v = kept.at(i)
-            if v >= 0 {
-              held = with_live(held, v)
-            }
-          }
           // A variable passed to a parameter that the callee reads only some
           // fields of is live before the call by those fields, and by itself: a
           // field that the callee does not read can move out of it before.
@@ -418,14 +401,14 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], gives_counted:
                 _ => 0,
               }
               let y = match x.kind {
-                ir.ELocal(_) if mark && last_use(p, i, held) => with_kind(x, ir.EMove(i)),
+                ir.ELocal(_) if mark && last_use(p, i, live) => with_kind(x, ir.EMove(i)),
                 _ => x,
               }
               out = Cons(y, out)
-              live = paths.fold(with_part(held, i, Cons(shell(), Nil)), fn(l: Live, path: List[Int]) -> Live { with_part(l, i, path) })
+              live = paths.fold(with_part(live, i, Cons(shell(), Nil)), fn(l: Live, path: List[Int]) -> Live { with_part(l, i, path) })
             },
             None => {
-              let (y, before) = walk(p, x, held, mark)
+              let (y, before) = walk(p, x, live, mark)
               out = Cons(y, out)
               live = before
             },

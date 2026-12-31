@@ -375,6 +375,26 @@ fn random_private_functions_fail_where_they_did() {
     );
 }
 
+/// `mid` calls `leaf` only with less than 320, and one of its callers gives
+/// it more. Followed with that caller's arguments alone, `mid` does not
+/// reach the call; it counted as one that gives anything, and `leaf` kept
+/// its check. Whichever caller comes first, `leaf` is given 0 to 319.
+#[test]
+fn what_is_given_does_not_depend_on_the_order() {
+    let low = "fn low(n: Int) -> Int = if n >= 0 && n < 650 { mid(n) } else { 0 }";
+    let high = "fn high(n: Int) -> Int = if n >= 327 && n < 334 { mid(n) } else { 0 }";
+    for (a, b) in [("low(n)", "high(n)"), ("high(n)", "low(n)")] {
+        let src = format!(
+            "fn leaf(k: Int) -> Int = k * 3\n\n\
+             fn mid(k: Int) -> Int = if k >= 320 {{ 1 }} else {{ leaf(k) }}\n\n\
+             {low}\n\n{high}\n\n\
+             pub fn both(n: Int) -> Int {{\n  let x = {a}\n  let y = {b}\n  x.max(y)\n}}\n"
+        );
+        let kept = checked(&build(&src, true));
+        assert!(kept.is_empty(), "{a} first: {kept:?}");
+    }
+}
+
 /// A private function is given what the program's calls give it, so what
 /// it does with that is proved: `make(depth - 1)` when every call gives 0
 /// to 20. One that something else can start (a closure, a spawned task, a

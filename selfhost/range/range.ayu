@@ -47,8 +47,10 @@ fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
 // of this call, which may say more than those of every call together.
 // (`digit(i % 10)` has no digit to refuse, whatever others give it.)
 pub fn expanded(r: Ranges, p: ir.Program, f: Int, e: ir.Expr, g: Int) -> Ranges {
-  let near = found_here(r, f).and_then(fn(x: Found) -> Option[List[Iv]] { x.passed.get(e.id) })
-  let here = near.or(r.passed.at(f).get(e.id)).map(fn(xs: List[Iv]) -> Here {
+  // (A call that is not reached has none of its arguments.)
+  let whole = fn(xs: List[Iv]) -> Option[List[Iv]] { if xs.len() == p.funcs.at(g).params { Some(xs) } else { None } }
+  let near = found_here(r, f).and_then(fn(x: Found) -> Option[List[Iv]] { x.passed.get(e.id) }).and_then(whole)
+  let here = near.or(r.passed.at(f).get(e.id)).and_then(whole).map(fn(xs: List[Iv]) -> Here {
     let given = xs.to_array().map(fn(v: Iv) -> Iv { if is_none(v) { top() } else { v } })
     Here { f: g, found: follow_fn(p.funcs.at(g), r.bodies.at(g), r.returns, r.fills, given) }
   })
@@ -181,7 +183,9 @@ fn last_first(which: Array[Bool]) -> List[Int] = which.enumerate().filter(fn(x: 
 // others, the interval of each parameter starts empty and grows to hold the
 // arguments of each call found in a function that is itself called, until
 // nothing grows: then no call that runs gives an argument outside. A call
-// not followed to the end gives anything.
+// that is not reached with the arguments so far gives nothing, whatever the
+// order functions are followed in; one that nothing was found about, in a
+// function too big to follow, gives anything.
 fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[Iv], fills: Array[Option[Int]]) -> Array[Option[Found]] {
   let n = p.funcs.len()
   let anything = fn(f: ir.Fn) -> Array[Iv] { Array.filled(f.params, top()) }
@@ -230,6 +234,9 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
     found = found.set(i, Some(out))
     for (at, g) in calls.at(i) {
       let callee = p.funcs.at(g)
+      if out.passed.get(at) == Some(Nil) && callee.params > 0 {
+        continue
+      }
       let passed = out.passed.get(at).map(fn(xs: List[Iv]) -> Array[Iv] { xs.to_array() })
       let old = args.at(g)
       let known_args = old.unwrap_or(Array.filled(callee.params, no_int()))

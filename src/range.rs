@@ -203,7 +203,9 @@ impl Ranges {
             .here
             .passed
             .get(&addr(e))
-            .or_else(|| self.all.known.passed.get(&addr(e)));
+            .filter(|args| args.len() == f.params.len())
+            .or_else(|| self.all.known.passed.get(&addr(e)))
+            .filter(|args| args.len() == f.params.len());
         let here = match passed {
             Some(args) => {
                 let args: Vec<Iv> = args
@@ -341,8 +343,13 @@ const GIVEN_ROUNDS: usize = 64;
 /// runs gives an argument outside. What functions return is `returns`, found
 /// with any arguments, so it holds whatever these are.
 ///
-/// A call the analysis did not follow to the end (in code it finds is not
-/// reached, or in a function too big for it) gives anything.
+/// A call in code that is not reached, with the arguments its function is
+/// given so far, gives nothing: if they grow and it is reached, the function
+/// is followed again. (Were it to give anything, a function followed first
+/// with few arguments would leave those it calls with more than one followed
+/// once with all of them: what is proved would depend on the order.) A call
+/// the analysis has nothing about (in a function too big for it) gives
+/// anything.
 ///
 /// `first` is what was found of each function given anything, with these
 /// `returns` where it is `settled`: such a function whose arguments may be
@@ -418,6 +425,9 @@ fn given(
         for (at, g) in &calls[i] {
             let callee = &funcs[*g];
             let passed = out.passed.get(at);
+            if passed.is_some_and(|ivs| ivs.is_empty()) && !callee.params.is_empty() {
+                continue;
+            }
             let old = args[*g].clone();
             let mut new = old
                 .clone()
@@ -1099,9 +1109,28 @@ impl<'p> Analysis<'p> {
 
     /// Follows `e` from `st`, which it leaves as it is after `e`; returns
     /// the interval of `e`'s value (meaningful for an `Int`).
+    /// The calls in `e`, which nothing reaches, give no arguments: each is
+    /// in [`Analysis::passed`] with none, unless it is reached some other
+    /// time.
+    fn not_reached(&mut self, e: &TExpr) {
+        if !self.record {
+            return;
+        }
+        if let TExprKind::Call(crate::typeck::Callee::Func(_), xs) = &e.kind
+            && !xs.is_empty()
+        {
+            self.passed.entry(addr(e)).or_default();
+        }
+        for_each_child_ref(e, &mut |c| self.not_reached(c));
+    }
+
     fn expr(&mut self, e: &TExpr, st: &mut State) -> Iv {
         self.steps += 1;
-        if !st.live || self.steps > STEPS {
+        if !st.live {
+            self.not_reached(e);
+            return TOP;
+        }
+        if self.steps > STEPS {
             return TOP;
         }
         match &e.kind {
@@ -1393,7 +1422,10 @@ impl<'p> Analysis<'p> {
                         if self.record {
                             // Each time the call is passed, in a loop's
                             // last round or in both arms of what it is in.
-                            let all = self.passed.entry(addr(e)).or_insert_with(|| ivs.clone());
+                            let all = self.passed.entry(addr(e)).or_default();
+                            if all.is_empty() {
+                                all.clone_from(&ivs);
+                            }
                             for (a, b) in all.iter_mut().zip(&ivs) {
                                 *a = a.hull(*b);
                             }

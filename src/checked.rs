@@ -45,7 +45,7 @@ impl Records {
             .hash(&mut h);
         let file = dir.join(format!("{:016x}", h.finish()));
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::testcache::compiler().hash(&mut h);
+        compiler()?.hash(&mut h);
         more.hash(&mut h);
         h.write_u64(texts.rest);
         let head = h.finish();
@@ -116,4 +116,13 @@ impl Records {
             let _ = std::fs::rename(&tmp, &self.file);
         }
     }
+}
+
+/// The compiler that wrote a record, which is the only one to read it. A
+/// build without the cache of `ayu test` (the runner alone) keeps none.
+fn compiler() -> Option<String> {
+    #[cfg(feature = "runner")]
+    return Some(crate::testcache::compiler());
+    #[cfg(not(feature = "runner"))]
+    None
 }

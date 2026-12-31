@@ -19,9 +19,9 @@ pub fn optimize_with(p: ir.Program, regions: Bool) -> ir.Program {
   let words = ir.words_of(globals)
   let plain = ir.Program {
     globals: globals,
-    funcs: p.funcs.map(fn(f: ir.Fn) -> ir.Fn {
-      let (locals, body) = match_fields(f.locals, read_fields(f.body))
-      with_body(f, locals, body, f.needs.map(read_fields), f.promises.map(read_fields))
+    funcs: capture_fields(globals.adts, p.funcs.map(fn(f: ir.Fn) -> ir.Fn { with_body(f, f.locals, read_fields(f.body), f.needs.map(read_fields), f.promises.map(read_fields)) })).map(fn(f: ir.Fn) -> ir.Fn {
+      let (locals, body) = match_fields(f.locals, f.body)
+      with_body(f, locals, body, f.needs, f.promises)
     }),
   }
   let borrowed = borrow(plain)

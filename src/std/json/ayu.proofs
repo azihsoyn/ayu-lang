@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "3ed09e4b4e86ce45"
+hash = "847492419d5cbd2b"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -709,8 +709,13 @@ proved = [
   { fn = "std/json:object", kind = "overflow", nth = 14, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 15, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 16, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 17, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 18, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 19, check = "+" },
+  { fn = "std/json:object", kind = "overflow", nth = 20, check = "+" },
   { fn = "std/json:object", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:object", kind = "overflow", nth = 1, check = "-" },
+  { fn = "std/json:object", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:object", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
   { fn = "std/json:object", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/json:object", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },

@@ -257,6 +257,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, packages: &[(&str, &str)]) -
         form_text: false,
         depth: 0,
         in_each: false,
+        bodies: Vec::new(),
         packages: packages
             .iter()
             .map(|(name, path)| (name.to_string(), path.to_string()))
@@ -282,6 +283,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, packages: &[(&str, &str)]) -
         imports: Vec::new(),
         items,
         hides: Vec::new(),
+        texts: None,
     })
 }
 
@@ -311,6 +313,7 @@ pub fn parse_versioned(
         in_each: false,
         packages: HashMap::new(),
         lang,
+        bodies: Vec::new(),
     };
     p.skip_semis();
     let experimental = p.experimental()?;
@@ -355,10 +358,12 @@ pub fn parse_versioned(
         }
         p.skip_semis();
     }
+    let texts = p.texts();
     Ok(Program {
         experimental,
         imports,
         items,
+        texts: Some(texts),
         hides: Vec::new(),
     })
 }
@@ -572,9 +577,53 @@ struct Parser<'s> {
     lang: crate::lang_version::LangVersion,
     /// Set while parsing a test's `each case`, where `run case` is written.
     in_each: bool,
+    /// The bodies of the functions that are checked once each, as they are
+    /// written (not generic, not in a generic `impl` or a trait): the
+    /// function's place and name, and its body's tokens, from one index to
+    /// before another. See [`FnBody`].
+    bodies: Vec<(Span, String, usize, usize)>,
 }
 
 impl Parser<'_> {
+    /// The file's tokens as two kinds of text, hashed: each body of
+    /// [`Parser::bodies`] by itself, and all the rest together, with a mark
+    /// where a body was. Comments and blank space are in neither.
+    fn texts(&self) -> Texts {
+        use std::hash::Hasher;
+        let token = |h: &mut std::collections::hash_map::DefaultHasher, t: &Token| {
+            h.write_usize(t.end - t.start);
+            h.write(&self.src.as_bytes()[t.start..t.end]);
+        };
+        let mut rest = std::collections::hash_map::DefaultHasher::new();
+        let mut bodies = Vec::with_capacity(self.bodies.len());
+        let mut at = 0;
+        for (nth, (span, name, from, to)) in self.bodies.iter().enumerate() {
+            for t in &self.tokens[at..*from] {
+                token(&mut rest, t);
+            }
+            rest.write_usize(usize::MAX);
+            let mut body = std::collections::hash_map::DefaultHasher::new();
+            body.write_usize(nth);
+            body.write(name.as_bytes());
+            for t in &self.tokens[*from..*to] {
+                token(&mut body, t);
+            }
+            bodies.push(FnBody {
+                span: *span,
+                name: name.clone(),
+                key: body.finish(),
+            });
+            at = *to;
+        }
+        for t in &self.tokens[at..] {
+            token(&mut rest, t);
+        }
+        Texts {
+            rest: rest.finish(),
+            bodies,
+        }
+    }
+
     fn peek(&self) -> &Tok {
         &self.tokens[self.pos].tok
     }
@@ -1404,7 +1453,12 @@ impl Parser<'_> {
         while self.peek() != &Tok::RBrace {
             let attrs = self.attributes()?;
             check_places(&attrs, Place::Function)?;
+            let written = self.bodies.len();
             let mut f = self.fn_decl_in(Some(&self_ty), false, None)?;
+            if !generics.is_empty() {
+                // Checked for each use, as a generic function is.
+                self.bodies.truncate(written);
+            }
             f.attrs = attrs;
             let has_self = f.params.first().is_some_and(|p| p.name == "self");
             f.owner = Some(Owner {
@@ -2694,11 +2748,14 @@ impl Parser<'_> {
                 _ => break,
             }
         }
+        let body_from = self.pos;
+        let mut written = true;
         let body = if let Some(module) = module {
             // Calling the host's code is what `Ffi` allows (§4).
             if !effects.iter().any(|(e, _)| e == "Ffi") {
                 effects.push(("Ffi".to_string(), span));
             }
+            written = false;
             if matches!(self.peek(), Tok::Assign | Tok::LBrace) {
                 return Err(CompileError::new(
                     self.span(),
@@ -2724,6 +2781,9 @@ impl Parser<'_> {
                 kind: ExprKind::Block(block),
             }
         };
+        if written && !in_trait && generics.is_empty() && effect_params.is_empty() {
+            self.bodies.push((span, name.clone(), body_from, self.pos));
+        }
         let body = match_params(body, patterns)?;
         Ok(FnDecl {
             package: String::new(),

@@ -33,12 +33,25 @@ const MAX_TYPE_DEPTH: usize = 32;
 /// The error for a program whose generic instances never end: more than
 /// [`MAX_INSTANCES`] of them (`made`), or type arguments (`args`) more than
 /// [`MAX_TYPE_DEPTH`] deep. `at` is the function that calls the instance.
+pub const TOO_MANY: &str = "too many generic instantiations (is a generic function calling itself with ever larger types?)";
+
+/// The functions whose last check passed and can be this one's
+/// (`crate::checked`), for [`check_but`].
+#[derive(Default)]
+pub struct Passed {
+    /// Each one's place, and its name.
+    pub fns: HashMap<(u32, usize, usize), String>,
+    /// How many generic instances the program had when all of it was last
+    /// checked, or at most: those of the bodies left out count towards the
+    /// limit as if they were made again.
+    pub made: usize,
+    /// How many this check made.
+    pub now: std::cell::Cell<usize>,
+}
+
 fn grows_too_much(types: &Types, made: usize, args: &[Ty], at: Span) -> Result<(), CompileError> {
     if made > MAX_INSTANCES || args.iter().any(|t| types.depth(*t) > MAX_TYPE_DEPTH) {
-        return Err(CompileError::new(
-            at,
-            "too many generic instantiations (is a generic function calling itself with ever larger types?)",
-        ));
+        return Err(CompileError::new(at, TOO_MANY));
     }
     Ok(())
 }
@@ -3910,6 +3923,25 @@ pub fn check_versioned(
     files: &[String],
     versions: Versions,
 ) -> Result<TProgram, CompileError> {
+    check_but(program, files, versions, &Passed::default())
+}
+
+/// [`check_versioned`] without the bodies of the functions in `passed` (a
+/// function's place, and its name): those whose last check passed and can
+/// be this one's (`crate::checked`). Their declarations are checked like
+/// any other's, and so is each generic function they use, by itself. The
+/// program this gives lacks them: it is for reporting what the check found,
+/// not for generating code. Where a test mocks a function, every body is
+/// checked: a mock changes how the functions that reach it are compiled.
+pub fn check_but(
+    program: &Program,
+    files: &[String],
+    versions: Versions,
+    passed: &Passed,
+) -> Result<TProgram, CompileError> {
+    let made_before = passed.made;
+    let made_now = &passed.now;
+    let passed = &passed.fns;
     // A function the program writes in place of one a `derives` would.
     let yielded = crate::derive::yielded(program);
     let (program, gave_way) = match &yielded {
@@ -3952,7 +3984,41 @@ pub fn check_versioned(
     // Instantiate: start from the non-generic functions and follow calls.
     let mut instances: HashMap<Instance, usize> = HashMap::new();
     let mut queue: Vec<Instance> = Vec::new();
+    let place = |d: &FnDecl| (d.span.file, d.span.line, d.span.col);
+    // How many of the program's functions are at a place: code the compiler
+    // writes for a function has that function's place, and is not the one
+    // that passed. (The prelude's have their lines in a file of no number.)
+    let mut at_place: HashMap<(u32, usize, usize), u32> = HashMap::new();
+    let skipping = !passed.is_empty() && g.mocks.is_empty();
+    // Whether `d` is the function written with `name`: a package's function
+    // is `path:name` by now, and a method has its own name in its owner.
+    let named = |d: &FnDecl, name: &str| {
+        d.name == name
+            || d.name
+                .strip_suffix(name)
+                .is_some_and(|p| p.ends_with([':', '.']))
+            || d.owner.as_ref().is_some_and(|o| o.method == name)
+    };
+    if skipping {
+        for sig in g.sigs.iter().filter(|s| !s.decl.prelude) {
+            *at_place.entry(place(sig.decl)).or_default() += 1;
+        }
+    }
+    let mut left_out: HashSet<usize> = HashSet::new();
     for (i, sig) in g.sigs.iter().enumerate() {
+        if skipping
+            && !sig.decl.prelude
+            && sig.decl.generics.is_empty()
+            && sig.decl.test.is_none()
+            && sig.decl.case_of.is_none()
+            && at_place.get(&place(sig.decl)) == Some(&1)
+            && passed
+                .get(&place(sig.decl))
+                .is_some_and(|name| named(sig.decl, name))
+        {
+            left_out.insert(i);
+            continue;
+        }
         // Prelude functions are instantiated only when called.
         if sig.decl.generics.is_empty() && !sig.decl.prelude {
             instances.insert((i, Vec::new()), queue.len());
@@ -3963,6 +4029,12 @@ pub fn check_versioned(
     // to the program's own functions, however many there are.
     provenance::check_template_impls(&g)?;
     let roots = queue.len();
+    if !left_out.is_empty() && std::env::var_os("AYU_TIMINGS").is_some() {
+        eprintln!(
+            "timing: {} bodies left out, {roots} checked",
+            left_out.len()
+        );
+    }
     let mut funcs = Vec::new();
     let mut all_closures: Vec<TFunc> = Vec::new();
     while funcs.len() < queue.len() {
@@ -3980,6 +4052,12 @@ pub fn check_versioned(
         let (mut func, mut closures, pending) = checker.check()?;
         let mut targets = Vec::with_capacity(pending.len());
         for key in pending {
+            // A call of a function that is left out: of [`PASSED`], which is
+            // given a place below.
+            if key.1.is_empty() && left_out.contains(&key.0) {
+                targets.push(PASSED);
+                continue;
+            }
             let next = queue.len();
             let idx = *instances.entry(key.clone()).or_insert_with(|| {
                 queue.push(key);
@@ -3987,7 +4065,7 @@ pub fn check_versioned(
             });
             grows_too_much(
                 &types,
-                queue.len() - roots,
+                queue.len() - roots + if left_out.is_empty() { 0 } else { made_before },
                 &queue[idx].1,
                 g.sigs[fi].decl.span,
             )?;
@@ -4041,6 +4119,41 @@ pub fn check_versioned(
             .chain(f.trusted.iter_mut())
         {
             shift_closures(c, n);
+        }
+    }
+    made_now.set(queue.len() - roots);
+    // One function stands for all those left out, where a call names one:
+    // the program is not one to run, and no check follows such a call. It
+    // is no function of the program's: it has no body, contract or name
+    // that a later pass could find or report.
+    if !left_out.is_empty()
+        && let Some(first) = funcs.first()
+    {
+        let mut stand_in = first.clone();
+        stand_in.name = "(passed)".to_string();
+        stand_in.body = unit_expr(stand_in.body.span);
+        stand_in.requires.clear();
+        stand_in.ensures.clear();
+        stand_in.trusted.clear();
+        stand_in.same.clear();
+        stand_in.export = false;
+        stand_in.ready = false;
+        stand_in.method = false;
+        stand_in.prelude = true;
+        let at = funcs.len();
+        funcs.push(stand_in);
+        for f in &mut funcs {
+            name_passed(&mut f.body, at);
+            for c in f
+                .requires
+                .iter_mut()
+                .chain(f.ensures.iter_mut())
+                .chain(f.same.iter_mut())
+                .map(|(_, c)| c)
+                .chain(f.trusted.iter_mut())
+            {
+                name_passed(c, at);
+            }
         }
     }
 
@@ -4572,6 +4685,24 @@ fn shift_closures(e: &mut TExpr, by: usize) {
         *func += by;
     }
     for_each_child(e, &mut |c| shift_closures(c, by));
+}
+
+/// In a call, a function whose body is left out ([`check_but`]), until the
+/// one that stands for them all has its place.
+const PASSED: usize = usize::MAX;
+
+/// Makes the calls of [`PASSED`] in `e` calls of the function at `at`.
+fn name_passed(e: &mut TExpr, at: usize) {
+    for_each_child(e, &mut |c| name_passed(c, at));
+    if let TExprKind::Call(Callee::Func(f), _)
+    | TExprKind::Spawn {
+        callee: Callee::Func(f),
+        ..
+    } = &mut e.kind
+        && *f == PASSED
+    {
+        *f = at;
+    }
 }
 
 fn patch_calls(e: &mut TExpr, targets: &[usize]) {

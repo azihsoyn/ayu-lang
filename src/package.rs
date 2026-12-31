@@ -70,6 +70,7 @@ pub fn load_versioned_with(
         names_pii: false,
         items: Vec::new(),
         hides: Vec::new(),
+        texts: Default::default(),
         sheets: Vec::new(),
         std_root: std_root.map(Path::to_path_buf),
     };
@@ -87,6 +88,7 @@ pub fn load_versioned_with(
         imports: loader.sheets,
         items: loader.items,
         hides: loader.hides,
+        texts: Some(loader.texts),
     };
     Ok((program, loader.versions))
 }
@@ -164,6 +166,7 @@ pub fn load_text_with(
         names_pii: false,
         items: Vec::new(),
         hides: Vec::new(),
+        texts: Default::default(),
         sheets: Vec::new(),
     };
     let source = [(PathBuf::from("<text>"), src.to_string())];
@@ -176,6 +179,7 @@ pub fn load_text_with(
         imports: Vec::new(),
         items: loader.items,
         hides: loader.hides,
+        texts: None,
     })
 }
 
@@ -269,6 +273,8 @@ struct Loader<'a> {
     sheets: Vec<crate::ast::Import>,
     /// See [`Program::hides`].
     hides: Vec<crate::tags::Hide>,
+    /// See [`Program::texts`]: of every file read so far.
+    texts: crate::ast::Texts,
 }
 
 impl Loader<'_> {
@@ -298,6 +304,27 @@ impl Loader<'_> {
         let parsed = parse_sources(sources, first, module, lang);
         for ((source, _), program) in sources.iter().zip(parsed) {
             let mut program = program?;
+            if let Some(texts) = program.texts.take() {
+                // Each file's hashes with its path, so that the same text
+                // in another file is another text.
+                use std::hash::{Hash, Hasher};
+                let of = |n: u64| {
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    source.hash(&mut h);
+                    h.write_u64(n);
+                    h.finish()
+                };
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                h.write_u64(self.texts.rest);
+                h.write_u64(of(texts.rest));
+                self.texts.rest = h.finish();
+                self.texts
+                    .bodies
+                    .extend(texts.bodies.into_iter().map(|mut b| {
+                        b.key = of(b.key);
+                        b
+                    }));
+            }
             if !module.is_empty()
                 && let Some((_, at)) = program.experimental.first()
             {

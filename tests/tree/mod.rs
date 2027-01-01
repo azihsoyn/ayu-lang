@@ -178,7 +178,13 @@ fn dump_fn(f: &FnDecl) -> String {
     let bounds = list(&f.bounds, |b| list(b, trait_ref));
     let params = list(&f.params, |p| {
         let labelled = if p.labelled { " labelled" } else { "" };
-        format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
+        let given = if p.given { " given" } else { "" };
+        format!(
+            "({}{} {}{labelled}{given})",
+            p.name,
+            at(p.span),
+            dump_ty(&p.ty)
+        )
     });
     format!(
         "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {} {})",
@@ -202,7 +208,13 @@ fn dump_fn(f: &FnDecl) -> String {
 
 fn dump_param(p: &Param) -> String {
     let labelled = if p.labelled { " labelled" } else { "" };
-    format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
+    let given = if p.given { " given" } else { "" };
+    format!(
+        "({}{} {}{labelled}{given})",
+        p.name,
+        at(p.span),
+        dump_ty(&p.ty)
+    )
 }
 
 fn dump_case(c: &CaseDecl) -> String {

@@ -10,12 +10,17 @@ import "parser"
 struct Declared {
   // Each struct's fields.
   fields: Map[String, List[parser.Field]]
+  // The names of the structs and the enums.
+  types: Map[String, Bool]
   // The types with parameters of their own.
   generic: Map[String, Bool]
   // Each type's methods, as `Type.name`: whether each gives a value.
   methods: Map[String, Bool]
   // Each type's `view`: its parameters, and what it gives.
   views: Map[String, List[parser.Param]]
+  // For what a page is given only for a part inside it, as `Type.name`: from
+  // the page's type to that part's.
+  paths: Map[String, List[String]]
   // The package's own functions and constants.
   functions: Map[String, Bool]
   // What each method of the package does, as `Type.name`, where it gives
@@ -29,7 +34,7 @@ fn head_name(t: parser.TypeExpr) -> Option[String] = match t {
 }
 
 fn declared_in(items: List[parser.Item], loaded: Array[parser.Item]) -> Declared {
-  var d = Declared { fields: Map.new(), generic: Map.new(), methods: Map.new(), views: Map.new(), functions: Map.new(), bodies: Map.new() }
+  var d = Declared { fields: Map.new(), types: Map.new(), paths: Map.new(), generic: Map.new(), methods: Map.new(), views: Map.new(), functions: Map.new(), bodies: Map.new() }
   for it in loaded {
     d = declaring(d, it)
   }
@@ -42,13 +47,15 @@ fn declared_in(items: List[parser.Item], loaded: Array[parser.Item]) -> Declared
 fn declaring(d: Declared, it: parser.Item) -> Declared = match it {
   parser.StructItem(s) => Declared {
     fields: d.fields.insert(s.name, s.fields)
+    types: d.types.insert(s.name, true)
+    paths: d.paths
     generic: if s.generics.is_empty() { d.generic } else { d.generic.insert(s.name, true) }
     methods: d.methods
     views: d.views
     functions: d.functions
     bodies: d.bodies
   },
-  parser.EnumItem(e) if !e.generics.is_empty() => Declared { fields: d.fields, generic: d.generic.insert(e.name, true), methods: d.methods, views: d.views, functions: d.functions, bodies: d.bodies },
+  parser.EnumItem(e) => Declared { fields: d.fields, types: d.types.insert(e.name, true), paths: d.paths, generic: if e.generics.is_empty() { d.generic } else { d.generic.insert(e.name, true) }, methods: d.methods, views: d.views, functions: d.functions, bodies: d.bodies },
   parser.FnItem(f) => declaring_fn(d, f),
   _ => d,
 }
@@ -61,7 +68,7 @@ fn gives(ret: Option[parser.TypeExpr]) -> Bool = match ret {
 
 fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
   None => if f.package == "" && f.test_name.is_none() {
-    Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true), bodies: d.bodies }
+    Declared { fields: d.fields, types: d.types, paths: d.paths, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions.insert(f.name, true), bodies: d.bodies }
   } else {
     d
   },
@@ -74,7 +81,7 @@ fn declaring_fn(d: Declared, f: parser.FnDecl) -> Declared = match f.owner {
           Nil => Nil,
         })
       } else { d.views }
-      Declared { fields: d.fields, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", gives(f.ret)), views: views, functions: d.functions, bodies: d.bodies }
+      Declared { fields: d.fields, types: d.types, paths: d.paths, generic: d.generic, methods: d.methods.insert("${of}.${o.method}", gives(f.ret)), views: views, functions: d.functions, bodies: d.bodies }
     },
     _ => d,
   },
@@ -96,7 +103,7 @@ fn with_bodies(d: Declared, items: List[parser.Item]) -> Declared {
       _ => {},
     }
   }
-  Declared { fields: d.fields, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions, bodies: bodies }
+  Declared { fields: d.fields, types: d.types, paths: d.paths, generic: d.generic, methods: d.methods, views: d.views, functions: d.functions, bodies: bodies }
 }
 
 // ------------------------------------------- what is given to JavaScript
@@ -214,12 +221,21 @@ struct Seen {
   scope: Map[String, Bool]
   // In markup.
   inside: Bool
+  // The function's own `given` parameters.
+  given: List[parser.Param]
+  // The names bound since the function's start.
+  bound: Map[String, Bool]
+  // What each `<ayu:give>` around gives, the innermost last.
+  gives: Array[Give]
 }
 
-fn seeing(n: Seen, names: Map[String, Bool]) -> Seen =
-  Seen { known: n.known, me: n.me, method: n.method, scope: names.fold(n.scope, fn(o: Map[String, Bool], k: String, _v: Bool) -> Map[String, Bool] { o.insert(k, n.inside) }), inside: n.inside }
+fn seeing(n: Seen, names: Map[String, Bool]) -> Seen {
+  let adding = fn(to: Map[String, Bool]) -> Map[String, Bool] { names.fold(to, fn(o: Map[String, Bool], k: String, _v: Bool) -> Map[String, Bool] { o.insert(k, n.inside) }) }
+  let gives = n.gives.map(fn(g: Give) -> Give { Give { name: g.name, value: g.value, bound: adding(g.bound) } })
+  Seen { known: n.known, me: n.me, method: n.method, scope: adding(n.scope), inside: n.inside, given: n.given, bound: adding(n.bound), gives: gives }
+}
 
-fn in_markup(n: Seen) -> Seen = Seen { known: n.known, me: n.me, method: n.method, scope: n.scope, inside: true }
+fn in_markup(n: Seen) -> Seen = Seen { known: n.known, me: n.me, method: n.method, scope: n.scope, inside: true, given: n.given, bound: n.bound, gives: n.gives }
 
 // The type a part's tag names, where `e` is one as the parser writes it.
 fn tag_type(e: parser.Expr) -> Option[String] = match e.kind {
@@ -238,27 +254,28 @@ fn is_written_markup(e: parser.Expr) -> Bool = match e.kind {
 }
 
 // The items of a package, their tags and the names in their markup resolved;
-// `loaded` are the packages it imports.
-fn resolve_tags(items: List[parser.Item], loaded: Array[parser.Item]) -> Result[List[parser.Item], LoadError] {
-  let marked = fn(f: parser.FnDecl) -> Bool { anywhere(f.body, fn(x: parser.Expr) -> Bool { is_written_markup(x) || tag_type(x).is_some() }) }
+// `loaded` are the packages it imports, and `package` its own path, empty for
+// the main one's.
+fn resolve_tags(items0: List[parser.Item], loaded: Array[parser.Item], package: String) -> Result[List[parser.Item], LoadError] {
+  let marked = fn(f: parser.FnDecl) -> Bool { anywhere(f.body, fn(x: parser.Expr) -> Bool { is_written_markup(x) || tag_type(x).is_some() || is_give(x) }) }
   // (Most programs have no markup, and need no tables.)
-  let any = items.any(fn(it: parser.Item) -> Bool {
+  let any = items0.any(fn(it: parser.Item) -> Bool {
     match it {
       parser.FnItem(f) => marked(f),
       _ => false,
     }
   })
   if !any {
-    return Ok(items)
+    return Ok(items0)
   }
-  let declared = declared_in(items, loaded)
+  let declared = declared_in(items0, loaded)
   let js = loaded.any(fn(it: parser.Item) -> Bool {
     match it {
       parser.FnItem(f) => f.package == "std/js",
       _ => false,
     }
   })
-  let known = if js { with_bodies(declared, items) } else { declared }
+  let (items, known) = carry(items0, if js { with_bodies(declared, items0) } else { declared }, package)?
   var out: Array[parser.Item] = []
   for it in items {
     let made = match it {
@@ -269,7 +286,7 @@ fn resolve_tags(items: List[parser.Item], loaded: Array[parser.Item]) -> Result[
         }
         let method = f.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false)
         let scope = f.params.fold(Map.new(), fn(o: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { o.insert(p.name, false) })
-        let body = names_in(Seen { known: known, me: of.unwrap_or(""), method: method, scope: scope, inside: false }, f.body)?
+        let body = names_in(Seen { known: known, me: of.unwrap_or(""), method: method, scope: scope, inside: false, given: f.params.filter(fn(p: parser.Param) -> Bool { p.given }), bound: Map.new(), gives: [] }, f.body)?
         parser.FnItem(fn_with_body(f, body))
       },
       _ => it,
@@ -366,6 +383,17 @@ fn names_in(n: Seen, e0: parser.Expr) -> Result[parser.Expr, LoadError] {
     parser.ECall(f, args) if (f == "std/js.reads" || f == "std/js.drawn") && args.len() == 3 => return js_hooked(n, f, args, e.span),
     _ => {},
   }
+  if is_give(e) {
+    return match only_node(given_parts(in_markup(n), e)?) {
+      Some(x) => Ok(x),
+      None => load_fail(e.span, "<ayu:give> is a page itself here, which is one element or one part: put what is in it in one element"),
+    }
+  }
+  // An arm of a `$match`.
+  match give_among(e) {
+    Some(g) => return Ok(at(parser.ECall("std/html.children", [at(parser.EList(given_parts(in_markup(n), g)?), e.span)].to_list()), e.span)),
+    None => {},
+  }
   // A part among an element's parts, and one that is a page itself.
   let tag = match e.kind {
     parser.ECall("std/html.nodes", Cons(x, Nil)) => tag_type(x),
@@ -436,6 +464,8 @@ fn names_inside(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] = mat
     }
     Ok(at(parser.ESelect(out.to_list(), names_in_option(n, default)?, names_in_option(n, cancelled)?), e.span))
   },
+  parser.EList(parts) => Ok(at(parser.EList(markup_parts_in(n, parts)?), e.span)),
+  parser.ECall("?parts", parts) => Ok(at(parser.ECall("?parts", markup_parts_in(n, parts)?), e.span)),
   // Nothing else binds a name.
   _ => {
     let none: Option[LoadError] = None
@@ -491,9 +521,14 @@ fn part_shown(n: Seen, e: parser.Expr) -> Result[parser.Expr, LoadError] {
   }
   let own_key = params.any(fn(p: parser.Param) -> Bool { p.name == "key" })
   let key = if own_key { None } else { given.find(is_key) }
-  let attrs = if own_key { given } else { without_first(given, is_key) }
+  var written = (if own_key { given } else { without_first(given, is_key) }).to_array()
+  for p in params {
+    if p.given && !is_written(tag, p.name) {
+      written = written.push(at(parser.ELabelled(p.name, given_for(n, p, ty, s)?), s))
+    }
+  }
   var args: List[parser.Expr] = Nil
-  for x in in_order(shown, params, attrs, s)?.zip(params).reverse() {
+  for x in in_order(shown, params, written.to_list(), s)?.zip(params).reverse() {
     args = Cons(inside(x.0, x.1, ty, shown, of)?, args)
   }
   let part = match key {
@@ -563,7 +598,12 @@ fn in_order(tag: String, params: List[parser.Param], given: List[parser.Expr], s
       _ => ("", a),
     }
     if !params.any(fn(p: parser.Param) -> Bool { p.name == name }) {
-      let has = if params.is_empty() { "nothing" } else { params.map(fn(p: parser.Param) -> String { "`${p.name}`" }).join(", ") }
+      match params.find(fn(p: parser.Param) -> Bool { given_name(p) == name }) {
+        Some(_) => return load_fail(a.span, "<${tag}> takes no '${name}' itself, a part in it does: write `<ayu:give ${name}=\${...}>` around <${tag}>"),
+        None => {},
+      }
+      let own = params.filter(fn(p: parser.Param) -> Bool { !is_carried(p) })
+      let has = if own.is_empty() { "nothing" } else { own.map(fn(p: parser.Param) -> String { "`${p.name}`" }).join(", ") }
       return load_fail(a.span, "<${tag}> has no '${name}': `view` of ${tag} takes ${has}")
     }
     if by_name.contains(name) {

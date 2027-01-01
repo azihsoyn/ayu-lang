@@ -14,10 +14,11 @@
 //! package, is an error there.
 
 use crate::ast::{
-    Arm, Block, Expr, ExprKind, FnDecl, Item, Param, Pattern, PatternKind, Stmt, StructDecl,
-    TypeExpr,
+    Arm, Block, EnumDecl, Expr, ExprKind, FnDecl, Item, Param, Pattern, PatternKind, Stmt,
+    StructDecl, TypeExpr,
 };
 use crate::error::{CompileError, Span};
+use crate::given::{GIVE, name_of};
 use std::collections::{HashMap, HashSet};
 
 type Res<T> = Result<T, CompileError>;
@@ -44,7 +45,7 @@ pub struct Hide {
 }
 
 /// The tag's type, where `e` is a part's tag as the parser writes it.
-fn tag_of(e: &Expr) -> Option<&str> {
+pub(crate) fn tag_of(e: &Expr) -> Option<&str> {
     match &e.kind {
         ExprKind::Call(n, _) => n.strip_prefix('<'),
         _ => None,
@@ -62,14 +63,15 @@ fn is_markup(e: &Expr) -> bool {
 
 /// Resolves the tags and the names in the markup of a package's `items`,
 /// where `loaded` are the packages it imports.
-/// Gives the names bound there that hide `self`'s.
-pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
+/// Gives the names bound there that hide `self`'s. `package` is this one's
+/// path, empty for the main package.
+pub fn resolve(items: &mut [Item], loaded: &[Item], package: &str) -> Res<Vec<Hide>> {
     // (Most programs have no markup, and need no tables.)
     let has_markup = |f: &FnDecl| {
         let mut found = false;
         f.body
             .clone()
-            .walk_mut(&mut |x| found |= is_markup(x) || tag_of(x).is_some());
+            .walk_mut(&mut |x| found |= is_markup(x) || tag_of(x).is_some() || is_give(x));
         found
     };
     let here: Vec<usize> = items
@@ -88,6 +90,7 @@ pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
     {
         known.keep_bodies(items);
     }
+    crate::given::carry(items, &mut known, package)?;
     let mut written = Vec::new();
     let mut hides = Vec::new();
     for k in here {
@@ -104,6 +107,8 @@ pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
             scope: f.params.iter().map(|p| (p.name.clone(), false)).collect(),
             inside: false,
             hides: Vec::new(),
+            given: f.params.iter().filter(|p| p.given).cloned().collect(),
+            gives: Vec::new(),
         };
         let mut body = f.body.clone();
         names.expr(&mut body)?;
@@ -121,7 +126,7 @@ pub fn resolve(items: &mut [Item], loaded: &[Item]) -> Res<Vec<Hide>> {
     Ok(hides)
 }
 
-fn type_name(t: &TypeExpr) -> Option<String> {
+pub(crate) fn type_name(t: &TypeExpr) -> Option<String> {
     match t {
         TypeExpr::Named(n, _, _) => Some(n.clone()),
         _ => None,
@@ -129,15 +134,20 @@ fn type_name(t: &TypeExpr) -> Option<String> {
 }
 
 /// What the program declares, by the names this package has for it.
-struct Known {
+pub(crate) struct Known {
     /// Each struct's fields.
     fields: HashMap<String, Vec<(String, TypeExpr)>>,
+    /// The names of the structs and the enums.
+    pub(crate) types: HashSet<String>,
     /// The types with parameters of their own.
     generic: HashSet<String>,
     /// Each type's methods, `view` with its parameters and what it gives.
     /// Each says whether it gives a value.
     methods: HashMap<String, HashMap<String, bool>>,
-    views: HashMap<String, Vec<Param>>,
+    pub(crate) views: HashMap<String, Vec<Param>>,
+    /// For what a page is given only for a part inside it: from the page's
+    /// type to that part's.
+    pub(crate) paths: HashMap<(String, String), Vec<String>>,
     /// The package's own functions and constants.
     functions: HashSet<String>,
     /// What each method of the package does, where it gives elements to
@@ -149,13 +159,19 @@ impl Known {
     fn of(items: &[Item], loaded: &[Item]) -> Known {
         let mut k = Known {
             fields: HashMap::new(),
+            types: HashSet::new(),
             generic: HashSet::new(),
             methods: HashMap::new(),
             views: HashMap::new(),
+            paths: HashMap::new(),
             functions: HashSet::new(),
             bodies: HashMap::new(),
         };
         for item in loaded.iter().chain(items) {
+            if let Item::Struct(StructDecl { name, .. }) | Item::Enum(EnumDecl { name, .. }) = item
+            {
+                k.types.insert(name.clone());
+            }
             match item {
                 Item::Struct(s) => k.add_struct(s),
                 Item::Enum(e) if !e.generics.is_empty() => {
@@ -275,10 +291,29 @@ struct Names<'a> {
     hides: Vec<Hide>,
     /// In markup.
     inside: bool,
+    /// The function's own `given` parameters.
+    given: Vec<Param>,
+    /// What each `<ayu:give>` around gives, the innermost last.
+    gives: Vec<Give>,
+}
+
+/// `lang=${self.lang}` of an `<ayu:give>`.
+struct Give {
+    name: String,
+    value: Expr,
+    span: Span,
+    /// How many variables could be seen there.
+    seen: usize,
+    used: bool,
+}
+
+/// Whether `e` is an `<ayu:give>` as the parser writes it.
+fn is_give(e: &Expr) -> bool {
+    matches!(&e.kind, ExprKind::Call(n, _) if n == GIVE)
 }
 
 /// The last part of a name, as the program writes it.
-fn short(name: &str) -> &str {
+pub(crate) fn short(name: &str) -> &str {
     name.rsplit(['.', '/']).next().unwrap_or(name)
 }
 
@@ -442,6 +477,12 @@ impl Names<'_> {
             };
             return Ok(());
         }
+        if is_give(e) {
+            let was = std::mem::replace(&mut self.inside, true);
+            let done = self.give(e);
+            self.inside = was;
+            return done;
+        }
         // A part among an element's parts, and one that is a page itself.
         let tag = match &e.kind {
             ExprKind::Call(n, args) if n == "std/html.nodes" && args.len() == 1 => tag_of(&args[0]),
@@ -458,6 +499,152 @@ impl Names<'_> {
         let done = self.inner(e);
         self.inside = was;
         done
+    }
+
+    /// `<ayu:give lang=${lang}>...</ayu:give>` where one element is taken: that
+    /// element.
+    fn give(&mut self, e: &mut Expr) -> Res<()> {
+        let span = e.span;
+        let mut parts = self.given_parts(e)?;
+        let one = match parts.pop().map(|p| p.kind) {
+            Some(ExprKind::List(mut xs)) if parts.is_empty() && xs.len() == 1 => Some(xs.remove(0)),
+            Some(ExprKind::Call(n, mut xs)) if parts.is_empty() && n == "std/html.nodes" => {
+                Some(xs.remove(0))
+            }
+            _ => None,
+        };
+        *e = one.ok_or_else(|| {
+            CompileError::new(
+                span,
+                format!(
+                    "<{0}> is a page itself here, which is one element or one part: put what is in it in one element",
+                    crate::given::TAG
+                ),
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The parts of an `<ayu:give>`, each given what it gives.
+    fn given_parts(&mut self, e: &mut Expr) -> Res<Vec<Expr>> {
+        let ExprKind::Call(_, args) = &mut e.kind else {
+            unreachable!("an <ayu:give>")
+        };
+        let mut args = std::mem::take(args);
+        let mut gives = Vec::new();
+        for a in args.drain(1..) {
+            let ExprKind::Labelled(name, mut value) = a.kind else {
+                unreachable!("an attribute")
+            };
+            self.expr(&mut value)?;
+            gives.push(Give {
+                name,
+                value: *value,
+                span: a.span,
+                seen: self.scope.len(),
+                used: false,
+            });
+        }
+        let had = self.gives.len();
+        self.gives.extend(gives);
+        let ExprKind::List(mut parts) = args.remove(0).kind else {
+            unreachable!("the parts between the tags")
+        };
+        self.parts(&mut parts)?;
+        if let Some(g) = self.gives.drain(had..).find(|g| !g.used) {
+            return Err(CompileError::new(
+                g.span,
+                format!(
+                    "no part in this <{0}> takes `{1}`: one that does marks it in its `view`, `given {1}: ...`",
+                    crate::given::TAG,
+                    g.name
+                ),
+            ));
+        }
+        Ok(parts)
+    }
+
+    /// Markup's parts, where those of an `<ayu:give>` are among the others.
+    fn parts(&mut self, parts: &mut Vec<Expr>) -> Res<()> {
+        let mut out = Vec::with_capacity(parts.len());
+        for mut p in std::mem::take(parts) {
+            match &mut p.kind {
+                ExprKind::Call(n, xs)
+                    if n == "std/html.nodes" && xs.len() == 1 && is_give(&xs[0]) =>
+                {
+                    let was = std::mem::replace(&mut self.inside, true);
+                    let given = self.given_parts(&mut xs[0]);
+                    self.inside = was;
+                    out.extend(given?);
+                }
+                _ => {
+                    self.expr(&mut p)?;
+                    out.push(p);
+                }
+            }
+        }
+        *parts = out;
+        Ok(())
+    }
+
+    /// What the tag of `ty`, at `span`, is given for its parameter `p`, which
+    /// it leaves out: by the innermost `<ayu:give>` around it, or as the page
+    /// it is in is.
+    fn given_for(&mut self, p: &Param, ty: &str, span: Span) -> Res<Expr> {
+        let name = name_of(p);
+        let tag = short(ty);
+        let seen = |me: &Self, from: usize, x: &str| me.scope[from..].iter().any(|(n, _)| n == x);
+        if let Some(at) = self.gives.iter().rposition(|g| g.name == name) {
+            self.gives[at].used = true;
+            let g = &self.gives[at];
+            let mut read = Vec::new();
+            g.value.clone().walk_mut(&mut |x| {
+                if let ExprKind::Var(v) | ExprKind::Call(v, _) = &x.kind {
+                    read.push(v.clone());
+                }
+            });
+            if let Some(v) = read.iter().find(|v| seen(self, g.seen, v)) {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "<{tag}> is given `{name}`, which <{0}> reads from `{v}`, and `{v}` is another value here: give one of them another name",
+                        crate::given::TAG
+                    ),
+                ));
+            }
+            return Ok(g.value.clone());
+        }
+        if let Some(own) = self.given.iter().find(|o| name_of(o) == name) {
+            let own = own.name.clone();
+            if self.scope.iter().filter(|(n, _)| *n == own).count() > 1 {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "<{tag}> is given `{name}`, and `{name}` is another value here than the one `view` is given: write which, {name}=${{...}}"
+                    ),
+                ));
+            }
+            return Ok(Expr {
+                kind: ExprKind::Var(own),
+                span,
+            });
+        }
+        let by = self.known.paths.get(&(ty.to_string(), name.to_string()));
+        let whose = match by {
+            Some(path) => format!("{} needs `{name}`", path.join(" > ")),
+            None => format!("<{tag}> needs `{name}`"),
+        };
+        let how = match by {
+            Some(_) => String::new(),
+            None => format!("{name}=${{...}} in its tag, or "),
+        };
+        Err(CompileError::new(
+            span,
+            format!(
+                "{whose}, and nothing gives it here, where the page is not a part's `view`: write {how}`<{0} {name}=${{...}}>` around <{tag}>",
+                crate::given::TAG
+            ),
+        ))
     }
 
     fn exprs(&mut self, es: &mut [Expr]) -> Res<()> {
@@ -490,8 +677,22 @@ impl Names<'_> {
             | ExprKind::RunCase(None)
             | ExprKind::CaseRun { value: None, .. }
             | ExprKind::CaseValue(_) => Ok(()),
+            ExprKind::List(parts) => self.parts(parts),
+            ExprKind::Call(n, parts) if n == "?parts" => self.parts(parts),
+            // (An arm of a `$match`.)
+            ExprKind::Call(n, args)
+                if n == "std/html.nodes" && args.len() == 1 && is_give(&args[0]) =>
+            {
+                let parts = self.given_parts(&mut args[0])?;
+                let span = e.span;
+                *n = "std/html.children".into();
+                *args = vec![Expr {
+                    kind: ExprKind::List(parts),
+                    span,
+                }];
+                Ok(())
+            }
             ExprKind::Ctor(_, args)
-            | ExprKind::List(args)
             | ExprKind::Call(_, args)
             | ExprKind::Spawn(_, args)
             | ExprKind::Template(args)
@@ -599,7 +800,8 @@ impl Names<'_> {
         };
         self.exprs(&mut value)?;
         self.exprs(&mut args)?;
-        let Some(params) = self.known.views.get(&ty) else {
+        let known = self.known;
+        let Some(params) = known.views.get(&ty) else {
             return Err(CompileError::new(
                 span,
                 format!(
@@ -626,6 +828,20 @@ impl Names<'_> {
                     _ => unreachable!("an attribute"),
                 })
         };
+        for p in params.iter().filter(|p| p.given) {
+            let written = args
+                .iter()
+                .any(|a| matches!(&a.kind, ExprKind::Labelled(n, _) if *n == p.name));
+            if !written {
+                args.push(Expr {
+                    kind: ExprKind::Labelled(
+                        p.name.clone(),
+                        Box::new(self.given_for(p, &ty, span)?),
+                    ),
+                    span,
+                });
+            }
+        }
         let args = in_order(&shown, params, args, span)?
             .into_iter()
             .zip(params)
@@ -723,7 +939,18 @@ fn in_order(tag: &str, params: &[Param], given: Vec<Expr>, span: Span) -> Res<Ve
             unreachable!("an attribute")
         };
         if !params.iter().any(|p| p.name == name) {
-            let names: Vec<String> = params.iter().map(|p| format!("`{}`", p.name)).collect();
+            if let Some(p) = params.iter().find(|p| p.name != name && name_of(p) == name) {
+                return Err(CompileError::new(
+                    a.span,
+                    format!(
+                        "<{tag}> takes no '{name}' itself, a part in it does: write `<{0} {1}=${{...}}>` around <{tag}>",
+                        crate::given::TAG,
+                        name_of(p)
+                    ),
+                ));
+            }
+            let own = params.iter().filter(|p| !crate::given::is_carried(p));
+            let names: Vec<String> = own.map(|p| format!("`{}`", p.name)).collect();
             let has = if names.is_empty() {
                 format!("`view` of {tag} takes nothing")
             } else {

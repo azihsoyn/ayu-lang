@@ -1,0 +1,20 @@
+import "std/html"
+
+pub enum Lang derives Eq { Ja, En }
+
+pub struct Money {}
+
+impl Money {
+  pub fn view(self, amount: Int, given lang: Lang) -> html.Html[Money] =
+    <b>${match lang {
+          Ja => "${amount}円"
+          En => "JPY ${amount}"
+        }}</b>
+}
+
+pub struct Panel derives With { open: Bool }
+
+impl Panel {
+  pub fn view(self, title: String, given lang: Lang, content: html.Html[Panel]) -> html.Html[Panel] =
+    <section><button onclick=${with(open: !open)}>${title}</button>$if open { ${content} <Money amount=${0} /> }</section>
+}

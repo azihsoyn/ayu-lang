@@ -12,6 +12,14 @@ fn without_label(a: parser.Expr) -> parser.Expr = match a.kind {
 // The arguments of a call of `d` without their labels, which are checked.
 // The first `skip` parameters are not among them.
 fn by_position(d: parser.FnDecl, skip: Int, callee: String, args: List[parser.Expr], s: parser.Span) -> Result[List[parser.Expr], Stop] {
+  // (A page drawn by hand, which does not write what it is given for the parts
+  // inside it.)
+  let given = d.params.filter(is_carried)
+  if !given.is_empty() && args.len() + skip < d.params.len() {
+    let names = given.map(fn(p: parser.Param) -> String { "`${given_name(p)}`" }).join(" and ")
+    let values = given.map(fn(p: parser.Param) -> String { "${given_name(p)}=\${...}" }).join(" ")
+    return wrong(s, "a part inside this one needs ${names}: show it by its tag, in `<ayu:give ${values}>`")
+  }
   let labelled = fn(p: parser.Param) -> Bool { p.labelled }
   if !d.params.any(labelled) && args.all(fn(a: parser.Expr) -> Bool { parser.label_of(a) == None }) {
     return Ok(args)

@@ -1,0 +1,368 @@
+// `given` parameters and `<ayu:give>` (SPEC §10.4), what a part deep in a page
+// is given without the parts between naming it: the work of `src/given.rs`.
+// `tags.ayu` fills in the tags, and this finds which pages carry a value to a
+// part inside them, and writes the parameter that does.
+
+import "parser"
+
+// The name of the parameter that carries `name`.
+fn carried(name: String) -> String = "ayu_given_${name}"
+
+// What a `given` parameter is given by: the name the program wrote.
+fn given_name(p: parser.Param) -> String = if is_carried(p) { p.name.substring(10, p.name.len()) } else { p.name }
+
+// Whether `p` is one that `carry` wrote.
+fn is_carried(p: parser.Param) -> Bool = p.given && p.name.starts_with("ayu_given_")
+
+// What a page needs, by `name`, for a part inside it.
+struct Need {
+  name: String
+  ty: parser.TypeExpr
+  // The parts from the page's own tag to the one that uses it.
+  path: List[String]
+  span: parser.Span
+}
+
+// The items and what they declare, where each page that needs a value for a
+// part inside it takes it. `package` is empty for the program's main package.
+fn carry(items: List[parser.Item], known0: Declared, package: String) -> Result[(List[parser.Item], Declared), LoadError] {
+  if !known0.views.values().any(fn(ps: List[parser.Param]) -> Bool { ps.any(fn(p: parser.Param) -> Bool { p.given }) }) {
+    return Ok((items, known0))
+  }
+  // A package writes its own types without its name.
+  let views = known0.views.fold(known0.views, fn(o: Map[String, List[parser.Param]], part: String, ps: List[parser.Param]) -> Map[String, List[parser.Param]] {
+    if part.contains(".") {
+      let path = part.substring(0, part.len() - short_name(part).len() - 1)
+      o.insert(part, ps.map(fn(p: parser.Param) -> parser.Param {
+        if p.given {
+          parser.Param { name: p.name, ty: type_from_outside(p.ty, path, known0.types), span: p.span, labelled: p.labelled, given: true }
+        } else {
+          p
+        }
+      }))
+    } else {
+      o
+    }
+  })
+  let known = with_views(known0, views, known0.paths)
+  // Each page's needs, found again until none has another: a part may hold one
+  // of its own type.
+  var needs: Map[String, Array[Need]] = Map.new()
+  var more = true
+  while more {
+    more = false
+    for it in items {
+      match page_type(it) {
+        Some((of, f)) => {
+          for need in wanted(f.body, known, needs, Nil, Nil).reverse() {
+            let own = f.params.find(fn(p: parser.Param) -> Bool { p.given && p.name == need.name })
+            let there = needs.get(of).unwrap_or([]).find(fn(n: Need) -> Bool { n.name == need.name })
+            let has = match (own, there) {
+              (Some(p), _) => Some((p.ty, short_name(of))),
+              (None, Some(n)) => Some((n.ty, n.path.join(" > "))),
+              _ => None,
+            }
+            match has {
+              Some((ty, by)) => if !same_type(ty, need.ty) {
+                return load_fail(need.span, "`${need.name}` is given as a ${type_shown(need.ty)} here, for ${need.path.join(" > ")}, and as a ${type_shown(ty)} for ${by}: give one of them another name")
+              },
+              None => {
+                needs = needs.insert(of, needs.get(of).unwrap_or([]).push(need))
+                more = true
+              },
+            }
+          }
+        },
+        None => {},
+      }
+    }
+  }
+  if needs.is_empty() {
+    return Ok((items, known))
+  }
+  for it in items {
+    match it {
+      parser.FnItem(f) => match drawn_alone(f.body, needs) {
+        Some(why) => return Err(why),
+        None => {},
+      },
+      _ => {},
+    }
+  }
+  var out: Array[parser.Item] = []
+  var with_more = known.views
+  var paths = known.paths
+  for it in items {
+    match page_type(it) {
+      Some((of, f)) => {
+        var more_params: Array[parser.Param] = []
+        for need in needs.get(of).unwrap_or([]) {
+          let path = need.path.join(" > ")
+          // Who uses a package's part reads what it needs in its `view`.
+          let public = f.owner.map(fn(o: parser.Owner) -> Bool { o.public }).unwrap_or(false)
+          if package != "" && public {
+            return load_fail(need.span, "${path} needs `${need.name}`: another package may show ${of}, so its `view` says so: `given ${need.name}: ${type_shown(need.ty)}`")
+          }
+          // (The type's own parameters are nobody's outside it.)
+          if f.generics.any(fn(g: String) -> Bool { mentions_type(need.ty, g) }) {
+            return load_fail(need.span, "${path} needs `${need.name}`, whose type is a type parameter's of ${of}: write `${need.name}=\${...}`")
+          }
+          let p = parser.Param { name: carried(need.name), ty: need.ty, span: need.span, labelled: false, given: true }
+          more_params = more_params.push(p)
+          paths = paths.insert("${of}.${need.name}", Cons(of, need.path))
+        }
+        if more_params.is_empty() {
+          out = out.push(it)
+        } else {
+          let params = f.params.to_array().concat(more_params).to_list()
+          // (What a tag may give: all but `self`.)
+          with_more = with_more.insert(of, with_more.get(of).unwrap_or(Nil).to_array().concat(more_params).to_list())
+          out = out.push(parser.FnItem(fn_with_params(f, params)))
+        }
+      },
+      None => { out = out.push(it) },
+    }
+  }
+  Ok((out.to_list(), with_views(known, with_more, paths)))
+}
+
+fn with_views(d: Declared, views: Map[String, List[parser.Param]], paths: Map[String, List[String]]) -> Declared =
+  Declared { fields: d.fields, types: d.types, generic: d.generic, methods: d.methods, views: views, paths: paths, functions: d.functions, bodies: d.bodies }
+
+fn fn_with_params(f: parser.FnDecl, params: List[parser.Param]) -> parser.FnDecl = parser.FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: f.package,
+  params: params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test_name: f.test_name,
+  cases: f.cases,
+  attrs: f.attrs,
+  body: f.body,
+  span: f.span,
+}
+
+// A part's `view`, with the part's type.
+fn page_type(it: parser.Item) -> Option[(String, parser.FnDecl)] = match it {
+  parser.FnItem(f) => match f.owner {
+    Some(o) if o.has_self && o.method == "view" => head_name(o.self_ty).map(fn(of: String) -> (String, parser.FnDecl) { (of, f) }),
+    _ => None,
+  },
+  _ => None,
+}
+
+// The values that the tags in `e` are to be given and no `<ayu:give>` in `e`
+// around them gives, before those in `out`, the last first; `gives` holds the
+// names of those around `e`.
+fn wanted(e: parser.Expr, known: Declared, needs: Map[String, Array[Need]], gives: List[String], out: List[Need]) -> List[Need] = match e.kind {
+  parser.ECall("?give", Cons(parts, values)) => {
+    // (A value given is outside the tag, and takes none of the others but
+    // those before it.)
+    let (inner, found) = values.fold((gives, out), fn(o: (List[String], List[Need]), a: parser.Expr) -> (List[String], List[Need]) {
+      match a.kind {
+        parser.ELabelled(name, x) => (Cons(name, o.0), wanted(x, known, needs, o.0, o.1)),
+        _ => o,
+      }
+    })
+    wanted(parts, known, needs, inner, found)
+  },
+  _ => {
+    let own = match tag_type(e) {
+      Some(ty) => {
+        let part = short_name(ty)
+        let direct = known.views.get(ty).unwrap_or(Nil).filter(fn(p: parser.Param) -> Bool { p.given }).map(fn(p: parser.Param) -> Need { Need { name: p.name, ty: p.ty, path: Cons(part, Nil), span: e.span } })
+        let deeper = needs.get(ty).unwrap_or([]).map(fn(n: Need) -> Need { Need { name: n.name, ty: n.ty, path: Cons(part, n.path), span: e.span } })
+        let left = fn(o: List[Need], n: Need) -> List[Need] { if is_written(e, n.name) || gives.contains(n.name) { o } else { Cons(n, o) } }
+        deeper.fold(direct.fold(out, left), left)
+      },
+      None => out,
+    }
+    children(e).fold(own, fn(o: List[Need], c: parser.Expr) -> List[Need] { wanted(c, known, needs, gives, o) })
+  },
+}
+
+// Whether the tag `e` has the attribute `name`.
+fn is_written(e: parser.Expr, name: String) -> Bool = match e.kind {
+  parser.ECall(_, args) => args.any(fn(a: parser.Expr) -> Bool {
+    match a.kind {
+      parser.ELabelled(n, _) => n == name,
+      _ => false,
+    }
+  }),
+  _ => false,
+}
+
+// An error where a page that needs something is drawn with no tag, as the
+// app's is (`browser.page_app(.., App.view, ..)`): nothing can give it.
+fn drawn_alone(e: parser.Expr, needs: Map[String, Array[Need]]) -> Option[LoadError] {
+  match e.kind {
+    parser.EField(of, "view") => match of.kind {
+      parser.ECtor(ty, Nil) => match needs.get(ty).unwrap_or([]).get(0) {
+        Some(need) => {
+          let tag = need.path.get(0).unwrap_or("")
+          return Some(LoadError { span: need.span, message: "nothing gives `${need.name}`, which ${short_name(ty)} > ${need.path.join(" > ")} needs: write `<ayu:give ${need.name}=\${...}>` around <${tag}>" })
+        },
+        _ => {},
+      },
+      _ => {},
+    },
+    _ => {},
+  }
+  children(e).fold(None, fn(o: Option[LoadError], c: parser.Expr) -> Option[LoadError] { if o.is_some() { o } else { drawn_alone(c, needs) } })
+}
+
+// `t` of the package `path` as the others name it.
+fn type_from_outside(t: parser.TypeExpr, path: String, types: Map[String, Bool]) -> parser.TypeExpr = match t {
+  parser.TNamed(n, args, s) => {
+    let whole = if types.contains("${path}.${n}") {
+      "${path}.${n}"
+    } else if types.contains("${path}:${n}") {
+      "${path}:${n}"
+    } else {
+      n
+    }
+    parser.TNamed(whole, args.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { type_from_outside(a, path, types) }), s)
+  },
+  parser.TUnit(_) => t,
+  parser.TFn(params, ret, effects, s) => parser.TFn(params.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { type_from_outside(a, path, types) }), ret.map(fn(r: parser.TypeExpr) -> parser.TypeExpr { type_from_outside(r, path, types) }), effects, s),
+}
+
+// Whether two types are written the same.
+fn same_type(a: parser.TypeExpr, b: parser.TypeExpr) -> Bool {
+  let all = fn(xs: List[parser.TypeExpr], ys: List[parser.TypeExpr]) -> Bool { xs.len() == ys.len() && xs.zip(ys).all(fn(p: (parser.TypeExpr, parser.TypeExpr)) -> Bool { same_type(p.0, p.1) }) }
+  match (a, b) {
+    (parser.TNamed(m, xs, _), parser.TNamed(n, ys, _)) => m == n && all(xs, ys),
+    (parser.TUnit(_), parser.TUnit(_)) => true,
+    (parser.TFn(xs, r, e, _), parser.TFn(ys, s, f, _)) => {
+      let gives = match (r, s) {
+        (Some(x), Some(y)) => same_type(x, y),
+        (None, None) => true,
+        _ => false,
+      }
+      let name = fn(n: parser.Name) -> String { n.text }
+      gives && all(xs, ys) && e.map(name) == f.map(name)
+    },
+    _ => false,
+  }
+}
+
+fn mentions_type(t: parser.TypeExpr, name: String) -> Bool = match t {
+  parser.TNamed(n, args, _) => n == name || args.any(fn(a: parser.TypeExpr) -> Bool { mentions_type(a, name) }),
+  parser.TUnit(_) => false,
+  parser.TFn(params, ret, _, _) => params.any(fn(a: parser.TypeExpr) -> Bool { mentions_type(a, name) }) || ret.map(fn(r: parser.TypeExpr) -> Bool { mentions_type(r, name) }).unwrap_or(false),
+}
+
+// A type as an error says it.
+fn type_shown(t: parser.TypeExpr) -> String = match t {
+  parser.TNamed(n, args, _) => {
+    let last = n.split("/").to_list().fold(n, fn(_o: String, p: String) -> String { p })
+    if args.is_empty() { last } else { "${last}[${args.map(type_shown).join(", ")}]" }
+  },
+  parser.TUnit(_) => "()",
+  parser.TFn(params, ret, effects, _) => {
+    let gives = ret.map(fn(r: parser.TypeExpr) -> String { " -> ${type_shown(r)}" }).unwrap_or("")
+    let with_ = if effects.is_empty() { "" } else { " with ${effects.map(fn(n: parser.Name) -> String { n.text }).join(", ")}" }
+    "fn(${params.map(type_shown).join(", ")})${gives}${with_}"
+  },
+}
+
+// ------------------------------------------------------------ in the markup
+
+// `lang=\${self.lang}` of an `<ayu:give>`, and the names bound inside it.
+struct Give { name: String, value: parser.Expr, bound: Map[String, Bool] }
+
+fn is_give(e: parser.Expr) -> Bool = match e.kind {
+  parser.ECall("?give", _) => true,
+  _ => false,
+}
+
+// The `<ayu:give>` that is one of markup's parts.
+fn give_among(p: parser.Expr) -> Option[parser.Expr] = match p.kind {
+  parser.ECall("std/html.nodes", Cons(x, Nil)) if is_give(x) => Some(x),
+  _ => None,
+}
+
+// The parts of an `<ayu:give>`, each given what it gives.
+fn given_parts(n: Seen, e: parser.Expr) -> Result[List[parser.Expr], LoadError] {
+  let (parts, values) = match e.kind {
+    parser.ECall(_, Cons(first, rest)) => match first.kind {
+      parser.EList(xs) => (xs, rest),
+      _ => (Nil, rest),
+    },
+    _ => (Nil, Nil),
+  }
+  var gives = n.gives
+  for a in values {
+    match a.kind {
+      parser.ELabelled(name, x) => {
+        gives = gives.push(Give { name: name, value: names_in(n, x)?, bound: Map.new() })
+      },
+      _ => {},
+    }
+  }
+  let made = markup_parts_in(Seen { known: n.known, me: n.me, method: n.method, scope: n.scope, inside: true, given: n.given, bound: n.bound, gives: gives }, parts)?
+  let used = parts.fold(Nil, fn(o: List[Need], p: parser.Expr) -> List[Need] { wanted(p, n.known, Map.new(), Nil, o) }).map(fn(w: Need) -> String { if w.name.starts_with("ayu_given_") { w.name.substring(10, w.name.len()) } else { w.name } })
+  for a in values {
+    match a.kind {
+      parser.ELabelled(name, _) if !used.contains(name) => return load_fail(a.span, "no part in this <ayu:give> takes `${name}`: one that does marks it in its `view`, `given ${name}: ...`"),
+      _ => {},
+    }
+  }
+  Ok(made)
+}
+
+// Markup's parts, where those of an `<ayu:give>` are among the others.
+fn markup_parts_in(n: Seen, parts: List[parser.Expr]) -> Result[List[parser.Expr], LoadError] {
+  var out: Array[parser.Expr] = []
+  for p in parts {
+    match give_among(p) {
+      Some(g) => {
+        for x in given_parts(n, g)? {
+          out = out.push(x)
+        }
+      },
+      None => { out = out.push(names_in(n, p)?) },
+    }
+  }
+  Ok(out.to_list())
+}
+
+// What the tag of `ty`, at `s`, is given for its parameter `p`, which it leaves
+// out: by the innermost `<ayu:give>` around it, or as the page it is in is.
+fn given_for(n: Seen, p: parser.Param, ty: String, s: parser.Span) -> Result[parser.Expr, LoadError] {
+  let name = given_name(p)
+  let tag = short_name(ty)
+  match n.gives.reverse().find(fn(g: Give) -> Bool { g.name == name }) {
+    Some(g) => return match first_read(g.value, g.bound) {
+      Some(v) => load_fail(s, "<${tag}> is given `${name}`, which <ayu:give> reads from `${v}`, and `${v}` is another value here: give one of them another name"),
+      None => Ok(g.value),
+    },
+    None => {},
+  }
+  match n.given.find(fn(o: parser.Param) -> Bool { given_name(o) == name }) {
+    Some(own) => return if n.bound.contains(own.name) {
+      load_fail(s, "<${tag}> is given `${name}`, and `${name}` is another value here than the one `view` is given: write which, ${name}=\${...}")
+    } else {
+      Ok(at(parser.EVar(own.name), s))
+    },
+    None => {},
+  }
+  let (whose, how) = match n.known.paths.get("${ty}.${name}") {
+    Some(path) => ("${path.join(" > ")} needs `${name}`", ""),
+    None => ("<${tag}> needs `${name}`", "${name}=\${...} in its tag, or "),
+  }
+  load_fail(s, "${whose}, and nothing gives it here, where the page is not a part's `view`: write ${how}`<ayu:give ${name}=\${...}>` around <${tag}>")
+}
+
+// The first name in `e` that is one of `bound`.
+fn first_read(e: parser.Expr, bound: Map[String, Bool]) -> Option[String] = match e.kind {
+  parser.EVar(v) if bound.contains(v) => Some(v),
+  parser.ECall(f, _) if bound.contains(f) => Some(f),
+  _ => children(e).fold(None, fn(o: Option[String], c: parser.Expr) -> Option[String] { if o.is_some() { o } else { first_read(c, bound) } }),
+}

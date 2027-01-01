@@ -1209,7 +1209,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
       let (pname, k) = binding(c, j, "the name of an input")?
       let k2 = expect(c, k, ":", "':'")?
       let (t, k3) = ty(c, k2)?
-      params = params.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+      params = params.push(Param { name: pname, ty: t, span: span(c, j), labelled: false, given: false })
       j = k3
       if !punct(c, j, ",") {
         break
@@ -1315,7 +1315,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
         let k2 = expect(c, k, ":", "':'")?
         let (t, k3) = ty(c, k2)?
         let k4 = expect(c, k3, ")", "')'")?
-        param = Some(Param { name: pname, ty: t, span: span(c, j + 1), labelled: false })
+        param = Some(Param { name: pname, ty: t, span: span(c, j + 1), labelled: false, given: false })
         j = k4
       }
       var inputs: Array[Param] = Array.new()
@@ -1325,7 +1325,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
           let (pname, k) = binding(c, j, "the name of an input")?
           let k2 = expect(c, k, ":", "':'")?
           let (t, k3) = ty(c, k2)?
-          inputs = inputs.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+          inputs = inputs.push(Param { name: pname, ty: t, span: span(c, j), labelled: false, given: false })
           j = k3
           if !punct(c, j, ",") {
             break
@@ -1478,7 +1478,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       None => None,
     }
     if own_self.is_some() {
-      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false })
+      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false, given: false })
       let (again, k_sep) = more(c, j + 1, ")")?
       j = k_sep
       if again {
@@ -1503,6 +1503,15 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     if labelled && at_param_pattern(c, j) {
       return fail(ps, "a labelled parameter is a name, its label; take the value apart in the body")
     }
+    // `given lang: Lang`, of a part's `view`.
+    let given = word(c, j, "given") && is_lower(c, j + 1)
+    if given {
+      if self_ty.is_none() || in_trait || name != "view" || params.len() == 0 {
+        return fail(ps, "`given` is for a parameter of a part's `view`, as in `fn view(self, given lang: Lang) -> html.Html[...]`: what draws the part gives it")
+      }
+      j += 1
+    }
+    let ps = span(c, j)
     let (pname, k2) = if at_param_pattern(c, j) {
       let (pat, k1) = pattern(c, j)?
       let n = param_name(params.len())
@@ -1517,13 +1526,16 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     j = expect(c, k2, ":", "':'")?
     let (t0, k3) = ty(c, j)?
     let t = resolve(t0)
+    if given && gives_markup(t) {
+      return fail(type_span(t), "`${pname}` is markup, which is given to one part: write it in the part's tag, without `given`")
+    }
     j = k3
     if kw(c, j, "where") {
       let (clause, k4) = contract(c, j + 1, "requires", span(c, j), Some(params.len() + 1))?
       contracts = contracts.push(clause)
       j = k4
     }
-    params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled })
+    params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled, given: given })
     let (again, k_sep) = more(c, j, ")")?
     j = k_sep
     if !again {
@@ -1846,7 +1858,7 @@ fn invariant_fn(d: StructDecl) -> List[Item] {
   if d.invariants.len() == 0 {
     return Nil
   }
-  let params = d.fields.map(fn(f: Field) -> Param { Param { name: f.name, ty: f.ty, span: f.span, labelled: false } })
+  let params = d.fields.map(fn(f: Field) -> Param { Param { name: f.name, ty: f.ty, span: f.span, labelled: false, given: false } })
   let contracts = d.invariants.map(fn(k: Contract) -> Contract {
     Contract { kind: "requires", expr: k.expr, text: k.text, span: k.span, visible: k.visible }
   })
@@ -3717,6 +3729,9 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   if !has(c.packages.values(), "std/html") {
     return fail(s, "markup is made of `std/html`'s values: add `import \"std/html\"`")
   }
+  if tag == "ayu:give" {
+    return markup_give(c, i + 1, s)
+  }
   if lexer.is_component(tag) {
     return markup_component(c, i + 1, tag, s)
   }
@@ -3844,6 +3859,60 @@ fn markup_component(c: Cx, i: Int, tag: String, s: Span) -> Result[(Expr, Int), 
     }
   }
   Ok((ex(ECall("<${name}", Cons(ex(EList(shown), s), args.to_list())), s), j + 1))
+}
+
+// Whether a value of the type `t` is markup, several, or a function that gives
+// some.
+fn gives_markup(t: TypeExpr) -> Bool = match t {
+  TNamed(n, args, _) => n == "std/html.Html" || args.any(gives_markup),
+  TFn(_, Some(r), _, _) => gives_markup(r),
+  _ => false,
+}
+
+// `<ayu:give lang=\${lang}>...</ayu:give>`, after its tag: as
+// `?give([parts], lang: ...)`, which `selfhost/typeck/tags.ayu` takes away.
+fn markup_give(c: Cx, i: Int, s: Span) -> Result[(Expr, Int), ParseError] {
+  var args: Array[Expr] = Array.new()
+  var j = i
+  while !mark(c, j, "tag_end") {
+    let here = span(c, j)
+    match tok(c, j) {
+      lexer.Mark("self_close") => return fail(here, "<ayu:give> gives to the parts between its tags: <ayu:give lang=\${...}>...</ayu:give>"),
+      lexer.Mark("hole_open") => return fail(here, "<ayu:give> gives each value by a name: <ayu:give lang=\${...}>"),
+      lexer.AttrName(name) => {
+        let twice = args.any(fn(a: Expr) -> Bool {
+          match a.kind {
+            ELabelled(n, _) => n == name,
+            _ => false,
+          }
+        })
+        if twice {
+          return fail(here, "<ayu:give> gives '${name}' twice")
+        }
+        if !punct(c, j + 1, "=") {
+          return fail(here, "${name} takes a value: ${name}=\${...}")
+        }
+        let (value, k) = if mark(c, j + 2, "hole_open") {
+          let (v, end) = expr(c, j + 3, false)?
+          (v, expect_mark(c, end, "hole_close", "'}'")?)
+        } else {
+          primary(c, j + 2, false)?
+        }
+        args = args.push(ex(ELabelled(name, value), here))
+        j = k
+      },
+      _ => return fail(here, "<ayu:give> is not closed"),
+    }
+  }
+  if args.is_empty() {
+    return fail(s, "<ayu:give> gives nothing: name what it gives, <ayu:give lang=\${...}>")
+  }
+  let (parts, k) = markup_parts(c, j + 1)?
+  match tok(c, k) {
+    lexer.TagClose(_) => (),
+    _ => return fail(s, "<ayu:give> is not closed"),
+  }
+  Ok((ex(ECall("?give", Cons(ex(EList(parts.to_list()), s), args.to_list())), s), k + 1))
 }
 
 // An element as one of an element's parts.

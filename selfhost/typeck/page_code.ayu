@@ -1462,9 +1462,9 @@ fn decl_named(f: parser.FnDecl, what: String, params: List[parser.Param], generi
   span: f.span,
 }
 
-fn unlabelled(p: parser.Param) -> parser.Param = parser.Param { name: p.name, ty: p.ty, span: p.span, labelled: false }
+fn unlabelled(p: parser.Param) -> parser.Param = parser.Param { name: p.name, ty: p.ty, span: p.span, labelled: false, given: false }
 
-fn param_of(name: String, ty: parser.TypeExpr, s: parser.Span) -> parser.Param = parser.Param { name: name, ty: ty, span: s, labelled: false }
+fn param_of(name: String, ty: parser.TypeExpr, s: parser.Span) -> parser.Param = parser.Param { name: name, ty: ty, span: s, labelled: false, given: false }
 
 // A slot's type: what it takes (twice, for the old page and the new), what
 // else it is given, and its page where it gives one.
@@ -1537,13 +1537,13 @@ fn beside(f: parser.FnDecl, pages: Map[String, List[List[Bool]]], kept: Option[(
         return unlabelled(p)
       }
       let ty = if what == "create" { slot_type(p.ty, false, [text, text].to_list(), false) } else if what == "patch" { slot_type(p.ty, true, place_types, false) } else { slot_type(p.ty, false, [strings_type(s), text].to_list(), true) }
-      parser.Param { name: p.name, ty: ty, span: p.span, labelled: false }
+      parser.Param { name: p.name, ty: ty, span: p.span, labelled: false, given: false }
     })
   }
   let created = cat(typed_for("create"), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s)].to_list())
   out = out.push(decl_named(f, "create", created, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(kept_create(kept, state, place.at, create(g, node, place, false), s))), s)))
   let renamed = f.params.map(fn(p: parser.Param) -> parser.Param {
-    parser.Param { name: new_name(p.name), ty: if is_slot(p.ty) { slot_type(p.ty, false, [text, text].to_list(), false) } else { p.ty }, span: p.span, labelled: false }
+    parser.Param { name: new_name(p.name), ty: if is_slot(p.ty) { slot_type(p.ty, false, [text, text].to_list(), false) } else { p.ty }, span: p.span, labelled: false, given: false }
   })
   let patched = cat(cat(typed_for("patch"), renamed), [param_of("ayu_at0", text, s), param_of("ayu_key0", text, s), param_of("ayu_parent0", text, s), param_of("ayu_index0", named_type("Int", s), s)].to_list())
   out = out.push(decl_named(f, "patch", patched, generics, bounds, None, dom_effects(s), at(parser.EBlock(as_block(kept_patch(kept, state, place.at, patch(g, node, place), s))), s)))

@@ -516,7 +516,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     public: f.public,
     package: f.package,
     params: f.params.map(fn(p: parser.Param) -> parser.Param {
-      parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span, labelled: p.labelled }
+      parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span, labelled: p.labelled, given: p.given }
     }),
     ret: f.ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
     effects: f.effects,

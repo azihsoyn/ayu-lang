@@ -2745,8 +2745,9 @@ fn selfhost_limits(input: &str, ends: Option<ayu::entry::Ends>, wasm: Vec<u8>) -
 }
 
 /// Writes the page `wasm` of `input` to `output` (`ayu build --target
-/// web`): without its functions' names unless `debug`, with the runtime of
-/// a lean app if `lean`, and what the build says of its page.
+/// web`): without its functions' names and with its files compressed beside
+/// them unless `debug`, with the runtime of a lean app if `lean`, and what
+/// the build says of its page.
 fn write_page(
     input: &str,
     output: &Path,
@@ -2774,8 +2775,10 @@ fn write_page(
         eprintln!("warning: {sheet}:{line}: {name:?} is not there, and the page goes without it");
     }
     let scripts = ayu::js::Scripts::of(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
-    ayu::web::write(output, &name, &wasm, lean, &site, &sheets, &scripts)
+    let files = ayu::web::write(output, &name, &wasm, lean, &site, &sheets, &scripts)
         .map_err(|e| anyhow::anyhow!(e))?;
+    ayu::web::compress(output, &files, debug)
+        .with_context(|| format!("compressing the files in {}", output.display()))?;
     // What the compiler worked out of the page's updates (SPEC §10.4), for
     // tests and agents.
     if let Some(report) = report {

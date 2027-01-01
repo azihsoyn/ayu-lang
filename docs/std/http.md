@@ -2,7 +2,7 @@
 
 # std/http
 
-**Not in a browser:** the functions that need `Net` and `Spawn`, which a page does not have.
+**Not in a browser:** the functions that need `Fs`, `Net` and `Spawn`, which a page does not have.
 
 std/http: an HTTP/1.1 server, and a client (SPEC §13.6). A server is
 one function from a request to a response.
@@ -373,6 +373,7 @@ pub fn main() with Net, Spawn, Stdio {
 | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
 | `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
 | `.page_policy(policy)` | what a browser lets these pages do ("A page's policy" below) |
+| `.files(files)` | each file of a directory that `http.files(dir)` read, at its path ("A directory's files" below) |
 | `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
 
@@ -748,6 +749,49 @@ pub fn main() with Net, Spawn {
 
 - *(later)*: compression said for a group of routes, with what else a router says of a group (a
 middleware, how it is authenticated).
+- **A directory's files**, such as what `ayu build --target web` wrote, are read by
+`http.files(dir)` and served by `.files(files)` of a `Routes`:
+
+```ayu
+import "std/http"
+
+fn hello(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+fn serve() -> Result[(), String] with Net, Spawn, Fs {
+  let built = http.files("public")?
+  http.serve(8080, http.routes().get("/hello", hello).files(built).handler()?)
+}
+
+pub fn main() with Net, Spawn, Fs, Stdio {
+  match serve() {
+    Ok(_) => {}
+    Err(why) => print(why)
+  }
+}
+```
+
+- **They are read once, when the server starts**, and kept in memory, 256 MiB at most
+together. So no path of a request reaches the file system (no `../`), and the handlers
+need no `Fs`. A file changed later is served once the server starts again. Large
+files, such as video, are for a server or a storage made for them: a range of a file
+is not answered.
+- **A compressed form is sent as it is, where there is one**: `page.wasm.br` and
+`page.wasm.gz` beside `page.wasm`, which `ayu build --target web` writes. A request
+that takes brotli gets it, else gzip, else the file; the type is the file's, and
+`Vary: Accept-Encoding` keeps the forms apart in a cache. The server compresses
+nothing itself. Both are left unused unless the `.gz` is there and is of the file as it
+is now, by its CRC-32 and length.
+- **A browser asks each time whether a file changed** (`Cache-Control: no-cache`, with an
+`ETag` of the file's bytes), and a 304 says it did not, without the file. A new build
+is seen at once.
+- `index.html` is not served at `/`: `files.text("index.html")` is what `.pages` and
+`browser.pages` take, or a route of yours.
+- Names that begin with a dot are left out (`.env`, `.git`), but for `.well-known`. A
+file and a route at one path are two routes that are one, an error from `handler()`.
+- Go's `http.FileServer` reads a file for each request and compresses nothing; Rust's
+`tower-http` sends compressed files that are there, where it is told to
+(`precompressed_br`).
+- *(later)*: names with a hash in them, which a browser keeps without asking.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
 of what comes back (§10.6). It is a value in a package that the server and what calls
 it share (`examples/api`):
@@ -1585,6 +1629,15 @@ pub opaque struct Routes[e]
 
 Routes whose handlers need `e`. Each method gives the routes with one
 thing more.
+
+### Files
+
+```ayu fragment
+pub opaque struct Files
+```
+
+The files of a directory, as `http.files` read them: `Routes.files`
+answers with them, and `text` is one of them.
 
 ### Server
 
@@ -2819,6 +2872,22 @@ gives beside it. `draw` gets the request, and what answers one of these routes
 `browser.pages` draws a web app with it. The answer is one person's:
 `Cache-Control: private, no-store`.
 
+### Routes.files
+
+```ayu fragment
+fn http.Routes.files(self: http.Routes[e], files: http.Files) -> http.Routes[e]
+```
+
+A `GET` for each file of `files`, at its path from the directory they
+were read from: `page.wasm` at `/page.wasm`, `img/fish.svg` at
+`/img/fish.svg`. See "A directory's files" above. A file and a route at one
+path are two routes that are one, which `handler()` says; `index.html`
+is at `/index.html` and not at `/`, which a route or `pages` has.
+
+```ayu fragment
+http.routes().handle(api.get_order(), order).files(built)
+```
+
 ### Routes.under
 
 ```ayu fragment
@@ -2840,6 +2909,40 @@ fn http.Routes.handler(self: http.Routes[e]) -> Result[fn(http.Request) -> http.
 What answers a request: the handler of its route with `req.param`
 filled in, inside the middlewares. An error if two routes are one
 (see "routes" above), which says both.
+
+### files
+
+```ayu fragment
+fn http.files(dir: String) -> Result[http.Files, String] with Fs
+```
+
+Needs `Fs`.
+
+The files in the directory at `dir` and those below it, read whole, once:
+what `Routes.files` then serves is what was there when the server started,
+and no request reads a file. See "A directory's files" above.
+
+An error if `dir` cannot be read, if its files are more than 256 MiB
+together (they are kept in memory), or if a name cannot be a path of a
+route. A name that begins with a dot is left out (`.env`, `.git`), but for
+`.well-known`.
+
+```ayu fragment
+let built = http.files("page-web")?
+```
+
+### Files.text
+
+```ayu fragment
+fn http.Files.text(self: http.Files, name: String) -> Result[String, String]
+```
+
+The file `name`, which must be UTF-8 text: the `index.html` that
+`Routes.pages` and `browser.pages` take. An error if there is none.
+
+```ayu fragment
+let index = built.text("index.html")?
+```
 
 ### parse
 

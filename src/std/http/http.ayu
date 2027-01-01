@@ -367,6 +367,7 @@
 /// | `.under(prefix, routes)` | the routes of another `Routes` under a path, inside its middlewares |
 /// | `.cors(policy)` | the pages of a policy's origins may read these and send to them ("CORS" below) |
 /// | `.page_policy(policy)` | what a browser lets these pages do ("A page's policy" below) |
+/// | `.files(files)` | each file of a directory that `http.files(dir)` read, at its path ("A directory's files" below) |
 /// | `.from_any_site()` | the pages of any site may send to these, with the user's cookies |
 /// | `.handler()` | what answers a request, a `Result`: an `Err` if two routes are one |
 ///
@@ -742,6 +743,49 @@
 ///
 /// - *(later)*: compression said for a group of routes, with what else a router says of a group (a
 /// middleware, how it is authenticated).
+/// - **A directory's files**, such as what `ayu build --target web` wrote, are read by
+/// `http.files(dir)` and served by `.files(files)` of a `Routes`:
+///
+/// ```ayu
+/// import "std/http"
+///
+/// fn hello(req: http.Request) -> http.Response = http.text(200, "hello\n")
+///
+/// fn serve() -> Result[(), String] with Net, Spawn, Fs {
+///   let built = http.files("public")?
+///   http.serve(8080, http.routes().get("/hello", hello).files(built).handler()?)
+/// }
+///
+/// pub fn main() with Net, Spawn, Fs, Stdio {
+///   match serve() {
+///     Ok(_) => {}
+///     Err(why) => print(why)
+///   }
+/// }
+/// ```
+///
+/// - **They are read once, when the server starts**, and kept in memory, 256 MiB at most
+/// together. So no path of a request reaches the file system (no `../`), and the handlers
+/// need no `Fs`. A file changed later is served once the server starts again. Large
+/// files, such as video, are for a server or a storage made for them: a range of a file
+/// is not answered.
+/// - **A compressed form is sent as it is, where there is one**: `page.wasm.br` and
+/// `page.wasm.gz` beside `page.wasm`, which `ayu build --target web` writes. A request
+/// that takes brotli gets it, else gzip, else the file; the type is the file's, and
+/// `Vary: Accept-Encoding` keeps the forms apart in a cache. The server compresses
+/// nothing itself. Both are left unused unless the `.gz` is there and is of the file as it
+/// is now, by its CRC-32 and length.
+/// - **A browser asks each time whether a file changed** (`Cache-Control: no-cache`, with an
+/// `ETag` of the file's bytes), and a 304 says it did not, without the file. A new build
+/// is seen at once.
+/// - `index.html` is not served at `/`: `files.text("index.html")` is what `.pages` and
+/// `browser.pages` take, or a route of yours.
+/// - Names that begin with a dot are left out (`.env`, `.git`), but for `.well-known`. A
+/// file and a route at one path are two routes that are one, an error from `handler()`.
+/// - Go's `http.FileServer` reads a file for each request and compresses nothing; Rust's
+/// `tower-http` sends compressed files that are there, where it is told to
+/// (`precompressed_br`).
+/// - *(later)*: names with a hash in them, which a browser keeps without asking.
 /// - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
 /// of what comes back (§10.6). It is a value in a package that the server and what calls
 /// it share (`examples/api`):
@@ -1338,6 +1382,7 @@
 
 import "std/base64"
 import "std/gzip"
+import "std/hash"
 import "std/ip"
 import "std/json"
 import "std/url" as urls
@@ -2456,11 +2501,13 @@ fn gzip_worth(content_type: String) -> Bool {
   t.starts_with("text/") || t == "application/json" || t.ends_with("+json") || t == "application/xml" || t.ends_with("+xml") || t == "application/javascript" || t == "application/x-ndjson" || t == "image/svg+xml"
 }
 
-// Whether `req` takes a body in gzip: its `Accept-Encoding` names `gzip`
-// (or `x-gzip`, or `*`) with a weight that is not 0, and does not give
-// `gzip` the weight 0 (RFC 9110 §12.5.3). Without the header, it does not:
-// HTTP lets a server choose then, and none does.
-fn takes_gzip(req: Request) -> Bool {
+fn takes_gzip(req: Request) -> Bool = takes_coding(req, "gzip", "x-gzip")
+
+// Whether `req` takes a body in `coding`: its `Accept-Encoding` names it
+// (or its other name, `same`, or `*`) with a weight that is not 0, and does
+// not give it the weight 0 (RFC 9110 §12.5.3). Without the header, it does
+// not: HTTP lets a server choose then, and none does.
+fn takes_coding(req: Request, wants: String, same: String) -> Bool {
   var named = false
   var any = false
   var refused = false
@@ -2471,7 +2518,7 @@ fn takes_gzip(req: Request) -> Bool {
           Some(i) => (lower(part.substring(0, i).trim()), weighted(part.substring(i + 1, part.len())))
           None => (lower(part.trim()), true)
         }
-        if coding == "gzip" || coding == "x-gzip" {
+        if coding == wants || coding == same {
           if wanted { named = true } else { refused = true }
         } else if coding == "*" && wanted {
           any = true
@@ -3166,6 +3213,24 @@ impl[e] Routes[e] {
     Routes { entries: self.entries, around: self.around, scopes: self.scopes, pages: Some(at), pages_under: self.pages_under, any_site: self.any_site, cors: self.cors, cors_twice: self.cors_twice }
   }
 
+  /// A `GET` for each file of `files`, at its path from the directory they
+  /// were read from: `page.wasm` at `/page.wasm`, `img/fish.svg` at
+  /// `/img/fish.svg`. See "A directory's files" above. A file and a route at one
+  /// path are two routes that are one, which `handler()` says; `index.html`
+  /// is at `/index.html` and not at `/`, which a route or `pages` has.
+  ///
+  ///   http.routes().handle(api.get_order(), order).files(built)
+  pub fn files(self, files: Files) -> Routes[e] {
+    var all = self
+    for file in files.all {
+      let answer = fn(req: Request) -> Response { file.response(req) }
+      for path in addresses(file.name) {
+        all = all.on("GET", path, answer)
+      }
+    }
+    all
+  }
+
   /// The routes of `inner` under `prefix`, inside its middlewares: its
   /// `/users/:id` is `/api/users/:id` under `/api`, and its `/` is `/api`.
   /// A prefix is a path that does not end in `/`.
@@ -3622,6 +3687,218 @@ fn routed(req: Request, pattern: String, shape: Array[(String, Int)], start: Int
     from = end
   }
   Request { method: req.method, path: req.path, query: req.query, headers: req.headers, body: req.body, peer: req.peer, route: Route { pattern: pattern, params: params, allowed: [] } }
+}
+
+// -------------------------------------------------------- a directory's files
+
+/// The files of a directory, as `http.files` read them: `Routes.files`
+/// answers with them, and `text` is one of them.
+pub opaque struct Files {
+  dir: String
+  all: Array[SiteFile]
+}
+
+// A file, with what a build compressed it to beside it.
+struct SiteFile {
+  // Its path from the directory, its parts between `/`.
+  name: String
+  body: Bytes
+  br: Option[Bytes]
+  gz: Option[Bytes]
+  // What its `ETag` begins with: of its bytes, so that the same file has the
+  // same one on every server and after every start.
+  tag: String
+}
+
+// How much the files of a directory may hold together: 256 MiB.
+fn files_limit() -> Int = 268435456
+
+/// The files in the directory at `dir` and those below it, read whole, once:
+/// what `Routes.files` then serves is what was there when the server started,
+/// and no request reads a file. See "A directory's files" above.
+///
+/// An error if `dir` cannot be read, if its files are more than 256 MiB
+/// together (they are kept in memory), or if a name cannot be a path of a
+/// route. A name that begins with a dot is left out (`.env`, `.git`), but for
+/// `.well-known`.
+///
+///   let built = http.files("page-web")?
+pub fn files(dir: String) -> Result[Files, String] with Fs {
+  let names = names_under(dir, "")?
+  var sizes = 0
+  var read: Map[String, Bytes] = Map.new()
+  for name in names {
+    let path = "${dir}/${name}"
+    let (size, version) = file_size(path)?
+    sizes += size
+    if sizes > files_limit() {
+      return Err("${dir}: its files are more than ${files_limit() / 1048576} MiB together, and they are kept in memory")
+    }
+    read = read.insert(name, read_range(path, 0, size, version: version)?)
+  }
+  let held = read
+  var all: Array[SiteFile] = []
+  for name in names {
+    // What is compressed of another file is that file's, and no file of its own.
+    if !is_beside(held, name) {
+      let body = held.get(name).unwrap_or(Bytes.new())
+      let (br, gz) = match held.get(name + ".gz") {
+        Some(gz) if is_gzip_of(gz, body) => (held.get(name + ".br"), Some(gz))
+        _ => (None, None)
+      }
+      all = all.push(SiteFile { name: name, body: body, br: br, gz: gz, tag: hash.hex(hash.sha256(body).subbytes(0, 16)) })
+    }
+  }
+  Ok(Files { dir: dir, all: all })
+}
+
+impl Files {
+  /// The file `name`, which must be UTF-8 text: the `index.html` that
+  /// `Routes.pages` and `browser.pages` take. An error if there is none.
+  ///
+  ///   let index = built.text("index.html")?
+  pub fn text(self, name: String) -> Result[String, String] {
+    for f in self.all {
+      if f.name == name {
+        return match f.body.decode_utf8() {
+          Some(text) => Ok(text)
+          None => Err("${self.dir}/${name}: not UTF-8 text")
+        }
+      }
+    }
+    Err("${self.dir}/${name}: there was no such file when the directory was read")
+  }
+}
+
+// The paths of the files under `dir`/`at`, each from `dir`.
+fn names_under(dir: String, at: String) -> Result[Array[String], String] with Fs {
+  var found: Array[String] = []
+  for entry in read_dir(if at == "" { dir } else { "${dir}/${at}" })? {
+    if entry.starts_with(".") && entry != ".well-known" {
+      continue
+    }
+    let name = if at == "" { entry } else { "${at}/${entry}" }
+    if entry.starts_with(":") || entry.contains("\\") {
+      return Err("${dir}/${name}: a name that a route cannot have: one begins with no `:` and has no `\\`")
+    }
+    // What has no size as a file is a directory, or says why it is neither.
+    match file_size("${dir}/${name}") {
+      Ok(_) => found = found.push(name)
+      Err(_) => found = joined(found, names_under(dir, name)?)
+    }
+  }
+  Ok(found)
+}
+
+// Whether `name` is what another file was compressed to: `page.js.br` beside
+// `page.js`.
+fn is_beside(read: Map[String, Bytes], name: String) -> Bool =
+  (name.ends_with(".br") || name.ends_with(".gz")) && read.contains(name.substring(0, name.len() - 3))
+
+// Whether `gz` is gzip of `body`, by the CRC-32 and the length it ends with
+// (RFC 1952 §2.3.1): a file changed after it was compressed is sent as it
+// is, not as it was.
+fn is_gzip_of(gz: Bytes, body: Bytes) -> Bool {
+  let n = gz.len()
+  n >= 18 && gz[0] == 31 && gz[1] == 139 && little_at(gz, n - 8) == gzip.crc32(body) && little_at(gz, n - 4) == body.len() % 4294967296
+}
+
+fn little_at(b: Bytes, at: Int) -> Int = byte(b, at) + byte(b, at + 1) * 256 + byte(b, at + 2) * 65536 + byte(b, at + 3) * 16777216
+
+impl SiteFile {
+  // The file as `req` takes it: as brotli, as gzip or as it is, or a 304 where
+  // the browser has those bytes already. Each form has an `ETag` of its own, so a
+  // cache never gives one for another.
+  fn response(self, req: Request) -> Response {
+    let (body, coding, tag) = match (self.br, self.gz) {
+      (Some(br), _) if takes_coding(req, "br", "br") => (br, "br", "\"${self.tag}-br\"")
+      (_, Some(gz)) if takes_gzip(req) => (gz, "gzip", "\"${self.tag}-gz\"")
+      _ => (self.body, "", "\"${self.tag}\"")
+    }
+    let known = has_tag(req, tag)
+    let whole = if known { empty(304) } else { bytes(200, type_of(self.name), body) }
+    // `no-cache` is to ask each time, not to keep nothing: a new build is seen at
+    // once, and what did not change is a 304.
+    let said = whole.with_header("ETag", tag).with_header("Cache-Control", "no-cache")
+    let varied = if self.gz.is_some() { said.with_header("Vary", "Accept-Encoding") } else { said }
+    if coding == "" || known { varied } else { varied.with_header("Content-Encoding", coding) }
+  }
+}
+
+// Whether `If-None-Match` names `tag` (RFC 9110 §13.1.2): compared weakly, as
+// it says, since a proxy may have made ours weak.
+fn has_tag(req: Request, tag: String) -> Bool {
+  for one in req.header("If-None-Match").unwrap_or("").split(",") {
+    let t = one.trim()
+    if t == "*" || t == tag || t == "W/" + tag {
+      return true
+    }
+  }
+  false
+}
+
+// The paths a file is asked for at: as a browser writes its name in an
+// address, and with every byte that may be written `%XX` so, where that is
+// another. (A path is matched as it was sent.)
+fn addresses(name: String) -> Array[String] {
+  var plain = ""
+  var strict = ""
+  for part in name.split("/") {
+    plain += "/" + browser_part(part)
+    strict += "/" + urls.encode(part)
+  }
+  if plain == strict { [plain] } else { [plain, strict] }
+}
+
+// A part of a path as browsers send it: what the URL Standard's "path
+// percent-encode set" has is `%XX` (https://url.spec.whatwg.org/), and `%`, which
+// would begin one.
+fn browser_part(part: String) -> String {
+  var out = Bytes.new()
+  for c in part.to_bytes() {
+    let coded = c <= 32 || c >= 127 || c == 34 || c == 35 || c == 37 || c == 60 || c == 62 || c == 63 || c == 94 || c == 96 || c == 123 || c == 125
+    if coded {
+      out = out.push(37).push(hex_digit(c / 16)).push(hex_digit(c % 16))
+    } else {
+      out = out.push(c)
+    }
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+fn hex_digit(n: Int) -> Int = if n < 10 { n + 48 } else { n + 55 }
+
+// The `Content-Type` of a file, by how its name ends. One not known is bytes,
+// which a browser saves and does not show.
+fn type_of(name: String) -> String {
+  let last = name.split("/").last().unwrap_or("")
+  let parts = last.split(".")
+  match if parts.len() < 2 { "" } else { lower(parts.last().unwrap_or("")) } {
+    "html" => "text/html; charset=utf-8"
+    "js" | "mjs" => "text/javascript"
+    "css" => "text/css; charset=utf-8"
+    "wasm" => "application/wasm"
+    "json" | "map" => "application/json"
+    "webmanifest" => "application/manifest+json"
+    "txt" => "text/plain; charset=utf-8"
+    "xml" => "application/xml"
+    "svg" => "image/svg+xml"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "avif" => "image/avif"
+    "ico" => "image/x-icon"
+    "woff" => "font/woff"
+    "woff2" => "font/woff2"
+    "ttf" => "font/ttf"
+    "otf" => "font/otf"
+    "mp3" => "audio/mpeg"
+    "mp4" => "video/mp4"
+    "webm" => "video/webm"
+    "pdf" => "application/pdf"
+    _ => "application/octet-stream"
+  }
 }
 
 // ------------------------------------------------------------- the wire

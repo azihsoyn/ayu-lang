@@ -1,0 +1,15 @@
+[package]
+name = "ayu-compress"
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A page's files as brotli and gzip, for `ayu build --target web`"
+
+# A crate of its own for its build: brotli's encoder is generic, so it is
+# compiled in the crate that calls it, and in `ayu` itself a debug build
+# would run it unoptimized, several times slower (Cargo.toml at the root says
+# `opt-level` for this one).
+[dependencies]
+brotli = "9.1.6"
+flate2 = "1.2.0"

@@ -215,6 +215,28 @@ fn a_broken_save_right_after_a_good_one_stops_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `ayu dev main.ayu`, in the program's own directory: the parent of that path
+/// is the empty one, which is no directory to look for changes in.
+#[test]
+fn a_program_named_without_a_directory_is_watched() {
+    let port = free_port();
+    let dir = project("bare", port);
+    let says = |says: &str| {
+        write_server(&dir, port, says);
+        std::fs::rename(dir.join("server/main.ayu"), dir.join("main.ayu")).unwrap();
+    };
+    says("v1");
+    let _dev = Dev::start(&dir, &["main.ayu"]);
+    for version in ["v1", "v2"] {
+        says(version);
+        until(version, || {
+            get(port, "/api/hello").filter(|a| a.ends_with(&format!("\"hello {version}\"")))
+        });
+    }
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_page_is_served_with_its_api_and_reloads_after_a_save() {
     let (entry, port) = two_free_ports();

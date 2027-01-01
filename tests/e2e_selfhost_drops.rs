@@ -201,3 +201,28 @@ pub fn run(n: Int) -> Int {{
         assert_eq!(there, left, "{name}");
     }
 }
+
+/// What a program does not call is not in its module. (One instruction that
+/// `selfhost/wasm` cannot read, in any function of the runtime, is enough to
+/// leave all of them in: they are in every module at first.)
+#[test]
+fn a_small_program_has_little_of_the_runtime() {
+    for (name, src, unused) in [
+        (
+            "little",
+            "pub fn run(n: Int) -> Int = if n < 2 { n } else { run(n - 1) + run(n - 2) }",
+            &["ayu.alloc", "ayu.bytes_json_tape", "ayu.str_split"][..],
+        ),
+        (
+            "little-threads",
+            "fn one(n: Int) -> Int = n + 1\n\npub fn run(n: Int) -> Int with Spawn = (spawn one(n)).join().unwrap_or(0)",
+            &["ayu.bytes_json_tape", "ayu.str_split"][..],
+        ),
+    ] {
+        let made = by_selfhost(name, src);
+        assert_eq!(functions_named(&made, "run"), 1, "{name}: no names");
+        for function in unused {
+            assert_eq!(functions_named(&made, function), 0, "{name}: {function}");
+        }
+    }
+}

@@ -197,9 +197,11 @@ fn project_root(program: &Path) -> PathBuf {
     let start = if program.is_dir() {
         program.to_path_buf()
     } else {
-        program
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+        // (`main.ayu` has an empty parent, which is no directory to read.)
+        match program.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+            _ => PathBuf::from("."),
+        }
     };
     let start = std::fs::canonicalize(&start).unwrap_or(start);
     let mut at = start.as_path();

@@ -1261,45 +1261,54 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
 }
 
 // Read consecutive short numbers directly into an array. The ordinary
-// reader takes over at the first other value or unsupported number.
+// reader handles individual exceptions before the fast loop resumes.
 fn numeric_items(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error] {
   var items: Array[Value] = Array.with_capacity(4)
   var i = start
-  // Leave room for a sign, a digit, a point and an eight-byte load.
-  while 0 <= i && i <= b.len() - 11 {
-    let neg = b[i] == 45
-    let first = if neg { i + 1 } else { i }
-    let w = b.raw_word(first)
-    let d = w.bit_and(255)
-    if d < 48 || d > 57 { break }
-    if w.shift_right_unsigned(8).bit_and(255) == 46 {
-      let fraction = b.raw_word(first + 2)
-      let n = digit_run(fraction)
-      if n == 0 || n >= 8 { break }
-      let end = first + 2 + n
-      let c = b[end]
-      if c != 44 && c != 93 { break }
-      // One whole digit and up to seven fractional digits fit in a word.
-      // Both operands are exact as Floats, so the division rounds once.
-      let m = digits_of(fraction.shift_left(8).bit_or(d), n + 1)
-      let x = m.to_float() / float_ten_to(n)
-      items = items.push(Float(if neg { -x } else { x }))
-      if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
-      i = end + 1
-    } else {
-      let n = digit_run(w)
-      if n == 0 || n >= 8 || d == 48 && n > 1 { break }
-      let end = first + n
-      let c = b[end]
-      if c != 44 && c != 93 { break }
-      let x = digits_of(w, n)
-      items = items.push(Int(if neg { -x } else { x }))
-      if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
-      i = end + 1
+  while true {
+    // Leave room for a sign, a digit, a point and an eight-byte load.
+    while 0 <= i && i <= b.len() - 11 {
+      let neg = b[i] == 45
+      let first = if neg { i + 1 } else { i }
+      let w = b.raw_word(first)
+      let d = w.bit_and(255)
+      if d < 48 || d > 57 { break }
+      if w.shift_right_unsigned(8).bit_and(255) == 46 {
+        let fraction = b.raw_word(first + 2)
+        let n = digit_run(fraction)
+        if n == 0 || n >= 8 { break }
+        let end = first + 2 + n
+        let c = b[end]
+        if c != 44 && c != 93 { break }
+        // One whole digit and up to seven fractional digits fit in a word.
+        // Both operands are exact as Floats, so the division rounds once.
+        let m = digits_of(fraction.shift_left(8).bit_or(d), n + 1)
+        let x = m.to_float() / float_ten_to(n)
+        items = items.push(Float(if neg { -x } else { x }))
+        if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
+        i = end + 1
+      } else {
+        let n = digit_run(w)
+        if n == 0 || n >= 8 || d == 48 && n > 1 { break }
+        let end = first + n
+        let c = b[end]
+        if c != 44 && c != 93 { break }
+        let x = digits_of(w, n)
+        items = items.push(Int(if neg { -x } else { x }))
+        if c == 93 { return Ok(Parsed { value: Array(items), next: end + 1 }) }
+        i = end + 1
+      }
     }
+    let Parsed { value: x, next: end } = element(b, skip_run(b, i), depth, valid)?
+    items = items.push(x)
+    // An exponent or a longer number need not send every following
+    // element through the general reader. Resume after its separator.
+    let sep = skip_run(b, end)
+    if byte(b, sep) == 93 { return Ok(Parsed { value: Array(items), next: sep + 1 }) }
+    if byte(b, sep) != 44 { return syntax(b, sep, "expected ',' or ']'") }
+    i = skip_run(b, sep + 1)
   }
-  let Parsed { value: x, next: end } = element(b, skip_run(b, i), depth, valid)?
-  more_items(b, end, depth, valid, items.push(x))
+  syntax(b, i, "expected ']'")
 }
 
 // Continue at the separator after the numbers already read into prefix.
@@ -2214,9 +2223,6 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[
   // before the first digit that counts are none of them.
   var m = n
   var i = point + 1
-  if !is_digit(byte(b, i)) {
-    return any_number(b, start)
-  }
   // Up to eight digits at once, where there is room for a word, as fast_float
   // (Lemire, MIT, Apache 2.0 or Boost) and simdjson read them (see
   // `digit_run` and `digits_of`).
@@ -2238,19 +2244,29 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[
     if k == 8 {
       m = n * 100000000 + digits_of(w, 8)
       i += 8
+      // A second word often contains both the remaining digits and
+      // the delimiter. In that case the scalar tail has no work to do.
+      if m < 100000000000 && i + 8 <= b.len() {
+        let tail = b.raw_word(i)
+        let rest = digit_run(tail)
+        if rest < 8 {
+          let c = tail.shift_right_unsigned(8 * rest).bit_and(255)
+          if c == 101 || c == 69 { return any_number(b, start) }
+          if rest > 0 { m = m * ten_to(rest) + digits_of(tail, rest) }
+          let places = 8 + rest
+          let x = if m <= 9007199254740992 { m.to_float() / float_ten_to(places) } else { decimal_value(b, if negative { start + 1 } else { start }, m, 18, 0, false, places, 0) }
+          return Ok(Parsed { value: Float(if negative { -x } else { x }), next: i + rest })
+        }
+        if m < 10000000000 {
+          m = m * 100000000 + digits_of(tail, 8)
+          i += 8
+        }
+      }
+    } else {
+      return any_number(b, start)
     }
-  }
-  // The rest at once, if it is fewer than eight digits, or eight of it.
-  if m < 100000000000 && i + 8 <= b.len() {
-    let w = b.raw_word(i)
-    let k = digit_run(w)
-    if k > 0 && k < 8 {
-      m = m * ten_to(k) + digits_of(w, k)
-      i += k
-    } else if k == 8 && m < 10000000000 {
-      m = m * 100000000 + digits_of(w, 8)
-      i += 8
-    }
+  } else if !is_digit(byte(b, i)) {
+    return any_number(b, start)
   }
   while m < 100000000000000000
     invariant point < i && i <= b.len() && 0 <= m

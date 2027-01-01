@@ -161,7 +161,6 @@ pub fn main() -> Int {
 #[test]
 fn each_byte_in_each_digit_of_a_u_escape() {
     let src = r#"
-@experimental(json_doc)
 import "std/json"
 
 fn mix(h: Int, x: Int) -> Int = (h * 31 + x) % 1000000007

@@ -1,7 +1,7 @@
 # The checks of std/auth that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "9b2b9123ed1daadf"
+hash = "ff50e9831be5fae1"
 prelude = [
   "Array.eq",
   "Bytes.eq",
@@ -115,7 +115,6 @@ proved = [
   { fn = "std/auth.ec_key", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.ec_key", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
   { fn = "std/auth.jwks", kind = "overflow", nth = 0, check = "+" },
-  { fn = "std/auth:Jwk.read_json_in", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/auth:Jwks.read_json_in", kind = "shift", nth = 0, check = "shift_left" },
   { fn = "std/auth:Keys.find", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/auth:Keys.find", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },

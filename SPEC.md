@@ -11412,17 +11412,17 @@ features = ["otel-development"]
   OpenTelemetry's in development, §12.7), the release it came in and its state. `ayu
   version --experimental` prints the list.
 - **A standard package's API can be part of one** (implemented). The registry names the
-  declarations, by the name a program calls them with (`std/json.index`), and a call of
+  declarations, by the name a program calls them with (`std/json.index`, while `json_doc`
+  was one; no feature names any today), and a call of
   one in a file that has not turned the feature on is the error above. The
   declaration's `///` comment says so. The package itself is written as any other: no
   mark in its source, so the registry is the one list.
 - **The features.**
   - `otel-development`: an export writes the OpenTelemetry names still in development
     under a version that leaves them out (§12.7): `thread.id` under `otel = "1.45"`.
-  - `json_doc`: std/json's `Doc`, a JSON text read into a tape and walked without
-    making a tree, made by `json.index` and `json.index_bytes`.
-  - Ended: `markup` (§10.4) and `updates` (§10.4, "Compiled updates") became stable in
-    0.0.1.
+  - Ended: `markup` (§10.4), `updates` (§10.4, "Compiled updates") and `json_doc`
+    (std/json's `Doc` and `Node`, a JSON text read into a tape and walked without
+    making a tree) became stable in 0.0.1.
 - **How one ends.** It becomes stable in a release, and from then on naming it in
   `[experimental]` or `@experimental(...)` does nothing but warn that it is no longer
   needed. Or it is removed,

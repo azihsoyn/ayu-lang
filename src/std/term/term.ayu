@@ -731,11 +731,16 @@ pub fn app[S, M](state: S, on_event: fn(Event) -> M, update: fn(S, M) -> Step[S]
 
 impl[S, M] App[S, M] {
   /// The program, also taking what comes on `ch` as messages: data a task
-  /// receives, for one, as the terminal waits for keys.
+  /// receives, for one, as the terminal waits for keys. When `ch` is closed
+  /// the program goes on, with its keys and its other channels.
   pub fn from[A](self, ch: Chan[A], f: fn(A) -> M) -> App[S, M] {
     let next = fn() -> Result[M, String] with Spawn {
-      let a = ch.recv()?
-      Ok(f(a))
+      // (`recv` alone fails on a channel that is closed.)
+      select {
+        let a = ch.recv() => Ok(f(a))
+        ch.closed() => Err("closed")
+        cancelled() => Err("cancelled")
+      }
     }
     App { state: self.state, on_event: self.on_event, update: self.update, view: self.view, sources: self.sources.push(next), colors: self.colors }
   }

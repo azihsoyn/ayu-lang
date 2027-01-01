@@ -366,3 +366,55 @@ pub fn main() -> Int {
         );
     }
 }
+
+#[test]
+fn matching_a_direct_lookup_delays_the_intermediate_child() {
+    let src = r#"
+import "std/json"
+
+pub fn first(s: String, i: Int) -> Result[Option[json.Value], json.Error] =
+  Ok(match json.parse(s)?.get("rows") {
+    Some(rows) => rows.item(i)
+    None => None
+  })
+
+pub fn has(s: String) -> Result[Bool, json.Error] =
+  Ok(match json.parse(s)?.item(0) {
+    None => false
+    Some(row) => row.get("x").is_some()
+  })
+
+pub fn keep(s: String) -> Result[Option[json.Value], json.Error] =
+  Ok(match json.parse(s)?.get("rows") {
+    Some(rows) => Some(rows)
+    None => None
+  })
+
+pub fn main() -> Int {
+  let many = "[{\"x\":null}," + "{\"id\":1,\"name\":\"a long field value\"},".repeat(1500) + "false]"
+  let prefix = "{\"r\\u006fws\":" + many
+  let obj = prefix + "}"
+  if first(obj, 0) != Ok(Some(json.Object([("x", json.Null)]))) { return 1 }
+  if first(obj, 1501) != Ok(Some(json.Bool(false))) || first(obj, -1) != Ok(None) { return 2 }
+  if first("{}", 0) != Ok(None) || first("{\"rows\":true}", 0) != Ok(None) { return 3 }
+  if has(many) != Ok(true) || has("[]") != Ok(false) { return 4 }
+  if keep("{\"rows\":[1]}") != Ok(Some(json.Array([json.Int(1)]))) { return 5 }
+  for bad in [obj + "!", prefix + ",\"rows\":false}", prefix + ",\"x\":1e}"] {
+    match json.parse(bad) {
+      Err(e) => if first(bad, 0) != Err(e) { return 6 }
+      Ok(_) => return 7
+    }
+  }
+  0
+}
+"#;
+    assert_eq!(call(src, "main", &[]), Some(0));
+    let p = ayu::check(src).unwrap();
+    let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
+    let uses = |f: &str, target: &str| calls(&p.funcs[id(f)].body, id(target));
+    assert!(uses("first", "std/json:child_get"));
+    assert!(uses("first", "std/json:root_item"));
+    assert!(uses("has", "std/json:presence_root"));
+    assert!(uses("has", "std/json:child_item"));
+    assert!(uses("keep", "std/json:root_get"));
+}

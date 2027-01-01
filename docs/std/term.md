@@ -435,7 +435,8 @@ fn term.App.from[S, M, A](self: term.App[S, M], ch: Chan[A], f: fn(A) -> M) -> t
 ```
 
 The program, also taking what comes on `ch` as messages: data a task
-receives, for one, as the terminal waits for keys.
+receives, for one, as the terminal waits for keys. When `ch` is closed
+the program goes on, with its keys and its other channels.
 
 ### App.depth
 

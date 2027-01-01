@@ -1717,7 +1717,9 @@ pub enum ArrayOp {
     /// `raw_mask(at, lo, hi) -> Int`: of the 64 bytes from `at`, which are
     /// `lo` to `hi`: bit `k` is set where the byte at `at + k` is. A place
     /// past the end is not, so the last bytes need no loop of their own, and
-    /// an `at` outside the bytes gives 0. The module compares 16 bytes at a
+    /// an `at` outside the bytes gives 0. `lo` and `hi` are bytes, 0 to 255
+    /// (of others only the low eight bits of `hi - lo` count: its callers
+    /// see to it, as `count`'s `where` does). The module compares 16 bytes at a
     /// time (counting lines, words or characters goes 64 bytes a step so).
     Mask,
     /// `raw_skip_space(from)`: the first byte at or after `from` that is not

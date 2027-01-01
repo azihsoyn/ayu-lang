@@ -6340,7 +6340,8 @@ const SPACE_BYTES: [i32; 4] = [32, 9, 10, 13];
 /// at `at + k` is `lo` to `hi`, for the 64 bytes from `at`; a place past the
 /// end is not set, and an `at` outside the bytes gives 0. Where all 64 are
 /// there, 16 at a time: a byte less `lo` (wrapping) is at most `hi - lo`
-/// where it is between them, so one comparison does for both bounds.
+/// where it is between them, so one comparison does for both bounds. (`lo`
+/// and `hi` are 0 to 255: of `hi - lo` only the low eight bits are kept.)
 fn bytes_mask_function() -> Function {
     let ([bytes, at, lo, hi], mut l) = Locals::params();
     let [i, len, k, first, span] = [(); 5].map(|()| l.i32());

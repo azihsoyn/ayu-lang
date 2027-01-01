@@ -622,7 +622,8 @@ fn put_float(out: Bytes, x: Float) -> Bytes {
       // None of 15 digits is read back as `x` (`w` is at most one off), so
       // no fewer are.
       let o = if x < 0.0 { out.push(45) } else { out }
-      let s = settled(a, 16)
+      let exact = long_digits(a)
+      let s = if exact.digits < 0 { settled(a, 16) } else { exact }
       return if s.digits < 0 { put(o, shortest_in_full(a, 16)) } else { put_shown(o, s.digits, s.point) }
     }
   }
@@ -673,6 +674,134 @@ fn put_shown(out: Bytes, digits: Int, point: Int) -> Bytes {
     }
     put_int(o, w)
   }
+}
+
+// The 16 digits of `a` where they are read back as it, else its 17, for an
+// `a` above zero that no 15 digits are read back as; -1 for the digits
+// where this does not reach (`a` of 10^16 or more, or far below 1).
+//
+// With a's bits it is m * 2^q, so a * 10^j is m * 5^j * 2^(q + j): a whole
+// number of up to 108 bits (`high`, `low`) and a shift, with nothing
+// rounded. j is chosen so that it has 17 digits before its point. From it
+// come a's 17 digits, its 16, and how far ten times the 16 are from it,
+// which is compared with half the step to the next Float (5^j, in the same
+// unit): within it, the 16 digits are read back as `a`.
+fn long_digits(a: Float) -> Settled {
+  let none = Settled { digits: -1, point: 0 }
+  let bits = a.raw_bits()
+  let exp = bits.shift_right_unsigned(52).bit_and(2047)
+  if exp < 1 || exp > 2046 {
+    return none
+  }
+  let m = bits.bit_and(4503599627370495).bit_or(4503599627370496)
+  let q = exp - 1075
+  // The place of the first digit, from a guess that may be one off.
+  var e = (q + 52) * 30103 / 100000 - (if q + 52 < 0 { 1 } else { 0 })
+  var high = 0
+  var low = 0
+  var whole = 0
+  var five = 1
+  var shift = 0
+  var tries = 0
+  var found = false
+  while !found && tries < 4 {
+    tries += 1
+    let j = 16 - e
+    shift = -(q + j)
+    if j < 0 || j > 23 || shift < 1 || shift > 60 {
+      return none
+    }
+    five = five_to(j)
+    // m * five, both below 2^55, by their 32-bit halves.
+    let a1 = m.shift_right_unsigned(32)
+    let a0 = m.bit_and(4294967295)
+    let b1 = five.shift_right_unsigned(32)
+    let b0 = five.bit_and(4294967295)
+    high = a1 * b1 + (a1 * b0 + a0 * b1 + a0.wrapping_mul(b0).shift_right_unsigned(32)).shift_right_unsigned(32)
+    low = m.wrapping_mul(five)
+    if high.shift_right_unsigned(shift) != 0 {
+      e += 1
+    } else {
+      whole = high.shift_left(64 - shift).bit_or(low.shift_right_unsigned(shift))
+      if whole < 0 || whole >= 100000000000000000 {
+        e += 1
+      } else if whole < 10000000000000000 {
+        e -= 1
+      } else {
+        found = true
+      }
+    }
+  }
+  if !found || shift < 1 || shift > 60 {
+    return none
+  }
+  // What is after the point, in units of 2^-shift.
+  let rest = low.bit_and(1.shift_left(shift) - 1)
+  let half = 1.shift_left(shift - 1)
+  // 16 digits: a tenth of `whole` and what is after it, rounded, ties to
+  // even.
+  let last = whole % 10
+  var short = whole / 10
+  if last > 5 || (last == 5 && (rest > 0 || short % 2 == 1)) {
+    short += 1
+  }
+  // Ten times them and twice a, both in units of 2^-(shift + 1), where half
+  // the step to the next Float is `five`.
+  let c = short * 10
+  let c_high = c.shift_right_unsigned(63 - shift)
+  let c_low = c.shift_left(shift + 1)
+  let p_high = high.shift_left(1).bit_or(low.shift_right_unsigned(63))
+  let p_low = low.shift_left(1)
+  let below = c_high < p_high || (c_high == p_high && less_unsigned(c_low, p_low))
+  let far_high = if below { p_high - c_high - (if less_unsigned(p_low, c_low) { 1 } else { 0 }) } else { c_high - p_high - (if less_unsigned(c_low, p_low) { 1 } else { 0 }) }
+  let far = if below { p_low.wrapping_sub(c_low) } else { c_low.wrapping_sub(p_low) }
+  // Below a power of two the Floats are half as far apart. A text at the
+  // middle of two Floats is read as the even one.
+  let even = m % 2 == 0
+  let near = if far_high != 0 || far < 0 {
+    false
+  } else if below && m == 4503599627370496 {
+    far < 4611686018427387904 && (far * 2 < five || (far * 2 == five && even))
+  } else {
+    far < five || (far == five && even)
+  }
+  if near {
+    return Settled { digits: short, point: e + 1 + (if short >= 10000000000000000 { 1 } else { 0 }) }
+  }
+  // 17 digits: `whole` rounded, ties to even.
+  let long = if rest > half || (rest == half && whole % 2 == 1) { whole + 1 } else { whole }
+  Settled { digits: long, point: e + 1 + (if long >= 100000000000000000 { 1 } else { 0 }) }
+}
+
+// True if `a` is below `b`, both read as unsigned.
+fn less_unsigned(a: Int, b: Int) -> Bool = a.bit_xor(1.shift_left(63)) < b.bit_xor(1.shift_left(63))
+
+// 5^n, for n up to 23.
+fn five_to(n: Int) -> Int = match n {
+  1 => 5
+  2 => 25
+  3 => 125
+  4 => 625
+  5 => 3125
+  6 => 15625
+  7 => 78125
+  8 => 390625
+  9 => 1953125
+  10 => 9765625
+  11 => 48828125
+  12 => 244140625
+  13 => 1220703125
+  14 => 6103515625
+  15 => 30517578125
+  16 => 152587890625
+  17 => 762939453125
+  18 => 3814697265625
+  19 => 19073486328125
+  20 => 95367431640625
+  21 => 476837158203125
+  22 => 2384185791015625
+  23 => 11920928955078125
+  _ => 1
 }
 
 // `a * 10^(14 - e)` as a whole number, rounded (twice, so it may be one off).

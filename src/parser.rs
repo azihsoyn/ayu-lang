@@ -53,13 +53,14 @@ pub const RESERVED: [&str; 9] = [
 /// `as` in an import, `derives` after a type, `pick` and `omit` in a type
 /// made from another, `self` as a method's receiver. A test holds the list
 /// to the words the parser compares names with.
-pub const CONTEXTUAL: [&str; 17] = [
+pub const CONTEXTUAL: [&str; 18] = [
     "as",
     "case",
     "cost",
     "derives",
     "each",
     "experimental",
+    "given",
     "key",
     "linear",
     "measure",
@@ -384,6 +385,7 @@ fn invariant_fn(s: &StructDecl) -> Option<Item> {
             ty: f.ty.clone(),
             span: f.span,
             labelled: false,
+            given: false,
         })
         .collect();
     let contracts = s
@@ -2000,6 +2002,7 @@ impl Parser<'_> {
                     ty,
                     span: pspan,
                     labelled: false,
+                    given: false,
                 });
                 if !self.eat(&Tok::Comma) {
                     break;
@@ -2151,6 +2154,7 @@ impl Parser<'_> {
                             ty,
                             span: pspan,
                             labelled: false,
+                            given: false,
                         })
                     } else {
                         None
@@ -2166,6 +2170,7 @@ impl Parser<'_> {
                                 ty,
                                 span: pspan,
                                 labelled: false,
+                                given: false,
                             });
                             if !self.eat(&Tok::Comma) {
                                 break;
@@ -2616,6 +2621,7 @@ impl Parser<'_> {
                     ty: st.clone(),
                     span: pspan,
                     labelled: false,
+                    given: false,
                 });
                 if !self.more(&Tok::RParen)? {
                     break;
@@ -2648,6 +2654,18 @@ impl Parser<'_> {
                     "a labelled parameter is a name, its label; take the value apart in the body",
                 ));
             }
+            // `given lang: Lang`, of a part's `view`.
+            let given = matches!((self.peek(), self.peek_at(1)),
+                (Tok::Lower(w), Tok::Lower(_)) if w == "given");
+            if given {
+                let at = self.bump().span;
+                if self_ty.is_none() || in_trait || name != "view" || params.is_empty() {
+                    return Err(CompileError::new(
+                        at,
+                        "`given` is for a parameter of a part's `view`, as in `fn view(self, given lang: Lang) -> html.Html[...]`: what draws the part gives it",
+                    ));
+                }
+            }
             let (pname, pspan) = if self.at_param_pattern() {
                 self.param_pattern(params.len(), &mut patterns)?
             } else {
@@ -2665,6 +2683,14 @@ impl Parser<'_> {
                 Some(st) if !in_trait => ty.replace_self(st),
                 _ => ty,
             };
+            if given && gives_markup(&ty) {
+                return Err(CompileError::new(
+                    ty.span(),
+                    format!(
+                        "`{pname}` is markup, which is given to one part: write it in the part's tag, without `given`"
+                    ),
+                ));
+            }
             if self.peek() == &Tok::Where {
                 let span = self.bump().span;
                 let c = self.contract(ContractKind::Requires, span, Some(params.len() + 1))?;
@@ -2675,6 +2701,7 @@ impl Parser<'_> {
                 ty,
                 span: pspan,
                 labelled,
+                given,
             });
             if !self.more(&Tok::RParen)? {
                 break;
@@ -4182,6 +4209,9 @@ impl Parser<'_> {
             unreachable!("markup_element at a tag");
         };
         let html = self.html_path(span)?;
+        if tag == crate::given::TAG {
+            return self.markup_give(&html, span);
+        }
         if lexer::is_component(&tag) {
             return self.markup_component(&tag, span);
         }
@@ -4344,6 +4374,73 @@ impl Parser<'_> {
         }
         args.insert(0, mk(ExprKind::List(shown)));
         Ok(mk(ExprKind::Call(format!("<{name}"), args)))
+    }
+
+    /// `<ayu:give lang=${lang}>...</ayu:give>`, after its tag: as
+    /// `?give([parts], lang: ...)`, which `crate::tags` takes away.
+    fn markup_give(&mut self, html: &str, span: Span) -> PResult<Expr> {
+        let tag = crate::given::TAG;
+        let mk = |kind| Expr { kind, span };
+        let mut args: Vec<Expr> = Vec::new();
+        loop {
+            let at = self.span();
+            match self.bump().tok {
+                Tok::SelfClose => {
+                    return Err(CompileError::new(
+                        at,
+                        format!(
+                            "<{tag}> gives to the parts between its tags: <{tag} lang=${{...}}>...</{tag}>"
+                        ),
+                    ));
+                }
+                Tok::TagEnd => break,
+                Tok::AttrName(name) => {
+                    if args
+                        .iter()
+                        .any(|a| matches!(&a.kind, ExprKind::Labelled(n, _) if *n == name))
+                    {
+                        return Err(CompileError::new(
+                            at,
+                            format!("<{tag}> gives '{name}' twice"),
+                        ));
+                    }
+                    if !self.eat(&Tok::Assign) {
+                        return Err(CompileError::new(
+                            at,
+                            format!("{name} takes a value: {name}=${{...}}"),
+                        ));
+                    }
+                    let value = if self.eat(&Tok::HoleOpen) {
+                        self.markup_hole()?
+                    } else {
+                        self.primary()?
+                    };
+                    args.push(Expr {
+                        kind: ExprKind::Labelled(name, Box::new(value)),
+                        span: at,
+                    });
+                }
+                Tok::HoleOpen => {
+                    return Err(CompileError::new(
+                        at,
+                        format!("<{tag}> gives each value by a name: <{tag} lang=${{...}}>"),
+                    ));
+                }
+                _ => return Err(CompileError::new(at, format!("<{tag}> is not closed"))),
+            }
+        }
+        if args.is_empty() {
+            return Err(CompileError::new(
+                span,
+                format!("<{tag}> gives nothing: name what it gives, <{tag} lang=${{...}}>"),
+            ));
+        }
+        let parts = self.markup_parts(html)?;
+        if !matches!(self.bump().tok, Tok::MarkupClose(_)) {
+            return Err(CompileError::new(span, format!("<{tag}> is not closed")));
+        }
+        args.insert(0, mk(ExprKind::List(parts)));
+        Ok(mk(ExprKind::Call(crate::given::GIVE.to_string(), args)))
     }
 
     /// `expr }`, after a hole's `${`.
@@ -4752,6 +4849,16 @@ impl Parser<'_> {
             span,
             kind: ExprKind::Match(Box::new(value), arms),
         })
+    }
+}
+
+/// Whether a value of the type `t` is markup, several, or a function that
+/// gives some.
+fn gives_markup(t: &TypeExpr) -> bool {
+    match t {
+        TypeExpr::Named(n, args, _) => n == "std/html.Html" || args.iter().any(gives_markup),
+        TypeExpr::Fn { ret: Some(r), .. } => gives_markup(r),
+        _ => false,
     }
 }
 

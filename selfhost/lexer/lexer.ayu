@@ -969,7 +969,8 @@ fn tag_name_len(b: Bytes, i: Int) -> Int {
   }
 }
 
-// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`).
+// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`), or gives
+// to those inside it (`<ayu:give>`): its attributes are Ayu's names.
 pub fn is_component(tag: String) -> Bool {
   let b = tag.to_bytes()
   var from = 0
@@ -980,7 +981,7 @@ pub fn is_component(tag: String) -> Bool {
     }
     k += 1
   }
-  is_upper(at(b, from))
+  is_upper(at(b, from)) || tag == "ayu:give"
 }
 
 fn has_upper(s: String) -> Bool {
@@ -1013,7 +1014,16 @@ fn open_element(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   let col = m0.col
   let start = m0.i
   var m = advance(b, m0, 1)
-  let name = src.substring(m.i, m.i + tag_name_len(b, m.i))
+  var n = tag_name_len(b, m.i)
+  if starts(b, m.i, "ayu:") {
+    while is_alnum(at(b, m.i + n)) || at(b, m.i + n) == code(':') || at(b, m.i + n) == code('-') {
+      n += 1
+    }
+  }
+  let name = src.substring(m.i, m.i + n)
+  if name.starts_with("ayu:") && name != "ayu:give" {
+    return fail(m.line, m.col, "<${name}>: Ayu has no tag of this name; its own is <ayu:give>")
+  }
   let svg = svg_name(svg_tags(), name).unwrap_or("")
   if svg != "" && svg != name {
     return fail(m.line, m.col, "<${name}>: SVG writes it <${svg}>")
@@ -1276,7 +1286,7 @@ fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
   if starts(b, m.i, "</") {
     var n = 0
     // (`</card.Card>`, a component of a package.)
-    while is_alnum(at(b, m.i + 2 + n)) || at(b, m.i + 2 + n) == code('-') || at(b, m.i + 2 + n) == code('.') || at(b, m.i + 2 + n) == code('_') {
+    while is_alnum(at(b, m.i + 2 + n)) || at(b, m.i + 2 + n) == code('-') || at(b, m.i + 2 + n) == code('.') || at(b, m.i + 2 + n) == code('_') || at(b, m.i + 2 + n) == code(':') {
       n += 1
     }
     let name = src.substring(m.i + 2, m.i + 2 + n)

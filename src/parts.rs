@@ -2865,6 +2865,7 @@ fn beside(f: &FnDecl, pages: &Pages, kept: Option<&Kept>, drops: bool) -> Res<Ve
         ty,
         span,
         labelled: false,
+        given: false,
     };
     let text = || named("String", span);
     let place = g.given_place(0, span);

@@ -112,3 +112,35 @@ fn a_shared_node_keeps_its_kind() {
     let (printed, _) = run("shared", &format!("{main}{SHARED}"));
     assert_eq!(printed, "94 94 0 94 5 5");
 }
+
+/// A field that is no reference-counted value (an `Int`, a `Bool`) is copied
+/// out of the struct and never moved, so nothing is put back in it. The
+/// compiler once stopped here ("a value put back is the match's own").
+#[test]
+fn a_match_on_an_int_field_may_give_the_struct_back() {
+    let (printed, _) = run(
+        "int",
+        r#"struct E { id: Int, n: Int, on: Bool, name: String }
+
+fn same(e: E) -> E = e
+
+fn up(e: E) -> E = match e.n {
+  0 => E { id: e.id, n: 1, on: e.on, name: e.name }
+  _ => same(e)
+}
+
+fn turn(e: E) -> E = match e.on {
+  true => E { id: e.id, n: e.n, on: false, name: e.name }
+  false => same(e)
+}
+
+fn said(e: E) -> String = "${e.id} ${e.n} ${e.on} ${e.name}"
+
+pub fn main() with Stdio {
+  let kept = E { id: 1, n: 0, on: true, name: "a" }
+  print("${said(turn(up(kept)))}, ${said(kept)}, ${said(turn(up(E { id: 2, n: 7, on: false, name: "b" })))}")
+}
+"#,
+    );
+    assert_eq!(printed, "1 1 false a, 1 0 true a, 2 7 false b");
+}

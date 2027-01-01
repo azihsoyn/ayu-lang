@@ -47,7 +47,7 @@ fn with_field_type(item: Item, fields: List[Field]) -> Item = match item {
         Some(field) => {
           let params = f.params.enumerate().map(fn(ip: (Int, Param)) -> Param {
             let (i, p) = ip
-            if i == 1 { Param { name: p.name, ty: field.ty, span: p.span, labelled: p.labelled } } else { p }
+            if i == 1 { Param { name: p.name, ty: field.ty, span: p.span, labelled: p.labelled, given: p.given } } else { p }
           })
           // Only `x.with(field: ...)` calls it by this name.
           let own = Owner {
@@ -2008,7 +2008,7 @@ fn with_expr_types(item: Item, fields: List[Field], at: Span) -> Item = match it
   FnItem(f) => {
     let params = f.params.zip(fields).map(fn(pf: (Param, Field)) -> Param {
       let (p, field) = pf
-      Param { name: p.name, ty: TNamed("std/db.Expr", [field.ty].to_list(), at), span: p.span, labelled: p.labelled }
+      Param { name: p.name, ty: TNamed("std/db.Expr", [field.ty].to_list(), at), span: p.span, labelled: p.labelled, given: p.given }
     })
     FnItem(FnDecl {
       name: f.name, generics: f.generics, bounds: f.bounds, owner: f.owner, effect_params: f.effect_params,

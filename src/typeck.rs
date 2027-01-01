@@ -4647,7 +4647,9 @@ fn written(
             if i == 0 && method.is_some() {
                 "self".to_string()
             } else {
-                format!("{}: {}", p.name, show(types, adts, &d.generics, *t))
+                let given = if p.given { "given " } else { "" };
+                let name = crate::given::name_of(p);
+                format!("{given}{name}: {}", show(types, adts, &d.generics, *t))
             }
         })
         .collect();
@@ -5774,6 +5776,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<std::borrow::Cow<'e, [Expr]>, CompileError> {
         let decl = self.g.sigs[fi].decl;
+        // (A page drawn by hand, which does not write what it is given for
+        // the parts inside it.)
+        let names = |start: &str, end: &str| {
+            let given = decl.params.iter().filter(|p| crate::given::is_carried(p));
+            let given = given.map(|p| format!("{start}{}{end}", crate::given::name_of(p)));
+            given.collect::<Vec<_>>()
+        };
+        let given = names("`", "`");
+        if !given.is_empty() && args.len() + skip < decl.params.len() {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "a part inside this one needs {}: show it by its tag, in `<ayu:give {}>`",
+                    given.join(" and "),
+                    names("", "=${...}").join(" ")
+                ),
+            ));
+        }
         if !decl.params.iter().any(|p| p.labelled) && !args.iter().any(|a| label_of(a).is_some()) {
             return Ok(std::borrow::Cow::Borrowed(args));
         }

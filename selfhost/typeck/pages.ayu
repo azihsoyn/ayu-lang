@@ -322,7 +322,7 @@ fn slotted(fns: Array[parser.FnDecl], places: Array[ContentAt]) -> Array[parser.
             _ => x,
           }
         })
-        parser.Param { name: p.name, ty: parser.TFn(Nil, Some(page), Nil, p.span), span: p.span, labelled: p.labelled }
+        parser.Param { name: p.name, ty: parser.TFn(Nil, Some(page), Nil, p.span), span: p.span, labelled: p.labelled, given: p.given }
       },
       _ => p,
     }
@@ -645,7 +645,7 @@ fn view_page(ty: String, name: String, s: parser.Span) -> parser.Item {
     _ => return parser.FnItem(fn_named_nothing()),
   }
   let of = parser.TNamed(ty, Nil, s)
-  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: of, span: p.span, labelled: p.labelled } })
+  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: of, span: p.span, labelled: p.labelled, given: p.given } })
   parser.FnItem(parser.FnDecl {
     name: f.name,
     generics: f.generics,

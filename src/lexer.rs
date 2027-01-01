@@ -434,11 +434,14 @@ impl At<'_> {
     }
 }
 
-/// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`).
+/// Whether a tag names a part's type (`<Counter />`, `<ui.Counter />`), or
+/// gives to those inside it (`<ayu:give>`): its attributes are Ayu's names.
 pub fn is_component(tag: &str) -> bool {
-    tag.rsplit('.')
+    let named = tag
+        .rsplit('.')
         .next()
-        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()))
+        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_uppercase()));
+    named || tag == crate::given::TAG
 }
 
 /// `<name` at `at`: pushes the element's start and enters its tag.
@@ -451,6 +454,18 @@ fn open_element(
     let (span, start) = (at.span(), at.i);
     at.advance(1);
     let name = at.tag_name().unwrap_or_default().to_string();
+    let own = at.rest().starts_with(b"ayu:").then(|| {
+        let rest = &at.src[at.i..];
+        let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '-'));
+        rest[..end.unwrap_or(rest.len())].to_string()
+    });
+    let name = own.unwrap_or(name);
+    if name.starts_with("ayu:") && name != crate::given::TAG {
+        return Err(at.error(format!(
+            "<{name}>: Ayu has no tag of this name; its own is <{}>",
+            crate::given::TAG
+        )));
+    }
     if let Some(svg) = svg_name(SVG_TAGS, &name) {
         if svg != name {
             return Err(at.error(format!("<{name}>: SVG writes it <{svg}>")));
@@ -705,7 +720,7 @@ fn markup_content(
             let after = &at.src[at.i + 2..];
             let n = after
                 // (`</card.Card>`, a component of a package.)
-                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')))
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':')))
                 .unwrap_or(after.len());
             let name = after[..n].to_string();
             let tail = &after[n..];

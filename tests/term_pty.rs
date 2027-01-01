@@ -127,7 +127,7 @@ pub fn main() with Stdio, Spawn {
         .unwrap();
     assert!(status.success(), "{status}: {why}");
     until("the last line", &mut || {
-        text().contains("ended with Ok(@#)")
+        text().contains(r##"ended with Ok("@#")"##)
     });
     // The main screen and the cursor are back before it.
     let text = text();

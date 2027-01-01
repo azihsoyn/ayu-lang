@@ -1,0 +1,103 @@
+// NBody of Are We Fast Yet: the sun and four planets, 250,000 steps.
+//
+// The Computer Language Benchmarks Game, http://shootout.alioth.debian.org/
+// contributed by Mark C. Lewis, modified slightly by Chad Whipkey. Based on
+// nbody.java, ported to SOM and then to JavaScript by Stefan Marr.
+struct Body {
+  x: Float,
+  y: Float,
+  z: Float,
+  vx: Float,
+  vy: Float,
+  vz: Float,
+  mass: Float,
+}
+
+const pi: Float = 3.141592653589793
+const days_per_year: Float = 365.24
+
+fn solar_mass() -> Float = 4.0 * pi * pi
+
+fn body(x: Float, y: Float, z: Float, vx: Float, vy: Float, vz: Float, mass: Float) -> Body = Body {
+  x: x,
+  y: y,
+  z: z,
+  vx: vx * days_per_year,
+  vy: vy * days_per_year,
+  vz: vz * days_per_year,
+  mass: mass * solar_mass(),
+}
+
+fn system() -> Array[Body] {
+  var bodies = [
+    body(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+    body(4.8414314424647209, -1.16032004402742839, -0.103622044471123109, 0.00166007664274403694, 0.00769901118419740425, -0.0000690460016972063023, 0.000954791938424326609)
+    body(8.34336671824457987, 4.12479856412430479, -0.403523417114321381, -0.00276742510726862411, 0.00499852801234917238, 0.0000230417297573763929, 0.000285885980666130812)
+    body(12.894369562139131, -15.1111514016986312, -0.223307578892655734, 0.00296460137564761618, 0.0023784717395948095, -0.0000296589568540237556, 0.0000436624404335156298)
+    body(15.3796971148509165, -25.9193146099879641, 0.179258772950371181, 0.00268067772490389322, 0.00162824170038242295, -0.000095159225451971587, 0.0000515138902046611451)
+  ]
+  var px = 0.0
+  var py = 0.0
+  var pz = 0.0
+  for b in bodies {
+    px += b.vx * b.mass
+    py += b.vy * b.mass
+    pz += b.vz * b.mass
+  }
+  bodies[0].vx = -(px / solar_mass())
+  bodies[0].vy = -(py / solar_mass())
+  bodies[0].vz = -(pz / solar_mass())
+  bodies
+}
+
+fn advance(from: Array[Body], dt: Float) -> Array[Body] {
+  var bodies = from
+  for i in 0..bodies.len() {
+    for j in i + 1..bodies.len() {
+      let dx = bodies[i].x - bodies[j].x
+      let dy = bodies[i].y - bodies[j].y
+      let dz = bodies[i].z - bodies[j].z
+      let squared = dx * dx + dy * dy + dz * dz
+      let mag = dt / (squared * squared.sqrt())
+      let mi = bodies[i].mass
+      let mj = bodies[j].mass
+      bodies[i].vx -= dx * mj * mag
+      bodies[i].vy -= dy * mj * mag
+      bodies[i].vz -= dz * mj * mag
+      bodies[j].vx += dx * mi * mag
+      bodies[j].vy += dy * mi * mag
+      bodies[j].vz += dz * mi * mag
+    }
+  }
+  for i in 0..bodies.len() {
+    bodies[i].x += dt * bodies[i].vx
+    bodies[i].y += dt * bodies[i].vy
+    bodies[i].z += dt * bodies[i].vz
+  }
+  bodies
+}
+
+fn energy(bodies: Array[Body]) -> Float {
+  var e = 0.0
+  for i in 0..bodies.len() {
+    let a = bodies[i]
+    e += 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz)
+    for j in i + 1..bodies.len() {
+      let b = bodies[j]
+      let dx = a.x - b.x
+      let dy = a.y - b.y
+      let dz = a.z - b.z
+      e -= a.mass * b.mass / (dx * dx + dy * dy + dz * dz).sqrt()
+    }
+  }
+  e
+}
+
+// 0 if the energy is the one that the original checks for, to the last bit.
+pub fn main() -> Int {
+  var bodies = system()
+  for _ in 0..250000 {
+    bodies = advance(bodies, 0.01)
+  }
+  if energy(bodies) == -0.1690859889909308 { 0 } else { 1 }
+}

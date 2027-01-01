@@ -1,0 +1,54 @@
+// Storage of Are We Fast Yet: a tree of arrays, built 1,000 times.
+//
+// This code is derived from the SOM benchmarks.
+// Copyright (c) 2015-2016 Stefan Marr (LICENSE.txt beside these programs).
+struct Random {
+  seed: Int,
+}
+
+fn next(r: Random) -> Random = Random { seed: (r.seed * 1309 + 13849).bit_and(65535) }
+
+// A place of an array: nothing, or an array.
+enum Slot {
+  Empty
+  Slots(Array[Slot])
+}
+
+struct Built {
+  random: Random,
+  count: Int,
+  leaf_sum: Int,
+  tree: Array[Slot],
+}
+
+fn build(depth: Int, from: Random, count: Int, leaf_sum: Int) -> Built {
+  if depth == 1 {
+    let random = next(from)
+    let leaf = Array.filled(random.seed % 10 + 1, Empty)
+    return Built { random: random, count: count + 1, leaf_sum: leaf_sum + leaf.len(), tree: leaf }
+  }
+  var random = from
+  var n = count + 1
+  var sum = leaf_sum
+  var tree = Array.filled(4, Empty)
+  for i in 0..4 {
+    let Built { random: after, count: more, leaf_sum: total, tree: child } = build(depth - 1, random, n, sum)
+    random = after
+    n = more
+    sum = total
+    tree[i] = Slots(child)
+  }
+  Built { random: random, count: n, leaf_sum: sum, tree: tree }
+}
+
+// 0 if each round has the sum and the count that the original checks for.
+pub fn main() -> Int {
+  var wrong = 0
+  for _ in 0..1000 {
+    let b = build(7, Random { seed: 74755 }, 0, 0)
+    if b.leaf_sum != 22420 || b.count != 5461 || b.tree.len() != 4 {
+      wrong = 1
+    }
+  }
+  wrong
+}

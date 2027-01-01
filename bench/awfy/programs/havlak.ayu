@@ -1,0 +1,442 @@
+// Havlak of Are We Fast Yet: the loops of a control flow graph, found 1,551
+// times (1,500 dummy rounds). Blocks, nodes and loops name each other by
+// their place in an array.
+//
+// Copyright 2011 Google Inc., under the Apache License 2.0. Ported to SOM and
+// to JavaScript by Stefan Marr (LICENSE.txt beside these programs).
+
+// ---- the collections that the original brings along
+
+enum Entry {
+  End
+  Entry(Int, Int, Int, Entry)
+}
+
+struct Dict {
+  buckets: Array[Entry],
+  size: Int,
+}
+
+fn dict() -> Dict = Dict { buckets: Array.filled(16, End), size: 0 }
+
+fn hash(key: Int) -> Int = key.bit_xor(key.shift_right(16))
+
+fn find(from: Entry, h: Int, key: Int) -> Int {
+  var at = from
+  while true {
+    match at {
+      End => return -1,
+      Entry(h2, k, v, next) => {
+        if h2 == h && k == key {
+          return v
+        }
+        at = next
+      },
+    }
+  }
+  -1
+}
+
+fn value_of(d: Dict, key: Int) -> Int {
+  let h = hash(key)
+  find(d.buckets[h.bit_and(d.buckets.len() - 1)], h, key)
+}
+
+// The chain with the value of `key`, and whether it is new.
+fn put_in(chain: Entry, h: Int, key: Int, value: Int) -> (Entry, Bool) = match chain {
+  End => (Entry(h, key, value, End), true),
+  Entry(h2, k, v, next) => if h2 == h && k == key {
+    (Entry(h2, k, value, next), false)
+  } else {
+    let (rest, added) = put_in(next, h, key, value)
+    (Entry(h2, k, v, rest), added)
+  },
+}
+
+fn put(to: Dict, key: Int, value: Int) -> Dict {
+  var d = to
+  let h = hash(key)
+  let i = h.bit_and(d.buckets.len() - 1)
+  let (chain, added) = put_in(d.buckets[i], h, key, value)
+  d.buckets[i] = chain
+  if added {
+    d.size += 1
+  }
+  if d.size > d.buckets.len() { resized(d) } else { d }
+}
+
+// Twice the buckets: each chain is split in two, in its order.
+fn resized(d: Dict) -> Dict {
+  let old = d.buckets.len()
+  var buckets = Array.filled(old * 2, End)
+  for i in 0..old {
+    let (low, high) = split(d.buckets[i], old)
+    buckets[i] = low
+    buckets[i + old] = high
+  }
+  Dict { buckets: buckets, size: d.size }
+}
+
+fn split(chain: Entry, bit: Int) -> (Entry, Entry) = match chain {
+  End => (End, End),
+  Entry(h, k, v, next) => {
+    let (low, high) = split(next, bit)
+    if h.bit_and(bit) == 0 { (Entry(h, k, v, low), high) } else { (low, Entry(h, k, v, high)) }
+  },
+}
+
+// An array as a set: each once.
+fn with_one(xs: Array[Int], x: Int) -> Array[Int] = if xs.contains(x) { xs } else { xs.push(x) }
+
+// ---- the graph
+
+struct Block {
+  ins: Array[Int],
+  outs: Array[Int],
+}
+
+struct Graph {
+  blocks: Array[Block],
+  edges: Array[(Int, Int)],
+}
+
+fn with_node(to: Graph, name: Int) -> Graph {
+  var g = to
+  while g.blocks.len() <= name {
+    g.blocks = g.blocks.push(Block { ins: [], outs: [] })
+  }
+  g
+}
+
+fn connect(to: Graph, from: Int, target: Int) -> Graph {
+  var g = with_node(with_node(to, from), target)
+  g.blocks[from].outs = g.blocks[from].outs.push(target)
+  g.blocks[target].ins = g.blocks[target].ins.push(from)
+  g.edges = g.edges.push((from, target))
+  g
+}
+
+fn diamond(to: Graph, start: Int) -> (Graph, Int) =
+  (connect(connect(connect(connect(to, start, start + 1), start, start + 2), start + 1, start + 3), start + 2, start + 3), start + 3)
+
+fn straight(to: Graph, start: Int, n: Int) -> (Graph, Int) {
+  var g = to
+  for i in 0..n {
+    g = connect(g, start + i, start + i + 1)
+  }
+  (g, start + n)
+}
+
+// A loop with two diamonds in it.
+fn base_loop(to: Graph, from: Int) -> (Graph, Int) {
+  let (g1, header) = straight(to, from, 1)
+  let (g2, diamond1) = diamond(g1, header)
+  let (g3, d11) = straight(g2, diamond1, 1)
+  let (g4, diamond2) = diamond(g3, d11)
+  let (g5, footer) = straight(g4, diamond2, 1)
+  let g6 = connect(connect(connect(g5, diamond2, d11), diamond1, header), footer, from)
+  straight(g6, footer, 1)
+}
+
+fn simple_graph() -> Graph {
+  let (g, _) = base_loop(with_node(Graph { blocks: [], edges: [] }, 0), 0)
+  connect(with_node(g, 1), 0, 2)
+}
+
+fn full_graph(to: Graph, par: Int, ppar: Int, pppar: Int) -> Graph {
+  var g = to
+  var n = 2
+  for _ in 0..par {
+    g = connect(with_node(g, n + 1), 2, n + 1)
+    n += 1
+    for _ in 0..ppar {
+      let top = n
+      let (first, after) = straight(g, n, 1)
+      g = first
+      n = after
+      for _ in 0..pppar {
+        let (more, end) = base_loop(g, n)
+        g = more
+        n = end
+      }
+      let (last, bottom) = straight(g, n, 1)
+      g = connect(last, n, top)
+      n = bottom
+    }
+    g = connect(g, n, 1)
+  }
+  g
+}
+
+// ---- the loops
+
+struct Loop {
+  reducible: Bool,
+  // Another loop, or -1.
+  parent: Int,
+  root: Bool,
+  nesting: Int,
+  depth: Int,
+  header: Int,
+  blocks: Array[Int],
+  children: Array[Int],
+}
+
+fn a_loop(block: Int, reducible: Bool) -> Loop = Loop {
+  reducible: reducible,
+  parent: -1,
+  root: false,
+  nesting: 0,
+  depth: 0,
+  header: block,
+  blocks: if block >= 0 { [block] } else { [] },
+  children: [],
+}
+
+fn no_loops() -> Array[Loop] {
+  var root = a_loop(-1, true)
+  root.root = true
+  [root]
+}
+
+fn with_parent(to: Array[Loop], child: Int, parent: Int) -> Array[Loop] {
+  var loops = to
+  loops[child].parent = parent
+  loops[parent].children = with_one(loops[parent].children, child)
+  loops
+}
+
+fn levels(of: Array[Loop]) -> Array[Loop] {
+  var loops = of
+  for i in 0..loops.len() {
+    if !loops[i].root && loops[i].parent < 0 {
+      loops = with_parent(loops, i, 0)
+    }
+  }
+  levels_from(loops, 0, 0)
+}
+
+fn levels_from(of: Array[Loop], at: Int, depth: Int) -> Array[Loop] {
+  var loops = of
+  loops[at].depth = depth
+  for child in loops[at].children {
+    loops = levels_from(loops, child, depth + 1)
+    let level = loops[at].nesting.max(1 + loops[child].nesting)
+    loops[at].nesting = level
+    if level == 0 {
+      loops[at].root = true
+    }
+  }
+  loops
+}
+
+// ---- Havlak's algorithm
+
+struct Node {
+  parent: Int,
+  // A block, or -1 for one that is dead.
+  block: Int,
+  dfs: Int,
+  // A loop, or -1.
+  loop_of: Int,
+}
+
+enum Kind {
+  NonHeader
+  Reducible
+  SelfLoop
+  Irreducible
+  Dead
+}
+
+const unvisited: Int = 2147483647
+const max_non_back: Int = 32768
+
+struct Finder {
+  non_back: Array[Array[Int]],
+  back: Array[Array[Int]],
+  number: Dict,
+  header: Array[Int],
+  kind: Array[Kind],
+  last: Array[Int],
+  nodes: Array[Node],
+}
+
+fn finder(size: Int) -> Finder {
+  var non_back: Array[Array[Int]] = []
+  var back: Array[Array[Int]] = []
+  var nodes: Array[Node] = []
+  for _ in 0..size {
+    non_back = non_back.push([])
+    back = back.push([])
+    nodes = nodes.push(Node { parent: -1, block: -1, dfs: 0, loop_of: -1 })
+  }
+  Finder {
+    non_back: non_back,
+    back: back,
+    number: dict(),
+    header: Array.filled(size, 0),
+    kind: Array.filled(size, NonHeader),
+    last: Array.filled(size, 0),
+    nodes: nodes,
+  }
+}
+
+fn is_ancestor(f: Finder, w: Int, v: Int) -> Bool = w <= v && v <= f.last[w]
+
+// Numbers what is reached from `block`, the first as `current`.
+fn search(to: Finder, g: Graph, block: Int, current: Int) -> (Finder, Int) {
+  var f = to
+  f.nodes[current] = Node { parent: current, block: block, dfs: current, loop_of: -1 }
+  f.number = put(f.number, block, current)
+  var last = current
+  for target in g.blocks[block].outs {
+    if value_of(f.number, target) == unvisited {
+      let (after, end) = search(f, g, target, last + 1)
+      f = after
+      last = end
+    }
+  }
+  f.last[current] = last
+  (f, last)
+}
+
+// The edges into each node: from a descendant of its, or from another.
+fn identify(to: Finder, g: Graph) -> Finder {
+  var f = to
+  for w in 0..g.blocks.len() {
+    f.header[w] = 0
+    f.kind[w] = NonHeader
+    let block = f.nodes[w].block
+    if block < 0 {
+      f.kind[w] = Dead
+    } else {
+      for from in g.blocks[block].ins {
+        let v = value_of(f.number, from)
+        if v != unvisited {
+          if is_ancestor(f, w, v) {
+            f.back[w] = f.back[w].push(v)
+          } else {
+            f.non_back[w] = with_one(f.non_back[w], v)
+          }
+        }
+      }
+    }
+  }
+  f
+}
+
+// The node that stands for the set of `at`, the way to it made shorter.
+fn find_set(to: Finder, at: Int) -> (Finder, Int) {
+  var f = to
+  var passed: Array[Int] = []
+  var node = at
+  while node != f.nodes[node].parent {
+    let parent = f.nodes[node].parent
+    if parent != f.nodes[parent].parent {
+      passed = passed.push(node)
+    }
+    node = parent
+  }
+  let first = f.nodes[at].parent
+  for p in passed {
+    f.nodes[p].parent = first
+  }
+  (f, node)
+}
+
+fn find_loops(g: Graph, into: Array[Loop]) -> Array[Loop] {
+  let size = g.blocks.len()
+  var loops = into
+  var f = finder(size)
+  for b in 0..size {
+    f.number = put(f.number, b, unvisited)
+  }
+  f = identify(search(f, g, 0, 0).0, g)
+  f.header[0] = 0
+  var w = size - 1
+  while w >= 0 {
+    let block = f.nodes[w].block
+    if block >= 0 {
+      var pool: Array[Int] = []
+      for v in f.back[w] {
+        if v != w {
+          let (after, found) = find_set(f, v)
+          f = after
+          pool = pool.push(found)
+        } else {
+          f.kind[w] = SelfLoop
+        }
+      }
+      var work: Array[Int] = []
+      for p in pool {
+        work = work.push(p)
+      }
+      if pool.len() != 0 {
+        f.kind[w] = Reducible
+      }
+      var taken = 0
+      while taken < work.len() {
+        let x = f.nodes[work[taken]].dfs
+        taken += 1
+        if f.non_back[x].len() > max_non_back {
+          return loops
+        }
+        for from in f.non_back[x] {
+          let (after, y) = find_set(f, from)
+          f = after
+          let number = f.nodes[y].dfs
+          if !is_ancestor(f, w, number) {
+            f.kind[w] = Irreducible
+            f.non_back[w] = with_one(f.non_back[w], number)
+          } else if number != w && !pool.contains(y) {
+            work = work.push(y)
+            pool = pool.push(y)
+          }
+        }
+      }
+      let alone = match f.kind[w] {
+        SelfLoop => true,
+        _ => false,
+      }
+      if pool.len() > 0 || alone {
+        let reducible = match f.kind[w] {
+          Irreducible => false,
+          _ => true,
+        }
+        let made = loops.len()
+        loops = loops.push(a_loop(block, reducible))
+        f.nodes[w].loop_of = made
+        for p in pool {
+          f.header[f.nodes[p].dfs] = w
+          f.nodes[p].parent = w
+          let inner = f.nodes[p].loop_of
+          if inner >= 0 {
+            loops = with_parent(loops, inner, made)
+          } else {
+            loops[made].blocks = with_one(loops[made].blocks, f.nodes[p].block)
+          }
+        }
+      }
+    }
+    w -= 1
+  }
+  loops
+}
+
+// 0 if the loops and the blocks are as many as the original checks for.
+pub fn main() -> Int {
+  var loops = no_loops()
+  let small = simple_graph()
+  for _ in 0..1500 {
+    loops = find_loops(small, loops)
+  }
+  let g = full_graph(small, 10, 10, 5)
+  loops = find_loops(g, loops)
+  var found = 0
+  for _ in 0..50 {
+    found += find_loops(g, no_loops()).len()
+  }
+  loops = levels(loops)
+  if loops.len() == 6102 && g.blocks.len() == 5213 && found > 0 { 0 } else { 1 }
+}

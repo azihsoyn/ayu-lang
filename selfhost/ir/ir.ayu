@@ -371,8 +371,25 @@ fn in_ways(first: Expr, ways: List[Expr], x: Int, ty: typeck.Ty) -> Bool = if re
   ways.any(fn(w: Expr) -> Bool { rebuilt_in(w, x, ty) })
 }
 
+// The structs that `rebuilt_in` finds in `stmt`, one for each way through it.
+pub fn all_rebuilt(stmt: Expr, x: Int, ty: typeck.Ty) -> List[Expr] = if !rebuilt_in(stmt, x, ty) {
+  Nil
+} else {
+  match stmt.kind {
+    EAlloc(_, None, xs) if stmt.ty == ty && xs.any(fn(f: Expr) -> Bool { mentions(f, x) }) => Cons(stmt, Nil),
+    EMatch(scrut, _, arms, _) if arms.all(fn(a: Arm) -> Bool { a.guard.is_none() }) => of_ways(scrut, arms.map(fn(a: Arm) -> Expr { a.body }), x, ty),
+    EIf(c, t, Some(f)) => of_ways(c, Cons(t, Cons(f, Nil)), x, ty),
+    _ => children(stmt, Nil, fn(now: List[Expr], c: Expr) -> List[Expr] { if now.is_empty() { all_rebuilt(c, x, ty) } else { now } }, false),
+  }
+}
+
+fn of_ways(first: Expr, ways: List[Expr], x: Int, ty: typeck.Ty) -> List[Expr] = match all_rebuilt(first, x, ty) {
+  Nil => ways.fold(Nil, fn(now: List[Expr], w: Expr) -> List[Expr] { all_rebuilt(w, x, ty).fold(now, fn(all: List[Expr], e: Expr) -> List[Expr] { all.append(e) }) }),
+  found => found,
+}
+
 // Whether `e` names the variable `x`.
-fn mentions(e: Expr, x: Int) -> Bool = has(e, fn(y: Expr) -> Bool {
+pub fn mentions(e: Expr, x: Int) -> Bool = has(e, fn(y: Expr) -> Bool {
   match y.kind {
     ELocal(i) => i == x,
     EMove(i) => i == x,

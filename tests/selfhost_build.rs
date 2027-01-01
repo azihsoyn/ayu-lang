@@ -346,6 +346,24 @@ fn measures_the_benches_with_ayu_bench() {
     assert!(out.contains("builds") && out.contains("walks"), "{out}");
 }
 
+/// A struct built of a variable's own fields takes its memory: a thousand
+/// steps make no more objects than the start does.
+#[test]
+fn makes_no_object_for_a_field_that_is_assigned() {
+    let main = "struct Scan {\n  text: Array[Int]\n  at: Int\n}\n\nfn step(s: Scan) -> Scan = Scan { text: s.text, at: s.at + s.text.at(0) }\n\nfn run(n: Int) -> Int {\n  var s = Scan { text: [1], at: 0 }\n  for i in 0..n {\n    s.at += i\n    s = step(s)\n  }\n  s.at\n}\n\npub fn main() -> Int = run(3)\n\nbench \"none\" {\n  measure { run(0) }\n}\n\nbench \"steps\" {\n  measure { run(1000) }\n}\n";
+    let p = Project::new("shells", MANIFEST, main);
+    let args = ["bench", "--selfhost", "main.ayu", "--json"];
+    let (ok, out, err) = p.ayu(&[&args[..], &["--time", "20", "--samples", "2"]].concat());
+    assert!(ok, "{err}");
+    let objects: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.split("\"objects\":").nth(1))
+        .filter_map(|l| l.split([',', '}']).next())
+        .collect();
+    assert_eq!(objects.len(), 2, "{out}");
+    assert_eq!(objects[0], objects[1], "{out}");
+}
+
 const VERIFIED: &str = r#"// The same check twice in a function: the verifier proves one of them, which
 // is first in one function and last in the other.
 fn first(a: Int, b: Int) -> Int

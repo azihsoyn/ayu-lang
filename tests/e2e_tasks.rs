@@ -1320,7 +1320,13 @@ pub fn stress(rounds: Int) -> Int with Spawn {
     let (small, _) = pages(5);
     let (large, _) = pages(300);
     assert_eq!((small, large), (5 * one, 300 * one));
-    levels_off("shared arrays", |n| pages(n).1, 300, 30_000, 2);
+    // A task ends a moment after it says it has, so a task that starts then
+    // takes a new cache, and each cache keeps up to 32 freed objects of each
+    // size: how many caches there are, and how full, goes on growing for
+    // thousands of rounds on a machine with other work (once in CI: 1 page
+    // after 300 rounds, 4 after 30,000). So the warm-up is 20,000, as for
+    // the tests above.
+    levels_off("shared arrays", |n| pages(n).1, 20_000, 60_000, 2);
 }
 
 /// No channel carries a linear value: one left in the channel, or one whose

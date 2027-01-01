@@ -15,7 +15,7 @@ ayu build <program> --selfhost [-o <out.wasm>] [--no-trace] [--verify] [--exe ..
                                                --target web, an executable or a page as below;
                                                --verify: what this compiler's verifier proves
                                                of the program's own functions is left out)
-ayu build <program> --target web [-o <dir>] [--debug] [--vdom]  (a page: <dir>/index.html, ayu.js, the module; --debug keeps the functions' names; --vdom draws each message's page with view and compares it with the last, in place of the updates compiled from update and view)
+ayu build <program> --target web [-o <dir>] [--debug] [--vdom]  (a page: <dir>/index.html, ayu.js, the module, and each compressed as .br and .gz; --debug keeps the functions' names and compresses nothing; --vdom draws each message's page with view and compares it with the last, in place of the updates compiled from update and view)
 ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                               (one executable that runs `main`, compiled ahead
                                                of time for the runner's platform; the runner

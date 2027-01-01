@@ -81,6 +81,13 @@ single big lever: the size is the runtime's code (std/json and std/html are abou
 quarter of the module each).
 
 - `ayu build --target web` leaves out the name section; `--debug` keeps it.
+- It also writes `<file>.br` and `<file>.gz` (`web::compress`), which std/http's `files`
+  sends. On made-up apps of 1, 20 and 40 screens (a list, a search, a sum and a form
+  each; 2027-01-01) the module was 280, 1374 and 2508 KB, in gzip 71, 171 and 266, and in
+  brotli 56, 88 and 108: what repeats from screen to screen is found by brotli, whose
+  window holds the whole module. A file for each screen was estimated to take the first load
+  of the 20 from 107 to 73 KB (a debug build, in brotli), which was not worth a word in
+  the language yet.
 - `ayu.js` comes in three sizes: whole (12.9 KB with brotli) for a page that starts a job with
   `browser.run`; without what runs jobs (10.8 KB; lines between `// ayu:jobs {` and
   `// ayu:jobs }`, `web::without_jobs`) for one that starts none; and lean (8.0 KB; lines

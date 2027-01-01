@@ -375,7 +375,8 @@ fn published(dir: &Path, at: &Path, out: &mut Vec<(PathBuf, PathBuf)>) -> Result
 /// runtime is without what such an app never asks for (see [`lean`]); one
 /// that starts no job gets it without what runs them ([`without_jobs`]). The
 /// module's `ayu:sites` goes in a file of its own, `<name>.sites`, which
-/// the page fetches only to explain a failure.
+/// the page fetches only to explain a failure. Gives the files it wrote, by
+/// their paths from `dir`.
 pub fn write(
     dir: &Path,
     name: &str,
@@ -384,7 +385,7 @@ pub fn write(
     site: &Site,
     sheets: &crate::styles::Sheets,
     scripts: &crate::js::Scripts,
-) -> Result<(), String> {
+) -> Result<Vec<PathBuf>, String> {
     // Read before anything is written: a page is written whole or not at all.
     let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
     if !sheets.libraries.is_empty() {
@@ -406,15 +407,16 @@ pub fn write(
         files.push((from.clone(), to.into()));
     }
     write_files(dir, name, wasm, lean_app, site, &style, &scripts.modules)
-        .and_then(|()| {
-            for (from, to) in files {
-                let to = dir.join(to);
+        .and_then(|mut written| {
+            for (from, at) in files {
+                let to = dir.join(&at);
                 if let Some(parent) = to.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::copy(from, to)?;
+                written.push(at);
             }
-            Ok(())
+            Ok(written)
         })
         .map_err(|e| format!("writing {}: {e}", dir.display()))
 }
@@ -427,7 +429,7 @@ fn write_files(
     site: &Site,
     style: &[u8],
     modules: &[String],
-) -> std::io::Result<()> {
+) -> std::io::Result<Vec<PathBuf>> {
     std::fs::create_dir_all(dir)?;
     let (wasm, sites) = without_section(wasm, crate::codegen::SITES_SECTION);
     std::fs::write(dir.join(format!("{name}.wasm")), &wasm)?;
@@ -449,7 +451,104 @@ fn write_files(
         dir.join("page.js"),
         page_script(name, is_app(&wasm), sites.is_some(), modules),
     )?;
-    Ok(())
+    let mut written = vec![
+        format!("{name}.wasm").into(),
+        "ayu.js".into(),
+        "dom.js".into(),
+        "index.html".into(),
+        "page.css".into(),
+        "page.js".into(),
+    ];
+    if sites.is_some() {
+        written.push(format!("{name}.sites").into());
+    }
+    Ok(written)
+}
+
+/// What a compressed file is named after the file it is of: brotli, which
+/// every browser takes from a server with TLS or on localhost, and gzip for
+/// what takes no brotli.
+#[cfg(feature = "runner")]
+const COMPRESSED: [&str; 2] = ["br", "gz"];
+
+/// Writes each of `files` in `dir` (what [`write`] gave) compressed beside
+/// it, `<file>.br` and `<file>.gz`, for a server to send as they are
+/// (std/http's `files`): both or neither, and only where they are smaller
+/// than the file. A file the project gives one for itself is left alone. With
+/// `off` nothing is compressed. What an earlier build left is taken away
+/// either way, so no compressed file is of another build than its file.
+#[cfg(feature = "runner")]
+pub fn compress(dir: &Path, files: &[PathBuf], off: bool) -> std::io::Result<()> {
+    let beside = |file: &Path, end: &str| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(".");
+        name.push(end);
+        PathBuf::from(name)
+    };
+    let mut wanted = Vec::new();
+    for file in files {
+        let ours: Vec<PathBuf> = COMPRESSED.iter().map(|end| beside(file, end)).collect();
+        if ours.iter().any(|f| files.contains(f)) {
+            continue;
+        }
+        for f in &ours {
+            match std::fs::remove_file(dir.join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        if !off && compresses(file) {
+            wanted.push(file);
+        }
+    }
+    // The module takes nearly all of the time, so the others go beside it.
+    std::thread::scope(|s| {
+        let tasks: Vec<_> = wanted
+            .into_iter()
+            .map(|file| {
+                s.spawn(move || {
+                    let whole = std::fs::read(dir.join(file))?;
+                    if whole.len() < 1024 {
+                        return Ok(());
+                    }
+                    let (br, gz) = (ayu_compress::brotli(&whole)?, ayu_compress::gzip(&whole)?);
+                    if br.len().max(gz.len()) >= whole.len() {
+                        return Ok(());
+                    }
+                    std::fs::write(dir.join(beside(file, "br")), br)?;
+                    std::fs::write(dir.join(beside(file, "gz")), gz)
+                })
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .try_for_each(|t| t.join().expect("a file is compressed"))
+    })
+}
+
+/// Whether a file is of a kind that gets smaller: text and modules, not
+/// pictures, sound, WOFF fonts or archives, which are compressed already.
+#[cfg(feature = "runner")]
+fn compresses(file: &Path) -> bool {
+    let end = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+    matches!(
+        end.to_ascii_lowercase().as_str(),
+        "wasm"
+            | "js"
+            | "mjs"
+            | "css"
+            | "html"
+            | "sites"
+            | "json"
+            | "map"
+            | "webmanifest"
+            | "txt"
+            | "xml"
+            | "svg"
+            | "ico"
+            | "ttf"
+            | "otf"
+    )
 }
 
 /// Whether `wasm` exports `name`.

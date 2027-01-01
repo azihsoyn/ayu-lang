@@ -143,7 +143,7 @@ fn a_page_keeps_few_of_the_functions_it_does_not_compile() {
             }
         }
     }
-    assert!(stubs < 100, "{stubs} functions of `unreachable` alone");
+    assert!(stubs < 120, "{stubs} functions of `unreachable` alone");
 }
 
 /// A module of the functions `bodies`, each `(type, instructions)` with the

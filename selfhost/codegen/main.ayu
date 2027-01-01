@@ -66,9 +66,10 @@ pub fn main() with Stdio, Fs, Env {
   }
   // (After `--tests`, with their tests, and after `--benches` with those.)
   let kept = if args().contains("--tests") { Tests } else if args().contains("--benches") { Benches } else { Neither }
-  // (After `--trace` with trace points, after `--record` for a recording,
+  // (After `--trace` with trace points, with `--expand` too those of a module to
+  // deploy, after `--record` for a recording,
   // after `--compact` smaller, and after `--count-copies` with that count.)
-  let how = Build { tests: args().contains("--tests"), traces: args().contains("--trace"), records: args().contains("--record"), compact: args().contains("--compact"), copies: args().contains("--count-copies") }
+  let how = Build { tests: args().contains("--tests"), traces: args().contains("--trace"), expands: args().contains("--expand"), records: args().contains("--record"), compact: args().contains("--compact"), copies: args().contains("--count-copies") }
   let loaded = if args().contains("--tests") { typeck.Testing } else { typeck.Plain }
   // (After `--page`, for the web as a page: then also a line `lean` or
   // `parts`, and what the build says of the page, or `no page`.)

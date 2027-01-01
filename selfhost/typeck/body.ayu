@@ -1163,6 +1163,20 @@ fn method_visible(fx: Fx, fi: Int, name: String, s: parser.Span) -> Result[(), S
     return Ok(())
   }
   let whose = if theirs { "the prelude" } else if d.package == "" { "the main package" } else { "the package ${parser.quote(d.package)}" }
+  // `x.with(f: ...)` is as public as the fields it copies.
+  match fx.g.sigs[fi].params {
+    Cons(TyAdt(a, _), _) if name.starts_with("?with_") => {
+      let of = fx.g.adts[a].name
+      let why = match foreign_insides(fx, of) {
+        Some(ins) => if ins.opaque { "it is opaque" } else { "its field '${private_field(ins)}' is private" },
+        None => "it is not `pub`",
+      }
+      // (A type that is not `pub` is `geometry:Shape` to the compiler.)
+      let field = name.substring("?with_".len(), name.len())
+      return wrong(s, "'${of.replace(":", ".")}' cannot be changed by `with(${field}: ...)` outside ${whose}: ${why}; use a function of the package that gives a changed one")
+    },
+    _ => {},
+  }
   wrong(s, "'${name}' is not `pub` in ${whose}, so only its own code calls it")
 }
 

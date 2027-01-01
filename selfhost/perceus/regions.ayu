@@ -493,7 +493,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
       Some((end, forget, lent)) => {
         let span = stmts[i].span
         let site = st.sites
-        st = st.with(sites: site + 1)
+        st.sites = site + 1
         let at_site = fn() -> ir.Expr { at_of(ir.EInt(site), typeck.TyInt, span) }
         let r = next_local(cx, st)
         st = adding(st, typeck.TyInt)
@@ -542,7 +542,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
             inside = inside.push(op_of("Release", Cons(local(l), Nil), typeck.TyUnit))
           }
         }
-        st = st.with(total: total)
+        st.total = total
         let choose = op_of("RegionWorth", Cons(at_site(), Nil), typeck.TyBool)
         let both = at_of(ir.EIf(choose, at_of(ir.EBlock(inside.to_list(), None), typeck.TyUnit, span), Some(at_of(ir.EBlock(plain.to_list(), None), typeck.TyUnit, span))), typeck.TyUnit, span)
         stmts = stmts.take(i).push(both).concat(stmts.window(end + 1, stmts.len() - end - 1))

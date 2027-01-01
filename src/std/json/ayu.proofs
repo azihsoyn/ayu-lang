@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "f755a6ccfcdc160f"
+hash = "2da739ddcf6f69d7"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -121,10 +121,12 @@ prelude = [
   "float32_to_string",
   "float_to_string",
   "fmt_digits",
+  "fmt_exponent",
   "fmt_float",
   "fmt_point",
   "fmt_scale",
   "fmt_shown",
+  "fmt_single",
   "fmt_ten",
   "fmt_ten_int",
   "fmt_zeros",
@@ -820,6 +822,7 @@ proved = [
   { fn = "std/json:places_skip", kind = "overflow", nth = 12, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 13, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 14, check = "+" },
+  { fn = "std/json:places_skip", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 2, check = "+" },

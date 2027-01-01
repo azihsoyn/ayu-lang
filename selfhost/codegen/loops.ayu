@@ -388,8 +388,8 @@ fn while_loop(cx: Cx, c: wasm.Code, e: ir.Expr, cond: ir.Expr, body: ir.Expr) ->
   })
   let here = Loops { lens: lens, owned: both(own, around.owned), roomy: around.roomy, inside: around.inside }
   let inner = with_loops(cx, here)
-  // (With trace points the loop is as it is written.)
-  let plain = cx.w.traced.is_none()
+  // (Where every call is a span the loop is as it is written.)
+  let plain = !every_span(cx.w)
   let room = if plain && around.roomy.is_none() { reserve_in(mine.filter(fn(x: (Int, Int)) -> Bool { grown.contains(x.0) }), cond, body) } else { None }
   let done = match (if plain { counted_reads(cx, cond, body) } else { None }, room) {
     (Some(r), _) => {

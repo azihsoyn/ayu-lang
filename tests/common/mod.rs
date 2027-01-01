@@ -53,6 +53,12 @@ pub fn traced_by_selfhost(name: &str, src: &str) -> Vec<u8> {
     selfhost_module(name, src, &["--trace"])
 }
 
+/// The module of `src` with trace points that `ayu build --selfhost` makes:
+/// small functions are written in place of their calls.
+pub fn deployed_by_selfhost(name: &str, src: &str) -> Vec<u8> {
+    selfhost_module(name, src, &["--trace", "--expand"])
+}
+
 /// The module of `src` that a recording is made with (`ayu run --record`),
 /// which `selfhost/codegen` makes.
 pub fn recorded_by_selfhost(name: &str, src: &str) -> Vec<u8> {

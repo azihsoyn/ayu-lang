@@ -8661,7 +8661,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   branch, and nothing where it returns; with it on, one call more. The spans are
   those of a run made to trace for every function that is not expanded: early
   returns, failures, functions that call themselves, tasks, and tracing turned off
-  by the program (`tests/e2e_tracing.rs`). Such a module is also written as one
+  by the program (`tests/e2e_tracing.rs`). `ayu build --selfhost` makes them the same
+  way (`tests/e2e_selfhost_traces.rs`). Such a module is also written as one
   without trace points in everything else that follows here and in §9 (loops
   without their checks, a struct's memory used again, a count without a branch).
   What the bench programs take when built this way, against built without trace

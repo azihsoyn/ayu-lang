@@ -73,8 +73,20 @@ pub fn lower(prog: &mut TProgram) {
         value: prog.funcs[method].params[0],
         methods,
     };
+    // Normalize direct lookups before analyzing which values escape.
+    let eligible = |f: &crate::typeck::TFunc| !f.name.starts_with("std/") && f.ensures.is_empty();
+    for f in prog.funcs.iter_mut().filter(|f| eligible(f)) {
+        if f.local_names
+            .iter()
+            .any(|(name, _, _)| name.as_deref() == Some("?tried"))
+        {
+            plan.direct(&mut f.body, &|id| {
+                matches!(f.local_names.get(id as usize), Some((Some(name), _, false)) if name == "?tried")
+            });
+        }
+    }
     for f in &mut prog.funcs {
-        if f.name.starts_with("std/") || !f.ensures.is_empty() {
+        if !eligible(f) {
             continue;
         }
         plan.walk(
@@ -382,5 +394,84 @@ impl Root {
         scrut.ty = self.result;
         // Only presence checks can always skip building the selected subtree.
         *g = self.reader(path.needs_value);
+    }
+
+    // Turn json.parse(s)?.get(key) into a match on the parse with
+    // v.get(key) in its success arm. This exposes the same paths to walk
+    // as a hand-written match. The key still runs once, after success.
+    fn direct(&self, e: &mut TExpr, tried: &impl Fn(u32) -> bool) {
+        self.lift_lookup(e, tried);
+        for_each_child(e, &mut |child| self.direct(child, tried));
+    }
+
+    fn lift_lookup(&self, e: &mut TExpr, tried: &impl Fn(u32) -> bool) {
+        let ty = e.ty;
+        let span = e.span;
+        let E::Call(Callee::Func(outer), args) = &e.kind else {
+            return;
+        };
+        // Keep an enclosing is_some or is_none in the arm too.
+        let predicate =
+            (args.len() == 1 && self.presence.iter().any(|(id, _)| id == outer)).then_some(*outer);
+        let lookup = if predicate.is_some() {
+            let E::Call(_, args) = &mut e.kind else {
+                unreachable!()
+            };
+            &mut args[0]
+        } else {
+            &mut *e
+        };
+        let E::Call(Callee::Func(method), args) = &mut lookup.kind else {
+            return;
+        };
+        if !self.methods.iter().any(|(id, _, _)| id == method) {
+            return;
+        }
+        let [receiver, key] = args.as_mut_slice() else {
+            return;
+        };
+        let E::Block(steps, Some(result)) = &mut receiver.kind else {
+            return;
+        };
+        let [step] = steps.as_mut_slice() else { return };
+        let E::SetLocal(tmp, parse) = &mut step.kind else {
+            return;
+        };
+        if !tried(*tmp) || !matches!(parse.kind, E::Call(Callee::Func(g), _) if g == self.parse) {
+            return;
+        }
+        let E::Match { scrut, arms, .. } = &mut result.kind else {
+            return;
+        };
+        let [ok, err] = arms.as_mut_slice() else {
+            return;
+        };
+        if !matches!(scrut.kind, E::Local(id) if id == *tmp)
+            || !matches!(ok.body.kind, E::Local(_))
+            || !matches!(err.body.kind, E::Return(_))
+            || ok.guard.is_some()
+            || err.guard.is_some()
+        {
+            return;
+        }
+        std::mem::swap(scrut, parse);
+        let call = TExpr {
+            kind: E::Call(
+                Callee::Func(*method),
+                vec![ok.body.clone(), std::mem::replace(key, ok.body.clone())],
+            ),
+            ty: lookup.ty,
+            span: lookup.span,
+        };
+        ok.body = if let Some(pred) = predicate {
+            TExpr {
+                kind: E::Call(Callee::Func(pred), vec![call]),
+                ty,
+                span,
+            }
+        } else {
+            call
+        };
+        e.kind = std::mem::replace(&mut result.kind, E::Unit);
     }
 }

@@ -50,6 +50,7 @@ pub mod fmt;
 mod fmt_commas;
 mod fmt_contracts;
 pub mod given;
+pub mod head;
 pub mod holes;
 pub mod hot_lines;
 pub mod js;

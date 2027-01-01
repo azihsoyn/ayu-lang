@@ -4899,7 +4899,39 @@ style = "style.css"   # the style sheet, in place of Ayu's own page.css
 files = "public"      # what is in this directory goes beside index.html as it is
 ```
 
-The paths are from the directory of `ayu.toml` and stay in it. A name in `files` that
+What one page has in its `<head>` besides, its program says: the function `head` beside its
+`main`.
+
+```ayu
+import "std/browser"
+import "std/html"
+
+struct Shop { rods: Int }
+
+fn view(s: Shop) -> html.Html[Shop] = <main>${s.rods} rods</main>
+
+fn head() -> html.Head =
+  <head>
+    <title>Rods</title>
+    <link rel="icon" href="./favicon.svg" />
+    <link rel="stylesheet" href="https://fonts.example/noto.css" />
+    <script src="./theme.js"></script>
+  </head>
+
+pub fn main() -> browser.App[Shop] with Dom = browser.page_app(Shop { rods: 3 }, view, fn(s, _) { s })
+```
+
+The build writes it in `index.html`, in the order written and before `page.css`, and never
+calls the function. So a script there runs before the page is drawn: one that puts the
+theme a person chose on `<html>` comes in time, which the module, still loading, does not.
+It holds `<title>`, `<link>`, `<meta>` and `<script src>`, written out: a `${...}`, a `$if` and a
+part are errors, and so are what the page's content security policy refuses (a script or a
+`<style>` written in the HTML, below), a `<base>`, and a file (`./theme.js`) that the page does
+not have. A `<title>` there and a `title` in `ayu.toml` are an error together. It is the program's
+with the page's `main`; a package has none. What changes from screen to screen is not for
+it: a screen's title is in its view (below).
+
+The paths in `ayu.toml` are from its directory and stay in it. A name in `files` that
 the build writes too (`page.js`) is an error, and so are a symbolic link, the project's own
 directory (its sources would be on the page) and a key that is none of these four; then
 nothing is written. A file or a directory whose name starts with a dot is left out

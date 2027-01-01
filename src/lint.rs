@@ -1742,6 +1742,10 @@ impl Cx<'_> {
             let crate::ast::Item::Fn(decl) = item else {
                 continue;
             };
+            // A page's `<head>` is read by the build.
+            if crate::head::gives_head(decl) {
+                named.insert((decl.span.file, decl.name.clone()));
+            }
             // What a `same as` names is what the function means: it is
             // used by the verifier and by `ayu test`, not by a build.
             for c in &decl.contracts {

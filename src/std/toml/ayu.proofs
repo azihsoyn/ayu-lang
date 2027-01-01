@@ -1,11 +1,10 @@
 # The checks of std/toml that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "75da9d3a2986585c"
+hash = "1a3a8b49d0997e78"
 prelude = [
   "Array.eq",
   "Int.compare",
-  "Int.to_string",
   "Map.contains",
   "Map.insert",
   "Map.new",
@@ -74,7 +73,11 @@ prelude = [
   "float_to_string",
   "fmt_digits",
   "fmt_float",
+  "fmt_point",
   "fmt_scale",
+  "fmt_shown",
+  "fmt_ten",
+  "fmt_ten_int",
   "fmt_zeros",
   "list_join",
   "list_len",

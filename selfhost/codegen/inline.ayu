@@ -1,5 +1,10 @@
 // Which calls are written as the body of the function they call, and where
 // that body's variables are. Wasmtime does not do this within a module.
+//
+// (No program of this compiler has a dependency yet. One that does has to
+// keep a dependency's functions out of those of the program and of other
+// dependencies, as `src/owners.rs` says: the host tells whose code made a
+// call by the functions on the stack.)
 
 import "ir"
 import "typeck"

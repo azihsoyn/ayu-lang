@@ -347,11 +347,11 @@ fn real_main() -> Result<()> {
                     None
                 };
                 let proved = proved.as_ref().map(|p| p.path.as_path());
-                let wasm = build_selfhost(input, trace, false, proved)?;
+                let wasm = build_selfhost(input, trace, true, false, proved)?;
                 if exe {
                     // (For greent, as below: the program without trace points.)
                     let untraced = if trace {
-                        Some(build_selfhost(input, false, false, proved)?)
+                        Some(build_selfhost(input, false, true, false, proved)?)
                     } else {
                         None
                     };
@@ -1729,6 +1729,7 @@ fn real_main() -> Result<()> {
                         build_selfhost(
                             input,
                             options.trace,
+                            options.expand,
                             options.record,
                             proved.as_ref().map(|p| p.path.as_path()),
                         )?
@@ -2052,7 +2053,7 @@ fn against_program(
     // With the hooks and trace points a recording's module has; a debug
     // recording is replayed in debug mode on the same module.
     let module = if selfhost {
-        build_selfhost(program, true, true, None)?
+        build_selfhost(program, true, false, true, None)?
     } else {
         let options = codegen::Options {
             record: true,
@@ -2513,16 +2514,21 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 /// (`src/selfhost.rs`), which this one builds the first time, and which
 /// runs as `ayu run` runs a program, in release mode. With `record`, for a
 /// recording: with its hooks, and with what the program makes a `Secret` or
-/// a `PII` sealed in it (`selfhost/codegen/sealed.ayu`).
+/// a `PII` sealed in it (`selfhost/codegen/sealed.ayu`). With `deploy`,
+/// its trace points are those of a module to deploy (`Options::expand`).
 fn build_selfhost(
     input: &str,
     trace: bool,
+    deploy: bool,
     record: bool,
     proved: Option<&Path>,
 ) -> Result<Vec<u8>> {
     let mut flags = vec!["--ends".to_string()];
     if trace {
         flags.push("--trace".to_string());
+    }
+    if deploy {
+        flags.push("--expand".to_string());
     }
     if record {
         flags.push("--record".to_string());

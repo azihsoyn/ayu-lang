@@ -1,8 +1,17 @@
 // Trace points (SPEC §12.7): in a module built with them, every function
 // tells the host where it is entered and left, while the host has set the
 // global `ayu_trace` and the program has not turned tracing off.
+//
+// A module made to trace has a span for every call. One to deploy, which most
+// often runs with tracing off, is written as one without trace points is, and
+// the span of a function `f` is made by a function of its own, `f.traced`:
+// with tracing on, `f` hands its call to that one, which calls the host, then
+// `f` again, then the host. With tracing off `f` pays one read of a global
+// where it begins, and none of its variables is alive across a call of the
+// host.
 import "ir"
 import "parser"
+import "typeck"
 import "wasm"
 
 // 1 while the program has turned tracing off. It is in memory, so that one
@@ -14,6 +23,28 @@ const trace_off: Int = free_lists + 4 * 138
 struct Traced {
   on: Int
   lines: Array[Int]
+  // In a module to deploy, where the functions that make spans are.
+  apart: Option[Apart]
+}
+
+// Where the functions that make spans are: the number of the first, which are
+// in the order of the functions they call, those of the program and then those
+// compiled again, and the number of the first and of how many the former are.
+struct Apart {
+  first: Int
+  own: Int
+  count: Int
+}
+
+// What `ayu_trace` holds from where `f.traced` calls `f` to where that begins:
+// the call that the span is of.
+const trace_inside: Int = 2
+
+// Whether every call is a span, so that none is written in place of itself,
+// each function is compiled once and its loops are as they are written.
+fn every_span(w: Whole) -> Bool = match w.traced {
+  Some(t) => t.apart.is_none(),
+  None => false,
 }
 
 fn trace_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
@@ -23,11 +54,41 @@ fn trace_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
 
 // Leaves the stack as it was, so it can follow what a function returns.
 fn trace_point(cx: Cx, c: wasm.Code, name: String) -> wasm.Code = match cx.w.traced {
-  Some(t) => {
-    let asked = c.global_get(t.on).if_(wasm.NoValue).i32_const(0).i32_load(trace_off).i32_eqz().if_(wasm.NoValue)
-    asked.i32_const(t.lines[cx.f]).call(runtime(cx, name)).end().end()
+  Some(Traced { on, lines, apart: None }) => {
+    told(cx.w, c.global_get(on).if_(wasm.NoValue), lines[cx.f], name).end()
   },
-  None => c,
+  Some(Traced { on, lines: _, apart: Some(apart) }) if name == "TraceEnter" => {
+    let asked = c.global_get(on).if_(wasm.NoValue).global_get(on).i32_const(trace_inside).i32_eq().if_(wasm.NoValue)
+    let given = parameters(cx.w, cx.f, asked.i32_const(1).global_set(on).else_())
+    given.call(traced_number(cx, apart)).return_().end().end()
+  },
+  _ => c,
+}
+
+// Calls the host's `name` for the function of `line`, unless the program has
+// turned tracing off.
+fn told(w: Whole, c: wasm.Code, line: Int, name: String) -> wasm.Code = c.i32_const(0).i32_load(trace_off).i32_eqz().if_(wasm.NoValue).i32_const(line).call(w.named.get_or(name, 0)).end()
+
+// The parameters of function `i`, as it was given them.
+fn parameters(w: Whole, i: Int, c: wasm.Code) -> wasm.Code {
+  let f = w.p.funcs[i]
+  let given = f.locals.take(f.params).filter(has_value)
+  given.enumerate().fold(c, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { now.local_get(x.0) })
+}
+
+// The number of what makes the spans of the function being compiled.
+fn traced_number(cx: Cx, apart: Apart) -> Int = if cx.bodies.is_empty() {
+  apart.first + cx.w.at[cx.f] - apart.own
+} else {
+  apart.first + apart.count + cx.w.known.at.get_or(again_key(Again { f: cx.f, bodies: cx.bodies }), 0)
+}
+
+// What makes the span of function `i` of the program, which is number `me` in
+// the module, of the same type: called only with tracing on.
+fn traced_function(w: Whole, t: Traced, i: Int, me: Int, of: Int) -> wasm.Function {
+  let entered = told(w, wasm.no_code(), t.lines[i], "TraceEnter").i32_const(trace_inside).global_set(t.on)
+  let code = told(w, parameters(w, i, entered).call(me), t.lines[i], "TraceExit").end()
+  wasm.Function { of: of, locals: [], code: code, name: "${span_name(w.p, w.p.funcs[i])}.traced" }
 }
 
 // The way into a function, and the way out.

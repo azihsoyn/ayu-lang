@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// A port nothing listens on now.
@@ -85,6 +86,59 @@ impl Drop for Dev {
             .args(["-INT", &self.0.id().to_string()])
             .status();
         let _ = self.0.wait();
+    }
+}
+
+/// What an `ayu dev` has said, read as it says it (so that it never waits to
+/// say it), for a test to wait for and to show when it fails.
+struct Said(Arc<Mutex<String>>);
+
+impl Said {
+    fn start(dir: &Path, args: &[&str]) -> (Dev, Said) {
+        let mut dev = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .arg("dev")
+            .args(args)
+            .current_dir(dir)
+            .env("AYU_NO_CACHE", "1")
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(dev.stderr.take().unwrap()).lines();
+        let said = Arc::new(Mutex::new(String::new()));
+        let all = Arc::clone(&said);
+        std::thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                *all.lock().unwrap() += &format!("{line}\n");
+            }
+        });
+        (Dev(dev), Said(said))
+    }
+
+    /// Waits (up to a minute) until it has said `what`.
+    fn until(&self, what: &str) {
+        self.wait(what, Duration::from_millis(1), || {
+            self.0.lock().unwrap().contains(what)
+        });
+    }
+
+    /// Waits (up to a minute) until the server says hello from `version`.
+    fn answers(&self, port: u16, version: &str) {
+        let end = format!("\"hello {version}\"");
+        self.wait(version, Duration::from_millis(200), || {
+            get(port, "/api/hello").is_some_and(|a| a.ends_with(&end))
+        });
+    }
+
+    fn wait(&self, what: &str, pause: Duration, mut f: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !f() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "waited too long for {what}; ayu dev said:\n{}",
+                self.0.lock().unwrap()
+            );
+            std::thread::sleep(pause);
+        }
     }
 }
 
@@ -189,29 +243,30 @@ fn an_api_alone_runs_again_on_each_save_that_checks() {
 fn a_broken_save_right_after_a_good_one_stops_nothing() {
     let port = free_port();
     let dir = project("quick", port);
-    let mut dev = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["dev", "server/main.ayu"])
-        .current_dir(&dir)
-        .env("AYU_NO_CACHE", "1")
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut said = BufReader::new(dev.stderr.take().unwrap()).lines();
-    let _dev = Dev(dev);
-    let answers = |says: &str| {
-        until(says, || {
-            get(port, "/api/hello").filter(|a| a.ends_with(&format!("\"hello {says}\"")))
-        })
-    };
-    answers("v1");
+    let (_dev, said) = Said::start(&dir, &["server/main.ayu"]);
+    said.answers(port, "v1");
     write_server(&dir, port, "v2");
     // As soon as it says that it runs the server again.
-    let again = said.find(|l| l.as_ref().unwrap().contains("again"));
+    said.until("again");
     std::fs::write(dir.join("server/main.ayu"), "fn broken( {\n").unwrap();
-    assert!(again.is_some());
-    // The rest of what it says is read, so that it never waits to say it.
-    std::thread::spawn(move || said.for_each(drop));
-    answers("v2");
+    said.answers(port, "v2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file is empty for a moment as it is saved (emptied, then written), and an
+/// empty program builds: the server that ran is not stopped for one.
+#[test]
+fn a_save_seen_while_its_file_is_empty_stops_nothing() {
+    let port = free_port();
+    let dir = project("empty", port);
+    let (_dev, said) = Said::start(&dir, &["server/main.ayu"]);
+    said.answers(port, "v1");
+    std::fs::write(dir.join("server/main.ayu"), "").unwrap();
+    said.until("keeps running");
+    said.answers(port, "v1");
+    write_server(&dir, port, "v2");
+    said.answers(port, "v2");
+    drop(_dev);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

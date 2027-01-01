@@ -110,3 +110,40 @@ pub fn generic(n: Int) -> Int {
   p.a[0] += 1
   p.a[0] + p.b.map(fn(s: String) -> Int { s.len() }).unwrap_or(0)
 }
+
+// A body's fields are written one at a time, in the array it is in, also where
+// another name holds the array, the body or one of its fields.
+struct Body {
+  at: Float
+  by: Float
+  seen: Array[Int]
+  name: String
+  hits: Int
+}
+
+fn body(n: Int) -> Body = Body { at: n.to_float(), by: 0.5, seen: [n], name: "b${n}", hits: 0 }
+
+fn shown(b: Body) -> String = "${b.at} ${b.by} ${b.name} ${b.hits} ${b.seen.len()}"
+
+pub fn one_at_a_time(n: Int) with Stdio {
+  var bodies = [body(1), body(2), body(3)]
+  for i in 0..bodies.len() {
+    bodies[i].by -= 1.0
+    bodies[i].hits += i
+  }
+  let held = bodies[1]
+  let all = bodies
+  for i in 0..bodies.len() {
+    bodies[i].at += bodies[i].by * n.to_float()
+    bodies[i].seen = bodies[i].seen.push(i)
+    bodies[i].name += "!"
+    bodies[i].hits += bodies[i].seen.len()
+  }
+  var one = bodies[2]
+  let name = one.name
+  one.hits = one.hits * 10 + name.len()
+  one.name = one.name + name
+  for b in [bodies[0], bodies[1], bodies[2], all[0], held, one] {
+    print(shown(b))
+  }
+}

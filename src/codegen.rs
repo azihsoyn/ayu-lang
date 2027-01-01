@@ -14640,7 +14640,8 @@ impl Ctx<'_> {
         // Of a struct built of the fields of the variable whose memory it
         // takes: the fields, worked out before the memory is taken. One
         // that keeps the value it has there (`text: s.text`) is read after:
-        // where the memory is taken it stays, and needs no reference.
+        // where the memory is taken it is left alone, and needs no
+        // reference. So `p.x = 1` writes `x` and nothing else.
         let mut inner = *self;
         let mut stays = vec![false; fields.len()];
         let early = match shell {
@@ -14653,11 +14654,10 @@ impl Ctx<'_> {
                 };
                 for (i, f) in fields.iter().enumerate() {
                     stays[i] = left
-                        && self.managed(f.ty)
                         && matches!(&f.kind, TExprKind::Load { obj, offset, .. }
                             if *offset == i as u32 * SLOT
                                 && matches!(obj.kind, TExprKind::Local(y) | TExprKind::Move(y) if y == x));
-                    inner.stays |= u64::from(stays[i]) << i.min(63);
+                    inner.stays |= u64::from(stays[i] && self.managed(f.ty)) << i.min(63);
                 }
                 for (i, f) in fields.iter().enumerate() {
                     if !stays[i] {
@@ -14713,16 +14713,12 @@ impl Ctx<'_> {
                 s.else_().i32_const(0).end();
                 s.if_(BlockType::Result(ValType::I32));
                 for (i, f) in fields.iter().enumerate() {
-                    if !self.managed(f.ty) {
+                    if !self.managed(f.ty) || stays[i] {
                         continue;
                     }
                     s.local_get(x);
                     self.load(s, f.ty, at(i));
-                    if let Some(first) = early
-                        && stays[i]
-                    {
-                        s.local_set(first + i as u32);
-                    } else if self.vt(f.ty) == Some(ValType::I32) {
+                    if self.vt(f.ty) == Some(ValType::I32) {
                         // Most are empty, read out by `take`: no call.
                         s.local_tee(t).if_(BlockType::Empty);
                         s.local_get(t);
@@ -14743,6 +14739,17 @@ impl Ctx<'_> {
                     s.end();
                 }
                 scrutinee_or_new(s);
+                // New memory has none of the fields that stay.
+                if let Some(first) = early
+                    && stays.contains(&true)
+                {
+                    s.local_set(t);
+                    for (i, f) in fields.iter().enumerate().filter(|(i, _)| stays[*i]) {
+                        s.local_get(t).local_get(first + i as u32);
+                        self.store(s, f.ty, at(i));
+                    }
+                    s.local_get(t);
+                }
                 s.end();
             }
             _ => scrutinee_or_new(s),
@@ -14754,6 +14761,9 @@ impl Ctx<'_> {
                 .i32_store(mem(0, 2));
         }
         for (i, f) in fields.iter().enumerate() {
+            if stays[i] {
+                continue;
+            }
             s.local_get(self.local(*tmp));
             if let Some(first) = early {
                 s.local_get(first + i as u32);
@@ -20483,20 +20493,6 @@ fn shells_in(
                 }
             }
         }
-        let mut built = Vec::new();
-        allocs(stmt, &mut built);
-        for a in built {
-            if taken.contains(&(a as *const TExpr)) {
-                continue;
-            }
-            let found = (0..owners.len() as u32).find(|&x| {
-                owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
-            });
-            if let Some(x) = found {
-                shells.push((a as *const TExpr, x, None));
-                taken.insert(a as *const TExpr);
-            }
-        }
     }
     // `p = P { a: 1, b: p.b }`, wherever it is, also in a loop: `p` has
     // another value after.
@@ -20580,6 +20576,24 @@ fn shells_in(
                     shells.push((whole as *const TExpr, x, Some(vts)));
                     taken.insert(whole as *const TExpr);
                 }
+            }
+        }
+    }
+    // What is left takes the memory of a variable read last before: after the
+    // structs built of a variable's own fields, whose memory is at hand.
+    for (k, stmt) in top.iter().enumerate() {
+        let mut built = Vec::new();
+        allocs(stmt, &mut built);
+        for a in built {
+            if taken.contains(&(a as *const TExpr)) {
+                continue;
+            }
+            let found = (0..owners.len() as u32).find(|&x| {
+                owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
+            });
+            if let Some(x) = found {
+                shells.push((a as *const TExpr, x, None));
+                taken.insert(a as *const TExpr);
             }
         }
     }

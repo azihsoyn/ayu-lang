@@ -127,15 +127,6 @@ fn shells_in(ws: Map[Int, ir.Word], f: ir.Fn, owners: Array[Bool], borrowed: Arr
             all = with_rebuilt(ws, f, borrowed, all, stmt, x, later)
           }
         }
-        all = ir.each(stmt, all, fn(now: Shells, e: ir.Expr) -> Shells {
-          match e.kind {
-            ir.EAlloc(tmp, None, Cons(_, Cons(_, _))) if !now.at.contains(tmp) => match last.entries().find(fn(v: (Int, Int)) -> Bool { v.1 < here && f.locals[v.0] == e.ty }) {
-              Some((v, _)) => Shells { at: now.at.insert(tmp, Shell { of: v, first: None }), first: now.first, types: now.types },
-              None => now,
-            },
-            _ => now,
-          }
-        })
         k += 1
       },
       Nil => {},
@@ -157,6 +148,19 @@ fn shells_in(ws: Map[Int, ir.Word], f: ir.Fn, owners: Array[Bool], borrowed: Arr
           Some(y) => xs.append(y),
           None => xs,
         }, mine, everywhere),
+        _ => now,
+      }
+    })
+  })
+  // What is left takes the memory of a variable read last before: after the
+  // structs built of a variable's own fields, whose memory is at hand.
+  all = top.enumerate().fold(all, fn(from: Shells, x: (Int, ir.Expr)) -> Shells {
+    ir.each(x.1, from, fn(now: Shells, e: ir.Expr) -> Shells {
+      match e.kind {
+        ir.EAlloc(tmp, None, Cons(_, Cons(_, _))) if !now.at.contains(tmp) => match last.entries().find(fn(v: (Int, Int)) -> Bool { v.1 < x.0 && f.locals[v.0] == e.ty }) {
+          Some((v, _)) => Shells { at: now.at.insert(tmp, Shell { of: v, first: None }), first: now.first, types: now.types },
+          None => now,
+        },
         _ => now,
       }
     })
@@ -233,23 +237,25 @@ fn emptied_at(cx: Cx, c: wasm.Code, x: Int, t: Int, i: Int, ty: typeck.Ty) -> wa
 // The struct of `xs` in the local `tmp`, built of the fields of the variable
 // `x`, in its memory if nothing else holds it. The fields are worked out
 // before, into the locals from `first` on. One that keeps the value it has
-// there (`text: s.text`) is read after: where the memory is taken it stays,
-// and needs no reference.
+// there (`text: s.text`) is read after: where the memory is taken it is left
+// alone, and needs no reference. So `p.x = 1` writes `x` and nothing else.
 fn rebuilt(cx: Cx, c: wasm.Code, x: Int, first: Int, tmp: Int, xs: List[ir.Expr], size: Int) -> wasm.Code {
   let ws = cx.w.drops.words
   let t = cx.locals[tmp]
   let left = xs.all(fn(y: ir.Expr) -> Bool { leaves_fields(cx, y, x) })
   let fields = xs.to_array().enumerate()
-  let stays = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { left && ir.managed(y.1.ty) && is_own_field(y.1, x, y.0) }).map(fn(y: (Int, ir.Expr)) -> Int { y.0 })
-  let worked_out = fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { expr(cx, now, kept_whole(y.1, x, stays)).local_set(first + y.0) }
-  let before = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { !stays.contains(y.0) }).fold(c, worked_out)
-  let emptied = fields.fold(if_alone(cx, before, x), fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code {
-    if stays.contains(y.0) { load(ws, fetch(cx, now, x), y.1.ty, ir.slot() * y.0).local_set(first + y.0) } else { emptied_at(cx, now, x, t, y.0, y.1.ty) }
-  })
+  let stay = fn(y: (Int, ir.Expr)) -> Bool { left && is_own_field(y.1, x, y.0) }
+  let (kept, others) = (fields.filter(stay), fields.filter(fn(y: (Int, ir.Expr)) -> Bool { !stay(y) }))
+  let held = kept.filter(fn(y: (Int, ir.Expr)) -> Bool { ir.managed(y.1.ty) }).map(fn(y: (Int, ir.Expr)) -> Int { y.0 })
+  let worked_out = fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { expr(cx, now, kept_whole(y.1, x, held)).local_set(first + y.0) }
+  let written = fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { store(ws, now.local_get(t).local_get(first + y.0), y.1.ty, ir.slot() * y.0) }
+  let before = others.fold(c, worked_out)
+  let emptied = others.fold(if_alone(cx, before, x), fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { emptied_at(cx, now, x, t, y.0, y.1.ty) })
   let taken = put(cx, fetch(cx, emptied, x).i32_const(0), x).else_()
-  let read = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { stays.contains(y.0) }).fold(taken, worked_out)
-  let made = memory_for(cx, read, size, t, false).end().local_set(t)
-  fields.fold(made, fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { store(ws, now.local_get(t).local_get(first + y.0), y.1.ty, ir.slot() * y.0) }).local_get(t)
+  let fresh = memory_for(cx, kept.fold(taken, worked_out), size, t, false)
+  // New memory has none of the fields that stay.
+  let whole = if kept.is_empty() { fresh } else { kept.fold(fresh.local_set(t), written).local_get(t) }
+  others.fold(whole.end().local_set(t), written).local_get(t)
 }
 
 // The offset of the field of the variable `x` that `e` reads, or reads

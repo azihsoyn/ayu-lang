@@ -25,6 +25,7 @@
 //! | L0022 | no_unmount        | `ayu:mount` without `ayu:unmount`             |                     |
 //! | L0023 | long_assign       | `x = x + v`, which `x += v` says (`xs[i]` too) | `x += v`          |
 //! | L0024 | long_index        | `xs.at(i)` and `xs = xs.set(i, v)`, which `xs[i]` and `xs[i] = v` say | `xs[i]` |
+//! | L0025 | long_with         | `p = p.with(x: v)`, which `p.x = v` says      | `p.x = v`           |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -166,7 +167,11 @@ pub const LONG_INDEX: Rule = Rule {
     code: "L0024",
     name: "long_index",
 };
-pub const RULES: [Rule; 24] = [
+pub const LONG_WITH: Rule = Rule {
+    code: "L0025",
+    name: "long_with",
+};
+pub const RULES: [Rule; 25] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -191,6 +196,7 @@ pub const RULES: [Rule; 24] = [
     NO_UNMOUNT,
     LONG_ASSIGN,
     LONG_INDEX,
+    LONG_WITH,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -323,6 +329,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.bytes_in_text(f, &mut out);
         cx.unused_values(f, &mut out);
         cx.long_indexes(f, &mut out);
+        cx.long_withs(f, &mut out);
         cx.tuple_case(f, &mut out);
         cx.derive_replaced(f, &mut out);
         if f.closure {
@@ -1422,6 +1429,47 @@ impl Cx<'_> {
         }
     }
 
+    /// `long_with`: `p = p.with(x: v)`, which is `p.x = v` (SPEC §5). One of two
+    /// fields is left alone: a `where` of the struct may hold only once both
+    /// have changed. So is what `p.x = v` refuses: a `v` that assigns `p` or may
+    /// ask the server.
+    fn long_withs(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        each(&f.body, &mut |e| {
+            let TExprKind::SetLocal(x, value) = &e.kind else {
+                return;
+            };
+            let TExprKind::Call(Callee::Func(with), args) = &value.kind else {
+                return;
+            };
+            let with = &self.prog.funcs[*with];
+            let Some((_, field)) = with.name.split_once(".?with_") else {
+                return;
+            };
+            let field = base(field);
+            // With a `v` that asks the server, `with` is of a copy of `p`.
+            if !matches!(args[0].kind, TExprKind::Local(y) | TExprKind::Move(y) if y == *x) {
+                return;
+            }
+            let found = self.source(e.span).and_then(|src| {
+                let name = f.local_names.get(*x as usize)?.0.as_deref()?;
+                let edits = long_with(src, offset(src, e.span)?, name, field)?;
+                Some((name, edits))
+            });
+            let Some((name, edits)) = found else {
+                return;
+            };
+            let message = format!("`{name} = {name}.with({field}: ...)` is `{name}.{field} = ...`");
+            let edits = edits.into_iter().map(|(start, end, text)| Edit {
+                file: self.files[e.span.file as usize].clone(),
+                start,
+                end,
+                text,
+            });
+            let fix = Some((format!("write `{name}.{field} = ...`"), edits.collect()));
+            out.extend(self.finding(f, LONG_WITH, e.span, message, fix));
+        });
+    }
+
     /// `regex_pattern`: a pattern written in the program as a string, given
     /// to `regex.compile`, that it refuses. Each is compiled by `std/regex`
     /// itself, in a program made of them all, so what is reported is what
@@ -1873,6 +1921,44 @@ fn long_write(src: &str, at: usize, name: &str) -> Option<Vec<Replaced>> {
         (start, inside, "["),
         (comma, value, "] = "),
         (end, end + 1, ""),
+    ])
+}
+
+/// What makes `p.x = v` of `p = p.with(x: v)`, which starts at `at` of `src`.
+/// `None` where that is not what the source says, or the line ends after `(`,
+/// after `x:` or before `)`.
+fn long_with(src: &str, at: usize, name: &str, field: &str) -> Option<Vec<(usize, usize, String)>> {
+    let rest = src.get(at..)?.strip_prefix(name)?;
+    let start = src.len() - rest.len();
+    let rest = rest.trim_start().strip_prefix('=')?;
+    let rest = rest
+        .trim_start()
+        .strip_prefix(name)?
+        .strip_prefix(".with(")?;
+    let inside = src.len() - rest.len();
+    let value = rest.strip_prefix(field)?.strip_prefix(':')?;
+    let value = src.len() - value.trim_start_matches(' ').len();
+    let (commas, end) = arguments(src, inside)?;
+    // `p.x = v` refuses a `v` that assigns `p`.
+    let tokens = crate::lexer::lex(&src[value..end]).ok()?;
+    let text = |t: &crate::lexer::Token| &src[value + t.start..value + t.end];
+    let assigns = tokens
+        .split(|t| matches!(t.tok, Tok::Semi | Tok::LBrace | Tok::FatArrow))
+        .filter(|line| line.first().is_some_and(|t| text(t) == name))
+        .any(|line| {
+            line.iter()
+                .any(|t| matches!(t.tok, Tok::Assign | Tok::AssignOp(_)))
+        });
+    if !commas.is_empty()
+        || assigns
+        || src[value..].starts_with(['\n', '\r', '/'])
+        || src[..end].ends_with([' ', '\n'])
+    {
+        return None;
+    }
+    Some(vec![
+        (start, value, format!(".{field} = ")),
+        (end, end + 1, String::new()),
     ])
 }
 

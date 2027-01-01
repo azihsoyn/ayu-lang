@@ -9549,6 +9549,18 @@ impl Ctx<'_> {
     /// Builds the variant `tag` of a type held in a word, of one field.
     fn word_alloc(&self, s: &mut InstructionSink<'_>, ty: Ty, tag: i32, field: &TExpr, tmp: u32) {
         let word = self.types.word(ty).expect("a type held in a word");
+        // Both possible cells are immutable. Evaluate even an effectful
+        // condition exactly once, then select the corresponding address.
+        if field.ty == Types::BOOL
+            && self.reuse.is_none()
+            && let Some(&yes) = self.strings.word_cells.get(&(tag, 1))
+            && let Some(&no) = self.strings.word_cells.get(&(tag, 0))
+        {
+            s.i64_const(yes as i64).i64_const(no as i64);
+            self.expr(s, field);
+            s.select();
+            return;
+        }
         let cell = self.word;
         let size = ENUM_HEADER + SLOT;
         let make = |s: &mut InstructionSink<'_>| {
@@ -16768,6 +16780,7 @@ struct Strings {
     /// laid out as static objects: by the address of the expression that
     /// would build one, the object's.
     statics: HashMap<usize, u32>,
+    word_cells: HashMap<(i32, i64), u32>,
 }
 
 /// A value of a constant worked out at compile time: what goes in a slot.
@@ -16827,28 +16840,27 @@ impl StaticLayout<'_> {
             && let Some(w) = types.word(e.ty)
             && *tag != w.int
             && *tag != w.float
-            && let Some(field) = match x.kind {
-                TExprKind::Bool(b) => Some(StaticValue::I32(b as u32)),
-                TExprKind::Char(c) => Some(StaticValue::I32(c)),
-                TExprKind::Int(n) => Some(StaticValue::I64(n)),
-                _ => None,
-            }
         {
-            let key = match field {
-                StaticValue::I64(n) => (*tag, n),
-                StaticValue::I32(n) => (*tag, n as i64),
-                _ => unreachable!("a literal of those types"),
+            let literal = match x.kind {
+                TExprKind::Bool(b) => Some(b as i64),
+                TExprKind::Char(c) => Some(c as i64),
+                TExprKind::Int(n) => Some(n),
+                _ => None,
             };
-            match cells.get(&key) {
-                Some(at) => {
-                    self.exprs.insert(e as *const TExpr as usize, *at);
-                }
-                None => {
+            let mut address = |n: i64| {
+                *cells.entry((*tag, n)).or_insert_with(|| {
                     let mut object = Vec::new();
                     StaticValue::I32(*tag as u32).bytes(&mut object, ENUM_HEADER as usize);
-                    field.bytes(&mut object, SLOT as usize);
-                    cells.insert(key, self.object(e, object));
-                }
+                    StaticValue::I64(n).bytes(&mut object, SLOT as usize);
+                    self.static_object(object)
+                })
+            };
+            if let Some(n) = literal {
+                let at = address(n);
+                self.exprs.insert(e as *const TExpr as usize, at);
+            } else if x.ty == Types::BOOL {
+                address(0);
+                address(1);
             }
         }
         crate::typeck::for_each_child_ref(e, &mut |c| self.word_cells(c, cells));
@@ -17034,13 +17046,18 @@ impl StaticLayout<'_> {
     /// Writes `object` as a static one, built by `e`: its size, a negative
     /// count, then the object. Its address.
     fn object(&mut self, e: &TExpr, object: Vec<u8>) -> u32 {
+        let at = self.static_object(object);
+        self.exprs.insert(e as *const TExpr as usize, at);
+        at
+    }
+
+    fn static_object(&mut self, object: Vec<u8>) -> u32 {
         let size = object.len().max(8).next_multiple_of(8);
         self.data.extend_from_slice(&(size as u32).to_le_bytes());
         self.data.extend_from_slice(&(-1i32).to_le_bytes());
         let at = STATIC_START + self.data.len() as u32;
         self.data.extend_from_slice(&object);
         self.data.resize(self.data.len() + size - object.len(), 0);
-        self.exprs.insert(e as *const TExpr as usize, at);
         at
     }
 }
@@ -17250,6 +17267,7 @@ impl Strings {
         // The values of constants made of literals, laid out as static
         // objects (see [`StaticValue`]).
         let mut statics = HashMap::new();
+        let mut cells = HashMap::new();
         {
             let mut lay = StaticLayout {
                 program,
@@ -17266,7 +17284,6 @@ impl Strings {
             }
             // And the cells of values held in a word that are the same each
             // time (`Bool(true)` of `json.Value`), one for all that are equal.
-            let mut cells = HashMap::new();
             for (f, _) in program.funcs.iter().zip(live).filter(|(_, live)| **live) {
                 for e in std::iter::once(&f.body)
                     .chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
@@ -17291,6 +17308,7 @@ impl Strings {
             mocks,
             zones,
             statics,
+            word_cells: cells,
             tables,
             used,
             addrs,

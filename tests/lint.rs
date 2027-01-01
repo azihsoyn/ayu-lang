@@ -26,7 +26,8 @@ fn found(dir: &Path) -> Vec<(usize, usize, &'static str)> {
 }
 
 /// For a program of another rule's, which writes `x = x + v` as it was written then.
-const NO_LONG_FORMS: &str = "[lint]\nlong_assign = \"allow\"\nlong_index = \"allow\"\n";
+const NO_LONG_FORMS: &str =
+    "[lint]\nlong_assign = \"allow\"\nlong_index = \"allow\"\nlong_with = \"allow\"\n";
 
 const SAMPLE: &str = "\
 fn helper(x: Int) -> Int = x + 1
@@ -300,6 +301,109 @@ test "in a test, and in a closure" {
         assert!(fixed.contains(line), "{line}\n{fixed}");
     }
     assert_eq!(found(&dir), []);
+}
+
+/// `p = p.with(x: v)` is `p.x = v`. Two fields at once, another variable's
+/// value and a chain are left alone.
+#[test]
+fn a_field_is_assigned_by_its_name() {
+    let dir = project(
+        "long-with",
+        r#"struct Span derives With {
+  from: Int
+  to: Int
+} where from <= to
+
+struct Named[T] derives With {
+  name: String
+  of: T
+}
+
+fn wider(s: Span) -> Span {
+  var t = s
+  t = t.with(to: t.to + 1)
+  t = t.with(from: 10, to: 20)
+  t = s.with(to: 30)
+  t = t.with(from: 1).with(to: 31)
+  t = t.with(
+    to: 32
+  )
+  t.to = 33
+  t
+}
+
+pub fn main() with Stdio {
+  var n = Named { name: "a", of: [1] }
+  n = n.with(name: "b, (c)") // a note
+  n = n.with(of: [n.of[0], 2].map(fn(x: Int) -> Int {
+    x + 1
+  }))
+  n = n.with(name: {
+    n = Named { name: "e", of: [3] }
+    n.name + "!"
+  })
+  let other = n.with(name: "d")
+  print("${n.name} ${n.of} ${other.name} ${wider(Span { from: 1, to: 2 }).to}")
+}
+"#,
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(findings.iter().all(|f| f.rule.name == "long_with"));
+    let lines: Vec<usize> = findings.iter().map(|f| f.span.line).collect();
+    assert_eq!(lines, [13, 26, 27]);
+    assert_eq!(findings[0].message, "`t = t.with(to: ...)` is `t.to = ...`");
+    assert_eq!(lint::fix(&findings).unwrap(), lines.len());
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for line in [
+        "  t.to = t.to + 1\n",
+        "  t = t.with(from: 10, to: 20)\n",
+        "  n.name = \"b, (c)\" // a note\n",
+        "  n.of = [n.of[0], 2].map(fn(x: Int) -> Int {\n    x + 1\n  })\n",
+    ] {
+        assert!(fixed.contains(line), "{line}in:\n{fixed}");
+    }
+}
+
+/// `p.x = v` cannot ask the server and `p.with(x: v)` can, so only a `v` that
+/// does not ask is reported.
+#[test]
+fn a_field_the_server_answers_keeps_its_with() {
+    let dir = project(
+        "long-with-asks",
+        r#"import "std/browser"
+import "std/html"
+
+struct S derives With { said: String }
+
+struct T derives With { a: S, n: Int }
+
+fn work() -> String = "done"
+
+impl S {
+  fn go(self) -> S with Dom {
+    browser.run(work, S.got)
+    self.with(said: "going")
+  }
+
+  fn got(self, x: String) -> S = self.with(said: x)
+}
+
+fn next(t: T) -> T with Dom {
+  var n = t
+  n = n.with(a: t.a.go())
+  n = n.with(a: n.a.got("x"))
+  n
+}
+
+fn view(t: T) -> html.Html[T] = <button onclick=${next(t)}>${t.a.said}</button>
+
+pub fn main() -> browser.App[T] with Dom =
+  browser.page_app(T { a: S { said: "-" }, n: 0 }, view, fn(t, _) { t })
+"#,
+        None,
+    );
+    assert_eq!(found(&dir), [(22, 3, "long_with")]);
 }
 
 /// `xs[i] = xs[i] + v` is `xs[i] += v`, and so for any place. An index that

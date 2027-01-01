@@ -4325,8 +4325,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     word is the address of an object, for the other variants; the Floats start at 2^49, as
     their bits plus that; the highest words are the Ints of 51 bits. (A type with a variant
     of its own type, or a variant past the 64th, has an object for it.)
-    A variant of a `Bool` or a `Char` literal (`Bool(true)`) is one static object for all
-    that are equal, as a value without fields is, so making it allocates nothing.
+    For a variant with a single `Bool` field, the compiler can select one of two static
+    objects even when the field is computed at run time. A variant of a `Char` literal
+    also shares one static object across equal values. Where a cell is being reused,
+    the compiler can build the value in that cell instead (`tests/number_word.rs`).
     A larger Int has an object as before, and nothing of this shows in a program. It is a
     rule on the shape and not on a name. Reading and dropping the numbers of a JSON text
     allocates nothing for them, which takes 11% off `json_marine` in `bench/`. `ayu why`
@@ -8102,6 +8104,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0022 | `no_unmount` | an element given to a JavaScript library with `ayu:mount` and no `ayu:unmount` (§10.4): what the library made is left when the element goes, one more each time it is shown. `@allow(no_unmount)` on the function where there is nothing to undo | |
   | L0023 | `long_assign` | `x = x + v`, and so with `-`, `*`, `/` and `%`, and for a part of `x` (`xs[i] = xs[i] + v`): the same said shorter (§5). `x = x - a - b` is not reported, as `x -= a - b` is another value, nor is `xs[f()] = xs[f()] + v`, which calls `f` twice | `x += v` |
   | L0024 | `long_index` | `xs.at(i)` and `xs = xs.set(i, v)` of an `Array`, a `Slice` (only read) and `Bytes`: the same said shorter (§5). Another type's `at` is a method of its own, and is not reported | `xs[i]`, `xs[i] = v` |
+  | L0025 | `long_with` | `p = p.with(x: v)`, one field of a `var`: the same said shorter (§5). Two fields (`p.with(x: 1, y: 2)`) are not reported, as a `where` of the struct may hold only once both have changed | `p.x = v` |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

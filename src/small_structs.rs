@@ -1,4 +1,4 @@
-//! A trial: a small struct kept as its fields.
+//! A small struct kept as its fields.
 //!
 //! Three steps on the typed tree, before [`crate::perceus`] decides who owns
 //! what:
@@ -64,7 +64,7 @@ fn field_names(types: &Types, adts: &[AdtDef], ty: Ty) -> Vec<String> {
 }
 
 /// Calls `f` on each local `e` itself names (not those of what is inside
-/// it). `false` for a kind of expression this trial does not know the
+/// it). `false` for a kind of expression this step does not know the
 /// locals of.
 fn own_locals(e: &mut TExpr, f: &mut dyn FnMut(&mut u32)) -> bool {
     fn pat(p: &mut TPat, f: &mut dyn FnMut(&mut u32)) {
@@ -125,6 +125,11 @@ fn own_locals(e: &mut TExpr, f: &mut dyn FnMut(&mut u32)) -> bool {
         }
         _ => false,
     }
+}
+
+fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    crate::typeck::for_each_child_ref(e, &mut |c| each(c, f));
+    f(e);
 }
 
 fn walk(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
@@ -669,10 +674,20 @@ fn split_locals(prog: &mut TProgram, fi: usize) {
                 // A field given its own value stays as it is. The others
                 // are all worked out before any is written, but the last.
                 let last = values.len() - 1;
+                // (Unless a value of the literal assigns the variable: then
+                // the field's old value is kept as the others are.)
+                let (from, to) = (n, n + values.len() as u32);
+                let mut assigned = false;
+                for v in &values {
+                    each(v, &mut |x| {
+                        assigned |=
+                            matches!(x.kind, TExprKind::SetLocal(l, _) if l >= from && l < to);
+                    });
+                }
                 let (mut stmts, mut writes) = (Vec::new(), Vec::new());
                 for (k, v) in values.into_iter().enumerate() {
                     let to = n + k as u32;
-                    if matches!(v.kind, TExprKind::Local(x) if x == to) {
+                    if !assigned && matches!(v.kind, TExprKind::Local(x) if x == to) {
                         continue;
                     }
                     if k == last {

@@ -57,6 +57,29 @@ pub fn main() with Stdio {
     assert_eq!(printed(src, false), ["21"]);
 }
 
+/// A later field's value that assigns the variable does not lose the value
+/// an earlier field read: `n: v.n` is the `n` from before the literal.
+#[test]
+fn a_field_given_its_own_value_keeps_it_when_a_later_field_assigns_the_variable() {
+    let src = r#"
+struct Cur {
+  n: Int
+  at: Int
+}
+
+pub fn main() with Stdio {
+  var v = Cur { n: 1, at: 2 }
+  v = Cur { n: v.n, at: if v.at > 1 { v = Cur { n: 7, at: 8 }; 5 } else { 3 } }
+  print("${v.n} ${v.at}")
+  var w = Cur { n: 1, at: 2 }
+  w = Cur { n: if w.at > 1 { w = Cur { n: 7, at: 8 }; 5 } else { 3 }, at: w.at }
+  print("${w.n} ${w.at}")
+}
+"#;
+    assert_eq!(printed(src, false), ["1 5", "5 8"]);
+    assert_eq!(printed(src, true), ["1 5", "5 8"]);
+}
+
 /// As `ayu run` builds it: the walk's structs are never in memory, and no
 /// reference is counted for them.
 #[test]

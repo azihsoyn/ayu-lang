@@ -226,3 +226,87 @@ pub fn main() -> Int {
         );
     }
 }
+
+#[test]
+fn question_mark_keeps_errors_and_materializes_only_requested_children() {
+    let src = r#"
+import "std/json"
+
+pub fn pick(text: String, key: String) -> Result[Option[json.Value], json.Error] {
+  let v = json.parse(text)?
+  Ok(v.get(key))
+}
+
+pub fn has_rows(text: String) -> Result[Bool, json.Error] {
+  let v = json.parse(text)?
+  Ok(v.get("rows").is_some())
+}
+
+pub fn nested(text: String) -> Result[Option[json.Value], json.Error] {
+  let v = json.parse(text)?
+  let found = match v.get("rows") {
+    Some(rows) => rows.item(0)
+    None => None
+  }
+  Ok(found)
+}
+
+pub fn escape(text: String) -> Result[json.Value, json.Error] {
+  let v = json.parse(text)?
+  let x = v.get("a")
+  if x.is_some() { return Ok(v) }
+  Ok(json.Null)
+}
+
+pub fn saved(text: String) -> Result[Option[json.Value], json.Error] {
+  let v = {
+    let result = json.parse(text)
+    match result {
+      Ok(value) => value
+      Err(e) => return if result.is_ok() { Ok(None) } else { Err(e) }
+    }
+  }
+  Ok(v.get("rows"))
+}
+
+pub fn changed(text: String) -> Result[Option[json.Value], json.Error] {
+  var v = json.parse(text)?
+  v = json.Null
+  Ok(v.get("rows"))
+}
+
+pub fn main() -> Int {
+  let prefix = "{\"rows\":[{\"x\":1}],\"many\":[" + "{\"a\":1,\"longer\":\"text\"},".repeat(2000)
+  let s = prefix + "null]}"
+  if pick(s, "rows") != Ok(Some(json.Array([json.Object([("x", json.Int(1))])]))) { return 1 }
+  if has_rows(s) != Ok(true) || has_rows("{}") != Ok(false) { return 7 }
+  if nested(s) != Ok(Some(json.Object([("x", json.Int(1))]))) { return 2 }
+  if changed(s) != Ok(None) || pick("{}", "x") != Ok(None) { return 3 }
+  for bad in [s + "!", prefix + "null],\"rows\":0}", prefix + "1e]}"] {
+    match json.parse(bad) {
+      Ok(_) => return 4
+      Err(expected) => match pick(bad, "rows") {
+        Ok(_) => return 5
+        Err(actual) => if actual != expected { return 6 }
+      }
+    }
+  }
+  0
+}
+"#;
+    assert_eq!(call(src, "main", &[]), Some(0));
+    let p = ayu::check(src).unwrap();
+    let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
+    assert!(calls(
+        &p.funcs[id("has_rows")].body,
+        id("std/json:presence_root")
+    ));
+    for name in ["pick", "nested", "escape", "changed", "saved"] {
+        let body = &p.funcs[id(name)].body;
+        assert_eq!(
+            calls(body, id("std/json:read_root")),
+            matches!(name, "pick" | "nested"),
+            "{name}"
+        );
+    }
+}

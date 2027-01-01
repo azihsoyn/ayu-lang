@@ -1,5 +1,6 @@
 //! Delay building a JSON tree for paths of field and item lookups.
 //! Run before ownership analysis so extracted values have ordinary lifetimes.
+use crate::error::Span;
 use crate::typeck::{Callee, TExpr, TExprKind as E, TPat, TProgram, for_each_child};
 use crate::types::Ty;
 
@@ -76,7 +77,12 @@ pub fn lower(prog: &mut TProgram) {
         if f.name.starts_with("std/") || !f.ensures.is_empty() {
             continue;
         }
-        plan.walk(&mut f.body, f.params.len() as u32, &mut f.locals);
+        plan.walk(
+            &mut f.body,
+            f.params.len() as u32,
+            &mut f.locals,
+            &f.local_names,
+        );
     }
 }
 
@@ -89,6 +95,14 @@ struct Path {
 }
 
 impl Root {
+    fn reader(&self, needs_value: bool) -> usize {
+        if needs_value {
+            self.read
+        } else {
+            self.presence_root.unwrap_or(self.read)
+        }
+    }
+
     fn receiver(&self, e: &TExpr, path: &Path) -> Option<u32> {
         if let E::Call(Callee::Func(_), args) = &e.kind
             && let [receiver, _] = args.as_slice()
@@ -188,8 +202,131 @@ impl Root {
         ok
     }
 
-    fn walk(&self, e: &mut TExpr, params: u32, locals: &mut [Ty]) {
-        for_each_child(e, &mut |x| self.walk(x, params, locals));
+    // A let binding of json.parse(text)? has the block and match that
+    // try_then emits. Keep the return on error and change only the success
+    // payload and its users. A var can be assigned outside this block.
+    fn tried(
+        &self,
+        e: &mut TExpr,
+        params: u32,
+        locals: &mut [Ty],
+        names: &[(Option<String>, Span, bool)],
+    ) {
+        let E::Block(stmts, tail) = &mut e.kind else {
+            return;
+        };
+        for i in 0..stmts.len() {
+            let (head, rest) = stmts.split_at_mut(i + 1);
+            let E::SetLocal(bound, init) = &mut head[i].kind else {
+                continue;
+            };
+            if init.ty != self.value
+                || *bound < params
+                || !matches!(names.get(*bound as usize), Some((Some(_), _, false)))
+            {
+                continue;
+            }
+            let E::Block(set, Some(m)) = &mut init.kind else {
+                continue;
+            };
+            let [
+                TExpr {
+                    kind: E::SetLocal(tmp, call),
+                    ..
+                },
+            ] = set.as_mut_slice()
+            else {
+                continue;
+            };
+            let E::Call(Callee::Func(g), _) = &mut call.kind else {
+                continue;
+            };
+            // A source block can have the same shape but use its saved
+            // Result again in the error arm. Only ? owns this temporary.
+            if *g != self.parse
+                || !matches!(names.get(*tmp as usize), Some((Some(name), _, false)) if name == "?tried")
+            {
+                continue;
+            }
+            let E::Match {
+                scrut, local, arms, ..
+            } = &mut m.kind
+            else {
+                continue;
+            };
+            let [ok, err] = arms.as_mut_slice() else {
+                continue;
+            };
+            if !matches!(scrut.kind, E::Local(t) if t == *tmp)
+                || ok.guard.is_some()
+                || err.guard.is_some()
+                || !matches!(err.pat, TPat::Ctor { tag: Some(1), .. })
+                || !matches!(err.body.kind, E::Return(_))
+            {
+                continue;
+            }
+            let TPat::Ctor {
+                tag: Some(0),
+                fields,
+            } = &mut ok.pat
+            else {
+                continue;
+            };
+            let [(TPat::Bind(id), ty)] = fields.as_mut_slice() else {
+                continue;
+            };
+            if *ty != self.value
+                || !matches!(ok.body.kind, E::Local(l) if l == *id)
+                || *tmp < params
+                || *id < params
+                || *local < params
+            {
+                continue;
+            }
+
+            let mut path = Path {
+                bindings: vec![(*bound, self.root)],
+                reads: Vec::new(),
+                needs_value: false,
+            };
+            let mut body = rest.to_vec();
+            let mut end = tail.clone();
+            if !body.iter_mut().all(|x| self.replace(x, &mut path))
+                || !end.as_mut().is_none_or(|x| self.replace(x, &mut path))
+                || path.bindings.iter().any(|(l, t)| {
+                    *l < params || (*t == self.root && !path.reads.iter().any(|(id, _)| id == l))
+                })
+            {
+                continue;
+            }
+            *g = self.reader(path.needs_value);
+            call.ty = self.result;
+            scrut.ty = self.result;
+            *ty = self.root;
+            ok.body.ty = self.root;
+            m.ty = self.root;
+            init.ty = self.root;
+            for (l, t) in path.bindings.into_iter().chain([
+                (*tmp, self.result),
+                (*local, self.result),
+                (*id, self.root),
+            ]) {
+                locals[(l - params) as usize] = t;
+            }
+            rest.swap_with_slice(&mut body);
+            *tail = end;
+        }
+    }
+
+    fn walk(
+        &self,
+        e: &mut TExpr,
+        params: u32,
+        locals: &mut [Ty],
+        names: &[(Option<String>, Span, bool)],
+    ) {
+        for_each_child(e, &mut |x| self.walk(x, params, locals, names));
+        self.tried(e, params, locals, names);
         let E::Match {
             scrut, local, arms, ..
         } = &mut e.kind
@@ -244,10 +381,6 @@ impl Root {
         locals[(*local - params) as usize] = self.result;
         scrut.ty = self.result;
         // Only presence checks can always skip building the selected subtree.
-        *g = if path.needs_value {
-            self.read
-        } else {
-            self.presence_root.unwrap_or(self.read)
-        };
+        *g = self.reader(path.needs_value);
     }
 }

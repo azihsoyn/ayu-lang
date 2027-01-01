@@ -1357,7 +1357,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     false ran in 12 ms 1
     ```
 
-    `With` on an enum is refused: its values are made by constructors.
+    `With` on an enum is refused: its values are made by constructors. Another package
+    changes a struct by `with` where it could assign a field of it (`x.f = v`): the struct is
+    `pub`, not `opaque`, and has no `private` field (§13.1).
   - **What a `derives` writes gives way to what the program writes.** A function a
     `derives` adds to the type itself (`Order.table` and `Order.as`
     of `derives Table`, `Branch.columns` of `derives Row`, `Billing.pool`; `from` of a

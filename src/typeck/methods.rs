@@ -689,6 +689,25 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         } else {
             format!("the package {:?}", d.package)
         };
+        // `x.with(f: ...)` is as public as the fields it copies.
+        if let Some(f) = o.method.strip_prefix("?with_")
+            && let Some(TyKind::Adt(adt, _)) =
+                self.g.sigs[fi].params.first().map(|t| self.types.kind(*t))
+        {
+            let why = match self.foreign_insides(*adt) {
+                Some(ins) if ins.opaque => "it is opaque".to_string(),
+                Some(ins) => format!("its field '{}' is private", ins.private[0]),
+                None => "it is not `pub`".to_string(),
+            };
+            // (A type that is not `pub` is `geometry:Shape` to the compiler.)
+            let of = self.g.adts[*adt].name.replacen(':', ".", 1);
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "'{of}' cannot be changed by `with({f}: ...)` outside {whose}: {why}; use a function of the package that gives a changed one"
+                ),
+            ));
+        }
         Err(CompileError::new(
             span,
             format!(

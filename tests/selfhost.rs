@@ -1780,7 +1780,11 @@ fn hidden_methods_agree() {
     write("ayu.toml", "");
     write(
         "lib/lib.ayu",
-        "pub struct Box { n: Int }\nimpl Box {\n  pub fn new(n: Int) -> Box = Box { n: n }\n  pub fn get(self) -> Int = self.twice() / 2\n  fn twice(self) -> Int = self.n * 2\n  fn make() -> Box = Box { n: 0 }\n}\n",
+        "pub struct Box { n: Int }\nimpl Box {\n  pub fn new(n: Int) -> Box = Box { n: n }\n  pub fn get(self) -> Int = self.twice() / 2\n  fn twice(self) -> Int = self.n * 2\n  fn make() -> Box = Box { n: 0 }\n}\n\
+         pub struct Rod derives With { grams: Int, name: String }\n\
+         pub struct User derives With { id: Int, private hash: Int }\npub fn user() -> User = User { id: 1, hash: 2 }\n\
+         pub opaque struct Admin derives With { id: Int }\npub fn admin() -> Admin = Admin { id: 1 }\n\
+         struct Kept derives With { n: Int }\npub fn kept() -> Kept = Kept { n: 1 }\n",
     );
     let files = [
         write(
@@ -1794,6 +1798,23 @@ fn hidden_methods_agree() {
         write(
             "three.ayu",
             "import \"lib\"\npub fn main() -> Int = lib.Box.new(3).get()\n",
+        ),
+        // `x.with(f: ...)` is as public as the fields it copies.
+        write(
+            "with.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.Rod { grams: 1, name: \"a\" }.with(grams: 2, name: \"b\").grams\n",
+        ),
+        write(
+            "private.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.user().with(id: 2).id\n",
+        ),
+        write(
+            "opaque.ayu",
+            "import \"lib\"\nfn f() -> lib.Admin = lib.admin().with(id: 2)\n",
+        ),
+        write(
+            "kept.ayu",
+            "import \"lib\"\npub fn main() -> Int = lib.kept().with(n: 2).n\n",
         ),
     ];
     let check = move || compare_instances(&files, "linked");

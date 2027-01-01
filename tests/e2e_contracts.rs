@@ -1502,7 +1502,7 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
     write("ayu.toml", "");
     write(
         "auth/auth.ayu",
-        "pub opaque struct Admin { id: Int }\npub struct User { name: String, private hash: Int }\npub opaque enum Role { Owner, Member }\n\
+        "pub opaque struct Admin derives With { id: Int }\npub struct User derives With { name: String, private hash: Int }\nstruct Kept derives With { n: Int }\npub fn kept() -> Kept = Kept { n: 1 }\npub opaque enum Role { Owner, Member }\n\
          pub fn login(token: String) -> Option[Admin] = if token == \"ok\" { Some(Admin { id: 7 }) } else { None }\n\
          pub fn user(name: String) -> User = User { name: name, hash: 42 }\n\
          pub fn owner() -> Role = Owner\n\
@@ -1555,6 +1555,18 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
         (
             "fn f(a: auth.Admin) {\n  var b = a\n  b.id = 1\n}",
             "a field of 'auth.Admin' cannot be assigned outside its package \"auth\": it is opaque",
+        ),
+        (
+            "pub fn main() -> Int = auth.user(\"x\").with(name: \"y\").name.len()",
+            "'auth.User' cannot be changed by `with(name: ...)` outside the package \"auth\": its field 'hash' is private; use a function of the package that gives a changed one",
+        ),
+        (
+            "fn f(a: auth.Admin) -> auth.Admin = a.with(id: 1)",
+            "'auth.Admin' cannot be changed by `with(id: ...)` outside the package \"auth\": it is opaque",
+        ),
+        (
+            "pub fn main() -> Int = auth.kept().with(n: 2).n",
+            "'auth.Kept' cannot be changed by `with(n: ...)` outside the package \"auth\": it is not `pub`",
         ),
         (
             "pub fn main() -> Int = auth.token().0",

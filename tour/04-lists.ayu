@@ -1,7 +1,9 @@
 // Lists, closures and pipes
 //
-// `[1, 2, 3]` is a `List`. `fn(x) { ... }` is a closure: a function written
-// where it is used, which can use the values around it (`limit` below).
+// `[1, 2, 3]` is an `Array`, and `.to_list()` makes a `List` of it, which is
+// what the functions below take. `fn(x) { ... }` is a closure: a function
+// written where it is used, which can use the values around it (`limit`
+// below).
 //
 // `x |> f(a)` means `f(x, a)`, so a chain of steps reads from top to bottom.
 // A line that starts with `|>` or `.method` continues the line before.

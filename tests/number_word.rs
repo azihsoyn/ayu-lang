@@ -621,3 +621,45 @@ pub fn churn(n: Int) -> Int {{
     let (_, many) = run_and_measure(&wasm, "churn", 100_000);
     assert_eq!(few, many, "memory grows with the rounds");
 }
+
+#[test]
+fn computed_booleans_share_cells_without_repeating_the_condition() {
+    let types = "enum V { I(Int), F(Float), B(Bool) }";
+    let src = format!(
+        r#"{types}
+fn flag(i: Int) -> Bool with Stdio {{
+  print("${{i}}")
+  i == 1
+}}
+pub fn main() with Stdio {{
+  for i in 0..2 {{
+    match B(flag(i)) {{
+      B(b) => print("${{b}}")
+      _ => print("wrong tag")
+    }}
+  }}
+}}
+"#
+    );
+    assert_eq!(lines(&src), ["0", "false", "1", "true"]);
+    let module = wasm(&format!(
+        r#"{types}
+pub fn many(n: Int) -> Int {{
+  var xs: Array[V] = Array.with_capacity(n)
+  for i in 0..n {{ xs = xs.push(B(i % 2 == 0)) }}
+  var count = 0
+  for v in xs {{
+    match v {{
+      B(b) => if b {{ count += 1 }}
+      _ => return -1
+    }}
+  }}
+  count
+}}
+"#
+    ));
+    let (count, pages) = run_and_measure(&module, "many", 1_000_000);
+    assert_eq!(count, 500_000);
+    // 8 MB of words. Individual cells would add 24 MB.
+    assert!(pages * 65536 < 20_000_000, "{pages} pages");
+}

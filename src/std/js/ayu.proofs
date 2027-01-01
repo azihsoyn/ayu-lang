@@ -1,7 +1,7 @@
 # The checks of std/js that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "39918726a7711d05"
+hash = "f58c5607d80ce38e"
 prelude = [
   "array_get",
   "array_join",

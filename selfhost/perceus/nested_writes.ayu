@@ -1,0 +1,149 @@
+// `g.set(i, g.at(i).set(j, v))`, which `g[i][j] = v` is: the element is
+// taken out of the array while its new value is worked out, so that nothing
+// else holds it and it is changed where it is (`src/nested_writes.rs`, which
+// says why this is safe).
+
+import "ir"
+import "typeck"
+
+fn take_out(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) = if ir.has(e, writes_nested) { with_taken(locals, e) } else { (locals, e) }
+
+fn with_taken(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) {
+  let (now, x) = if writes_nested(e) { taken_here(locals, e) } else { (locals, e) }
+  ir.rewrite(x, now, with_taken)
+}
+
+// Whether `e` sets an element of a variable, or of a field of one, to what
+// is worked out from the element first of all.
+fn writes_nested(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp("ArraySet", _, Cons(array, Cons(index, Cons(value, _)))) if is_place(array) && ir.managed(value.ty) => match first_read(value) {
+    Some(read) => is_element(read, array, index) && !assigns_any(value, array) && !assigns_any(value, index),
+    None => false,
+  },
+  _ => false,
+}
+
+fn taken_here(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Expr) = match e.kind {
+  ir.EOp(name, tmps, Cons(array, Cons(index, Cons(value, _)))) => match first_read(value) {
+    Some(read) => {
+      let node = fn(kind: ir.Node, ty: typeck.Ty) -> ir.Expr { ir.Expr { id: 0, kind: kind, ty: ty, span: e.span } }
+      let set = fn(i: Int, x: ir.Expr) -> ir.Expr { node(ir.ESet(i, x), typeck.TyUnit) }
+      let a = locals.len()
+      let kept = node(ir.ELocal(a), array.ty)
+      let named = match index.kind {
+        ir.ELocal(_) | ir.EInt(_) => true,
+        _ => false,
+      }
+      let at = if named { index } else { node(ir.ELocal(a + 1), index.ty) }
+      let before = locals.push(array.ty)
+      let more = if named { before } else { before.push(index.ty) }
+      let t = more.len()
+      let read_tmps = match read.kind {
+        ir.EOp(_, own, _) => own,
+        _ => Nil,
+      }
+      let took = set(t, node(ir.EOp("ArrayTakeAt", read_tmps, Cons(kept, Cons(at, Nil))), read.ty))
+      let stmts = Cons(set(a, array), if named { Cons(took, Nil) } else { Cons(set(a + 1, index), Cons(took, Nil)) })
+      let out = node(ir.ELocal(t), read.ty)
+      let new = without_copies(inside_out(value, fn(x: ir.Expr) -> ir.Expr { if is_element(x, array, index) { out } else { x } }), t)
+      let put = node(ir.EOp(name, tmps, Cons(kept, Cons(at, Cons(new, Nil)))), e.ty)
+      (more.push(read.ty), with_kind(e, ir.EBlock(stmts, Some(put))))
+    },
+    None => (locals, e),
+  },
+  _ => (locals, e),
+}
+
+// A variable, or a field of one.
+fn is_place(e: ir.Expr) -> Bool = match e.kind {
+  ir.ELocal(_) => true,
+  ir.ELoad(x, _, _) => is_place(x),
+  _ => false,
+}
+
+// Whether working `e` out does nothing else, and cannot fail.
+fn is_plain(e: ir.Expr) -> Bool = match e.kind {
+  ir.EInt(_) | ir.EFloat(_) | ir.EChar(_) | ir.EBool(_) | ir.EStr(_) | ir.EUnit => true,
+  _ => is_place(e),
+}
+
+// The read of an element that `e` works out before anything else.
+fn first_read(e: ir.Expr) -> Option[ir.Expr] = match e.kind {
+  ir.EOp("ArrayGet", _, Cons(a, _)) if is_place(a) => Some(e),
+  ir.EOp("StrLen", _, _) => None,
+  // What comes after these runs only sometimes.
+  ir.EBinary("&&", x, _) => first_read(x),
+  ir.EBinary("||", x, _) => first_read(x),
+  ir.EIf(x, _, _) => first_read(x),
+  ir.EMatch(x, _, _, _) => first_read(x),
+  ir.EOp(_, _, xs) => first_among(xs, None),
+  ir.ECall(_, xs) => first_among(xs, None),
+  ir.EBuiltin(_, xs) => first_among(xs, None),
+  ir.EAlloc(_, _, xs) => first_among(xs, None),
+  ir.EBlock(xs, tail) => first_among(xs, tail),
+  ir.ESet(_, x) => first_among(Nil, Some(x)),
+  ir.EUnary(_, x) => first_among(Nil, Some(x)),
+  ir.ELoad(x, _, _) => first_among(Nil, Some(x)),
+  ir.EBinary(_, l, r) => first_among(Cons(l, Nil), Some(r)),
+  _ => None,
+}
+
+fn first_among(xs: List[ir.Expr], then: Option[ir.Expr]) -> Option[ir.Expr] = match xs {
+  Cons(x, rest) => if is_plain(x) { first_among(rest, then) } else { first_read(x) },
+  Nil => then.and_then(fn(x: ir.Expr) -> Option[ir.Expr] { if is_plain(x) { None } else { first_read(x) } }),
+}
+
+// Whether `e` reads the element of `array` at `index`.
+fn is_element(e: ir.Expr, array: ir.Expr, index: ir.Expr) -> Bool = match e.kind {
+  ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) => written_same(a, array) && written_same(i, index),
+  _ => false,
+}
+
+// Whether the two are written the same, of variables, fields, numbers and
+// their arithmetic.
+fn written_same(a: ir.Expr, b: ir.Expr) -> Bool = match (a.kind, b.kind) {
+  (ir.ELocal(x), ir.ELocal(y)) => x == y,
+  (ir.EInt(x), ir.EInt(y)) => x == y,
+  (ir.ELoad(x, i, _), ir.ELoad(y, j, _)) => i == j && written_same(x, y),
+  (ir.EBinary(p, l, r), ir.EBinary(q, m, s)) => p == q && written_same(l, m) && written_same(r, s),
+  _ => false,
+}
+
+// Whether `e` gives a variable that `names` reads another value.
+fn assigns_any(e: ir.Expr, names: ir.Expr) -> Bool = ir.has(names, fn(n: ir.Expr) -> Bool {
+  match n.kind {
+    ir.ELocal(x) => ir.has(e, fn(c: ir.Expr) -> Bool { sets_local(c, x) }),
+    _ => false,
+  }
+})
+
+fn sets_local(e: ir.Expr, x: Int) -> Bool = match e.kind {
+  ir.ESet(y, _) => x == y,
+  _ => false,
+}
+
+// `e` with `t` read in place of each variable that it gives the value of `t`
+// and no other: a second name would be a second reference.
+fn without_copies(e: ir.Expr, t: Int) -> ir.Expr {
+  let copies = ir.each(e, Nil, fn(all: List[Int], c: ir.Expr) -> List[Int] {
+    match c.kind {
+      ir.ESet(x, v) => match v.kind {
+        ir.ELocal(y) if y == t => Cons(x, all),
+        _ => all,
+      },
+      _ => all,
+    }
+  })
+  copies.fold(e, fn(now: ir.Expr, x: Int) -> ir.Expr {
+    let sets = ir.each(now, 0, fn(n: Int, c: ir.Expr) -> Int { if sets_local(c, x) { n + 1 } else { n } })
+    if sets == 1 { renamed(now, x, t) } else { now }
+  })
+}
+
+fn renamed(e: ir.Expr, x: Int, t: Int) -> ir.Expr = inside_out(e, fn(y: ir.Expr) -> ir.Expr {
+  match y.kind {
+    ir.ELocal(i) if i == x => with_kind(y, ir.ELocal(t)),
+    ir.EBlock(stmts, tail) if stmts.any(fn(s: ir.Expr) -> Bool { sets_local(s, x) }) => with_kind(y, ir.EBlock(stmts.filter(fn(s: ir.Expr) -> Bool { !sets_local(s, x) }), tail)),
+    _ => y,
+  }
+})

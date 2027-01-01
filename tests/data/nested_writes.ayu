@@ -1,0 +1,89 @@
+struct Row {
+  id: Int
+  tags: Array[Int]
+  name: String
+}
+
+struct Table {
+  rows: Array[Row]
+  all: Int
+}
+
+fn grid(k: Int) -> Array[Array[Int]] = [[k, 1, 2], [3, 4, 5], [6, 7, 8]]
+
+fn table() -> Table = Table { rows: Array.filled(3, 0).map(fn(i: Int) -> Row { Row { id: i, tags: [i, 1, 2], name: "a name that is an object ${i}" } }), all: 0 }
+
+fn sum(g: Array[Array[Int]]) -> Int = g.fold(0, fn(a: Int, r: Array[Int]) -> Int { r.fold(a, fn(b: Int, x: Int) -> Int { (b * 7 + x) % 1000003 }) })
+
+fn total(t: Table) -> Int = t.rows.fold(t.all, fn(a: Int, r: Row) -> Int { (a * 5 + r.id + sum([r.tags]) + r.name.len()) % 1000003 })
+
+pub fn alone(n: Int) -> Int {
+  var g = grid(n)
+  for i in 0..n {
+    g[i % 3][(i + 1) % 3] += i
+    g = g.set(i % 3, g.at(i % 3).set(0, i))
+  }
+  sum(g)
+}
+
+// The array, or a row of it, has another reader.
+pub fn shared(n: Int) -> Int {
+  var g = grid(1)
+  var all = 0
+  for i in 0..n {
+    let before = g
+    let row = g[i % 3]
+    g[i % 3][0] = i
+    g[(i + 1) % 3] = g[i % 3]
+    g[i % 3][1] += 1
+    all = (all * 3 + sum(before) + sum([row]) + sum(g)) % 1000003
+  }
+  all
+}
+
+// The new value reads another row, which may be the same one.
+pub fn others(n: Int) -> Int {
+  var g = grid(2)
+  for i in 0..n {
+    let j = i % 2
+    g[j][0] = g[i % 3][1] + g[j][2]
+    g[j][1] = g.len() + g[1 - j].len()
+    g[j] = g[j].push(i).take(3)
+  }
+  sum(g)
+}
+
+pub fn deep(n: Int) -> Int {
+  var t = table()
+  var kept = t
+  for i in 0..n {
+    t.rows[i % 3].tags[i % 2] += i
+    t.rows[i % 3].id = i
+    t.rows[i % 3].name = "${i} is the name of this one"
+    t.all += 1
+    if i == 4 {
+      kept = t
+    }
+  }
+  total(t) * 1000 + total(kept) % 1000
+}
+
+pub fn texts(n: Int) -> Int {
+  var names = ["a", "b"]
+  for i in 0..n {
+    names[i % 2] += "x"
+    names[i % 2] = "${names[i % 2].len() % 50}"
+  }
+  names[0].len() * 10 + names[1].len()
+}
+
+// Leaves while a row is out.
+pub fn left(n: Int) -> Int = leaving(n).unwrap_or(-1)
+
+fn leaving(n: Int) -> Option[Int] {
+  var g = grid(3)
+  for i in 0..n {
+    g[1][0] = g[1].get(if i < 30 { 2 } else { 9 })? + i
+  }
+  Some(sum(g))
+}

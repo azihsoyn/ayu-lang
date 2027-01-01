@@ -10168,7 +10168,8 @@ impl Ctx<'_> {
             ArrayOp::Get(site) => {
                 self.array_get(s, (!inside).then_some(site), args, tmps, ty, true)
             }
-            ArrayOp::Take => self.array_take(s, args, tmps, ty),
+            ArrayOp::Take => self.array_take(s, Some(0), args, tmps, ty),
+            ArrayOp::TakeAt(site) => self.array_take(s, (!inside).then_some(site), args, tmps, ty),
             ArrayOp::Set(site) => {
                 let (t, bytes) = info(args[0].ty);
                 let (ta, ti, tx) = (
@@ -11326,7 +11327,14 @@ impl Ctx<'_> {
     /// variable, not borrowed, and its only reference, and the element is
     /// one object in a slot of its own; read with a reference otherwise, as
     /// `raw_get` does. A variable moved here is let go of after.
-    fn array_take(&self, s: &mut InstructionSink<'_>, args: &[TExpr], tmps: &[u32], ty: Ty) {
+    fn array_take(
+        &self,
+        s: &mut InstructionSink<'_>,
+        site: Option<u32>,
+        args: &[TExpr],
+        tmps: &[u32],
+        ty: Ty,
+    ) {
         let (elem, bytes) = self.array_info(args[0].ty);
         let rc = self.rc.expect("arrays are reference counted");
         let var = match args[0].kind {
@@ -11340,7 +11348,7 @@ impl Ctx<'_> {
             || rc.pairs.contains(&elem)
             || bytes != Slot::Eight
         {
-            self.array_get(s, Some(0), args, tmps, ty, true);
+            self.array_get(s, site, args, tmps, ty, true);
             return;
         }
         let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
@@ -11349,7 +11357,9 @@ impl Ctx<'_> {
         s.local_set(ta);
         self.expr(s, &args[1]);
         s.local_set(ti);
-        self.array_bounds(s, ta, ti, 0, self.kept_len(&args[0]));
+        if let Some(site) = site {
+            self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
+        }
         s.local_get(ta).i32_const(HEADER as i32).i32_sub();
         if rc.atomic {
             s.i32_atomic_load(mem(HDR_RC, 2));
@@ -11379,7 +11389,7 @@ impl Ctx<'_> {
     fn is_inside(&self, e: &TExpr) -> bool {
         self.inside[..self.inside_n].contains(&(e as *const TExpr))
             || self.ranges.in_bounds(e)
-            || matches!(&e.kind, TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::Set(site), _, _)
+            || matches!(&e.kind, TExprKind::ArrayOp(ArrayOp::Get(site) | ArrayOp::TakeAt(site) | ArrayOp::Set(site), _, _)
                 if self.proved_bounds.contains(site))
     }
 
@@ -11545,7 +11555,9 @@ impl Ctx<'_> {
     /// array one holds, where no argument after it lets go of the variable.
     fn lendable(&self, args: &[TExpr], k: usize) -> bool {
         let (held, index) = match &args[k].kind {
-            TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take, xs, _) => (&xs[0], Some(&xs[1])),
+            TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_), xs, _) => {
+                (&xs[0], Some(&xs[1]))
+            }
             _ => (&args[k], None),
         };
         let mut then = index.into_iter().chain(&args[k + 1..]);
@@ -11560,8 +11572,12 @@ impl Ctx<'_> {
                 self.array_get(s, site, xs, tmps, e.ty, false);
             }
             // Lent, an element is left where it is.
-            TExprKind::ArrayOp(ArrayOp::Take, xs, tmps) => {
-                let site = self.bounds_site(e, 0);
+            TExprKind::ArrayOp(op @ (ArrayOp::Take | ArrayOp::TakeAt(_)), xs, tmps) => {
+                let site = match op {
+                    ArrayOp::TakeAt(site) => *site,
+                    _ => 0,
+                };
+                let site = self.bounds_site(e, site);
                 self.array_get(s, site, xs, tmps, e.ty, false);
             }
             _ => self.lend(s, e),
@@ -14430,10 +14446,21 @@ impl Ctx<'_> {
             }
             _ => None,
         };
-        match self.reuse {
-            _ if let Some((x, _)) = shell
-                && self.inline_base.is_none() =>
-            {
+        // The memory of a uniquely owned scrutinee, if there is one.
+        let scrutinee_or_new = |s: &mut InstructionSink<'_>| match self.reuse {
+            Some((token, n)) if size == n => {
+                let token = self.local(token);
+                s.local_get(token).i32_eqz();
+                s.if_(BlockType::Result(ValType::I32));
+                self.alloc_cell(s, size, t, recursive);
+                s.else_();
+                s.local_get(token).i32_const(0).local_set(token);
+                s.end();
+            }
+            _ => self.alloc_cell(s, size, t, recursive),
+        };
+        match shell {
+            Some((x, _)) if self.inline_base.is_none() => {
                 // The memory of a variable of this type that nothing
                 // reads again, if nothing else holds it: what is left
                 // in its fields is let go (`take` has emptied those
@@ -14476,20 +14503,10 @@ impl Ctx<'_> {
                     missed(s, Missed::Empty);
                     s.end();
                 }
-                self.alloc_cell(s, size, t, recursive);
+                scrutinee_or_new(s);
                 s.end();
             }
-            Some((token, n)) if size == n => {
-                // The memory of a uniquely owned scrutinee, if there is one.
-                let token = self.local(token);
-                s.local_get(token).i32_eqz();
-                s.if_(BlockType::Result(ValType::I32));
-                self.alloc_cell(s, size, t, recursive);
-                s.else_();
-                s.local_get(token).i32_const(0).local_set(token);
-                s.end();
-            }
-            _ => self.alloc_cell(s, size, t, recursive),
+            _ => scrutinee_or_new(s),
         }
         s.local_set(self.local(*tmp));
         if let Some(tag) = tag {
@@ -20154,6 +20171,9 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty, bool)> {
 /// out first, into locals of their own, which each such struct comes with
 /// (the value types of its fields).
 ///
+/// So may one that is the variable's next value, in any statement: `p = P {
+/// a: 1, b: p.b }`, as `p.a = 1` is.
+///
 /// In the order the body has them, so that the locals are the same in
 /// every build.
 fn shells_in(
@@ -20210,11 +20230,7 @@ fn shells_in(
             for whole in crate::perceus::rebuilt_in(stmt, x, ty(x)) {
                 if !taken.contains(&(whole as *const TExpr))
                     && !lent_after(whole, stmt, &top[k + 1..], borrowed, params)
-                    && let TExprKind::Alloc { fields, .. } = &whole.kind
-                    && let Some(vts) = fields
-                        .iter()
-                        .map(|f| val_type(types, f.ty))
-                        .collect::<Option<Vec<ValType>>>()
+                    && let Some(vts) = field_types(whole, types)
                 {
                     shells.push((whole as *const TExpr, x, Some(vts)));
                     taken.insert(whole as *const TExpr);
@@ -20236,7 +20252,100 @@ fn shells_in(
             }
         }
     }
+    // `p = P { a: 1, b: p.b }`, wherever it is, also in a loop: `p` has
+    // another value after.
+    fn sets<'a>(e: &'a TExpr, out: &mut Vec<(&'a TExpr, u32, &'a TExpr)>) {
+        if let TExprKind::SetLocal(x, v) = &e.kind {
+            out.push((e, *x, v));
+        }
+        for_each_child_ref(e, &mut |c| sets(c, out));
+    }
+    let mut assigned = Vec::new();
+    sets(body, &mut assigned);
+    for (set, x, v) in assigned {
+        if !owners[x as usize] {
+            continue;
+        }
+        for whole in crate::perceus::rebuilt_in(v, x, ty(x)) {
+            if !taken.contains(&(whole as *const TExpr))
+                && !lent_after(whole, set, &[], borrowed, params)
+                && let Some(vts) = field_types(whole, types)
+            {
+                shells.push((whole as *const TExpr, x, Some(vts)));
+                taken.insert(whole as *const TExpr);
+            }
+        }
+    }
+    // `{ row = ...; f(P { a: 1, b: row.b }) }`: a variable of a block inside,
+    // which nothing out of the block names. The block sets it each time.
+    fn blocks<'a>(e: &'a TExpr, out: &mut Vec<Vec<&'a TExpr>>) {
+        if let TExprKind::Block(head, rest) = &e.kind {
+            out.push(head.iter().chain(rest.as_deref()).collect());
+        }
+        for_each_child_ref(e, &mut |c| blocks(c, out));
+    }
+    fn count(e: &TExpr, named: &mut HashMap<u32, usize>) {
+        if let TExprKind::Local(x) | TExprKind::Move(x) | TExprKind::SetLocal(x, _) = &e.kind {
+            *named.entry(*x).or_default() += 1;
+        }
+        for_each_child_ref(e, &mut |c| count(c, named));
+    }
+    let mut inside = Vec::new();
+    top.iter().for_each(|stmt| blocks(stmt, &mut inside));
+    let mut everywhere = HashMap::new();
+    count(body, &mut everywhere);
+    let mut built = Vec::new();
+    allocs(body, &mut built);
+    let built: HashSet<Ty> = built.iter().map(|a| a.ty).collect();
+    for block in inside {
+        for (k, set) in block.iter().enumerate() {
+            let TExprKind::SetLocal(x, _) = set.kind else {
+                continue;
+            };
+            if !owners[x as usize] || !built.contains(&ty(x)) {
+                continue;
+            }
+            let after = &block[k + 1..];
+            let mut here = HashMap::new();
+            count(set, &mut here);
+            let mut last = None;
+            for stmt in after {
+                let before = here.get(&x).copied();
+                count(stmt, &mut here);
+                if here.get(&x).copied() != before {
+                    last = Some(*stmt);
+                }
+            }
+            // What the block lends out of it may be a part of `x`.
+            let within = |y: &u32| here.get(y) == everywhere.get(y);
+            let lends = || {
+                here.keys().any(|y| {
+                    *y as usize >= params && borrowed.get(*y as usize) == Some(&true) && !within(y)
+                })
+            };
+            let Some(stmt) = last.filter(|_| within(&x) && !lends()) else {
+                continue;
+            };
+            for whole in crate::perceus::rebuilt_in(stmt, x, ty(x)) {
+                if !taken.contains(&(whole as *const TExpr))
+                    && !lent_after(whole, stmt, after, borrowed, params)
+                    && let Some(vts) = field_types(whole, types)
+                {
+                    shells.push((whole as *const TExpr, x, Some(vts)));
+                    taken.insert(whole as *const TExpr);
+                }
+            }
+        }
+    }
     shells
+}
+
+/// The value types of the fields of `built`, a struct.
+fn field_types(built: &TExpr, types: &Types) -> Option<Vec<ValType>> {
+    let TExprKind::Alloc { fields, .. } = &built.kind else {
+        return None;
+    };
+    fields.iter().map(|f| val_type(types, f.ty)).collect()
 }
 
 /// Whether a borrowed local other than a parameter is read after `built`,
@@ -20435,7 +20544,7 @@ fn inline_pairs(program: &TProgram, live: &[bool], types: &Types, order: &[Ty]) 
             {
                 let ok = match op {
                     ArrayOp::New => args.len() == 1,
-                    ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::Take => true,
+                    ArrayOp::Len | ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_) => true,
                     ArrayOp::Push(_) => {
                         matches!(&args[1].kind, TExprKind::Alloc { tag: Some(0), fields, .. } if fields.len() == 2)
                     }
@@ -20467,7 +20576,7 @@ fn inline_pairs(program: &TProgram, live: &[bool], types: &Types, order: &[Ty]) 
             if matches!(e.kind, TExprKind::Call(..))
                 && matches!(
                     x.kind,
-                    TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take, ..)
+                    TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Take | ArrayOp::TakeAt(_), ..)
                 )
             {
                 pairs.remove(&x.ty);

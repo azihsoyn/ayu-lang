@@ -319,7 +319,7 @@ fn follow_op(w: Walk, st: State, e: ir.Expr, name: String, given: List[Iv]) -> (
   let second = given.get(1).unwrap_or(top())
   match name {
     "ArrayLen" => (w, st, meet(first, length()).unwrap_or(length())),
-    "ArrayGet" | "ArraySet" => {
+    "ArrayGet" | "ArrayTakeAt" | "ArraySet" => {
       let inside = !is_top(first) && second.lo >= 0 && second.hi < first.lo
       (prove(w, e, inside, true, false), st, if name == "ArraySet" { first } else { top() })
     },

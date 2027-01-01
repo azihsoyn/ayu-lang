@@ -278,6 +278,7 @@ pub fn optimize(prog: &mut TProgram) {
         }
     }
     capture_fields(prog);
+    let types = &prog.types;
     for f in &mut prog.funcs {
         let first = f.params.len() as u32;
         let locals = &mut f.locals;
@@ -285,6 +286,7 @@ pub fn optimize(prog: &mut TProgram) {
             locals.push(ty);
             first + locals.len() as u32 - 1
         };
+        crate::nested_writes::take_out(&mut f.body, types, &mut new_local);
         match_fields(&mut f.body, &mut new_local);
     }
     borrow(prog);
@@ -1624,6 +1626,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
         TExprKind::ArrayOp(
             op @ (ArrayOp::Set(_)
             | ArrayOp::Take
+            | ArrayOp::TakeAt(_)
             | ArrayOp::Push(_)
             | ArrayOp::Pop
             | ArrayOp::Append(_)

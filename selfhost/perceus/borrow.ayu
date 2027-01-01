@@ -277,7 +277,7 @@ fn pinned_fns(p: ir.Program) -> Array[Bool] = p.funcs.fold(p.funcs.map(fn(f: ir.
 // Whether the operation changes the array it is given in place, when that is
 // the only reference (taking an element out of it too).
 fn changes_first(name: String) -> Bool = match name {
-  "ArraySet" | "ArrayTake" | "ArrayPush" | "ArrayPop" | "ArrayAppend" | "ArrayAppendStr" | "ArrayAppendWord" => true,
+  "ArraySet" | "ArrayTake" | "ArrayTakeAt" | "ArrayPush" | "ArrayPop" | "ArrayAppend" | "ArrayAppendStr" | "ArrayAppendWord" => true,
   _ => false,
 }
 

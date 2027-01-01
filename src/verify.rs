@@ -1592,10 +1592,10 @@ impl<'p> Cx<'p> {
             cx.past(&pc, &cond);
         };
         // An element taken out is read, as far as values go.
-        let op = if op == ArrayOp::Take {
-            ArrayOp::Get(0)
-        } else {
-            op
+        let op = match op {
+            ArrayOp::Take => ArrayOp::Get(0),
+            ArrayOp::TakeAt(site) => ArrayOp::Get(site),
+            op => op,
         };
         let term = match op {
             ArrayOp::New => {
@@ -1631,7 +1631,7 @@ impl<'p> Cx<'p> {
                 }
             }
             ArrayOp::Len => len.clone(),
-            ArrayOp::Take => unreachable!("read as `Get(0)`"),
+            ArrayOp::Take | ArrayOp::TakeAt(_) => unreachable!("read as `Get`"),
             ArrayOp::Get(site) => {
                 let i = check(self, site, 1)?;
                 let got = format!("(select {elems} {i})");

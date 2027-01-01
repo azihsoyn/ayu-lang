@@ -1379,7 +1379,10 @@ impl<'p> Analysis<'p> {
                     TExprKind::ArrayOp(ArrayOp::Len, ..) => {
                         len(ivs[0]).meet(LENGTH).unwrap_or(LENGTH)
                     }
-                    TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::Set(_), ..) => {
+                    TExprKind::ArrayOp(
+                        ArrayOp::Get(_) | ArrayOp::TakeAt(_) | ArrayOp::Set(_),
+                        ..,
+                    ) => {
                         let n = len(ivs[0]);
                         self.found(e, n != TOP && ivs[1].lo >= 0 && ivs[1].hi < n.lo, true);
                         self.saw(e, &[n.meet(LENGTH).unwrap_or(LENGTH), ivs[1]]);

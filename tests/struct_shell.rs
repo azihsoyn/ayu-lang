@@ -208,3 +208,143 @@ fn what_the_shells_held_is_freed() {
     let (_, large) = run_and_measure(&wasm, "trees", 5_000);
     assert_eq!(small, large, "a tree rebuilt in place grew");
 }
+
+/// `p.f = v` and `p = P { ... p.g ... }`, in loops and arms: the variable's
+/// next value takes the memory of the one before, if nothing else holds it.
+const ASSIGNED: &str = r#"
+struct P {
+  name: String
+  xs: Array[Int]
+  n: Int
+}
+
+struct Box {
+  p: P
+  q: Option[P]
+}
+
+fn fresh(k: Int) -> P = P { name: "a name that is an object ${k}", xs: [k, k + 1], n: k }
+
+fn value(p: P) -> Int = p.name.len() * 100000 + p.xs.fold(0, fn(a: Int, x: Int) -> Int { a * 3 + x }) * 100 + p.n
+
+// Alone, but for the values that are kept in between.
+pub fn kept(n: Int) -> Int {
+  var p = fresh(1)
+  var kept: Array[P] = []
+  for i in 0..n {
+    if i % 3 == 0 && i < 9 {
+      kept = kept.push(p)
+    }
+    p.name = "${p.name.len()}+${i}"
+    p.xs[0] += i
+    p.n = p.xs.len() + p.name.len()
+  }
+  kept.fold(value(p), fn(a: Int, k: P) -> Int { a * 7 % 1000003 + value(k) })
+}
+
+// A field given itself, and read before into a variable that is used after.
+pub fn again(n: Int) -> Int {
+  var p = fresh(2)
+  var all = 0
+  for i in 0..n {
+    p.xs = p.xs
+    let name = p.name
+    let xs = p.xs
+    p.name = "n${i}"
+    p.xs = [i]
+    all = (all * 5 + name.len() + xs[0] + value(p)) % 1000003
+  }
+  all
+}
+
+pub fn parts(n: Int) -> Int {
+  var b = Box { p: fresh(3), q: None }
+  var all = 0
+  for i in 0..n {
+    b.q = if i % 2 == 0 { Some(b.p) } else { None }
+    b.p.n = i
+    b.p.xs[1] = i * 7
+    all = (all * 5 + b.q.map(value).unwrap_or(1) + value(b.p)) % 1000003
+  }
+  all
+}
+
+pub fn ways(n: Int) -> Int {
+  var p = fresh(n)
+  while p.n > 0 {
+    p = match p.n % 2 {
+      0 => P { name: p.name, xs: [p.n], n: p.n / 2 }
+      _ => P { name: "${p.n}", xs: p.xs, n: p.n - 1 }
+    }
+  }
+  value(p)
+}
+
+// Leaves while the fields are worked out.
+pub fn left(n: Int) -> Int = leaving(n).unwrap_or(-1)
+
+fn leaving(n: Int) -> Option[Int] {
+  var p = fresh(4)
+  for i in 0..n {
+    p.xs = [p.xs.get(if i < 30 { 0 } else { 9 })? + 1]
+  }
+  Some(value(p))
+}
+
+struct Flat {
+  a: Int
+  b: Int
+}
+
+pub fn flat(n: Int) -> Int {
+  var p = Flat { a: 0, b: 1 }
+  for i in 0..n {
+    p.a += i
+    p.b = p.a - p.b
+  }
+  p.a + p.b
+}
+"#;
+
+#[test]
+fn a_variables_next_value_takes_the_memory_of_the_last() {
+    let taken = wasm_no_trace(ASSIGNED);
+    let runners = [
+        Runner::new(&wasm(ASSIGNED)).unwrap(),
+        Runner::new(&taken).unwrap(),
+    ];
+    for name in ["kept", "again", "parts", "ways", "left", "flat"] {
+        for n in [0, 1, 2, 5, 40] {
+            let got = runners
+                .each_ref()
+                .map(|r| r.call(name, &[n], RunOptions::default()).unwrap().0);
+            assert_eq!(got[0], got[1], "{name}({n})");
+        }
+        let (_, small) = run_and_measure(&taken, name, 100);
+        let (_, large) = run_and_measure(&taken, name, 20_000);
+        assert_eq!(small, large, "{name}: memory grew with the rounds");
+    }
+}
+
+#[test]
+fn a_field_that_is_assigned_makes_no_object() {
+    let made = |field: &str| {
+        let dir = std::env::temp_dir().join(format!("ayu-shell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.ayu");
+        let main = format!(
+            "struct F {{\n  a: Int\n  b: Int\n}}\n\npub fn main() with Stdio {{\n  var p = F {{ a: 0, b: 1 }}\n  for i in 0..1000 {{\n    {field}\n  }}\n  print(p.a + p.b)\n}}\n"
+        );
+        std::fs::write(&file, main).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["run", "--counts"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let _ = std::fs::remove_dir_all(&dir);
+        let line = said.lines().find(|l| l.starts_with("counts:"));
+        line.expect(&said).to_string()
+    };
+    assert_eq!(made("p.a += i"), made("let _ = i"));
+}

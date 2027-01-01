@@ -455,6 +455,15 @@ fn split_params(prog: &mut TProgram) -> Split {
     out
 }
 
+/// Whether `e` is a variable or a field of one (`f`, `f.number`).
+fn is_place(e: &TExpr) -> bool {
+    match &e.kind {
+        TExprKind::Local(_) => true,
+        TExprKind::Load { obj, .. } => is_place(obj),
+        _ => false,
+    }
+}
+
 /// Makes each call of a function whose parameters are split pass the
 /// fields.
 fn pass_fields(prog: &mut TProgram, split: &Split) {
@@ -481,13 +490,9 @@ fn pass_fields(prog: &mut TProgram, split: &Split) {
                         out.push(a);
                         continue;
                     };
-                    let load = |l: u32, k: usize, ty: Ty, sty: Ty| TExpr {
+                    let load = |obj: TExpr, k: usize, ty: Ty| TExpr {
                         kind: TExprKind::Load {
-                            obj: Box::new(TExpr {
-                                kind: TExprKind::Local(l),
-                                ty: sty,
-                                span,
-                            }),
+                            obj: Box::new(obj),
                             offset: SLOT * k as u32,
                             take: false,
                         },
@@ -496,9 +501,13 @@ fn pass_fields(prog: &mut TProgram, split: &Split) {
                     };
                     let sty = a.ty;
                     match a.kind {
-                        TExprKind::Local(x) => {
+                        // A variable, or a field of one: each field is read
+                        // from where it is. (A variable made to hold
+                        // `f.number` would hold a reference more to it, and
+                        // `f.number` would be copied where it changes next.)
+                        _ if is_place(&a) => {
                             for (k, t) in fs.iter().enumerate() {
-                                out.push(load(x, k, *t, sty));
+                                out.push(load(a.clone(), k, *t));
                             }
                         }
                         TExprKind::Alloc {
@@ -513,7 +522,12 @@ fn pass_fields(prog: &mut TProgram, split: &Split) {
                                 span,
                             };
                             for (k, t) in fs.iter().enumerate() {
-                                let read = load(l, k, *t, sty);
+                                let held = TExpr {
+                                    kind: TExprKind::Local(l),
+                                    ty: sty,
+                                    span,
+                                };
+                                let read = load(held, k, *t);
                                 out.push(if k == 0 {
                                     TExpr {
                                         kind: TExprKind::Block(

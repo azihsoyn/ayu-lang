@@ -21,7 +21,7 @@ fn reads_zones(f: ir.Fn) -> Bool = ir.roots(f).any(fn(e: ir.Expr) -> Bool {
 })
 
 // Whether the program `p`, as it is compiled, reads time zones.
-pub fn needs_zones(p: ir.Program) -> Bool = ir.reachable(p).enumerate().any(fn(x: (Int, Bool)) -> Bool { x.1 && reads_zones(p.funcs.at(x.0)) })
+pub fn needs_zones(p: ir.Program) -> Bool = ir.reachable(p).enumerate().any(fn(x: (Int, Bool)) -> Bool { x.1 && reads_zones(p.funcs[x.0]) })
 
 fn wanted(p: ir.Program, fs: Array[ir.Fn]) -> Result[Wanted, String] {
   var names: Map[String, String] = Map.new()
@@ -29,7 +29,7 @@ fn wanted(p: ir.Program, fs: Array[ir.Fn]) -> Result[Wanted, String] {
     for e in ir.roots(f) {
       for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
         match x.kind {
-          ir.ECall(i, xs) if p.funcs.at(i).shared => match (name_of(p, p.funcs.at(i)), xs) {
+          ir.ECall(i, xs) if p.funcs[i].shared => match (name_of(p, p.funcs[i]), xs) {
             ("Zone.find", _) => return Ok(EveryZone),
             ("Zone.named", Cons(name, _)) => match name.kind {
               ir.EStr(t) => {
@@ -64,7 +64,7 @@ fn number_at(b: Bytes, at: Int) -> Result[(Int, Int), String] {
     if at + k < 0 || at + k >= b.len() {
       return Err("zones.bin ends early")
     }
-    let x = b.at(at + k)
+    let x = b[at + k]
     n = n.bit_or(x.bit_and(127).shift_left(7 * k))
     if x < 128 {
       return Ok((n, at + k + 1))

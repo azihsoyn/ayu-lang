@@ -195,7 +195,7 @@ fn net_method(fx: Fx, head: String, name: String) -> Option[HostFn] {
 
 // The prelude's `Duration`, or an Int in a program without it.
 fn duration_type(fx: Fx) -> Ty = match prelude_type(fx, "Duration") {
-  Some(a) if facts_of(fx, fx.g.adts.at(a).name).newtype_of => TyAdt(a, Nil),
+  Some(a) if facts_of(fx, fx.g.adts[a].name).newtype_of => TyAdt(a, Nil),
   _ => TyInt,
 }
 
@@ -233,7 +233,7 @@ fn method_calls(fx: Fx, head: String, basic: Bool) -> List[String] {
       let prefix = "${p}_"
       var fi = fx.prelude_from
       while fi < fx.g.sigs.len() {
-        let d = fx.g.sigs.at(fi).decl
+        let d = fx.g.sigs[fi].decl
         if d.public && d.name.starts_with(prefix) {
           let name = d.name.substring(prefix.len(), d.name.len())
           let params = match d.params {
@@ -267,7 +267,7 @@ fn methods_listed(fx: Fx, head: String, basic: Bool) -> String =
 // `with` would change.
 fn no_with(fx: Fx, t: Ty, n: String, name: String) -> Option[String] {
   let fields = match t {
-    TyAdt(i, _) => match fx.g.adts.at(i).kind {
+    TyAdt(i, _) => match fx.g.adts[i].kind {
       KStruct(fs) => fs.map(fn(x: (String, Ty)) -> String { x.0 }),
       _ => Nil,
     },

@@ -1625,13 +1625,13 @@ fn lost(from: Array[Int], k0: Array[String]) -> Array[String] {
   }
   for o in from {
     if o >= 0 {
-      stays = stays.set(o, true)
+      stays[o] = true
     }
   }
   var gone: Array[String] = []
   var i = 0
   for k in k0 {
-    if !stays.at(i) {
+    if !stays[i] {
       gone = gone.push(k)
     }
     i += 1
@@ -2601,11 +2601,11 @@ pub fn g_from(old: Array[String], new: Array[String]) -> Array[Int] {
   let n0 = old.len()
   let n1 = new.len()
   var pre = 0
-  while pre < n0 && pre < n1 && old.at(pre) == new.at(pre) {
+  while pre < n0 && pre < n1 && old[pre] == new[pre] {
     pre += 1
   }
   var suf = 0
-  while suf < n0 - pre && suf < n1 - pre && old.at(n0 - 1 - suf) == new.at(n1 - 1 - suf) {
+  while suf < n0 - pre && suf < n1 - pre && old[n0 - 1 - suf] == new[n1 - 1 - suf] {
     suf += 1
   }
   var from: Array[Int] = Array.with_capacity(n1)
@@ -2621,10 +2621,10 @@ pub fn g_from(old: Array[String], new: Array[String]) -> Array[Int] {
     if n0 == n1 {
       var d = pre
       while d < n1 - suf && differ.len() <= 32 {
-        if old.at(d) != new.at(d) {
+        if old[d] != new[d] {
           differ = differ.push(d)
         } else {
-          from = from.set(d, d)
+          from[d] = d
         }
         d += 1
       }
@@ -2632,21 +2632,21 @@ pub fn g_from(old: Array[String], new: Array[String]) -> Array[Int] {
     var at: Map[String, Int] = Map.new()
     if n0 == n1 && differ.len() <= 32 {
       for o in differ {
-        at = at.insert(old.at(o), o)
+        at = at.insert(old[o], o)
       }
       for d in differ {
-        from = from.set(d, at.get(new.at(d)).unwrap_or(-1))
+        from[d] = at.get(new[d]).unwrap_or(-1)
       }
       return from
     }
     var o = pre
     while o < n0 - suf {
-      at = at.insert(old.at(o), o)
+      at = at.insert(old[o], o)
       o += 1
     }
     var d = pre
     while d < n1 - suf {
-      from = from.set(d, at.get(new.at(d)).unwrap_or(-1))
+      from[d] = at.get(new[d]).unwrap_or(-1)
       d += 1
     }
   }
@@ -2725,7 +2725,7 @@ pub fn g_order(parent: String, from: Array[Int], n0: Int, keys: Array[String]) -
         ordered = false
       }
       last = o
-      kept = kept.set(o, true)
+      kept[o] = true
     }
     j += 1
   }
@@ -2877,7 +2877,7 @@ fn set_firsts(h: Array[Int], n: Int) -> Array[Int] {
   var out: Array[Int] = []
   var k = 1
   while k < h.len() {
-    let i = h.at(k)
+    let i = h[k]
     if i < 0 || i >= n {
       return []
     }
@@ -2897,7 +2897,7 @@ fn set_places(h: Array[Int], n: Int) -> Array[Int] {
   var out: Array[Int] = []
   var k = 1
   while k < h.len() {
-    let i = h.at(k)
+    let i = h[k]
     if i < 0 || i >= n {
       return []
     }
@@ -3266,7 +3266,7 @@ fn flags_of(on: Array[Bool]) -> Flags {
   while i < tree.len() {
     let j = i + low_bit(i)
     if j < tree.len() {
-      tree = tree.set(j, tree.at(j) + tree.at(i))
+      tree[j] += tree[i]
     }
     i += 1
   }
@@ -3278,20 +3278,20 @@ fn flags_before(f: Flags, i: Int) -> Int {
   var s = 0
   var k = i
   while k > 0 {
-    s += f.tree.at(k)
+    s += f.tree[k]
     k -= low_bit(k)
   }
   s
 }
 fn flags_set(f: Flags, i: Int, b: Bool) -> Flags {
-  if f.on.at(i) == b {
+  if f.on[i] == b {
     return f
   }
   let by = if b { 1 } else { 0 - 1 }
   var tree = f.tree
   var k = i + 1
   while k < tree.len() {
-    tree = tree.set(k, tree.at(k) + by)
+    tree[k] += by
     k += low_bit(k)
   }
   Flags { on: f.on.set(i, b), tree: tree }
@@ -3402,9 +3402,9 @@ fn pos_hint(ops: Array[Int], only_sets: Bool) -> Array[Int] {
   var k = 0
   while k + 1 < ops.len() {
     if !only_sets {
-      out = out.push(ops.at(k))
+      out = out.push(ops[k])
     }
-    out = out.push(ops.at(k + 1))
+    out = out.push(ops[k + 1])
     k += 3
   }
   out

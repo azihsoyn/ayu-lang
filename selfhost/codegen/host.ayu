@@ -74,7 +74,7 @@ fn extern_key(p: ir.Program, f: ir.Fn) -> Option[String] {
 
 // A call of it with the function's own parameters.
 fn extern_body(cx: Cx, c: wasm.Code, key: String) -> wasm.Code {
-  let f = cx.w.p.funcs.at(cx.f)
+  let f = cx.w.p.funcs[cx.f]
   let given = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) })
   given.fold(c, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code { fetch(cx, now, x.0) }).call(runtime(cx, key))
 }

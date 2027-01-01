@@ -119,7 +119,7 @@ pub fn report(pool: db.Pool[db.Main], tenant: Int) -> Result[Array[String], db.E
     plans.map(fn(p: PerPlan) -> String { "${p.plan}: ${p.orders} orders, ${p.total.unwrap_or(Decimal.from(0))}" })
     idle.map(fn(a: Activity) -> String { "customer ${a.id} has no order: ${a.total.is_none()}" })
   ]
-  Ok(lines.at(0).concat(lines.at(1)).concat(lines.at(2)))
+  Ok(lines[0].concat(lines[1]).concat(lines[2]))
 }
 
 pub fn main() with Stdio {

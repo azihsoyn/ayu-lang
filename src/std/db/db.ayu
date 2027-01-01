@@ -1809,7 +1809,7 @@ impl Cells {
   /// `impl db.Row for Plan { fn read_row(row: db.Cells) -> Result[Plan, db.Error] = row.value() }`.
   pub fn value[T: json.FromJson](self) -> Result[T, Error] = match self.row {
     json.Object(columns) if columns.len() == 1 => {
-      let read: Result[T, json.Error] = json.from(columns.at(0).1)
+      let read: Result[T, json.Error] = json.from(columns[0].1)
       read.map_err(unfound)
     }
     _ => Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))

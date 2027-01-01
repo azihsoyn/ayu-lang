@@ -1898,7 +1898,7 @@ impl Request {
   /// can be told to be the one this server set (see "cookies" above).
   pub fn cookie(self, name: String) -> Option[String] {
     let all = self.cookies(name)
-    if all.len() == 1 { Some(all.at(0)) } else { None }
+    if all.len() == 1 { Some(all[0]) } else { None }
   }
 
   /// As `cookie`, of a value that is a secret (a session's token).
@@ -2367,7 +2367,7 @@ fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error]
           names = names.push((name, [value]))
         }
         Some(i) => match names.get(i) {
-          Some(n) => names = names.set(i, (name, n.1.push(value)))
+          Some(n) => names[i] = (name, n.1.push(value))
           None => {}
         }
       }
@@ -2431,7 +2431,7 @@ fn decoded(s: String, plus: Bool) -> String {
 // (Not `b.get(i)`, whose `Option` costs three times the read.)
 fn byte(b: Bytes, i: Int) -> Int where -1 <= result && result <= 255
   ensures (0 <= i && i < b.len()) == (result >= 0)
-  = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
+  = if 0 <= i && i < b.len() { b[i] } else { -1 }
 
 fn hex(c: Int) -> Int =
   if c >= 48 && c <= 57 {
@@ -2490,14 +2490,14 @@ fn weighted(params: String) -> Bool {
     let kv = lower(p.trim())
     if kv.starts_with("q=") {
       let q = kv.substring(2, kv.len()).trim().to_bytes()
-      if q.is_empty() || q.len() > 5 || q.len() > 1 && q.at(1) != 46 || q.at(0) != 48 && q.at(0) != 49 {
+      if q.is_empty() || q.len() > 5 || q.len() > 1 && q[1] != 46 || q[0] != 48 && q[0] != 49 {
         return false
       }
-      let first = q.at(0)
+      let first = q[0]
       var digits_nonzero = false
       var i = 2
       while i < q.len() {
-        let c = q.at(i)
+        let c = q[i]
         if c < 48 || c > 57 || first == 49 && c != 48 {
           return false
         }
@@ -2525,7 +2525,7 @@ fn same_name(a: String, b: String) -> Bool = a.len() == b.len() && (a == b || lo
 fn header_in(headers: Array[(String, String)], name: String) -> Option[String] {
   var i = 0
   while i < headers.len() {
-    let (n, value) = headers.at(i)
+    let (n, value) = headers[i]
     if same_name(n, name) {
       return Some(value)
     }
@@ -2572,7 +2572,7 @@ pub fn wrap[e](
   var i = around.len() - 1
   while i >= 0 {
     let next = wrapped
-    let middleware = around.at(i)
+    let middleware = around[i]
     wrapped = fn(req: Request) -> Response with e { middleware(req, next) }
     i -= 1
   }
@@ -2600,7 +2600,7 @@ fn is_under(prefix: Array[String], path: Array[String]) -> Bool {
   }
   var i = 0
   while i < prefix.len() {
-    if prefix.at(i) != path.at(i) {
+    if prefix[i] != path[i] {
       return false
     }
     i += 1
@@ -2802,7 +2802,7 @@ impl Cors {
     if origins.len() != 1 {
       return self.varied(next(req))
     }
-    let (_, origin) = origins.at(0)
+    let (_, origin) = origins[0]
     let preflight = req.method == "OPTIONS" && !req.header("Access-Control-Request-Method").is_none()
     if !self.allows(origin) {
       return self.varied(if preflight { text(403, "this origin may not read\n") } else { next(req) })
@@ -3215,12 +3215,12 @@ impl[e] Routes[e] {
       var at = 0
       var i = 1
       while i < parts.len() {
-        let part = parts.at(i)
-        let node = nodes.at(at)
+        let part = parts[i]
+        let node = nodes[at]
         if part.starts_with(":") {
           if node.param < 0 {
             nodes = nodes.push(route_node())
-            nodes = nodes.set(at, RouteNode { fixed: node.fixed, param: nodes.len() - 1, ends: node.ends })
+            nodes[at] = RouteNode { fixed: node.fixed, param: nodes.len() - 1, ends: node.ends }
             at = nodes.len() - 1
           } else {
             at = node.param
@@ -3231,22 +3231,22 @@ impl[e] Routes[e] {
             None => {
               nodes = nodes.push(route_node())
               let next = nodes.len() - 1
-              nodes = nodes.set(at, RouteNode { fixed: node.fixed.insert(part, next), param: node.param, ends: node.ends })
+              nodes[at] = RouteNode { fixed: node.fixed.insert(part, next), param: node.param, ends: node.ends }
               at = nodes.len() - 1
             }
           }
         }
         i += 1
       }
-      let node = nodes.at(at)
+      let node = nodes[at]
       for (taken, other) in node.ends {
         if taken == method {
-          let first = patterns.at(other)
+          let first = patterns[other]
           let pattern = "${method} ${path}"
           return Err(if first == pattern { "the route ${pattern} is written twice" } else { "the routes ${first} and ${pattern} are one: only one could answer" })
         }
       }
-      nodes = nodes.set(at, RouteNode { fixed: node.fixed, param: node.param, ends: node.ends.push((method, handlers.len())) })
+      nodes[at] = RouteNode { fixed: node.fixed, param: node.param, ends: node.ends.push((method, handlers.len())) }
       // A method that only reads is not guarded, and costs nothing.
       let reads = method == "GET" || method == "HEAD" || method == "OPTIONS"
       let handle = if reads || self.any_site || entry.any_site {
@@ -3277,7 +3277,7 @@ impl[e] Routes[e] {
       let start = first_part(req.path)
       let at = route_walk(tree, 0, req.path, start)
       if at >= 0 {
-        let ends = tree.at(at).ends
+        let ends = tree[at].ends
         let want = req.method
         var chosen = -1
         for (method, entry) in ends {
@@ -3286,8 +3286,8 @@ impl[e] Routes[e] {
           }
         }
         if chosen >= 0 {
-          let handle = found.at(chosen)
-          return handle(routed(req, named.at(chosen), shaped.at(chosen), start))
+          let handle = found[chosen]
+          return handle(routed(req, named[chosen], shaped[chosen], start))
         }
       }
       // No route: answered inside the middlewares the path is under, the
@@ -3301,7 +3301,7 @@ impl[e] Routes[e] {
           depth = prefix.len()
         }
       }
-      let allowed = if at >= 0 { route_methods(tree.at(at).ends) } else { [] }
+      let allowed = if at >= 0 { route_methods(tree[at].ends) } else { [] }
       let unmatched = fn(r: Request) -> Response with e {
         let page = match pages {
           Some(at) if allowed.is_empty() && (r.method == "GET" || r.method == "HEAD") && page_at(r, at.is_page) => Some(at)
@@ -3427,10 +3427,10 @@ fn route_place(node: RouteNode) -> RoutePlace {
   for (name, next) in node.fixed.entries() {
     let key = part_at(name, 0).key
     var slot = slot_of(key, size)
-    while slots.at(slot) >= 0 {
+    while slots[slot] >= 0 {
       slot = (slot + 1) % size
     }
-    slots = slots.set(slot, names.len())
+    slots[slot] = names.len()
     names = names.push(name)
     keys = keys.push(key)
     nexts = nexts.push(next)
@@ -3551,7 +3551,7 @@ fn part_is(path: String, from: Int where from >= 0, name: String) -> Bool {
 // that is written out before a `:name`, which is tried when the first
 // leads nowhere.
 fn route_walk(tree: Array[RoutePlace], at: Int, path: String, from: Int where from >= 0) -> Int {
-  let node = tree.at(at)
+  let node = tree[at]
   if from > path.len() {
     return if node.ends.is_empty() { -1 } else { at }
   }
@@ -3560,14 +3560,14 @@ fn route_walk(tree: Array[RoutePlace], at: Int, path: String, from: Int where fr
   if !node.names.is_empty() {
     let size = node.slots.len()
     var slot = slot_of(key, size)
-    var k = node.slots.at(slot)
+    var k = node.slots[slot]
     while k >= 0 {
-      if node.keys.at(k) == key && part_is(path, from, node.names.at(k)) {
-        next = node.nexts.at(k)
+      if node.keys[k] == key && part_is(path, from, node.names[k]) {
+        next = node.nexts[k]
         break
       }
       slot = (slot + 1).bit_and(size - 1)
-      k = node.slots.at(slot)
+      k = node.slots[slot]
     }
   }
   if next >= 0 {
@@ -3597,7 +3597,7 @@ fn route_params(parts: Array[String]) -> Array[(String, Int)] {
   while i < parts.len()
     invariant i >= 1
   {
-    let part = parts.at(i)
+    let part = parts[i]
     if part.starts_with(":") {
       out = out.push((part.substring(1, part.len()), between))
       between = 1
@@ -4640,7 +4640,7 @@ fn hex_of(n: Int) -> String {
   var text = Bytes.new()
   var i = out.len() - 1
   while i >= 0 {
-    text = text.push(out.at(i))
+    text = text.push(out[i])
     i -= 1
   }
   text.decode_utf8().unwrap_or("")

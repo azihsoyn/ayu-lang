@@ -224,7 +224,7 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], listed: Listed,
   let k = with_gone(c.companions, Cons(c.body, c.contracts.map(fn(x: (String, TExpr)) -> TExpr { x.1 })), proved)
   // (What the prelude ensures is trusted: only the verifier reads it.)
   let kept = ["requires", "ensures", "same"].to_list().fold(Nil, fn(all: List[(String, TExpr)], word: String) -> List[(String, TExpr)] { cat(all, contracts.filter(fn(x: (String, TExpr)) -> Bool { x.0 == word })) })
-  let d = g.sigs.at(of.0).decl
+  let d = g.sigs[of.0].decl
   let name = linked_name(g, of.0, of.1)
   let shared = of.0 >= prelude_from || d.package.starts_with("std/")
   let whole = Linked {
@@ -233,10 +233,10 @@ fn linked_fn(g: Globals, prelude_from: Int, wraps: Map[Int, Ty], listed: Listed,
     closure: None,
     root: d.test_name.is_some() || is_case(d.name) || ready_check(d) || (d.public && d.package == "" && of.0 < prelude_from && d.generics.is_empty()),
     shared: shared,
-    params: g.sigs.at(of.0).params.len(),
+    params: g.sigs[of.0].params.len(),
     locals: c.locals.map(fn(t: Ty) -> Ty { linked_type(k, t) }),
     named: names_of(c.named),
-    ret: linked_type(k, subst(g.sigs.at(of.0).ret, of.1)),
+    ret: linked_type(k, subst(g.sigs[of.0].ret, of.1)),
     // (The companions in the contracts stay, as in the Rust compiler.)
     contracts: kept.map(fn(x: (String, TExpr)) -> (String, TExpr) { (x.0, linked_expr(whole_of, x.1)) }),
     result_at: c.result_at,

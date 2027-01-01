@@ -36,7 +36,7 @@ fn element_at(fx: Fx, st: St, obj: parser.Expr, put: Bool, args: List[parser.Exp
   let have = settled(after.vars, on.ty)
   let head = match have {
     TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
-    TyAdt(a, _) => fx.g.adts.at(a).name,
+    TyAdt(a, _) => fx.g.adts[a].name,
     _ => "",
   }
   if head == "Slice" && put {
@@ -62,7 +62,7 @@ fn field_put(fx: Fx, st: St, obj: parser.Expr, name: String, value: parser.Expr,
     TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, valued, have)}; add a type annotation"),
     _ => return wrong(s, "type ${shown} has no fields to assign"),
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   let facts = facts_of(fx, def.name)
   let fields = match def.kind {
     KStruct(fs) if !is_tuple(def.name) && !facts.newtype_of => fs,

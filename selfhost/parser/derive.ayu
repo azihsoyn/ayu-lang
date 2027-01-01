@@ -329,7 +329,7 @@ fn has_control(s: String) -> Bool {
   let b = s.to_bytes()
   var k = 0
   while k < b.len() {
-    if b.at(k) < 32 {
+    if b[k] < 32 {
       return true
     }
     k += 1
@@ -410,17 +410,17 @@ fn cased(own: String, rule: String) -> String {
   var pending = false
   var i = 0
   while i < b.len() {
-    let x = b.at(i)
+    let x = b[i]
     if x == 95 {
       pending = true
     } else {
       let before = if i > 0 {
-        b.at(i - 1)
+        b[i - 1]
       } else {
         0
       }
       let after = if i + 1 < b.len() {
-        b.at(i + 1)
+        b[i + 1]
       } else {
         0
       }
@@ -502,7 +502,7 @@ fn json_names(of: List[(String, List[Attribute])], what: String, plural: String,
     let (name, arg) = json_name(attrs, own, what, rule)?
     var k = 0
     while k < seen.len() {
-      let (taken, other, first) = seen.at(k)
+      let (taken, other, first) = seen[k]
       if taken == name {
         // The error is at the later of the two that was renamed, or at the
         // rule that renamed them. Two with the same name in Ayu are the type
@@ -933,9 +933,9 @@ fn wild(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    if b.at(k) == 95 {
+    if b[k] == 95 {
       var e = k + 1
-      while e < b.len() && digit(b.at(e)) {
+      while e < b.len() && digit(b[e]) {
         e += 1
       }
       parts = parts.push(s.substring(from, k + 1))
@@ -969,7 +969,7 @@ fn derive_escape(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     if x == 92 || x == 34 {
       out = out + s.substring(from, k) + "\\"
       from = k
@@ -987,7 +987,7 @@ fn literal(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     if x == 92 || x == 34 || x == 36 {
       out = out + s.substring(from, k) + "\\"
       from = k
@@ -1166,7 +1166,7 @@ fn xml_local(arg: AttrArg, s: String) -> Result[(), ParseError] {
   var ok = b.len() > 0
   var k = 0
   while ok && k < b.len() {
-    let c = b.at(k)
+    let c = b[k]
     let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
     ok = letter || (k > 0 && ((c >= 48 && c <= 57) || c == 45 || c == 46))
     k += 1
@@ -1329,7 +1329,7 @@ fn xml_enum(d: EnumDecl, is_newtype: Bool) -> Result[String, ParseError] {
     var write: Array[String] = []
     var read: Array[String] = []
     for (i, v) in variants.enumerate() {
-      write = write.push("${v.name} => ${texts.at(i)}")
+      write = write.push("${v.name} => ${texts[i]}")
       let arm = if i + 1 == count { "_" } else { "${i}" }
       read = read.push("${arm} => Ok(${v.name})")
     }
@@ -1338,7 +1338,7 @@ fn xml_enum(d: EnumDecl, is_newtype: Bool) -> Result[String, ParseError] {
   var write: Array[String] = []
   var read: Array[String] = []
   for (i, v) in variants.enumerate() {
-    let (vs, vl) = names.at(i)
+    let (vs, vl) = names[i]
     let sp = literal(vs)
     let lo = literal(vl)
     let held = v.fields.to_array().len()
@@ -1448,7 +1448,7 @@ fn arg_kind(t: TypeExpr) -> String = match t {
 // Whether `s` is one letter or digit, of ASCII.
 fn one_letter(s: String) -> Bool {
   let b = s.to_bytes()
-  b.len() == 1 && (b.at(0) >= 48 && b.at(0) <= 57 || b.at(0) >= 65 && b.at(0) <= 90 || b.at(0) >= 97 && b.at(0) <= 122)
+  b.len() == 1 && (b[0] >= 48 && b[0] <= 57 || b[0] >= 65 && b[0] <= 90 || b[0] >= 97 && b[0] <= 122)
 }
 
 // The methods of `Args` for a struct that derives it; "" for one that does
@@ -1564,7 +1564,7 @@ fn kebab(name: String) -> String {
   var out = Bytes.new()
   var i = 0
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     if c >= 65 && c <= 90 {
       if i > 0 {
         out = out.push(45)
@@ -1719,7 +1719,7 @@ pub fn database_name(d: StructDecl) -> Result[Option[String], ParseError] {
 fn is_database_name(text: String) -> Bool {
   let b = text.to_bytes()
   for k in 0..b.len() {
-    let c = b.at(k)
+    let c = b[k]
     let letter = c >= 97 && c <= 122
     if !(letter || (k > 0 && ((c >= 48 && c <= 57) || c == 95))) {
       return false
@@ -1752,7 +1752,7 @@ fn split_name(name: String) -> (String, String) {
   let b = name.to_bytes()
   var at = -1
   for k in 0..b.len() {
-    if b.at(k) == 46 {
+    if b[k] == 46 {
       at = k
     }
   }
@@ -1771,13 +1771,13 @@ fn column_names(d: StructDecl) -> Result[List[String], ParseError] {
   for f in d.fields {
     let given = f.attrs.filter(fn(a: Attribute) -> Bool { a.name == "column" }).to_array()
     let name = if given.len() == 0 { f.name } else {
-      match given.at(0).args.to_array() {
+      match given[0].args.to_array() {
         [AttrArg { name: "name", value: Some(AStr(s)), span: _ }] if s != "" => s
-        _ => return fail(given.at(0).span, "`@column` takes the column's name alone: `@column(\"customer_id\")`")
+        _ => return fail(given[0].span, "`@column` takes the column's name alone: `@column(\"customer_id\")`")
       }
     }
     if given.len() > 1 {
-      return fail(given.at(1).span, "a field is one column: `@column` is given twice")
+      return fail(given[1].span, "a field is one column: `@column` is given twice")
     }
     match first.get(name) {
       Some(other) => return fail(f.span, "the fields '${other}' and '${f.name}' are both the column \"${name}\"")
@@ -2042,7 +2042,7 @@ fn all_bytes(text: String, ok: fn(Int) -> Bool) -> Bool {
   let b = text.to_bytes()
   var k = 0
   while k < b.len() {
-    if !ok(b.at(k)) {
+    if !ok(b[k]) {
       return false
     }
     k += 1
@@ -2064,7 +2064,7 @@ fn segs_meet(a: Seg, b: Seg) -> Bool = match (a, b) {
 fn route_order(a: RouteOf, b: RouteOf) -> Int {
   var i = 0
   while i < a.segs.len() && i < b.segs.len() {
-    match (a.segs.at(i), b.segs.at(i)) {
+    match (a.segs[i], b.segs[i]) {
       (Fixed(_), Param(_, _)) => return -1
       (Param(_, _), Fixed(_)) => return 1
       _ => {}
@@ -2227,24 +2227,24 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
   // Two routes at one address, with nothing to choose between them.
   var i = 0
   while i < routes.len() {
-    let a = routes.at(i)
+    let a = routes[i]
     var k = 0
     while k < i {
-      let b = routes.at(k)
+      let b = routes[k]
       // (A table that takes the rest of the path comes after a route that
       // says more, and one of a longer path before one of a shorter: only
       // two of the same length can tie.)
       var meet = a.segs.len() == b.segs.len() && (a.rest.0 != "") == (b.rest.0 != "")
       var j = 0
       while meet && j < a.segs.len() {
-        meet = segs_meet(a.segs.at(j), b.segs.at(j))
+        meet = segs_meet(a.segs[j], b.segs[j])
         j += 1
       }
       if meet && route_order(a, b) == 0 {
         var example: Array[String] = Array.new()
         j = 0
         while j < a.segs.len() {
-          example = example.push(match (a.segs.at(j), b.segs.at(j)) {
+          example = example.push(match (a.segs[j], b.segs[j]) {
             (Fixed(t), _) => t
             (_, Fixed(t)) => t
             (Param(_, true), _) => "0"
@@ -2269,7 +2269,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     var checks: Array[String] = [if r.rest.0 != "" { "n >= ${k}" } else { "n == ${k}" }]
     var j = 0
     while j < r.segs.len() {
-      match r.segs.at(j) {
+      match r.segs[j] {
         Fixed(f) => checks = checks.push("s.at(from + ${j}) == \"${f}\"")
         Param(_, _) => {}
       }
@@ -2285,13 +2285,13 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
       var place = -1
       j = 0
       while j < r.segs.len() {
-        if is_param(r.segs.at(j), name) {
+        if is_param(r.segs[j], name) {
           place = j
         }
         j += 1
       }
       if place >= 0 {
-        match r.segs.at(place) {
+        match r.segs[place] {
           Param(_, true) => {
             reads = reads.push(("url.route_int(s.at(from + ${place}))", "Some(${var_name})"))
             values = values.push(var_name)
@@ -2322,7 +2322,7 @@ fn route_enum(d: EnumDecl) -> Result[String, ParseError] {
     var body = "return Some(${ctor_text(v, values.to_list())})"
     var m = reads.len() - 1
     while m >= 0 {
-      let (what, pattern) = reads.at(m)
+      let (what, pattern) = reads[m]
       body = "match ${what} {\n${pattern} => {\n${body}\n}\n_ => {}\n}"
       m -= 1
     }

@@ -79,7 +79,7 @@ fn counted(c: Counts, chunk: Bytes) -> Counts {
   }
   var in_word = before != 0
   while i < n {
-    let b = chunk.at(i)
+    let b = chunk[i]
     if b == 10 {
       lines += 1
     }
@@ -110,7 +110,7 @@ fn counted_without_words(c: Counts, chunk: Bytes) -> Counts {
     i += 8
   }
   while i < n {
-    chars += if chunk.at(i).bit_and(192) != 128 { 1 } else { 0 }
+    chars += if chunk[i].bit_and(192) != 128 { 1 } else { 0 }
     i += 1
   }
   Counts { lines: c.lines + chunk.count(10), words: c.words, bytes: c.bytes + n, chars: chars, in_word: false }
@@ -259,7 +259,7 @@ test "a word or a character cut by the end of a chunk is one" {
 fn plainly(chunk: Bytes) -> Counts {
   var c = none()
   for i in 0..chunk.len() {
-    let b = chunk.at(i)
+    let b = chunk[i]
     let space = b == 32 || (b >= 9 && b <= 13)
     c = Counts {
       lines: c.lines + if b == 10 { 1 } else { 0 }

@@ -76,7 +76,7 @@ struct Unmet {
 // One bound may decide what another needs, in whatever order the function
 // lists them, so they are read again as long as that number falls.
 fn bound_fits(fx: Fx, before: Array[Option[Ty]], callee: Int, targs: List[Ty]) -> (Array[Option[Ty]], Option[Unmet], Int) =
-  solve_bounds(fx, before, fx.g.sigs.at(callee).bounds, targs, 0)
+  solve_bounds(fx, before, fx.g.sigs[callee].bounds, targs, 0)
 
 // The same for `bounds`, those of a function or of an impl.
 fn solve_bounds(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], targs: List[Ty], depth: Int) -> (Array[Option[Ty]], Option[Unmet], Int) {
@@ -182,7 +182,7 @@ fn unmet_inside(fx: Fx, vars: Array[Option[Ty]], t: Ty, app: TraitApp, depth: In
       _ => false,
     }
     // What holds a `PII` or a `Secret` has its own error.
-    for b in traits.filter(fn(b: TraitApp) -> Bool { !open && fx.g.traits.at(b.trait_index).name != "PIIFree" }) {
+    for b in traits.filter(fn(b: TraitApp) -> Bool { !open && fx.g.traits[b.trait_index].name != "PIIFree" }) {
       let want = asked(b)
       if want.args.is_empty() && !implements(fx, inner, want) {
         return Some((inner, want))
@@ -222,9 +222,9 @@ fn attribute_kinds(n: String) -> String = "an attribute cannot be a value of typ
 
 // Whether what `unmet_inside` looks for is in a type argument of a call.
 fn check_inside(fx: Fx, vars: Array[Option[Ty]], c: Bounded, targs: List[Ty]) -> Result[(), Stop] {
-  let d = fx.g.sigs.at(c.callee).decl
-  for (param, (traits, on)) in d.generics.zip(fx.g.sigs.at(c.callee).bounds.zip(targs)) {
-    for b in traits.filter(fn(b: TraitApp) -> Bool { fx.g.traits.at(b.trait_index).name != "PIIFree" }) {
+  let d = fx.g.sigs[c.callee].decl
+  for (param, (traits, on)) in d.generics.zip(fx.g.sigs[c.callee].bounds.zip(targs)) {
+    for b in traits.filter(fn(b: TraitApp) -> Bool { fx.g.traits[b.trait_index].name != "PIIFree" }) {
       let app = TraitApp { trait_index: b.trait_index, args: b.args.map(fn(a: Ty) -> Ty { subst(a, targs) }) }
       match unmet_inside(fx, vars, on, app, 0) {
         Some((lacks, asked)) => {
@@ -261,7 +261,7 @@ fn bounded_call(fx: Fx, st: St, c: Bounded) -> St {
 fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Result[T, Stop] {
   let known = fn(t: Ty) -> Ty { float_if_open(settled(vars, t)) }
   let n = ty_named(fx, known(c.targs.get(u.place).unwrap_or(TyNever)))
-  let d = fx.g.sigs.at(c.callee).decl
+  let d = fx.g.sigs[c.callee].decl
   match u.how {
     FitMany(ways) => {
       let listed = ways.map(fn(w: (String, Int)) -> String { if w.1 > 0 { "'${w.0}' (line ${w.1})" } else { "'${w.0}'" } }).join(", ")
@@ -270,7 +270,7 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
         Some(o) => "the method '${o.method}'",
         None => "the call of '${d.name}'",
       }
-      wrong(c.span, "${what} is ambiguous: type ${n} implements trait '${fx.g.traits.at(u.app.trait_index).name}' more than one way (${listed}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: ${first}]`")
+      wrong(c.span, "${what} is ambiguous: type ${n} implements trait '${fx.g.traits[u.app.trait_index].name}' more than one way (${listed}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: ${first}]`")
     },
     _ => {
       match cannot_hold(d.name, n) {
@@ -291,7 +291,7 @@ fn unmet_error[T](fx: Fx, vars: Array[Option[Ty]], c: Bounded, u: Unmet) -> Resu
 // body's types are known, with its type arguments: an impl's, or `fi` itself
 // for a default.
 fn dispatch(g: Globals, vars: Array[Option[Ty]], ti: Int, fi: Int, targs: List[Ty]) -> (Int, List[Ty]) {
-  let name = match g.sigs.at(fi).decl.owner {
+  let name = match g.sigs[fi].decl.owner {
     Some(o) => o.method,
     None => return (fi, targs),
   }
@@ -300,10 +300,10 @@ fn dispatch(g: Globals, vars: Array[Option[Ty]], ti: Int, fi: Int, targs: List[T
     Nil => return (fi, targs),
   }
   // Those of the trait itself: a method may have more of its own.
-  let of_trait = args.zip(g.traits.at(ti).generics).map(fn(x: (Ty, String)) -> Ty { x.0 })
+  let of_trait = args.zip(g.traits[ti].generics).map(fn(x: (Ty, String)) -> Ty { x.0 })
   match fitting(g, vars, ti, on, of_trait) {
     Cons(way, Nil) => match (way.methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }), fit_impl(vars, way, on, of_trait)) {
-      (Some(m), Some((done, made))) if m.1 != fi && g.sigs.at(m.1).decl.generics.len() == way.generics.len() => (m.1, made.map(fn(t: Ty) -> Ty { settled(done, t) })),
+      (Some(m), Some((done, made))) if m.1 != fi && g.sigs[m.1].decl.generics.len() == way.generics.len() => (m.1, made.map(fn(t: Ty) -> Ty { settled(done, t) })),
       _ => (fi, targs),
     },
     _ => (fi, targs),
@@ -348,12 +348,12 @@ fn template_traits(fx: Fx) -> Option[TemplateTraits] {
       Some(i) => i,
       None => return None,
     }
-    let tr = g.traits.at(ti)
+    let tr = g.traits[ti]
     let fi = match tr.methods.find(fn(m: (String, Int)) -> Bool { m.0 == method }) {
       Some(m) => m.1,
       None => return None,
     }
-    let takes = g.sigs.at(fi).params
+    let takes = g.sigs[fi].params
     let arrays = name != "Template" || takes.all(fn(t: Ty) -> Bool {
       match t {
         TyAdt(a, _) => a == array_index(),
@@ -395,12 +395,12 @@ fn check_template_impls(g: Globals, prelude_from: Int) -> Result[(), Stop] {
     if !gives {
       continue
     }
-    let defaults = g.traits.at(ti).methods
+    let defaults = g.traits[ti].methods
     for e in impls {
       for w in e.1 {
         match w.methods.find(fn(m: (String, Int)) -> Bool { m.0 == "from_template_errors" }) {
           Some((_, fi)) if fi < prelude_from && !defaults.any(fn(d: (String, Int)) -> Bool { d.1 == fi }) =>
-            return wrong(g.sigs.at(fi).decl.span, "'from_template_errors' is the prelude's: it passes an error's provenance to a log line, and provenance is visible only in logs; define `from_template_named` instead"),
+            return wrong(g.sigs[fi].decl.span, "'from_template_errors' is the prelude's: it passes an error's provenance to a log line, and provenance is visible only in logs; define `from_template_named` instead"),
           _ => {},
         }
       }
@@ -459,7 +459,7 @@ fn hole_provenance(fx: Fx, st: St, h: parser.Expr, x: TExpr) -> (St, TExpr, Opti
 // `Nil` of the provenance's type, for a hole that is not an error.
 fn no_steps(fx: Fx, st: St, steps: Ty, s: parser.Span) -> (St, TExpr) {
   let nil = match steps {
-    TyAdt(a, _) => match fx.g.adts.at(a).kind {
+    TyAdt(a, _) => match fx.g.adts[a].kind {
       KEnum(variants) => variants.enumerate().fold(0, fn(found: Int, v: (Int, VariantDef)) -> Int { if v.1.fields.is_empty() { v.0 } else { found } }),
       _ => 0,
     },
@@ -541,7 +541,7 @@ fn template_literal(around: Fx, st: St, pieces: List[String], holes: List[parser
 
 // A call whose bounds, if it has any, are only looked at in the end.
 fn deferred(fx: Fx, st: St, callee: Int, targs: List[Ty], s: parser.Span) -> St =
-  if has_bounds(fx.g.sigs.at(callee)) { with_bounded(st, Bounded { callee: callee, targs: targs, span: s }) } else { st }
+  if has_bounds(fx.g.sigs[callee]) { with_bounded(st, Bounded { callee: callee, targs: targs, span: s }) } else { st }
 
 fn has_bounds(sig: FnSig) -> Bool = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
 
@@ -623,7 +623,7 @@ fn missing_hole(fx: Fx, before: Array[Option[Ty]], hole: Int, on: Ty, part: Ty, 
     None => return (now, None),
   }
   var vars = fitted
-  for (traits, inner) in fx.g.sigs.at(fi).bounds.zip(targs) {
+  for (traits, inner) in fx.g.sigs[fi].bounds.zip(targs) {
     for b in traits {
       match b.args {
         Cons(p, Nil) if b.trait_index == hole => {
@@ -724,7 +724,7 @@ fn add_note(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[(
   }
   let (valued, value) = expr(fx, st, failed)?
   let (noted, note) = expr(fx, valued, text)?
-  let after = expect(fx, noted, fx.g.sigs.at(step_note).params.get(0).unwrap_or(TyNever), note, text.span)?
+  let after = expect(fx, noted, fx.g.sigs[step_note].params.get(0).unwrap_or(TyNever), note, text.span)?
   let e = fn(kind: TKind, ty: Ty) -> TExpr { TExpr { kind: kind, ty: ty, span: s } }
   let steps = e(XCall(step_note, Nil, Cons(note, Cons(e(XLocal(c), p.steps), Nil))), p.steps)
   let (opened_too, good) = fresh(after, 1)

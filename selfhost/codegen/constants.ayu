@@ -21,7 +21,7 @@ fn constant_value(p: ir.Program, l: Layout, i: Int) -> (Layout, Option[Int]) {
     Some(v) => return (l, v),
     None => {},
   }
-  let f = p.funcs.at(i)
+  let f = p.funcs[i]
   let fixed = !f.closure && f.params == 0 && declared(p, f).map(typeck.is_const).unwrap_or(false)
   let begun = Layout { words: l.words, statics: l.statics, values: l.values.insert(i, None) }
   if !fixed {
@@ -76,7 +76,7 @@ fn laid_out(p: ir.Program, l: Layout, f: Int, e: ir.Expr) -> (Layout, Option[Int
     let small = if tag.is_some() { ir.beside(l.words, e.ty, xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })) } else { None }
     match (tag, small) {
       (Some(n), Some(k)) => {
-        let (after, v) = laid_out(p, l, f, xs.to_array().at(k))
+        let (after, v) = laid_out(p, l, f, xs.to_array()[k])
         let others = xs.to_array().enumerate().filter(fn(x: (Int, ir.Expr)) -> Bool { x.0 != k }).map(fn(x: (Int, ir.Expr)) -> ir.Expr { x.1 }).to_list()
         match v {
           Some(bits) => object_of(p, after, f, e, number_of_bytes(number_of_bytes(Bytes.new(), n, ir.beside_tag()), bits, ir.beside_tag()), others, ir.slot()),
@@ -136,7 +136,7 @@ fn cells_added(s: Statics, words: Map[Int, ir.Word], p: ir.Program, live: Array[
   }
   let start: (Statics, Map[String, Int]) = (s, Map.new())
   live.fold(start, fn(from: (Statics, Map[String, Int]), i: Int) -> (Statics, Map[String, Int]) {
-    ir.roots(p.funcs.at(i)).fold(from, fn(begun: (Statics, Map[String, Int]), e: ir.Expr) -> (Statics, Map[String, Int]) {
+    ir.roots(p.funcs[i]).fold(from, fn(begun: (Statics, Map[String, Int]), e: ir.Expr) -> (Statics, Map[String, Int]) {
       ir.each(e, begun, fn(now: (Statics, Map[String, Int]), x: ir.Expr) -> (Statics, Map[String, Int]) {
         match same_cell(words, x) {
           Some((tag, bits)) => cell_added(now.0, now.1, place_key(i, x.id), tag, bits),

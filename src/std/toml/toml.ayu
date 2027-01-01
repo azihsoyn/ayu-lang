@@ -150,7 +150,7 @@ fn table_text(fields: Array[(String, json.Value)], names: List[String], at: Stri
 fn tables_text(items: Array[json.Value], names: List[String], header: String, at: String, out: Array[String]) -> Result[Array[String], json.Error] {
   var all = out
   for i in 0..items.len() {
-    match items.at(i) {
+    match items[i] {
       json.Object(inner) => {
         all = table_text(inner, names, json.path_item(at, i), all.push(if all.is_empty() { "[[" } else { "\n[[" }).push(header).push("]]\n"))?
       }

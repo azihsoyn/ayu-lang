@@ -15,7 +15,7 @@ fn with_bounded(st: St, c: Bounded) -> St =
   St { measured: st.measured, named: st.named, origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded.push(c), templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[(), Stop] {
-  let sig = fx.g.sigs.at(callee)
+  let sig = fx.g.sigs[callee]
   let d = sig.decl
   var types = targs
   var params = d.generics
@@ -23,7 +23,7 @@ fn check_bounds(fx: Fx, callee: Int, targs: List[Ty], s: parser.Span) -> Result[
     match (types, params) {
       (Cons(t, types_left), Cons(param, params_left)) => {
         for app in traits.filter(fn(b: TraitApp) -> Bool { b.args.is_empty() }) {
-          let tr = fx.g.traits.at(app.trait_index).name
+          let tr = fx.g.traits[app.trait_index].name
           if tr == "PIIFree" {
             match personal(fx, t) {
               Some(held) => return personal_error(fx, callee, t, held, s),
@@ -75,7 +75,7 @@ fn implements(fx: Fx, t: Ty, app: TraitApp) -> Bool = match (t, head_of(fx.g.adt
 // (`asked_by_impl` in `src/typeck/personal.rs`). Only where one impl fits.
 fn asked_by_impl(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Option[(Ty, Held)] {
   let ti = app.trait_index
-  if depth > 8 || !fx.g.traits.at(ti).generics.is_empty() {
+  if depth > 8 || !fx.g.traits[ti].generics.is_empty() {
     return None
   }
   let head = match head_of(fx.g.adts, t) {
@@ -83,7 +83,7 @@ fn asked_by_impl(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Option[(Ty, Held)]
     None => return None,
   }
   let w = match fx.g.ways.get("${ti} ${head}") {
-    Some(ws) if ws.len() == 1 => ws.at(0),
+    Some(ws) if ws.len() == 1 => ws[0],
     _ => return None,
   }
   let got = match bind_params(w.self_ty, t, Map.new()) {
@@ -94,7 +94,7 @@ fn asked_by_impl(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Option[(Ty, Held)]
   for traits in w.bounds {
     match got.get(i) {
       Some(x) => for b in traits {
-        let found = if fx.g.traits.at(b.trait_index).name == "PIIFree" {
+        let found = if fx.g.traits[b.trait_index].name == "PIIFree" {
           personal(fx, x).map(fn(h: Held) -> (Ty, Held) { (t, h) })
         } else {
           asked_by_impl(fx, x, b, depth + 1)
@@ -136,12 +136,12 @@ fn from_outside(name: String) -> Bool {
 // what the trait's doc comment says first.
 fn unmet_hint(fx: Fx, ti: Int, tr: String, on: Ty) -> String {
   let n = ty_named(fx, on)
-  let t = fx.g.traits.at(ti)
+  let t = fx.g.traits[ti]
   // An impl belongs with the trait or with the type: where neither is the
   // program's, it has no place to write one.
   let theirs = match on {
     TyAdt(a, _) => {
-      let name = fx.g.adts.at(a).name
+      let name = fx.g.adts[a].name
       built_in_type(name) || facts_of(fx, name).prelude || from_outside(name)
     },
     _ => true,
@@ -175,13 +175,13 @@ struct Held {
 fn personal(fx: Fx, t: Ty) -> Option[Held] = personal_in(fx, t, "", true, Nil)
 
 fn personal_in(fx: Fx, t: Ty, at: String, outer: Bool, seen: List[Int]) -> Option[Held] = match t {
-  TyParam(j) if outer => if bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { fx.g.traits.at(b.trait_index).name == "PIIFree" }) {
+  TyParam(j) if outer => if bounds_of(fx, j).any(fn(b: TraitApp) -> Bool { fx.g.traits[b.trait_index].name == "PIIFree" }) {
     None
   } else {
     Some(Held { at: at, what: Open(t) })
   },
   TyAdt(a, args) => {
-    let def = fx.g.adts.at(a)
+    let def = fx.g.adts[a]
     if Some(a) == prelude_type(fx, "PII") {
       return Some(Held { at: at, what: Hidden("PII") })
     }
@@ -239,7 +239,7 @@ fn personal_in(fx: Fx, t: Ty, at: String, outer: Bool, seen: List[Int]) -> Optio
 // (`personal_error` in `src/typeck/personal.rs`).
 fn personal_error[T](fx: Fx, callee: Int, t: Ty, held: Held, s: parser.Span) -> Result[T, Stop] {
   let n = ty_named(fx, t)
-  let d = fx.g.sigs.at(callee).decl
+  let d = fx.g.sigs[callee].decl
   let who = match d.owner {
     Some(o) => "the method '${o.method}'",
     None => "'${d.name}'",
@@ -257,7 +257,7 @@ fn personal_error[T](fx: Fx, callee: Int, t: Ty, held: Held, s: parser.Span) -> 
         return wrong(s, "${who} does not take a value of type ${n}, which holds a ${what}${at}: its real value would be in what is written, which may go to a log; give `${wrap}` if it is meant to be there, or a type without it")
       }
       let url = match t {
-        TyAdt(a, _) => ["std/http.Query", "std/http.Path"].contains(fx.g.adts.at(a).name),
+        TyAdt(a, _) => ["std/http.Query", "std/http.Path"].contains(fx.g.adts[a].name),
         _ => false,
       }
       if url {

@@ -39,7 +39,7 @@ fn found_here(r: Ranges, f: Int) -> Option[Found] = match r.here {
 
 fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
   let has = fn(bits: Int) -> Bool { bits >= 0 && bits.bit_and(bit) != 0 }
-  has(r.proved.at(f).at(e.id)) || found_here(r, f).map(fn(x: Found) -> Bool { has(x.proved.at(e.id)) }).unwrap_or(false)
+  has(r.proved[f][e.id]) || found_here(r, f).map(fn(x: Found) -> Bool { has(x.proved[e.id]) }).unwrap_or(false)
 }
 
 // What holds in the body of `g` where the call `e` in the function `f` is
@@ -48,11 +48,11 @@ fn has_bit(r: Ranges, f: Int, e: ir.Expr, bit: Int) -> Bool {
 // (`digit(i % 10)` has no digit to refuse, whatever others give it.)
 pub fn expanded(r: Ranges, p: ir.Program, f: Int, e: ir.Expr, g: Int) -> Ranges {
   // (A call that is not reached has none of its arguments.)
-  let whole = fn(xs: List[Iv]) -> Option[List[Iv]] { if xs.len() == p.funcs.at(g).params { Some(xs) } else { None } }
+  let whole = fn(xs: List[Iv]) -> Option[List[Iv]] { if xs.len() == p.funcs[g].params { Some(xs) } else { None } }
   let near = found_here(r, f).and_then(fn(x: Found) -> Option[List[Iv]] { x.passed.get(e.id) }).and_then(whole)
-  let here = near.or(r.passed.at(f).get(e.id)).and_then(whole).map(fn(xs: List[Iv]) -> Here {
+  let here = near.or(r.passed[f].get(e.id)).and_then(whole).map(fn(xs: List[Iv]) -> Here {
     let given = xs.to_array().map(fn(v: Iv) -> Iv { if is_none(v) { top() } else { v } })
-    Here { f: g, found: follow_fn(p.funcs.at(g), r.bodies.at(g), r.returns, r.fills, given) }
+    Here { f: g, found: follow_fn(p.funcs[g], r.bodies[g], r.returns, r.fills, given) }
   })
   Ranges { proved: r.proved, sure: r.sure, passed: r.passed, arms: r.arms, bodies: r.bodies, returns: r.returns, fills: r.fills, here: here }
 }
@@ -69,7 +69,7 @@ pub fn decided(r: Ranges, f: Int, e: ir.Expr) -> Option[Bool] = match e.kind {
         _ => None,
       }
     }
-    way(found_here(r, f).and_then(fn(x: Found) -> Option[Int] { x.arms.get(e.id) })).or(way(r.arms.at(f).get(e.id)))
+    way(found_here(r, f).and_then(fn(x: Found) -> Option[Int] { x.arms.get(e.id) })).or(way(r.arms[f].get(e.id)))
   },
   _ => None,
 }
@@ -91,7 +91,7 @@ fn is_plain(e: ir.Expr) -> Bool = e.ty == typeck.TyInt && match e.kind {
 
 // Whether `e`, an `Int` operator in the function `f`, cannot overflow, the
 // amount of a shift is in 0 to 63, or an index is within the array.
-pub fn cannot_fail(r: Ranges, f: Int, e: ir.Expr) -> Bool = has_bit(r, f, e, 1) || is_sure(r.sure.at(f), e)
+pub fn cannot_fail(r: Ranges, f: Int, e: ir.Expr) -> Bool = has_bit(r, f, e, 1) || is_sure(r.sure[f], e)
 
 fn is_sure(sure: Map[Int, Bool], e: ir.Expr) -> Bool = match e.kind {
   ir.EOp(name, _, _) => !sure.is_empty() && name.starts_with("Array") && sure.contains(typeck.place_of(e.span)),
@@ -130,13 +130,13 @@ pub fn analyze(p: ir.Program) -> Ranges {
   for _ in 0..return_rounds() + 1 {
     var changed = Array.filled(n, false)
     for i in again {
-      let f = p.funcs.at(i)
-      let out = follow_fn(f, bodies.at(i), returns, fills, [])
-      if (f.ret == typeck.TyInt || carrier(f.ret) || sized(f.ret)) && out.returned != returns.at(i) {
-        returns = returns.set(i, out.returned)
-        changed = changed.set(i, true)
+      let f = p.funcs[i]
+      let out = follow_fn(f, bodies[i], returns, fills, [])
+      if (f.ret == typeck.TyInt || carrier(f.ret) || sized(f.ret)) && out.returned != returns[i] {
+        returns[i] = out.returned
+        changed[i] = true
       }
-      found = found.set(i, Some(out))
+      found[i] = Some(out)
     }
     again = callers(found, changed)
     if again.is_empty() {
@@ -167,7 +167,7 @@ pub fn analyze(p: ir.Program) -> Ranges {
 // The functions, last first, that read what one of `changed` returns.
 fn callers(found: Array[Option[Found]], changed: Array[Bool]) -> List[Int] = last_first(found.map(fn(f: Option[Found]) -> Bool {
   match f {
-    Some(x) => x.calls.fold(false, fn(any: Bool, g: Int, _: Bool) -> Bool { any || changed.at(g) }),
+    Some(x) => x.calls.fold(false, fn(any: Bool, g: Int, _: Bool) -> Bool { any || changed[g] }),
     None => false,
   }
 }))
@@ -195,20 +195,20 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
   var work: List[Int] = Nil
   for (i, f) in p.funcs.enumerate() {
     var others: List[Int] = if f.root || f.closure { Cons(i, Nil) } else { Nil }
-    if live.at(i) {
-      calls = calls.set(i, inside(f, fn(e: ir.Expr) -> Option[(Int, Int)] {
+    if live[i] {
+      calls[i] = inside(f, fn(e: ir.Expr) -> Option[(Int, Int)] {
         match e.kind {
           ir.ECall(g, _) => Some((e.id, g)),
           _ => None,
         }
-      }))
+      })
       for x in inside(f, started) {
         others = Cons(x.1, others)
       }
     }
     for g in others {
-      if args.at(g).is_none() {
-        args = args.set(g, Some(anything(p.funcs.at(g))))
+      if args[g].is_none() {
+        args[g] = Some(anything(p.funcs[g]))
         work = Cons(g, work)
       }
     }
@@ -226,25 +226,25 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
       },
       Nil => break,
     }
-    if !live.at(i) || !due.at(i) {
+    if !live[i] || !due[i] {
       continue
     }
-    due = due.set(i, false)
-    let out = follow_fn(p.funcs.at(i), bodies.at(i), returns, fills, args.at(i).unwrap_or([]))
-    found = found.set(i, Some(out))
-    for (at, g) in calls.at(i) {
-      let callee = p.funcs.at(g)
+    due[i] = false
+    let out = follow_fn(p.funcs[i], bodies[i], returns, fills, args[i].unwrap_or([]))
+    found[i] = Some(out)
+    for (at, g) in calls[i] {
+      let callee = p.funcs[g]
       if out.passed.get(at) == Some(Nil) && callee.params > 0 {
         continue
       }
       let passed = out.passed.get(at).map(fn(xs: List[Iv]) -> Array[Iv] { xs.to_array() })
-      let old = args.at(g)
+      let old = args[g]
       let known_args = old.unwrap_or(Array.filled(callee.params, no_int()))
       var new = known_args.enumerate().map(fn(x: (Int, Iv)) -> Iv {
         let (l, before) = x
-        let t = callee.locals.at(l)
+        let t = callee.locals[l]
         let v = match passed {
-          Some(xs) if (t == typeck.TyInt || sized(t)) && !is_none(xs.at(l)) => xs.at(l),
+          Some(xs) if (t == typeck.TyInt || sized(t)) && !is_none(xs[l]) => xs[l],
           _ => top(),
         }
         if is_none(before) { v } else { hull(before, v) }
@@ -252,13 +252,13 @@ fn given(p: ir.Program, live: Array[Bool], bodies: Array[Body], returns: Array[I
       if old == Some(new) {
         continue
       }
-      times = times.set(g, times.at(g) + 1)
-      if times.at(g) > given_rounds() {
+      times[g] += 1
+      if times[g] > given_rounds() {
         new = anything(callee)
       }
       if old != Some(new) {
-        args = args.set(g, Some(new))
-        due = due.set(g, true)
+        args[g] = Some(new)
+        due[g] = true
         work = Cons(g, work)
       }
     }
@@ -291,7 +291,7 @@ pub fn dump_ranges(p: ir.Program, r: Ranges) -> String = p.funcs.enumerate().map
   let all = ir.roots(f).fold(Array.new(), fn(seen: Array[String], root: ir.Expr) -> Array[String] {
     ir.each(root, seen, fn(now: Array[String], e: ir.Expr) -> Array[String] {
       let is = fn(yes: Bool, mark: String) -> String { if yes { mark } else { "" } }
-      let marks = if r.proved.at(i).is_empty() { "" } else { is(cannot_fail(r, i, e), "o") + is(nonzero_divisor(r, i, e), "z") + is(unsigned_division(r, i, e), "u") }
+      let marks = if r.proved[i].is_empty() { "" } else { is(cannot_fail(r, i, e), "o") + is(nonzero_divisor(r, i, e), "z") + is(unsigned_division(r, i, e), "u") }
       if marks == "" { now } else { now.push("${e.span.line}:${e.span.col}${marks}") }
     })
   })

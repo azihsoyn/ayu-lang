@@ -219,7 +219,7 @@ fn constants(table: String, rules: Array[Rule]) -> String {
       out += "// ${about(rule)}, without a constant: an error names the index of the partition.\n"
     } else if shared || name.replace("_", "") == "" {
       out += "// ${about(rule)}, without a constant: ${literal(rule.name)} has no name of its own in Ayu.\n"
-    } else if same.at(0).table == table {
+    } else if same[0].table == table {
       out += "// ${same.map(about).join("; ")}\n"
       match rule.kind {
         Reference(_, to, true) => { out += "// (An error of a row of ${to.replace("\n", " ")} that is still referred to may have another name, of a partition.)\n" }

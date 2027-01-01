@@ -15,10 +15,10 @@ import "parser"
 fn element_key(f: parser.FnDecl, at: parser.Span) -> String = "${f.package} ${last_part(f.name)} ${f.span.line}:${f.span.col} ${at.line}:${at.col}"
 
 // What the parser reads a `${...}` that may hold a `PII` into.
-fn is_hole(g: Globals, f: Int) -> Bool = ["std/html.nodes", "std/html.value_of", "std/html.on_typed"].contains(g.sigs.at(f).decl.name)
+fn is_hole(g: Globals, f: Int) -> Bool = ["std/html.nodes", "std/html.value_of", "std/html.on_typed"].contains(g.sigs[f].decl.name)
 
 // A form read as a type (`ayu:onform`).
-fn is_form(g: Globals, f: Int) -> Bool = g.sigs.at(f).decl.name == "std/html.on_form"
+fn is_form(g: Globals, f: Int) -> Bool = g.sigs[f].decl.name == "std/html.on_form"
 
 // Whether `targs`, the type arguments of a call of `f`, make it a `${...}`
 // that holds a `PII`: the last is the type of what it holds. Which input of a
@@ -35,10 +35,10 @@ fn has_personal(g: Globals, t: Ty) -> Bool {
   var seen = Map.new().insert(shown(g, t), true)
   var k = 0
   while k < types.len() {
-    match types.at(k) {
+    match types[k] {
       TyAdt(a, args) => {
-        let def = g.adts.at(a)
-        if shown(g, types.at(k)).starts_with("PII[") {
+        let def = g.adts[a]
+        if shown(g, types[k]).starts_with("PII[") {
           return true
         }
         let fields = match def.kind {
@@ -67,7 +67,7 @@ fn has_personal(g: Globals, t: Ty) -> Bool {
 fn personal_elements(g: Globals, prelude_from: Int) -> Result[Map[String, Bool], Stop] {
   var found: Map[String, Bool] = Map.new()
   for ((f, _), c) in instances_of(g, prelude_from)? {
-    let d = g.sigs.at(f).decl
+    let d = g.sigs[f].decl
     found = in_elements(g, d, c, c.body, None, found)
     for k in c.closures {
       found = in_elements(g, d, c, k.body, None, found)
@@ -81,11 +81,11 @@ fn in_elements(g: Globals, d: parser.FnDecl, c: Checked, e: TExpr, inside: Optio
   var within = inside
   var now = found
   match (e.kind, inside) {
-    (XCall(f, _, _), _) if g.sigs.at(f).decl.name == "std/html.element" => within = Some(element_key(d, e.span)),
+    (XCall(f, _, _), _) if g.sigs[f].decl.name == "std/html.element" => within = Some(element_key(d, e.span)),
     (XCall(f, targs, _), Some(at)) if is_personal_hole(g, f, targs.map(fn(t: Ty) -> Ty { settled(c.vars, t) })) => now = now.insert(at, true),
     // The body of a `$for` is a closure, whose holes are in the element
     // around the `$for`. On its own, it is in none.
-    (XClosure(i, _, _), Some(_)) => now = in_elements(g, d, c, c.closures.at(i).body, inside, now),
+    (XClosure(i, _, _), Some(_)) => now = in_elements(g, d, c, c.closures[i].body, inside, now),
     _ => {},
   }
   let at = within

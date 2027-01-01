@@ -15,7 +15,7 @@ struct TypeArg {
 // Fresh variables for the type arguments of a call of `fi`, remembered for
 // the error if one is never decided.
 fn type_args(fx: Fx, st: St, fi: Int, s: parser.Span) -> (St, List[Ty]) {
-  let params = fx.g.sigs.at(fi).decl.generics
+  let params = fx.g.sigs[fi].decl.generics
   let (began, targs) = fresh(st, params.len())
   let made = params.zip(targs).map(fn(x: (String, Ty)) -> TypeArg { TypeArg { var_type: x.1, callee: fi, param: x.0, span: s } })
   (with_origin(began, began.origins.concat(made.to_array())), targs)
@@ -38,7 +38,7 @@ fn of_prelude(fx: Fx, st: St, fi: Int, ty: Ty, s: parser.Span) -> St {
 // function: with fresh type arguments where it is generic.
 fn self_named(fx: Fx, st: St, named: Option[Int], t: String, s: parser.Span) -> Result[(St, Ty), Stop] = match named {
   Some(i) => {
-    let (began, args) = fresh_for(st, fx.g.adts.at(i))
+    let (began, args) = fresh_for(st, fx.g.adts[i])
     Ok((began, TyAdt(i, args)))
   },
   None => Ok((st, written_type(fx, parser.TNamed(t, Nil, s))?)),
@@ -49,7 +49,7 @@ fn self_named(fx: Fx, st: St, named: Option[Int], t: String, s: parser.Span) -> 
 fn default_messages(fx: Fx, st: St) -> St {
   var vars = st.vars
   for o in st.origins {
-    if is_message(fx.g.sigs.at(o.callee).decl.name, o.param) && is_var(settled(vars, o.var_type)) {
+    if is_message(fx.g.sigs[o.callee].decl.name, o.param) && is_var(settled(vars, o.var_type)) {
       vars = unify(vars, o.var_type, TyUnit).0
     }
   }
@@ -76,7 +76,7 @@ fn undecided(fx: Fx, st: St, t: Ty) -> String {
   for v in open_vars(settled(st.vars, t)) {
     match st.origins.find(fn(o: TypeArg) -> Bool { settled(st.vars, o.var_type) == TyVar(v) }) {
       Some(o) => {
-        let d = fx.g.sigs.at(o.callee).decl
+        let d = fx.g.sigs[o.callee].decl
         let name = match d.owner {
           Some(w) => w.method,
           None => d.name,

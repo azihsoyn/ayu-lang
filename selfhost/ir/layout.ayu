@@ -30,7 +30,7 @@ pub fn words_of(g: typeck.Globals) -> Map[Int, Word] {
       None => now,
     }
   })
-  found.entries().fold(found, fn(now: Map[Int, Word], x: (Int, Word)) -> Map[Int, Word] { now.insert(x.0, Word { int: x.1.int, float: x.1.float, held: held_in(found, x.0, g.adts.at(x.0)) }) })
+  found.entries().fold(found, fn(now: Map[Int, Word], x: (Int, Word)) -> Map[Int, Word] { now.insert(x.0, Word { int: x.1.int, float: x.1.float, held: held_in(found, x.0, g.adts[x.0]) }) })
 }
 
 // The cases of one object, which is not itself a word. Dropping a value with
@@ -56,7 +56,7 @@ fn word_in(d: typeck.AdtDef) -> Option[Word] = match d.kind {
 // The one case that holds a `t`.
 fn only(variants: List[typeck.VariantDef], t: typeck.Ty) -> Option[Int] {
   let tags = variants.to_array().enumerate().filter(fn(v: (Int, typeck.VariantDef)) -> Bool { v.1.fields.any(fn(f: typeck.Ty) -> Bool { f == t }) })
-  if tags.len() == 1 { Some(tags.at(0).0) } else { None }
+  if tags.len() == 1 { Some(tags[0].0) } else { None }
 }
 
 pub fn held_word(ws: Map[Int, Word], t: typeck.Ty) -> Option[Word] = match t {
@@ -121,7 +121,7 @@ pub fn size_of(ws: Map[Int, Word], t: typeck.Ty, tag: Option[Int], fields: List[
 // Where the field is that an `ELoad` with the offset `at` reads out of a `t`.
 // (A tuple is the only enum that one reads, and its fields are its arguments.)
 pub fn load_place(g: typeck.Globals, ws: Map[Int, Word], t: typeck.Ty, at: Int) -> Int = match t {
-  typeck.TyAdt(a, args) => match g.adts.at(a).kind {
+  typeck.TyAdt(a, args) => match g.adts[a].kind {
     typeck.KEnum(Cons(v, _)) => place(ws, t, Some(0), v.fields.map(fn(x: typeck.Ty) -> typeck.Ty { typeck.with_args(x, args) }), (at - field_base(Some(0))) / slot()),
     _ => at,
   },

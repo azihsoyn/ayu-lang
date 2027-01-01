@@ -82,8 +82,8 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
     var gone: Map[String, Bool] = Map.new()
     var u = 0
     while u < out.len() {
-      if out.at(u) {
-        gone = defs.at(u).fold(gone, fn(acc: Map[String, Bool], n: String) -> Map[String, Bool] {
+      if out[u] {
+        gone = defs[u].fold(gone, fn(acc: Map[String, Bool], n: String) -> Map[String, Bool] {
           if renamed.contains(n) {
             acc
           } else {
@@ -96,8 +96,8 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
     u = 0
     while u < out.len() {
       let now_gone = gone
-      if !out.at(u) && refs.at(u).keys().find(fn(n: String) -> Bool { now_gone.contains(n) }).is_some() {
-        out = out.set(u, true)
+      if !out[u] && refs[u].keys().find(fn(n: String) -> Bool { now_gone.contains(n) }).is_some() {
+        out[u] = true
         changed = true
       }
       u += 1
@@ -106,7 +106,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
   var items = program.items.to_array()
   var u = 0
   for unit in units {
-    if !out.at(u) {
+    if !out[u] {
       for it in unit {
         let marked = prelude_own(mark_prelude(it), ours)
         items = items.push(if renamed.is_empty() {
@@ -229,7 +229,7 @@ fn impl_units(items: List[parser.Item]) -> List[List[parser.Item]] {
     }
     units = if in_impl {
       let n = units.len() - 1
-      units.set(n, units.at(n).push(it))
+      units.set(n, units[n].push(it))
     } else {
       units.push([it])
     }

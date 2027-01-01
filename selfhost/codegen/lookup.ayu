@@ -34,7 +34,7 @@ fn literals[T](arms: Array[ir.Arm], of: fn(typeck.TPat) -> Option[T]) -> Array[(
 fn in_order[T](xs: Array[T], key: fn(T) -> Int) -> Array[T] {
   var out: Array[T] = []
   for x in xs.sort_by(fn(a: T, b: T) -> Int { order(key(a), key(b)) }) {
-    if out.is_empty() || key(out.at(out.len() - 1)) != key(x) {
+    if out.is_empty() || key(out[out.len() - 1]) != key(x) {
       out = out.push(x)
     }
   }
@@ -56,7 +56,7 @@ fn search[T](c: wasm.Code, among: Array[T], none: Int, equal: fn(wasm.Code, T) -
     return among.fold(tried.i32_const(none), fn(now: wasm.Code, _x: T) -> wasm.Code { now.end() })
   }
   let half = among.len() / 2
-  let below = search(less(c, among.at(half)).if_(one), among.take(half), none, equal, less, found)
+  let below = search(less(c, among[half]).if_(one), among.take(half), none, equal, less, found)
   search(below.else_(), among.window(half, among.len() - half), none, equal, less, found).end()
 }
 
@@ -91,7 +91,7 @@ fn literal_start(cx: Cx, t: typeck.Ty, i: Int, arms: Array[ir.Arm]) -> Option[St
 fn number_start(cx: Cx, values: Array[(Int, Int)], i: Int, wide: Bool) -> Start {
   let n = values.len()
   let sorted = in_order(values, fn(x: (Int, Int)) -> Int { x.0 })
-  let (least, most) = (sorted.at(0).0, sorted.at(sorted.len() - 1).0)
+  let (least, most) = (sorted[0].0, sorted[sorted.len() - 1].0)
   // (Half of each, whose difference is always a number.)
   if most / 2 - least / 2 > n + 2 {
     let number = fn(c: wasm.Code, x: Int) -> wasm.Code { if wide { fetch(cx, c, i).i64_const(x) } else { fetch(cx, c, i).i32_const(x) } }

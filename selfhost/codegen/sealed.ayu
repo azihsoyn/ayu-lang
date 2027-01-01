@@ -43,7 +43,7 @@ fn wraps(made: Map[Int, Bool], f: ir.Fn) -> Bool = !f.closure && match before(be
 }
 
 fn is_hidden_adt(g: typeck.Globals, a: Int) -> Bool {
-  let name = g.adts.at(a).name
+  let name = g.adts[a].name
   let plain = if name.starts_with("prelude:") { name.substring(8, name.len()) } else { name }
   plain == "Secret" || plain == "PII"
 }
@@ -69,7 +69,7 @@ fn holds_hidden(g: typeck.Globals, t: typeck.Ty) -> Bool {
               for arg in args {
                 work = Cons(arg, work)
               }
-              let fields = match g.adts.at(a).kind {
+              let fields = match g.adts[a].kind {
                 typeck.KStruct(fs) => fs.map(fn(f: (String, typeck.Ty)) -> typeck.Ty { f.1 }),
                 typeck.KEnum(vs) => vs.fold(Nil, fn(all: List[typeck.Ty], v: typeck.VariantDef) -> List[typeck.Ty] { v.fields.fold(all, fn(xs: List[typeck.Ty], f: typeck.Ty) -> List[typeck.Ty] { Cons(f, xs) }) }),
                 _ => Nil,
@@ -107,7 +107,7 @@ fn sealed_calls(p: ir.Program) -> Map[String, Bool] {
 // `PII`.
 fn seal_typed(p: ir.Program, i: Int, e: ir.Expr, sealed: Map[String, Bool]) -> Map[String, Bool] = ir.each(e, sealed, fn(now: Map[String, Bool], x: ir.Expr) -> Map[String, Bool] {
   match x.kind {
-    ir.ECall(g, _) if has_capabilities(p, p.funcs.at(g)) && holds_hidden(p.globals, x.ty) => now.insert(seal_key(i, x.span), true),
+    ir.ECall(g, _) if has_capabilities(p, p.funcs[g]) && holds_hidden(p.globals, x.ty) => now.insert(seal_key(i, x.span), true),
     _ => now,
   }
 })
@@ -129,7 +129,7 @@ fn settings_of(f: ir.Fn) -> Map[Int, List[ir.Expr]] = ir.each(f.body, Map.new(),
 fn seal_wrapped(p: ir.Program, made: Map[Int, Bool], i: Int, f: ir.Fn, sealed: Map[String, Bool]) -> Map[String, Bool] {
   let wrapped = ir.each(f.body, Nil, fn(now: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] {
     match x.kind {
-      ir.ECall(g, args) if wraps(made, p.funcs.at(g)) => args.fold(now, fn(xs: List[ir.Expr], a: ir.Expr) -> List[ir.Expr] { Cons(a, xs) }),
+      ir.ECall(g, args) if wraps(made, p.funcs[g]) => args.fold(now, fn(xs: List[ir.Expr], a: ir.Expr) -> List[ir.Expr] { Cons(a, xs) }),
       _ => now,
     }
   })
@@ -160,7 +160,7 @@ struct Sources {
 fn sources(p: ir.Program, i: Int, sets: Map[Int, List[ir.Expr]], e: ir.Expr, st: Sources) -> Sources = match e.kind {
   ir.ELocal(l) => from_local(sets, l, st),
   ir.EMove(l) => from_local(sets, l, st),
-  ir.ECall(g, args) => if has_capabilities(p, p.funcs.at(g)) {
+  ir.ECall(g, args) => if has_capabilities(p, p.funcs[g]) {
     Sources { sealed: st.sealed.insert(seal_key(i, e.span), true), locals: st.locals, more: st.more }
   } else {
     args.fold(st, fn(now: Sources, a: ir.Expr) -> Sources { sources(p, i, sets, a, now) })

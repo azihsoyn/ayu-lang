@@ -195,7 +195,7 @@ impl Reader {
   /// With another separator: `";"`, or `"\t"`. It is one ASCII character
   /// that is not a quote or a line end.
   pub fn separator(self, sep: String where sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n") -> Reader
-    = Reader { separator: sep.to_bytes().at(0), max_field: self.max_field, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
+    = Reader { separator: sep.to_bytes()[0], max_field: self.max_field, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
 
   /// The longest field that is read, in bytes: a longer one is an error, not
   /// a program out of memory. 1 MiB if not said.
@@ -236,8 +236,8 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, A
     data = held.concat(chunk)
     held = Bytes.new()
     let n = data.len()
-    let mark = n >= 3 && data.at(0) == 239 && data.at(1) == 187 && data.at(2) == 191
-    let may_be = n < 3 && (n == 0 || data.at(0) == 239) && (n < 2 || data.at(1) == 187)
+    let mark = n >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191
+    let may_be = n < 3 && (n == 0 || data[0] == 239) && (n < 2 || data[1] == 187)
     if may_be && !last {
       return Ok((Reader { separator: r.separator, max_field: r.max_field, started: false, held: data, now: r.now, line: r.line, width: r.width, fields: r.fields, count: r.count, field: r.field, mode: r.mode }, []))
     }
@@ -283,7 +283,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, A
       i = run
     } else {
       let end = i == n
-      let c = if end { 10 } else { data.at(i) }
+      let c = if end { 10 } else { data[i] }
       i += 1
       // What `c` does: 0 is a byte of the field, 1 ends the field, 2 ends the
       // field and the row, 3 is nothing to keep.
@@ -638,9 +638,9 @@ fn mark(bom: Bool) -> String = if bom { "\u{FEFF}" } else { "" }
 fn cell(text: String, guard: Bool) -> String {
   let b = text.to_bytes()
   let n = b.len()
-  let first = if n == 0 { 0 } else { b.at(0) }
+  let first = if n == 0 { 0 } else { b[0] }
   let formula = guard && (first == 61 || first == 43 || first == 45 || first == 64 || first == 9 || first == 13)
-  var quote = n > 0 && (first == 32 || b.at(n - 1) == 32)
+  var quote = n > 0 && (first == 32 || b[n - 1] == 32)
   for c in b {
     if c == 44 || c == 34 || c == 10 || c == 13 {
       quote = true

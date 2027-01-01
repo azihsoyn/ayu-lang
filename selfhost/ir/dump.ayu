@@ -29,7 +29,7 @@ fn dump(p: Program, e: Expr) -> String {
     }
   }
   let numbers = fn(tmps: List[Int]) -> String { tmps.map(fn(i: Int) -> String { " ${i}" }).join("") }
-  let named = fn(i: Int) -> String { p.funcs.at(i).name }
+  let named = fn(i: Int) -> String { p.funcs[i].name }
   let (kind, parts) = match e.kind {
     EInt(n) => ("int", " ${n}"),
     EFloat(_) => ("float", ""),

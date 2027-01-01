@@ -35,7 +35,7 @@ fn parent(p: String) -> Option[String] {
   var slash = -1
   var k = 0
   while k < b.len() {
-    if b.at(k) == 47 {
+    if b[k] == 47 {
       slash = k
     }
     k += 1

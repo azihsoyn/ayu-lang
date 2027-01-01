@@ -222,7 +222,7 @@ fn onward(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match cx.forward {
         let last = xs.len() - 1
         let made = linked(make(cx, c, e.ty, tmp, tag, xs, true).local_set(at.first + 2), at)
         let hole = made.local_get(at.first + 2).i32_const(ir.place(cx.w.drops.words, e.ty, tag, xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty }), last)).i32_add().local_set(at.first + 1)
-        onward(cx, hole, xs.to_array().at(last))
+        onward(cx, hole, xs.to_array()[last])
       },
       _ => c,
     }
@@ -274,6 +274,6 @@ fn next_round(cx: Cx, c: wasm.Code, at: Forward, xs: Array[ir.Expr]) -> wasm.Cod
   let free = cx.kept.fold(set, fn(now: wasm.Code, t: Int) -> wasm.Code { put(cx, now.i32_const(0), t) })
   cx.owners.enumerate().fold(free, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code {
     let (i, owns) = x
-    if owns && i >= xs.len() && ir.managed(cx.tys.at(i)) { put(cx, empty(cx, now, cx.tys.at(i)), i) } else { now }
+    if owns && i >= xs.len() && ir.managed(cx.tys[i]) { put(cx, empty(cx, now, cx.tys[i]), i) } else { now }
   }).br(cx.depth - at.depth)
 }

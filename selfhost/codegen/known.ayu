@@ -93,13 +93,13 @@ fn body_of(bodies: List[(Int, Int)], v: Int) -> Option[Int] = bodies.find(fn(x: 
 // Which version of `g` a call with `xs` in function `i` is for, if its
 // closures are known.
 fn version(k: Known, i: Int, g: Int, xs: List[ir.Expr]) -> Option[Again] {
-  let params = k.params.at(g)
+  let params = k.params[g]
   if params.is_empty() {
     return None
   }
   let given = xs.to_array()
   let bodies = params.fold(Nil, fn(all: List[(Int, Int)], p: Int) -> List[(Int, Int)] {
-    match closure_of(given.at(p), k.closures.at(i)) {
+    match closure_of(given[p], k.closures[i]) {
       Some(c) => Cons((p, c), all),
       None => all,
     }
@@ -112,13 +112,13 @@ fn none_known(p: ir.Program) -> Known = Known { params: Array.filled(p.funcs.len
 
 fn find_known(p: ir.Program, live: Array[Int], inline: Array[Bool]) -> Known {
   let found = Known {
-    params: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> List[Int] { known_params(x.1, inline.at(x.0)) }),
+    params: p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> List[Int] { known_params(x.1, inline[x.0]) }),
     closures: p.funcs.map(known_closures),
     order: [],
     at: Map.new(),
   }
   live.fold(found, fn(all: Known, i: Int) -> Known {
-    ir.roots(p.funcs.at(i)).fold(all, fn(now: Known, e: ir.Expr) -> Known {
+    ir.roots(p.funcs[i]).fold(all, fn(now: Known, e: ir.Expr) -> Known {
       ir.each(e, now, fn(k: Known, x: ir.Expr) -> Known {
         match x.kind {
           ir.ECall(g, xs) => match version(k, i, g, xs) {
@@ -171,7 +171,7 @@ fn closure_size(e: ir.Expr, inline: Array[Bool], before: Int) -> Int {
     ir.ELocal(_) | ir.EMove(_) if !is_it(e, 0) => before + 1,
     ir.EUnary(_, _) | ir.EBinary(_, _, _) | ir.EIf(_, _, Some(_)) | ir.EBlock(Nil, Some(_)) => ir.over(e, before + 1, inside),
     ir.EOp(name, _, xs) if name.starts_with("Num") => xs.fold(before + 1, inside),
-    ir.ECall(g, xs) if inline.at(g) => xs.fold(before + 1, inside),
+    ir.ECall(g, xs) if inline[g] => xs.fold(before + 1, inside),
     _ => too_much,
   }
 }

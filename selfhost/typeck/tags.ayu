@@ -150,7 +150,7 @@ fn reads_of(d: Declared, of: String, name: String) -> Option[List[String]] {
   var r = Reading { fields: Map.new(), calls: [name], whole: false }
   var k = 0
   while k < r.calls.len() {
-    let m = r.calls.at(k)
+    let m = r.calls[k]
     if !r.calls.take(k).contains(m) {
       match d.bodies.get("${of}.${m}") {
         Some(body) => {
@@ -170,7 +170,7 @@ fn reads_of(d: Declared, of: String, name: String) -> Option[List[String]] {
 fn js_hooked(n: Seen, callee: String, args: List[parser.Expr], s: parser.Span) -> Result[parser.Expr, LoadError] {
   var hooks: Array[Option[(String, parser.Span)]] = []
   for (k, a) in args.to_array().enumerate() {
-    let hook = ["ayu:mount", "ayu:update", "ayu:unmount"].at(k)
+    let hook = ["ayu:mount", "ayu:update", "ayu:unmount"][k]
     let named = match a.kind {
       parser.EUnit => None,
       parser.EVar(m) if has_method(n, m) && is_mine(n, m, "function", a.span)? => Some((m, a.span)),
@@ -190,8 +190,8 @@ fn js_hooked(n: Seen, callee: String, args: List[parser.Expr], s: parser.Span) -
       }
       list(values.map(fn(x: parser.Expr) -> parser.Expr { at(parser.ECall("std/js.read", [x].to_list()), s) }))
     }
-    let updates = hooks.at(1).is_some()
-    return Ok(at(parser.ECall(callee, [at(parser.EBool(updates), s), read(hooks.at(if updates { 1 } else { 0 })), read(hooks.at(2))].to_list()), s))
+    let updates = hooks[1].is_some()
+    return Ok(at(parser.ECall(callee, [at(parser.EBool(updates), s), read(hooks[if updates { 1 } else { 0 }]), read(hooks[2])].to_list()), s))
   }
   var given = [self_at(s)]
   for (k, h) in hooks.enumerate() {

@@ -34,7 +34,7 @@ fn constant_expr(fx: Fx, e: parser.Expr) -> Result[(), Stop] {
 // The constant that `name` is here.
 fn constant(fx: Fx, name: String) -> Option[parser.FnDecl] = match find_fn(fx, name) {
   Some(fi) => {
-    let d = fx.g.sigs.at(fi).decl
+    let d = fx.g.sigs[fi].decl
     if is_const(d) { Some(d) } else { None }
   },
   None => None,

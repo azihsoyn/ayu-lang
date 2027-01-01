@@ -23,7 +23,8 @@
 //! | L0020 | hides_field       | a name bound in markup that `self` has too    |                     |
 //! | L0021 | page_lets         | a page's function whose lets are all worked out at every change | |
 //! | L0022 | no_unmount        | `ayu:mount` without `ayu:unmount`             |                     |
-//! | L0023 | long_assign       | `x = x + v`, which `x += v` says              | `x += v`            |
+//! | L0023 | long_assign       | `x = x + v`, which `x += v` says (`xs[i]` too) | `x += v`          |
+//! | L0024 | long_index        | `xs.at(i)` and `xs = xs.set(i, v)`, which `xs[i]` and `xs[i] = v` say | `xs[i]` |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -47,6 +48,7 @@ use crate::ast::{BinOp, ExprKind, Item};
 use crate::effects::{Effect, Effects};
 use crate::error::Span;
 use crate::lexer::Tok;
+use crate::parser::{ELEMENT_PUT, FIELD_PUT, INDEXED};
 use crate::typeck::AdtKind;
 use crate::typeck::{
     ArrayOp, Builtin, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref,
@@ -160,7 +162,11 @@ pub const LONG_ASSIGN: Rule = Rule {
     code: "L0023",
     name: "long_assign",
 };
-pub const RULES: [Rule; 23] = [
+pub const LONG_INDEX: Rule = Rule {
+    code: "L0024",
+    name: "long_index",
+};
+pub const RULES: [Rule; 24] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -184,6 +190,7 @@ pub const RULES: [Rule; 23] = [
     PAGE_LETS,
     NO_UNMOUNT,
     LONG_ASSIGN,
+    LONG_INDEX,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -315,6 +322,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.sjis_encodes(f, &mut out);
         cx.bytes_in_text(f, &mut out);
         cx.unused_values(f, &mut out);
+        cx.long_indexes(f, &mut out);
         cx.tuple_case(f, &mut out);
         cx.derive_replaced(f, &mut out);
         if f.closure {
@@ -1124,10 +1132,12 @@ impl Cx<'_> {
     }
 
     /// `long_assign`: `x = x + v`, which is `x += v` (SPEC §5), and so for `-`,
-    /// `*`, `/` and `%`. The tree is the same for both, so the source tells
-    /// them apart. `x = x - a - b` is `(x - a) - b`, whose left side is not
-    /// `x`, and is left alone, as `x -= a - b` is another value; so is `x = x +
-    /// a + b`, where `x += a + b` could overflow, or round, elsewhere.
+    /// `*`, `/` and `%`, and for a place in `x`: `x[i] = x[i] + v`. The tree is
+    /// the same for both, so the source tells them apart. `x = x - a - b` is
+    /// `(x - a) - b`, whose left side is not `x`, and is left alone, as `x -= a -
+    /// b` is another value; so is `x = x + a + b`, where `x += a + b` could
+    /// overflow, or round, elsewhere; and so is `x[f()] = x[f()] + v`, which
+    /// calls `f` twice.
     fn long_assigns(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
         for item in load_ast(path, &mut Vec::new())?.items {
             let crate::ast::Item::Fn(mut f) = item else {
@@ -1143,19 +1153,31 @@ impl Cx<'_> {
                 let ExprKind::Assign(name, value) = &mut e.kind else {
                     return;
                 };
+                let mut value = &mut **value;
+                while matches!(&value.kind, ExprKind::Method(_, m, _)
+                    if m == ELEMENT_PUT || m.starts_with(FIELD_PUT))
+                {
+                    let ExprKind::Method(_, _, args) = &mut value.kind else {
+                        return;
+                    };
+                    let Some(last) = args.last_mut() else {
+                        return;
+                    };
+                    value = last;
+                }
                 let ExprKind::Binary(op, left, right) = &mut value.kind else {
                     return;
                 };
                 if !matches!(
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                ) || !matches!(&left.kind, ExprKind::Var(x) if x == name)
+                ) || !reads_place(left, name)
                 {
                     return;
                 }
-                let Some((start, end)) = self
+                let Some((place, start, end)) = self
                     .source(span)
-                    .and_then(|src| long_assign(src, offset(src, span)?, name, op.symbol()))
+                    .and_then(|src| long_assign(src, offset(src, span)?, op.symbol()))
                 else {
                     return;
                 };
@@ -1174,9 +1196,9 @@ impl Cx<'_> {
                     level: level.unwrap_or(Level::Warn),
                     file: self.files[span.file as usize].clone(),
                     span,
-                    message: format!("`{name} = {name} {op} ...` is `{name} {op}= ...`"),
+                    message: format!("`{place} = {place} {op} ...` is `{place} {op}= ...`"),
                     fix: Some((
-                        format!("write `{name} {op}= ...`"),
+                        format!("write `{place} {op}= ...`"),
                         vec![Edit {
                             file: self.files[span.file as usize].clone(),
                             start,
@@ -1323,6 +1345,81 @@ impl Cx<'_> {
             for_each_child_ref(e, &mut |c| go(cx, f, c, out));
         }
         go(self, f, &f.body, out);
+    }
+
+    /// `long_index`: `xs.at(i)`, which is `xs[i]`, and `xs = xs.set(i, v)`,
+    /// which is `xs[i] = v` (SPEC §5), of an `Array`, a `Slice` (only read) and
+    /// `Bytes`: another type's `at` is a method of its own. The tree is the
+    /// same for both, so the source tells them apart.
+    fn long_indexes(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        let mut look = |e: &TExpr| {
+            let reads = match &e.kind {
+                TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::TakeAt(_), _, _) => true,
+                TExprKind::Call(Callee::Func(g), _) => {
+                    let g = &self.prog.funcs[*g];
+                    g.prelude && base(&g.name) == "Slice.at"
+                }
+                _ => false,
+            };
+            // The `at` of a nested write (`src/nested_writes.rs`) has the span of
+            // the `set`: its check has its own.
+            let span = match &e.kind {
+                TExprKind::ArrayOp(ArrayOp::TakeAt(site), _, _) if *site != 0 => {
+                    self.prog.sites[*site as usize - 1].span
+                }
+                _ => e.span,
+            };
+            let found = self.source(span).and_then(|src| {
+                let at = offset(src, span)?;
+                if reads {
+                    let edits = long_read(src, at)?;
+                    return Some(("`.at(i)` is `[i]`".to_string(), "write `[i]`", edits));
+                }
+                let TExprKind::SetLocal(x, value) = &e.kind else {
+                    return None;
+                };
+                // A `v` that reads `xs` is worked out in a block of its own, before.
+                let mut set = &**value;
+                while let TExprKind::Block(_, Some(last)) = &set.kind {
+                    set = last;
+                }
+                if !matches!(set.kind, TExprKind::ArrayOp(ArrayOp::Set(_), ..)) {
+                    return None;
+                }
+                // `xs[i] = v` refuses a `v` that assigns `xs`.
+                let mut assigned = false;
+                each(value, &mut |a| {
+                    assigned |= matches!(&a.kind, TExprKind::SetLocal(y, _) if y == x)
+                });
+                let name = f.local_names.get(*x as usize)?.0.as_deref()?;
+                if assigned {
+                    return None;
+                }
+                let edits = long_write(src, at, name)?;
+                // `xs = xs.set(i, v).set(j, w)` sets two: its `set` is the last.
+                if offset(src, set.span)? + ".set(".len() != edits[0].1 {
+                    return None;
+                }
+                let message = format!("`{name} = {name}.set(i, v)` is `{name}[i] = v`");
+                Some((message, "write `[i] = v`", edits))
+            });
+            let Some((message, how, edits)) = found else {
+                return;
+            };
+            let file = &self.files[span.file as usize];
+            let edits = edits.into_iter().map(|(start, end, text)| Edit {
+                file: file.clone(),
+                start,
+                end,
+                text: text.into(),
+            });
+            let fix = Some((how.to_string(), edits.collect()));
+            out.extend(self.finding(f, LONG_INDEX, span, message, fix));
+        };
+        each(&f.body, &mut look);
+        for (_, clause) in f.requires.iter().chain(&f.ensures) {
+            each(clause, &mut look);
+        }
     }
 
     /// `regex_pattern`: a pattern written in the program as a string, given
@@ -1692,16 +1789,121 @@ fn offset(src: &str, span: Span) -> Option<usize> {
         .map(|(i, _)| line_start + i)
 }
 
-/// Where ` = x +` is in `x = x + v`, which starts at `at` of `src`: from the end
-/// of the first `x` to the end of the operator. `None` where that is not
-/// what the source says: `x += v`, or a comment between.
-fn long_assign(src: &str, at: usize, name: &str, op: &str) -> Option<(usize, usize)> {
+/// Whether `e` is the variable `name` or a place in it (`name[i]`, `name.x`)
+/// whose indexes only read and compute, so once is the same as twice.
+fn reads_place(e: &crate::ast::Expr, name: &str) -> bool {
+    fn quiet(e: &crate::ast::Expr) -> bool {
+        match &e.kind {
+            ExprKind::Var(_) | ExprKind::Int(_) => true,
+            ExprKind::Field(of, _) => quiet(of),
+            ExprKind::Binary(_, a, b) => quiet(a) && quiet(b),
+            ExprKind::Method(of, m, args) => m == INDEXED && quiet(of) && args.iter().all(quiet),
+            _ => false,
+        }
+    }
+    match &e.kind {
+        ExprKind::Var(x) => x == name,
+        ExprKind::Field(of, _) => reads_place(of, name),
+        ExprKind::Method(of, m, args) => {
+            m == INDEXED && reads_place(of, name) && args.iter().all(quiet)
+        }
+        _ => false,
+    }
+}
+
+/// The `x` of `x = x + v`, which starts at `at` of `src`, and where ` = x +` is:
+/// from the end of the first `x` to the end of the operator. `x` may be a place
+/// (`xs[i]`). `None` where that is not what the source says: `x += v`, or a
+/// comment between.
+fn long_assign<'a>(src: &'a str, at: usize, op: &str) -> Option<(&'a str, usize, usize)> {
+    let (place, rest) = src.get(at..)?.split_once('=')?;
+    let place = place.trim_end();
+    let rest = rest.trim_start().strip_prefix(place)?;
+    let rest = rest.trim_start().strip_prefix(op)?;
+    Some((place, at + place.len(), src.len() - rest.len()))
+}
+
+type Replaced = (usize, usize, &'static str);
+
+/// What makes `xs[i]` of `xs.at(i)`, whose `.` is at `at` of `src`. `None`
+/// where that is not what the source says (`xs[i]`, a `.` on a line of its
+/// own), or where a `[` would not be an index of what is before it.
+fn long_read(src: &str, at: usize) -> Option<Vec<Replaced>> {
+    let before = src.get(..at)?;
+    if !before.ends_with(|c: char| {
+        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ')' | ']' | '?')
+    }) || before
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .next()?
+        .starts_with(|c: char| c.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let inside = src.len() - src[at..].strip_prefix(".at(")?.len();
+    let (_, end) = arguments(src, inside)?;
+    Some(vec![(at, inside, "["), (end, end + 1, "]")])
+}
+
+/// What makes `xs[i] = v` of `xs = xs.set(i, v)`, which starts at `at` of `src`.
+/// `None` where that is not what the source says, or it is not on the lines
+/// that `xs[i] = v` would have: a line that ends after `(`, after `i,` or
+/// before `)`.
+fn long_write(src: &str, at: usize, name: &str) -> Option<Vec<Replaced>> {
     let rest = src.get(at..)?.strip_prefix(name)?;
     let start = src.len() - rest.len();
     let rest = rest.trim_start().strip_prefix('=')?;
-    let rest = rest.trim_start().strip_prefix(name)?;
-    let rest = rest.trim_start().strip_prefix(op)?;
-    Some((start, src.len() - rest.len()))
+    let rest = rest
+        .trim_start()
+        .strip_prefix(name)?
+        .strip_prefix(".set(")?;
+    let inside = src.len() - rest.len();
+    let (commas, end) = arguments(src, inside)?;
+    let [comma] = commas[..] else {
+        return None;
+    };
+    let value = end - src[comma + 1..end].trim_start_matches(' ').len();
+    if [inside, value]
+        .iter()
+        .any(|i| src[*i..].starts_with(['\n', '\r', '/']))
+        || src[..end].ends_with([' ', '\n'])
+    {
+        return None;
+    }
+    Some(vec![
+        (start, inside, "["),
+        (comma, value, "] = "),
+        (end, end + 1, ""),
+    ])
+}
+
+/// The commas between the arguments that start at `from` of `src`, after the
+/// `(`, and the `)` they end at.
+fn arguments(src: &str, from: usize) -> Option<(Vec<usize>, usize)> {
+    // In a hole of a string (`"${xs.at(i)}"`) what follows the `)` does not
+    // lex on its own, so only up to each `)` in turn is lexed.
+    for (i, _) in src[from..].match_indices(')') {
+        let Ok(tokens) = crate::lexer::lex(&src[from..from + i]) else {
+            continue;
+        };
+        let mut depth = 0i32;
+        let mut commas = Vec::new();
+        for t in &tokens {
+            match t.tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
+                Tok::Comma if depth == 0 => commas.push(from + t.start),
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            // The `)` may be a comment's.
+            if src[from..from + i].contains("//") {
+                return None;
+            }
+            return Some((commas, from + i));
+        }
+    }
+    None
 }
 
 /// Where the identifier `name` first appears at or after `from`, on the

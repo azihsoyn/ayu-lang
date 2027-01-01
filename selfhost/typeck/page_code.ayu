@@ -1238,7 +1238,7 @@ fn one_of(tries: Array[Try], segs: parser.Expr) -> parser.Expr {
     let half = tries.len() / 2
     let a = tries.slice(0, half).to_array()
     let b = tries.slice(half, tries.len()).to_array()
-    return choice_code(among(a.at(0).from, b.at(0).from), one_of(a, segs), one_of(b, segs))
+    return choice_code(among(a[0].from, b[0].from), one_of(a, segs), one_of(b, segs))
   }
   tries.reverse().fold(q("html.Text(\"\")", []), fn(other: parser.Expr, t: Try) -> parser.Expr { choice_code(among(t.from, t.to), t.then, other) })
 }

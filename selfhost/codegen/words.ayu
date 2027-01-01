@@ -14,7 +14,7 @@ import "wasm"
 // The high half of the words of case `tag`, if they are the address of its
 // field.
 fn high_of(w: ir.Word, tag: Option[Int]) -> Option[Int] = match tag {
-  Some(n) if n >= 0 && n < w.held.len() && w.held.at(n) => Some(n + 1),
+  Some(n) if n >= 0 && n < w.held.len() && w.held[n] => Some(n + 1),
   _ => None,
 }
 
@@ -86,7 +86,7 @@ fn as_word(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.is_word(cx.w
 // The address that the variable `i` holds.
 fn address(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code {
   let held = fetch(cx, c, i)
-  if ir.is_word(cx.w.drops.words, cx.tys.at(i)) { held.i32_wrap_i64() } else { held }
+  if ir.is_word(cx.w.drops.words, cx.tys[i]) { held.i32_wrap_i64() } else { held }
 }
 
 // Adds a reference to the object of the word on the stack, which stays there.

@@ -26,7 +26,7 @@ fn found(dir: &Path) -> Vec<(usize, usize, &'static str)> {
 }
 
 /// For a program of another rule's, which writes `x = x + v` as it was written then.
-const NO_LONG_ASSIGN: &str = "[lint]\nlong_assign = \"allow\"\n";
+const NO_LONG_FORMS: &str = "[lint]\nlong_assign = \"allow\"\nlong_index = \"allow\"\n";
 
 const SAMPLE: &str = "\
 fn helper(x: Int) -> Int = x + 1
@@ -302,6 +302,165 @@ test "in a test, and in a closure" {
     assert_eq!(found(&dir), []);
 }
 
+/// `xs[i] = xs[i] + v` is `xs[i] += v`, and so for any place. An index that
+/// calls a function is left alone: `+=` calls it once.
+#[test]
+fn a_long_assignment_of_a_part_is_written_short() {
+    let dir = project(
+        "long-assign-part",
+        r#"struct Row {
+  n: Int
+  cells: Array[Int]
+}
+
+fn next(n: Int) -> Int with Stdio {
+  print("next")
+  n
+}
+
+pub fn main() with Stdio {
+  var xs = [1, 2, 3]
+  var rows = [Row { n: 1, cells: [1, 2] }]
+  var row = Row { n: 1, cells: [5] }
+  let i = 1
+  xs[i] = xs[i] + 10
+  xs[xs[0]] = xs[xs[0]] * 2
+  xs[i - 1] = xs[i - 1] - i - 1
+  xs[i - 1] = xs[i - 1] - (i + 1)
+  xs[i] = xs[i - 1] + 1
+  xs[i] = 1 + xs[i]
+  xs[next(2)] = xs[next(2)] + 1
+  xs[i] += 1
+  row.n = row.n + 1
+  row.n = row.cells[0] + 1
+  rows[0].cells[i] = rows[0].cells[i] % 2
+  print("${xs} ${row.n} ${rows[0].cells}")
+}
+"#,
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(findings.iter().all(|f| f.rule.name == "long_assign"));
+    let lines: Vec<usize> = findings.iter().map(|f| f.span.line).collect();
+    assert_eq!(lines, [16, 17, 19, 24, 26]);
+    assert_eq!(
+        findings[0].message,
+        "`xs[i] = xs[i] + ...` is `xs[i] += ...`"
+    );
+    assert_eq!(lint::fix(&findings).unwrap(), lines.len());
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for line in [
+        "  xs[i] += 10\n",
+        "  xs[xs[0]] *= 2\n",
+        "  xs[i - 1] = xs[i - 1] - i - 1\n",
+        "  xs[i - 1] -= (i + 1)\n",
+        "  xs[next(2)] = xs[next(2)] + 1\n",
+        "  row.n += 1\n",
+        "  rows[0].cells[i] %= 2\n",
+    ] {
+        assert!(fixed.contains(line), "{line}\n{fixed}");
+    }
+    assert_eq!(found(&dir), []);
+}
+
+/// `xs.at(i)` is `xs[i]` and `xs = xs.set(i, v)` is `xs[i] = v`, of the types
+/// that have elements by number.
+#[test]
+fn an_element_is_written_with_brackets() {
+    let dir = project(
+        "long-index",
+        r#"struct Shelf {
+  rows: Array[Int]
+}
+
+impl Shelf {
+  fn at(self, i: Int) -> Int = self.rows.at(i)
+  fn set(self, i: Int, x: Int) -> Shelf = Shelf { rows: self.rows.set(i, x) }
+}
+
+fn first(xs: Array[Int]) -> Int
+  requires xs.len() > 0 && xs.at(0) > 0
+  = xs.at(0)
+
+pub fn main() with Stdio {
+  var xs = [1, 2, 3]
+  let i = 1
+  xs = xs.set(i, 5)
+  xs = xs.set(i - 1, xs.at(xs.at(0) - 1) + [7, 8].at(0))
+  xs = xs.set(
+    i,
+    6,
+  )
+  xs = xs.set(i, {
+    xs = [4, 4, 4]
+    9
+  })
+  let ys = xs.set(0, 1)
+  xs = xs.set(0, 2).set(1, 3)
+  let b = "ab, (c)".to_bytes().subbytes(0, 3).at(1)
+  let part = xs.slice(0, 2).at(1)
+  let last = xs
+    .at(2)
+  let noted = xs.at(1 // not here)
+  )
+  var shelf = Shelf { rows: xs }
+  shelf = shelf.set(0, 3)
+  let name = ["a", ")", "c"].at("b, )".len() - 3)
+  print("${xs.at(0)} ${ys[0]} ${b} ${part} ${last} ${noted} ${shelf.at(0)} ${name} ${first(xs)}")
+}
+
+@allow(long_index)
+pub fn kept(xs: Array[Int]) -> Int = xs.at(0)
+
+pub fn nested(rows: Array[Array[Int]], words: Array[String]) -> Int {
+  var g = rows
+  g = g.set(1, g.at(1).set(0, 5))
+  var w = words
+  w = w.set(0, w.at(0).trim())
+  g.len() + w.len()
+}
+"#,
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(findings.iter().all(|f| f.rule.name == "long_index"));
+    let lines: Vec<usize> = findings.iter().map(|f| f.span.line).collect();
+    assert_eq!(
+        lines,
+        [
+            6, 11, 12, 17, 18, 18, 18, 18, 29, 30, 37, 38, 46, 46, 48, 48
+        ]
+    );
+    assert_eq!(findings[3].message, "`xs = xs.set(i, v)` is `xs[i] = v`");
+    assert_eq!(lint::fix(&findings).unwrap(), lines.len());
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for line in [
+        "-> Int = self.rows[i]\n",
+        "self.rows.set(i, x)",
+        "  requires xs.len() > 0 && xs[0] > 0\n  = xs[0]\n",
+        "  xs[i] = 5\n",
+        "  g[1] = g[1].set(0, 5)\n",
+        "  w[0] = w[0].trim()\n",
+        "  xs[i - 1] = xs[xs[0] - 1] + [7, 8][0]\n",
+        "  xs = xs.set(\n    i,\n    6,\n  )\n",
+        "  xs = xs.set(i, {\n",
+        "  let ys = xs.set(0, 1)\n",
+        "  xs = xs.set(0, 2).set(1, 3)\n",
+        ".subbytes(0, 3)[1]\n",
+        "  let part = xs.slice(0, 2)[1]\n",
+        "    .at(2)\n",
+        "xs.at(1 // not here)\n",
+        "  shelf = shelf.set(0, 3)\n",
+        "[\"b, )\".len() - 3]\n",
+        "${xs[0]} ${ys[0]}",
+        "${shelf.at(0)}",
+    ] {
+        assert!(fixed.contains(line), "{line}\n{fixed}");
+    }
+    // It is a program still, with nothing left to write shorter.
+    assert_eq!(found(&dir), []);
+}
+
 /// A function called only from a generic one that nothing instantiates (a
 /// package linted alone) is called all the same.
 #[test]
@@ -338,7 +497,7 @@ fn capabilities_through_packages_count_as_used() {
 #[test]
 fn work_on_what_a_loop_makes_longer() {
     let src = std::fs::read_to_string("tests/data/perf_lint_grown.ayu").unwrap();
-    let dir = project("perf-grown", &src, Some(NO_LONG_ASSIGN));
+    let dir = project("perf-grown", &src, Some(NO_LONG_FORMS));
     // `fine` searches a list it does not add to, and reverses under a
     // `return`: nothing.
     assert_eq!(
@@ -395,7 +554,7 @@ fn work_on_an_array_a_loop_makes_longer() {
 #[test]
 fn performance_rules() {
     let src = std::fs::read_to_string("tests/data/perf_lint.ayu").unwrap();
-    let dir = project("perf", &src, Some(NO_LONG_ASSIGN));
+    let dir = project("perf", &src, Some(NO_LONG_FORMS));
     // `fine` reads its list's length once and indexes an Array: nothing.
     assert_eq!(
         found(&dir),

@@ -71,7 +71,7 @@ pub fn parse(text: String) -> Result[Ulid, Error] {
   var lo = 0
   var i = 0
   while i < 26 {
-    let v = match digit(b.at(i)) {
+    let v = match digit(b[i]) {
       Some(v) => v
       None => return Err(Error { message: "character ${i + 1} is not of Crockford's base32" })
     }
@@ -92,7 +92,7 @@ fn digit(c: Int) -> Option[Int] {
   let a = alphabet().to_bytes()
   var k = 0
   while k < 32 {
-    if a.at(k) == upper {
+    if a[k] == upper {
       return Some(k)
     }
     k += 1

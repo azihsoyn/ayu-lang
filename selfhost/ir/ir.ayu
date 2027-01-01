@@ -481,10 +481,10 @@ pub fn reachable(p: Program) -> Array[Bool] {
       },
       Nil => break,
     }
-    let next = roots(p.funcs.at(i)).fold(Nil, fn(all: List[Int], e: Expr) -> List[Int] { each(e, all, runs) })
+    let next = roots(p.funcs[i]).fold(Nil, fn(all: List[Int], e: Expr) -> List[Int] { each(e, all, runs) })
     for g in next {
-      if !live.at(g) {
-        live = live.set(g, true)
+      if !live[g] {
+        live[g] = true
         work = Cons(g, work)
       }
     }

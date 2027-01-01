@@ -132,7 +132,7 @@ pub fn chosen_run(v: View) -> Option[(Int, Run)] {
     return None
   }
   let i = n - 1 - v.run
-  Some((i, v.store.runs.at(i)))
+  Some((i, v.store.runs[i]))
 }
 
 // The tests of `run` as shown: the failed first, then the rest, as they ran.
@@ -162,20 +162,20 @@ fn count(v: View) -> Int = match chosen_run(v) {
 pub fn draw(v: View, s: term.Screen) -> term.Screen {
   let parts = s.rect().split_rows([1, -1, 1])
   let head = "otelview  127.0.0.1:${v.port}  ${v.store.runs.len()} runs"
-  var s = s.text(parts.at(0), if v.note == "" { head } else { "${head}  ${v.note}" }, term.plain().bold())
-  s = s.text(parts.at(2), footer(v), term.plain().dim())
-  let body = parts.at(1)
+  var s = s.text(parts[0], if v.note == "" { head } else { "${head}  ${v.note}" }, term.plain().bold())
+  s = s.text(parts[2], footer(v), term.plain().dim())
+  let body = parts[1]
   if v.store.runs.is_empty() {
     let r = body.inset(1)
     return s.text(r, "Waiting for runs. In another terminal:\n\n  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${v.port} ayu test\n  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${v.port} ayu bench <program>", term.plain())
   }
   let cols = body.split_cols([30, 1, -1])
-  s = runs_list(v, s, cols.at(0))
-  s = s.fill(cols.at(1), "│", term.plain().dim())
+  s = runs_list(v, s, cols[0])
+  s = s.fill(cols[1], "│", term.plain().dim())
   match chosen_run(v) {
     Some((i, run)) => match v.open {
-      Some(id) => spans_drawn(s, cols.at(2), waterfall(run, id))
-      None => if run.kind == Tests { tests_list(v, s, cols.at(2), run) } else { bench_table(v, s, cols.at(2), i, run) }
+      Some(id) => spans_drawn(s, cols[2], waterfall(run, id))
+      None => if run.kind == Tests { tests_list(v, s, cols[2], run) } else { bench_table(v, s, cols[2], i, run) }
     }
     None => s
   }
@@ -204,7 +204,7 @@ fn runs_list(v: View, s: term.Screen, r: term.Rect) -> term.Screen {
   let n = v.store.runs.len()
   var i = 0
   while i < n && i < r.h {
-    let run = v.store.runs.at(n - 1 - i)
+    let run = v.store.runs[n - 1 - i]
     let failed = run.cases.filter(fn(c: Case) -> Bool { c.failed }).len()
     let what = if run.kind == Tests {
       if failed > 0 { "✗ ${failed}/${run.cases.len()}" } else { "✓ ${run.cases.len()}" }
@@ -231,7 +231,7 @@ fn tests_list(v: View, s: term.Screen, r: term.Rect, run: Run) -> term.Screen {
   var s = s
   var i = first
   while i < cases.len() && i - first < r.h {
-    let c = cases.at(i)
+    let c = cases[i]
     let row = r.row(i - first)
     let style = chosen(i, v.row, v.focus == OnRows)
     let mark = if c.failed { "✗ " } else { "✓ " }
@@ -249,17 +249,17 @@ pub fn spans_drawn(s: term.Screen, r: term.Rect, spans: Array[(Int, Span)]) -> t
   if spans.is_empty() {
     return s.text(r, "The test's spans are not in this run.", term.plain().dim())
   }
-  let (_, top) = spans.at(0)
+  let (_, top) = spans[0]
   let total = if top.end > top.start { top.end - top.start } else { 1 }
   let cols = r.split_cols([-1, 10, -1])
   var s = s
   var i = 0
   while i < spans.len() && i < r.h {
-    let (depth, span) = spans.at(i)
+    let (depth, span) = spans[i]
     let style = if span.failed { term.plain().fg(term.Basic(1)) } else { term.plain() }
-    s = s.text(cols.at(0).row(i), "  ".repeat(depth) + span.name, style)
-    s = s.text(cols.at(1).row(i), duration(span.end - span.start), term.plain().dim())
-    let bar = cols.at(2).row(i)
+    s = s.text(cols[0].row(i), "  ".repeat(depth) + span.name, style)
+    s = s.text(cols[1].row(i), duration(span.end - span.start), term.plain().dim())
+    let bar = cols[2].row(i)
     let from = (span.start - top.start) * bar.w / total
     let to = (span.end - top.start) * bar.w / total
     let width = if to > from { to - from } else { 1 }
@@ -307,7 +307,7 @@ fn bench_table(v: View, s: term.Screen, r: term.Rect, index: Int, run: Run) -> t
   let benches = benches_of(v, run)
   var i = 0
   while i < benches.len() && i + 1 < r.h {
-    let b = benches.at(i)
+    let b = benches[i]
     let ch = change(v.store, index, b)
     var texts = [b.name]
     for c in shown {
@@ -326,7 +326,7 @@ fn bench_table(v: View, s: term.Screen, r: term.Rect, index: Int, run: Run) -> t
     // green faster.
     match ch {
       Some(x) => if x.abs() > b.spread && shown.len() > 1 {
-        let at = row.split_cols(widths).at(2)
+        let at = row.split_cols(widths)[2]
         s = columns(s, at, "", signed(ch), chosen(i, v.row, v.focus == OnRows).fg(term.Basic(if x > 0.0 { 1 } else { 2 })))
       }
       None => {}
@@ -341,7 +341,7 @@ fn cells(s: term.Screen, r: term.Rect, widths: Array[Int], texts: Array[String],
   var s = s.text(r, " ".repeat(r.w), style)
   let cols = r.split_cols(widths)
   for (i, t) in texts.enumerate() {
-    s = if i == 0 { s.text(cols.at(i), t, style) } else { columns(s, cols.at(i), "", t, style) }
+    s = if i == 0 { s.text(cols[i], t, style) } else { columns(s, cols[i], "", t, style) }
   }
   s
 }

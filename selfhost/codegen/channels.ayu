@@ -172,7 +172,7 @@ fn result_block(cx: Cx, e: ir.Expr, pair: Bool) -> wasm.Block = if pair { pair_b
 // `Ok` of what the local `value` has, if its type takes a place. `object` is
 // for the object.
 fn waited_ok(cx: Cx, c: wasm.Code, e: ir.Expr, value: Int, object: Int, pair: Bool) -> wasm.Code {
-  let is = cx.tys.at(value)
+  let is = cx.tys[value]
   let read = fn(now: wasm.Code) -> wasm.Code { if has_value(is) { fetch(cx, now, value) } else { now } }
   if !pair {
     let made = allocate(cx, c, ir.field_base(Some(0)) + ir.slot(), object).local_tee(object).i32_const(0).i32_store(0)
@@ -203,18 +203,18 @@ fn waited(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], xs: 
 }
 
 fn recv(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
-  let (ch, value, n) = (cx.locals.at(tmps.at(0)), tmps.at(1), cx.locals.at(tmps.at(2)))
-  let chan = xs.at(0)
+  let (ch, value, n) = (cx.locals[tmps[0]], tmps[1], cx.locals[tmps[2]])
+  let chan = xs[0]
   // Inside the result's block is the one that a cancelled receive leaves.
   let start = may_switch(expr(cx, c, chan).local_set(ch), waits_of(cx)).block(result_block(cx, e, pair)).block(wasm.NoValue)
-  let got = receive(cx, start, ch, n, cx.tys.at(value), fn(x: wasm.Code) -> wasm.Code { put(cx, x, value) }, fn(x: wasm.Code) -> wasm.Code { fail(cx, x, e) }, fn(x: wasm.Code) -> wasm.Code { x.br(3) })
-  let ok = waited_ok(cx, drop_value(cx, got.local_get(ch), chan.ty), e, value, cx.locals.at(tmps.at(4)), pair)
-  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs.at(1), pair).end()
+  let got = receive(cx, start, ch, n, cx.tys[value], fn(x: wasm.Code) -> wasm.Code { put(cx, x, value) }, fn(x: wasm.Code) -> wasm.Code { fail(cx, x, e) }, fn(x: wasm.Code) -> wasm.Code { x.br(3) })
+  let ok = waited_ok(cx, drop_value(cx, got.local_get(ch), chan.ty), e, value, cx.locals[tmps[4]], pair)
+  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs[1], pair).end()
 }
 
 fn send(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
-  let (ch, value, n) = (cx.locals.at(tmps.at(0)), cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
-  let (chan, x) = (xs.at(0), xs.at(1))
+  let (ch, value, n) = (cx.locals[tmps[0]], cx.locals[tmps[1]], cx.locals[tmps[2]])
+  let (chan, x) = (xs[0], xs[1])
   let sent = has_value(x.ty)
   let dropped = fn(now: wasm.Code) -> wasm.Code { if ir.managed(x.ty) { drop_value(cx, now.local_get(value), x.ty) } else { now } }
   let given = expr(cx, expr(cx, c, chan).local_set(ch), x)
@@ -260,14 +260,14 @@ fn send(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], 
   s = take_back(s.if_(wasm.NoValue), 3, true)
   s = wait_at(timeout(s.local_get(ch).local_get(head), waits_of(cx), true), waits_of(cx), chan_head, true, for_handoff).br(0).end().end()
   s = waiting(s, -1).end()
-  let ok = waited_ok(cx, drop_value(cx, s.local_get(ch), chan.ty), e, tmps.at(3), cx.locals.at(tmps.at(4)), pair)
-  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs.at(2), pair).end()
+  let ok = waited_ok(cx, drop_value(cx, s.local_get(ch), chan.ty), e, tmps[3], cx.locals[tmps[4]], pair)
+  waited_err(cx, drop_value(cx, ok.br(1).end().local_get(ch), chan.ty), e, xs[2], pair).end()
 }
 
 // -------------------------------------------------------- the other methods
 
 fn new_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], capacity: ir.Expr) -> wasm.Code {
-  let (cap, object) = (cx.locals.at(tmps.at(0)), cx.locals.at(tmps.at(1)))
+  let (cap, object) = (cx.locals[tmps[0]], cx.locals[tmps[1]])
   let asked = expr(cx, c, capacity).local_tee(cap).i64_const(0).i64_lt_s().local_get(cap).i64_const(largest_capacity).i64_gt_s().i32_or()
   // An unbuffered channel has one slot.
   let slots = fn(x: wasm.Code) -> wasm.Code { x.local_get(cap).i64_eqz().if_(wasm.OneValue(wasm.type_i32())).i32_const(1).else_().local_get(cap).i32_wrap_i64().end() }
@@ -286,7 +286,7 @@ fn new_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], capacity: ir.Exp
 }
 
 fn close_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], chan: ir.Expr) -> wasm.Code {
-  let ch = cx.locals.at(tmps.at(0))
+  let ch = cx.locals[tmps[0]]
   let held = lock(cx, may_switch(expr(cx, c, chan).local_set(ch), waits_of(cx)), ch).local_get(ch).i32_load8_u(chan_closed).if_(wasm.NoValue)
   let open = fail(cx, release_lock(cx, held, ch), e).end()
   let closed = release_lock(cx, change_noted(open.local_get(ch).i32_const(1).i32_store8(chan_closed), ch), ch)
@@ -297,14 +297,14 @@ fn close_chan(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], chan: ir.Expr)
 // `for x in ch { ... }`, until the channel is closed and empty, or the task is
 // cancelled.
 fn each_value(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
-  let (v, ch, n) = (tmps.at(0), cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
-  let (chan, body) = (xs.at(0), xs.at(1))
+  let (v, ch, n) = (tmps[0], cx.locals[tmps[1]], cx.locals[tmps[2]])
+  let (chan, body) = (xs[0], xs[1])
   let start = may_switch(expr(cx, c, chan).local_set(ch).block(wasm.NoValue).loop_(wasm.NoValue), waits_of(cx))
   let keep = fn(x: wasm.Code) -> wasm.Code { put(cx, release_local(cx, x, v), v) }
   // (Out of the `if`, of `receive`'s loop and its block, and of this loop.)
   let out = fn(x: wasm.Code) -> wasm.Code { x.br(4) }
   let in_it = with_places(cx, cx.reuse, cx.depth + 2, cx.depth + 1, cx.depth + 2)
-  let all = statement(in_it, receive(cx, start, ch, n, cx.tys.at(v), keep, out, out), body).br(0).end().end()
+  let all = statement(in_it, receive(cx, start, ch, n, cx.tys[v], keep, out, out), body).br(0).end().end()
   drop_value(cx, all.local_get(ch), chan.ty)
 }
 
@@ -329,10 +329,10 @@ fn select_arm(cx: Cx, c: wasm.Code, e: ir.Expr, numbers: Array[Int], xs: Array[i
   let count = (numbers.len() - 4) / 4
   var arms: Array[SelectArm] = []
   for k in 0..count {
-    arms = arms.push(SelectArm { closed: numbers.at(4 * k) == 1, ch: cx.locals.at(numbers.at(4 * k + 1)), value: numbers.at(4 * k + 2), n: cx.locals.at(numbers.at(4 * k + 3)), chan: xs.at(2 * k), body: xs.at(2 * k + 1) })
+    arms = arms.push(SelectArm { closed: numbers[4 * k] == 1, ch: cx.locals[numbers[4 * k + 1]], value: numbers[4 * k + 2], n: cx.locals[numbers[4 * k + 3]], chan: xs[2 * k], body: xs[2 * k + 1] })
   }
-  let (may_stop, may_pass) = (numbers.at(4 * count) == 1, numbers.at(4 * count + 1) == 1)
-  let (chosen, seen) = (cx.locals.at(numbers.at(4 * count + 2)), cx.locals.at(numbers.at(4 * count + 3)))
+  let (may_stop, may_pass) = (numbers[4 * count] == 1, numbers[4 * count + 1] == 1)
+  let (chosen, seen) = (cx.locals[numbers[4 * count + 2]], cx.locals[numbers[4 * count + 3]])
   var s = arms.fold(c, fn(now: wasm.Code, a: SelectArm) -> wasm.Code { expr(cx, now, a.chan).local_set(a.ch) })
   s = may_switch(s, waits_of(cx)).i32_const(uncounted).local_set(chosen).block(wasm.NoValue).loop_(wasm.NoValue)
   s = s.i32_const(0).i32_atomic_load(send_count).local_set(seen)
@@ -342,7 +342,7 @@ fn select_arm(cx: Cx, c: wasm.Code, e: ir.Expr, numbers: Array[Int], xs: Array[i
       s = release_lock(cx, s.i64_eq().local_get(a.ch).i32_load8_u(chan_closed).i32_and().if_(wasm.NoValue), a.ch)
     } else {
       let keep = fn(x: wasm.Code) -> wasm.Code { put(cx, release_local(cx, x, a.value), a.value) }
-      s = next_value(cx, s.i64_ne().if_(wasm.NoValue), a.ch, a.n, cx.tys.at(a.value), keep)
+      s = next_value(cx, s.i64_ne().if_(wasm.NoValue), a.ch, a.n, cx.tys[a.value], keep)
     }
     // Out of the `if`, the loop and its block.
     s = release_lock(cx, s.i32_const(k).local_set(seen).br(2).end(), a.ch)

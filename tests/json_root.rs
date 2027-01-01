@@ -9,6 +9,62 @@ fn calls(e: &TExpr, target: usize) -> bool {
 }
 
 #[test]
+fn direct_fallible_lookups_validate_before_evaluating_the_key() {
+    let src = r#"
+import "std/json"
+
+fn key() -> String with Stdio {
+  print("key")
+  "rows"
+}
+
+pub fn pick(s: String) -> Result[Option[json.Value], json.Error] with Stdio =
+  Ok(json.parse(s)?.get(key()))
+
+pub fn take(s: String, i: Int) -> Result[Option[json.Value], json.Error] =
+  Ok(json.parse(s)?.item(i))
+
+pub fn has(s: String) -> Result[Bool, json.Error] =
+  Ok(json.parse(s)?.get("rows").is_some())
+
+pub fn missing(s: String, i: Int) -> Result[Bool, json.Error] =
+  Ok(json.parse(s)?.item(i).is_none())
+
+pub fn main() with Stdio {
+  let many = "[" + "{\"field\":\"a long field value\",\"active\":true},".repeat(1400) + "null]"
+  let start = "{\"r\\u006fws\":[true],\"data\":" + many
+  let good = start + "}"
+  if pick(good) != Ok(Some(json.Array([json.Bool(true)]))) { print("wrong field") }
+  if take(many, 1400) != Ok(Some(json.Null)) || take(many, -1) != Ok(None) { print("wrong item") }
+  if has(good) != Ok(true) || has("{}") != Ok(false) { print("wrong field test") }
+  if missing(many, 1400) != Ok(false) || missing(many, 1401) != Ok(true) { print("wrong item test") }
+  for bad in [good + "!", start + ",\"rows\":null}", start + ",\"bad\":1e}"] {
+    match json.parse(bad) {
+      Ok(_) => print("accepted invalid input")
+      Err(e) => {
+        if pick(bad) != Err(e) || has(bad) != Err(e) { print("wrong error") }
+      }
+    }
+  }
+  print("done")
+}
+"#;
+    assert_eq!(lines(src), ["key", "done"]);
+    let p = ayu::check(src).unwrap();
+    let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
+    for name in ["pick", "take", "has", "missing"] {
+        let body = &p.funcs[id(name)].body;
+        assert!(!calls(body, id("std/json.parse")), "{name}");
+        let reader = if matches!(name, "pick" | "take") {
+            "std/json:read_root"
+        } else {
+            "std/json:presence_root"
+        };
+        assert!(calls(body, id(reader)), "{name}");
+    }
+}
+
+#[test]
 fn projected_children_can_outlive_their_input() {
     let src = r#"
 import "std/json"

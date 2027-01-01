@@ -2393,6 +2393,8 @@ impl Pass<'_> {
                     && let TExprKind::SetLocal(t, field) = &set.kind
                     && let TExprKind::Match { scrut, .. } = &m.kind
                     && matches!(scrut.kind, TExprKind::Local(s) if s == *t)
+                    // (An `Int` is copied out of the field, never moved.)
+                    && managed(self.types, field.ty)
                     && let Some((i, path)) = field_path(field)
                     && let [offset] = path[..]
                     && let TExprKind::Load { obj, .. } = &field.kind

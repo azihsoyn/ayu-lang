@@ -4920,6 +4920,12 @@ nothing is written. A file or a directory whose name starts with a dot is left o
 - A page leaves out its functions' names (the module's `name` section), which only a
   browser's stack traces show: a failure's message comes from `ayu:sites`. `--debug`
   keeps them, and `ayu dev` builds its page that way.
+- **Its files are compressed beside them**, `<file>.br` (brotli) and `<file>.gz`, unless it
+  is built with `--debug`: the module, the JavaScript, the CSS and the text in `files`, from
+  1 KiB up and where that is smaller. A module is about a fifth of its size in brotli with
+  one screen, and a fifteenth with twenty, so a page is to be served so. std/http's
+  `files` does (§13.6), and so do nginx (`brotli_static`, `gzip_static`) and Caddy
+  (`precompressed`). A build takes away the compressed files that an earlier one left.
 
 **Web apps (`std/browser`, `std/html`).** `std/html` is what a page shows, as values, which
 need no browser, and `std/browser` is the app that runs in one. An app is a value, the
@@ -5339,7 +5345,8 @@ test "Ctrl+Enter sends" with Dom {
     // The page's own file.
     pub fn main() -> browser.App[shop.Shop] with Dom = shop.app()
 
-    // The server, in place of `routes.pages(Place.parse, index)`.
+    // The server, in place of `routes.pages(Place.parse, index)`. The page's own
+    // files are `routes.files(http.files("page-web")?)` (std/http).
     let site = browser.pages(routes, shop.Place.parse, index, shop.app)
     ```
 
@@ -7566,7 +7573,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--selfhost` builds the module, or the executable's or the page's, with the compiler written in Ayu in place of this one (§14, step 15); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4), without its functions' names and with its files compressed beside them unless `--debug`, which also makes a page with compiled updates count what each message costs, and with `--vdom` draws it by running `view` for each message (§10.4, "Compiled updates"); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--selfhost` builds the module, or the executable's or the page's, with the compiler written in Ayu in place of this one (§14, step 15); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile[=file]] [--sample[=file]] [--counts] [--perf-map] [--verify] [--debug \| --release] [--selfhost]` | Build and run with the bundled runner, optionally traced, sampled or counted (§12.7); a debug run unless `--release` (§12.12); `--selfhost` runs the module the compiler written in Ayu builds, as `ayu build --selfhost` does, or recorded, with what it makes a `Secret` or a `PII` sealed as here, but not sampled or counted (§14, step 15) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu dev [<server>] [--page <page>] [--port N] [--to <host:port>] [--selfhost]` | Run the server again on each save that checks; with a page, serve it and pass the rest on to the server, reloading the page after each rebuild (§10.6); `--selfhost` builds both with the compiler written in Ayu (§14, step 15) |
@@ -11280,6 +11287,9 @@ The server:
   closed, since what follows cannot be trusted to be a request.
 - **A handler that fails is a 500, and the server goes on.** Everything else is pure,
   so a server is tested without a network.
+- **A directory's files are read once, when the server starts** (`http.files(dir)`,
+  `Routes.files`), so no path of a request reaches the file system. What a build
+  compressed beside a file is sent as it is to who takes it; the server compresses none.
 - **The order routes are written in changes nothing**, and two routes that are one are
   an error that names both. A path is matched as it was sent (`/api//users` and
   `/API/users` are not `/api/users`). A path whose method has no route is 405. The

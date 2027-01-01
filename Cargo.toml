@@ -12,7 +12,7 @@ default-run = "ayu"
 # others are `cargo run -p ayu-site-gen`, `cargo build -p ayu-playground --target
 # wasm32-unknown-unknown` and `cargo run --release -p ayu-bench`.
 [workspace]
-members = [".", "site/gen", "site/playground", "bench", "tools/tzdata", "tools/minify-runtime"]
+members = [".", "site/gen", "site/playground", "bench", "tools/tzdata", "tools/minify-runtime", "tools/compress"]
 default-members = ["."]
 
 [features]
@@ -20,7 +20,7 @@ default = ["runner"]
 # Running programs: `ayu run`, `test` and `replay`, with Wasmtime and Cranelift.
 # Without it the library only compiles, and builds for wasm32 (the site's
 # playground).
-runner = ["run", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cranelift-codegen"]
+runner = ["run", "dep:ayu-compress", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cranelift-codegen"]
 # Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
 # ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
@@ -56,6 +56,9 @@ tokio-rustls = { version = "0.26.6", optional = true, default-features = false }
 tokio = { version = "1.54.1", optional = true, default-features = false }
 # The `Db` capability's driver (std/db): Postgres, in the host.
 postgres = { version = "0.19.15", optional = true }
+# A page's files, compressed as they are built (`<file>.br` and `<file>.gz`,
+# SPEC §10.4): only `ayu` builds pages.
+ayu-compress = { path = "tools/compress", optional = true }
 # Content hashes of fetched modules (ayu.lock).
 sha2 = "0.10.9"
 # SIGTERM, SIGINT, SIGHUP and SIGQUIT: a graceful shutdown (and a recording
@@ -124,6 +127,10 @@ panic = "abort"
 # this crate's own code stays unoptimized, so a change to it compiles as fast as
 # before.
 [profile.dev.package."*"]
+opt-level = 2
+
+# `"*"` is not the workspace's own crates, and this one is there for its speed.
+[profile.dev.package.ayu-compress]
 opt-level = 2
 
 # greent's Wasmtime is built on wasm-tools with the rest of

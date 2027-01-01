@@ -21,31 +21,22 @@ fn order(http.Path(at): http.Path[api.At]) -> Result[api.Order, http.Error] =
     Err(http.error(404, "There is no order ${at.id}."))
   }
 
-// The API, and the app's pages, each drawn with what the API answers.
-fn site(index: String where index.contains("<div id=\"app\"></div>")) -> http.Routes[Spawn, Clock, Fs] =
-  browser.pages(http.routes().handle(api.get_order(), order).get("/:file", file), shop.Place.parse, index, shop.app)
+// The API.
+fn api_routes() -> http.Routes[Spawn, Clock] = http.routes().handle(api.get_order(), order)
 
-// The page's own files, as the build wrote them.
-fn file(req: http.Request) -> http.Response with Fs {
-  let name = req.param("file")
-  let kind = match name {
-    "ayu.js" | "page.js" => "text/javascript"
-    "page.css" => "text/css"
-    "page.wasm" => "application/wasm"
-    _ => return http.text(404, "not found")
-  }
-  match fold_chunks("page-web/${name}", Bytes.new(), fn(all: Bytes, b: Bytes) -> Step[Bytes] { Continue(all.concat(b)) }) {
-    Ok(b) => http.bytes(200, kind, b)
-    Err(_) => http.text(404, "not found")
-  }
-}
+// `routes`, and the app's pages, each drawn with what the API answers.
+fn site(routes: http.Routes[Spawn, Clock], index: String where index.contains("<div id=\"app\"></div>")) -> http.Routes[Spawn, Clock] =
+  browser.pages(routes, shop.Place.parse, index, shop.app)
 
 fn serve() -> Result[(), String] with Net, Spawn, Clock, Fs {
-  let index = read_file("page-web/index.html")?
+  // The page's own files, as the build wrote them: read now, and sent as
+  // brotli or gzip to a browser that takes it.
+  let built = http.files("page-web")?
+  let index = built.text("index.html")?
   if !index.contains("<div id=\"app\"></div>") {
     return Err("page-web/index.html is no page of `ayu build --target web`")
   }
-  http.serve(8080, site(index).handler()?)
+  http.serve(8080, site(api_routes().files(built), index).handler()?)
 }
 
 pub fn main() with Net, Spawn, Clock, Fs, Stdio {
@@ -55,17 +46,17 @@ pub fn main() with Net, Spawn, Clock, Fs, Stdio {
   }
 }
 
-fn page(path: String) -> String with Spawn, Clock, Fs = match site("<html><head><title>Orders</title></head><body><div id=\"app\"></div></body></html>").handler() {
+fn page(path: String) -> String with Spawn, Clock = match site(api_routes(), "<html><head><title>Orders</title></head><body><div id=\"app\"></div></body></html>").handler() {
   Ok(answer) => answer(http.request("GET", path)).text().unwrap_or("")
   Err(e) => e
 }
 
-test "the HTML has the order in it" with Spawn, Clock, Fs {
+test "the HTML has the order in it" with Spawn, Clock {
   assert(page("/orders/7").contains("<h1>Alice &amp; Co</h1>"))
   assert(page("/orders/8").contains("<p>There is no order 8.</p>"))
 }
 
-test "and the title of its page" with Spawn, Clock, Fs {
+test "and the title of its page" with Spawn, Clock {
   assert(page("/orders/7").contains(">Order 7</title>"))
   assert(page("/").contains("<title>Orders</title>"))
 }

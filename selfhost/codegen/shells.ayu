@@ -1,60 +1,319 @@
-// Structs built in the memory of a variable of the same type that nothing
-// reads again: `Map { index: index, ... }` in `insert`, which has read the
-// fields of `self` before. Where nothing else holds what the variable has,
-// its memory is the new struct's, in place of being freed where the function
-// returns and allocated again (src/codegen.rs, `shells_in`).
+// Structs built in the memory of a variable of the same type: of one that
+// nothing reads again (`Map { index: index, ... }` in `insert`, which has read
+// the fields of `self` before), or of the variable's own fields, also as its
+// next value (`p.x = 1` is `p = P { x: 1, y: p.y }`). Where nothing else holds
+// what the variable has, its memory is the new struct's, in place of being
+// freed and allocated again (src/codegen.rs, `shells_in`).
 import "ir"
 import "typeck"
 import "wasm"
 
-// The structs of `f` for which there is such a variable: the local of each,
-// and the variable. It owns its value, and only statements of the body before
+// The variable whose memory a struct takes. One built of the variable's own
+// fields has them worked out before, into locals of their own from `first` on.
+struct Shell {
+  of: Int
+  first: Option[Int]
+}
+
+// The shells of a function, by the local of each struct, and the types of the
+// locals that those need.
+struct Shells {
+  at: Map[Int, Shell]
+  first: Int
+  types: Array[Int]
+}
+
+// With the structs in `stmt` that are built of the variable `x`, where `later`
+// runs after it.
+fn with_rebuilt(ws: Map[Int, ir.Word], f: ir.Fn, borrowed: Array[Bool], all: Shells, stmt: ir.Expr, x: Int, later: List[ir.Expr]) -> Shells = ir.all_rebuilt(stmt, x, f.locals[x]).fold(all, fn(now: Shells, made: ir.Expr) -> Shells {
+  match made.kind {
+    ir.EAlloc(tmp, None, xs) if !now.at.contains(tmp) && !lent_after(f, borrowed, tmp, stmt, later) => {
+      let types = xs.to_array().map(fn(y: ir.Expr) -> Int { value_type(ws, y.ty).unwrap_or(wasm.type_i32()) })
+      if xs.all(fn(y: ir.Expr) -> Bool { has_value(y.ty) }) {
+        Shells { at: now.at.insert(tmp, Shell { of: x, first: Some(now.first + now.types.len()) }), first: now.first, types: now.types.concat(types) }
+      } else {
+        now
+      }
+    },
+    _ => now,
+  }
+})
+
+// Whether a borrowed local other than a parameter is read after the struct of
+// the local `tmp` is built, in `stmt` or in `later`: it may be a part of the
+// variable whose memory the struct takes, which lets go of what is left in it.
+// (A parameter's value is the caller's, which holds it.)
+fn lent_after(f: ir.Fn, borrowed: Array[Bool], tmp: Int, stmt: ir.Expr, later: List[ir.Expr]) -> Bool {
+  let lent = fn(e: ir.Expr) -> Bool {
+    ir.has(e, fn(y: ir.Expr) -> Bool {
+      match variable_of(y) {
+        Some(i) => i >= f.params && marked(borrowed, i),
+        None => false,
+      }
+    })
+  }
+  later.any(lent) || lent_past(tmp, stmt, lent) == 2
+}
+
+// 0 where the struct is not in `e`, 1 where it is, and 2 where something after
+// it in `e` is `lent`.
+fn lent_past(tmp: Int, e: ir.Expr, lent: fn(ir.Expr) -> Bool) -> Int = match e.kind {
+  ir.EAlloc(t, _, _) if t == tmp => 1,
+  _ => ir.over(e, 0, fn(now: Int, c: ir.Expr) -> Int {
+    if now == 0 { lent_past(tmp, c, lent) } else if now == 1 && lent(c) { 2 } else { now }
+  }),
+}
+
+// The variable that `e` itself names.
+fn variable_of(e: ir.Expr) -> Option[Int] = match e.kind {
+  ir.ELocal(i) => Some(i),
+  ir.EMove(i) => Some(i),
+  ir.ESet(i, _) => Some(i),
+  _ => None,
+}
+
+// How often each variable is named in `e`, besides those of `all`.
+fn named_in(all: Map[Int, Int], e: ir.Expr) -> Map[Int, Int] = ir.each(e, all, fn(now: Map[Int, Int], y: ir.Expr) -> Map[Int, Int] {
+  match variable_of(y) {
+    Some(i) => now.insert(i, now.get_or(i, 0) + 1),
+    None => now,
+  }
+})
+
+// The structs of `f` that take a variable's memory. The variable owns its
+// value. For one that nothing reads again, only statements of the body before
 // the one that builds the struct name it: they run once, in order. The first
 // such struct takes the memory; the variable is empty after, and the others
-// are allocated.
-fn shells_in(f: ir.Fn, owners: Array[Bool]) -> Map[Int, Int] {
+// are allocated. One built of the variable's fields is in the last statement
+// that names it, or is its next value.
+fn shells_in(ws: Map[Int, ir.Word], f: ir.Fn, owners: Array[Bool], borrowed: Array[Bool], first: Int) -> (Map[Int, Shell], Array[Int]) {
   let top = match f.body.kind {
-    ir.EBlock(xs, Some(last)) => xs.append(last),
-    _ => return Map.new(),
+    ir.EBlock(xs, Some(tail)) => xs.append(tail),
+    _ => Cons(f.body, Nil),
   }
+  // (Most functions build none.)
+  let built = ir.each(f.body, Nil, fn(all: List[typeck.Ty], e: ir.Expr) -> List[typeck.Ty] {
+    match e.kind {
+      ir.EAlloc(_, None, Cons(_, Cons(_, _))) if !all.contains(e.ty) => Cons(e.ty, all),
+      _ => all,
+    }
+  })
+  let none = Shells { at: Map.new(), first: first, types: [] }
+  if built.is_empty() {
+    return (none.at, none.types)
+  }
+  let mine = fn(x: Int) -> Bool { owners[x] && built.contains(f.locals[x]) }
   let last = top.enumerate().fold(Map.new(), fn(all: Map[Int, Int], x: (Int, ir.Expr)) -> Map[Int, Int] {
     ir.each(x.1, all, fn(now: Map[Int, Int], e: ir.Expr) -> Map[Int, Int] {
-      match e.kind {
-        ir.ELocal(i) => now.insert(i, x.0),
-        ir.EMove(i) => now.insert(i, x.0),
-        ir.ESet(i, _) => now.insert(i, x.0),
+      match variable_of(e) {
+        Some(i) if mine(i) => now.insert(i, x.0),
         _ => now,
       }
     })
   })
-  top.enumerate().fold(Map.new(), fn(all: Map[Int, Int], x: (Int, ir.Expr)) -> Map[Int, Int] {
-    ir.each(x.1, all, fn(now: Map[Int, Int], e: ir.Expr) -> Map[Int, Int] {
+  var all = none
+  var rest = top
+  var k = 0
+  while !rest.is_empty() {
+    match rest {
+      Cons(stmt, later) => {
+        rest = later
+        let here = k
+        // First those of a variable read last here: it holds a value until
+        // the struct is built, where one read last before may have been
+        // given away.
+        for (x, at) in last.entries() {
+          if at == here {
+            all = with_rebuilt(ws, f, borrowed, all, stmt, x, later)
+          }
+        }
+        all = ir.each(stmt, all, fn(now: Shells, e: ir.Expr) -> Shells {
+          match e.kind {
+            ir.EAlloc(tmp, None, Cons(_, Cons(_, _))) if !now.at.contains(tmp) => match last.entries().find(fn(v: (Int, Int)) -> Bool { v.1 < here && f.locals[v.0] == e.ty }) {
+              Some((v, _)) => Shells { at: now.at.insert(tmp, Shell { of: v, first: None }), first: now.first, types: now.types },
+              None => now,
+            },
+            _ => now,
+          }
+        })
+        k += 1
+      },
+      Nil => {},
+    }
+  }
+  // `p = P { a: 1, b: p.b }`, wherever it is, also in a loop: `p` has another
+  // value after.
+  all = ir.each(f.body, all, fn(now: Shells, e: ir.Expr) -> Shells {
+    match e.kind {
+      ir.ESet(x, v) if mine(x) => with_rebuilt(ws, f, borrowed, now, v, x, Nil),
+      _ => now,
+    }
+  })
+  let everywhere = named_in(Map.new(), f.body)
+  all = top.fold(all, fn(from: Shells, stmt: ir.Expr) -> Shells {
+    ir.each(stmt, from, fn(now: Shells, e: ir.Expr) -> Shells {
       match e.kind {
-        ir.EAlloc(tmp, None, Cons(_, Cons(_, _))) => match last.entries().find(fn(v: (Int, Int)) -> Bool { v.1 < x.0 && owners[v.0] && f.locals[v.0] == e.ty }) {
-          Some((v, _)) => now.insert(tmp, v),
-          None => now,
-        },
+        ir.EBlock(xs, tail) => of_block(ws, f, borrowed, now, match tail {
+          Some(y) => xs.append(y),
+          None => xs,
+        }, mine, everywhere),
         _ => now,
       }
     })
   })
+  (all.at, all.types)
+}
+
+// With those of the variables of a block inside, which nothing out of the
+// block names: `{ row = ...; f(P { a: 1, b: row.b }) }`. The block sets each
+// before it reads it.
+fn of_block(ws: Map[Int, ir.Word], f: ir.Fn, borrowed: Array[Bool], all: Shells, stmts: List[ir.Expr], mine: fn(Int) -> Bool, everywhere: Map[Int, Int]) -> Shells {
+  var now = all
+  var rest = stmts
+  while !rest.is_empty() {
+    match rest {
+      Cons(set, after) => {
+        rest = after
+        match set.kind {
+          ir.ESet(x, _) if mine(x) => match from_last(after, x) {
+            Cons(stmt, later) => {
+              let here = after.fold(named_in(Map.new(), set), named_in)
+              let within = fn(y: Int) -> Bool { here.get_or(y, 0) == everywhere.get_or(y, 0) }
+              // What the block lends out of it may be a part of `x`.
+              let lends = here.keys().any(fn(y: Int) -> Bool { y >= f.params && marked(borrowed, y) && !within(y) })
+              if within(x) && !lends {
+                now = with_rebuilt(ws, f, borrowed, now, stmt, x, later)
+              }
+            },
+            Nil => {},
+          },
+          _ => {},
+        }
+      },
+      Nil => {},
+    }
+  }
+  now
+}
+
+// The statements from the last that names `x` on.
+fn from_last(stmts: List[ir.Expr], x: Int) -> List[ir.Expr] = match stmts {
+  Nil => Nil,
+  Cons(stmt, rest) => match from_last(rest, x) {
+    Nil => if ir.mentions(stmt, x) { stmts } else { Nil },
+    found => found,
+  },
 }
 
 // Memory of `size` bytes for a struct of `xs`: that of the variable `x`, if
 // nothing else holds it, without what is left in its fields. (Most are empty:
 // they were read out of it.)
 fn in_shell(cx: Cx, c: wasm.Code, x: Int, t: Int, xs: List[ir.Expr], size: Int) -> wasm.Code {
-  let i32_value = wasm.OneValue(wasm.type_i32())
-  let only = alone(cx, fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
-  let emptied = xs.to_array().enumerate().fold(only, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code {
-    if ir.is_word(cx.w.drops.words, f.1.ty) {
-      let held = load(cx.w.drops.words, fetch(cx, now, x), f.1.ty, ir.slot() * f.0).local_tee(word_local(cx))
-      drop_value(cx, is_cell(held).if_(wasm.NoValue).local_get(word_local(cx)), f.1.ty).end()
-    } else if ir.managed(f.1.ty) {
-      drop_value(cx, load(cx.w.drops.words, fetch(cx, now, x), f.1.ty, ir.slot() * f.0).local_tee(t).if_(wasm.NoValue).local_get(t), f.1.ty).end()
-    } else {
-      now
-    }
-  })
+  let emptied = xs.to_array().enumerate().fold(if_alone(cx, c, x), fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code { emptied_at(cx, now, x, t, f.0, f.1.ty) })
   allocate(cx, put(cx, fetch(cx, emptied, x).i32_const(0), x).else_(), size, t).end()
+}
+
+// Opens an `if` that gives an address, for where the variable `x` holds an
+// object that nothing else holds.
+fn if_alone(cx: Cx, c: wasm.Code, x: Int) -> wasm.Code {
+  let i32_value = wasm.OneValue(wasm.type_i32())
+  alone(cx, fetch(cx, fetch(cx, c, x).if_(i32_value), x)).else_().i32_const(0).end().if_(i32_value)
+}
+
+// Lets go of what field `i`, a `ty`, of the struct in the variable `x` holds.
+fn emptied_at(cx: Cx, c: wasm.Code, x: Int, t: Int, i: Int, ty: typeck.Ty) -> wasm.Code = if ir.is_word(cx.w.drops.words, ty) {
+  let held = load(cx.w.drops.words, fetch(cx, c, x), ty, ir.slot() * i).local_tee(word_local(cx))
+  drop_value(cx, is_cell(held).if_(wasm.NoValue).local_get(word_local(cx)), ty).end()
+} else if ir.managed(ty) {
+  drop_value(cx, load(cx.w.drops.words, fetch(cx, c, x), ty, ir.slot() * i).local_tee(t).if_(wasm.NoValue).local_get(t), ty).end()
+} else {
+  c
+}
+
+// The struct of `xs` in the local `tmp`, built of the fields of the variable
+// `x`, in its memory if nothing else holds it. The fields are worked out
+// before, into the locals from `first` on. One that keeps the value it has
+// there (`text: s.text`) is read after: where the memory is taken it stays,
+// and needs no reference.
+fn rebuilt(cx: Cx, c: wasm.Code, x: Int, first: Int, tmp: Int, xs: List[ir.Expr], size: Int) -> wasm.Code {
+  let ws = cx.w.drops.words
+  let t = cx.locals[tmp]
+  let left = xs.all(fn(y: ir.Expr) -> Bool { leaves_fields(cx, y, x) })
+  let fields = xs.to_array().enumerate()
+  let stays = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { left && ir.managed(y.1.ty) && is_own_field(y.1, x, y.0) }).map(fn(y: (Int, ir.Expr)) -> Int { y.0 })
+  let worked_out = fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { expr(cx, now, kept_whole(y.1, x, stays)).local_set(first + y.0) }
+  let before = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { !stays.contains(y.0) }).fold(c, worked_out)
+  let emptied = fields.fold(if_alone(cx, before, x), fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code {
+    if stays.contains(y.0) { load(ws, fetch(cx, now, x), y.1.ty, ir.slot() * y.0).local_set(first + y.0) } else { emptied_at(cx, now, x, t, y.0, y.1.ty) }
+  })
+  let taken = put(cx, fetch(cx, emptied, x).i32_const(0), x).else_()
+  let read = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { stays.contains(y.0) }).fold(taken, worked_out)
+  let made = memory_for(cx, read, size, t).end().local_set(t)
+  fields.fold(made, fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { store(ws, now.local_get(t).local_get(first + y.0), y.1.ty, ir.slot() * y.0) }).local_get(t)
+}
+
+// The offset of the field of the variable `x` that `e` reads, or reads
+// something in (`x.a.b`).
+fn field_read(e: ir.Expr, x: Int) -> Option[Int] = match e.kind {
+  ir.ELoad(y, at, _) => if is_variable(y, x) { Some(at) } else { field_read(y, x) },
+  _ => None,
+}
+
+// Whether `e` is field `i` of the variable `x`.
+fn is_own_field(e: ir.Expr, x: Int, i: Int) -> Bool = match e.kind {
+  ir.ELoad(y, at, _) => at == ir.slot() * i && is_variable(y, x),
+  _ => false,
+}
+
+fn is_variable(e: ir.Expr, x: Int) -> Bool = match e.kind {
+  ir.ELocal(i) => i == x,
+  ir.EMove(i) => i == x,
+  _ => false,
+}
+
+// Whether `e`, the value of a field of a struct built in the memory of the
+// variable `x`, leaves the fields of `x` as they are: all it does with `x` is
+// read fields of it and lend it to a function.
+fn leaves_fields(cx: Cx, e: ir.Expr, x: Int) -> Bool = match e.kind {
+  ir.ELocal(y) => y != x,
+  ir.EMove(y) => y != x,
+  ir.ESet(y, v) => y != x && leaves_fields(cx, v, x),
+  ir.ELoad(_, _, _) if field_read(e, x).is_some() => true,
+  ir.ECall(_, xs) => xs.all(fn(a: ir.Expr) -> Bool {
+    match a.kind {
+      ir.ELocal(_) => true,
+      _ => leaves_fields(cx, a, x),
+    }
+  }),
+  ir.EAlloc(tmp, None, _) if cx.shells.contains(tmp) => !ir.mentions(e, x),
+  ir.EMatch(_, _, arms, _) if arms.any(fn(a: ir.Arm) -> Bool { a.restore == Some(x) || a.put_back.map(fn(b: (Int, Int)) -> Int { b.0 }) == Some(x) }) => false,
+  _ => ir.over(e, true, fn(now: Bool, y: ir.Expr) -> Bool { now && leaves_fields(cx, y, x) }),
+}
+
+// `e` where the variable `x` is kept for its memory: the last read of one of
+// its fields takes the field and not the variable, and nothing takes one that
+// `stays`, or a part of it.
+fn kept_whole(e: ir.Expr, x: Int, stays: Array[Int]) -> ir.Expr = match field_read(e, x) {
+  Some(at) => as_part(e, !stays.contains(at / ir.slot())),
+  None => ir.rewrite(e, 0, fn(n: Int, y: ir.Expr) -> (Int, ir.Expr) { (n, kept_whole(y, x, stays)) }).1,
+}
+
+// `e`, a field of a variable or of something in it, read where it is: moved
+// out if this is its last read and it `may` be.
+fn as_part(e: ir.Expr, may: Bool) -> ir.Expr = match e.kind {
+  ir.ELoad(y, at, take) => {
+    let (object, last) = held_object(y)
+    ir.Expr { id: e.id, kind: ir.ELoad(object, at, may && ir.managed(e.ty) && (take || last)), ty: e.ty, span: e.span }
+  },
+  _ => e,
+}
+
+// The object that a field is read out of, not taken, and whether it was to be.
+fn held_object(e: ir.Expr) -> (ir.Expr, Bool) = match e.kind {
+  ir.EMove(i) => (ir.Expr { id: e.id, kind: ir.ELocal(i), ty: e.ty, span: e.span }, true),
+  ir.ELoad(y, at, take) => {
+    let (object, last) = held_object(y)
+    (ir.Expr { id: e.id, kind: ir.ELoad(object, at, false), ty: e.ty, span: e.span }, take || last)
+  },
+  _ => (e, false),
 }

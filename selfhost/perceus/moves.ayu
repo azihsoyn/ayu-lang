@@ -469,7 +469,8 @@ fn field_match(p: Pass, stmts: List[ir.Expr], tail: Option[ir.Expr]) -> Option[(
     ir.ESet(t, field) => match tail {
       Some(m) => match m.kind {
         ir.EMatch(scrut, _, _, _) if var_of(scrut) == Some(t) && is_read(scrut) => match field.kind {
-          ir.ELoad(obj, _, _) => match field_path(field, Nil) {
+          // (An `Int` is copied out of the field, never moved.)
+          ir.ELoad(obj, _, _) if ir.managed(field.ty) => match field_path(field, Nil) {
             Some((i, Cons(offset, Nil))) => match obj.ty {
               typeck.TyAdt(id, _) => match p.adts.get(id) {
                 Some(d) => match d.kind {

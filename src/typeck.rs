@@ -6331,7 +6331,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),
-            import: extern_module.map(|m| (m, prelude_name(&self.decl.name).to_string())),
+            // (The host's name has no package in it, as `extern "ui" fn arg`
+            // does not say one: `ui:arg` is `arg`.)
+            import: extern_module.map(|m| {
+                let name = &self.decl.name;
+                let own = name.rsplit([':', '.']).next().unwrap_or(name);
+                (m, own.to_string())
+            }),
             templates,
         };
         Ok((func, closures, pending))

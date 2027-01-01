@@ -6,6 +6,8 @@ use crate::types::Ty;
 struct Root {
     parse: usize,
     read: usize,
+    presence_root: Option<usize>,
+    presence: Vec<(usize, usize)>,
     result: Ty,
     root: Ty,
     value: Ty,
@@ -28,6 +30,24 @@ pub fn lower(prog: &mut TProgram) {
     else {
         return;
     };
+    let presence_root = find("std/json:presence_root");
+    let present = find("std/json:present_child");
+    let absent = find("std/json:absent_child");
+    let presence = prog
+        .funcs
+        .iter()
+        .enumerate()
+        .filter_map(|(id, f)| {
+            if !f.prelude {
+                return None;
+            }
+            match f.name.split('[').next()? {
+                "option_is_some" => Some((id, present?)),
+                "option_is_none" => Some((id, absent?)),
+                _ => None,
+            }
+        })
+        .collect();
     let root = prog.funcs[get].params[0];
     let mut methods = Vec::new();
     for (name, target, child) in [
@@ -44,6 +64,8 @@ pub fn lower(prog: &mut TProgram) {
     let plan = Root {
         parse,
         read,
+        presence_root,
+        presence,
         result: prog.funcs[read].ret,
         child: prog.funcs[child_get].ret,
         root,
@@ -63,6 +85,7 @@ pub fn lower(prog: &mut TProgram) {
 struct Path {
     bindings: Vec<(u32, Ty)>,
     reads: Vec<(u32, Option<String>)>,
+    needs_value: bool,
 }
 
 impl Root {
@@ -78,7 +101,7 @@ impl Root {
         }
     }
 
-    fn lookup(&self, e: &mut TExpr, path: &mut Path, id: u32, nested: bool) -> bool {
+    fn lookup(&self, e: &mut TExpr, path: &mut Path, id: u32, keep_path: bool) -> bool {
         let E::Call(Callee::Func(g), args) = &mut e.kind else {
             return false;
         };
@@ -99,9 +122,10 @@ impl Root {
             return false;
         }
         path.reads.push((id, key));
-        *g = if nested { child } else { leaf };
+        path.needs_value |= !keep_path;
+        *g = if keep_path { child } else { leaf };
         args[0].ty = self.root;
-        if nested {
+        if keep_path {
             e.ty = self.child;
         }
         self.replace(&mut args[1], path)
@@ -112,6 +136,17 @@ impl Root {
             return self.lookup(e, path, id, false);
         }
         match &mut e.kind {
+            E::Call(Callee::Func(g), args) if args.len() == 1 => {
+                if let Some(parent) = self.receiver(&args[0], path)
+                    && let Some(&(_, target)) = self.presence.iter().find(|(id, _)| id == g)
+                {
+                    if !self.lookup(&mut args[0], path, parent, true) {
+                        return false;
+                    }
+                    *g = target;
+                    return true;
+                }
+            }
             E::While(..) | E::ForChan { .. } => return false,
             E::Local(l) | E::SetLocal(l, _) if path.bindings.contains(&(*l, self.root)) => {
                 return false;
@@ -131,14 +166,17 @@ impl Root {
                         .iter_mut()
                         .find(|a| matches!(a.pat, TPat::Ctor { tag: Some(1), .. }))
                     && let TPat::Ctor { fields, .. } = &mut arm.pat
-                    && let [(TPat::Bind(id), ty)] = fields.as_mut_slice()
+                    && let [(pat, ty)] = fields.as_mut_slice()
+                    && matches!(pat, TPat::Bind(_) | TPat::Wild)
                     && *ty == self.value
                 {
                     if !self.lookup(scrut, path, parent, true) {
                         return false;
                     }
                     *ty = self.root;
-                    path.bindings.push((*id, self.root));
+                    if let TPat::Bind(id) = pat {
+                        path.bindings.push((*id, self.root));
+                    }
                     path.bindings.push((*local, self.child));
                     return arms.iter_mut().all(|a| self.replace(&mut a.body, path));
                 }
@@ -189,6 +227,7 @@ impl Root {
         let mut path = Path {
             bindings: vec![(*id, self.root)],
             reads: Vec::new(),
+            needs_value: false,
         };
         if !self.replace(&mut body, &mut path)
             || path.bindings.iter().any(|(l, t)| {
@@ -204,6 +243,11 @@ impl Root {
         }
         locals[(*local - params) as usize] = self.result;
         scrut.ty = self.result;
-        *g = self.read;
+        // Only presence checks can always skip building the selected subtree.
+        *g = if path.needs_value {
+            self.read
+        } else {
+            self.presence_root.unwrap_or(self.read)
+        };
     }
 }

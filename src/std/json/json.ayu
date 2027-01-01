@@ -5809,9 +5809,16 @@ enum ReadRoot {
 
 // Called by the compiler after type checking (src/json_root.rs).
 @allow(unused_function)
-fn read_root(source: String) -> Result[ReadRoot, Error] {
+fn read_root(source: String) -> Result[ReadRoot, Error] = read_for_lookup(source, false)
+
+// When every lookup just tests for presence, even a large numeric
+// subtree can stay on the tape. No selected value has to be built.
+@allow(unused_function)
+fn presence_root(source: String) -> Result[ReadRoot, Error] = read_for_lookup(source, true)
+
+fn read_for_lookup(source: String, presence_only: Bool) -> Result[ReadRoot, Error] {
   let b = source.to_bytes()
-  if b.len() >= 32768 && prefer_tape(b) {
+  if (presence_only && b.len() >= 8192) || (b.len() >= 32768 && prefer_tape(b)) {
     match tape_of(b, true) {
       Some(d) => return Ok(IndexedRoot(d, d.root()))
       None => {}
@@ -5819,6 +5826,12 @@ fn read_root(source: String) -> Result[ReadRoot, Error] {
   }
   Ok(BuiltRoot(parse_recursive(b, true)?))
 }
+
+@allow(unused_function)
+fn present_child(child: Option[ReadRoot]) -> Bool = child.is_some()
+
+@allow(unused_function)
+fn absent_child(child: Option[ReadRoot]) -> Bool = child.is_none()
 
 fn indexed_item(d: Doc, parent: Int, index: Int) -> Int {
   if index < 0 || !d.is_array(parent) { return -1 }

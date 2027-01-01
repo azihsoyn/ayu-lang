@@ -220,6 +220,7 @@ proved: 'raw_word' requires 0 <= index && index + 8 <= len() (std/json:fraction)
 proved: 'std/json:digits_of' requires 1 <= k && k <= 8 (std/json:fraction)
 proved: 'std/json:digits_of' requires 1 <= k && k <= 8 (std/json:fraction)
 proved: 'raw_word' requires 0 <= index && index + 8 <= len() (std/json:fraction)
+proved: `shift_right_unsigned` shifts by 0 to 63 (std/json:fraction)
 proved: 'std/json:digits_of' requires 1 <= k && k <= 8 (std/json:fraction)
 proved: 'std/json:digits_of' requires 1 <= k && k <= 8 (std/json:fraction)
 proved: invariant point < i && i <= b.len() && 0 <= m: on entry (std/json:fraction)
@@ -534,4 +535,4 @@ proved: 'push' requires 0 <= byte <= 255 (std/base64:decoded)
 proved: invariant 0 <= i: on entry (std/base64:check)
 proved: invariant 0 <= i: kept by each pass (std/base64:check)
 proved: 'at' requires 0 <= index < len() (std/base64:check)
-proved: 726 operation(s) do not overflow
+proved: 731 operation(s) do not overflow

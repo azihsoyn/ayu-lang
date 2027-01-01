@@ -2243,7 +2243,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     it is for a type written down (`let app: Routes[Net] = ...`). So does a function that
     takes a struct with a capability beside its own variable (`fn timed[e](r: Routes[Clock,
     e])`): `Clock` is added to what the handlers need, and `e` is the rest. A struct's types are
-    otherwise exact: a `Routes[Net]` is not a `Routes[Net, Db]`.
+    otherwise exact: a `Routes[Net]` is not a `Routes[Net, Db]`, and in a function with a
+    variable `e` of its own, a `Routes[e]` is not a `Routes`.
 
     ```ayu run
     struct Routes[e] {

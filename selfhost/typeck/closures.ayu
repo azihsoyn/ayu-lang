@@ -122,7 +122,7 @@ fn same_types(vars: Array[Option[Ty]], hs: List[Ty], ws: List[Ty]) -> (Array[Opt
 
 // What the arguments bind the callee's capability variables to: `want` is a
 // parameter's type, and `have` the argument's.
-fn collect_bounds(vars: Array[Option[Ty]], want: Ty, have: Ty, bound: Map[Int, List[Int]]) -> Map[Int, List[Int]] = match (settled(vars, want), settled(vars, have)) {
+fn collect_bounds(vars: Array[Option[Ty]], want: Ty, have: Ty, bound: Map[Int, List[Int]]) -> Map[Int, List[Int]] = match (want, settled(vars, have)) {
   (TyFn(wp, wr, we), TyFn(hp, hr, he)) if wp.len() == hp.len() => {
     let extra = closed(minus(he, we.filter(fn(x: Int) -> Bool { !is_effect_var(x) })))
     var now = bound

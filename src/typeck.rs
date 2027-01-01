@@ -6716,8 +6716,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return true;
         }
         // What a callee's capability variable is, met before the call binds
-        // it (`Routes[e]`): `bind_effects` checks it.
-        let pending = |t: &TyKind| matches!(t, TyKind::Eff(e) if e.has_vars() || e.is_open());
+        // it (`Routes[e]`): `bind_effects` checks it. (One that is not open
+        // is the function's own, which is no other set.)
+        let pending = |t: &TyKind| matches!(t, TyKind::Eff(e) if e.is_open());
         if pending(self.types.kind(a)) || pending(self.types.kind(b)) {
             return true;
         }
@@ -8936,7 +8937,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 && self.has_eff_param(ret, v)
                 && !params
                     .iter()
-                    .any(|p| self.mentions_effects(*p, &|e| e.vars().any(|x| x == v)))
+                    .any(|p| self.writes_effects(*p, &|e| e.vars().any(|x| x == v)))
             {
                 let t = self.eff_var();
                 links[v] = self.open_eff_var(t);
@@ -8959,7 +8960,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let subst = |e: Effects| e.vars().fold(e.concrete(), |acc, v| acc.union(bound[v]));
         for (p, a) in params.iter().zip(args) {
-            if !self.mentions_effects(*p, &|e| e.has_vars()) {
+            if !self.writes_effects(*p, &|e| e.has_vars()) {
                 continue;
             }
             let want = self.link_effects(*p, &links, &subst);
@@ -8977,14 +8978,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// Adds to `bound` what the capability variables in `want` stand for in
-    /// `have`, a value's type of the same shape.
+    /// `have`, a value's type of the same shape. `want` is read as the callee
+    /// writes it, here and in the two functions below: what its type
+    /// parameters stand for in this call may name the caller's own capability
+    /// variables, which have the same numbers.
     fn collect_bounds(
         &mut self,
         want: Ty,
         have: Ty,
         bound: &mut [Effects; crate::effects::MAX_VARS],
     ) {
-        let (want, have) = (self.shallow(want), self.shallow(have));
+        let have = self.shallow(have);
         match (self.types.kind(want).clone(), self.types.kind(have).clone()) {
             (TyKind::Fn(wp, wr, we), TyKind::Fn(hp, hr, he)) if wp.len() == hp.len() => {
                 let extra = he.minus(we.concrete()).closed();
@@ -9018,7 +9022,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// (`Routes[Net, e]` given a `Routes[_]`): fixed to what it holds and
     /// those, so that `e` is the rest.
     fn fix_wider(&mut self, want: Ty, have: Ty, span: Span) {
-        let (want, have) = (self.shallow(want), self.shallow(have));
+        let have = self.shallow(have);
         match (self.types.kind(want).clone(), self.types.kind(have).clone()) {
             (TyKind::Eff(we), TyKind::Var(h))
                 if we.has_vars() && !we.concrete().is_empty() && self.eff_vars.contains_key(&h) =>
@@ -9039,7 +9043,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// capability variable no one has fixed yet (`Routes[e]` given a
     /// `Routes[_]`): the open variable each is linked to.
     fn eff_links(&self, want: Ty, have: Ty, links: &mut [Option<u32>; crate::effects::MAX_VARS]) {
-        let (want, have) = (self.shallow(want), self.shallow(have));
+        let have = self.shallow(have);
         match (self.types.kind(want), self.types.kind(have)) {
             (TyKind::Eff(we), TyKind::Var(h)) if self.eff_vars.contains_key(h) => {
                 if *we == Effects::var(we.vars().next().unwrap_or(0)) && we.has_vars() {
@@ -9120,6 +9124,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             TyKind::Eff(e) => f(*e),
             TyKind::Adt(_, xs) => xs.iter().any(|t| self.mentions_effects(*t, f)),
+            _ => false,
+        }
+    }
+
+    /// [`Self::mentions_effects`] of a type as it is written: not of what its
+    /// type parameters stand for.
+    fn writes_effects(&self, ty: Ty, f: &dyn Fn(Effects) -> bool) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Fn(ps, r, e) => {
+                f(*e) || ps.iter().chain([r]).any(|t| self.writes_effects(*t, f))
+            }
+            TyKind::Eff(e) => f(*e),
+            TyKind::Adt(_, xs) => xs.iter().any(|t| self.writes_effects(*t, f)),
             _ => false,
         }
     }
@@ -9805,7 +9822,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .map(|p| self.types.subst(*p, &targs))
             .collect();
         let ret = self.types.subst(sret, &targs);
-        for (p, a) in params.iter().zip(&all) {
+        for (p, a) in self.open_params(&params).iter().zip(&all) {
             self.expect(*p, a, span)?;
         }
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
@@ -12152,7 +12169,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     // A field with the struct's capability variable in it:
                     // what the value's functions need is added to it.
                     let want = match targs.last().and_then(|t| self.open_eff_var(*t)) {
-                        Some(ev) if self.mentions_effects(fields[i].1, &|e| e.has_vars()) => {
+                        Some(ev) if self.writes_effects(fields[i].1, &|e| e.has_vars()) => {
                             let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
                             self.collect_bounds(fields[i].1, v.ty, &mut bound);
                             self.add_lower(ev, bound[0], value.span);

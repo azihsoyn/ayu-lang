@@ -115,7 +115,14 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   ("ArrayNew", Cons(n, Nil)) if is_zero(n) => c.i32_const(cx.w.statics.empty.get_or(0, 0)),
   ("ArrayNew", Cons(n, items)) => {
     let (t, size) = elements(e.ty)
-    let made = expr(cx, c, n).i32_const(size).call(runtime(cx, "array_alloc"))
+    let made = if !items.is_empty() && is_number(n, items.len()) && items.len() <= (paged_max - arr_slots).shift_right(size) && !cx.w.compact && cx.w.crew.is_none() && cx.w.counts.is_none() {
+      // A short literal, whose size is known: an object as `ayu.array_alloc`
+      // gives it, the length and above it how many it has room for.
+      let array = cx.scratch
+      allocate_near(cx, c, arr_slots + items.len().shift_left(size), array, true).local_tee(array).i64_const(items.len().shift_left(32)).i64_store(arr_len).local_get(array)
+    } else {
+      expr(cx, c, n).i32_const(size).call(runtime(cx, "array_alloc"))
+    }
     if items.is_empty() {
       return made
     }
@@ -372,7 +379,7 @@ fn copy_text(cx: Cx, c: wasm.Code, bytes: Int, from: Int, to: Int, text: Int) ->
   let fresh = fn(x: wasm.Code) -> wasm.Code { len(fetch(cx, put(cx, x, text), text)).i32_wrap_i64().i32_store(str_len) }
   let exact = fn(x: wasm.Code) -> wasm.Code { fresh(len(x).i32_wrap_i64().i32_const(str_bytes).i32_add().call(runtime(cx, "alloc"))) }
   let is_short = fetch(cx, fetch(cx, len(c).i64_const(16).i64_le_u(), from).i64_const(16).i64_add(), bytes).i32_load(arr_len).i64_extend_i32_u().i64_le_u().i32_and()
-  let one = source(fetch(cx, fresh(is_short.if_(wasm.NoValue).i32_const(str_bytes + 16).call(runtime(cx, "alloc"))), text)).v128_load(arr_slots)
+  let one = source(fetch(cx, fresh(allocate_near(cx, is_short.if_(wasm.NoValue), str_bytes + 16, cx.locals[text], true)), text)).v128_load(arr_slots)
   // The places below the length keep their byte.
   let kept = len(one.v128_const(506097522914230528, 1084818905618843912)).i32_wrap_i64().i8x16_splat().i8x16_lt_u().v128_and().v128_store(str_bytes)
   let blocks = exact(len(kept.else_()).i64_const(17).i64_sub().i64_const(48).i64_lt_u().if_(wasm.NoValue))

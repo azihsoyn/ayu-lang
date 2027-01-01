@@ -427,7 +427,7 @@ import "std/json"
 test "mixed tails, whitespace, signed zero and the eight-digit boundary" {
   for tail in ["9.12345678", "12345678", "1.2e-10", "0E+4", "12.5", "[3,4]", "{\"k\":false}", "\"text\"", "null", " true"] {
     let s = "[0,-1,9999999,-9.1234567,-0.0," + tail + ",5,6]            "
-    // A space before the first comma forces the general number reader.
+    // A space before the first comma forces the first number through the general reader.
     let slow = "[0 ,-1,9999999,-9.1234567,-0.0," + tail + ",5,6]            "
     assert(json.parse(s).is_ok())
     assert(json.parse(s) == json.parse(slow))
@@ -442,6 +442,18 @@ test "mixed tails, whitespace, signed zero and the eight-digit boundary" {
   }
 }
 
+test "short runs separated by long decimals and exponents" {
+  let numbers = "1,2,3,1e2, -4,5,6,-65.613616999999977,7,8,9,0.12345678e2,10,11,12"
+  let input = "[" + numbers + "]             "
+  let expected = json.parse("[1 ,2 ,3 ,100.0 ,-4 ,5 ,6 ,-65.613616999999977 ,7 ,8 ,9 ,12.345678 ,10 ,11 ,12]")
+  assert(expected.is_ok())
+  assert(json.parse(input) == expected)
+  assert(json.parse_bytes(input.to_bytes()) == expected)
+  for bad in ["01", "0.", "1e", "2 3", "1.12345678E", "4.123456789012345/", "1,"] {
+    assert(json.parse("[" + numbers + "," + bad + "]            ").is_err())
+  }
+}
+
 test "invalid continuations after a numeric prefix" {
   for bad in ["01", "-00", "00.1", "1.", "-.5", "-", "+1", "2e", "1.0E+", "3/", "7.2:", "1 2", "", ",0"] {
     assert(json.parse("[1,2,-3.5," + bad + "]             ").is_err())
@@ -453,7 +465,7 @@ test "invalid continuations after a numeric prefix" {
 }
 "#,
     );
-    assert_eq!(cases.len(), 2);
+    assert_eq!(cases.len(), 3);
     for case in cases {
         assert!(case.failure.is_none(), "{}: {:?}", case.name, case.failure);
     }

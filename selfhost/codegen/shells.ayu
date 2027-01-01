@@ -248,7 +248,7 @@ fn rebuilt(cx: Cx, c: wasm.Code, x: Int, first: Int, tmp: Int, xs: List[ir.Expr]
   })
   let taken = put(cx, fetch(cx, emptied, x).i32_const(0), x).else_()
   let read = fields.filter(fn(y: (Int, ir.Expr)) -> Bool { stays.contains(y.0) }).fold(taken, worked_out)
-  let made = memory_for(cx, read, size, t).end().local_set(t)
+  let made = memory_for(cx, read, size, t, false).end().local_set(t)
   fields.fold(made, fn(now: wasm.Code, y: (Int, ir.Expr)) -> wasm.Code { store(ws, now.local_get(t).local_get(first + y.0), y.1.ty, ir.slot() * y.0) }).local_get(t)
 }
 

@@ -188,3 +188,146 @@ fn the_declaration_is_checked() {
         assert!(err.contains(want), "{src}: {err}");
     }
 }
+
+/// A call whose type parameter stands for a type with the caller's own
+/// capability variable: that variable has the same number as the callee's, and
+/// is not it. `CALLER` is before each; both compilers check them (and
+/// `bodies_agree_on_edge_cases` in tests/selfhost.rs).
+const CALLER: &str = r#"
+struct N[S, e] { key: Int, does: fn(S) -> S with e }
+fn save(n: Int) -> Int with Fs = n
+fn plain(n: Int) -> Int = n
+fn apply[T, U, q](x: T, f: fn(T) -> U with q) -> U with q = f(x)
+fn pick[T, q](x: T, f: fn(Int) -> Int with q) -> T with q { let _ = f(1)
+  x }
+fn same[T, q](a: T, b: T, f: fn(Int) -> Int with q) -> T with q { let _ = f(1)
+  if f(2) == 2 { a } else { b } }
+struct Box[T, q] { it: T, f: fn(Int) -> Int with q }
+"#;
+
+#[test]
+fn the_callers_capability_variable_is_not_the_callees() {
+    for src in [
+        "fn each[S, e](xs: Array[Int], row: fn(Int) -> N[S, e]) -> Array[N[S, e]] = xs.map(fn(t: Int) -> N[S, e] { row(t) })",
+        "fn f[e](n: N[Int, e]) -> N[Int, e] = pick(n, plain)",
+        "fn f[e](n: N[Int, e]) -> N[Int, e] with Fs = pick(n, save)",
+        "fn f[e](n: N[Int, e]) -> Box[N[Int, e]] = Box { it: n, f: plain }",
+        "fn f[e](n: N[Int, e]) -> Int with e = apply(n, fn(m: N[Int, e]) -> Int { (m.does)(1) })",
+        "fn f[e](a: N[Int, e], b: N[Int, e]) -> Array[N[Int, e]] = [same(a, b, plain)].map(fn(m: N[Int, e]) -> N[Int, e] { m })",
+    ] {
+        let src = format!("{CALLER}{src}");
+        ayu::check(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+    }
+}
+
+/// The known failure of reading less: a capability that a call needs, or a
+/// function that needs more than the type it is given for, goes unseen.
+#[test]
+fn what_a_call_needs_is_still_seen_beside_the_callers_variable() {
+    for (src, want) in [
+        (
+            "fn f[e](n: N[Int, e]) -> Int with e = apply(n, fn(m: N[Int, e]) -> Int { save(m.key) })",
+            "needs the capability Fs",
+        ),
+        (
+            "fn f[e](n: N[Int, e]) -> Int = apply(n, fn(m: N[Int, e]) -> Int { (m.does)(1) })",
+            "needs the capability e",
+        ),
+        (
+            "fn f[e](n: N[Int, e]) -> N[Int, e] with e = pick(n, save)",
+            "needs the capability Fs",
+        ),
+        (
+            "fn f[e](n: N[Int, e]) -> Box[N[Int, e]] = Box { it: n, f: save }",
+            "this needs the capability Fs",
+        ),
+        (
+            "fn f[e](a: fn(Int) -> Int, b: fn(Int) -> Int with e) -> fn(Int) -> Int = same(a, b, plain)",
+            "type mismatch: expected",
+        ),
+        (
+            "fn f[e](a: fn(Int) -> Int with e, b: fn(Int) -> Int with Fs) -> fn(Int) -> Int with e = same(a, b, plain)",
+            "type mismatch: expected",
+        ),
+        (
+            "fn f[e](a: N[Int, e], b: N[Int, Fs]) -> N[Int, e] = same(a, b, plain)",
+            "type mismatch: expected",
+        ),
+        (
+            "fn f[e](a: N[Int, e]) -> N[Int] = pick(a, plain)",
+            "type mismatch: expected",
+        ),
+    ] {
+        let err = compile_err(&format!("{CALLER}{src}"));
+        assert!(err.contains(want), "{src}: {err}");
+    }
+}
+
+/// A function's own capability variable is no other set of capabilities: it
+/// cannot be left out of a type, or be taken for another, by any way a value
+/// goes. (It once could: a function that said it was pure ran one that
+/// prints.) `HOLDER` is before each.
+const HOLDER: &str = r#"
+struct N[S, e] { key: Int, does: fn(S) -> S with e }
+fn save(n: Int) -> Int with Fs = n
+fn plain(n: Int) -> Int = n
+fn apply[T, U, q](x: T, f: fn(T) -> U with q) -> U with q = f(x)
+fn pick[T, q](x: T, f: fn(Int) -> Int with q) -> T with q { let _ = f(1)
+  x }
+fn same[T, q](a: T, b: T, f: fn(Int) -> Int with q) -> T with q { let _ = f(1)
+  if f(2) == 2 { a } else { b } }
+struct Box[T, q] { it: T, f: fn(Int) -> Int with q }
+impl[S, e] N[S, e] {
+  fn me(self) -> N[S, e] = self
+  fn run(self, s: S) -> S with e = (self.does)(s)
+}
+struct Keep { n: N[Int] }
+fn id[T](x: T) -> T = x
+"#;
+
+#[test]
+fn a_functions_own_variable_is_not_hidden() {
+    for src in [
+        "fn f[S, e](a: N[S, e]) -> N[S] = a",
+        "fn f[e](a: N[Int, e]) -> N[Int] = id(a)",
+        "fn f[e](a: N[Int, e]) -> N[Int] = a.me()",
+        "fn f[e](a: N[Int, e]) -> N[Int, Fs] = a",
+        "fn f[e](a: N[Int, Fs]) -> N[Int, e] = a",
+        "fn f[d, e](a: N[Int, d]) -> N[Int, e] = a",
+        "fn f[e](a: N[Int, e]) -> Keep = Keep { n: a }",
+        "fn f[e](a: N[Int, e], b: N[Int]) -> N[Int] { var x = b\n  x = a\n  x }",
+        "fn f[e](a: N[Int, e], b: N[Int]) -> N[Int] = if a.key > 0 { b } else { a }",
+        "fn f[e](a: N[Int, e], b: N[Int]) -> N[Int] = match a.key { 0 => b, _ => a }",
+        "fn f[e](a: N[Int, e], b: N[Int]) -> Array[N[Int]] = [b, a]",
+        "fn f[e](a: N[Int, e], b: Array[N[Int]]) -> Array[N[Int]] = b.push(a)",
+        "fn f[e](a: N[Int, e]) -> Option[N[Int]] = Some(a)",
+        "fn f[e](a: N[Int, e]) -> fn() -> N[Int] = fn() -> N[Int] { a }",
+        "fn f[e](a: fn(N[Int]) -> Int, b: N[Int, e]) -> Int = a(b)",
+        "fn f[e](a: fn() -> N[Int, e]) -> fn() -> N[Int] = a",
+        "fn f[e](a: N[Int, e]) -> Int = a.run(1)",
+    ] {
+        let err = compile_err(&format!("{HOLDER}{src}"));
+        let seen = [
+            "type mismatch: expected",
+            "different types",
+            "needs the capability e",
+        ];
+        assert!(seen.iter().any(|s| err.contains(s)), "{src}: {err}");
+    }
+}
+
+#[test]
+fn a_functions_own_variable_goes_where_it_is_written() {
+    for src in [
+        "fn f[e](a: N[Int, e]) -> N[Int, e] = id(a).me()",
+        "fn f[e](a: N[Int, e]) -> Int with e = a.me().run(1)",
+        "fn f[e](a: N[Int, e], b: N[Int, e]) -> Array[N[Int, e]] = [a, b].push(if a.key > 0 { a } else { b })",
+        "fn f[S, e](a: N[S, e], s: S) -> S with e = a.run(s)",
+        "fn g[e](a: N[Int, e]) -> N[Int, e] = a\nfn f[e](a: N[Int, e]) -> N[Int, e] = g(g(a))",
+        "fn g[d, e](a: N[Int, d], b: N[Int, e]) -> N[Int, e] = b\nfn f[d, e](a: N[Int, d], b: N[Int, e]) -> N[Int, d] = g(b, a)",
+        "fn f() -> Int with Fs = N { key: 1, does: save }.me().run(1)",
+    ] {
+        let src = format!("{HOLDER}{src}");
+        ayu::check(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+    }
+}

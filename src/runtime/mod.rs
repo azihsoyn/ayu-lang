@@ -220,6 +220,9 @@ pub struct Host {
     /// The string the last `Env` or `Fs` call left for `take` (see
     /// `Builtin::takes`).
     pending: Vec<u8>,
+    /// The file a fold of this task is reading, open between its chunks
+    /// (see `fs::Reading`).
+    reading: Arc<std::sync::Mutex<Option<fs::Reading>>>,
     /// What a recording names each HTTP body this task reads or sends in
     /// pieces by: the request that opened it, by its handle.
     http_bodies: std::collections::HashMap<i64, String>,
@@ -365,6 +368,13 @@ trait Data: Send + Sized + 'static {
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R>;
 
+    /// Whether [`Data::blocking`] returns only once `f` has. Not on greent:
+    /// when the run is stopped it returns at once and `f` runs on to its
+    /// end, so `f` may use nothing of the run's that ends with it.
+    fn blocking_waits() -> bool {
+        false
+    }
+
     /// Waits `d`; on greent, only the green thread waits.
     fn sleep(caller: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()>;
 
@@ -401,6 +411,10 @@ impl Data for Host {
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R> {
         Ok(f())
+    }
+
+    fn blocking_waits() -> bool {
+        true
     }
 
     fn sleep(_: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()> {

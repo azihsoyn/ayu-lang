@@ -81,7 +81,7 @@ fn reserved_fn(name: String) -> Option[String] {
   let named = fn(rest: String) -> Option[String] { Some("'${name}' ${rest}") }
   match name {
     "log_write" => named("is the prelude's; log with log_info(t\"...\") (or log_debug, log_warn, log_error)"),
-    "fs_stat" | "fs_chunk" | "fs_range" | "fs_take_bytes" | "fs_create" | "fs_append" | "fs_commit" => named("is the prelude's: the host opens and closes the file; call fold_chunks, fold_range, write_chunks, file_size or read_range"),
+    "fs_stat" | "fs_chunk" | "fs_chunk_into" | "fs_range" | "fs_take_bytes" | "fs_create" | "fs_append" | "fs_commit" => named("is the prelude's: the host opens and closes the file; call fold_chunks, fold_range, write_chunks, file_size or read_range"),
     "http_open" | "http_chunk" | "http_close" | "http_begin" | "http_write" | "http_finish" => named("is the prelude's: the host holds the connection between calls; call a client's send_fold, get_fold or send_unfold (std/http)"),
     "trace_enable" | "trace_sample" | "trace_flags" | "trace_ratio" => named("is the prelude's; call set_tracing, set_trace_sampling or tracing"),
     "test_set_env" | "test_start_at" | "test_id_len" | "test_take" | "test_case_failed" | "test_once_begin" | "test_once_end" => named("is the prelude's; call set_env, start_at, test_id, case_failed or test_once"),

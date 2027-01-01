@@ -114,18 +114,28 @@ fn fold_pieces[S, e](path: String, stamp: String, from: Int, end: Int, init: S, 
   var at = from
   var going = true
   while going && at < end {
-    let n = fs_chunk(path, at, end - at, stamp)
+    // The host reads into the chunk where it is, so the bytes are copied
+    // once, out of the file. 262144 is the host's chunk (`CHUNK` in
+    // `src/runtime/fs.rs`); it may read fewer (a test's smaller chunk).
+    let room = (end - at).min(262144)
+    let whole = Bytes.filled(room, 0)
+    let n = fs_chunk_into(path, at, stamp, whole)
     if n <= 0 {
       return Err(if n < 0 { fs_take(-1 - n) } else { "${path}: the host read nothing" })
     }
     at = at + n
-    match f(state, fs_take_bytes(n)) {
+    match f(state, if n == room { whole } else { whole.subbytes(0, n) }) {
       Continue(s) => { state = s }
       Stop(s) => {
         state = s
         going = false
       }
     }
+  }
+  if at < end {
+    // Stopped before the end: the host closes the file, which it keeps open
+    // from one chunk to the next.
+    let _ = fs_chunk_into(path, -1, stamp, Bytes.filled(0, 0))
   }
   Ok(state)
 }

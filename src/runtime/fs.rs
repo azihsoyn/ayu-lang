@@ -255,6 +255,16 @@ pub fn chunk_size() -> u64 {
     *SIZE
 }
 
+/// How long a fold's chunk waits before it reads, for a test
+/// (`AYU_TEST_FS_SLOW_MS`, which only the tests set): a read that is still
+/// going when its run has ended.
+static SLOW: LazyLock<Option<std::time::Duration>> = LazyLock::new(|| {
+    std::env::var("AYU_TEST_FS_SLOW_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map(std::time::Duration::from_millis)
+});
+
 /// A file's version, as the program holds it: its size, then what tells
 /// one content of it from another without reading it: the modification
 /// time, and the device and inode, so that a file replaced by another (a
@@ -431,6 +441,9 @@ fn read_kept(
         .min(meta.len().saturating_sub(from)) as usize;
     file.seek(std::io::SeekFrom::Start(from))
         .map_err(|e| format!("{path}: {e}"))?;
+    if let Some(wait) = *SLOW {
+        std::thread::sleep(wait);
+    }
     file.read_exact(&mut into[..n])
         .map_err(|e| format!("{path}: {e}"))?;
     if from + (n as u64) < meta.len()
@@ -694,9 +707,17 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     }
                     return Ok(0);
                 }
+                // A shared memory is kept by the read itself, below. Another
+                // is the run's alone, and is read into only where the read is
+                // over before the call returns.
+                let shared = match &memory {
+                    Some(wasmtime::Extern::SharedMemory(m)) => Some(m.clone()),
+                    _ => None,
+                };
+                let in_place = shared.is_some() || T::blocking_waits();
                 // A run that records or replays keeps the bytes with the
                 // call, so it reads them as `chunk` does and copies them.
-                if caller.data_mut().host().replay.is_some() {
+                if caller.data_mut().host().replay.is_some() || !in_place {
                     let o = blocking_call(
                         &mut caller,
                         "fs.chunk",
@@ -729,9 +750,16 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 let place = Place(memory_ptr(&mut caller, memory, at, room)?);
                 let o = T::blocking(&mut caller, move || {
                     let place = place;
+                    // On greent a stopped run does not wait for this read
+                    // (`Data::blocking_waits`), and its instances may be
+                    // gone before it ends: the read holds the memory, which
+                    // is there as long as anything holds it.
+                    let _memory = shared;
                     // SAFETY: `room` bytes at `place` are inside the memory
-                    // (checked by `memory_ptr`), and nothing else reads or
-                    // writes them while the task waits here.
+                    // (checked by `memory_ptr`), which is there until this
+                    // returns: held just above, or the caller's, which waits.
+                    // While the task waits here, nothing else reads or
+                    // writes them; once its run is stopped, nothing does.
                     let into = unsafe { std::slice::from_raw_parts_mut(place.0, room) };
                     match read_into(
                         &path,

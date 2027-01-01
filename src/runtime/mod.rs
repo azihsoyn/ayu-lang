@@ -368,6 +368,13 @@ trait Data: Send + Sized + 'static {
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R>;
 
+    /// Whether [`Data::blocking`] returns only once `f` has. Not on greent:
+    /// when the run is stopped it returns at once and `f` runs on to its
+    /// end, so `f` may use nothing of the run's that ends with it.
+    fn blocking_waits() -> bool {
+        false
+    }
+
     /// Waits `d`; on greent, only the green thread waits.
     fn sleep(caller: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()>;
 
@@ -404,6 +411,10 @@ impl Data for Host {
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R> {
         Ok(f())
+    }
+
+    fn blocking_waits() -> bool {
+        true
     }
 
     fn sleep(_: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()> {

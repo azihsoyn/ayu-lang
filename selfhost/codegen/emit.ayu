@@ -765,7 +765,12 @@ fn is_local(e: ir.Expr) -> Bool = match e.kind {
 // ----------------------------------------------------------------- objects
 
 // An object of `size` bytes: one that was freed, or a new one.
-fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
+fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code = allocate_near(cx, c, size, tmp, false)
+
+// The same; with `in_page`, where none was freed, the next one of the size's
+// page that was never used is taken here too, and not by `ayu.alloc`. That is
+// more code, for what is often built many at a time.
+fn allocate_near(cx: Cx, c: wasm.Code, size: Int, tmp: Int, in_page: Bool) -> wasm.Code {
   let alloc = runtime(cx, "alloc")
   // (Threads share the lists, which a lock guards; and for `ayu bench`,
   // `ayu.alloc` counts every object.)
@@ -774,7 +779,18 @@ fn allocate(cx: Cx, c: wasm.Code, size: Int, tmp: Int) -> wasm.Code {
   }
   let list = free_lists + (size + 7) / 8 * 4
   let from = put_back(c.i32_const(list).i32_load(0).local_tee(tmp).if_(wasm.OneValue(wasm.type_i32())), list, tmp)
-  from.else_().i32_const(size).call(alloc).end()
+  let none = from.else_()
+  if !in_page || size > paged_max {
+    return none.i32_const(size).call(alloc).end()
+  }
+  let rounded = (size + 7) / 8 * 8
+  let object = wasm.OneValue(wasm.type_i32())
+  // (This must agree with `take_unused`.)
+  let page = none.block(object).block(wasm.NoValue).i32_const(list - free_lists + pages_at).i32_load(0).local_tee(tmp).i32_eqz().br_if(0)
+  let fits = page.local_get(tmp).i32_load(page_unused).local_get(tmp).i32_const(page_bytes - header_bytes - rounded).i32_add().i32_gt_u().br_if(0)
+  let taken = fits.local_get(tmp).local_get(tmp).i32_load(page_unused).local_tee(tmp).i32_const(header_bytes + rounded).i32_add().i32_store(page_unused)
+  let counted = taken.local_get(tmp).i32_const(rounded).i32_store(hdr_size).local_get(tmp).i32_const(1).i32_store(hdr_rc)
+  counted.local_get(tmp).i32_const(header_bytes).i32_add().br(1).end().i32_const(size).call(alloc).end().end()
 }
 
 // Takes the first object of the list at `list` off it, with one reference.
@@ -784,13 +800,13 @@ fn put_back(c: wasm.Code, list: Int, tmp: Int) -> wasm.Code {
 }
 
 // Memory of `size` bytes: that of the value taken apart, if nothing else held
-// it, or an object of its own.
-fn memory_for(cx: Cx, c: wasm.Code, size: Int, t: Int) -> wasm.Code = match cx.reuse {
+// it, or an object of its own (`in_page`: see `allocate_near`).
+fn memory_for(cx: Cx, c: wasm.Code, size: Int, t: Int, in_page: Bool) -> wasm.Code = match cx.reuse {
   Some((token, n)) if n == size => {
-    let fresh = allocate(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t)
+    let fresh = allocate_near(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t, in_page)
     put(cx, fetch(cx, fresh.else_(), token).i32_const(0), token).end()
   },
-  _ => allocate(cx, c, size, t),
+  _ => allocate_near(cx, c, size, t, in_page),
 }
 
 // The object of `tag` and `xs`. One that is `open` has nothing in its last
@@ -809,7 +825,8 @@ fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs
   }
   let made = match shell {
     Some(s) => in_shell(cx, c, s.of, t, xs, size),
-    None => memory_for(cx, c, size, t),
+    // (Of a list or a tree, one place builds many.)
+    None => memory_for(cx, c, size, t, tys.any(fn(x: typeck.Ty) -> Bool { x == made_of })),
   }
   let head = match tag {
     Some(n) => made.local_tee(t).i32_const(n).i32_store(0),

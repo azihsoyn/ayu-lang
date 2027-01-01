@@ -174,7 +174,7 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
   // at all, moves out of it when the variable owns it. (At the variable's
   // last use, the read takes the variable instead: see below.)
   match field_path(e, Nil) {
-    Some((i, path)) if !(mark && path.len() == 1 && counted && last_use(p, i, after)) => {
+    Some((i, path)) if !(mark && path.len() == 1 && (counted || !marked(p.named, i)) && last_use(p, i, after)) => {
       let takes = mark && counted && may_move(p, i) && untouched(after, i, path) && through_types(e)
       let done = match e.kind {
         ir.ELoad(x, at, _) if takes => with_kind(e, ir.ELoad(x, at, true)),
@@ -266,9 +266,12 @@ fn walk(p: Pass, e: ir.Expr, after: Live, mark: Bool) -> (ir.Expr, Live) {
       (with_kind(e, ir.EToStr(y)), live)
     },
     // A field read at the variable's last use takes the variable's
-    // reference: the field is read, and the object dropped.
+    // reference: the field is read, and the object dropped. Where the field
+    // holds no reference, only a variable of the compiler's own is let go:
+    // one the program named is where its scope ends, as what a program can
+    // see of that is.
     ir.ELoad(x, at, take) => match x.kind {
-      ir.ELocal(i) if mark && counted && last_use(p, i, after) => (with_kind(e, ir.ELoad(with_kind(x, ir.EMove(i)), at, take)), with_part(after, i, Cons(at, Nil))),
+      ir.ELocal(i) if mark && (counted || !marked(p.named, i)) && last_use(p, i, after) => (with_kind(e, ir.ELoad(with_kind(x, ir.EMove(i)), at, take)), with_part(after, i, Cons(at, Nil))),
       ir.ELocal(i) => (e, with_live(after, i)),
       _ => {
         let (y, live) = walk(p, x, after, mark)

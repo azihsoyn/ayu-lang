@@ -15,6 +15,7 @@ use crate::ast::{
     Variant,
 };
 use crate::error::{CompileError, Span};
+use crate::parser::{OPAQUE_ATTR, PRIVATE_ATTR};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
@@ -597,6 +598,14 @@ pub fn for_struct(
     tables: Option<&RowTables>,
 ) -> Result<Vec<Item>, CompileError> {
     let mut items = struct_impls(s, packages)?;
+    // Another package changes a field by `with` where it may assign it
+    // (`p.x = v`): it sees every one (SPEC §13.1).
+    let seen = s.public
+        && !s.attrs.iter().any(|a| a.name == OPAQUE_ATTR)
+        && !s
+            .fields
+            .iter()
+            .any(|f| f.attrs.iter().any(|a| a.name == PRIVATE_ATTR));
     // `With`'s methods take the fields' types as the struct names them,
     // which a re-parsed text could not (it does not see the file's imports),
     // and have names that only `x.with(field: ...)` calls them by.
@@ -611,6 +620,7 @@ pub fn for_struct(
             p.ty = decl.ty.clone();
             f.name = format!("{}.?with_{}", s.name, decl.name);
             o.method = format!("?with_{}", decl.name);
+            o.public = seen;
         }
     }
     if let Some((_, at)) = s.derives.iter().find(|(n, _)| n == "Database") {
@@ -2698,7 +2708,7 @@ fn columns_struct(s: &StructDecl, generics: Vec<String>, at: Span) -> Item {
                 attrs: f
                     .attrs
                     .iter()
-                    .filter(|a| a.name == crate::parser::PRIVATE_ATTR)
+                    .filter(|a| a.name == PRIVATE_ATTR)
                     .cloned()
                     .collect(),
                 span: f.span,

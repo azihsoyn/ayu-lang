@@ -130,3 +130,134 @@ fn a_run_made_to_trace_keeps_the_spans_of_small_functions() {
         assert!(written.contains(name), "no span of {name}");
     }
 }
+
+/// What `ayu run --counts` of a program that looks at a struct's array,
+/// through a function that takes it as its fields, and then changes the
+/// array in place prints: its output and its bytes allocated.
+fn looked_at_then_set(name: &str, state: &str, table: &str) -> (String, u64) {
+    let src = format!(
+        r#"
+enum Chain {{
+  End
+  Link(Int, Chain)
+}}
+
+struct Table {{ places: Array[Chain], size: Int }}
+
+struct State {{ table: Table, n: Int }}
+
+fn first(c: Chain) -> Int = match c {{
+  End => 0,
+  Link(v, _) => v,
+}}
+
+fn look(t: Table, k: Int) -> Int {{
+  let last = t.places.len() - 1
+  first(t.places[k.bit_and(last)]) + t.size
+}}
+
+fn put(to: Table, k: Int, v: Int) -> Table {{
+  var t = to
+  t.places[k] = Link(v, End)
+  t
+}}
+
+pub fn main() with Stdio {{
+  var s = {state}
+  var sum = 0
+  for k in 0..1024 {{
+    if look({table}, k) == 0 {{
+      {table} = put({table}, k, k)
+    }}
+    sum += look({table}, k)
+  }}
+  print(sum)
+}}
+"#
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-looked-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", "--counts"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    let counts = said
+        .lines()
+        .find(|l| l.starts_with("counts:"))
+        .expect("counts");
+    let bytes = counts
+        .split("allocated, ")
+        .nth(1)
+        .and_then(|l| l.split(" bytes").next())
+        .expect("bytes")
+        .replace(',', "");
+    std::fs::remove_dir_all(&dir).unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        bytes.parse().unwrap(),
+    )
+}
+
+/// The array has 1024 places, 8 KiB: copied at each of the 1024 changes it
+/// would be 8 MB.
+const TABLE: &str = "Table { places: Array.filled(1024, End), size: 0 }";
+
+/// `look(s.table, k)` reads the fields where they are, and holds nothing of
+/// `s.table` when `put` changes it.
+#[test]
+fn a_field_passed_as_its_fields_is_not_held() {
+    let state = format!("State {{ table: {TABLE}, n: 0 }}");
+    let (out, bytes) = looked_at_then_set("field", &state, "s.table");
+    assert_eq!(out, "523776");
+    assert!(bytes < 200_000, "{bytes} bytes");
+}
+
+/// An element is put in a variable first, whose last read is of a field
+/// that holds no reference (`size`): it is let go there.
+#[test]
+fn an_element_passed_as_its_fields_is_let_go_at_the_last_of_them() {
+    let (out, bytes) = looked_at_then_set("element", &format!("[{TABLE}]"), "s[0]");
+    assert_eq!(out, "523776");
+    assert!(bytes < 200_000, "{bytes} bytes");
+}
+
+/// The fields are read before a later argument assigns the variable they
+/// are read from.
+#[test]
+fn a_field_passed_as_its_fields_is_read_before_a_later_argument_assigns_it() {
+    let src = r#"
+struct Two {
+  xs: Array[Int]
+  n: Int
+}
+
+struct Held {
+  two: Two
+  k: Int
+}
+
+fn sum(t: Two, more: Int) -> Int {
+  let first = t.xs[0]
+  first * 100 + t.n * 10 + more
+}
+
+fn held(n: Int) -> Held = Held { two: Two { xs: Array.filled(3, n), n: n }, k: n }
+
+pub fn main() with Stdio {
+  var h = held(1)
+  for i in 2..5 {
+    print(sum(h.two, {
+      h = held(i)
+      h.two.xs[0]
+    }))
+  }
+}
+"#;
+    assert_eq!(printed(src, false), ["112", "223", "334"]);
+    assert_eq!(printed(src, true), ["112", "223", "334"]);
+}

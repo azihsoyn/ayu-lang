@@ -77,7 +77,7 @@ fn settle_effects(fx: Fx, st: St) -> Result[St, Stop] {
 // A struct whose capability variable is open, given where the callee wants
 // some capabilities beside its own variable (`Routes[Net, e]` given a
 // `Routes[_]`): fixed to what it holds and those, so that `e` is the rest.
-fn fix_wider(st: St, want: Ty, have: Ty, s: parser.Span) -> St = match (settled(st.vars, want), settled(st.vars, have)) {
+fn fix_wider(st: St, want: Ty, have: Ty, s: parser.Span) -> St = match (want, settled(st.vars, have)) {
   (TyEff(e), TyVar(v)) if st.least.contains(v) && e.any(is_effect_var) && e.any(fn(x: Int) -> Bool { !is_effect_var(x) }) =>
     freeze(add_least(st, v, e.filter(fn(x: Int) -> Bool { !is_effect_var(x) }), s), TyVar(v)),
   (TyAdt(a, ws), TyAdt(b, hs)) if a == b => ws.zip(hs).fold(st, fn(now: St, x: (Ty, Ty)) -> St { fix_wider(now, x.0, x.1, s) }),
@@ -92,7 +92,7 @@ fn lone_variable(e: List[Int]) -> Option[Int] = match e {
 
 // The capability variables of a callee that stand for a struct's that is
 // open (`Routes[e]` given a `Routes[_]`).
-fn effect_links(st: St, want: Ty, have: Ty, links: Map[Int, Int]) -> Map[Int, Int] = match (settled(st.vars, want), settled(st.vars, have)) {
+fn effect_links(st: St, want: Ty, have: Ty, links: Map[Int, Int]) -> Map[Int, Int] = match (want, settled(st.vars, have)) {
   (TyEff(e), TyVar(v)) => match lone_variable(e) {
     Some(x) if st.least.contains(v) && !links.contains(x) => links.insert(x, v),
     _ => links,
@@ -138,6 +138,9 @@ fn observes_only(f: parser.FnDecl) -> Bool = match f.body.kind {
 
 // The capabilities that a call of `fi` needs and the type it gives, its
 // capability variables being what the arguments bind them to, from `pre`.
+// The parameters are read as `fi` writes them: what its type parameters stand
+// for in this call may name the caller's own capability variables, which have
+// the same numbers.
 fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], ret: Ty, pre: Map[Int, List[Int]]) -> Result[(St, List[Int], Ty), Stop] {
   let sig = fx.g.sigs[fi]
   if sig.decl.effect_params.is_empty() {
@@ -151,7 +154,7 @@ fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], r
   var now = st
   for (i, _) in sig.decl.effect_params.enumerate() {
     let x = variables_from() + i
-    let named = params.any(fn(p: Ty) -> Bool { mentions(settled(st.vars, p), fn(e: List[Int]) -> Bool { has_int(e, x) }) })
+    let named = params.any(fn(p: Ty) -> Bool { mentions(p, fn(e: List[Int]) -> Bool { has_int(e, x) }) })
     // One that only the result has (`fn routes[e]() -> Routes[e]`).
     if !links.contains(x) && bound.get_or(x, Nil) == Nil && gives_variable(ret, x) && !named {
       let v = now.vars.len()
@@ -182,7 +185,7 @@ fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], r
     e.fold(Nil, fn(all: List[Int], x: Int) -> List[Int] { union(all, if is_effect_var(x) { known.get_or(x, Nil) } else { Cons(x, Nil) }) })
   }
   for (p, a) in pairs {
-    if has_bound(settled(now.vars, p)) {
+    if has_bound(p) {
       let want = link_effects(p, links, put_in)
       let (vars, fits) = sub_type(now.vars, a.ty, want)
       now = with_vars(now, vars)
@@ -197,7 +200,9 @@ fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], r
 // What a field of a struct with a capability variable must be: the
 // capabilities that the functions in `have` need are added to it.
 fn field_wanted(st: St, declared: Ty, targs: List[Ty], have: Ty, s: parser.Span) -> (St, Ty) {
-  let to = subst(declared, targs.map(fn(t: Ty) -> Ty { settled(st.vars, t) }))
+  // (As it is written: what the struct's other parameters stand for may name
+  // the function's own capability variables.)
+  let to = subst(declared, targs)
   match last_type(targs).and_then(fn(t: Ty) -> Option[Int] { open_effects(st, t) }) {
     Some(v) if has_bound(to) => {
       let now = add_least(st, v, collect_bounds(st.vars, to, have, Map.new()).get_or(variables_from(), Nil), s)

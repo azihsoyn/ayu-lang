@@ -297,9 +297,10 @@ fn unify(vars: Array[Option[Ty]], a: Ty, b: Ty) -> (Array[Option[Ty]], Bool) {
   }
   match (x, y) {
     // What a callee's capability variable is, met before the call binds it
-    // (`Routes[e]`): `bind_effects` checks it.
-    (TyEff(e), _) if is_pending(e) => (vars, true),
-    (_, TyEff(e)) if is_pending(e) => (vars, true),
+    // (`Routes[e]`): `bind_effects` checks it. (One that is not open is the
+    // function's own, which is no other set.)
+    (TyEff(e), _) if is_open_set(e) => (vars, true),
+    (_, TyEff(e)) if is_open_set(e) => (vars, true),
     (TyVar(v), _) => if occurs(v, y) { (vars, false) } else { (vars.set(v, Some(y)), true) },
     (_, TyVar(v)) => if occurs(v, x) { (vars, false) } else { (vars.set(v, Some(x)), true) },
     (TyLiteral(v), _) if is_floating(y) => (vars.set(v, Some(y)), true),
@@ -1094,7 +1095,7 @@ fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Res
   for x in given {
     match want {
       Cons(t, rest) => {
-        now = expect(fx, now, subst(t, targs), x, s)?
+        now = expect(fx, now, with_effects(subst(t, targs), opened), x, s)?
         want = rest
       },
       Nil => {},

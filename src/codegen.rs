@@ -781,6 +781,26 @@ fn moved_root(e: &TExpr) -> Option<u32> {
     }
 }
 
+/// The variable that `e`, a field of one or of what is in it (`s.a.b`), is
+/// read from, moved there or not, and the offset of the variable's field.
+fn field_read(e: &TExpr) -> Option<(u32, u32)> {
+    let TExprKind::Load { obj, offset, .. } = &e.kind else {
+        return None;
+    };
+    match &obj.kind {
+        TExprKind::Local(x) | TExprKind::Move(x) => Some((*x, *offset)),
+        _ => field_read(obj),
+    }
+}
+
+/// Whether `e` names the variable `x`.
+fn names(e: &TExpr, x: u32) -> bool {
+    let mut found = matches!(&e.kind,
+        TExprKind::Local(y) | TExprKind::Move(y) | TExprKind::SetLocal(y, _) if *y == x);
+    for_each_child_ref(e, &mut |c| found = found || names(c, x));
+    found
+}
+
 /// Marks where memory was not used again, in a module that counts: `nop`,
 /// a 64-bit constant (which a line's mark never is) and `drop`, which
 /// [`crate::counts`] makes a call to the host.
@@ -1410,6 +1430,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         len_loops: &no_lens,
         shells: &no_shells,
         kept: None,
+        stays: 0,
         lens: [(0, 0); LENS_MAX],
         lens_n: 0,
         owned: [0; OWNED_MAX],
@@ -1719,6 +1740,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             len_loops: &len_loops,
             shells: &shells,
             kept: None,
+            stays: 0,
             why,
             ub,
             ret_unboxed: unboxed[i],
@@ -8131,6 +8153,10 @@ struct Ctx<'a> {
     /// rather than let go of already. (If it is not used again, it is let
     /// go of with the function's other variables.)
     kept: Option<u32>,
+    /// The fields of that variable that the struct keeps as they are, a bit
+    /// each: they stay in it while the others are worked out, so no read of
+    /// them takes them out (see [`Ctx::stays_in`]).
+    stays: u64,
     /// The arrays whose lengths are in locals here, inside such loops: the
     /// Wasm local of each, and of its length.
     lens: [(u32, u32); LENS_MAX],
@@ -11456,11 +11482,48 @@ impl Ctx<'_> {
         match &e.kind {
             TExprKind::Local(_) => true,
             TExprKind::Move(i) => self.kept == Some(*i),
-            TExprKind::Load {
-                obj, take: false, ..
-            } => self.managed(e.ty) && self.lent(obj),
+            TExprKind::Load { obj, take, .. } => {
+                self.managed(e.ty) && self.lent(obj) && (!take || self.stays_in(e))
+            }
             _ => false,
         }
+    }
+
+    /// Whether `e` reads a field that stays where it is (see
+    /// [`Ctx::stays`]), or something in it: it is not taken out, though
+    /// nothing reads it again.
+    fn stays_in(&self, e: &TExpr) -> bool {
+        self.stays != 0
+            && field_read(e).is_some_and(|(x, offset)| {
+                self.kept == Some(x) && offset / SLOT < 64 && self.stays >> (offset / SLOT) & 1 == 1
+            })
+    }
+
+    /// Whether `e`, the value of another field of a struct built in the
+    /// memory of the variable `x`, leaves the fields of `x` that stay as
+    /// they are: all it does with `x` is read fields of it and lend it to a
+    /// function. (Within another struct that takes a variable's memory,
+    /// [`Ctx::kept`] is that variable.)
+    fn leaves(&self, e: &TExpr, x: u32) -> bool {
+        let own = match &e.kind {
+            TExprKind::Local(y) | TExprKind::Move(y) | TExprKind::SetLocal(y, _) => *y != x,
+            TExprKind::Load { .. } if field_read(e).is_some_and(|(y, _)| y == x) => return true,
+            TExprKind::Call(Callee::Func(_), args) => {
+                return args
+                    .iter()
+                    .all(|a| matches!(a.kind, TExprKind::Local(y) if y == x) || self.leaves(a, x));
+            }
+            TExprKind::Alloc { .. } if self.shells.contains_key(&(e as *const TExpr)) => {
+                return !names(e, x);
+            }
+            TExprKind::Match { arms, .. } => arms
+                .iter()
+                .all(|a| a.restore != Some(x) && a.put_back.is_none_or(|(y, _)| y != x)),
+            _ => true,
+        };
+        let mut all = own;
+        for_each_child_ref(e, &mut |c| all = all && self.leaves(c, x));
+        all
     }
 
     /// [`Ctx::lent`], for a read that runs `then` between taking `e` and
@@ -11527,27 +11590,44 @@ impl Ctx<'_> {
     /// Whether `then` leaves alone the variable that `e`, which
     /// [`Ctx::lent`] or [`Ctx::lent_element`] accepts, is read from: it
     /// neither gives it away, nor assigns it, nor takes a field out of it.
+    ///
+    /// (The variable kept for the struct being built in its memory is not
+    /// given away by `move s` in `(move s).at`: that only reads it, unless it
+    /// takes the field out.)
     fn kept_over(&self, e: &TExpr, then: &TExpr) -> bool {
-        fn root(e: &TExpr) -> Option<u32> {
-            match &e.kind {
-                TExprKind::Local(i) => Some(*i),
-                TExprKind::Load { obj, .. } => root(obj),
-                TExprKind::ArrayOp(ArrayOp::Get(_), args, _) => root(&args[0]),
-                _ => None,
+        self.root(e).is_some_and(|v| !self.lets_go(then, v))
+    }
+
+    /// The variable that a value [`Ctx::kept_over`] asks of is read from.
+    fn root(&self, e: &TExpr) -> Option<u32> {
+        match &e.kind {
+            TExprKind::Local(i) => Some(*i),
+            TExprKind::Move(i) if self.kept == Some(*i) => Some(*i),
+            TExprKind::Load { obj, .. } => self.root(obj),
+            TExprKind::ArrayOp(ArrayOp::Get(_), args, _) => self.root(&args[0]),
+            _ => None,
+        }
+    }
+
+    fn lets_go(&self, e: &TExpr, v: u32) -> bool {
+        if self.kept == Some(v) && field_read(e).is_some_and(|(x, _)| x == v) {
+            fn taken(e: &TExpr) -> bool {
+                match &e.kind {
+                    TExprKind::Load { obj, take, .. } => *take || taken(obj),
+                    e => matches!(e, TExprKind::Move(_)),
+                }
             }
+            return self.managed(e.ty) && taken(e) && !self.stays_in(e);
         }
-        fn lets_go(e: &TExpr, v: u32) -> bool {
-            let mut found = match &e.kind {
-                TExprKind::Move(i) | TExprKind::SetLocal(i, _) => *i == v,
-                // A field moved out of the variable, which is read again for
-                // another (any field: which one is not asked).
-                TExprKind::Load { take: true, .. } => root(e) == Some(v),
-                _ => false,
-            };
-            for_each_child_ref(e, &mut |c| found |= lets_go(c, v));
-            found
-        }
-        root(e).is_some_and(|v| !lets_go(then, v))
+        let mut found = match &e.kind {
+            TExprKind::Move(i) | TExprKind::SetLocal(i, _) => *i == v,
+            // A field moved out of the variable, which is read again for
+            // another (any field: which one is not asked).
+            TExprKind::Load { take: true, .. } => self.root(e) == Some(v),
+            _ => false,
+        };
+        for_each_child_ref(e, &mut |c| found = found || self.lets_go(c, v));
+        found
     }
 
     /// Whether the argument `k` of `args` can be lent to a closure's body put
@@ -12238,6 +12318,7 @@ impl Ctx<'_> {
                     reuse_locals: &[],
                     school: None,
                     inline_base: Some(base),
+                    kept: None,
                     cons: None,
                     why: None,
                     ret: callee.ret,
@@ -12635,6 +12716,7 @@ impl Ctx<'_> {
                         reuse: None,
                         school: None,
                         inline_base: Some(base),
+                        kept: None,
                         cons: None,
                         why: None,
                         closures: None,
@@ -12969,13 +13051,18 @@ impl Ctx<'_> {
                 obj,
                 offset,
                 take: true,
-            } if self.managed(e.ty) => self.take_field(s, obj, self.load_place(obj, *offset), e.ty),
+            } if self.managed(e.ty) && !self.stays_in(e) => {
+                self.take_field(s, obj, self.load_place(obj, *offset), e.ty)
+            }
             // Read for the last time from the variable kept for the struct
             // being built in its memory: taken out of it, if it is the only
             // reference on the way (as `take` does), so that what is done
             // with the field (`w.op.push(op)`) finds it its own.
             TExprKind::Load { obj, offset, .. }
-                if self.managed(e.ty) && self.kept.is_some() && self.kept == moved_root(obj) =>
+                if self.managed(e.ty)
+                    && self.kept.is_some()
+                    && self.kept == moved_root(obj)
+                    && !self.stays_in(e) =>
             {
                 self.take_field(s, obj, self.load_place(obj, *offset), e.ty)
             }
@@ -14433,18 +14520,47 @@ impl Ctx<'_> {
         let recursive = fields.iter().any(|f| f.ty == e.ty);
         let shell = self.shells.get(&(e as *const TExpr)).copied();
         // Of a struct built of the fields of the variable whose memory it
-        // takes: the fields, worked out before the memory is taken.
+        // takes: the fields, worked out before the memory is taken. One
+        // that keeps the value it has there (`text: s.text`) is read after:
+        // where the memory is taken it stays, and needs no reference.
+        let mut inner = *self;
+        let mut stays = vec![false; fields.len()];
         let early = match shell {
             Some((x, Some(first))) if !open && self.inline_base.is_none() => {
-                let mut inner = *self;
                 inner.kept = Some(x);
+                inner.stays = 0;
+                let left = fields.len() <= 64 && {
+                    // (Those read as they are leave `x` alone too.)
+                    fields.iter().all(|f| self.leaves(f, x))
+                };
                 for (i, f) in fields.iter().enumerate() {
-                    inner.expr(s, f);
-                    s.local_set(first + i as u32);
+                    stays[i] = left
+                        && self.managed(f.ty)
+                        && matches!(&f.kind, TExprKind::Load { obj, offset, .. }
+                            if *offset == i as u32 * SLOT
+                                && matches!(obj.kind, TExprKind::Local(y) | TExprKind::Move(y) if y == x));
+                    inner.stays |= u64::from(stays[i]) << i.min(63);
+                }
+                for (i, f) in fields.iter().enumerate() {
+                    if !stays[i] {
+                        inner.expr(s, f);
+                        s.local_set(first + i as u32);
+                    }
                 }
                 Some(first)
             }
             _ => None,
+        };
+        // The fields that stay, where the memory is not taken: read as any.
+        let read_rest = |s: &mut InstructionSink<'_>| {
+            for (i, f) in fields.iter().enumerate() {
+                if let Some(first) = early
+                    && stays[i]
+                {
+                    inner.expr(s, f);
+                    s.local_set(first + i as u32);
+                }
+            }
         };
         // The memory of a uniquely owned scrutinee, if there is one.
         let scrutinee_or_new = |s: &mut InstructionSink<'_>| match self.reuse {
@@ -14484,7 +14600,11 @@ impl Ctx<'_> {
                     }
                     s.local_get(x);
                     self.load(s, f.ty, at(i));
-                    if self.vt(f.ty) == Some(ValType::I32) {
+                    if let Some(first) = early
+                        && stays[i]
+                    {
+                        s.local_set(first + i as u32);
+                    } else if self.vt(f.ty) == Some(ValType::I32) {
                         // Most are empty, read out by `take`: no call.
                         s.local_tee(t).if_(BlockType::Empty);
                         s.local_get(t);
@@ -14496,6 +14616,7 @@ impl Ctx<'_> {
                 }
                 s.local_get(x).i32_const(0).local_set(x);
                 s.else_();
+                read_rest(s);
                 if self.counted {
                     s.local_get(x).if_(BlockType::Empty);
                     missed_shared(s, x);
@@ -14630,6 +14751,7 @@ impl Ctx<'_> {
                 reuse: None,
                 school: None,
                 inline_base: Some(base),
+                kept: None,
                 cons: None,
                 why: None,
                 ret: f.ret,

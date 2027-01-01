@@ -223,8 +223,11 @@ fn measure(b: &Bench, runs: usize, trace: bool) -> Result<Measured, String> {
     let start = Instant::now();
     // As `ayu build` and `ayu run` compile it: without the checks of the
     // standard packages that their proofs leave out.
-    let typed =
-        ayu::check_to_compile(&source, ayu::Mode::Build).map_err(|e| format!("{}: {e}", b.name))?;
+    let typed = ayu::check_with_before(&source, ayu::Mode::Build, |p| {
+        ayu::std_proofs::apply(p);
+        ayu::small_structs::split(p);
+    })
+    .map_err(|e| format!("{}: {e}", b.name))?;
     let wasm = ayu::generate_with(
         &typed,
         ayu::codegen::Options {
@@ -277,8 +280,11 @@ fn build(b: &Bench, trace: bool) -> Result<Vec<u8>, String> {
     let (source, _) = load(b)?;
     // As `ayu build` and `ayu run` compile it: without the checks of the
     // standard packages that their proofs leave out.
-    let typed =
-        ayu::check_to_compile(&source, ayu::Mode::Build).map_err(|e| format!("{}: {e}", b.name))?;
+    let typed = ayu::check_with_before(&source, ayu::Mode::Build, |p| {
+        ayu::std_proofs::apply(p);
+        ayu::small_structs::split(p);
+    })
+    .map_err(|e| format!("{}: {e}", b.name))?;
     Ok(ayu::generate_with(
         &typed,
         ayu::codegen::Options {

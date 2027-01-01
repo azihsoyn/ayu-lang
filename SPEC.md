@@ -4513,6 +4513,29 @@ Ordinary builds do not include the shim and pay nothing for it.
     then. An argument that has to be worked out before the call is stored before the
     `let`, so that `f(xs, g(xs))?` takes what `f` returns the same way. So `std/json`
     reads a value with no object but the value (`tests/struct_returned_as_fields.rs`).
+  - **A small struct is kept as its fields.** A struct of one or two fields that only
+    carries them from one place to the next (a cursor, `Cur { text, at }`; a handle, a
+    document and a place in it) need not be in memory. Before ownership is decided, a
+    small function without capabilities or contracts that takes or makes such a struct
+    is written in place of its call (`c.step()` becomes `Cur { text: c.text, at: c.at +
+    1 }`); then a parameter whose fields are all the function reads of it is passed as
+    its fields, and a variable that is only given struct literals (in a block or the
+    branches of an `if` too) and only read by field is one variable a field, a field
+    given its own value left as it is. Their fields are then borrowed, moved and
+    counted as any variable is, so a loop `var e = v.first(); while e.some() { ...; e =
+    e.next() }` makes no object and counts no reference. Kept whole: a parameter of a
+    function that builds a struct of its type other than as a variable's value (it may
+    build it in the parameter's memory, see below), one of a function something else
+    calls (exported ones and tests, a closure, a function a `spawn` starts), a variable
+    or parameter that is used whole anywhere (passed to a function that keeps it, put
+    in an array, compared), and a `Secret`. Functions with a closure, a channel or a
+    task in them are left as they are. Writing functions in place of their calls leaves
+    out their spans, so this is done where `ayu build` expands (§12.7) and in a run
+    without trace points, not in a run made to trace, under `ayu why`, in a test, or
+    in a page, whose size counts (it makes more types of function); the compiler
+    written in Ayu does not do it yet. `tests/data/small_structs.ayu` makes 453 objects
+    and counts 17,682 references without it, and 21 and 1 with it
+    (`tests/small_structs.rs`).
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the

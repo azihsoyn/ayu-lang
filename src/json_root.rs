@@ -1,7 +1,9 @@
 //! Delay building a JSON tree for paths of field and item lookups.
 //! Run before ownership analysis so extracted values have ordinary lifetimes.
 use crate::error::Span;
-use crate::typeck::{Callee, TArm, TExpr, TExprKind as E, TPat, TProgram, for_each_child};
+use crate::typeck::{
+    Callee, TArm, TExpr, TExprKind as E, TPat, TProgram, for_each_child, for_each_child_ref,
+};
 use crate::types::Ty;
 
 struct Root {
@@ -346,40 +348,33 @@ impl Root {
         }
     }
 
-    fn walk(
+    fn project_child(
         &self,
-        e: &mut TExpr,
+        init: &mut TExpr,
+        local: u32,
+        arms: &mut Vec<TArm>,
         params: u32,
         locals: &mut [Ty],
-        names: &[(Option<String>, Span, bool)],
-    ) {
-        for_each_child(e, &mut |x| self.walk(x, params, locals, names));
-        self.tried(e, params, locals, names);
-        let E::Match {
-            scrut, local, arms, ..
-        } = &mut e.kind
-        else {
-            return;
-        };
-        // In match json.parse(s)?.get(key), the inner match has already
+    ) -> bool {
+        // The inner match on json.parse(s)?.get(key) has already
         // been lowered. Keep the selected child on the tape if the outer
         // arms only project from it. The error arm must leave the function.
         if let E::Match {
             scrut: source,
             arms: inner,
             ..
-        } = &mut scrut.kind
+        } = &mut init.kind
             && let E::Call(Callee::Func(reader), _) = &mut source.kind
             && *reader == self.read
             && let [ok, err] = inner.as_mut_slice()
             && matches!(err.body.kind, E::Return(_))
             && let E::Call(Callee::Func(leaf), _) = &mut ok.body.kind
             && let Some(&(_, _, child)) = self.methods.iter().find(|(_, target, _)| target == leaf)
-            && *local >= params
+            && local >= params
         {
             let mut projected = arms.clone();
             let Some((pat, ty)) = self.payload(&mut projected) else {
-                return;
+                return false;
             };
             let mut path = Path {
                 bindings: Vec::new(),
@@ -395,17 +390,118 @@ impl Root {
                 .all(|a| self.replace(&mut a.body, &mut path))
                 || !self.valid_path(&path, params)
             {
-                return;
+                return false;
             }
             *arms = projected;
             for (l, t) in path.bindings {
                 locals[(l - params) as usize] = t;
             }
-            locals[(*local - params) as usize] = self.child;
+            locals[(local - params) as usize] = self.child;
             *reader = self.reader(path.needs_value);
             *leaf = child;
             ok.body.ty = self.child;
+            init.ty = self.child;
+            return true;
+        }
+        false
+    }
+
+    // A named lookup can use the same projection as a direct match.
+    // Leave the initializer in place so intervening effects keep their order.
+    fn named_child(
+        &self,
+        e: &mut TExpr,
+        params: u32,
+        locals: &mut [Ty],
+        names: &[(Option<String>, Span, bool)],
+    ) {
+        fn count_uses(e: &TExpr, id: u32, n: &mut usize) {
+            if matches!(e.kind, E::Local(l) | E::SetLocal(l, _) if l == id) {
+                *n += 1;
+            }
+            if *n < 2 {
+                for_each_child_ref(e, &mut |x| count_uses(x, id, n));
+            }
+        }
+        let E::Block(stmts, tail) = &mut e.kind else {
+            return;
+        };
+        for i in 0..stmts.len() {
+            let (head, rest) = stmts.split_at_mut(i + 1);
+            let E::SetLocal(bound, init) = &mut head[i].kind else {
+                continue;
+            };
+            if *bound < params || !matches!(names.get(*bound as usize), Some((Some(_), _, false))) {
+                continue;
+            }
+            let E::Match { scrut, .. } = &init.kind else {
+                continue;
+            };
+            if !matches!(scrut.kind, E::Call(Callee::Func(g), _) if g == self.read) {
+                continue;
+            }
+            let mut uses = 0;
+            for x in rest.iter().chain(tail.as_deref()) {
+                count_uses(x, *bound, &mut uses);
+            }
+            if uses != 1 {
+                continue;
+            }
+            for x in rest.iter_mut().chain(tail.as_deref_mut()) {
+                if self.match_use(x, *bound, init, params, locals) {
+                    locals[(*bound - params) as usize] = self.child;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn match_use(
+        &self,
+        e: &mut TExpr,
+        id: u32,
+        init: &mut TExpr,
+        params: u32,
+        locals: &mut [Ty],
+    ) -> bool {
+        if matches!(e.kind, E::While(..) | E::ForChan { .. }) {
+            return false;
+        }
+        if let E::Match {
+            scrut, local, arms, ..
+        } = &mut e.kind
+            && matches!(scrut.kind, E::Local(l) if l == id)
+        {
+            if !self.project_child(init, *local, arms, params, locals) {
+                return false;
+            }
             scrut.ty = self.child;
+            return true;
+        }
+        let mut found = false;
+        for_each_child(e, &mut |x| {
+            found = found || self.match_use(x, id, init, params, locals)
+        });
+        found
+    }
+
+    fn walk(
+        &self,
+        e: &mut TExpr,
+        params: u32,
+        locals: &mut [Ty],
+        names: &[(Option<String>, Span, bool)],
+    ) {
+        for_each_child(e, &mut |x| self.walk(x, params, locals, names));
+        self.tried(e, params, locals, names);
+        self.named_child(e, params, locals, names);
+        let E::Match {
+            scrut, local, arms, ..
+        } = &mut e.kind
+        else {
+            return;
+        };
+        if self.project_child(scrut, *local, arms, params, locals) {
             return;
         }
         let E::Call(Callee::Func(g), _) = &mut scrut.kind else {

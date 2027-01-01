@@ -418,3 +418,58 @@ pub fn main() -> Int {
     assert!(uses("has", "std/json:child_item"));
     assert!(uses("keep", "std/json:root_get"));
 }
+
+#[test]
+fn named_lookup_only_projects_a_single_match() {
+    let src = r#"
+import "std/json"
+
+pub fn first(s: String) -> Result[Option[json.Value], json.Error] {
+  let saved = json.parse(s)?.get("rows")
+  if s == "" { return Ok(None) }
+  Ok(match saved {
+    Some(rows) => rows.item(0)
+    None => None
+  })
+}
+
+pub fn has(s: String) -> Result[Bool, json.Error] {
+  let saved = json.parse(s)?.item(0)
+  Ok(match saved {
+    Some(row) => row.get("x").is_some()
+    None => false
+  })
+}
+
+pub fn twice(s: String) -> Result[Bool, json.Error] {
+  let saved = json.parse(s)?.get("rows")
+  let found = match saved {
+    Some(rows) => rows.item(0).is_some()
+    None => false
+  }
+  Ok(found && saved.is_some())
+}
+
+pub fn main() -> Int {
+  let s = "{\"r\\u006fws\":[true,false]}"
+  if first(s) != Ok(Some(json.Bool(true))) || first("{}") != Ok(None) { return 1 }
+  if has("[{\"x\":null}]") != Ok(true) || has("[]") != Ok(false) { return 2 }
+  if twice(s) != Ok(true) { return 3 }
+  for bad in ["", s + "!", "{\"rows\":[],\"rows\":1}"] {
+    match json.parse(bad) {
+      Err(e) => if first(bad) != Err(e) { return 4 }
+      Ok(_) => return 5
+    }
+  }
+  0
+}
+"#;
+    assert_eq!(call(src, "main", &[]), Some(0));
+    let p = ayu::check(src).unwrap();
+    let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
+    let uses = |f: &str, target: &str| calls(&p.funcs[id(f)].body, id(target));
+    assert!(uses("first", "std/json:child_get"));
+    assert!(uses("has", "std/json:child_item"));
+    assert!(uses("has", "std/json:presence_root"));
+    assert!(uses("twice", "std/json:root_get"));
+}

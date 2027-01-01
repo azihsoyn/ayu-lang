@@ -38,14 +38,39 @@ fn walk(d: json.Doc, p: Int) -> json.Value {
   }
 }
 
+// The same by a `Node`, which is the `Doc` and a place.
+fn walk_node(v: json.Node) -> json.Value {
+  if v.is_array() || v.is_object() {
+    var xs: Array[json.Value] = []
+    var fs: Array[(String, json.Value)] = []
+    var e = v.first()
+    while e.exists() {
+      match e.name() {
+        Some(name) => fs = fs.push((name, walk_node(e)))
+        None => xs = xs.push(walk_node(e))
+      }
+      e = e.next()
+    }
+    return if v.is_array() { json.Array(xs) } else { json.Object(fs) }
+  }
+  let whole = v.to_value()
+  match whole {
+    json.Float(_) => match v.as_float() {
+      Some(x) => json.Float(x)
+      None => json.Null
+    }
+    _ => whole
+  }
+}
+
 fn same_bytes(b: Bytes, what: String) with Stdio {
   let want = match json.parse_bytes(b) {
-    Ok(v) => "ok ${json.write(v)} ${json.write(v)} ${json.write(v)} ${json.pretty(v)}"
+    Ok(v) => "ok ${json.write(v)} ${json.write(v)} ${json.write(v)} ${json.pretty(v)} ${json.write(v)} ${json.write(v)} ${json.pretty(v)}"
     Err(e) => "err ${e}"
   }
   let got = match json.index_bytes(b) {
     // (`write` and `pretty` of a place write the text from the tape.)
-    Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())}"
+    Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())} ${json.write(walk_node(d.node()))} ${d.node().write()} ${d.node().pretty()}"
     Err(e) => "err ${e}"
   }
   if want != got {
@@ -55,7 +80,7 @@ fn same_bytes(b: Bytes, what: String) with Stdio {
   match b.decode_utf8() {
     Some(s) => {
       let text = match json.index(s) {
-        Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())}"
+        Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())} ${json.write(walk_node(d.node()))} ${d.node().write()} ${d.node().pretty()}"
         Err(e) => "err ${e}"
       }
       if text != got {
@@ -834,4 +859,96 @@ pub fn main() with Stdio {
 "#,
     );
     assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// A walk by `Node` costs what the same walk by places costs: as `ayu run`
+/// builds it, a `Node` is never in memory, and no reference is counted for
+/// one (`src/small_structs.rs`).
+#[test]
+fn a_walk_by_node_allocates_what_a_walk_by_places_does() {
+    let counts = |walk: &str, start: &str| {
+        let src = format!(
+            r#"@experimental(json_doc)
+import "std/json"
+
+{walk}
+
+pub fn main() with Stdio {{
+  var text = "["
+  for i in 0..200 {{
+    text = text + "{{\"id\": ${{i}}, \"tags\": [\"a\", \"bc\"], \"in\": {{\"x\": null}}}},"
+  }}
+  text = text + "0]"
+  match json.index(text) {{
+    Ok(d) => print(count({start}))
+    Err(e) => print("${{e}}")
+  }}
+}}
+"#
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "ayu-json-node-{}-{}",
+            std::process::id(),
+            start.len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main.ayu");
+        std::fs::write(&file, src).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["run", "--counts"])
+            .arg(&file)
+            .env("AYU_NO_CACHE", "1")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{said}");
+        let line = said
+            .lines()
+            .find(|l| l.starts_with("counts:"))
+            .unwrap_or_default();
+        // "counts: N objects allocated, B bytes; R references added"
+        let numbers: Vec<String> = line
+            .split(|c: char| !c.is_ascii_digit() && c != ',')
+            .filter(|w| w.chars().any(|c| c.is_ascii_digit()))
+            .map(str::to_string)
+            .collect();
+        (
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            numbers[0].clone(),
+            numbers[2].clone(),
+        )
+    };
+    let places = counts(
+        r#"fn count(d: json.Doc, p: Int) -> Int {
+  if d.is_string(p) {
+    return 1 + d.text_len(p)
+  }
+  var n = 1
+  var e = d.first(p)
+  while e >= 0 {
+    n += d.name_len(e) + count(d, e)
+    e = d.next(e)
+  }
+  n
+}"#,
+        "d, d.root()",
+    );
+    let node = counts(
+        r#"fn count(v: json.Node) -> Int {
+  if v.is_string() {
+    return 1 + v.text_len()
+  }
+  var n = 1
+  var e = v.first()
+  while e.exists() {
+    n += e.name_len() + count(e)
+    e = e.next()
+  }
+  n
+}"#,
+        "d.node()",
+    );
+    assert_eq!(places.0, "3802\n");
+    assert_eq!(node, places);
 }

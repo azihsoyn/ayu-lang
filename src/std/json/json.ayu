@@ -5524,6 +5524,124 @@ impl Doc {
   /// `pretty` writes `to_value(p)`.
   pub fn pretty(self, p: Int) -> String =
     if p < 0 { "null" } else { finish(emit_at(Bytes.new(), self.text, self.tape, self.texts, self.floats, place_at(p), 0)) }
+
+  /// The whole text's value as a `Node`: the document with a place, which
+  /// is walked by its own methods (`v.get("id").as_int()`).
+  pub fn node(self) -> Node = Node { doc: self, at: self.root() }
+}
+
+/// A value in a `Doc`: the document and the place of the value in it, so
+/// a walk reads `v.get("id").as_int()` where the places read
+/// `doc.as_int(doc.get(p, "id"))`. A `Node` for no value (`get` of a name
+/// the object does not have, `next` of the last item) reads as nothing:
+/// `exists` is false, every `is_` is false, every `as_` is `None`.
+///
+/// ```ayu run experimental=json_doc
+/// import "std/json"
+///
+/// pub fn main() with Stdio {
+///   match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+///     Ok(doc) => {
+///       let root = doc.node()
+///       print("${root.get("id").as_int()}")
+///       var tag = root.get("tags").first()
+///       while tag.exists() {
+///         print("${tag.as_string()}")
+///         tag = tag.next()
+///       }
+///     }
+///     Err(e) => print("${e}")
+///   }
+/// }
+/// ```
+/// ```output
+/// Some(7)
+/// Some("a")
+/// Some("b")
+/// ```
+pub struct Node {
+  doc: Doc
+  at: Int
+}
+
+impl Node {
+  /// Whether it is a value of the text, and not the `Node` for none.
+  pub fn exists(self) -> Bool = self.at >= 0
+
+  /// Its place in the document, for the `Doc`'s own methods; -1 for none.
+  pub fn place(self) -> Int = self.at
+
+  /// The document it is a value of.
+  pub fn document(self) -> Doc = self.doc
+
+  /// The first item, if it is an array, or the first field's value, if it
+  /// is an object; the `Node` for none if it is neither or it is empty.
+  pub fn first(self) -> Node = Node { doc: self.doc, at: self.doc.first(self.at) }
+
+  /// The value after it in the array or object it is in; the `Node` for
+  /// none if it is the last, or the whole text's.
+  pub fn next(self) -> Node = Node { doc: self.doc, at: self.doc.next(self.at) }
+
+  /// The value of the field `name`, if it is an object that has one; the
+  /// `Node` for none if not.
+  pub fn get(self, name: String) -> Node = Node { doc: self.doc, at: self.doc.get(self.at, name) }
+
+  /// The name of the field it is the value of, if it is one.
+  pub fn name(self) -> Option[String] = self.doc.name(self.at)
+
+  /// Whether the field it is the value of has this name, without making a
+  /// string.
+  pub fn name_is(self, name: String) -> Bool = self.doc.name_is(self.at, name)
+
+  /// The length in bytes of the name of the field it is the value of,
+  /// without making it; 0 if it is not a field's value.
+  pub fn name_len(self) -> Int = self.doc.name_len(self.at)
+
+  /// Whether it is `null`.
+  pub fn is_null(self) -> Bool = self.doc.is_null(self.at)
+
+  /// Whether it is `true` or `false`.
+  pub fn is_bool(self) -> Bool = self.doc.is_bool(self.at)
+
+  /// Whether it is a number.
+  pub fn is_number(self) -> Bool = self.doc.is_number(self.at)
+
+  /// Whether it is a string.
+  pub fn is_string(self) -> Bool = self.doc.is_string(self.at)
+
+  /// Whether it is an array.
+  pub fn is_array(self) -> Bool = self.doc.is_array(self.at)
+
+  /// Whether it is an object.
+  pub fn is_object(self) -> Bool = self.doc.is_object(self.at)
+
+  /// It, if it is `true` or `false`.
+  pub fn as_bool(self) -> Option[Bool] = self.doc.as_bool(self.at)
+
+  /// It, if it is a whole number that fits in an `Int`.
+  pub fn as_int(self) -> Option[Int] = self.doc.as_int(self.at)
+
+  /// It, if it is a number: a whole one as the nearest `Float`.
+  pub fn as_float(self) -> Option[Float] = self.doc.as_float(self.at)
+
+  /// It, if it is a string.
+  pub fn as_string(self) -> Option[String] = self.doc.as_string(self.at)
+
+  /// Whether it is a string equal to `text`, without making a string.
+  pub fn string_is(self, text: String) -> Bool = self.doc.string_is(self.at, text)
+
+  /// The length in bytes of the string it is, without making it; 0 if it
+  /// is not a string.
+  pub fn text_len(self) -> Int = self.doc.text_len(self.at)
+
+  /// It as a `Value`, a tree of it and all it holds; `Null` for none.
+  pub fn to_value(self) -> Value = self.doc.to_value(self.at)
+
+  /// It as JSON text without spaces; `null` for none.
+  pub fn write(self) -> String = self.doc.write(self.at)
+
+  /// As `write`, for people: one item per line, indented by two spaces.
+  pub fn pretty(self) -> String = self.doc.pretty(self.at)
 }
 
 // The string or name at entry `i`, between quotes. One without escapes in

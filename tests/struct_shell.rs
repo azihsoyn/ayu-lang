@@ -7,7 +7,7 @@
 //! must give the same results, and memory must not grow with the rounds.
 mod common;
 use ayu::runtime::{RunOptions, Runner};
-use common::{run_and_measure, wasm, wasm_no_trace};
+use common::{by_selfhost, run_and_measure, wasm, wasm_no_trace};
 
 const SRC: &str = r#"
 struct Acc {
@@ -521,7 +521,7 @@ fn a_field_that_keeps_its_value_is_the_same_in_place() {
         Runner::new(&taken).unwrap(),
     ];
     for name in [
-        "shared", "steps", "leaves", "reads_of", "assigned", "swapped",
+        "shared", "steps", "leaves", "reads_of", "assigned", "swapped", "within",
     ] {
         for n in [0, 1, 2, 3, 5, 40] {
             let got = runners
@@ -574,4 +574,53 @@ pub fn main() with Stdio {
     let line = said.lines().find(|l| l.starts_with("counts:"));
     let line = line.expect(&said);
     assert!(line.ends_with("; 0 references added"), "{line}");
+}
+
+/// The compiler written in Ayu takes the same memory over
+/// (`selfhost/codegen/shells.ayu`).
+#[test]
+fn the_compiler_written_in_ayu_does_the_same() {
+    let programs: [(&str, &str, &[&str]); 3] = [
+        (
+            "shells",
+            SRC,
+            &[
+                "adds", "bumps", "shared", "copies", "swaps", "churn", "trees",
+            ],
+        ),
+        (
+            "shells-assigned",
+            ASSIGNED,
+            &["kept", "again", "parts", "ways", "left", "flat"],
+        ),
+        (
+            "shells-unchanged",
+            UNCHANGED,
+            &[
+                "shared", "steps", "leaves", "reads_of", "assigned", "swapped", "within",
+            ],
+        ),
+    ];
+    for (program, src, names) in programs {
+        let made = by_selfhost(program, src);
+        wasmparser::validate(&made).expect("generated module must validate");
+        let runners = [
+            Runner::new(&wasm(src)).unwrap(),
+            Runner::new(&made).unwrap(),
+        ];
+        for name in names {
+            for n in [0, 1, 2, 3, 5, 40] {
+                let got = runners
+                    .each_ref()
+                    .map(|r| r.call(name, &[n], RunOptions::default()).unwrap().0);
+                assert_eq!(got[0], got[1], "{program}: {name}({n})");
+            }
+            // (`adds` and `bumps` build an array as long as `n`.)
+            if !["adds", "bumps"].contains(name) {
+                let (_, small) = run_and_measure(&made, name, 100);
+                let (_, large) = run_and_measure(&made, name, 20_000);
+                assert_eq!(small, large, "{program}: {name}: memory grew");
+            }
+        }
+    }
 }

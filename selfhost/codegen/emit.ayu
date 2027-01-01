@@ -78,8 +78,8 @@ struct Cx {
   // The locals that may hold the memory of a value taken apart.
   kept: List[Int]
   // The objects that may be built in the memory of a variable that nothing
-  // reads again: the local of each, and the variable (`shells.ayu`).
-  shells: Map[Int, Int]
+  // reads again, by the local of each (`shells.ayu`).
+  shells: Map[Int, Shell]
   // The first of the locals that code here works with: three i32s, then
   // three i64s.
   scratch: Int
@@ -783,6 +783,16 @@ fn put_back(c: wasm.Code, list: Int, tmp: Int) -> wasm.Code {
   rest.local_get(tmp).i32_const(header_bytes).i32_sub().i32_const(1).i32_store(hdr_rc).local_get(tmp)
 }
 
+// Memory of `size` bytes: that of the value taken apart, if nothing else held
+// it, or an object of its own.
+fn memory_for(cx: Cx, c: wasm.Code, size: Int, t: Int) -> wasm.Code = match cx.reuse {
+  Some((token, n)) if n == size => {
+    let fresh = allocate(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t)
+    put(cx, fetch(cx, fresh.else_(), token).i32_const(0), token).end()
+  },
+  _ => allocate(cx, c, size, t),
+}
+
 // The object of `tag` and `xs`. One that is `open` has nothing in its last
 // field yet (`forward.ayu`).
 fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs: List[ir.Expr], open: Bool) -> wasm.Code {
@@ -792,14 +802,14 @@ fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs
   let tys = xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })
   let size = ir.size_of(cx.w.drops.words, made_of, tag, tys)
   let t = cx.locals[tmp]
-  let made = match (cx.shells.get(tmp), cx.reuse) {
-    (Some(x), _) if tag.is_none() => in_shell(cx, c, x, t, xs, size),
-    // The memory of the value taken apart, if nothing else held it.
-    (_, Some((token, n))) if n == size => {
-      let fresh = allocate(cx, fetch(cx, c, token).i32_eqz().if_(wasm.OneValue(wasm.type_i32())), size, t)
-      put(cx, fetch(cx, fresh.else_(), token).i32_const(0), token).end()
-    },
-    _ => allocate(cx, c, size, t),
+  let shell = if tag.is_none() && !open { cx.shells.get(tmp) } else { None }
+  match shell {
+    Some(s) if s.first.is_some() => return rebuilt(cx, c, s.of, s.first.unwrap_or(0), tmp, xs, size),
+    _ => {},
+  }
+  let made = match shell {
+    Some(s) => in_shell(cx, c, s.of, t, xs, size),
+    None => memory_for(cx, c, size, t),
   }
   let head = match tag {
     Some(n) => made.local_tee(t).i32_const(n).i32_store(0),

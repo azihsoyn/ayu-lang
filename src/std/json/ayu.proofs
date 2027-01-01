@@ -1,7 +1,7 @@
 # The checks of std/json that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "0cceecab7483611c"
+hash = "55bf310c76c3697c"
 prelude = [
   "Array.eq",
   "BigInt.abs",
@@ -479,6 +479,7 @@ proved = [
   { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "*" },
   { fn = "std/json:fraction", kind = "overflow", nth = 3, check = "*" },
   { fn = "std/json:fraction", kind = "overflow", nth = 4, check = "*" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 5, check = "*" },
   { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "+" },
@@ -494,12 +495,15 @@ proved = [
   { fn = "std/json:fraction", kind = "overflow", nth = 12, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 13, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 14, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 15, check = "+" },
+  { fn = "std/json:fraction", kind = "overflow", nth = 16, check = "+" },
   { fn = "std/json:fraction", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:fraction", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:fraction", kind = "overflow", nth = 2, check = "-" },
   { fn = "std/json:fraction", kind = "requires", nth = 0, check = "'raw_word' 0 <= index && index + 8 <= len()" },
   { fn = "std/json:fraction", kind = "requires", nth = 1, check = "'raw_word' 0 <= index && index + 8 <= len()" },
   { fn = "std/json:fraction", kind = "requires", nth = 0, check = "0 <= start && start <= point && point < b.len() && 0 <= n" },
+  { fn = "std/json:fraction", kind = "shift", nth = 0, check = "shift_right_unsigned" },
   { fn = "std/json:free_slot", kind = "invariant", nth = 0, check = "0 <= k && k < size && 0 <= probes" },
   { fn = "std/json:free_slot", kind = "overflow", nth = 0, check = "%" },
   { fn = "std/json:free_slot", kind = "overflow", nth = 0, check = "+" },
@@ -733,6 +737,8 @@ proved = [
   { fn = "std/json:numeric_items", kind = "overflow", nth = 7, check = "+" },
   { fn = "std/json:numeric_items", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/json:numeric_items", kind = "overflow", nth = 9, check = "+" },
+  { fn = "std/json:numeric_items", kind = "overflow", nth = 10, check = "+" },
+  { fn = "std/json:numeric_items", kind = "overflow", nth = 11, check = "+" },
   { fn = "std/json:numeric_items", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:numeric_items", kind = "overflow", nth = 1, check = "-" },
   { fn = "std/json:numeric_items", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
@@ -822,6 +828,7 @@ proved = [
   { fn = "std/json:places_skip", kind = "overflow", nth = 12, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 13, check = "+" },
   { fn = "std/json:places_skip", kind = "overflow", nth = 14, check = "+" },
+  { fn = "std/json:places_skip", kind = "overflow", nth = 0, check = "-" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/json:places_value_end", kind = "overflow", nth = 2, check = "+" },

@@ -836,6 +836,32 @@ fn extern_functions_call_the_host_and_check_its_contract() {
     assert!(caps.contains("math.twice  (Ffi"), "{caps}");
 }
 
+/// Declared in a package, it is the same import: the package is no part of
+/// the name.
+#[test]
+fn an_extern_function_of_a_package_has_the_name_it_is_written_with() {
+    let dir = std::env::temp_dir().join(format!("ayu-extern-pkg-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("ui")).unwrap();
+    std::fs::write(
+        dir.join("ui/ui.ayu"),
+        "extern \"ui\" fn arg(i: Int) -> Int\npub fn first() -> Int with Ffi = arg(0)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        "import \"ui\"\n\npub fn main() with Stdio, Ffi {\n  print(ui.first())\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("caps")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+    assert!(said.contains("ui.arg  (Ffi"), "{said}");
+}
+
 #[test]
 fn extern_functions_take_scalars_and_have_no_body() {
     let e = compile_err(

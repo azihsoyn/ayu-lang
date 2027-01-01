@@ -2696,13 +2696,17 @@ Rules:
       and holds every chunk to it, so it never mixes two versions of a file.
     - **How the host does it.** Beneath them are builtins only the prelude may call
       (`'fs_chunk' is the prelude's: the host opens and closes the file; call
-      fold_chunks, ...`): `fs_stat` (the size and version), `fs_chunk` and `fs_range`
-      (one piece: open, check the version, read, close, in one call), `fs_take_bytes`,
+      fold_chunks, ...`): `fs_stat` (the size and version), `fs_range` (one piece: open,
+      check the version, read, close, in one call), `fs_chunk_into` (a chunk of a fold,
+      read into the chunk's own bytes, with no copy between: the host keeps the file
+      open from a fold's first chunk to its last, checks for each chunk that the path
+      is still that version, and closes it at the last chunk, a `Stop`, an error and
+      the end of the task), `fs_chunk` and `fs_take_bytes`,
       and `fs_create`, `fs_append` and `fs_commit` (the new file, by a handle the host
       keeps for the task that made it). The loop that calls `f` is the prelude's, in
-      Ayu, so the host never calls into the program. So no file is open between two
-      calls: a `Stop`, an error, a trap in `f` or a cancellation leaves nothing open,
-      whenever it comes. The new file of a write is removed by the call that fails, and
+      Ayu, so the host never calls into the program, and the program holds no file: a
+      `Stop`, an error, a trap in `f` or a cancellation leaves nothing open, whenever
+      it comes (the host closes what it kept for the task). The new file of a write is removed by the call that fails, and
       by the host when the task that made it ends (a trap included), or on a second
       signal.
     - **Cancellation and deadlines** are checked between chunks: in a cancelled task, or
@@ -2899,7 +2903,7 @@ accept arg_count assert assert_eq cancelled chan close conn_mark conn_peer conn_
 crc32_update crypto_take db_begin db_close db_commit db_exec db_open db_query db_rollback db_take
 dom_attr dom_close dom_commit dom_emit dom_give dom_on dom_open dom_park dom_take dom_text
 dom_unpark dom_value ecdsa_p256_verify_sha256 env_arg env_list env_lookup env_take eprint error
-failed file_exists fs_append fs_chunk fs_commit fs_create fs_list fs_local_zone fs_range
+failed file_exists fs_append fs_chunk fs_chunk_into fs_commit fs_create fs_list fs_local_zone fs_range
 fs_read fs_stat fs_take fs_take_bytes fs_write hash_seed http_begin http_chunk http_close
 http_finish http_open http_range http_send http_take http_write is_open json_value_end listen listen_on
 log_level log_write monotonic_ns now_ns port print process_run process_take random_bits

@@ -9,10 +9,10 @@
 
 use super::Data;
 use super::cancel::Interrupt;
-use super::memory::{link_take, read_object, string_arg, write_bytes};
-use super::record::{blocking_leaving_call, host_call, leaving_call, left, value};
+use super::memory::{bytes_place, link_take, memory_ptr, read_object, string_arg, write_bytes};
+use super::record::{blocking_call, blocking_leaving_call, host_call, leaving_call, left, value};
 use crate::dirs::{Access, Resolved};
-use crate::replay::{Arg, Asked};
+use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
 use std::collections::HashMap;
@@ -226,10 +226,13 @@ fn list_dir(path: &str, dir: &std::path::Path) -> Result<Vec<u8>, String> {
 // ------------------------------------------------------------ files in pieces
 //
 // Beneath the prelude's `file_size`, `fold_chunks`, `read_range` and
-// `write_chunks` (SPEC §6.1). A read opens the file, checks that it is the
-// version the program has, reads one piece and closes it, all in one call,
-// so no file is ever left open between calls: not by a `Stop`, a trap or a
-// cancellation. A write goes to a new file beside the target, which only
+// `write_chunks` (SPEC §6.1). A `read_range` opens the file, checks that it
+// is the version the program has, reads and closes it, all in one call. A
+// fold's file stays open from its first chunk to its last ([`Reading`]:
+// opening it for each chunk cost as much as reading it), and the host
+// closes it: at the last chunk, a `Stop`, an error, and the end of its
+// task, so a trap or a cancellation leaves none open, and the program never
+// holds a file. A write goes to a new file beside the target, which only
 // the last call renames into place; the host removes it on an error, a
 // cancellation, or the end of the task that made it (a trap too).
 
@@ -338,6 +341,108 @@ fn read_piece(
     file.read_exact(&mut bytes)
         .map_err(|e| format!("{path}: {e}"))?;
     Ok(bytes)
+}
+
+/// A place in a program's memory, given to the thread that reads into it.
+struct Place(*mut u8);
+
+// SAFETY: the bytes at it are used by that thread alone, while the task
+// that gave it waits for the read.
+unsafe impl Send for Place {}
+
+/// The file a fold is reading, open from its first chunk to its last, so
+/// that a chunk does not open it again (which cost as much as reading it).
+/// It is its task's: closed at the fold's last chunk, at its `Stop` (the
+/// prelude says so), at an error, and with the task, so a trap or a
+/// cancellation leaves none open, as with a file being written.
+#[derive(Debug)]
+pub(super) struct Reading {
+    /// The path as the program gave it.
+    path: String,
+    version: String,
+    file: std::fs::File,
+}
+
+/// Reads a chunk of the file at `path` into `into`, if it is still the
+/// version `version`: the bytes from `from`, as many as `into` holds, the
+/// file has from there, and a chunk has at most. How many were read. As
+/// [`read_piece`], without a buffer of the host's between, and the file
+/// stays open in `reading` until the chunk that ends it. A `from` below 0
+/// reads nothing and closes it: the fold stopped.
+fn read_into(
+    path: &str,
+    from: i64,
+    version: &str,
+    into: &mut [u8],
+    interrupt: &Interrupt,
+    fs: Option<&Resolved>,
+    reading: &Mutex<Option<Reading>>,
+) -> Result<usize, String> {
+    if let Some(why) = interrupt.why() {
+        // The file is closed, as at any error.
+        if let Ok(mut r) = reading.lock() {
+            *r = None;
+        }
+        return Err(why);
+    }
+    read_kept(path, from, version, into, fs, reading)
+}
+
+/// [`read_into`], for a task that goes on.
+fn read_kept(
+    path: &str,
+    from: i64,
+    version: &str,
+    into: &mut [u8],
+    fs: Option<&Resolved>,
+    reading: &Mutex<Option<Reading>>,
+) -> Result<usize, String> {
+    // Taken out: whatever goes wrong below, the file is closed.
+    let kept = reading.lock().ok().and_then(|mut r| r.take());
+    if from < 0 {
+        return Ok(0);
+    }
+    let from = from as u64;
+    let target = allowed(fs, path, Access::Read)?;
+    let (mut file, meta) = match kept {
+        // The open file is the version's (it was when it was opened, and a
+        // version names its device and inode). What is asked again for each
+        // chunk is the path: another file renamed onto it is another
+        // version, which the open file itself would never show.
+        Some(r) if r.path == path && r.version == version => {
+            let meta = target.metadata().map_err(|e| format!("{path}: {e}"))?;
+            (r.file, meta)
+        }
+        _ => {
+            let file = target
+                .open(OpenOptions::new().read(true))
+                .map_err(|e| format!("{path}: {e}"))?;
+            let meta = file.metadata().map_err(|e| format!("{path}: {e}"))?;
+            (file, meta)
+        }
+    };
+    if stamp(&meta) != version {
+        return Err(format!(
+            "{path}: the file changed: it is no longer the version it was when its size was read"
+        ));
+    }
+    let n = (into.len() as u64)
+        .min(chunk_size())
+        .min(meta.len().saturating_sub(from)) as usize;
+    file.seek(std::io::SeekFrom::Start(from))
+        .map_err(|e| format!("{path}: {e}"))?;
+    file.read_exact(&mut into[..n])
+        .map_err(|e| format!("{path}: {e}"))?;
+    if from + (n as u64) < meta.len()
+        && let Ok(mut r) = reading.lock()
+    {
+        *r = Some(Reading {
+            path: path.to_string(),
+            version: version.to_string(),
+            file,
+        });
+    }
+    Ok(n)
 }
 
 /// A file being written by `write_chunks`: the new file beside the target,
@@ -563,6 +668,97 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
             "ayu:fs",
+            "chunk_into",
+            |mut caller: Caller<'_, T>,
+             path: i32,
+             from: i64,
+             version: i32,
+             into: i32|
+             -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                let version = string_arg(&mut caller, version);
+                let interrupt = Interrupt::of(&mut caller);
+                let fs = super::fs_for(&mut caller);
+                let memory = caller.get_export("memory");
+                let Some((at, room)) = bytes_place(&mut caller, memory.clone(), into) else {
+                    return Err(wasmtime::Error::msg(
+                        "fs.chunk_into: a buffer out of bounds",
+                    ));
+                };
+                let len = room as i64;
+                let reading = caller.data_mut().host().reading.clone();
+                if from < 0 {
+                    // The fold stopped: its file is closed.
+                    if let Ok(mut r) = reading.lock() {
+                        *r = None;
+                    }
+                    return Ok(0);
+                }
+                // A run that records or replays keeps the bytes with the
+                // call, so it reads them as `chunk` does and copies them.
+                if caller.data_mut().host().replay.is_some() {
+                    let o = blocking_call(
+                        &mut caller,
+                        "fs.chunk",
+                        (path, version, interrupt, fs),
+                        |(path, ..)| Asked::new(&[Arg::Text(path), Arg::Int(from), Arg::Int(len)]),
+                        move |(path, version, interrupt, fs)| {
+                            left(read_piece(
+                                path,
+                                from,
+                                len,
+                                version,
+                                Piece::Chunk,
+                                interrupt,
+                                fs.as_deref(),
+                            ))
+                        },
+                    )?;
+                    if o.ret < 0 {
+                        caller.data_mut().host().pending = o.bytes;
+                    } else {
+                        let n = (o.ret as usize).min(room);
+                        write_bytes(&mut caller, memory, at, &o.bytes[..n])?;
+                    }
+                    return Ok(o.ret);
+                }
+                // Otherwise the file is read into the program's memory where
+                // the buffer is. The task waits in this call and holds the
+                // buffer alone, and a memory other tasks may grow (a shared
+                // one) never moves, so the place stays the buffer's.
+                let place = Place(memory_ptr(&mut caller, memory, at, room)?);
+                let o = T::blocking(&mut caller, move || {
+                    let place = place;
+                    // SAFETY: `room` bytes at `place` are inside the memory
+                    // (checked by `memory_ptr`), and nothing else reads or
+                    // writes them while the task waits here.
+                    let into = unsafe { std::slice::from_raw_parts_mut(place.0, room) };
+                    match read_into(
+                        &path,
+                        from,
+                        &version,
+                        into,
+                        &interrupt,
+                        fs.as_deref(),
+                        &reading,
+                    ) {
+                        Ok(n) => Outcome {
+                            ret: n as i64,
+                            ..Outcome::default()
+                        },
+                        Err(e) => left(Err(e)),
+                    }
+                })?;
+                if o.ret < 0 {
+                    caller.data_mut().host().pending = o.bytes;
+                }
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
             "take_bytes",
             |mut caller: Caller<'_, T>, buf: i32, n: i32| -> wasmtime::Result<()> {
                 let bytes = std::mem::take(&mut caller.data_mut().host().pending);
@@ -638,4 +834,148 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
 fn local_zone() -> Option<String> {
     let target = std::fs::read_link("/etc/localtime").ok()?;
     target.to_str().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file of `text` in a directory of this test's, its path and its
+    /// version.
+    fn file(name: &str, text: &str) -> (PathBuf, String, String) {
+        let dir = std::env::temp_dir().join(format!("ayu-fs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.txt");
+        std::fs::write(&path, text).unwrap();
+        let version = stamp(&std::fs::metadata(&path).unwrap());
+        (dir, path.to_str().unwrap().to_string(), version)
+    }
+
+    fn open(reading: &Mutex<Option<Reading>>) -> bool {
+        reading.lock().unwrap().is_some()
+    }
+
+    #[test]
+    fn the_file_is_open_between_chunks_and_closed_by_the_last() {
+        let (dir, path, version) = file("last", "0123456789");
+        let reading = Mutex::new(None);
+        let mut chunk = [0u8; 4];
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(&chunk, b"0123");
+        assert!(open(&reading));
+        assert_eq!(
+            read_kept(&path, 4, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(&chunk, b"4567");
+        assert!(open(&reading));
+        // The last one: fewer bytes than there is room for, and the file is
+        // closed with nobody saying so.
+        assert_eq!(
+            read_kept(&path, 8, &version, &mut chunk, None, &reading),
+            Ok(2)
+        );
+        assert_eq!(&chunk[..2], b"89");
+        assert!(!open(&reading));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_fold_that_stops_closes_its_file() {
+        let (dir, path, version) = file("stop", "0123456789");
+        let reading = Mutex::new(None);
+        let mut chunk = [0u8; 4];
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert!(open(&reading));
+        assert_eq!(
+            read_kept(&path, -1, &version, &mut [], None, &reading),
+            Ok(0)
+        );
+        assert!(!open(&reading));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The failure of a reader that keeps a file open: another file is
+    /// renamed onto the path (how an editor or a deploy saves), and the
+    /// reader goes on with the old one, giving a mix that was never a file.
+    #[test]
+    fn a_file_replaced_under_the_fold_is_an_error_not_the_old_file() {
+        let (dir, path, version) = file("replaced", "0123456789");
+        let reading = Mutex::new(None);
+        let mut chunk = [0u8; 4];
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        let new = dir.join("new.txt");
+        std::fs::write(&new, "abcdefghij").unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        // The open file is still the old one, whose own time and size did
+        // not change: it is the path that is asked.
+        let err = read_kept(&path, 4, &version, &mut chunk, None, &reading).unwrap_err();
+        assert!(err.contains("the file changed"), "{err}");
+        assert!(!open(&reading));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_written_in_place_under_the_fold_is_an_error() {
+        let (dir, path, version) = file("written", "0123456789");
+        let reading = Mutex::new(None);
+        let mut chunk = [0u8; 4];
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        {
+            use std::io::Write;
+            let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+            f.write_all(b"more").unwrap();
+        }
+        let err = read_kept(&path, 4, &version, &mut chunk, None, &reading).unwrap_err();
+        assert!(err.contains("the file changed"), "{err}");
+        assert!(!open(&reading));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two folds of one task, one inside the other (the inner in the
+    /// outer's function): each chunk is its own file's, at its own place.
+    #[test]
+    fn a_fold_inside_another_reads_its_own_file() {
+        let (dir, path, version) = file("inner", "0123456789");
+        let other = dir.join("other.txt");
+        std::fs::write(&other, "abcdefghij").unwrap();
+        let other_version = stamp(&std::fs::metadata(&other).unwrap());
+        let other = other.to_str().unwrap().to_string();
+        let reading = Mutex::new(None);
+        let mut chunk = [0u8; 4];
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(
+            read_kept(&other, 0, &other_version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(&chunk, b"abcd");
+        assert_eq!(
+            read_kept(&path, 4, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(&chunk, b"4567");
+        // The same file from two places.
+        assert_eq!(
+            read_kept(&path, 0, &version, &mut chunk, None, &reading),
+            Ok(4)
+        );
+        assert_eq!(&chunk, b"0123");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

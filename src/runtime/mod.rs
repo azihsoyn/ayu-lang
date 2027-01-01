@@ -220,6 +220,9 @@ pub struct Host {
     /// The string the last `Env` or `Fs` call left for `take` (see
     /// `Builtin::takes`).
     pending: Vec<u8>,
+    /// The file a fold of this task is reading, open between its chunks
+    /// (see `fs::Reading`).
+    reading: Arc<std::sync::Mutex<Option<fs::Reading>>>,
     /// What a recording names each HTTP body this task reads or sends in
     /// pieces by: the request that opened it, by its handle.
     http_bodies: std::collections::HashMap<i64, String>,

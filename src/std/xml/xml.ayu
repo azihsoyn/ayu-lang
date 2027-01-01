@@ -290,7 +290,7 @@ impl Element {
     var attrs = self.attrs
     var i = 0
     while i < attrs.len() {
-      let a = attrs.at(i)
+      let a = attrs[i]
       if a.name.local == local && a.name.space == "" {
         return Element { name: self.name, prefix: self.prefix, attrs: attrs.set(i, Attr { name: a.name, prefix: "", value: value }), children: self.children }
       }
@@ -689,8 +689,8 @@ fn passes(t: Test, e: Element) -> Bool = match t {
 }
 
 fn kept(rs: Array[Reached], p: Pred) -> Array[Reached] = match p {
-  Nth(n) => if n <= rs.len() { [rs.at(n - 1)] } else { [] }
-  FromLast(n) => if n < rs.len() { [rs.at(rs.len() - 1 - n)] } else { [] }
+  Nth(n) => if n <= rs.len() { [rs[n - 1]] } else { [] }
+  FromLast(n) => if n < rs.len() { [rs[rs.len() - 1 - n]] } else { [] }
   _ => rs.filter(fn(r: Reached) -> Bool { holds(r.e, p) })
 }
 
@@ -1999,6 +1999,6 @@ fn listed(items: Array[String]) -> String {
     return items.join("")
   }
   let first = items.slice(0, n - 1).to_array().join(", ")
-  let last = items.at(n - 1)
+  let last = items[n - 1]
   "${first} or ${last}"
 }

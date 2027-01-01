@@ -121,7 +121,7 @@ fn ask(mode: String, cmd: Command) -> Result[Bytes, String] with Process {
 // The index of the first 0 byte at or after `from`, or the length.
 fn zero_after(b: Bytes, from: Int) -> Int {
   var i = from
-  while i < b.len() && b.at(i) != 0 { i += 1 }
+  while i < b.len() && b[i] != 0 { i += 1 }
   i
 }
 

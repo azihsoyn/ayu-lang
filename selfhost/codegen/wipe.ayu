@@ -13,7 +13,7 @@ const not_wipe_mark: Int = -2
 // Whether `t` is the prelude's `Secret`. In a program with one of its own the
 // prelude's has another name.
 fn is_secret(g: typeck.Globals, t: typeck.Ty) -> Bool = match t {
-  typeck.TyAdt(a, _) => match g.adts.at(a).name {
+  typeck.TyAdt(a, _) => match g.adts[a].name {
     "prelude:Secret" => true,
     "Secret" => !g.adts.any(fn(d: typeck.AdtDef) -> Bool { d.name == "prelude:Secret" }),
     _ => false,

@@ -11,7 +11,7 @@ pub fn main() with Stdio {
   let ts = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
   let ys = [1.02, 2.49, 2.98, 2.53, 0.99, -1.51]
   match fit(ts, ys) {
-    Ok(c) => print("y = ${c.at(0)} + ${c.at(1)} t + ${c.at(2)} t²")
+    Ok(c) => print("y = ${c[0]} + ${c[1]} t + ${c[2]} t²")
     Err(e) => print("${e}")
   }
 }
@@ -131,7 +131,7 @@ test "least squares fits what was measured, and is exact on what fits" {
     let row = [1.0, t, t * t]
     g = g.add_outer(row, row)
     for j in 0..3 {
-      h = h.set(j, h.at(j) + row.at(j) * y)
+      h[j] += row[j] * y
     }
   }
   let normal = match matrix.cholesky(g) {

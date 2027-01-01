@@ -493,7 +493,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
   let b = name.to_bytes()
   var i = 0
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     if c < 32 || c == 127 {
       return Some("has a control character")
     }
@@ -512,7 +512,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
   let count = if folder { parts.len() - 1 } else { parts.len() }
   var j = 0
   while j < count {
-    let part = parts.at(j)
+    let part = parts[j]
     if part.len() == 0 {
       return Some("has an empty part")
     }
@@ -548,7 +548,7 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
     var path = ""
     var j = 0
     while j < parts.len() - 1 {
-      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      path = if j == 0 { parts[0] } else { path + "/" + parts[j] }
       if files.contains(path) {
         return Some("entry ${k} is in a folder that is a file")
       }
@@ -562,10 +562,10 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
 // A folder's name without its last `/`.
 fn folder_name(name: String) -> String {
   let parts = name.split("/")
-  var out = parts.at(0)
+  var out = parts[0]
   var j = 1
   while j < parts.len() - 1 {
-    out = out + "/" + parts.at(j)
+    out = out + "/" + parts[j]
     j += 1
   }
   out
@@ -575,7 +575,7 @@ fn folder_name(name: String) -> String {
 // are -1 (no archive is so large).
 fn u16(d: Bytes, at: Int) -> Int where 0 <= result && result <= 65535
   requires 0 <= at && at <= d.len() - 2
-  = d.at(at) + d.at(at + 1) * 256
+  = d[at] + d[at + 1] * 256
 
 fn u32(d: Bytes, at: Int) -> Int where 0 <= result && result <= 4294967295
   requires 0 <= at && at <= d.len() - 4
@@ -732,7 +732,7 @@ impl Writer {
     var path = ""
     var j = 0
     while j < parts.len() - 1 {
-      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      path = if j == 0 { parts[0] } else { path + "/" + parts[j] }
       if self.files.contains(path) {
         return Err(Refused("entry ${k} is in a folder that is a file"))
       }

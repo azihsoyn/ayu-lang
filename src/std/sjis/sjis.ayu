@@ -99,7 +99,7 @@ fn encoded(s: String, replacing: Map[String, String]) -> Result[Bytes, Error] {
   while i < n
     invariant 0 <= i && i <= n && n == text.len() && 1 <= line && line <= i + 1 && 1 <= column && column <= i + 1
   {
-    let b = text.at(i)
+    let b = text[i]
     let (c, w) = if b < 128 { (b, 1) } else { utf8_at(text, i) }
     i += w
     if c < 129 {
@@ -146,7 +146,7 @@ pub fn decode(b: Bytes) -> Result[String, Error] {
   var out = Bytes.new()
   var i = 0
   while i < n {
-    let lead = b.at(i)
+    let lead = b[i]
     if lead < 128 {
       out = out.push(lead)
       i += 1
@@ -161,7 +161,7 @@ pub fn decode(b: Bytes) -> Result[String, Error] {
       if i + 1 >= n {
         return Err(Undecodable(i))
       }
-      let trail = b.at(i + 1)
+      let trail = b[i + 1]
       if trail < 64 || trail == 127 || trail > 252 {
         return Err(Undecodable(i))
       }
@@ -224,7 +224,7 @@ fn hex_at(table: Bytes, i: Int) -> Int where 0 <= result && result <= 65535 {
   while k < stop
     invariant 4 * i <= k && k <= stop && stop == 4 * i + 4 && stop <= table.len() && 0 <= n && n <= 65535
   {
-    let d = table.at(k)
+    let d = table[k]
     let digit = if d >= 48 && d <= 57 { d - 48 } else if d >= 97 && d <= 102 { d - 87 } else { 0 }
     n = n.bit_and(4095) * 16 + digit
     k += 1
@@ -239,7 +239,7 @@ fn utf8_at(b: Bytes, i: Int) -> (Int, Int)
   requires 0 <= i && i < b.len()
   ensures 0 <= result.0 && result.0 < 16777216 && 1 <= result.1 && result.1 <= b.len() - i
 {
-  let first = b.at(i)
+  let first = b[i]
   let w = if first < 192 { 1 } else if first < 224 { 2 } else if first < 240 { 3 } else if first < 248 { 4 } else { 1 }
   if w == 1 || i > b.len() - w {
     return (65533, 1)
@@ -249,7 +249,7 @@ fn utf8_at(b: Bytes, i: Int) -> (Int, Int)
   while k < i + w
     invariant i + 1 <= k && k <= i + w && i + w <= b.len() && 0 <= c && c < 64.shift_left(6 * (k - i - 1)) && 2 <= w && w <= 4
   {
-    let next = b.at(k)
+    let next = b[k]
     if next < 128 || next >= 192 {
       return (65533, 1)
     }

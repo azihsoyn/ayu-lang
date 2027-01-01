@@ -30,7 +30,7 @@ fn certificate() -> String =
 // tbsCertificate.subjectPublicKeyInfo (RFC 5280).
 fn rsa_key(cert: der.Value) -> Option[(der.Value, der.Value)] {
   let tbs = match cert {
-    der.Sequence(parts) => parts.at(0)
+    der.Sequence(parts) => parts[0]
     _ => return None
   }
   let fields = match tbs {
@@ -38,16 +38,16 @@ fn rsa_key(cert: der.Value) -> Option[(der.Value, der.Value)] {
     _ => return None
   }
   // version [0], serial, signature, issuer, validity, subject, then the key.
-  let first = match fields.at(0) {
+  let first = match fields[0] {
     der.Tagged(_, _) => 1
     _ => 0
   }
-  let (algorithm, key) = match fields.at(first + 5) {
-    der.Sequence(spki) => (spki.at(0), spki.at(1))
+  let (algorithm, key) = match fields[first + 5] {
+    der.Sequence(spki) => (spki[0], spki[1])
     _ => return None
   }
   match algorithm {
-    der.Sequence(a) => if a.at(0) != der.Oid("1.2.840.113549.1.1.1") { return None }
+    der.Sequence(a) => if a[0] != der.Oid("1.2.840.113549.1.1.1") { return None }
     _ => return None
   }
   let bits = match key {
@@ -55,7 +55,7 @@ fn rsa_key(cert: der.Value) -> Option[(der.Value, der.Value)] {
     _ => return None
   }
   match der.read(bits) {
-    Ok(der.Sequence(ne)) => if ne.len() == 2 { Some((ne.at(0), ne.at(1))) } else { None }
+    Ok(der.Sequence(ne)) => if ne.len() == 2 { Some((ne[0], ne[1])) } else { None }
     _ => None
   }
 }
@@ -63,7 +63,7 @@ fn rsa_key(cert: der.Value) -> Option[(der.Value, der.Value)] {
 pub fn main() with Stdio {
   match der.pem(certificate()) {
     Ok(blocks) => {
-      let block = blocks.at(0)
+      let block = blocks[0]
       match der.read(block.bytes) {
         Ok(cert) => match rsa_key(cert) {
           Some((der.Integer(n), e)) => print("${block.label}: an RSA key of ${(n.len() - 1) * 8} bits, exponent ${der.small(e)}")
@@ -85,12 +85,12 @@ fn read_hex(text: String) -> String = match der.read(hash.from_hex(text).unwrap_
 test "a certificate reads, and writes back to the same bytes" {
   let blocks = der.pem(certificate()).unwrap_or([])
   assert_eq(blocks.len(), 1)
-  assert_eq(blocks.at(0).label, "CERTIFICATE")
-  let cert = der.read(blocks.at(0).bytes)
+  assert_eq(blocks[0].label, "CERTIFICATE")
+  let cert = der.read(blocks[0].bytes)
   assert(cert.is_ok())
   match cert {
     Ok(c) => {
-      assert_eq(der.write(c), blocks.at(0).bytes)
+      assert_eq(der.write(c), blocks[0].bytes)
       match rsa_key(c) {
         Some((der.Integer(n), e)) => {
           assert_eq(n.len(), 257)
@@ -162,8 +162,8 @@ test "PEM blocks, with text between them" {
   match der.pem(text) {
     Ok(blocks) => {
       assert_eq(blocks.len(), 2)
-      assert(blocks.at(0) == der.Block { label: "THING", bytes: Bytes.new().push(1).push(2).push(3) })
-      assert_eq(blocks.at(1).label, "OTHER")
+      assert(blocks[0] == der.Block { label: "THING", bytes: Bytes.new().push(1).push(2).push(3) })
+      assert_eq(blocks[1].label, "OTHER")
     }
     Err(_) => assert(false)
   }

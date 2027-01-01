@@ -60,7 +60,7 @@ fn prove(w: Walk, e: ir.Expr, overflow: Bool, zero: Bool, unsigned: Bool) -> Wal
   }
   let bits = (if overflow { 1 } else { 0 }) + (if zero { 2 } else { 0 }) + (if unsigned { 4 } else { 0 })
   let f = w.found
-  let now = f.proved.at(e.id).bit_and(bits)
+  let now = f.proved[e.id].bit_and(bits)
   finding(w, Found { proved: f.proved.set(e.id, now), returned: f.returned, calls: f.calls, passed: f.passed, arms: f.arms })
 }
 
@@ -261,7 +261,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
     // every local written anywhere in `e` forgotten. That holds whatever ran
     // before it, and however often, and so does what follows.
     _ => {
-      let start = if k.writes.at(e.id) { forgotten(st, written(e)) } else { st }
+      let start = if k.writes[e.id] { forgotten(st, written(e)) } else { st }
       (ir.over(e, w, fn(now: Walk, x: ir.Expr) -> Walk { follow(k, now, start, x).0 }), start, top())
     },
   }
@@ -269,7 +269,7 @@ fn follow(k: Known, before: Walk, st: State, e: ir.Expr) -> (Walk, State, Iv) {
 
 fn ignored(x: (Walk, State, Iv)) -> (Walk, State, Iv) = (x.0, x.1, top())
 
-fn no_writes(k: Known, xs: List[ir.Expr]) -> Bool = xs.all(fn(x: ir.Expr) -> Bool { !k.writes.at(x.id) })
+fn no_writes(k: Known, xs: List[ir.Expr]) -> Bool = xs.all(fn(x: ir.Expr) -> Bool { !k.writes[x.id] })
 
 // `xs` in order, and the interval of each.
 fn follow_all(k: Known, w: Walk, st: State, xs: List[ir.Expr]) -> (Walk, State, List[Iv]) {
@@ -343,10 +343,10 @@ fn follow_op(w: Walk, st: State, e: ir.Expr, name: String, given: List[Iv]) -> (
 
 // The interval of what the call `e` of `g` gives.
 fn returned_by(k: Known, e: ir.Expr, g: Int, given: List[Iv]) -> Iv {
-  let v = k.returns.at(g)
+  let v = k.returns[g]
   if sized(e.ty) {
     let n = length_in(v)
-    match k.fills.at(g).and_then(fn(i: Int) -> Option[Iv] { given.get(i) }) {
+    match k.fills[g].and_then(fn(i: Int) -> Option[Iv] { given.get(i) }) {
       Some(filled) => meet(not_below_zero(filled), n).unwrap_or(n),
       None => n,
     }
@@ -369,7 +369,7 @@ fn follow_match(k: Known, before: Walk, from: State, scrut: ir.Expr, arms: List[
   let matched = match scrut.kind {
     ir.ELocal(l) if scrut.ty == typeck.TyInt && tracked(k, l) && arms.all(fn(a: ir.Arm) -> Bool {
       match a.guard {
-        Some(g) => !k.writes.at(g.id) || !written(g).contains(l),
+        Some(g) => !k.writes[g.id] || !written(g).contains(l),
         None => true,
       }
     }) => Some(l),
@@ -469,7 +469,7 @@ fn follow_fn(f: ir.Fn, body: Body, returns: Array[Iv], fills: Array[Option[Int]]
   let k = Known { returns: returns, fills: fills, hidden: body.hidden, writes: body.writes, counts: body.counts }
   var st = knows_nothing()
   for (l, v) in given.enumerate() {
-    if (f.locals.at(l) == typeck.TyInt || sized(f.locals.at(l))) && tracked(k, l) {
+    if (f.locals[l] == typeck.TyInt || sized(f.locals[l])) && tracked(k, l) {
       st = with_known(st, l, v)
     }
   }

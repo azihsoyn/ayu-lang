@@ -185,11 +185,11 @@ pub fn read_metrics(body: String) -> Result[Run, String] {
 // `benches` with the value of `metric` for the bench `name`.
 fn measured(benches: Array[Bench], name: String, metric: String, v: Float) -> Array[Bench] {
   var i = 0
-  while i < benches.len() && benches.at(i).name != name {
+  while i < benches.len() && benches[i].name != name {
     i += 1
   }
   let b = if i < benches.len() {
-    benches.at(i)
+    benches[i]
   } else {
     Bench { name: name, ns: 0.0, instructions: None, objects: 0.0, bytes: 0.0, spread: 0.0 }
   }
@@ -289,7 +289,7 @@ fn with_spans(runs: Array[Run], run: Run) -> Array[Run] {
   if run.kind == Benches {
     var i = runs.len() - 1
     while i >= 0 {
-      let r = runs.at(i)
+      let r = runs[i]
       if r.kind == Benches && r.service == run.service && r.spans.is_empty() {
         return runs.set(i, Run { kind: Benches, service: r.service, title: run.title, at: r.at, spans: run.spans, cases: run.cases, benches: r.benches })
       }
@@ -322,10 +322,10 @@ fn below(all: Array[Span], s: Span, depth: Int) -> Array[(Int, Span)] {
 // How `b` differs from the same bench in the run of the same service before
 // `index`, as a share of that one's time: `None` with none before.
 pub fn change(st: Store, index: Int, b: Bench) -> Option[Float] {
-  let service = st.runs.at(index).service
+  let service = st.runs[index].service
   var i = index - 1
   while i >= 0 {
-    let r = st.runs.at(i)
+    let r = st.runs[i]
     if r.kind == Benches && r.service == service {
       match r.benches.find(fn(p: Bench) -> Bool { p.name == b.name }) {
         Some(p) => return if p.ns > 0.0 { Some((b.ns - p.ns) / p.ns) } else { None }

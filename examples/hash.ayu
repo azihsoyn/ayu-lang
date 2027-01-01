@@ -124,8 +124,8 @@ test "same: not a part of it, and not nothing" {
   assert_eq(code.same(all.push(0)), false)
   assert_eq(code.same(all.concat(all)), false)
   // One bit of the last byte.
-  assert_eq(code.same(all.set(31, all.at(31).bit_xor(1))), false)
-  assert_eq(code.same(all.set(0, all.at(0).bit_xor(128))), false)
+  assert_eq(code.same(all.set(31, all[31].bit_xor(1))), false)
+  assert_eq(code.same(all.set(0, all[0].bit_xor(128))), false)
   assert_eq(hash.same(Bytes.new(), Bytes.new()), true)
   assert_eq(hash.same(Bytes.new(), filled(1, 0)), false)
   assert_eq(hash.same(filled(1, 0), Bytes.new()), false)

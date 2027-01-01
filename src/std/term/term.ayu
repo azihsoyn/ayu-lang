@@ -225,15 +225,15 @@ impl Screen {
         if w == 0 {
           // A character that combines joins the one before it.
           if code >= 32 && code != 127 && last >= 0 {
-            cells = cells.set(last, cells.at(last) + shown)
+            cells[last] += shown
           }
         } else if x + w <= r.w {
           let at = (r.y + y) * self.cols + r.x + x
-          cells = cells.set(at, shown)
-          styles = styles.set(at, style)
+          cells[at] = shown
+          styles[at] = style
           if w == 2 {
-            cells = cells.set(at + 1, "")
-            styles = styles.set(at + 1, style)
+            cells[at + 1] = ""
+            styles[at + 1] = style
           }
           last = at
           x += w
@@ -262,8 +262,8 @@ impl Screen {
         invariant r.x <= x
         invariant cells.len() == self.cells.len() && styles.len() == self.styles.len()
       {
-        cells = cells.set(y * self.cols + x, c)
-        styles = styles.set(y * self.cols + x, style)
+        cells[y * self.cols + x] = c
+        styles[y * self.cols + x] = style
         x += 1
       }
       y += 1
@@ -277,7 +277,7 @@ impl Screen {
     for y in 0..self.rows {
       var line = ""
       for x in 0..self.cols {
-        line += self.cells.at(y * self.cols + x)
+        line += self.cells[y * self.cols + x]
       }
       out = out.push(line)
     }
@@ -289,7 +289,7 @@ impl Screen {
     if x < 0 || y < 0 || x >= self.cols || y >= self.rows {
       None
     } else {
-      Some((self.cells.at(y * self.cols + x), self.styles.at(y * self.cols + x)))
+      Some((self.cells[y * self.cols + x], self.styles[y * self.cols + x]))
     }
 
   // The part of `r` on the screen.
@@ -365,16 +365,16 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
         }
         // A run never starts on the second cell of a wide character.
         var start = x
-        if start > 0 && now.cells.at(y * now.cols + start) == "" { start -= 1 }
+        if start > 0 && now.cells[y * now.cols + start] == "" { start -= 1 }
         out = out + esc + "[${y + 1};${start + 1}H"
         for i in start..end {
           let at = y * now.cols + i
-          let st = now.styles.at(at)
+          let st = now.styles[at]
           if st != current {
             out += sgr(st, depth)
             current = st
           }
-          out += now.cells.at(at)
+          out += now.cells[at]
         }
         x = end
       }
@@ -387,7 +387,7 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
 fn same(before: Option[Screen], now: Screen, at: Int) -> Bool
   requires 0 <= at && at < now.cells.len()
   = match before {
-    Some(b) => at < b.cells.len() && b.cells.at(at) == now.cells.at(at) && b.styles.at(at) == now.styles.at(at)
+    Some(b) => at < b.cells.len() && b.cells[at] == now.cells[at] && b.styles[at] == now.styles[at]
     None => false
   }
 
@@ -613,7 +613,7 @@ fn plain_key(s: String, i: Int) -> (Option[Key], Int)
 
 // The key of `CSI params final`.
 fn csi(params: String, last: Int) -> Option[Key] {
-  let first = match params.split(";").at(0).to_int() {
+  let first = match params.split(";")[0].to_int() {
     Some(v) => v
     None => 1
   }
@@ -662,7 +662,7 @@ fn csi(params: String, last: Int) -> Option[Key] {
 fn modifiers(params: String) -> Int {
   let parts = params.split(";")
   if parts.len() < 2 { return 0 }
-  match parts.at(1).split(":").at(0).to_int() {
+  match parts[1].split(":")[0].to_int() {
     Some(m) => if m > 1 { m - 1 } else { 0 }
     None => 0
   }

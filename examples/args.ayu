@@ -112,7 +112,7 @@ fn command(list: Array[String]) -> String {
     args.Run(Add(a)) => "add ${a.text} ${a.tag}"
     args.Run(List(l)) => "list ${l.limit}"
     args.Run(Version) => "version"
-    args.Help(text) => text.split("\n").at(0)
+    args.Help(text) => text.split("\n")[0]
     args.Wrong(why) => why
   }
 }
@@ -212,5 +212,5 @@ test "options of the program, then its command and the command's" {
   assert_eq(notes_in(["add", "milk", "-q"]), "-q is an option of notes, and comes before the command: notes -q ...")
   // The help before the command has both; after it, the command's own.
   assert_eq(notes_in(["--help"]), "Keeps notes.\n\nUsage: notes [OPTIONS] <COMMAND>\n\nCommands:\n  add      adds a note\n  list     lists the notes\n  version\n\nOptions:\n  -q, --quiet        says less\n      --file <FILE>  the file the notes are in\n  -h, --help         this help\n\nThe options of a command are in notes <COMMAND> --help.")
-  assert_eq(notes_in(["add", "--help"]).split("\n").at(0), "Usage: notes add [OPTIONS] <TEXT>")
+  assert_eq(notes_in(["add", "--help"]).split("\n")[0], "Usage: notes add [OPTIONS] <TEXT>")
 }

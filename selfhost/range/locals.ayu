@@ -140,7 +140,7 @@ fn counted(all: Map[Int, List[Int]], e: ir.Expr) -> Map[Int, List[Int]] = ir.eac
 
 fn bodies_of(p: ir.Program, live: Array[Bool]) -> Array[Body] = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Body {
   let (i, f) = x
-  if live.at(i) {
+  if live[i] {
     Body { hidden: hidden(f), writes: ir.roots(f).fold(Array.filled(f.size, false), fn(all: Array[Bool], e: ir.Expr) -> Array[Bool] { mark_writes(all, e).0 }), counts: ir.roots(f).fold(Map.new(), counted) }
   } else {
     Body { hidden: [], writes: [], counts: Map.new() }

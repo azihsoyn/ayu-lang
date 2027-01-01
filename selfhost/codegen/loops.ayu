@@ -332,7 +332,7 @@ fn rounds_left(cx: Cx, c: wasm.Code, r: Reserve) -> wasm.Code = fetch(cx, expr(c
 
 // Makes the room where every round pushes: once here, and not as it fills.
 fn make_room(cx: Cx, c: wasm.Code, r: Reserve, len: Int) -> wasm.Code {
-  let (t, size) = elements(cx.tys.at(r.array))
+  let (t, size) = elements(cx.tys[r.array])
   let left = rounds_local(cx)
   let asked = fetch(cx, fetch(cx, c, r.at).i64_const(0).i64_ge_s(), r.array).i32_const(0).i32_ne().i32_and().if_(wasm.NoValue)
   let least = rounds_left(cx, asked, r)
@@ -383,7 +383,7 @@ fn while_loop(cx: Cx, c: wasm.Code, e: ir.Expr, cond: ir.Expr, body: ir.Expr) ->
     if_there(cx, now, x.0, fn(y: wasm.Code) -> wasm.Code { fetch(cx, y, x.0).i32_load(arr_len).local_set(x.1) })
   })
   let start = own.fold(read, fn(now: wasm.Code, a: Int) -> wasm.Code {
-    let (t, size) = elements(cx.tys.at(a))
+    let (t, size) = elements(cx.tys[a])
     if_there(cx, now, a, fn(y: wasm.Code) -> wasm.Code { array_own(cx, y, a, t, size) })
   })
   let here = Loops { lens: lens, owned: both(own, around.owned), roomy: around.roomy, inside: around.inside }

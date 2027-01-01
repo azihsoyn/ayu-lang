@@ -63,8 +63,8 @@ pub fn received(numbers: List[Int]) -> List[Int] {
   let all = numbers.to_array()
   var out: Array[Int] = []
   for k in 0..(all.len() - 4) / 4 {
-    if all.at(4 * k) == 0 {
-      out = out.push(all.at(4 * k + 2))
+    if all[4 * k] == 0 {
+      out = out.push(all[4 * k + 2])
     }
   }
   out.to_list()

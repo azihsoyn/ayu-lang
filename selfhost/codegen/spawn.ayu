@@ -109,7 +109,7 @@ fn end_school(cx: Cx, c: wasm.Code, list: Int, t: typeck.Ty) -> wasm.Code {
 
 // The end of a function's own school, before it returns.
 fn end_own_school(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.school_list {
-  Some(_) => match own_school(cx.w, cx.w.p.funcs.at(cx.f), cx.scratch) {
+  Some(_) => match own_school(cx.w, cx.w.p.funcs[cx.f], cx.scratch) {
     Some(own) => end_school(cx, c, own, t),
     None => c,
   },
@@ -128,18 +128,18 @@ fn adopted(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = match cx.school_li
 // With a deadline, the tasks started in the block, and those they start, take
 // the earlier of it and the one the thread had, until the block ends.
 fn school_block(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> wasm.Code {
-  let list = cx.locals.at(tmps.at(0))
-  let body = xs.at(0)
+  let list = cx.locals[tmps[0]]
+  let body = xs[0]
   let timed = if tmps.len() > 1 {
-    let (saved, at) = (cx.locals.at(tmps.at(1)), cx.locals.at(tmps.at(2)))
-    let own = expr(cx, c.global_get(deadline_global).local_set(saved), xs.at(1)).local_set(at).local_get(saved).local_get(at)
+    let (saved, at) = (cx.locals[tmps[1]], cx.locals[tmps[2]])
+    let own = expr(cx, c.global_get(deadline_global).local_set(saved), xs[1]).local_set(at).local_get(saved).local_get(at)
     let earlier = own.local_get(saved).i64_eqz().i32_eqz().local_get(saved).local_get(at).i64_lt_s().i32_and()
     earlier.select_().global_set(deadline_global)
   } else {
     c
   }
   let ended = end_school(cx, expr(in_school(cx, list), timed.i32_const(0).local_set(list), body), list, body.ty)
-  let back = if tmps.len() > 1 { ended.local_get(cx.locals.at(tmps.at(1))).global_set(deadline_global) } else { ended }
+  let back = if tmps.len() > 1 { ended.local_get(cx.locals[tmps[1]]).global_set(deadline_global) } else { ended }
   adopted(cx, back, body.ty)
 }
 
@@ -147,7 +147,7 @@ fn school_block(cx: Cx, c: wasm.Code, tmps: Array[Int], xs: Array[ir.Expr]) -> w
 
 fn spawned(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Code = match (cx.w.crew, cx.school_list) {
   (Some(crew), Some(list)) => {
-    let t = cx.locals.at(tmp)
+    let t = cx.locals[tmp]
     let size = task_args + ir.slot() * xs.len()
     // The task's state, result and links start at zero, and the memory may
     // be a freed object's.
@@ -192,22 +192,22 @@ fn task_node(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   "school" => school_block(cx, c, tmps, xs),
   "send" | "recv" => waited(cx, c, e, name, tmps, xs, false),
   "join" if tmps.len() > 1 => join(cx, c, e, tmps, xs, false),
-  "chan" => new_chan(cx, c, e, tmps, xs.at(0)),
-  "close" => close_chan(cx, c, e, tmps, xs.at(0)),
+  "chan" => new_chan(cx, c, e, tmps, xs[0]),
+  "close" => close_chan(cx, c, e, tmps, xs[0]),
   "each" => each_value(cx, c, tmps, xs),
   "select" => select_arm(cx, c, e, tmps, xs),
   "join" => {
-    let t = cx.locals.at(tmps.at(0))
-    result_of(cx, may_switch(expr(cx, c, xs.at(0)), waits_of(cx)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs.at(0).ty)
+    let t = cx.locals[tmps[0]]
+    result_of(cx, may_switch(expr(cx, c, xs[0]), waits_of(cx)).local_tee(t).call(runtime(cx, "task_wait")), t, e.ty, xs[0].ty)
   },
   "cancel" => {
-    let t = cx.locals.at(tmps.at(0))
-    drop_value(cx, expr(cx, c, xs.at(0)).local_tee(t).call(runtime(cx, "cancel")).local_get(t), xs.at(0).ty)
+    let t = cx.locals[tmps[0]]
+    drop_value(cx, expr(cx, c, xs[0]).local_tee(t).call(runtime(cx, "cancel")).local_get(t), xs[0].ty)
   },
-  "settle" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code { may_switch(x, waits_of(cx)).call(runtime(cx, "task_settle")).i64_extend_i32_u() }),
+  "settle" => looking(cx, c, xs[0], fn(x: wasm.Code) -> wasm.Code { may_switch(x, waits_of(cx)).call(runtime(cx, "task_settle")).i64_extend_i32_u() }),
   // The text of the failed site, or a general one for a site that the table
   // does not have.
-  "failure" => looking(cx, c, xs.at(0), fn(x: wasm.Code) -> wasm.Code {
+  "failure" => looking(cx, c, xs[0], fn(x: wasm.Code) -> wasm.Code {
     let site = cx.scratch + 1
     let found = x.i32_load(task_site).local_tee(site).i32_const(0).local_get(site).i32_const(cx.w.statics.sites).i32_le_u().select_()
     found.i32_const(4).i32_mul().i32_load(cx.w.statics.failures)
@@ -237,13 +237,13 @@ fn result_of(cx: Cx, c: wasm.Code, t: Int, is: typeck.Ty, task: typeck.Ty) -> wa
 // `Ok(...)` of the task's result, or the `Err` if the running task was
 // cancelled first.
 fn join(cx: Cx, c: wasm.Code, e: ir.Expr, tmps: Array[Int], xs: Array[ir.Expr], pair: Bool) -> wasm.Code {
-  let (t, value) = (cx.locals.at(tmps.at(0)), tmps.at(1))
-  let task = xs.at(0)
-  let is = cx.tys.at(value)
+  let (t, value) = (cx.locals[tmps[0]], tmps[1])
+  let task = xs[0]
+  let is = cx.tys[value]
   let stopped = may_switch(expr(cx, c, task), waits_of(cx)).local_tee(t).call(runtime(cx, "task_join")).if_(result_block(cx, e, pair))
-  let err = waited_err(cx, drop_value(cx, stopped.local_get(t), task.ty), e, xs.at(1), pair)
+  let err = waited_err(cx, drop_value(cx, stopped.local_get(t), task.ty), e, xs[1], pair)
   let got = result_of(cx, err.else_(), t, is, task.ty)
-  waited_ok(cx, if has_value(is) { put(cx, got, value) } else { got }, e, value, cx.locals.at(tmps.at(2)), pair).end()
+  waited_ok(cx, if has_value(is) { put(cx, got, value) } else { got }, e, value, cx.locals[tmps[2]], pair).end()
 }
 
 // `ayu.drop[Task](task)`: at the last reference, drops the result of a task
@@ -255,7 +255,7 @@ fn task_drop_function(p: ir.Program, d: Drops, order: Array[Int]) -> (wasm.Code,
   var s = wasm.no_code().local_get(task).i32_eqz().if_(wasm.NoValue).return_().end()
   s = let_go_shared(s, task).local_get(task).i32_atomic_load(task_state).i32_const(1).i32_eq().if_(wasm.NoValue)
   for (case, g) in order.enumerate() {
-    let ret = p.funcs.at(g).ret
+    let ret = p.funcs[g].ret
     if ir.managed(ret) {
       s = s.local_get(task).i32_load(task_case).i32_const(case).i32_eq().if_(wasm.NoValue)
       s = load(d.words, s.local_get(task), ret, task_result).call(drop_number(d, ret)).end()
@@ -279,7 +279,7 @@ fn thread_start(w: Whole, order: Array[Int], waits: Waits) -> (wasm.Code, Array[
   // A failure in the task is caught here, for who waits for it.
   s = s.block(wasm.NoValue).try_table(wasm.NoValue, fail_tag, 0)
   for (case, g) in order.enumerate() {
-    let f = w.p.funcs.at(g)
+    let f = w.p.funcs[g]
     s = s.local_get(task).i32_load(task_case).i32_const(case).i32_eq().if_(wasm.NoValue)
     // The address for the result.
     s = s.local_get(task)
@@ -288,7 +288,7 @@ fn thread_start(w: Whole, order: Array[Int], waits: Waits) -> (wasm.Code, Array[
         s = load(w.drops.words, s.local_get(task), t, task_args + ir.slot() * i)
       }
     }
-    s = store(w.drops.words, s.call(w.at.at(g)), f.ret, task_result).end()
+    s = store(w.drops.words, s.call(w.at[g]), f.ret, task_result).end()
   }
   let ended = fn(x: wasm.Code) -> wasm.Code {
     let woken = wake_at(x.local_get(task).i32_const(-1), waits, task_state)

@@ -101,7 +101,7 @@ pub fn public_key(text: String) -> Result[PublicKey, Error] {
   if blocks.is_empty() {
     return wrong("there is no PEM block")
   }
-  let block = blocks.at(0)
+  let block = blocks[0]
   if block.label == "CERTIFICATE" {
     certificate_key(block.bytes)
   } else if block.label == "PUBLIC KEY" {
@@ -130,7 +130,7 @@ pub fn public_key_jwk(n: String, e: String) -> Result[PublicKey, Error] {
 fn certificate_key(bytes: Bytes) -> Result[PublicKey, Error] {
   let fields = match read_der(bytes, "certificate")? {
     der.Sequence(parts) => if parts.len() == 3 {
-      match parts.at(0) {
+      match parts[0] {
         der.Sequence(f) => f
         _ => return wrong("a certificate whose tbsCertificate is not a SEQUENCE")
       }
@@ -156,7 +156,7 @@ fn spki_key(bytes: Bytes) -> Result[PublicKey, Error] = spki_of(read_der(bytes, 
 // SubjectPublicKeyInfo: SEQUENCE { AlgorithmIdentifier, BIT STRING }.
 fn spki_of(value: der.Value) -> Result[PublicKey, Error] {
   let (algorithm, key) = match value {
-    der.Sequence(parts) => if parts.len() == 2 { (parts.at(0), parts.at(1)) } else { return wrong("a SubjectPublicKeyInfo that is not a SEQUENCE of two") }
+    der.Sequence(parts) => if parts.len() == 2 { (parts[0], parts[1]) } else { return wrong("a SubjectPublicKeyInfo that is not a SEQUENCE of two") }
     _ => return wrong("a SubjectPublicKeyInfo that is not a SEQUENCE")
   }
   check_algorithm(algorithm)?
@@ -171,7 +171,7 @@ fn check_algorithm(value: der.Value) -> Result[(), Error] = match value {
   der.Sequence(parts) => match parts.get(0) {
     Some(der.Oid(oid)) => if oid != rsa_encryption() {
       wrong("a key of the algorithm ${oid}, not RSA (${rsa_encryption()})")
-    } else if parts.len() == 2 && parts.at(1) == der.Null {
+    } else if parts.len() == 2 && parts[1] == der.Null {
       Ok(())
     } else {
       wrong("an RSA AlgorithmIdentifier whose parameters are not NULL")
@@ -185,7 +185,7 @@ fn check_algorithm(value: der.Value) -> Result[(), Error] = match value {
 fn pkcs1_key(bytes: Bytes) -> Result[PublicKey, Error] {
   let (n, e) = match read_der(bytes, "RSA public key")? {
     der.Sequence(parts) => if parts.len() == 2 {
-      match (parts.at(0), parts.at(1)) {
+      match (parts[0], parts[1]) {
         (der.Integer(n), der.Integer(e)) => (n, e)
         _ => return wrong("an RSA public key whose modulus or exponent is not an INTEGER")
       }
@@ -245,7 +245,7 @@ pub fn private_key(text: Secret[String]) -> Result[PrivateKey, Error] {
   if blocks.is_empty() {
     return wrong("there is no PEM block")
   }
-  let block = blocks.at(0)
+  let block = blocks[0]
   if block.label == "PRIVATE KEY" {
     pkcs8_key(block.bytes)
   } else if block.label == "RSA PRIVATE KEY" {
@@ -264,8 +264,8 @@ pub fn private_key(text: Secret[String]) -> Result[PrivateKey, Error] {
 fn pkcs8_key(bytes: Bytes) -> Result[PrivateKey, Error] {
   let inner = match read_der(bytes, "private key")? {
     der.Sequence(parts) => if parts.len() >= 3 {
-      check_algorithm(parts.at(1))?
-      match parts.at(2) {
+      check_algorithm(parts[1])?
+      match parts[2] {
         der.OctetString(key) => key
         _ => return wrong("a PKCS#8 key whose privateKey is not an OCTET STRING")
       }
@@ -282,7 +282,7 @@ fn pkcs8_key(bytes: Bytes) -> Result[PrivateKey, Error] {
 // size of its modulus, its numbers checked as a public key's are.
 fn pkcs1_private_bits(bytes: Bytes) -> Result[Int, Error] = match read_der(bytes, "RSA private key")? {
   der.Sequence(parts) => if parts.len() >= 9 {
-    match (parts.at(1), parts.at(2)) {
+    match (parts[1], parts[2]) {
       (der.Integer(n), der.Integer(e)) => check_numbers(n, e)
       _ => wrong("an RSA private key whose modulus or exponent is not an INTEGER")
     }

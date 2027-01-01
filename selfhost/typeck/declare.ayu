@@ -174,7 +174,7 @@ pub fn last_part(name: String) -> String {
   let b = name.to_bytes()
   var k = b.len() - 1
   while k >= 0 {
-    if b.at(k) == 46 || b.at(k) == 58 {
+    if b[k] == 46 || b[k] == 58 {
       return name.substring(k + 1, b.len())
     }
     k -= 1
@@ -335,7 +335,7 @@ fn show(adts: Array[AdtDef], caps: Array[String], params: List[String], t: Ty) -
     TyParam(i) => params.get(i).unwrap_or("T${i}"),
     TyEff(e) => show_effects(caps, e),
     TyAdt(a, args) => {
-      let name = adts.at(a).name
+      let name = adts[a].name
       // A struct whose capability variable stands for none: `Routes`.
       if args == Nil || args == [TyEff(Nil)].to_list() {
         name
@@ -370,7 +370,7 @@ fn head_of(adts: Array[AdtDef], t: Ty) -> Option[String] = match t {
   TyBool => Some("Bool"),
   TyStr => Some("String"),
   TyUnit => Some("()"),
-  TyAdt(a, _) => Some(adts.at(a).name),
+  TyAdt(a, _) => Some(adts[a].name),
   _ => None,
 }
 
@@ -405,7 +405,7 @@ fn subst_effects(t: Ty, by: List[Ty], effects: fn(List[Int]) -> List[Int]) -> Ty
 
 // A trait with its arguments, as messages show it: `Hole[Part]`.
 fn show_app(adts: Array[AdtDef], caps: Array[String], traits: Array[TraitDef], params: List[String], app: TraitApp) -> String {
-  let name = traits.at(app.trait_index).name
+  let name = traits[app.trait_index].name
   if app.args == Nil {
     name
   } else {
@@ -428,7 +428,7 @@ fn hidden(name: String, exists: fn(String) -> Bool) -> String {
   var dot = -1
   var k = 0
   while k < b.len() {
-    if b.at(k) == 46 {
+    if b[k] == 46 {
       dot = k
     }
     k += 1
@@ -513,11 +513,11 @@ fn resolve_type(
         match find(type_names, pkg, name) {
           None => err(s, "unknown type '${name}'${hidden(name, fn(n: String) -> Bool { type_names.contains(n) })}"),
           Some(idx) => {
-            let n = adts.at(idx).params.len()
+            let n = adts[idx].params.len()
             // A struct's capability variable: the capabilities after its
             // type arguments, none, or a variable.
             let k = n - 1
-            if has_effect_param(adts.at(idx)) && args.len() >= k {
+            if has_effect_param(adts[idx]) && args.len() >= k {
               var types: Array[Ty] = Array.new()
               var e: List[Int] = Nil
               var i = 0
@@ -777,7 +777,7 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
           fields = fields.push((f.name, resolve_type(adts, type_names, d.package, d.generics, d.effect_params, f.ty)?))
         }
         let idx = type_names.get_or(d.name, 0)
-        adts = adts.set(idx, AdtDef { name: d.name, params: concat_names(d.generics, d.effect_params), kind: KStruct(fields.to_list()) })
+        adts[idx] = AdtDef { name: d.name, params: concat_names(d.generics, d.effect_params), kind: KStruct(fields.to_list()) }
         // Built only where its `where` clause is checked: in its package.
         match d.invariants {
           Cons(c, _) if d.public && !has_attr(d.attrs, " opaque") => return err(c.span, "'${d.name}' is public, so other packages build it, where its `where` clause is not checked; make it `pub opaque struct`, or not public"),
@@ -813,7 +813,7 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
         if variants.is_empty() {
           return err(d.span, "enum '${d.name}' has no variants")
         }
-        adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KEnum(variants.to_list()) })
+        adts[idx] = AdtDef { name: d.name, params: d.generics, kind: KEnum(variants.to_list()) }
       },
       parser.FnItem(f) => {
         let (names, all) = add_sig(adts, type_names, traits, trait_names, fn_names, sigs, f)?
@@ -840,7 +840,7 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
           }
           methods = methods.push((name, fi))
         }
-        traits = traits.set(ti, TraitDef { name: t.name, about: t.about, prelude: t.prelude, generics: t.generics, methods: methods.to_list() })
+        traits[ti] = TraitDef { name: t.name, about: t.about, prelude: t.prelude, generics: t.generics, methods: methods.to_list() }
       },
       parser.ImplItem(_) => {},
       parser.CapabilityItem(_) => {},
@@ -968,7 +968,7 @@ fn resolve_trait(
     Some(ti) => ti,
     None => return err(t.span, "unknown trait '${t.name}'${hidden(t.name, fn(x: String) -> Bool { trait_names.contains(x) })}"),
   }
-  let want = traits.at(ti).generics.len()
+  let want = traits[ti].generics.len()
   if t.args.len() != want {
     return err(t.span, "trait '${t.name}' takes ${want} type argument(s), but ${t.args.len()} were given")
   }
@@ -1154,7 +1154,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     }
     // The trait's function of this name, for a method of an impl.
     let tfi = match block {
-      Some((_, x)) => g.traits.at(x.trait_index).methods.find(fn(m: (String, Int)) -> Bool {
+      Some((_, x)) => g.traits[x.trait_index].methods.find(fn(m: (String, Int)) -> Bool {
         let (name, _) = m
         name == owner.method
       }).map(fn(m: (String, Int)) -> Int {
@@ -1186,7 +1186,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       None => continue,
     }
     blocks = blocks.insert(b, giving(x, owner.method, index))
-    let tr = g.traits.at(x.trait_index)
+    let tr = g.traits[x.trait_index]
     let want_fi = match tfi {
       Some(t) => t,
       None => {
@@ -1200,7 +1200,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     // The trait's signature, with `Self` as this type and the trait's type
     // parameters as the impl's arguments.
     let by = Cons(self_ty, x.args)
-    let want = g.sigs.at(want_fi)
+    let want = g.sigs[want_fi]
     let want_params = want.params.map(fn(t: Ty) -> Ty { subst(t, by) })
     let want_ret = subst(want.ret, by)
     if want_params != sig.params || want_ret != sig.ret || minus(sig.effects, want.effects) != Nil {
@@ -1244,13 +1244,13 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     let way = ImplDef { generics: block.generics, self_ty: block.self_ty, args: block.args, bounds: block.bounds, shown: block.shown, line: block.span.line, methods: block.given }
     let place_of = "${block.trait_index} ${block.head}"
     ways = ways.insert(place_of, ways.get_or(place_of, []).push(way))
-    let tr = g.traits.at(block.trait_index)
+    let tr = g.traits[block.trait_index]
     for m in tr.methods {
       let (name, tfi) = m
       if block.given.find(fn(x: (String, Int)) -> Bool { x.0 == name }) != None {
         continue
       }
-      let required = match g.sigs.at(tfi).decl.owner {
+      let required = match g.sigs[tfi].decl.owner {
         Some(o) => o.required,
         None => false,
       }

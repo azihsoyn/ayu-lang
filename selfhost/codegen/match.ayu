@@ -67,7 +67,7 @@ fn bind(cx: Cx, c: wasm.Code, p: typeck.TPat, i: Int, path: List[Step], t: typec
   typeck.QBind(l) if has_value(t) => {
     let value = part(cx, c, i, path, t)
     // A borrowed name holds a part of a borrowed value.
-    let owned = if cx.owners.at(l) { dup(cx, value, t) } else { value }
+    let owned = if cx.owners[l] { dup(cx, value, t) } else { value }
     put(cx, release_local(cx, owned, l), l)
   },
   typeck.QCtor(tag, fields) => fields.to_array().enumerate().fold(c, fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code { bind(cx, now, f.1.0, i, path.append(step_to(cx, t, tag, fields, f.0)), f.1.1) }),
@@ -96,7 +96,7 @@ fn is_name(p: typeck.TPat) -> Bool = match p {
 fn let_go(cx: Cx, c: wasm.Code, i: Int, tag: Option[Int], fields: List[(typeck.TPat, typeck.Ty)], token: Option[Int]) -> wasm.Code {
   let all = fields.to_array().enumerate()
   let unnamed = all.fold(alone(cx, address(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
-    if ir.managed(f.1.1) && !is_name(f.1.0) { drop_value(cx, load(cx.w.drops.words, address(cx, now, i), f.1.1, place_in(cx, cx.tys.at(i), tag, fields, f.0)), f.1.1) } else { now }
+    if ir.managed(f.1.1) && !is_name(f.1.0) { drop_value(cx, load(cx.w.drops.words, address(cx, now, i), f.1.1, place_in(cx, cx.tys[i], tag, fields, f.0)), f.1.1) } else { now }
   })
   let memory = match token {
     Some(t) => put(cx, address(cx, wiped(cx, unnamed, i), i), t),
@@ -108,7 +108,7 @@ fn let_go(cx: Cx, c: wasm.Code, i: Int, tag: Option[Int], fields: List[(typeck.T
       _ => now,
     }
   })
-  put(cx, empty(cx, drop_value(cx, fetch(cx, named, i), cx.tys.at(i)).end(), cx.tys.at(i)), i)
+  put(cx, empty(cx, drop_value(cx, fetch(cx, named, i), cx.tys[i]).end(), cx.tys[i]), i)
 }
 
 // Where an arm has bound its names with references of their own, and what it
@@ -116,15 +116,15 @@ fn let_go(cx: Cx, c: wasm.Code, i: Int, tag: Option[Int], fields: List[(typeck.T
 // it.
 fn take_for_reuse(cx: Cx, c: wasm.Code, i: Int, token: Int, tag: Option[Int], fields: List[(typeck.TPat, typeck.Ty)]) -> wasm.Code {
   let dropped = fields.to_array().enumerate().fold(alone(cx, address(cx, c, i)).if_(wasm.NoValue), fn(now: wasm.Code, f: (Int, (typeck.TPat, typeck.Ty))) -> wasm.Code {
-    if ir.managed(f.1.1) { drop_value(cx, load(cx.w.drops.words, address(cx, now, i), f.1.1, place_in(cx, cx.tys.at(i), tag, fields, f.0)), f.1.1) } else { now }
+    if ir.managed(f.1.1) { drop_value(cx, load(cx.w.drops.words, address(cx, now, i), f.1.1, place_in(cx, cx.tys[i], tag, fields, f.0)), f.1.1) } else { now }
   })
-  put(cx, empty(cx, put(cx, address(cx, wiped(cx, dropped, i), i), token), cx.tys.at(i)), i).end()
+  put(cx, empty(cx, put(cx, address(cx, wiped(cx, dropped, i), i), token), cx.tys[i]), i).end()
 }
 
 // The memory of what a `Secret` held, for a value of another type perhaps,
 // whose drop does not look for a mark.
-fn wiped(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.w.drops.marks.contains(key_of(cx.tys.at(i))) {
-  if ir.is_word(cx.w.drops.words, cx.tys.at(i)) { wipe_marked(address(cx, c, i).local_set(cell_local(cx)), cell_local(cx)) } else { wipe_marked(c, cx.locals.at(i)) }
+fn wiped(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.w.drops.marks.contains(key_of(cx.tys[i])) {
+  if ir.is_word(cx.w.drops.words, cx.tys[i]) { wipe_marked(address(cx, c, i).local_set(cell_local(cx)), cell_local(cx)) } else { wipe_marked(c, cx.locals[i]) }
 } else {
   c
 }
@@ -148,7 +148,7 @@ fn match_expr(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arms: Li
   match value_table(e) {
     Some(table) if !ret => {
       let opened = start.block(outcome_block(cx, e.ty, ret))
-      let last = arms.to_array().at(arms.len() - 1)
+      let last = arms.to_array()[arms.len() - 1]
       let rest = from_table(cx, opened, table, built_at(cx, e).unwrap_or(0), i, e.ty, 0).block(wasm.NoValue)
       return one_arm(deeper(here, 1), rest, e, scrut, i, last, false, false, reuse, 1, ret).end().unreachable().end()
     },
@@ -211,7 +211,7 @@ fn case_start(cx: Cx, t: typeck.Ty, i: Int, arms: Array[ir.Arm]) -> Option[Start
 fn field_back(cx: Cx, c: wasm.Code, arm: ir.Arm, i: Int, t: typeck.Ty) -> wasm.Code = match arm.put_back {
   Some((v, offset)) => {
     let ws = cx.w.drops.words
-    let at = ir.load_place(cx.w.p.globals, ws, cx.tys.at(v), offset)
+    let at = ir.load_place(cx.w.p.globals, ws, cx.tys[v], offset)
     let loaded = load(ws, fetch(cx, c, v), t, at)
     let tested = if ir.is_word(ws, t) { loaded.i64_eqz() } else { loaded.i32_eqz() }
     put(cx, empty(cx, store(ws, fetch(cx, fetch(cx, tested.if_(wasm.NoValue), v), i), t, at), t), i).end()
@@ -228,11 +228,11 @@ fn guard_failed(cx: Cx, c: wasm.Code, arm: ir.Arm) -> wasm.Code {
     Some(v) => ir.binds(arm.pat).append(v),
     None => ir.binds(arm.pat),
   }
-  let held = bound.filter(fn(l: Int) -> Bool { cx.owners.at(l) && ir.managed(cx.tys.at(l)) })
+  let held = bound.filter(fn(l: Int) -> Bool { cx.owners[l] && ir.managed(cx.tys[l]) })
   if held.is_empty() {
     return c.br_if(0)
   }
-  held.fold(c.if_(wasm.NoValue), fn(now: wasm.Code, l: Int) -> wasm.Code { put(cx, empty(cx, release_local(cx, now, l), cx.tys.at(l)), l) }).br(1).end()
+  held.fold(c.if_(wasm.NoValue), fn(now: wasm.Code, l: Int) -> wasm.Code { put(cx, empty(cx, release_local(cx, now, l), cx.tys[l]), l) }).br(1).end()
 }
 
 // One arm: `done` blocks out is where the `match` ends, and 0 out is where
@@ -248,11 +248,11 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
   // The variable that was moved here and that this arm still reads gets a
   // reference back. (It may hold one, where an arm's guard failed.)
   let restored = match arm.restore {
-    Some(v) => put(cx, dup(cx, fetch(cx, drop_value(cx, fetch(cx, tested, v), cx.tys.at(v)), i), cx.tys.at(v)), v),
+    Some(v) => put(cx, dup(cx, fetch(cx, drop_value(cx, fetch(cx, tested, v), cx.tys[v]), i), cx.tys[v]), v),
     None => tested,
   }
   // (An arm that puts the value back keeps it whole.)
-  let owned = cx.owners.at(i) && arm.put_back.is_none()
+  let owned = cx.owners[i] && arm.put_back.is_none()
   // An arm that takes an owned value apart, and has no guard that could
   // still send it to the next, lets it go at once.
   let apart = match arm.pat {
@@ -269,7 +269,7 @@ fn one_arm(cx: Cx, c: wasm.Code, e: ir.Expr, scrut: ir.Expr, i: Int, arm: ir.Arm
   // of the `match`, would keep it shared through the arm, and nothing in it
   // could reuse its memory.
   let whole = match arm.pat {
-    typeck.QBind(l) => owned && arm.guard.is_none() && arm.restore.is_none() && ir.managed(t) && has_value(t) && cx.owners.at(l) && !perceus.names(arm.body, i),
+    typeck.QBind(l) => owned && arm.guard.is_none() && arm.restore.is_none() && ir.managed(t) && has_value(t) && cx.owners[l] && !perceus.names(arm.body, i),
     _ => false,
   }
   let size = perceus.reuse_size(cx.w.drops.words, arm, t)

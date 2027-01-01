@@ -46,12 +46,12 @@ test "a key is read from a certificate, SPKI, PKCS#1 and a JWK, and checks the s
         assert(!rsa.verify_sha256(key, message(), Bytes.new()))
         // One bit of the signature changed.
         let s = bytes(signature())
-        assert(!rsa.verify_sha256(key, message(), s.set(100, s.at(100).bit_xor(1))))
+        assert(!rsa.verify_sha256(key, message(), s.set(100, s[100].bit_xor(1))))
       }
       Err(_) => assert(false)
     }
   }
-  assert(keys.at(0) == keys.at(1) && keys.at(1) == keys.at(2) && keys.at(2) == keys.at(3))
+  assert(keys[0] == keys[1] && keys[1] == keys[2] && keys[2] == keys[3])
 }
 
 test "a signature made is OpenSSL's, byte for byte, from PKCS#8 and PKCS#1" {

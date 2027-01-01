@@ -155,7 +155,7 @@ fn values_in(data: Bytes, from: Int, to: Int, depth: Int) -> Result[Array[Value]
 }
 
 fn byte(data: Bytes, i: Int) -> Int where 0 <= result && result <= 255
-  = if 0 <= i && i < data.len() { data.at(i) } else { 0 }
+  = if 0 <= i && i < data.len() { data[i] } else { 0 }
 
 fn fail[T](at: Int, message: String) -> Result[T, Error] = Err(Error { at: at, message: message })
 
@@ -544,9 +544,9 @@ fn oid_bytes(text: String) -> Bytes {
   if arcs.len() < 2 {
     return Bytes.new()
   }
-  var out = base128(arcs.at(0) * 40 + arcs.at(1))
+  var out = base128(arcs[0] * 40 + arcs[1])
   for i in 2..arcs.len() {
-    out = out.concat(base128(arcs.at(i)))
+    out = out.concat(base128(arcs[i]))
   }
   out
 }

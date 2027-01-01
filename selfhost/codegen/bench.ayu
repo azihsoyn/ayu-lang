@@ -131,8 +131,8 @@ fn region_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code
     // gives its memory back. The variable is left empty, whether or not it
     // owns what it holds.
     ("Forget", Cons(x, _)) => match x.kind {
-      ir.ELocal(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals.at(l)) } else { c },
-      ir.EMove(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals.at(l)) } else { c },
+      ir.ELocal(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals[l]) } else { c },
+      ir.EMove(l) => if has_value(x.ty) { empty(cx, c, x.ty).local_set(cx.locals[l]) } else { c },
       _ => {
         let made = expr(cx, c, x)
         if has_value(x.ty) { made.drop() } else { made }

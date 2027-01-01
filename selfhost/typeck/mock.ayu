@@ -28,7 +28,7 @@ fn with_mocks(g: Globals, items: List[parser.Item], prelude_from: Int, testing: 
       parser.FnItem(f) => {
         for t in mocks_named(f.body, []) {
           match mock_target(g, f, t) {
-            Some(fi) if fi < prelude_from && mockable(g.sigs.at(fi)).is_none() => found = found.insert(fi, true),
+            Some(fi) if fi < prelude_from && mockable(g.sigs[fi]).is_none() => found = found.insert(fi, true),
             _ => {},
           }
         }
@@ -58,7 +58,7 @@ fn mock_target(g: Globals, user: parser.FnDecl, t: parser.Expr) -> Option[Int] =
   parser.EVar(n) => find(g.fn_names, user.package, n),
   parser.EField(obj, name) => match obj.kind {
     parser.ECtor(ty, Nil) => match find(g.type_names, user.package, ty) {
-      Some(a) => match g.methods.get("${g.adts.at(a).name} ${name}") {
+      Some(a) => match g.methods.get("${g.adts[a].name} ${name}") {
         Some(Cons(fi, Nil)) => Some(fi),
         _ => None,
       },
@@ -104,7 +104,7 @@ fn mock_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[
     _ => {},
   }
   let named = match mock_target(fx.g, fx.sig.decl, target) {
-    Some(fi) if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs.at(fi).decl.public => Some(fi),
+    Some(fi) if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs[fi].decl.public => Some(fi),
     _ => None,
   }
   let fi = match named {
@@ -114,7 +114,7 @@ fn mock_call(fx: Fx, st: St, args: List[parser.Expr], s: parser.Span) -> Result[
       _ => wrong(target.span, "mock's first argument names the function to replace, the program's own or a `pub` one of another package: `mock(send_mail, ...)` or `mock(Client.send, ...)`"),
     },
   }
-  let sig = fx.g.sigs.at(fi)
+  let sig = fx.g.sigs[fi]
   let refused = if fi >= fx.prelude_from { Some("is the standard library's, which a test does not mock") } else { mockable(sig) }
   match refused {
     Some(why) => {

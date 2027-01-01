@@ -392,12 +392,12 @@ pub fn route_nest(prefix: String, href: String) -> String = if prefix == "/" {
 pub fn route_segments(u: Url) -> Option[Array[String]] {
   let parts = u.path.split("/")
   // The `/` it starts with, and one it ends with.
-  let from = if parts.len() > 0 && parts.at(0) == "" { 1 } else { 0 }
-  let to = if parts.len() > from && parts.at(parts.len() - 1) == "" { parts.len() - 1 } else { parts.len() }
+  let from = if parts.len() > 0 && parts[0] == "" { 1 } else { 0 }
+  let to = if parts.len() > from && parts[parts.len() - 1] == "" { parts.len() - 1 } else { parts.len() }
   var out: Array[String] = []
   var i = from
   while i < to {
-    let s = decode(parts.at(i), false)?
+    let s = decode(parts[i], false)?
     i += 1
     if s == "" || s == "." || s == ".." {
       return None
@@ -414,18 +414,18 @@ pub fn route_segments(u: Url) -> Option[Array[String]] {
 pub fn route_int(text: String) -> Option[Int] {
   let b = text.to_bytes()
   let n = b.len()
-  let minus = n > 0 && b.at(0) == 45
+  let minus = n > 0 && b[0] == 45
   let from = if minus { 1 } else { 0 }
   // Nothing after the sign, a leading zero, `-0`, or more digits than an
   // Int holds.
-  if n == from || (b.at(from) == 48 && (n > from + 1 || minus)) || n - from > 19 {
+  if n == from || (b[from] == 48 && (n > from + 1 || minus)) || n - from > 19 {
     return None
   }
   // Kept at zero or below, as the smallest Int has no twin above zero.
   var value = 0
   var i = from
   while i < n {
-    let c = b.at(i)
+    let c = b[i]
     if !digit(c) {
       return None
     }
@@ -484,7 +484,7 @@ pub fn encode(text: String) -> String {
     if unreserved(c) {
       out = out.push(c)
     } else {
-      out = out.push(37).push(digits.at(c / 16)).push(digits.at(c % 16))
+      out = out.push(37).push(digits[c / 16]).push(digits[c % 16])
     }
   }
   out.decode_utf8().unwrap_or("")
@@ -499,13 +499,13 @@ pub fn decode(text: String, plus: Bool) -> Option[String] {
   var out = Bytes.new()
   var i = 0
   while i < n {
-    let c = b.at(i)
+    let c = b[i]
     if c == 37 {
       if i + 2 >= n {
         return None
       }
-      let high = hex(b.at(i + 1))
-      let low = hex(b.at(i + 2))
+      let high = hex(b[i + 1])
+      let low = hex(b[i + 2])
       if high < 0 || low < 0 {
         return None
       }
@@ -571,7 +571,7 @@ fn cut(text: String, at: String) -> (String, String) = match text.find(at) {
 
 fn is_scheme(s: String) -> Bool {
   let b = s.to_bytes()
-  if b.len() == 0 || !letter(b.at(0)) {
+  if b.len() == 0 || !letter(b[0]) {
     return false
   }
   for c in b {
@@ -643,10 +643,10 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
   while i < pb.len()
     invariant 1 <= i && i <= pb.len() && 0 <= port && port <= 65535
   {
-    if !digit(pb.at(i)) {
+    if !digit(pb[i]) {
       return bad("the URL's port is not a number from 1 to 65535")
     }
-    port = port * 10 + pb.at(i) - 48
+    port = port * 10 + pb[i] - 48
     if port > 65535 {
       return bad("the URL's port is not a number from 1 to 65535")
     }
@@ -729,7 +729,7 @@ fn ipv4(text: String) -> Bool {
   }
   for part in parts {
     let b = part.to_bytes()
-    if b.len() < 1 || b.len() > 3 || (b.len() > 1 && b.at(0) == 48) {
+    if b.len() < 1 || b.len() > 3 || (b.len() > 1 && b[0] == 48) {
       return false
     }
     var n = 0
@@ -737,7 +737,7 @@ fn ipv4(text: String) -> Bool {
     while i < b.len()
       invariant 0 <= i && i <= b.len() && 0 <= n && n <= 255
     {
-      let c = b.at(i)
+      let c = b[i]
       if !digit(c) {
         return false
       }
@@ -761,9 +761,9 @@ fn written(part: String, what: String, question: Bool) -> Result[(), Error] {
   let n = b.len()
   var i = 0
   while i < n {
-    let c = b.at(i)
+    let c = b[i]
     if c == 37 {
-      if i + 2 >= n || hex(b.at(i + 1)) < 0 || hex(b.at(i + 2)) < 0 {
+      if i + 2 >= n || hex(b[i + 1]) < 0 || hex(b[i + 2]) < 0 {
         return bad("the URL's ${what} has a `%` that is not `%XX`")
       }
       i += 2

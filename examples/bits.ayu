@@ -11,9 +11,9 @@ fn base64(data: Bytes) -> String {
   var i = 0
   while i < data.len() {
     let left = data.len() - i
-    let b0 = data.at(i)
-    let b1 = if left > 1 { data.at(i + 1) } else { 0 }
-    let b2 = if left > 2 { data.at(i + 2) } else { 0 }
+    let b0 = data[i]
+    let b1 = if left > 1 { data[i + 1] } else { 0 }
+    let b2 = if left > 2 { data[i + 2] } else { 0 }
     // Three bytes are 24 bits: four digits of six.
     let n = b0.shift_left(16).bit_or(b1.shift_left(8)).bit_or(b2)
     let third = if left > 1 { digit(n.shift_right(6).bit_and(63)) } else { "=" }

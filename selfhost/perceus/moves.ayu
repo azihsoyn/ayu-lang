@@ -20,7 +20,7 @@ fn nothing_live(locals: Int) -> Live = Live { whole: Array.filled(locals / word_
 
 fn bit_of(i: Int) -> Int = 1.shift_left(i % word_bits())
 
-fn whole_live(l: Live, i: Int) -> Bool = l.whole.at(i / word_bits()).bit_and(bit_of(i)) != 0
+fn whole_live(l: Live, i: Int) -> Bool = l.whole[i / word_bits()].bit_and(bit_of(i)) != 0
 
 // Whether the variable `i` is read later, whole or through a field.
 fn is_live(l: Live, i: Int) -> Bool = whole_live(l, i) || l.parts.any(fn(p: (Int, List[Int])) -> Bool { p.0 == i })
@@ -30,7 +30,7 @@ fn with_live(l: Live, i: Int) -> Live {
     return l
   }
   let w = i / word_bits()
-  Live { whole: l.whole.set(w, l.whole.at(w).bit_or(bit_of(i))), parts: l.parts }
+  Live { whole: l.whole.set(w, l.whole[w].bit_or(bit_of(i))), parts: l.parts }
 }
 
 fn with_part(l: Live, i: Int, path: List[Int]) -> Live = if l.parts.contains((i, path)) { l } else { Live { whole: l.whole, parts: Cons((i, path), l.parts) } }
@@ -42,7 +42,7 @@ fn killed(l: Live, i: Int) -> Live {
     return l
   }
   let w = i / word_bits()
-  let whole = if whole_live(l, i) { l.whole.set(w, l.whole.at(w) - bit_of(i)) } else { l.whole }
+  let whole = if whole_live(l, i) { l.whole.set(w, l.whole[w] - bit_of(i)) } else { l.whole }
   Live { whole: whole, parts: l.parts.filter(fn(p: (Int, List[Int])) -> Bool { p.0 != i }) }
 }
 
@@ -64,8 +64,8 @@ fn either_live(a: Live, b: Live) -> Live = Live {
 fn either_word(a: Array[Int], b: Array[Int]) -> Array[Int] {
   var out = a
   for w in 0..b.len() {
-    if b.at(w) != 0 {
-      out = out.set(w, a.at(w).bit_or(b.at(w)))
+    if b[w] != 0 {
+      out[w] = a[w].bit_or(b[w])
     }
   }
   out
@@ -374,7 +374,7 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Ex
       Cons(x, tail) => {
         rest = tail
         k -= 1
-        if firsts.at(k) {
+        if firsts[k] {
           let (y, before) = walk(p, x, live, mark)
           middle = Cons(y, middle)
           live = before
@@ -396,7 +396,7 @@ fn walk_args(p: Pass, callee: Option[Int], borrowed: Array[Bool], xs: List[ir.Ex
       Cons(x, tail) => {
         rest = tail
         k -= 1
-        if firsts.at(k) {
+        if firsts[k] {
           out = Cons(x, out)
         } else {
           // A variable passed to a parameter that the callee reads only some
@@ -561,15 +561,15 @@ fn put_back(p: Pass, from: Option[(Int, Int, Int, Int)], scrut: ir.Expr, local: 
         Some(g) => !names(g, i),
         None => true,
       }
-      quiet && !untouched(read.at(x.0), i, path)
+      quiet && !untouched(read[x.0], i, path)
     })
     var again = nothing_live(p.candidates.len())
     var entries: List[(ir.Arm, Live)] = Nil
     for j in 0..all.len() {
       let k = all.len() - 1 - j
-      let a = all.at(k).0
-      var live = read.at(k)
-      if back.at(k) {
+      let a = all[k].0
+      var live = read[k]
+      if back[k] {
         live = with_part(killed(live, i), i, Cons(shell(), Nil))
         for f in 0..n {
           if 8 * f != offset {
@@ -583,7 +583,7 @@ fn put_back(p: Pass, from: Option[(Int, Int, Int, Int)], scrut: ir.Expr, local: 
       }
       live = ir.binds(a.pat).fold(live, killed)
       again = either_live(live, again)
-      let arm = if mark && back.at(k) { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: a.restore, put_back: Some((i, offset)) } } else { a }
+      let arm = if mark && back[k] { ir.Arm { pat: a.pat, guard: a.guard, body: a.body, restore: a.restore, put_back: Some((i, offset)) } } else { a }
       entries = Cons((arm, live), entries)
     }
     if back.any(fn(b: Bool) -> Bool { b }) && untouched(again, i, path) { Some((entries, killed(again, local))) } else { None }

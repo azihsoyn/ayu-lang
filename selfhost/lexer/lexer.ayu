@@ -150,7 +150,7 @@ fn chars_in(b: Bytes, from: Int, to: Int) -> Int {
   var n = 0
   var i = from
   while i < to {
-    let c = b.at(i)
+    let c = b[i]
     if c < 128 || c >= 192 {
       n += 1
     }
@@ -174,7 +174,7 @@ fn utf8_len(c: Int) -> Int {
 
 // The code point of the UTF-8 sequence at `i` (the source is valid UTF-8).
 fn code_point(b: Bytes, i: Int) -> Int {
-  let c = b.at(i)
+  let c = b[i]
   let n = utf8_len(c)
   if n == 1 {
     return c
@@ -182,7 +182,7 @@ fn code_point(b: Bytes, i: Int) -> Int {
   var cp = if n == 2 { c - 192 } else if n == 3 { c - 224 } else { c - 240 }
   var k = 1
   while k < n {
-    cp = cp * 64 + (b.at(i + k) - 128)
+    cp = cp * 64 + (b[i + k] - 128)
     k += 1
   }
   cp
@@ -259,13 +259,13 @@ fn hex(s: String) -> Int {
   if b.len() == 0 || b.len() > 6 {
     return -1
   }
-  var i = if b.at(0) == code('+') { 1 } else { 0 }
+  var i = if b[0] == code('+') { 1 } else { 0 }
   if i == b.len() {
     return -1
   }
   var n = 0
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     let d = if is_digit(c) {
       c - 48
     } else if c >= 97 && c <= 102 {
@@ -291,7 +291,7 @@ fn scalar(n: Int) -> Bool = n >= 0 && n <= 1114111 && (n < 55296 || n > 57343)
 fn find_close(b: Bytes, i: Int) -> Int {
   var j = i
   while j < b.len() {
-    if b.at(j) == code('}') {
+    if b[j] == code('}') {
       return j
     }
     j += 1
@@ -434,8 +434,8 @@ fn too_large(text: String) -> Bool {
   var i = 0
   // Digits before the point, from the first one that is not 0.
   var whole = 0
-  while i < n && is_digit(b.at(i)) {
-    if whole > 0 || b.at(i) != 48 {
+  while i < n && is_digit(b[i]) {
+    if whole > 0 || b[i] != 48 {
       whole += 1
     }
     i += 1
@@ -443,10 +443,10 @@ fn too_large(text: String) -> Bool {
   // Zeros after the point before the first other digit, if `whole` is 0.
   var zeros = 0
   var nonzero = whole > 0
-  if i < n && b.at(i) == code('.') {
+  if i < n && b[i] == code('.') {
     i += 1
-    while i < n && is_digit(b.at(i)) {
-      if !nonzero && b.at(i) == 48 {
+    while i < n && is_digit(b[i]) {
+      if !nonzero && b[i] == 48 {
         zeros += 1
       } else {
         nonzero = true
@@ -478,7 +478,7 @@ fn escape(s: String) -> String {
   var out = Bytes.new()
   var i = 0
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     let e = if c == code('\\') {
       code('\\')
     } else if c == 10 {
@@ -537,7 +537,7 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
   var line = 1
   var col = 1
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     let top = match brackets.last() {
       Some(t) => t,
       None => 0,
@@ -573,7 +573,7 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
       i += 1
       col += 1
     } else if c == code('/') && at(b, i + 1) == code('/') {
-      while i < b.len() && b.at(i) != 10 {
+      while i < b.len() && b[i] != 10 {
         i += 1
       }
     } else {
@@ -850,7 +850,7 @@ fn advance(b: Bytes, m: Mk, n: Int) -> Mk {
   var col = m.col
   var k = m.i
   while k < m.i + n {
-    let c = b.at(k)
+    let c = b[k]
     if c == 10 {
       line += 1
       col = 1
@@ -895,7 +895,7 @@ fn starts(b: Bytes, i: Int, s: String) -> Bool {
   let w = s.to_bytes()
   var k = 0
   while k < w.len() {
-    if at(b, i + k) != w.at(k) {
+    if at(b, i + k) != w[k] {
       return false
     }
     k += 1
@@ -975,7 +975,7 @@ pub fn is_component(tag: String) -> Bool {
   var from = 0
   var k = 0
   while k < b.len() {
-    if b.at(k) == code('.') {
+    if b[k] == code('.') {
       from = k + 1
     }
     k += 1
@@ -987,7 +987,7 @@ fn has_upper(s: String) -> Bool {
   let b = s.to_bytes()
   var k = 0
   while k < b.len() {
-    if is_upper(b.at(k)) {
+    if is_upper(b[k]) {
       return true
     }
     k += 1
@@ -1000,7 +1000,7 @@ fn lowercase(s: String) -> String {
   var out = Bytes.new()
   var k = 0
   while k < b.len() {
-    let c = b.at(k)
+    let c = b[k]
     out = out.push(if is_upper(c) { c + 32 } else { c })
     k += 1
   }
@@ -1133,10 +1133,10 @@ fn decimal(s: String) -> Int {
   }
   var n = 0
   while k < b.len() {
-    if !is_digit(b.at(k)) || n > 1114111 {
+    if !is_digit(b[k]) || n > 1114111 {
       return -1
     }
-    n = n * 10 + (b.at(k) - 48)
+    n = n * 10 + (b[k] - 48)
     k += 1
   }
   if scalar(n) { n } else { -1 }
@@ -1184,8 +1184,8 @@ fn trim_text(t: Bytes, exact: Bool, first: Bool, last: Bool) -> Bytes {
   }
   var from = 0
   var newline = first
-  while from < t.len() && is_space(t.at(from)) {
-    newline = newline || t.at(from) == 10
+  while from < t.len() && is_space(t[from]) {
+    newline = newline || t[from] == 10
     from += 1
   }
   if !newline {
@@ -1193,8 +1193,8 @@ fn trim_text(t: Bytes, exact: Bool, first: Bool, last: Bool) -> Bytes {
   }
   var to = t.len()
   newline = last
-  while to > from && is_space(t.at(to - 1)) {
-    newline = newline || t.at(to - 1) == 10
+  while to > from && is_space(t[to - 1]) {
+    newline = newline || t[to - 1] == 10
     to -= 1
   }
   if !newline {
@@ -1203,7 +1203,7 @@ fn trim_text(t: Bytes, exact: Bool, first: Bool, last: Bool) -> Bytes {
   var out = Bytes.new()
   var k = from
   while k < to {
-    out = out.push(t.at(k))
+    out = out.push(t[k])
     k += 1
   }
   out
@@ -1237,10 +1237,10 @@ fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
       text = push_utf8(text, cp)
       m = next
     } else {
-      let n = utf8_len(b.at(m.i))
+      let n = utf8_len(b[m.i])
       var k = 0
       while k < n {
-        text = text.push(b.at(m.i + k))
+        text = text.push(b[m.i + k])
         k += 1
       }
       m = advance(b, m, n)
@@ -1461,7 +1461,7 @@ test "errors" {
 // Whether the word that ends at `i`, after the tokens `out`, is a member's name
 // or a field's in a file that has JavaScript's values.
 fn of_js(out: Array[Token], b: Bytes, i: Int) -> Bool {
-  let member = out.len() > 0 && match out.at(out.len() - 1).tok {
+  let member = out.len() > 0 && match out[out.len() - 1].tok {
     Punct(".") => true,
     _ => false,
   }
@@ -1477,7 +1477,7 @@ fn of_js(out: Array[Token], b: Bytes, i: Int) -> Bool {
 fn imports_js(tokens: Array[Token]) -> Bool {
   var k = 0
   while k + 1 < tokens.len() {
-    match (tokens.at(k).tok, tokens.at(k + 1).tok) {
+    match (tokens[k].tok, tokens[k + 1].tok) {
       (Lower("import"), Text(p)) if p == "std/js" || is_js_file(p) => return true,
       _ => {},
     }
@@ -1493,7 +1493,7 @@ pub fn is_js_file(path: String) -> Bool = path.ends_with(".js") || path.ends_wit
 // name (SPEC §3), and the rest follows it. `None` for a good one.
 pub fn mixed_case(word: String) -> Option[String] {
   let b = word.to_bytes()
-  if is_upper(b.at(0)) {
+  if is_upper(b[0]) {
     if word.contains("_") && !b.fold(false, fn(seen: Bool, c: Int) -> Bool { seen || is_lower(c) }) {
       // `PER_PAGE`, a constant in many languages.
       let snake = snake_case(word)
@@ -1520,13 +1520,13 @@ pub fn snake_case(name: String) -> String {
   var out = Bytes.new()
   var i = 0
   while i < b.len() {
-    let ch = b.at(i)
+    let ch = b[i]
     if is_upper_byte(ch) {
       // A new word: after a lower-case letter or a digit, or before one in a
       // run of capitals (`HTTPServer`).
-      let after_lower = i > 0 && is_lower_or_digit(b.at(i - 1))
+      let after_lower = i > 0 && is_lower_or_digit(b[i - 1])
       let next = b.get(i + 1).unwrap_or(0)
-      let ends_run = i > 0 && is_upper_byte(b.at(i - 1)) && next >= 97 && next <= 122
+      let ends_run = i > 0 && is_upper_byte(b[i - 1]) && next >= 97 && next <= 122
       if after_lower || ends_run {
         out = out.push(95)
       }
@@ -1546,7 +1546,7 @@ pub fn upper_camel_case(name: String) -> String {
   var start = true
   var i = 0
   while i < b.len() {
-    let ch = b.at(i)
+    let ch = b[i]
     if ch == 95 {
       start = true
     } else {

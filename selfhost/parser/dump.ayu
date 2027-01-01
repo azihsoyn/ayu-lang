@@ -11,7 +11,7 @@ fn text(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     let e = if x == 92 {
       "\\\\"
     } else if x == 10 {

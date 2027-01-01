@@ -84,7 +84,7 @@ test "what is not a zip, or is cut short, or was changed, is an error" {
   assert_eq(zip.read(archive.subbytes(0, archive.len() - 1), limit: 100), Err(zip.NotZip))
   assert_eq(zip.read(archive.subbytes(10, archive.len()), limit: 100).is_err(), true)
   // A byte of the data turned: the checksum, or the DEFLATE, says so.
-  let changed = archive.set(40, archive.at(40).bit_xor(1))
+  let changed = archive.set(40, archive[40].bit_xor(1))
   assert_eq(zip.read(changed, limit: 100).is_err(), true)
 }
 

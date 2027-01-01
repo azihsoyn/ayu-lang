@@ -157,7 +157,7 @@ fn ctor_pattern(fx: Fx, st: St, name: String, subs: List[parser.Pattern], ty: Ty
     Some(at) => at,
     None => return wrong(s, "unknown constructor '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.ctors.contains(n) })}"),
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   ctor_visible(fx, def.name, name, s)?
   let (began, targs) = fresh_for(st, def)
   let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
@@ -224,7 +224,7 @@ fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty:
   let pkg = fx.sig.decl.package
   let found = find(fx.g.type_names, pkg, name)
   let as_struct = match found {
-    Some(i) => match fx.g.adts.at(i).kind {
+    Some(i) => match fx.g.adts[i].kind {
       KStruct(fs) => Some((i, fs)),
       _ => None,
     },
@@ -242,7 +242,7 @@ fn struct_pattern(fx: Fx, st: St, name: String, pats: List[parser.FieldPat], ty:
       return wrong(s, "unknown struct '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.type_names.contains(n) })}")
     },
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   may_take_apart(fx, def.name, name, s)?
   let (began, targs) = fresh_for(st, def)
   let (tried, same) = unify(began.vars, ty, TyAdt(adt, targs))
@@ -307,7 +307,7 @@ fn uncovered(g: Globals, vars: Array[Option[Ty]], rows: List[List[TPat]], tys: L
   // The constructors of the type, when there are finitely many.
   let signature: Option[List[Witness]] = match first {
     TyBool => Some([WBool(true), WBool(false)].to_list()),
-    TyAdt(a, _) => match g.adts.at(a).kind {
+    TyAdt(a, _) => match g.adts[a].kind {
       KEnum(vs) => Some(numbered(a, vs.len())),
       // A struct has one constructor, which a struct pattern names.
       KStruct(_) => if rows.any(takes_struct) { Some(numbered(a, 1)) } else { None },
@@ -442,7 +442,7 @@ fn show_witness(g: Globals, w: Witness) -> String = match w {
   WAny => "_",
   WBool(b) => "${b}",
   WCtor(a, v, fields) => {
-    let def = g.adts.at(a)
+    let def = g.adts[a]
     match def.kind {
       KStruct(names) => {
         let own = if def.name.starts_with("prelude:") { last_part(def.name) } else { def.name }

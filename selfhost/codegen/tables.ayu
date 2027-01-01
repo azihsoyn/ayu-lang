@@ -58,7 +58,7 @@ fn value_table(e: ir.Expr) -> Option[ValueTable] {
   if arms.len() <= value_arms {
     return None
   }
-  let last = arms.at(arms.len() - 1)
+  let last = arms[arms.len() - 1]
   if !always(last.pat) || last.guard.is_some() {
     return None
   }
@@ -71,8 +71,8 @@ fn value_table(e: ir.Expr) -> Option[ValueTable] {
     }
   }
   let keys = named.keys()
-  let least = keys.fold(keys.at(0), fn(a: Int, b: Int) -> Int { if b < a { b } else { a } })
-  let most = keys.fold(keys.at(0), fn(a: Int, b: Int) -> Int { if b > a { b } else { a } })
+  let least = keys.fold(keys[0], fn(a: Int, b: Int) -> Int { if b < a { b } else { a } })
+  let most = keys.fold(keys[0], fn(a: Int, b: Int) -> Int { if b > a { b } else { a } })
   // (Half of each, whose difference is always a number.)
   if most / 2 - least / 2 > keys.len() + 4 || most - least >= 2 * keys.len() + 8 {
     return None
@@ -97,7 +97,7 @@ fn table_bytes(t: ValueTable) -> Bytes = padded_to_eight(t.values.fold(Bytes.new
 // `done` out with it. What is outside the table goes on.
 fn from_table(cx: Cx, c: wasm.Code, t: ValueTable, at: Int, i: Int, ty: typeck.Ty, done: Int) -> wasm.Code {
   let n = t.values.len()
-  let is_int = cx.tys.at(i) == typeck.TyInt
+  let is_int = cx.tys[i] == typeck.TyInt
   let index = fn(now: wasm.Code) -> wasm.Code { if is_int { fetch(cx, now, i).i64_const(t.least).i64_sub() } else { fetch(cx, now, i).i32_const(t.least).i32_sub() } }
   let opened = index(c.block(wasm.NoValue))
   let inside = index((if is_int { opened.i64_const(n).i64_ge_u() } else { opened.i32_const(n).i32_ge_u() }).br_if(0))
@@ -119,7 +119,7 @@ fn built_at(cx: Cx, e: ir.Expr) -> Option[Int] = cx.w.statics.built.get(place_ke
 
 // With the table of each `match` in the functions `live` that is one.
 fn tables_added(s: Statics, p: ir.Program, live: Array[Int]) -> Statics = live.fold(s, fn(from: Statics, i: Int) -> Statics {
-  ir.roots(p.funcs.at(i)).fold(from, fn(start: Statics, e: ir.Expr) -> Statics {
+  ir.roots(p.funcs[i]).fold(from, fn(start: Statics, e: ir.Expr) -> Statics {
     ir.each(e, start, fn(now: Statics, x: ir.Expr) -> Statics {
       match value_table(x) {
         Some(t) => with_built(now, place_key(i, x.id), statics_start + now.data.len(), now.data.concat(table_bytes(t))),

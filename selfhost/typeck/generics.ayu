@@ -8,7 +8,7 @@ fn bounds_of(fx: Fx, j: Int) -> List[TraitApp] = fx.sig.bounds.get(j).unwrap_or(
 // The function `name` of a trait that the type parameter `j` is bounded by.
 fn bound_fn(fx: Fx, j: Int, name: String) -> Option[Int] {
   for b in bounds_of(fx, j) {
-    match fx.g.traits.at(b.trait_index).methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }) {
+    match fx.g.traits[b.trait_index].methods.find(fn(m: (String, Int)) -> Bool { m.0 == name }) {
       Some(m) => return Some(m.1),
       None => {},
     }
@@ -20,7 +20,7 @@ fn bound_fn(fx: Fx, j: Int, name: String) -> Option[Int] {
 fn method_on(fx: Fx, t: Ty, name: String, with_self: Bool) -> Result[Option[Int], Stop] = match t {
   TyParam(j) => Ok(match bound_fn(fx, j, name) {
     Some(fi) => {
-      let has_self = fx.g.sigs.at(fi).decl.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false)
+      let has_self = fx.g.sigs[fi].decl.owner.map(fn(o: parser.Owner) -> Bool { o.has_self }).unwrap_or(false)
       if has_self == with_self { Some(fi) } else { None }
     },
     None => None,

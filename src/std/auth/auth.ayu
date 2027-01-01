@@ -218,7 +218,7 @@ impl Keys {
       }
       None
     }
-    None => if self.keys.len() == 1 { Some(self.keys.at(0).1) } else { None }
+    None => if self.keys.len() == 1 { Some(self.keys[0].1) } else { None }
   }
 }
 
@@ -229,12 +229,12 @@ pub fn key(kid: String, key: rsa.PublicKey) -> Keys = Keys { keys: [(kid, Rsa(ke
 /// KEY` (SubjectPublicKeyInfo), as `openssl ec -pubout` writes it.
 pub fn ec_key(kid: String, pem: String) -> Result[Keys, Error] {
   let blocks = der.pem(pem).map_err(fn(e: der.Error) -> Error { Error { kind: Keys, message: "an EC key that is not PEM: ${e}" } })?
-  if blocks.len() != 1 || blocks.at(0).label != "PUBLIC KEY" {
+  if blocks.len() != 1 || blocks[0].label != "PUBLIC KEY" {
     return fail(Keys, "an EC key is one PEM block of a PUBLIC KEY")
   }
-  let point = match der.read(blocks.at(0).bytes) {
-    Ok(der.Sequence(parts)) => if parts.len() == 2 && parts.at(0) == der.Sequence([der.Oid("1.2.840.10045.2.1"), der.Oid("1.2.840.10045.3.1.7")]) {
-      match parts.at(1) {
+  let point = match der.read(blocks[0].bytes) {
+    Ok(der.Sequence(parts)) => if parts.len() == 2 && parts[0] == der.Sequence([der.Oid("1.2.840.10045.2.1"), der.Oid("1.2.840.10045.3.1.7")]) {
+      match parts[1] {
         der.BitString(bits, 0) => bits
         _ => Bytes.new()
       }

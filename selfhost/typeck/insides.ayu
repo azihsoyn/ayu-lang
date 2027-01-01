@@ -59,7 +59,7 @@ fn same_as_condition(fx: Fx, c: parser.Contract) -> Result[parser.Expr, Stop] {
   let name = c.text
   let d = fx.sig.decl
   let other = match find(fx.g.fn_names, d.package, name) {
-    Some(fi) => fx.g.sigs.at(fi),
+    Some(fi) => fx.g.sigs[fi],
     None => return wrong(at, "unknown function '${name}'"),
   }
   if other.decl.name == d.name {

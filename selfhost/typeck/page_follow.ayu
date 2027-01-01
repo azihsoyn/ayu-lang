@@ -805,7 +805,7 @@ fn plan_inc(st0: Inc, markup: parser.Expr, types: Array[String]) -> (Inc, Option
         KPlaces(list, hole) if list == n => match holes.get(hole) {
           Some(x) => match x.kind {
             parser.EMethod(_, _, args) => {
-              holes = holes.set(hole, at(parser.ECall("std/browser.s_window", Cons(at(parser.EVar(slot), x.span), args)), x.span))
+              holes[hole] = at(parser.ECall("std/browser.s_window", Cons(at(parser.EVar(slot), x.span), args)), x.span)
             },
             _ => {},
           },

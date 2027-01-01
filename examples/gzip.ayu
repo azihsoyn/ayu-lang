@@ -95,7 +95,7 @@ fn files() -> Result[(), String] with Fs, Env, Stdio {
   // A file whose checksum is not that of its data: every piece was given,
   // and the fold's answer is the error.
   let packed = gzip.compress(rows(30000).to_bytes())
-  let changed = file("changed.csv.gz", packed.set(packed.len() - 8, packed.at(packed.len() - 8).bit_xor(1)))?
+  let changed = file("changed.csv.gz", packed.set(packed.len() - 8, packed[packed.len() - 8].bit_xor(1)))?
   let read = gzip.fold_file(changed, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + piece.len()) }, limit: 10000000)
   print("changed: ${read}")
   // An export written a piece at a time: a thousand rows at once, as they
@@ -376,7 +376,7 @@ test "a changed byte is an error, or changes nothing" {
   var at = 0
   while at < whole.len() {
     for flip in [1, 16, 128, 255] {
-      match gzip.decompress(whole.set(at, whole.at(at).bit_xor(flip)), limit: 1024) {
+      match gzip.decompress(whole.set(at, whole[at].bit_xor(flip)), limit: 1024) {
         Ok(data) => assert_eq(data, want)
         Err(_) => {}
       }

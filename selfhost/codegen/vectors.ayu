@@ -33,11 +33,11 @@ fn vector_map(p: ir.Program, f: ir.Fn, c: ir.Fn) -> Option[typeck.Ty] {
   if !f.shared || f.params != 2 || c.params != 2 || !span_name(p, f).starts_with("array_map[") {
     return None
   }
-  let t = c.locals.at(1)
+  let t = c.locals[1]
   let floats = fn(a: typeck.Ty) -> Bool { a == typeck.TyAdt(array_type, Cons(t, Nil)) }
   let one_type = (t == typeck.TyFloat || t == typeck.TyFloat32) && c.ret == t && c.locals.window(1, c.locals.len() - 1).all(fn(l: typeck.Ty) -> Bool { l == t })
   // (A call in the body is no arithmetic.)
-  if one_type && floats(f.locals.at(0)) && floats(f.ret) && closure_inlinable(c, Array.filled(p.funcs.len(), false)) && arithmetic(result_of_body(c), t) { Some(t) } else { None }
+  if one_type && floats(f.locals[0]) && floats(f.ret) && closure_inlinable(c, Array.filled(p.funcs.len(), false)) && arithmetic(result_of_body(c), t) { Some(t) } else { None }
 }
 
 // The locals that the loop has: three i32s, a number for the element and one
@@ -162,12 +162,12 @@ fn vector_loop(cx: Cx, c: wasm.Code, f: ir.Fn, t: typeck.Ty, first: Int) -> wasm
   // A vector at a time, while one is left; `i` counts bytes. (It starts at 0:
   // this is the whole function, and runs once.)
   s = end(s.block(wasm.NoValue).loop_(wasm.NoValue).local_get(i).i32_const(16).i32_add()).i32_gt_u().br_if(1)
-  s = at(s, cx.locals.at(0)).v128_load(arr_slots).local_set(wide)
+  s = at(s, cx.locals[0]).v128_load(arr_slots).local_set(wide)
   s = in_lanes(at(s, out), result, Lanes { single: single, wide: true, x: wide, vars: vars }).v128_store(arr_slots)
   s = next(s, 16)
   // The ones left: one Float, up to three Float32s.
   s = end(s.block(wasm.NoValue).loop_(wasm.NoValue).local_get(i)).i32_ge_u().br_if(1)
-  s = load(ws, at(s, cx.locals.at(0)), t, arr_slots).local_set(x)
+  s = load(ws, at(s, cx.locals[0]), t, arr_slots).local_set(x)
   s = store(ws, in_lanes(at(s, out), result, Lanes { single: single, wide: false, x: x, vars: vars }), t, arr_slots)
   next(s, bytes).local_get(out).local_get(len).i32_store(arr_len).local_get(out)
 }

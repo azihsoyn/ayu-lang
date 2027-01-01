@@ -82,7 +82,7 @@ fn tokens_of(text: String) -> Result[Array[String], String] {
   var all: Array[String] = []
   var i = 0
   while i < bytes.len() {
-    let c = bytes.at(i)
+    let c = bytes[i]
     if starts_comment(bytes, i) {
       i = after_comment(bytes, i)
     } else if c == 123 {
@@ -97,7 +97,7 @@ fn tokens_of(text: String) -> Result[Array[String], String] {
       i += 1
     } else if is_word(c) {
       var end = i + 1
-      while end < bytes.len() && is_word(bytes.at(end)) {
+      while end < bytes.len() && is_word(bytes[end]) {
         end += 1
       }
       all = all.push(rules.substring(i, end))
@@ -109,11 +109,11 @@ fn tokens_of(text: String) -> Result[Array[String], String] {
   Ok(all)
 }
 
-fn starts_comment(bytes: Bytes, at: Int) -> Bool = bytes.at(at) == 47 && at + 1 < bytes.len() && bytes.at(at + 1) == 42
+fn starts_comment(bytes: Bytes, at: Int) -> Bool = bytes[at] == 47 && at + 1 < bytes.len() && bytes[at + 1] == 42
 
 fn after_comment(bytes: Bytes, from: Int) -> Int {
   var i = from + 2
-  while i + 1 < bytes.len() && !(bytes.at(i) == 42 && bytes.at(i + 1) == 47) {
+  while i + 1 < bytes.len() && !(bytes[i] == 42 && bytes[i + 1] == 47) {
     i += 1
   }
   i + 2
@@ -122,8 +122,8 @@ fn after_comment(bytes: Bytes, from: Int) -> Int {
 // After the quote that ends a text or a character of C. A `\` takes the next as it is.
 fn after_quoted(bytes: Bytes, from: Int) -> Int {
   var i = from + 1
-  while i < bytes.len() && bytes.at(i) != bytes.at(from) {
-    i = if bytes.at(i) == 92 { i + 2 } else { i + 1 }
+  while i < bytes.len() && bytes[i] != bytes[from] {
+    i = if bytes[i] == 92 { i + 2 } else { i + 1 }
   }
   i + 1
 }
@@ -134,7 +134,7 @@ fn after_braces(bytes: Bytes, from: Int) -> Result[Int, String] {
   var deep = 0
   var i = from
   while i < bytes.len() {
-    let c = bytes.at(i)
+    let c = bytes[i]
     if starts_comment(bytes, i) {
       i = after_comment(bytes, i)
     } else if c == 39 || c == 34 {

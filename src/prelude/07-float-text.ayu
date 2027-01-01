@@ -29,6 +29,53 @@ fn dd_div(x: DoubleDouble, p: Float) -> DoubleDouble {
   DoubleDouble { hi, lo: q2 - (hi - q1) }
 }
 
+// 10^n, exact, for n from 0 to 22.
+fn fmt_ten(n: Int) -> Float = match n {
+  0 => 1.0
+  1 => 1e1
+  2 => 1e2
+  3 => 1e3
+  4 => 1e4
+  5 => 1e5
+  6 => 1e6
+  7 => 1e7
+  8 => 1e8
+  9 => 1e9
+  10 => 1e10
+  11 => 1e11
+  12 => 1e12
+  13 => 1e13
+  14 => 1e14
+  15 => 1e15
+  16 => 1e16
+  17 => 1e17
+  18 => 1e18
+  19 => 1e19
+  20 => 1e20
+  21 => 1e21
+  _ => 1e22
+}
+
+// 10^n as an Int, for n from 0 to 15.
+fn fmt_ten_int(n: Int) -> Int = match n {
+  0 => 1
+  1 => 10
+  2 => 100
+  3 => 1000
+  4 => 10000
+  5 => 100000
+  6 => 1000000
+  7 => 10000000
+  8 => 100000000
+  9 => 1000000000
+  10 => 10000000000
+  11 => 100000000000
+  12 => 1000000000000
+  13 => 10000000000000
+  14 => 100000000000000
+  _ => 1000000000000000
+}
+
 // `a * 10^k` for a > 0, in steps of 10^22 (the largest exact power of ten).
 fn fmt_scale(a: Float, k: Int) -> DoubleDouble {
   // Powers of two scale exactly: keep the split in dd_two_prod from
@@ -47,13 +94,7 @@ fn fmt_scale(a: Float, k: Int) -> DoubleDouble {
     x = dd_div(x, 1e22)
     n = n + 22
   }
-  let steps = if n < 0 { -n } else { n }
-  var p = 1.0
-  var i = 0
-  while i < steps {
-    p = p * 10.0
-    i = i + 1
-  }
+  let p = fmt_ten(if n < 0 { -n } else { n })
   x = if n >= 0 { dd_mul(x, p) } else { dd_div(x, p) }
   if big {
     DoubleDouble { hi: x.hi * two64, lo: x.lo * two64 }
@@ -78,11 +119,11 @@ fn fmt_digits(a: Float, k: Int) -> Float {
 }
 
 fn fmt_zeros(n: Int) -> String {
-  var s = ""
-  var i = 0
-  while i < n {
-    s = s + "0"
-    i = i + 1
+  let zeros = "0000000000000000"
+  if n <= 16 { return zeros.substring(0, if n < 0 { 0 } else { n }) }
+  var s = zeros
+  for _ in 16..n {
+    s += "0"
   }
   s
 }
@@ -153,55 +194,76 @@ fn fmt_float(x: Float, digits: Int) -> String {
   }
   let sign = if x < 0.0 { "-" } else { "" }
   let a = x.abs()
-  // The decimal exponent: 10^e <= a < 10^(e + 1).
-  var e = 0
-  if a >= 1.0 {
-    var p = 10.0
-    while p <= a {
-      p = p * 10.0
-      e = e + 1
+  // The decimal exponent, from the one of two times log10(2), rounded down:
+  // never too high, and at most one too low.
+  let scaled = a < 1e-290
+  let bits = (if scaled { a * 18446744073709551616.0 } else { a }).raw_bits()
+  let two = bits.shift_right_unsigned(52) - (if scaled { 1087 } else { 1023 })
+  var e = (two * 315653).shift_right(20)
+  if e >= -1 && e < 22 && a >= fmt_ten(e + 1) {
+    e += 1
+  }
+  if digits == 15 && e >= -7 && e <= 22 {
+    // A whole number.
+    if e < 15 && a.floor() == a {
+      return "${sign}${a.to_int()}.0"
     }
-  } else {
-    var b = a
-    while b < 1.0 {
-      b = b * 10.0
-      e = e - 1
+    // 15 digits as a whole number, rounded twice, so maybe one off. If they
+    // are read as `a` (one operation of exact numbers, rounded once), no
+    // other 15 digits are as near to it: those are too far apart.
+    let m = if e <= 14 { a * fmt_ten(14 - e) } else { a / fmt_ten(e - 14) }
+    let w = (m + 0.5).floor()
+    let back = if e <= 14 { w / fmt_ten(14 - e) } else { w * fmt_ten(e - 14) }
+    if back == a && w >= 1e14 && w < 1e15 {
+      return fmt_shown(sign, w.to_int(), 15, e)
     }
   }
-  // The digits as a whole number, from `low` up to ten times it. The
-  // estimate of `e` may be one off after rounding; correct it.
-  var low = 1.0
-  var i = 1
-  while i < digits {
-    low = low * 10.0
-    i = i + 1
-  }
+  // The digits as a whole number, from `low` up to ten times it: more where
+  // `e` is one too low, also after rounding.
+  let low = fmt_ten(digits - 1)
   var m = fmt_digits(a, digits - 1 - e)
-  while m < low {
-    e = e - 1
-    m = fmt_digits(a, digits - 1 - e)
-  }
   while m >= low * 10.0 {
-    e = e + 1
+    e += 1
     m = fmt_digits(a, digits - 1 - e)
   }
-  let all = m.to_int().to_string()
-  var n = all.len()
-  while n > 1 && all.substring(n - 1, n) == "0" {
-    n = n - 1
+  fmt_shown(sign, m.to_int(), digits, e)
+}
+
+// The number `w * 10^(e + 1 - digits)`, `w` a whole number of `digits`
+// digits (at most 15), without the zeros at its end.
+fn fmt_shown(sign: String, w: Int, digits: Int, e: Int) -> String {
+  var d = w
+  var n = digits
+  while n > 1 && d % 10 == 0 {
+    d /= 10
+    n -= 1
   }
-  let d = all.substring(0, n)
-  let body = if e >= 15 || e < -5 {
-    let frac = if n > 1 { d.substring(1, n) } else { "0" }
-    d.substring(0, 1) + "." + frac + "e" + e.to_string()
-  } else if e >= 0 {
-    if n > e + 1 {
-      d.substring(0, e + 1) + "." + d.substring(e + 1, n)
-    } else {
-      d + fmt_zeros(e + 1 - n) + ".0"
-    }
+  if e >= 15 || e < -5 {
+    return "${sign}${fmt_point(d, if n > 1 { n - 1 } else { 0 })}e${e}"
+  }
+  if e < 0 {
+    return "${sign}0.${fmt_zeros(-e - 1)}${d}"
+  }
+  if n > e + 1 {
+    "${sign}${fmt_point(d, n - 1 - e)}"
   } else {
-    "0." + fmt_zeros(-e - 1) + d
+    "${sign}${d * fmt_ten_int(e + 1 - n)}.0"
   }
-  sign + body
+}
+
+// `d` with a point before the last `after` of its digits: `12.05`, and
+// `12.0` for none.
+fn fmt_point(d: Int, after: Int) -> String {
+  let unit = fmt_ten_int(after)
+  let rest = d % unit
+  // The zeros that `rest` starts with are not written with it.
+  if after == 0 || rest * 10 >= unit {
+    "${d / unit}.${rest}"
+  } else {
+    var zeros = 1
+    while rest * fmt_ten_int(zeros + 1) < unit {
+      zeros += 1
+    }
+    "${d / unit}.${fmt_zeros(zeros)}${rest}"
+  }
 }

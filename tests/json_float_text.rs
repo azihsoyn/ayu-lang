@@ -119,6 +119,39 @@ test "16 and 17 digits are read back as the same Float" {
   }
 }
 
+test "16 digits are kept where they are the Float, and 17 written where they are not" {
+  // Each is one step of a Float from the one before: the 16 digits of the
+  // first two read back, those of the third are its neighbour's.
+  assert_eq(written("5.1"), "5.1")
+  assert_eq(written("0.30000000000000004"), "0.30000000000000004")
+  assert_eq(written("0.1000000000000000055511151231257827"), "0.1")
+  assert_eq(written("8.41"), "8.41")
+  assert_eq(written("1.2345678901234567"), "1.2345678901234567")
+  assert_eq(written("9.999999999999998"), "9.999999999999998")
+  assert_eq(written("9.9999999999999982"), "9.999999999999998")
+  assert_eq(written("0.9999999999999999"), "0.9999999999999999")
+  assert_eq(written("0.99999999999999989"), "0.9999999999999999")
+  assert_eq(written("123456789.12345678"), "123456789.12345678")
+  assert_eq(written("-179.99999999999997"), "-179.99999999999997")
+  assert_eq(written("9007199254740991.0"), "9.007199254740991e15")
+  assert_eq(written("4503599627370497.5"), "4.503599627370498e15")
+  assert_eq(written("1.0000000000000002"), "1.0000000000000002")
+  assert_eq(written("0.000012345678901234567"), "0.000012345678901234568")
+}
+
+test "a Float beside a power of two is written as itself" {
+  // Below a power of two the Floats are half as far apart, so a text that
+  // is near enough above it is not near enough below.
+  var p = 1.0
+  for _ in 0..40 {
+    p = p * 2.0
+    for x in [p, p * (1.0 + 2.220446049250313e-16), p * (1.0 - 1.1102230246251565e-16), 1.0 / p, (1.0 + 2.220446049250313e-16) / p] {
+      let w = json.write(json.Float(x))
+      assert_eq(w.to_float(), Some(x))
+    }
+  }
+}
+
 test "a Float in an array and in a struct is written the same" {
   assert_eq(json.write(json.Array([json.Float(0.212), json.Float(-1.5e-9), json.Float(1.0e300)])), "[0.212,-1.5e-9,1.0e300]")
   let x: Float = 6.02214076e23
@@ -132,7 +165,7 @@ test "a Float in an array and in a struct is written the same" {
 #[test]
 fn a_float_is_written_with_the_digits_that_read_back_as_it() {
     let results = tests(PROGRAM);
-    assert_eq!(results.len(), 5);
+    assert_eq!(results.len(), 7);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
     }

@@ -1,7 +1,7 @@
 # The checks of std/gzip that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "cd09521cce49f8b1"
+hash = "cf6057afdd3cbd74"
 prelude = [
   "Int.compare",
   "array_all",
@@ -57,11 +57,6 @@ proved = [
   { fn = "std/gzip:block", kind = "overflow", nth = 12, check = "-" },
   { fn = "std/gzip:block", kind = "overflow", nth = 13, check = "-" },
   { fn = "std/gzip:block", kind = "overflow", nth = 14, check = "-" },
-  { fn = "std/gzip:block", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:block", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:block", kind = "requires", nth = 3, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:block", kind = "requires", nth = 4, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:block", kind = "requires", nth = 5, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:block_codes", kind = "invariant", nth = 0, check = "0 <= pos && 0 <= have && have <= 64" },
   { fn = "std/gzip:block_codes", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/gzip:block_codes", kind = "overflow", nth = 1, check = "+" },
@@ -236,8 +231,6 @@ proved = [
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 22, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 23, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 24, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:code_lengths", kind = "requires", nth = 25, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:code_lengths", kind = "requires", nth = 26, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:code_lengths", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },
@@ -281,7 +274,6 @@ proved = [
   { fn = "std/gzip:codes", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:codes", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:codes", kind = "requires", nth = 4, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:codes", kind = "requires", nth = 5, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:codes", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:codes", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:codes", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },
@@ -306,8 +298,6 @@ proved = [
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:deflate_step", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },
-  { fn = "std/gzip:deflate_step", kind = "requires", nth = 3, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 0, check = "'set' 0 <= index < len() && 0 <= byte <= 255" },
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 1, check = "'set' 0 <= index < len() && 0 <= byte <= 255" },
   { fn = "std/gzip:deflate_step", kind = "requires", nth = 2, check = "'set' 0 <= index < len() && 0 <= byte <= 255" },
@@ -596,9 +586,6 @@ proved = [
   { fn = "std/gzip:written_codes", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:written_codes", kind = "requires", nth = 2, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:written_codes", kind = "requires", nth = 3, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:written_codes", kind = "requires", nth = 4, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:written_codes", kind = "requires", nth = 5, check = "'at' 0 <= index < len()" },
-  { fn = "std/gzip:written_codes", kind = "requires", nth = 6, check = "'at' 0 <= index < len()" },
   { fn = "std/gzip:written_codes", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:written_codes", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
   { fn = "std/gzip:written_codes", kind = "requires", nth = 2, check = "'set' 0 <= index < len()" },

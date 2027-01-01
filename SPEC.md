@@ -6669,8 +6669,8 @@ What it gives beyond types that agree:
   API gets an answer that names the endpoint and the field that did not match.
 - **`ayu dev`.** One command runs a project while it is written: `ayu dev server` runs
   the server (`ayu run`) and runs it again on each save that still checks; a save that
-  does not check is shown, and the server that ran keeps running. That is all an API
-  needs. `ayu dev server --page page` also builds the page (`--target web`) and serves it
+  does not check, or has no `main` to run (a file is empty for a moment as it is saved),
+  is shown, and the server that ran keeps running. That is all an API needs. `ayu dev server --page page` also builds the page (`--target web`) and serves it
   on a dev entry (`--port`, 3000), which passes every other request on to the server
   (`--to`, `127.0.0.1:8080`), so the page calls its API on its own host as it will in
   production; after each rebuild, once the server listens again, it tells the page to

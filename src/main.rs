@@ -2801,6 +2801,12 @@ fn compile_file_each(
     options: &[codegen::Options],
     verify: bool,
 ) -> Result<Vec<Vec<u8>>> {
+    // Where no module made here keeps a span for every function, small
+    // structs are kept as their fields, which expands small functions. (Not
+    // in a page, whose size counts: it makes more types of function.)
+    let split = options
+        .iter()
+        .all(|o| !o.why && !o.page && (!o.trace || o.expand));
     let program = if verify {
         let mut files = Vec::new();
         let mut outcome = Ok((0, 0, 0));
@@ -2810,6 +2816,9 @@ fn compile_file_each(
             // The standard packages' functions it does not reach are not
             // verified here; the list proved them.
             ayu::std_proofs::apply(p);
+            if split {
+                ayu::small_structs::split(p);
+            }
         })
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
         let (erased, all, overflow) = outcome.map_err(|e| anyhow::anyhow!(e))?;
@@ -2818,7 +2827,14 @@ fn compile_file_each(
         );
         program
     } else {
-        load_to_compile(path, ayu::Mode::Build)?
+        let mut files = Vec::new();
+        ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
+            ayu::std_proofs::apply(p);
+            if split {
+                ayu::small_structs::split(p);
+            }
+        })
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?
     };
     for h in &program.holes {
         eprintln!(

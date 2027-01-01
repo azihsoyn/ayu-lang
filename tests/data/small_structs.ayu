@@ -1,0 +1,116 @@
+struct Cur {
+  text: String
+  at: Int
+}
+
+impl Cur {
+  fn done(self) -> Bool = self.at >= self.text.len()
+  fn step(self) -> Cur = Cur { text: self.text, at: self.at + 1 }
+  fn skip(self, n: Int) -> Cur = Cur { text: self.text, at: self.at + n }
+  fn left(self) -> Int = self.text.len() - self.at
+}
+
+struct Pair {
+  a: Int
+  b: Int
+}
+
+impl Pair {
+  fn swapped(self) -> Pair = Pair { a: self.b, b: self.a }
+  fn sum(self) -> Int = self.a + self.b
+}
+
+struct Named {
+  name: String
+  pair: Pair
+}
+
+struct View {
+  xs: Array[Int]
+  at: Int
+}
+
+impl View {
+  fn some(self) -> Bool = self.at >= 0
+  fn value(self) -> Int = self.xs.at(self.at)
+  fn child(self) -> View = View { xs: self.xs, at: if self.xs.len() > 0 { 0 } else { -1 } }
+  fn next(self) -> View = View { xs: self.xs, at: if self.at + 1 < self.xs.len() { self.at + 1 } else { -1 } }
+}
+
+// A variable of a small struct given literals and read by field.
+fn steps(text: String) -> Int {
+  var c = Cur { text: text, at: 0 }
+  var n = 0
+  while !c.done() {
+    n += c.left()
+    c = if n % 2 == 0 { c.skip(2) } else { c.step() }
+  }
+  n
+}
+
+// Each field is given the other's old value.
+fn swaps(n: Int) -> Int {
+  var p = Pair { a: 1, b: 2 }
+  var i = 0
+  while i < n {
+    p = Pair { a: p.b, b: p.a + p.b }
+    p = p.swapped()
+    i += 1
+  }
+  p.a * 1000 + p.b
+}
+
+// A parameter only read by field, in a function that calls itself.
+fn total(v: View, depth: Int) -> Int {
+  var n = 0
+  var e = v.child()
+  while e.some() {
+    n += e.value()
+    if depth > 0 {
+      n += total(e, depth - 1)
+    }
+    e = e.next()
+  }
+  n
+}
+
+// A parameter that is kept whole: it is put in an array.
+fn kept(p: Pair, into: Array[Pair]) -> Array[Pair] = into.push(p)
+
+// One that is rebuilt from itself.
+fn bumped(p: Pair, by: Int) -> Pair = Pair { a: p.a + by, b: p.b }
+
+// A struct in a struct.
+fn inner(n: Named) -> Int = n.pair.a + n.pair.b + n.name.len()
+
+fn checked(p: Pair where p.a >= 0) -> Int
+{
+  if p.b == 0 {
+    return -1
+  }
+  p.a / p.b
+}
+
+fn norm(p: Pair) -> Int = p.a * p.a + p.b * p.b
+
+pub fn main() with Stdio, Spawn {
+  print(steps("hello, small structs"))
+  print(swaps(10))
+  var xs: Array[Int] = Array.new()
+  for i in 0..20 {
+    xs = xs.push(i)
+  }
+  print(total(View { xs: xs, at: -1 }, 2))
+  var ps: Array[Pair] = Array.new()
+  for i in 0..3 {
+    ps = kept(Pair { a: i, b: i * 2 }, ps)
+  }
+  var p = Pair { a: 0, b: 7 }
+  for i in 0..5 {
+    p = bumped(p, i)
+  }
+  print(p.sum() + ps.at(2).sum() + ps.len())
+  print(inner(Named { name: "abc", pair: Pair { a: 4, b: 5 } }))
+  print(checked(Pair { a: 9, b: 2 }) + checked(Pair { a: 9, b: 0 }))
+  print((spawn norm(Pair { a: 3, b: 4 })).join().unwrap_or(0))
+}

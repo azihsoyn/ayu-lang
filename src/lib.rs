@@ -91,6 +91,7 @@ pub mod screens;
 pub mod sealed;
 pub mod selfhost;
 pub mod semconv;
+pub mod small_structs;
 pub mod sources;
 pub mod std_proofs;
 pub mod styles;

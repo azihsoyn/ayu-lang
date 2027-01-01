@@ -26,7 +26,8 @@ fn terminal() -> std::io::Result<(File, OwnedFd)> {
             &mut theirs,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
-            &mut size,
+            // (Linux only reads it, and macOS says that it may write.)
+            &raw mut size,
         )
     };
     if made != 0 {

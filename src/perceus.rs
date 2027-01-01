@@ -2174,7 +2174,10 @@ impl Pass<'_> {
         // is live only through that field. (At the variable's last use, the
         // read takes the variable instead: see below.)
         if let Some((i, path)) = field_path(e)
-            && !(mark && path.len() == 1 && managed(self.types, ty) && self.last_use(i, after))
+            && !(mark
+                && path.len() == 1
+                && self.last_use(i, after)
+                && (managed(self.types, ty) || self.named.get(i as usize) != Some(&true)))
         {
             if mark
                 && managed(self.types, ty)
@@ -2366,6 +2369,25 @@ impl Pass<'_> {
                 if mark
                     && managed(self.types, ty)
                     && matches!(x.kind, TExprKind::Local(i) if self.last_use(i, after)) =>
+            {
+                let i = var(x).expect("a variable");
+                x.kind = TExprKind::Move(i);
+                let mut live = after.clone();
+                live.insert_part(i, vec![*offset]);
+                live
+            }
+            // So does the last read of a field that holds no reference, of a
+            // variable of the compiler's own: what a struct that is passed
+            // as its fields was put in (`src/small_structs.rs`). Held to
+            // the end of the function, or to the next pass of a loop, it
+            // would keep what it holds shared, and that would be copied
+            // where it changes next. (One the program named is let go where
+            // its scope ends, as what a program can see of that is.)
+            TExprKind::Load { obj: x, offset, .. }
+                if mark
+                    && !managed(self.types, ty)
+                    && matches!(x.kind, TExprKind::Local(i)
+                        if self.last_use(i, after) && self.named.get(i as usize) != Some(&true)) =>
             {
                 let i = var(x).expect("a variable");
                 x.kind = TExprKind::Move(i);

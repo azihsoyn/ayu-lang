@@ -40,11 +40,12 @@ fn walk(d: json.Doc, p: Int) -> json.Value {
 
 fn same_bytes(b: Bytes, what: String) with Stdio {
   let want = match json.parse_bytes(b) {
-    Ok(v) => "ok ${json.write(v)} ${json.write(v)}"
+    Ok(v) => "ok ${json.write(v)} ${json.write(v)} ${json.write(v)} ${json.pretty(v)}"
     Err(e) => "err ${e}"
   }
   let got = match json.index_bytes(b) {
-    Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))}"
+    // (`write` and `pretty` of a place write the text from the tape.)
+    Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())}"
     Err(e) => "err ${e}"
   }
   if want != got {
@@ -54,7 +55,7 @@ fn same_bytes(b: Bytes, what: String) with Stdio {
   match b.decode_utf8() {
     Some(s) => {
       let text = match json.index(s) {
-        Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))}"
+        Ok(d) => "ok ${json.write(walk(d, d.root()))} ${json.write(d.to_value(d.root()))} ${d.write(d.root())} ${d.pretty(d.root())}"
         Err(e) => "err ${e}"
       }
       if text != got {
@@ -501,10 +502,12 @@ pub fn main() with Stdio {
         }
         ok = ok && steps < 100 && d.text_len(p) < 100
         let _ = (d.name(p), d.as_int(p), d.as_float(p), d.as_string(p), d.get(p, "a"), json.write(v))
+        // The text written from the tape is that of the value, there too.
+        ok = ok && d.write(p) == json.write(v) && d.pretty(p) == json.pretty(v)
         p = p + 1
       }
       for big in [1.shift_left(40), 1.shift_left(62), 0 - 1.shift_left(62)] {
-        let _ = json.write(d.to_value(big))
+        ok = ok && d.write(big) == json.write(d.to_value(big)) && d.pretty(big) == json.pretty(d.to_value(big))
         var q = big
         var steps = 0
         while q >= 0 && steps < 100 {

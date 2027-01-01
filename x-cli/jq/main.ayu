@@ -359,7 +359,19 @@ fn shown(v: json.Value, how: How) -> String = match v {
 
 // The lines that one value of the input writes.
 fn lines_of(d: json.Doc, stages: Array[Stage], how: How) -> Result[Array[String], String] =
-  Ok(through(d, At(d.root()), stages, 0, [])?.map(fn(out: Seen) -> String { shown(value(d, out), how) }))
+  Ok(through(d, At(d.root()), stages, 0, [])?.map(fn(out: Seen) -> String {
+    match out {
+      // What is in the text is written from there, without a tree of it.
+      At(p) => if how.raw && d.is_string(p) {
+        d.as_string(p).unwrap_or("")
+      } else if how.compact || !(d.is_array(p) || d.is_object(p)) {
+        d.write(p)
+      } else {
+        d.pretty(p)
+      }
+      Made(v) => shown(v, how)
+    }
+  }))
 
 // What is carried from one chunk of a file to the next: the bytes of a line
 // that has not ended, how many lines were written, and what went wrong.

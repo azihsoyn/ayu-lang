@@ -358,7 +358,11 @@ pub fn check_path_with(
     before: impl FnOnce(&mut typeck::TProgram) + Send,
 ) -> Result<typeck::TProgram, CompileError> {
     on_compiler_stack(|| {
+        ahead(|| {
+            std::sync::LazyLock::force(&PARSED_PRELUDE);
+        });
         let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+        std_proofs::read_ahead(&program);
         check_program_with(program, mode, files, versions, before)
     })
 }
@@ -1076,6 +1080,24 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
     }
 }
 
+/// The prelude, parsed once: [`add_prelude`] copies what a program gets of it.
+static PARSED_PRELUDE: std::sync::LazyLock<ast::Program> = std::sync::LazyLock::new(|| {
+    let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
+    parser::parse(tokens, PRELUDE).expect("the prelude parses")
+});
+
+/// Runs `f`, whose result a static keeps, on a thread of its own: a build has
+/// it by the time it needs it. On the web, which has no threads, it is worked
+/// out where it is first needed.
+fn ahead(f: impl FnOnce() + Send + 'static) {
+    if !cfg!(target_family = "wasm") {
+        // (Where no thread can be started, that is what happens as well.)
+        let _ = std::thread::Builder::new()
+            .stack_size(COMPILER_STACK)
+            .spawn(f);
+    }
+}
+
 /// Adds the prelude's items. Where the program defines a name the prelude
 /// defines too (its own `List`, `Range` or `args`), the program's definition
 /// is what the program's own name means:
@@ -1094,8 +1116,7 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
 ///   name, which is no trait.)
 fn add_prelude(program: &mut ast::Program) {
     use std::collections::HashSet;
-    let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
-    let prelude = parser::parse(tokens, PRELUDE).expect("the prelude parses");
+    let prelude = &*PARSED_PRELUDE;
     let ours: HashSet<&str> = program.items.iter().flat_map(item_names).collect();
     // A constructor is no trait, nor a method's owner: one called `Show`
     // hides neither the trait `Show` nor what refers to it.

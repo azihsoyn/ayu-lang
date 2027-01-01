@@ -843,6 +843,48 @@ pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> 
     }
 }
 
+/// A function to compile: once as it is, and once for each closure it is
+/// compiled for.
+struct Job {
+    /// Its index in the program.
+    i: usize,
+    /// Its parameters that are a closure, and which.
+    called: Vec<(u32, usize)>,
+    /// The index of its type.
+    ty: u32,
+    /// Its trace site, or 0.
+    fn_site: u32,
+    /// The index of the body of a function with `ensures`, or of the function
+    /// itself where it is compiled for a closure.
+    inner_index: u32,
+    /// The index of the function that makes its span, if one does.
+    traced: Option<u32>,
+}
+
+/// The code of a [`Job`].
+struct Written {
+    func: Function,
+    inner: Option<Function>,
+    traced: Option<Function>,
+    /// The sites it uses.
+    used_sites: HashSet<u32>,
+}
+
+/// What a [`Ctx`] refers to that is of one function.
+#[derive(Default)]
+struct Own {
+    used_sites: std::cell::RefCell<HashSet<u32>>,
+    labels: Labels,
+    slots: HashMap<*const TExpr, u32>,
+    refused: HashMap<*const TExpr, Refused>,
+    lens: HashMap<*const TExpr, Vec<(u32, u32, bool)>>,
+    shells: HashMap<*const TExpr, (u32, Option<u32>)>,
+}
+
+/// About how many bytes of code a function is, to say how many threads a
+/// program's functions are worth.
+const BYTES_A_FUNCTION: usize = 256;
+
 fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // (`ayu why`'s hooks are those of the functions as they are written.)
     let options = Options {
@@ -1224,7 +1266,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // The time zones the program can read (`tz_data()`), if any.
     let zones = crate::tzdata::selected(program, &live).map(|w| crate::tzdata::subset(&w));
     let strings = Strings::collect(program, &live, &idle, zones.as_deref());
-    let used_sites = std::cell::RefCell::new(HashSet::new());
+    let mut used_sites = HashSet::new();
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
         STR_HELPERS.len() as u32
@@ -1322,10 +1364,6 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .iter()
         .any(|f| crate::owners::unit(f).is_some_and(|u| !u.is_empty()))
         .then(|| program.funcs.iter().map(crate::owners::unit).collect());
-    let no_slots = HashMap::new();
-    let no_refused = HashMap::new();
-    let no_lens = HashMap::new();
-    let no_shells = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program
         .funcs
         .iter()
@@ -1357,97 +1395,104 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         first: first_known,
         ..known
     };
-    let base_labels = Labels::default();
     let marks = options.lines.then(crate::lines::Marks::default);
-    let base = Ctx {
-        region_globals,
-        marks: marks.as_ref(),
-        funcs: &program.funcs,
-        inline_slots: &no_slots,
-        refused: &no_refused,
-        inline_base: None,
-        labels: &base_labels,
-        first_closure,
-        known: &known,
-        closures: None,
-        called: &[],
-        closure_types: &closure_types,
-        rc: rc.as_ref(),
-        owners: &[],
-        reuse: None,
-        reuse_locals: &[],
-        borrowed: &[],
-        borrowed_params: &borrowed_params,
-        locals: &[],
-        rc_scratch: 0,
-        dup_scratch: None,
-        counted: options.counted,
-        word: 0,
-        arith: &arith,
-        ranges: &ranges,
-        proved_bounds: &program.proved_bounds,
-        threaded,
-        school: None,
-        scratch: 0,
-        ret: Types::UNIT,
-        sched,
-        paged,
-        replay,
-        seal,
-        bench,
-        debug,
-        hash_seed,
-        mutants,
-        case_run: match case_run {
-            Some(i) => CaseRun::Host(i),
-            None => CaseRun::Direct(&case_bodies),
-        },
-        case_cells: &case_cells,
-        log_global,
-        log_scope: None,
-        types: &program.types,
-        import_count,
-        alloc_index,
-        used_builtins: &used_builtins,
-        params: &[],
-        trace,
-        fn_site: 0,
-        traced: None,
-        every_span: options.trace && !options.expand,
-        thread_spawn,
-        wake_all,
-        spawn_targets: &spawn_targets,
-        strings: &strings,
-        used_sites: &used_sites,
-        str_base,
-        why: None,
-        unboxed: &unboxed,
-        ub_blocks,
-        all_owners: &all_owners,
-        chan_ub,
-        ub_at: std::ptr::null(),
-        inline_ret: None,
-        len_loops: &no_lens,
-        shells: &no_shells,
-        kept: None,
-        stays: 0,
-        lens: [(0, 0); LENS_MAX],
-        lens_n: 0,
-        owned: [0; OWNED_MAX],
-        owned_n: 0,
-        inside: [std::ptr::null(); INSIDE_MAX],
-        inside_n: 0,
-        reserved: u32::MAX,
-        arms: None,
-        ret_unboxed: false,
-        ub: 0,
-        adts: &program.adts,
-        provenance: program.provenance,
-        cons: None,
-    };
+    // What the code of every function has in common. What is a function's own
+    // (`$own`) cannot be shared between threads. (A name in a macro is what it
+    // is here, not where the macro is used: `$owners` is worked out below.)
+    macro_rules! base {
+        ($own:expr, $marks:expr, $owners:expr) => {
+            Ctx {
+                region_globals,
+                marks: $marks,
+                funcs: &program.funcs,
+                inline_slots: &$own.slots,
+                refused: &$own.refused,
+                inline_base: None,
+                labels: &$own.labels,
+                first_closure,
+                known: &known,
+                closures: None,
+                called: &[],
+                closure_types: &closure_types,
+                rc: rc.as_ref(),
+                owners: &[],
+                reuse: None,
+                reuse_locals: &[],
+                borrowed: &[],
+                borrowed_params: &borrowed_params,
+                locals: &[],
+                rc_scratch: 0,
+                dup_scratch: None,
+                counted: options.counted,
+                word: 0,
+                arith: &arith,
+                ranges: &ranges,
+                proved_bounds: &program.proved_bounds,
+                threaded,
+                school: None,
+                scratch: 0,
+                ret: Types::UNIT,
+                sched,
+                paged,
+                replay,
+                seal,
+                bench,
+                debug,
+                hash_seed,
+                mutants,
+                case_run: match case_run {
+                    Some(i) => CaseRun::Host(i),
+                    None => CaseRun::Direct(&case_bodies),
+                },
+                case_cells: &case_cells,
+                log_global,
+                log_scope: None,
+                types: &program.types,
+                import_count,
+                alloc_index,
+                used_builtins: &used_builtins,
+                params: &[],
+                trace,
+                fn_site: 0,
+                traced: None,
+                every_span: options.trace && !options.expand,
+                thread_spawn,
+                wake_all,
+                spawn_targets: &spawn_targets,
+                strings: &strings,
+                used_sites: &$own.used_sites,
+                str_base,
+                why: None,
+                unboxed: &unboxed,
+                ub_blocks,
+                all_owners: $owners,
+                chan_ub,
+                ub_at: std::ptr::null(),
+                inline_ret: None,
+                len_loops: &$own.lens,
+                shells: &$own.shells,
+                kept: None,
+                stays: 0,
+                lens: [(0, 0); LENS_MAX],
+                lens_n: 0,
+                owned: [0; OWNED_MAX],
+                owned_n: 0,
+                inside: [std::ptr::null(); INSIDE_MAX],
+                inside_n: 0,
+                reserved: u32::MAX,
+                arms: None,
+                ret_unboxed: false,
+                ub: 0,
+                adts: &program.adts,
+                provenance: program.provenance,
+                cons: None,
+            }
+        };
+    }
     // A variable that a `match` takes a call's value apart from without the
     // cell holds no object, nor does that `match`'s own: neither is dropped
     // where the function returns (see [`Ctx::holding`]).
+    let own = &Own::default();
     let all_owners: Vec<Vec<bool>> = program
         .funcs
         .iter()
@@ -1458,15 +1503,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 locals: &f.locals,
                 owners: &all_owners[g],
                 borrowed: &f.borrowed,
-                ..base
+                ..base!(own, None, &all_owners)
             }
             .holding(f)
         })
         .collect();
-    let base = Ctx {
-        all_owners: &all_owners,
-        ..base
-    };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
@@ -1476,7 +1517,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let mut traced_bodies: Vec<(u32, Function, String)> = Vec::new();
 
     // Every function, then those compiled again for a closure.
-    let jobs: Vec<(usize, Vec<(u32, usize)>)> = (0..program.funcs.len())
+    let each_once: Vec<(usize, Vec<(u32, usize)>)> = (0..program.funcs.len())
         .map(|i| (i, Vec::new()))
         .chain(known.order.iter().map(|(g, cs)| {
             let called = known.param[*g]
@@ -1487,7 +1528,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             (*g, called)
         }))
         .collect();
-    for (i, called) in jobs {
+    // First what depends on the functions before: each one's type, and where it
+    // and what comes with it are in the module.
+    let mut jobs = Vec::new();
+    let (mut inner_count, mut traced_count) = (0, 0);
+    for (i, called) in each_once {
         let f = &program.funcs[i];
         let ty = if unboxed[i] {
             // The tag, then each field as an i64.
@@ -1529,13 +1574,62 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 import_count + i as u32,
             );
         }
+        let mut job = Job {
+            i,
+            called,
+            ty,
+            fn_site: 0,
+            inner_index: first_inner + inner_count,
+            traced: None,
+        };
+        if live[i] {
+            // (The body of a function with `ensures`, or the function itself
+            // where it is compiled for a closure.)
+            let inner = !f.ensures.is_empty() && !unboxed[i] && !extern_imports.contains_key(&i);
+            inner_count += u32::from(inner || !job.called.is_empty());
+            if trace.is_some() {
+                sites.push(Site {
+                    kind: SiteKind::Function,
+                    func: f.name.clone(),
+                    text: f.name.clone(),
+                    span: f.span,
+                });
+                job.fn_site = sites.len() as u32;
+            }
+            // In a module built to deploy, the span is made by a function of
+            // its own, which calls this one.
+            if job.fn_site != 0 && options.expand {
+                job.traced = Some(first_traced + traced_count);
+                traced_count += 1;
+            }
+        }
+        jobs.push(job);
+    }
+    // Then the code of each, which depends on no other's.
+    let write = |job: &Job,
+                 marks: Option<&crate::lines::Marks>,
+                 why_gen: Option<&crate::why::Gen>| {
+        let &Job {
+            i,
+            ref called,
+            fn_site,
+            inner_index,
+            traced,
+            ..
+        } = job;
+        let f = &program.funcs[i];
+        let own = Own::default();
         // A function nothing calls keeps its index, with a body that is
         // never run, and brings in nothing it would use.
         if !live[i] {
             let mut func = Function::new([]);
             func.instructions().unreachable().end();
-            codes.function(&func);
-            continue;
+            return Written {
+                func,
+                inner: None,
+                traced: None,
+                used_sites: HashSet::new(),
+            };
         }
         // The type checker only creates locals for value-carrying types.
         let mut locals: Vec<(u32, ValType)> = f
@@ -1595,7 +1689,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
         // Compiled for a closure whose body is small: its calls here are
         // the body, in place.
-        for &(k, c) in &called {
+        for &(k, c) in called {
             if closure_inlinable(&program.funcs[c], Some(&inline)) {
                 expanded.closure_calls(&f.body, k, c);
             }
@@ -1605,7 +1699,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // is expanded in all.
         refused.retain(|call, _| !inline_slots.contains_key(call));
         // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
-        let why = match (&why_gen, why_imports) {
+        let why = match (why_gen, why_imports) {
             (Some(sites), Some(imports)) if why_instrumented(f) => {
                 locals.extend([(1, ValType::I32), (1, ValType::I64), (1, ValType::F64)]);
                 Some(WhyCtx {
@@ -1647,39 +1741,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             (saved, level)
         });
         let owners = &all_owners[i];
-        let fn_site = if trace.is_some() {
-            sites.push(Site {
-                kind: SiteKind::Function,
-                func: f.name.clone(),
-                text: f.name.clone(),
-                span: f.span,
-            });
-            sites.len() as u32
-        } else {
-            0
-        };
-        // In a module built to deploy, the span is made by a function of
-        // its own, which calls this one.
-        let traced = (fn_site != 0 && options.expand).then(|| {
+        let wrapper = traced.map(|index| {
+            let params = wasm_params as u32;
             let me = if called.is_empty() {
                 import_count + i as u32
             } else {
-                first_inner + inner_bodies.len() as u32
+                inner_index
             };
-            let index = first_traced + traced_bodies.len() as u32;
-            let params = wasm_params as u32;
-            traced_bodies.push((
-                ty,
-                traced_function(
-                    trace.expect("a site without trace points"),
-                    fn_site,
-                    params,
-                    me,
-                ),
-                format!("{}.traced", f.name),
-            ));
-            (index, params)
+            let trace = trace.expect("a site without trace points");
+            (index, params, traced_function(trace, fn_site, params, me))
         });
+        let traced = wrapper.as_ref().map(|(index, params, _)| (*index, *params));
         let reuse_locals = reuse_locals(&f.body);
         let shells = if rc.is_some() && (trace.is_none() || options.expand) {
             let found = shells_in(
@@ -1747,7 +1819,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             closures: known.closures.get(i),
             called: &called_at,
             log_scope,
-            ..base
+            ..base!(&own, marks, &all_owners)
         };
         // `map` over Floats with a closure of Float arithmetic: two
         // elements an instruction (see [`float_map`]), with locals of its
@@ -1779,9 +1851,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 tail_cons::ConsLoop::new(i, &lent, builds, first)
             });
         let mut func = Function::new(locals.clone());
+        let mut inner_body = None;
         {
             let mut sink = func.instructions();
-            if let Some(marks) = &marks {
+            if let Some(marks) = marks {
                 marks.function(&mut sink, f.prelude, f.span);
             }
             ctx.trace_point(&mut sink, true);
@@ -1823,7 +1896,6 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 ctx.why_return(&mut sink, &f.body, f.ret);
                 ctx.end_function_school(&mut sink);
             } else {
-                let inner_index = first_inner + inner_bodies.len() as u32;
                 for (p, ty) in f.params.iter().enumerate() {
                     if val_type(tys, *ty).is_some() {
                         sink.local_get(ctx.local(p as u32));
@@ -1850,7 +1922,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 let mut inner = Function::new(locals);
                 {
                     let mut s = inner.instructions();
-                    if let Some(marks) = &marks {
+                    if let Some(marks) = marks {
                         marks.function(&mut s, f.prelude, f.span);
                     }
                     // The outer function traces the call; returns in the body must not.
@@ -1871,7 +1943,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                     ctx.drop_owners(&mut s);
                     s.end();
                 }
-                inner_bodies.push((ty, inner, format!("{}.body", f.name)));
+                inner_body = Some(inner);
             }
             if !unboxed[i] && cons.is_none() {
                 ctx.drop_owners(&mut sink);
@@ -1881,13 +1953,44 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             sink.end();
         }
-        if called.is_empty() {
-            codes.function(&func);
+        Written {
+            func,
+            inner: inner_body,
+            traced: wrapper.map(|(_, _, func)| func),
+            used_sites: own.used_sites.into_inner(),
+        }
+    };
+
+    // `ayu why` and the marks of lines number what they see as they go.
+    let written: Vec<Written> = if marks.is_some() || why_gen.is_some() {
+        jobs.iter()
+            .map(|job| write(job, marks.as_ref(), why_gen.as_ref()))
+            .collect()
+    } else {
+        let size = live.iter().filter(|l| **l).count() * BYTES_A_FUNCTION;
+        crate::threads::each(&jobs, size, |job| write(job, None, None))
+    };
+    for (job, done) in jobs.iter().zip(written) {
+        let f = &program.funcs[job.i];
+        used_sites.extend(done.used_sites);
+        if let Some(index) = job.traced {
+            debug_assert_eq!(index, first_traced + traced_bodies.len() as u32);
+            let func = done.traced.expect("the function that makes its span");
+            traced_bodies.push((job.ty, func, format!("{}.traced", f.name)));
+        }
+        let mut inner = |func, name| {
+            inner_bodies.push((job.ty, func, name));
+        };
+        if let Some(body) = done.inner {
+            inner(body, format!("{}.body", f.name));
+        }
+        if job.called.is_empty() {
+            codes.function(&done.func);
         } else {
-            inner_bodies.push((ty, func, f.name.clone()));
+            inner(done.func, f.name.clone());
         }
     }
-
+    assert_eq!(inner_bodies.len() as u32, inner_count, "each at its index");
     // fn alloc(size: i32) -> i32
     let alloc_ty = types.func(vec![ValType::I32], vec![ValType::I32]);
     functions.function(alloc_ty);
@@ -2188,7 +2291,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             });
             (site, imports.chan)
         });
-        codes.function(&base.thread_start(&program.funcs, why_start));
+        codes.function(
+            &base!(own, marks.as_ref(), &all_owners).thread_start(&program.funcs, why_start),
+        );
         exports.export("wasi_thread_start", ExportKind::Func, index);
     }
 
@@ -2582,7 +2687,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     }
     // Of the program's sites, those no code written uses are idle too: the
     // sites of functions not compiled, and of checks left out.
-    let used = used_sites.into_inner();
+    used_sites.extend(own.used_sites.take());
+    let used = used_sites;
     for id in 1..=program.sites.len() as u32 {
         if !used.contains(&id) {
             idle.insert(id);

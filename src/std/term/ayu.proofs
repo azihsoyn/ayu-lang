@@ -1,7 +1,7 @@
 # The checks of std/term that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "161c0d8225e57715"
+hash = "a5acb73eed988921"
 prelude = [
   "Array.eq",
   "Char.to_string",
@@ -77,7 +77,6 @@ proved = [
   { fn = "std/term:Screen.text", kind = "overflow", nth = 7, check = "+" },
   { fn = "std/term:Screen.text", kind = "overflow", nth = 8, check = "+" },
   { fn = "std/term:Screen.text", kind = "overflow", nth = 9, check = "+" },
-  { fn = "std/term:Screen.text", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/term:color", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/term:color", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/term:color", kind = "overflow", nth = 2, check = "+" },

@@ -1,7 +1,7 @@
 # The checks of std/browser that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "4d888130e0e50c9c"
+hash = "c449f88649608fed"
 prelude = [
   "Duration.compare",
   "Duration.s",
@@ -138,7 +138,6 @@ proved = [
   { fn = "std/browser:flags_of", kind = "overflow", nth = 1, check = "+" },
   { fn = "std/browser:flags_of", kind = "overflow", nth = 3, check = "+" },
   { fn = "std/browser:flags_of", kind = "requires", nth = 0, check = "'at' 0 <= index < len()" },
-  { fn = "std/browser:flags_of", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/browser:flags_of", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/browser:flags_push", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:flags_push", kind = "overflow", nth = 0, check = "-" },
@@ -146,7 +145,6 @@ proved = [
   { fn = "std/browser:flags_set", kind = "overflow", nth = 0, check = "+" },
   { fn = "std/browser:flags_set", kind = "overflow", nth = 2, check = "+" },
   { fn = "std/browser:flags_set", kind = "overflow", nth = 0, check = "-" },
-  { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'at' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 0, check = "'set' 0 <= index < len()" },
   { fn = "std/browser:flags_set", kind = "requires", nth = 1, check = "'set' 0 <= index < len()" },
   { fn = "std/browser:held_with", kind = "overflow", nth = 0, check = "+" },

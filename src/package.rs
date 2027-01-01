@@ -14,6 +14,7 @@ use crate::error::{CompileError, Span};
 use crate::experimental;
 use crate::lang_version::{self, LangVersion, Versions};
 use crate::module::{self, Dependency, Fetcher, Locked};
+use crate::styles::Given;
 use crate::{lexer, parser};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,38 @@ pub fn load_versioned_with(
     files: &mut Vec<PathBuf>,
     std_root: Option<&Path>,
 ) -> Result<(Program, Versions), CompileError> {
+    let (program, versions, given) = load_gathering(path, files, std_root, false)?;
+    if given.is_some() {
+        *LAST_GIVEN.lock().unwrap_or_else(|e| e.into_inner()) = given;
+    }
+    Ok((program, versions))
+}
+
+/// What the page built last gives beside its module.
+static LAST_GIVEN: std::sync::Mutex<Option<Given>> = std::sync::Mutex::new(None);
+
+/// What the program loaded last as a page (`updates::derive_pages`) gives the
+/// page beside its module, if one was; asking forgets it.
+pub fn last_given() -> Option<Given> {
+    LAST_GIVEN.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// What the program at `path` gives its page beside its module.
+pub fn page_given(path: &Path) -> Result<Given, String> {
+    let mut files = Vec::new();
+    load_gathering(path, &mut files, None, true)
+        .map(|(_, _, given)| given.unwrap_or_default())
+        .map_err(|e| describe(&files, &e))
+}
+
+/// [`load_versioned_with`], with what the program gives its page if it is
+/// built as one, or with `gather`.
+fn load_gathering(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+    std_root: Option<&Path>,
+    gather: bool,
+) -> Result<(Program, Versions, Option<Given>), CompileError> {
     let (dir, sources) = if path.is_dir() {
         (path.to_path_buf(), ayu_files(path, Span::default())?)
     } else {
@@ -73,9 +106,15 @@ pub fn load_versioned_with(
         texts: Default::default(),
         sheets: Vec::new(),
         std_root: std_root.map(Path::to_path_buf),
+        given: (gather || crate::updates::deriving_pages()).then(Default::default),
     };
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", main, &sources)?;
+    let given = loader.given.take().map(|given| Given {
+        files: loader.files.clone(),
+        imports: loader.sheets.clone(),
+        ..given
+    });
     if let Some(e) = experimental::missing(&features, &loader.module_features) {
         return Err(CompileError::new(Span::default(), e));
     }
@@ -90,7 +129,7 @@ pub fn load_versioned_with(
         hides: loader.hides,
         texts: Some(loader.texts),
     };
-    Ok((program, loader.versions))
+    Ok((program, loader.versions, given))
 }
 
 /// The language version of the project at `root`. A manifest that does not
@@ -168,6 +207,7 @@ pub fn load_text_with(
         hides: Vec::new(),
         texts: Default::default(),
         sheets: Vec::new(),
+        given: None,
     };
     let source = [(PathBuf::from("<text>"), src.to_string())];
     loader.package("", "", lang_version::CURRENT, &source)?;
@@ -273,6 +313,8 @@ struct Loader<'a> {
     sheets: Vec<crate::ast::Import>,
     /// See [`Program::hides`].
     hides: Vec<crate::tags::Hide>,
+    /// What the packages loaded so far give the page, where that is asked for.
+    given: Option<Given>,
     /// See [`Program::texts`]: of every file read so far.
     texts: crate::ast::Texts,
 }
@@ -394,6 +436,7 @@ impl Loader<'_> {
         let hides = crate::tags::resolve(&mut items, &self.items, path)?;
         self.hides.extend(hides);
         if path.is_empty() {
+            self.gather(&items);
             if crate::updates::deriving_pages() {
                 self.derive_page(&mut items);
             }
@@ -405,11 +448,21 @@ impl Loader<'_> {
             for item in &mut items {
                 qualify(item, path);
             }
+            if !path.starts_with("std/") {
+                self.gather(&items);
+            }
         }
         self.items.extend(items);
         self.stack.pop();
         self.done.insert(path.to_string());
         Ok(())
+    }
+
+    /// Keeps what the `items` of a package give the page.
+    fn gather(&mut self, items: &[Item]) {
+        if let Some(given) = &mut self.given {
+            given.add(items);
+        }
     }
 
     /// Writes the code that updates the page of the web app `main` returns, if

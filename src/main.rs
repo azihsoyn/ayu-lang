@@ -265,9 +265,16 @@ fn real_main() -> Result<()> {
             let mut debug = None;
             let mut updates = true;
             let mut selfhost = false;
+            let mut built = None;
             for f in flags {
                 if let Some(path) = f.strip_prefix("--runner=") {
                     runner = Some(PathBuf::from(path));
+                    continue;
+                }
+                // (`ayu dev`'s own, as `ayu run --built` is: the same page as
+                // it was last built, whose program has not changed since.)
+                if let Some(dir) = f.strip_prefix("--built=") {
+                    built = Some(PathBuf::from(dir));
                     continue;
                 }
                 match f.as_str() {
@@ -288,6 +295,9 @@ fn real_main() -> Result<()> {
             }
             if !updates && !web {
                 bail!("--vdom goes with --target web\n{USAGE}");
+            }
+            if built.is_some() && !web {
+                bail!("--built goes with --target web\n{USAGE}");
             }
             if runner.is_some() && !exe {
                 bail!("--runner goes with --exe\n{USAGE}");
@@ -325,6 +335,9 @@ fn real_main() -> Result<()> {
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
+            if let Some(built) = built {
+                return write_page_around(input, &output, &built);
+            }
             if selfhost && web {
                 let debug = debug == Some(true);
                 // (With `--verify`, what this compiler's verifier proves of
@@ -2757,24 +2770,15 @@ fn write_page(
     report: Option<String>,
 ) -> Result<()> {
     ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
-    let name = Path::new(input)
-        .file_stem()
-        .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+    let name = page_name(input);
     let wasm = if debug {
         wasm
     } else {
         let wasm = ayu::coalesce::page_code_shortened(&ayu::web::without_names(&wasm));
         ayu::prune::same_functions_merged(&wasm)
     };
-    let site = ayu::web::Site::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
-    // (The program is read once more, as it is written: no page's code.)
     ayu::updates::derive_pages(false);
-    let sheets = ayu::styles::sheets(Path::new(input), site.style_path().as_deref())
-        .map_err(|e| anyhow::anyhow!(e))?;
-    for (sheet, line, name) in &sheets.missing {
-        eprintln!("warning: {sheet}:{line}: {name:?} is not there, and the page goes without it");
-    }
-    let scripts = ayu::js::Scripts::of(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+    let (site, sheets, scripts) = around_page(input)?;
     let files = ayu::web::write(output, &name, &wasm, lean, &site, &sheets, &scripts)
         .map_err(|e| anyhow::anyhow!(e))?;
     ayu::web::compress(output, &files, debug)
@@ -2791,6 +2795,39 @@ fn write_page(
         output.display()
     );
     Ok(())
+}
+
+/// [`write_page`] with the module and the runtime of the page built in
+/// `built`: only what is around them is written again.
+fn write_page_around(input: &str, output: &Path, built: &Path) -> Result<()> {
+    let (site, sheets, scripts) = around_page(input)?;
+    ayu::web::write_around(output, built, &page_name(input), &site, &sheets, &scripts)
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+/// What the files of the page that `input` builds are named.
+fn page_name(input: &str) -> String {
+    Path::new(input)
+        .file_stem()
+        .map_or("main".into(), |s| s.to_string_lossy().into_owned())
+}
+
+/// What goes around the module of the page that `input` builds: what
+/// `ayu.toml` says of it, its CSS and its JavaScript.
+fn around_page(input: &str) -> Result<(ayu::web::Site, ayu::styles::Sheets, ayu::js::Scripts)> {
+    let input = Path::new(input);
+    let site = ayu::web::Site::of_program(input).map_err(|e| anyhow::anyhow!(e))?;
+    // (Gathered as the program was compiled, where this compiler did.)
+    let given = ayu::package::last_given()
+        .map_or_else(|| ayu::package::page_given(input), Ok)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let sheets = ayu::styles::sheets(input, &given, site.style_path().as_deref())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    for (sheet, line, name) in &sheets.missing {
+        eprintln!("warning: {sheet}:{line}: {name:?} is not there, and the page goes without it");
+    }
+    let scripts = ayu::js::Scripts::of(input, &given.modules).map_err(|e| anyhow::anyhow!(e))?;
+    Ok((site, sheets, scripts))
 }
 
 fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {

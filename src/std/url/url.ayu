@@ -244,7 +244,7 @@ pub fn from(draft: Draft) -> Result[Url, Error] {
     text = text.push(piece)
     match draft.parts.get(at) {
       Some(part) => {
-        at = at + 1
+        at += 1
         match part.kind {
           Base(base) => {
             if !first || piece != "" {
@@ -398,7 +398,7 @@ pub fn route_segments(u: Url) -> Option[Array[String]] {
   var i = from
   while i < to {
     let s = decode(parts.at(i), false)?
-    i = i + 1
+    i += 1
     if s == "" || s == "." || s == ".." {
       return None
     }
@@ -434,7 +434,7 @@ pub fn route_int(text: String) -> Option[Int] {
       return None
     }
     value = value * 10 - d
-    i = i + 1
+    i += 1
   }
   if minus {
     Some(value)
@@ -510,10 +510,10 @@ pub fn decode(text: String, plus: Bool) -> Option[String] {
         return None
       }
       out = out.push(high * 16 + low)
-      i = i + 3
+      i += 3
     } else {
       out = out.push(if plus && c == 43 { 32 } else { c })
-      i = i + 1
+      i += 1
     }
   }
   out.decode_utf8()
@@ -650,7 +650,7 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
     if port > 65535 {
       return bad("the URL's port is not a number from 1 to 65535")
     }
-    i = i + 1
+    i += 1
   }
   if port < 1 || port > 65535 {
     return bad("the URL's port is not a number from 1 to 65535")
@@ -688,7 +688,7 @@ fn groups(text: String, v4: Bool) -> Int {
       if !ipv4(part) {
         return -1
       }
-      n = n + 2
+      n += 2
     } else {
       let b = part.to_bytes()
       if b.len() < 1 || b.len() > 4 {
@@ -699,9 +699,9 @@ fn groups(text: String, v4: Bool) -> Int {
           return -1
         }
       }
-      n = n + 1
+      n += 1
     }
-    at = at + 1
+    at += 1
   }
   n
 }
@@ -745,7 +745,7 @@ fn ipv4(text: String) -> Bool {
       if n > 255 {
         return false
       }
-      i = i + 1
+      i += 1
     }
     if n > 255 {
       return false
@@ -766,11 +766,11 @@ fn written(part: String, what: String, question: Bool) -> Result[(), Error] {
       if i + 2 >= n || hex(b.at(i + 1)) < 0 || hex(b.at(i + 2)) < 0 {
         return bad("the URL's ${what} has a `%` that is not `%XX`")
       }
-      i = i + 2
+      i += 2
     } else if !(unreserved(c) || sub_delim(c) || c == 58 || c == 64 || c == 47 || (question && c == 63)) {
       return bad("the URL's ${what} has a character that is written as %XX there")
     }
-    i = i + 1
+    i += 1
   }
   Ok(())
 }

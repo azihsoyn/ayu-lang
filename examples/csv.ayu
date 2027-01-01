@@ -126,7 +126,7 @@ test "the pieces may end anywhere" {
   var size = 1
   while size <= text.len() {
     assert_eq(in_pieces(text, size), whole)
-    size = size + 1
+    size += 1
   }
 }
 

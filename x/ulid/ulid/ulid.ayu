@@ -81,7 +81,7 @@ pub fn parse(text: String) -> Result[Ulid, Error] {
     // The 128 bits, shifted 5 to the left and the digit put in.
     hi = hi.shift_left(5).bit_or(lo.shift_right_unsigned(59))
     lo = lo.shift_left(5).bit_or(v)
-    i = i + 1
+    i += 1
   }
   Ok(Ulid { hi: hi, lo: lo })
 }
@@ -95,7 +95,7 @@ fn digit(c: Int) -> Option[Int] {
     if a.at(k) == upper {
       return Some(k)
     }
-    k = k + 1
+    k += 1
   }
   None
 }
@@ -159,8 +159,8 @@ impl Show for Ulid {
       } else {
         self.lo.shift_right_unsigned(shift).bit_and(31)
       }
-      s = s + a.substring(v, v + 1)
-      i = i + 1
+      s += a.substring(v, v + 1)
+      i += 1
     }
     s
   }

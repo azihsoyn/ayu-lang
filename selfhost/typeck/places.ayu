@@ -102,7 +102,7 @@ fn field_put(fx: Fx, st: St, obj: parser.Expr, name: String, value: parser.Expr,
     } else {
       values = values.push(TExpr { kind: XLoad(TExpr { kind: XLocal(from), ty: have, span: s }, i), ty: ty, span: s })
     }
-    i = i + 1
+    i += 1
   }
   let (done, new) = if facts.checked {
     checked_struct(fx, now, def.name, have, values.to_list(), s)?

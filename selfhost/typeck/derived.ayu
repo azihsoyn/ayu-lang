@@ -59,13 +59,13 @@ pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], Lo
       parser.CapabilityItem(c) => capabilities = capabilities.insert(c.name, true),
       _ => {},
     }
-    k = k + 1
+    k += 1
   }
   var r = Resolver { items: items.to_array(), types: types, capabilities: capabilities, written: Map.new(), tables: Map.new() }
   var i = 0
   while i < r.items.len() {
     r = resolve_one(r, i, Nil)?
-    i = i + 1
+    i += 1
   }
   var out: Array[parser.Item] = Array.new()
   var j = 0
@@ -74,7 +74,7 @@ pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], Lo
     for w in r.written.get_or(j, Nil) {
       out = out.push(w)
     }
-    j = j + 1
+    j += 1
   }
   Ok(out.to_list())
 }
@@ -196,7 +196,7 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
         if c == from && at < 0 {
           at = n
         }
-        n = n + 1
+        n += 1
       }
       if at >= 0 {
         var names: Array[String] = Array.new()
@@ -205,7 +205,7 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
           if m >= at {
             names = names.push(struct_at(now, c).name)
           }
-          m = m + 1
+          m += 1
         }
         let first = struct_at(now, from)
         return derive_fail(first.span, "'${first.name}' is derived from itself: ${names.push(first.name).to_list().join(" = ")}")
@@ -236,7 +236,7 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
       fields = fields.push(c.field)
       origins = origins.push(c.origin)
     }
-    index = index + 1
+    index += 1
   }
   let done = parser.StructDecl {
     name: s.name,
@@ -545,7 +545,7 @@ fn substitute(t: parser.TypeExpr, params: List[String], args: List[parser.TypeEx
       if p == n && at < 0 {
         at = k
       }
-      k = k + 1
+      k += 1
     }
     if a.len() == 0 && at >= 0 {
       match args.get(at) {
@@ -595,7 +595,7 @@ fn narrowing(s: parser.StructDecl, sources: List[parser.TypeExpr], origins: List
   var i = 0
   for _ in sources {
     taken = taken.push("${param(i)}: Self")
-    i = i + 1
+    i += 1
   }
   let src = "impl${params} ${t} {\n  fn from(${taken.to_list().join(", ")}) -> Self = ${s.name} { ${values.join(", ")} }\n}\n"
   // The program's own `from` is used in its place (`yielded`, in declare.ayu).

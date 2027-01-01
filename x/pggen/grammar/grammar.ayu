@@ -24,7 +24,7 @@ pub fn rules(text: String) -> Result[Array[Rule], String] {
         return Err("'${t}' is where a rule begins, and has no `:` after it")
       }
       name = t
-      i = i + 1
+      i += 1
     } else if t == "|" || t == ";" {
       ways = ways.push(way.join(" "))
       way = []
@@ -35,11 +35,11 @@ pub fn rules(text: String) -> Result[Array[Rule], String] {
       }
     } else if t == "%prec" {
       // How strongly it binds, and the word that says so.
-      i = i + 1
+      i += 1
     } else if t != "%empty" {
       way = way.push(t)
     }
-    i = i + 1
+    i += 1
   }
   if name == "" { Ok(all) } else { Err("the rule '${name}' does not end") }
 }
@@ -94,16 +94,16 @@ fn tokens_of(text: String) -> Result[Array[String], String] {
     } else if c == 58 || c == 59 || c == 124 {
       // `:`, `;` and `|`
       all = all.push(rules.substring(i, i + 1))
-      i = i + 1
+      i += 1
     } else if is_word(c) {
       var end = i + 1
       while end < bytes.len() && is_word(bytes.at(end)) {
-        end = end + 1
+        end += 1
       }
       all = all.push(rules.substring(i, end))
       i = end
     } else {
-      i = i + 1
+      i += 1
     }
   }
   Ok(all)
@@ -114,7 +114,7 @@ fn starts_comment(bytes: Bytes, at: Int) -> Bool = bytes.at(at) == 47 && at + 1 
 fn after_comment(bytes: Bytes, from: Int) -> Int {
   var i = from + 2
   while i + 1 < bytes.len() && !(bytes.at(i) == 42 && bytes.at(i + 1) == 47) {
-    i = i + 1
+    i += 1
   }
   i + 2
 }
@@ -141,11 +141,11 @@ fn after_braces(bytes: Bytes, from: Int) -> Result[Int, String] {
       i = after_quoted(bytes, i)
     } else {
       if c == 123 {
-        deep = deep + 1
+        deep += 1
       } else if c == 125 {
-        deep = deep - 1
+        deep -= 1
       }
-      i = i + 1
+      i += 1
       if deep == 0 {
         return Ok(i)
       }

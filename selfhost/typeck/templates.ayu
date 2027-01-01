@@ -107,13 +107,13 @@ fn bounds_once(fx: Fx, before: Array[Option[Ty]], bounds: List[List[TraitApp]], 
         FitOne => {
           let (inner, undecided) = follow(fx, vars, b.trait_index, on, args, depth)
           vars = inner
-          open = open + undecided
+          open += undecided
         },
-        FitOpen => open = open + 1,
+        FitOpen => open += 1,
         // (Nothing decided later makes one fit.)
         FitNo => return (vars, unmet, 0),
         FitMany(_) => {
-          open = open + 1
+          open += 1
           if unclear.is_none() {
             unclear = unmet
           }

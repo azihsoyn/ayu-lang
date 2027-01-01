@@ -345,12 +345,12 @@ fn place_name(steps: Array[PlaceStep], s: parser.Span) -> parser.Expr {
   var text = ""
   for (i, p) in steps.enumerate() {
     if i > 0 {
-      text = text + "/"
+      text += "/"
     }
     match p {
-      StepField(f) => text = text + f,
-      StepMade(of, _) => text = text + of,
-      StepCase(c, j, _) => text = text + "${c}.${j}",
+      StepField(f) => text += f,
+      StepMade(of, _) => text += of,
+      StepCase(c, j, _) => text += "${c}.${j}",
       StepRow(_, _, n) => {
         out = by_key(out, text, n)
         text = ""

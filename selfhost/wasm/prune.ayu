@@ -100,13 +100,13 @@ pub fn without_unused(m: Module) -> Module {
   for (i, u) in used.enumerate() {
     if u {
       numbers = numbers.set(i, next)
-      next = next + 1
+      next += 1
     }
   }
   for (i, r) in reached.enumerate() {
     if r {
       numbers = numbers.set(imported + i, next)
-      next = next + 1
+      next += 1
     }
   }
   var kept: Array[Function] = []

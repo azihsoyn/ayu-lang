@@ -102,7 +102,7 @@ fn field_at(g: LetGen, name: String) -> Option[Int] {
     if f.0 == name {
       return Some(i)
     }
-    i = i + 1
+    i += 1
   }
   None
 }
@@ -450,7 +450,7 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
       for l in inc.g.lets {
         slots = slots.push((l.0, types.get(i).unwrap_or("")))
         kinds = kinds.push((l.0, KOther(l.1)))
-        i = i + 1
+        i += 1
       }
       (inc.g, no_plan().with(kinds: kinds, slots: slots), tail1)
     },
@@ -471,7 +471,7 @@ fn keep_lets(items: List[parser.Item], loaded: Array[parser.Item], f: parser.FnD
         let short = d.package.substring(4, d.package.len())
         let line = "import \"${d.package}\"\n"
         if short != "browser" && short != "html" && ty.contains("${short}.") && !imports.contains(line) {
-          imports = imports + line
+          imports += line
         }
       },
       _ => {},
@@ -542,7 +542,7 @@ fn fold_sorted(lets0: Array[(String, Option[parser.TypeExpr], parser.Expr)], tai
     let (list, sorted) = match plain_of(value).kind {
       parser.EMethod(recv, "sort_by", Cons(_, Nil)) => (recv, value),
       _ => {
-        i = i + 1
+        i += 1
         continue
       },
     }
@@ -567,13 +567,13 @@ fn fold_sorted(lets0: Array[(String, Option[parser.TypeExpr], parser.Expr)], tai
     var j = i + 1
     while j < lets.len() {
       let v = lets.get(j).map(fn(l: (String, Option[parser.TypeExpr], parser.Expr)) -> parser.Expr { l.2 }).unwrap_or(tail)
-      all = all + walk_count(v, any_read)
-      by = by + walk_count(v, by_three)
+      all += walk_count(v, any_read)
+      by += walk_count(v, by_three)
       shadowed = shadowed || rebinds(v, name)
-      j = j + 1
+      j += 1
     }
     if all == 0 || all != by || shadowed {
-      i = i + 1
+      i += 1
       continue
     }
     let put = fn(e: parser.Expr) -> parser.Expr {
@@ -592,7 +592,7 @@ fn fold_sorted(lets0: Array[(String, Option[parser.TypeExpr], parser.Expr)], tai
       } else if k > i {
         rest = rest.push((l.0, l.1, put(l.2)))
       }
-      k = k + 1
+      k += 1
     }
     lets = rest
     tail = put(tail)
@@ -907,11 +907,11 @@ fn shown_names(line: String, between: String) -> String {
   var rest = line
   while rest.contains("ayu_acc_") {
     let i = rest.find("ayu_acc_").unwrap_or(0)
-    out = out + rest.substring(0, i)
+    out += rest.substring(0, i)
     var name = ""
     for c in rest.substring(i + 8, rest.len()).chars() {
       if c.is_alpha() || c.is_digit() || c == '_' {
-        name = name + c.to_string()
+        name += c.to_string()
       } else {
         break
       }
@@ -922,7 +922,7 @@ fn shown_names(line: String, between: String) -> String {
       let v = parts.get(parts.len() - 1).unwrap_or("")
       out = out + name.substring(0, name.len() - v.len() - 1) + between + v
     } else {
-      out = out + name
+      out += name
     }
     rest = rest.substring(i + 8 + name.len(), rest.len())
   }

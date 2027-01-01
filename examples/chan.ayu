@@ -7,7 +7,7 @@ fn produce(out: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   var i = 1
   while i <= n {
     out.send(i * i)?
-    i = i + 1
+    i += 1
   }
   Ok(())
 }
@@ -17,8 +17,8 @@ fn consume(input: Chan[Int], n: Int, done: Chan[Int]) -> Result[(), String] with
   var total = 0
   var i = 0
   while i < n {
-    total = total + input.recv()?
-    i = i + 1
+    total += input.recv()?
+    i += 1
   }
   done.send(total)
 }
@@ -47,7 +47,7 @@ fn run() -> Result[(), String] with Stdio, Spawn {
   while i < 3 {
     ping.send(i)?
     print(pong.recv()?)
-    i = i + 1
+    i += 1
   }
 
   // `select` waits on several channels: jobs until a quit signal.
@@ -71,7 +71,7 @@ fn count_evens(out: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   var i = 0
   while i < n {
     if i % 2 == 0 { out.send(i)? }
-    i = i + 1
+    i += 1
   }
   out.close()
   Ok(())
@@ -82,7 +82,7 @@ fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) -> Result[(), Stri
   var running = true
   while running {
     select {
-      let j = jobs.recv() => sum = sum + j
+      let j = jobs.recv() => sum += j
       quit.recv() => running = false
     }
   }
@@ -93,7 +93,7 @@ fn echo(input: Chan[Int], output: Chan[Int], n: Int) -> Result[(), String] with 
   var i = 0
   while i < n {
     output.send(input.recv()? * 10)?
-    i = i + 1
+    i += 1
   }
   Ok(())
 }

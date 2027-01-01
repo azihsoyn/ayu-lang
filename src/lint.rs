@@ -23,6 +23,7 @@
 //! | L0020 | hides_field       | a name bound in markup that `self` has too    |                     |
 //! | L0021 | page_lets         | a page's function whose lets are all worked out at every change | |
 //! | L0022 | no_unmount        | `ayu:mount` without `ayu:unmount`             |                     |
+//! | L0023 | long_assign       | `x = x + v`, which `x += v` says              | `x += v`            |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -42,7 +43,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::{BinOp, Item};
+use crate::ast::{BinOp, ExprKind, Item};
 use crate::effects::{Effect, Effects};
 use crate::error::Span;
 use crate::lexer::Tok;
@@ -155,7 +156,11 @@ pub const NO_UNMOUNT: Rule = Rule {
     code: "L0022",
     name: "no_unmount",
 };
-pub const RULES: [Rule; 22] = [
+pub const LONG_ASSIGN: Rule = Rule {
+    code: "L0023",
+    name: "long_assign",
+};
+pub const RULES: [Rule; 23] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -178,6 +183,7 @@ pub const RULES: [Rule; 22] = [
     HIDES_FIELD,
     PAGE_LETS,
     NO_UNMOUNT,
+    LONG_ASSIGN,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -297,6 +303,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     cx.hidden_fields(path, &mut out)?;
     cx.page_lets(path, &mut out)?;
     cx.no_unmount(path, &mut out)?;
+    cx.long_assigns(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
             continue;
@@ -1116,6 +1123,74 @@ impl Cx<'_> {
         Ok(())
     }
 
+    /// `long_assign`: `x = x + v`, which is `x += v` (SPEC §5), and so for `-`,
+    /// `*`, `/` and `%`. The tree is the same for both, so the source tells
+    /// them apart. `x = x - a - b` is `(x - a) - b`, whose left side is not
+    /// `x`, and is left alone, as `x -= a - b` is another value; so is `x = x +
+    /// a + b`, where `x += a + b` could overflow, or round, elsewhere.
+    fn long_assigns(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        for item in load_ast(path, &mut Vec::new())?.items {
+            let crate::ast::Item::Fn(mut f) = item else {
+                continue;
+            };
+            if !self.sources.contains_key(&(f.span.file as usize))
+                || f.allowed().any(|r| r == LONG_ASSIGN.name)
+            {
+                continue;
+            }
+            f.body.walk_mut(&mut |e| {
+                let span = e.span;
+                let ExprKind::Assign(name, value) = &mut e.kind else {
+                    return;
+                };
+                let ExprKind::Binary(op, left, right) = &mut value.kind else {
+                    return;
+                };
+                if !matches!(
+                    op,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                ) || !matches!(&left.kind, ExprKind::Var(x) if x == name)
+                {
+                    return;
+                }
+                let Some((start, end)) = self
+                    .source(span)
+                    .and_then(|src| long_assign(src, offset(src, span)?, name, op.symbol()))
+                else {
+                    return;
+                };
+                // `x += v` refuses a `v` that assigns `x`.
+                let mut assigned = false;
+                right.walk_mut(&mut |r| {
+                    assigned |= matches!(&r.kind, ExprKind::Assign(x, _) if x == name);
+                });
+                if assigned {
+                    return;
+                }
+                let op = op.symbol();
+                let level = self.levels.get(LONG_ASSIGN.name).copied();
+                out.push(Finding {
+                    rule: LONG_ASSIGN,
+                    level: level.unwrap_or(Level::Warn),
+                    file: self.files[span.file as usize].clone(),
+                    span,
+                    message: format!("`{name} = {name} {op} ...` is `{name} {op}= ...`"),
+                    fix: Some((
+                        format!("write `{name} {op}= ...`"),
+                        vec![Edit {
+                            file: self.files[span.file as usize].clone(),
+                            start,
+                            end,
+                            text: format!(" {op}="),
+                        }],
+                    )),
+                    watch: None,
+                });
+            });
+        }
+        Ok(())
+    }
+
     /// `tuple_case`: a test's `case` whose parameter is a tuple (`case "x"
     /// (p: (Int, String))`). The case reads on its own, away from the `each
     /// case` that made the value, so what each part is should be in its
@@ -1615,6 +1690,18 @@ fn offset(src: &str, span: Span) -> Option<usize> {
         .char_indices()
         .nth(span.col.checked_sub(1)?)
         .map(|(i, _)| line_start + i)
+}
+
+/// Where ` = x +` is in `x = x + v`, which starts at `at` of `src`: from the end
+/// of the first `x` to the end of the operator. `None` where that is not
+/// what the source says: `x += v`, or a comment between.
+fn long_assign(src: &str, at: usize, name: &str, op: &str) -> Option<(usize, usize)> {
+    let rest = src.get(at..)?.strip_prefix(name)?;
+    let start = src.len() - rest.len();
+    let rest = rest.trim_start().strip_prefix('=')?;
+    let rest = rest.trim_start().strip_prefix(name)?;
+    let rest = rest.trim_start().strip_prefix(op)?;
+    Some((start, src.len() - rest.len()))
 }
 
 /// Where the identifier `name` first appears at or after `from`, on the

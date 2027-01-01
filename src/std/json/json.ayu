@@ -535,7 +535,7 @@ fn put(out: Bytes, s: String) -> Bytes {
     invariant 0 <= i
   {
     o = o.push(s.byte_at(i))
-    i = i + 1
+    i += 1
   }
   o
 }
@@ -606,7 +606,7 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
   while k < n && plain_byte(s.byte_at(k))
     invariant 0 <= k && k <= n
   {
-    k = k + 1
+    k += 1
   }
   if k >= n {
     return out.push(34).raw_append_str(s, 0, n).push(34)
@@ -630,7 +630,7 @@ fn put_quoted(out: Bytes, s: String) -> Bytes {
     } else {
       o = put(o, "\\u00").push(hex_digit(c / 16)).push(hex_digit(c % 16))
     }
-    i = i + 1
+    i += 1
   }
   o.push(34)
 }
@@ -679,12 +679,12 @@ fn prefer_tape(b: Bytes) -> Bool {
     let end = i + 64
     while i < end {
       let c = byte(b, i)
-      if c == 58 || c == 123 { fields_and_objects = fields_and_objects + 1 }
-      if c == 34 { quotes = quotes + 1 }
-      if is_digit(c) { digits = digits + 1 }
-      i = i + 1
+      if c == 58 || c == 123 { fields_and_objects += 1 }
+      if c == 34 { quotes += 1 }
+      if is_digit(c) { digits += 1 }
+      i += 1
     }
-    region = region + 1
+    region += 1
   }
   // Include object openings so a sample of many small objects still
   // qualifies. Packed masks leave room for more short strings.
@@ -726,13 +726,13 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] where result.i
   {
     let c = byte(b, i)
     if c == 10 {
-      line = line + 1
+      line += 1
       col = 1
     } else if c < 128 || c >= 192 {
       // (The bytes 128 to 191 continue a character.)
-      col = col + 1
+      col += 1
     }
-    i = i + 1
+    i += 1
   }
   Err(Error { path: "", message: "${line}:${col}: ${what}", found: None })
 }
@@ -765,7 +765,7 @@ fn skip_run(b: Bytes, from: Int) -> Int
     if i + 1 < n && is_space(b.at(i + 1)) {
       return b.raw_skip_space(i + 2)
     }
-    i = i + 1
+    i += 1
   }
   i
 }
@@ -946,7 +946,7 @@ fn array(b: Bytes, start: Int, depth: Int, valid: Bool) -> Result[Parsed, Error]
     if c != 44 {
       return syntax(b, i, "expected ',' or ']'")
     }
-    i = i + 1
+    i += 1
     first = byte(b, i)
     if first <= 32 {
       i = skip_run(b, i)
@@ -1007,7 +1007,7 @@ fn more_items(b: Bytes, start: Int, depth: Int, valid: Bool, prefix: Array[Value
     let c = byte(b, i)
     if c == 93 { return Ok(Parsed { value: Array(items), next: i + 1 }) }
     if c != 44 { return syntax(b, i, "expected ',' or ']'") }
-    i = i + 1
+    i += 1
     var first = byte(b, i)
     if first <= 32 {
       i = skip_run(b, i)
@@ -1061,7 +1061,7 @@ fn objects(b: Bytes, from: Int, depth: Int, valid: Bool, like: Value) -> Result[
     if c != 44 {
       return syntax(b, i, "expected ',' or ']'")
     }
-    i = i + 1
+    i += 1
     first = byte(b, i)
     if first <= 32 {
       i = if first == 10 { b.raw_skip_space(i + 1) } else { skip_run(b, i) }
@@ -1088,7 +1088,7 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
   var i = start
   let before = byte(b, i)
   if before == 10 {
-    i = i + 1
+    i += 1
     if byte(b, i) <= 32 {
       i = b.raw_skip_space(i)
     }
@@ -1116,11 +1116,11 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
     // out a field that the one before it has.)
     var known = if next < like.len() { known_name(b, i + 1, like.at(next).0) } else { -1 }
     if known >= 0 {
-      next = next + 1
+      next += 1
     } else if next + 1 < like.len() {
       known = known_name(b, i + 1, like.at(next + 1).0)
       if known >= 0 {
-        next = next + 2
+        next += 2
       }
     }
     // (Given its value once: a first value given to a `var` is let go of where
@@ -1156,7 +1156,7 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
     i = name_end
     // (Some writers put one space before the `:` too.)
     if byte(b, i) == 32 {
-      i = i + 1
+      i += 1
     }
     if byte(b, i) != 58 {
       i = skip_run(b, i)
@@ -1166,10 +1166,10 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
     }
     // After the `:` there is most often one space, or none. (`skip_run` is
     // called where there is more.)
-    i = i + 1
+    i += 1
     var first = byte(b, i)
     if first == 32 {
-      i = i + 1
+      i += 1
       first = byte(b, i)
     }
     if first <= 32 {
@@ -1220,10 +1220,10 @@ fn object(b: Bytes, start: Int, depth: Int, valid: Bool, like: Array[(String, Va
     if c != 44 {
       return syntax(b, i, "expected ',' or '}'")
     }
-    i = i + 1
+    i += 1
     c = byte(b, i)
     if c == 10 {
-      i = i + 1
+      i += 1
       if byte(b, i) <= 32 {
         i = b.raw_skip_space(i)
       }
@@ -1267,7 +1267,7 @@ fn plain_name_at(b: Bytes, from: Int, name: String) -> Bool
       if w != name.raw_word(j, 8) || ends_text(w) {
         return false
       }
-      j = j + 8
+      j += 8
     }
     if j == n {
       return true
@@ -1289,7 +1289,7 @@ fn plain_name_at(b: Bytes, from: Int, name: String) -> Bool
     if c != name.byte_at(j) || c < 32 || c == 34 || c == 92 {
       return false
     }
-    j = j + 1
+    j += 1
   }
   true
 }
@@ -1382,7 +1382,7 @@ fn table_of(fields: Array[(String, Value)]) -> Array[Int] {
     if t.len() == 0 {
       return t
     }
-    j = j + 1
+    j += 1
   }
   t
 }
@@ -1401,7 +1401,7 @@ fn small_of(fields: Array[(String, Value)]) -> Bytes {
       return Bytes.new()
     }
     t = t.set(k, j + 1)
-    j = j + 1
+    j += 1
   }
   t
 }
@@ -1424,7 +1424,7 @@ fn small_slot(table: Bytes, fields: Array[(String, Value)], name: String) -> Int
       return -1
     }
     k = (k + 1) % 256
-    probes = probes + 1
+    probes += 1
   }
   -2
 }
@@ -1447,7 +1447,7 @@ fn put_slot(t: Array[Int], fields: Array[(String, Value)], j: Int) -> Array[Int]
       return []
     }
     k = (k + 1) % size
-    probes = probes + 1
+    probes += 1
   }
   t.set(k, j + 1)
 }
@@ -1472,7 +1472,7 @@ fn free_slot(table: Array[Int], fields: Array[(String, Value)], name: String) ->
       return -1
     }
     k = (k + 1) % size
-    probes = probes + 1
+    probes += 1
   }
   -2
 }
@@ -1521,7 +1521,7 @@ fn named(fields: Array[(String, Value)], name: String) -> Bool {
     if other.len() == n && other.byte_at(0) == first && other == name {
       return true
     }
-    j = j + 1
+    j += 1
   }
   false
 }
@@ -1533,7 +1533,7 @@ fn named_empty(fields: Array[(String, Value)]) -> Bool {
     if fields.at(j).0.len() == 0 {
       return true
     }
-    j = j + 1
+    j += 1
   }
   false
 }
@@ -1598,7 +1598,7 @@ fn escaped_end(b: Bytes, from: Int) -> Int
     while j > i && b.at(j - 1) == 92
       invariant i <= j && j <= end
     {
-      j = j - 1
+      j -= 1
     }
     if (end - j).bit_and(1) == 0 {
       return end
@@ -1669,7 +1669,7 @@ fn escaped(b: Bytes, start: Int, from: Int, plain: Bool, valid: Bool, room: Int)
           return syntax(b, i, "unknown escape; JSON has \\\" \\\\ \\/ \\b \\f \\n \\r \\t and \\uXXXX")
         }
         out = out.push(one)
-        i = i + 2
+        i += 2
       }
     }
   }
@@ -1826,7 +1826,7 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error]
       break
     }
     n = n * 10 + d
-    i = i + 1
+    i += 1
   }
   let c = byte(b, i)
   let digits = i - first
@@ -1933,7 +1933,7 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[
     }
     if k == 8 {
       m = n * 100000000 + digits_of(w, 8)
-      i = i + 8
+      i += 8
     }
   }
   // The rest at once, if it is fewer than eight digits, or eight of it.
@@ -1942,10 +1942,10 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[
     let k = digit_run(w)
     if k > 0 && k < 8 {
       m = m * ten_to(k) + digits_of(w, k)
-      i = i + k
+      i += k
     } else if k == 8 && m < 10000000000 {
       m = m * 100000000 + digits_of(w, 8)
-      i = i + 8
+      i += 8
     }
   }
   while m < 100000000000000000
@@ -1956,7 +1956,7 @@ fn fraction(b: Bytes, start: Int, point: Int, n: Int, negative: Bool) -> Result[
       break
     }
     m = m * 10 + d
-    i = i + 1
+    i += 1
   }
   let c = byte(b, i)
   if is_digit(c) || c == 101 || c == 69 {
@@ -1972,7 +1972,7 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   var i = start
   let negative = byte(b, i) == 45
   if negative {
-    i = i + 1
+    i += 1
   }
   if !is_digit(byte(b, i)) {
     return syntax(b, i, "expected a digit")
@@ -2003,19 +2003,19 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     if kept < 18 && mantissa < 100000000000000000 {
       mantissa = mantissa * 10 + d
       if mantissa > 0 {
-        kept = kept + 1
+        kept += 1
       }
     } else {
-      dropped = dropped + 1
+      dropped += 1
     }
-    i = i + 1
+    i += 1
   }
   var whole = fits && (negative || exact != least)
   var fraction = 0
   var more = false
   if byte(b, i) == 46 {
     whole = false
-    i = i + 1
+    i += 1
     if !is_digit(byte(b, i)) {
       return syntax(b, i, "expected a digit after '.'")
     }
@@ -2025,22 +2025,22 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
       if kept < 18 && mantissa < 100000000000000000 {
         mantissa = mantissa * 10 + (byte(b, i) - 48)
         if mantissa > 0 {
-          kept = kept + 1
+          kept += 1
         }
-        fraction = fraction + 1
+        fraction += 1
       } else {
         more = true
       }
-      i = i + 1
+      i += 1
     }
   }
   var exponent = 0
   if byte(b, i) == 101 || byte(b, i) == 69 {
     whole = false
-    i = i + 1
+    i += 1
     let down = byte(b, i) == 45
     if down || byte(b, i) == 43 {
-      i = i + 1
+      i += 1
     }
     if !is_digit(byte(b, i)) {
       return syntax(b, i, "expected a digit in the exponent")
@@ -2053,7 +2053,7 @@ fn any_number(b: Bytes, start: Int) -> Result[Parsed, Error] {
       if exponent < 1000000000 {
         exponent = exponent * 10 + (byte(b, i) - 48)
       }
-      i = i + 1
+      i += 1
     }
     if down {
       exponent = -exponent
@@ -2082,7 +2082,7 @@ fn spelled_as_float(b: Bytes, from: Int, to: Int) -> Bool {
     if !is_digit(byte(b, i)) {
       return true
     }
-    i = i + 1
+    i += 1
   }
   false
 }
@@ -2107,22 +2107,22 @@ fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool
     } else {
       digits = digits.push(byte(t, j))
       if !seen_point {
-        before = before + 1
+        before += 1
       }
     }
-    j = j + 1
+    j += 1
   }
   if j < t.len() {
     var e = 0
-    j = j + 1
+    j += 1
     // A Float's exponent has three digits at most.
     while j < t.len() && e < 100000 && is_digit(byte(t, j))
       invariant 0 <= e && e < 1000000
     {
       e = e * 10 + (byte(t, j) - 48)
-      j = j + 1
+      j += 1
     }
-    before = before + e
+    before += e
   }
   if before != to - from {
     return false
@@ -2133,14 +2133,14 @@ fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool
     if byte(b, from + k) != want {
       return false
     }
-    k = k + 1
+    k += 1
   }
   // (Digits of `t` past the written ones are zeros: `1.0e20`.)
   while k < digits.len() {
     if byte(digits, k) != 48 {
       return false
     }
-    k = k + 1
+    k += 1
   }
   true
 }
@@ -2168,7 +2168,7 @@ fn rounded(v: DecimalDigits, n: Int) -> DecimalDigits
     var k = n + 1
     while k < v.digits.len() && !more {
       more = decimal_digit(v.digits, k) > 0
-      k = k + 1
+      k += 1
     }
     up = more || decimal_digit(v.digits, n - 1) % 2 == 1
   }
@@ -2185,7 +2185,7 @@ fn rounded(v: DecimalDigits, n: Int) -> DecimalDigits
       return DecimalDigits { digits: out.set(i, d + 1), point: v.point }
     }
     out = out.set(i, 0)
-    i = i - 1
+    i -= 1
   }
   DecimalDigits { digits: Bytes.new().push(1), point: v.point + 1 }
 }
@@ -2213,7 +2213,7 @@ fn shortest_settled(a: Float) -> String {
   while (s.hi < 1.0e16 || s.hi >= 1.0e17) && tries < 3 {
     d = if s.hi < 1.0e16 { d - 1 } else { d + 1 }
     s = decimal_wide_scaled(wide, 16 - d)
-    tries = tries + 1
+    tries += 1
   }
   if s.hi < 1.0e16 || s.hi >= 1.0e17 || (s.hi == 1.0e16 && s.lo < 0.0) {
     return ""
@@ -2221,7 +2221,7 @@ fn shortest_settled(a: Float) -> String {
   // Above 2^53 a Float is a whole number, so the fraction is all in `lo`.
   var below = s.lo.to_int()
   if below.to_float() > s.lo {
-    below = below - 1
+    below -= 1
   }
   let whole = s.hi.to_int() + below
   let fraction = s.lo - below.to_float()
@@ -2252,12 +2252,12 @@ fn shortest_settled(a: Float) -> String {
   var place = 1
   var count = 1
   while r / place >= 10 {
-    place = place * 10
-    count = count + 1
+    place *= 10
+    count += 1
   }
   while place > 0 {
     digits = digits.push(r / place % 10)
-    place = place / 10
+    place /= 10
   }
   decimal_text(DecimalDigits { digits: digits, point: count + d - low + 1 })
 }
@@ -2275,7 +2275,7 @@ fn to_digits(whole: Int, fraction: Float, n: Int) -> Int {
   }
   var unit = 1
   for _ in n..17 {
-    unit = unit * 10
+    unit *= 10
   }
   // The digits dropped are `rest` and the fraction.
   let rest = whole % unit
@@ -2303,7 +2303,7 @@ fn shortest_in_full(a: Float) -> String {
     if (l > 0 || (l == 0 && even)) && (h < 0 || (h == 0 && even)) {
       return decimal_text(r)
     }
-    n = n + 1
+    n += 1
   }
   decimal_text(rounded(value, 17))
 }
@@ -2313,7 +2313,7 @@ fn shortest_in_full(a: Float) -> String {
 fn decimal_text(r: DecimalDigits) -> String {
   var n = r.digits.len()
   while n > 1 && decimal_digit(r.digits, n - 1) == 0 {
-    n = n - 1
+    n -= 1
   }
   let e = r.point - 1
   var o = Bytes.new()
@@ -2339,7 +2339,7 @@ fn put_digits(out: Bytes, d: Bytes, from: Int, to: Int) -> Bytes {
   var i = from
   while i < to {
     o = o.push(48 + decimal_digit(d, i))
-    i = i + 1
+    i += 1
   }
   o
 }
@@ -2545,7 +2545,7 @@ fn name_at(b: Bytes, from: Int, name: String) -> Bool
       if b.raw_word(from + j) != name.raw_word(j, 8) {
         return false
       }
-      j = j + 8
+      j += 8
     }
     return j == n || b.raw_word(from + n - 8) == name.raw_word(n - 8, 8)
   }
@@ -2560,7 +2560,7 @@ fn name_at(b: Bytes, from: Int, name: String) -> Bool
     if b.raw_get(from + j) != name.byte_at(j) {
       return false
     }
-    j = j + 1
+    j += 1
   }
   true
 }
@@ -2744,13 +2744,13 @@ fn places_skip(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
           want = 0
         }
         open = open.shift_left(1).bit_or(if x == 123 { 1 } else { 0 })
-        d = d + 1
-        j = j + 1
+        d += 1
+        j += 1
       } else if x == 93 && want == 0 {
         want = 6
       } else if x == 34 {
         want = 5
-        j = j + 2
+        j += 2
       } else {
         // A number or literal, written as one is, up to the next place.
         let e = atom_end(b, i)
@@ -2759,7 +2759,7 @@ fn places_skip(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
           return -1
         }
         want = 5
-        j = j + 1
+        j += 1
       }
     } else if want <= 3 {
       if x == 125 && want == 2 {
@@ -2769,17 +2769,17 @@ fn places_skip(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
           return -1
         }
         want = 4
-        j = j + 2
+        j += 2
       }
     } else if want == 4 {
       if x != 58 {
         return -1
       }
       want = 1
-      j = j + 1
+      j += 1
     } else if x == 44 {
       want = if open.bit_and(1) == 1 { 3 } else { 1 }
-      j = j + 1
+      j += 1
     } else if x == 125 || x == 93 {
       want = 6
     } else {
@@ -2791,8 +2791,8 @@ fn places_skip(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
         return -1
       }
       open = open.shift_right_unsigned(1)
-      d = d - 1
-      j = j + 1
+      d -= 1
+      j += 1
       if d == 0 {
         return j
       }
@@ -2919,7 +2919,7 @@ fn places_value_end(b: Bytes, p: Bytes, k: Int, depth: Int) -> Int {
         if byte(b, place_in(p, j + 2)) != 58 {
           return -1
         }
-        j = j + 3
+        j += 3
       }
       let v = places_value_end(b, p, j, depth + 1)
       if v < 0 {
@@ -2976,7 +2976,7 @@ fn atom_end(b: Bytes, i: Int) -> Int {
           } else if j - i >= 16 {
             j = b.len()
           } else {
-            j = j + 8
+            j += 8
           }
         }
       }
@@ -3034,18 +3034,18 @@ fn places_pass(b: Bytes, p: Bytes, k: Int) -> Int {
   while j >= 0 {
     let x = byte(b, place_in(p, j))
     if x == 123 || x == 91 {
-      d = d + 1
+      d += 1
     } else if x == 125 || x == 93 {
-      d = d - 1
+      d -= 1
       if d == 0 {
         return j + 1
       }
     } else if x == 34 {
-      j = j + 1
+      j += 1
     } else if x == -1 {
       return -1
     }
-    j = j + 1
+    j += 1
   }
   -1
 }
@@ -3187,7 +3187,7 @@ fn name_mix(b: Bytes, from: Int, to: Int) -> Int {
       invariant 0 <= k && k <= 8
     {
       w = w.bit_or(byte(b, from + k).bit_and(255).shift_left(8 * k))
-      k = k + 1
+      k += 1
     }
   }
   if n > 8 && to <= b.len() {
@@ -3226,7 +3226,7 @@ fn same_bytes(b: Bytes, p: Int, q: Int, n: Int) -> Bool {
     if b.raw_word(p + j) != b.raw_word(q + j) {
       return false
     }
-    j = j + 8
+    j += 8
   }
   while j < n
     invariant 0 <= j && j <= n
@@ -3234,7 +3234,7 @@ fn same_bytes(b: Bytes, p: Int, q: Int, n: Int) -> Bool {
     if b.at(p + j) != b.at(q + j) {
       return false
     }
-    j = j + 1
+    j += 1
   }
   true
 }
@@ -3438,7 +3438,7 @@ pub fn read_partial[T: FromJson](source: String) -> Option[T] {
       Some(less) => less
       None => return None
     }
-    tries = tries + 1
+    tries += 1
   }
   None
 }
@@ -3486,7 +3486,7 @@ fn close_partial(b: Bytes) -> Bytes {
         // An escape: `\uXXXX` is six bytes, any other two.
         let n = if byte(b, i + 1) == 117 { 6 } else { 2 }
         if i + n <= b.len() {
-          i = i + n
+          i += n
           string_end = i
         } else {
           i = b.len()
@@ -3495,14 +3495,14 @@ fn close_partial(b: Bytes) -> Bytes {
       }
       if c == 34 {
         in_string = false
-        i = i + 1
+        i += 1
         if string_value {
           cut = i
           open_at_cut = open
         }
         continue
       }
-      i = i + 1
+      i += 1
       string_end = i
       continue
     }
@@ -3513,14 +3513,14 @@ fn close_partial(b: Bytes) -> Bytes {
       }
       in_string = true
       string_value = !is_key
-      i = i + 1
+      i += 1
       string_end = i
       continue
     }
     if c == 91 || c == 123 {
       open = open.push(c)
       keyed = keyed.push(c == 123)
-      i = i + 1
+      i += 1
       cut = i
       open_at_cut = open
       continue
@@ -3528,7 +3528,7 @@ fn close_partial(b: Bytes) -> Bytes {
     if c == 93 || c == 125 {
       open = open.pop()
       keyed = keyed.pop()
-      i = i + 1
+      i += 1
       cut = i
       open_at_cut = open
       continue
@@ -3538,25 +3538,25 @@ fn close_partial(b: Bytes) -> Bytes {
       if keyed.len() > 0 {
         keyed = keyed.set(keyed.len() - 1, false)
       }
-      i = i + 1
+      i += 1
       continue
     }
     if c == 44 {
       if open.get(open.len() - 1) == Some(123) && keyed.len() > 0 {
         keyed = keyed.set(keyed.len() - 1, true)
       }
-      i = i + 1
+      i += 1
       continue
     }
     if c == 32 || c == 9 || c == 10 || c == 13 {
-      i = i + 1
+      i += 1
       continue
     }
     // A number or `true`, `false`, `null`: whole when what follows is not
     // more of it.
     var j = i
     while j < b.len() && !ends_word(byte(b, j)) {
-      j = j + 1
+      j += 1
     }
     if j < b.len() {
       cut = j
@@ -3579,7 +3579,7 @@ fn close_partial(b: Bytes) -> Bytes {
   var k = open_at_cut.len() - 1
   while k >= 0 {
     out = out.push(if open_at_cut.get(k) == Some(123) { 125 } else { 93 })
-    k = k - 1
+    k -= 1
   }
   out
 }
@@ -3588,7 +3588,7 @@ fn close_partial(b: Bytes) -> Bytes {
 fn whole_chars(b: Bytes, end: Int) -> Int {
   var k = end - 1
   while k > 0 && byte(b, k) >= 128 && byte(b, k) < 192 {
-    k = k - 1
+    k -= 1
   }
   let lead = byte(b, k)
   let need = if lead >= 240 { 4 } else if lead >= 224 { 3 } else if lead >= 192 { 2 } else { 1 }
@@ -3602,7 +3602,7 @@ fn ends_word(c: Int) -> Bool = c == 32 || c == 9 || c == 10 || c == 13 || c == 4
 fn trimmed(b: Bytes) -> Bytes {
   var end = b.len()
   while end > 0 && (byte(b, end - 1) == 32 || byte(b, end - 1) == 10 || byte(b, end - 1) == 9 || byte(b, end - 1) == 13) {
-    end = end - 1
+    end -= 1
   }
   if end > 0 && byte(b, end - 1) == 44 {
     return trimmed(b.subbytes(0, end - 1))
@@ -3749,7 +3749,7 @@ fn key(name: String) -> String {
   while simple && i < b.len() {
     let c = byte(b, i)
     simple = is_digit(c) || c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128
-    i = i + 1
+    i += 1
   }
   if simple { name } else { "[" + finish(put_quoted(Bytes.new(), name)) + "]" }
 }
@@ -3919,7 +3919,7 @@ fn int_by_digits(b: Bytes, at: Int) -> Option[Got[Int]]
   // so to the verifier, that `n * 10 + 9` stays an Int.)
   while c >= 48 && c <= 57 && i - first < 18 && n < 100000000000000000 {
     n = n * 10 + (c - 48)
-    i = i + 1
+    i += 1
     c = if i < len { b.at(i) } else { -1 }
   }
   let digits = i - first
@@ -4262,13 +4262,13 @@ fn iso_duration(ns: Int) -> String {
   let f = abs_int(ns % 1000000000)
   var out = "${sign}PT"
   if h > 0 {
-    out = out + "${h}H"
+    out += "${h}H"
   }
   if m > 0 {
-    out = out + "${m}M"
+    out += "${m}M"
   }
   if s > 0 || f > 0 || (h == 0 && m == 0) {
-    out = out + "${s}"
+    out += "${s}"
     if f > 0 {
       var digits = "${f}"
       while digits.len() < 9 {
@@ -4277,9 +4277,9 @@ fn iso_duration(ns: Int) -> String {
       while digits.ends_with("0") {
         digits = digits.substring(0, digits.len() - 1)
       }
-      out = out + ".${digits}"
+      out += ".${digits}"
     }
-    out = out + "S"
+    out += "S"
   }
   out
 }
@@ -4307,7 +4307,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
     neg = b.at(0) == 45
     i = 1
   }
-  i = i + 1
+  i += 1
   // The units in the order they come, each at most once: W D, then after
   // the T, H M S.
   let units = [604800000000000, 86400000000000, 3600000000000, 60000000000, 1000000000]
@@ -4326,7 +4326,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
       }
       timed = true
       next = 2
-      i = i + 1
+      i += 1
       continue
     }
     var whole = 0
@@ -4336,7 +4336,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
         return None
       }
       whole = whole * 10 + b.at(i) - 48
-      i = i + 1
+      i += 1
     }
     if i == start || i == n {
       return None
@@ -4344,7 +4344,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
     var frac = 0
     var scale = 1
     if b.at(i) == 46 || b.at(i) == 44 {
-      i = i + 1
+      i += 1
       let first = i
       // `scale` is a power of ten, which the bound below does not say:
       // it is 10^10 at most, one step past where digits stop counting.
@@ -4354,9 +4354,9 @@ fn read_iso_duration(s: String) -> Option[Duration] {
       {
         if scale < 1000000000 {
           frac = frac * 10 + b.at(i) - 48
-          scale = scale * 10
+          scale *= 10
         }
-        i = i + 1
+        i += 1
       }
       if i == first || i == n || upper(b.at(i)) != 83 {
         return None
@@ -4365,7 +4365,7 @@ fn read_iso_duration(s: String) -> Option[Duration] {
     let letter = upper(b.at(i))
     var k = next
     while k < 5 && letters.at(k) != letter {
-      k = k + 1
+      k += 1
     }
     // A unit out of its place, or a date's after the T or a time's before.
     if k == 5 || (k < 2) == timed {
@@ -4375,15 +4375,15 @@ fn read_iso_duration(s: String) -> Option[Duration] {
     if whole > (9223372036854775807 - total) / unit {
       return None
     }
-    total = total + whole * unit
+    total += whole * unit
     let fraction = frac * (1000000000 / scale)
     if fraction > 9223372036854775807 - total {
       return None
     }
-    total = total + fraction
+    total += fraction
     next = k + 1
-    parts = parts + 1
-    i = i + 1
+    parts += 1
+    i += 1
   }
   if parts == 0 {
     None
@@ -4513,7 +4513,7 @@ fn read_items[T: FromJson](items: Array[Value]) -> Result[Array[T], Error] {
         return within("[${i}]", e)
       }
     }
-    i = i + 1
+    i += 1
   }
   Ok(done)
 }
@@ -4884,7 +4884,7 @@ fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
       invariant 0 <= k && k <= 8
     {
       first = first.bit_or(byte(b, at + k).shift_left(8 * k))
-      k = k + 1
+      k += 1
     }
   }
   var h = if len < 8 {
@@ -4898,7 +4898,7 @@ fn tape_name_hash(b: Bytes, at: Int, len: Int) -> Int {
       invariant 0 <= i
     {
       h = h.wrapping_mul(-7046029254386353131).bit_xor(b.raw_word(i))
-      i = i + 8
+      i += 8
     }
   }
   // The high bits of a product, which each bit below them changes.
@@ -4941,7 +4941,7 @@ fn same_name(b: Bytes, t: Array[Int], texts: Array[String], i: Int, j: Int) -> B
       if byte(b, p + k) != byte(b, q + k) {
         return false
       }
-      k = k + 1
+      k += 1
     }
     return true
   }
@@ -4996,7 +4996,7 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
       // A name whose bits of its object's filter were set already, and
       // one more than its object's entry from bit 32: looked at below.
       objects = true
-      k = k + 1
+      k += 1
       continue
     }
     if i < 0 || i >= end - 1 {
@@ -5049,7 +5049,7 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
     } else {
       objects = true
     }
-    k = k + 1
+    k += 1
   }
   if objects {
     var k = end
@@ -5073,7 +5073,7 @@ fn tape_of(b: Bytes, valid: Bool) -> Option[Doc] {
       } else if 0 <= i && i < end && t.at(i).bit_and(15) == 9 && !names_once(b, t, texts, i) {
         return None
       }
-      k = k + 1
+      k += 1
     }
   }
   Some(Doc { text: b, tape: t, texts: texts, floats: floats })
@@ -5145,7 +5145,7 @@ fn indexed_float(b: Bytes, at: Int) -> Option[Float] {
           let rest = digit_run(tail)
           if rest > 0 && rest < 8 {
             m = m * ten_to(rest) + digits_of(tail, rest)
-            places = places + rest
+            places += rest
           } else if rest == 8 && m < 10000000000 {
             m = m * 100000000 + digits_of(tail, 8)
             places = 16
@@ -5201,9 +5201,9 @@ fn names_once(b: Bytes, t: Array[Int], texts: Array[String], o: Int) -> Bool {
         if same_name(b, t, texts, names.at(x), names.at(y)) {
           return false
         }
-        y = y + 1
+        y += 1
       }
-      x = x + 1
+      x += 1
     }
     return true
   }
@@ -5566,7 +5566,7 @@ fn emit_at(out: Bytes, b: Bytes, t: Array[Int], texts: Array[String], floats: Ar
         if depth >= 0 {
           o = o.push(32)
         }
-        j = j + 2
+        j += 2
       }
       o = emit_at(o, b, t, texts, floats, j, inner(depth))
       j = entry_after(t, j)
@@ -5622,17 +5622,17 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
             tape_text(b, t, texts, j + 2)
           }
           fs = fs.push((name, String(text)))
-          j = j + 4
+          j += 4
           continue
         }
         if tag == 3 {
           fs = fs.push((name, Int(t.at(j + 3))))
-          j = j + 4
+          j += 4
           continue
         }
         if tag <= 2 {
           fs = fs.push((name, if tag == 0 { Null } else { Bool(tag == 1) }))
-          j = j + 3
+          j += 3
           continue
         }
       }
@@ -5652,12 +5652,12 @@ fn value_at(b: Bytes, t: Array[Int], texts: Array[String], floats: Array[Float],
       let tag = v.bit_and(15)
       if tag == 3 {
         xs = xs.push(Int(t.at(j + 1)))
-        j = j + 2
+        j += 2
         continue
       }
       if tag <= 2 {
         xs = xs.push(if tag == 0 { Null } else { Bool(tag == 1) })
-        j = j + 1
+        j += 1
         continue
       }
       xs = xs.push(value_at(b, t, texts, floats, j))
@@ -5713,7 +5713,7 @@ fn indexed_item(d: Doc, parent: Int, index: Int) -> Int {
   var i = 0
   while p >= 0 && i < index {
     p = d.next(p)
-    i = i + 1
+    i += 1
   }
   p
 }

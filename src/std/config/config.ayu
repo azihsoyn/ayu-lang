@@ -207,7 +207,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
               if item.trim() == "" {
                 return Err(json.Error { path: "${v.0}[${i}]", message: "is empty: there is nothing between two commas, or after the last", found: None })
               }
-              i = i + 1
+              i += 1
             }
           }
           // A secret that is set to nothing: a key that signs with
@@ -396,7 +396,7 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
       Some(c) => c
       None => 95
     })
-    end = end + 1
+    end += 1
   }
   if end == 0 {
     return why

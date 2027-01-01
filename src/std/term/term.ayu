@@ -98,7 +98,7 @@ impl Rect {
     var y = self.y
     for h in hs {
       out = out.push(Rect { x: self.x, y: y, w: self.w, h: h })
-      y = y + h
+      y += h
     }
     out
   }
@@ -111,7 +111,7 @@ impl Rect {
     var x = self.x
     for w in ws {
       out = out.push(Rect { x: x, y: self.y, w: w, h: self.h })
-      x = x + w
+      x += w
     }
     out
   }
@@ -138,7 +138,7 @@ fn shares(total: Int, sizes: Array[Int]) -> Array[Int] {
   var fixed = 0
   var weight = 0
   for s in sizes {
-    if s >= 0 { fixed = fixed + s } else { weight = weight - s }
+    if s >= 0 { fixed += s } else { weight -= s }
   }
   let rest = max(0, total - fixed)
   var out: Array[Int] = Array.new()
@@ -150,7 +150,7 @@ fn shares(total: Int, sizes: Array[Int]) -> Array[Int] {
     if s >= 0 {
       n = s
     } else {
-      seen = seen - s
+      seen -= s
       // Each share rounded down, and the last of them takes what is left,
       // so the shares fill the rest exactly.
       let upto = if seen == weight { rest } else { rest * seen / weight }
@@ -158,7 +158,7 @@ fn shares(total: Int, sizes: Array[Int]) -> Array[Int] {
       given = upto
     }
     n = max(0, min(n, left))
-    left = left - n
+    left -= n
     out = out.push(n)
   }
   out
@@ -236,13 +236,13 @@ impl Screen {
             styles = styles.set(at + 1, style)
           }
           last = at
-          x = x + w
+          x += w
         } else {
           x = r.w
         }
       }
       s = Screen { cols: s.cols, rows: s.rows, cells: cells, styles: styles }
-      y = y + 1
+      y += 1
     }
     s
   }
@@ -264,9 +264,9 @@ impl Screen {
       {
         cells = cells.set(y * self.cols + x, c)
         styles = styles.set(y * self.cols + x, style)
-        x = x + 1
+        x += 1
       }
-      y = y + 1
+      y += 1
     }
     Screen { cols: self.cols, rows: self.rows, cells: cells, styles: styles }
   }
@@ -277,7 +277,7 @@ impl Screen {
     for y in 0..self.rows {
       var line = ""
       for x in 0..self.cols {
-        line = line + self.cells.at(y * self.cols + x)
+        line += self.cells.at(y * self.cols + x)
       }
       out = out.push(line)
     }
@@ -347,7 +347,7 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
     var x = 0
     while x < now.cols {
       if !whole && same(before, now, y * now.cols + x) {
-        x = x + 1
+        x += 1
       } else {
         // A run of cells to write, which goes on over short stretches
         // that did not change.
@@ -359,22 +359,22 @@ pub fn changes(before: Option[Screen], now: Screen, depth: Depth) -> String {
             end = k + 1
             unchanged = 0
           } else {
-            unchanged = unchanged + 1
+            unchanged += 1
           }
-          k = k + 1
+          k += 1
         }
         // A run never starts on the second cell of a wide character.
         var start = x
-        if start > 0 && now.cells.at(y * now.cols + start) == "" { start = start - 1 }
+        if start > 0 && now.cells.at(y * now.cols + start) == "" { start -= 1 }
         out = out + esc + "[${y + 1};${start + 1}H"
         for i in start..end {
           let at = y * now.cols + i
           let st = now.styles.at(at)
           if st != current {
-            out = out + sgr(st, depth)
+            out += sgr(st, depth)
             current = st
           }
-          out = out + now.cells.at(at)
+          out += now.cells.at(at)
         }
         x = end
       }
@@ -560,7 +560,7 @@ fn one(s: String, i: Int) -> Option[(Option[Key], Int)]
     while j < n && (s.byte_at(j) < 64 || s.byte_at(j) > 126)
       invariant i + 2 <= j
     {
-      j = j + 1
+      j += 1
     }
     if j >= n { return None }
     return Some((csi(s.substring(i + 2, j), s.byte_at(j)), j + 1))

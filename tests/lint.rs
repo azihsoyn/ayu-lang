@@ -25,6 +25,9 @@ fn found(dir: &Path) -> Vec<(usize, usize, &'static str)> {
         .collect()
 }
 
+/// For a program of another rule's, which writes `x = x + v` as it was written then.
+const NO_LONG_ASSIGN: &str = "[lint]\nlong_assign = \"allow\"\n";
+
 const SAMPLE: &str = "\
 fn helper(x: Int) -> Int = x + 1
 
@@ -42,7 +45,7 @@ fn count(n: Int) -> Int {
   var step = 1
   let unused = 3
   for i in 0..n {
-    total = total + step
+    total += step
   }
   match Some(n) {
     Some(v) => total
@@ -210,6 +213,95 @@ pub fn main() with Stdio = print(later(1))
     assert_eq!(found(&dir), []);
 }
 
+/// `x = x + v` is `x += v`. What is not the same stays as it is: `x - a - b`
+/// is `(x - a) - b`, and `x -= a - b` another number (the trap of doing this
+/// with a search and replace).
+#[test]
+fn a_long_assignment_is_written_short() {
+    let dir = project(
+        "long-assign",
+        r#"struct P {}
+
+impl P {
+  fn sum(self, xs: Array[Int]) -> Int {
+    var x = 0
+    for n in xs {
+      x = x + n
+    }
+    x
+  }
+}
+
+pub fn main() with Stdio {
+  var x = 100
+  let a = 7
+  let b = 2
+  x = x - a
+  x = x * (a + b)
+  x = x / b
+  x = x % 1000
+  x = x +
+    a * b
+  x = x - a - b
+  x = x + a - b
+  x = a + x
+  x = (x + a) * b
+  x = // the comment stays
+    x + a
+  x += a
+  x = x + {
+    x = 1
+    a
+  }
+  var on = true
+  on = on && x > 0
+  var text = "a"
+  text = text + "b"
+  print("${x} ${on} ${text} ${P {}.sum([1, 2])}")
+}
+
+@allow(long_assign)
+pub fn kept(n: Int) -> Int {
+  var x = n
+  x = x + 1
+  x
+}
+
+test "in a test, and in a closure" {
+  let add = fn(n: Int) -> Int {
+    var x = n
+    x = x + 1
+    x
+  }
+  assert_eq(add(1), 2)
+}
+"#,
+        None,
+    );
+    let of = |rows: Vec<(usize, usize, &'static str)>| -> Vec<usize> {
+        assert!(rows.iter().all(|r| r.2 == "long_assign"), "{rows:?}");
+        rows.iter().map(|r| r.0).collect()
+    };
+    assert_eq!(of(found(&dir)), [7, 17, 18, 19, 20, 21, 37, 51]);
+    let findings = lint::lint(&dir).unwrap();
+    assert_eq!(findings[0].message, "`x = x + ...` is `x += ...`");
+    assert_eq!(lint::fix(&findings).unwrap(), 8);
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for line in [
+        "      x += n\n",
+        "  x -= a\n",
+        "  x *= (a + b)\n",
+        "  x /= b\n",
+        "  x %= 1000\n",
+        "  x +=\n    a * b\n",
+        "  x = x - a - b\n",
+        "  text += \"b\"\n",
+    ] {
+        assert!(fixed.contains(line), "{line}\n{fixed}");
+    }
+    assert_eq!(found(&dir), []);
+}
+
 /// A function called only from a generic one that nothing instantiates (a
 /// package linted alone) is called all the same.
 #[test]
@@ -246,7 +338,7 @@ fn capabilities_through_packages_count_as_used() {
 #[test]
 fn work_on_what_a_loop_makes_longer() {
     let src = std::fs::read_to_string("tests/data/perf_lint_grown.ayu").unwrap();
-    let dir = project("perf-grown", &src, None);
+    let dir = project("perf-grown", &src, Some(NO_LONG_ASSIGN));
     // `fine` searches a list it does not add to, and reverses under a
     // `return`: nothing.
     assert_eq!(
@@ -303,7 +395,7 @@ fn work_on_an_array_a_loop_makes_longer() {
 #[test]
 fn performance_rules() {
     let src = std::fs::read_to_string("tests/data/perf_lint.ayu").unwrap();
-    let dir = project("perf", &src, None);
+    let dir = project("perf", &src, Some(NO_LONG_ASSIGN));
     // `fine` reads its list's length once and indexes an Array: nothing.
     assert_eq!(
         found(&dir),
@@ -333,7 +425,7 @@ fn drain(c: Conn) -> Int with Net {
   while going {
     match c.read() {
       Ok(s) => {
-        n = n + s.len()
+        n += s.len()
         going = s != \"\"
       }
       Err(_) => going = false,
@@ -346,7 +438,7 @@ fn drain(c: Conn) -> Int with Net {
 fn small(xs: List[Int]) -> String {
   var s = \"\"
   for x in xs {
-    s = s + \"${x}\"
+    s += \"${x}\"
   }
   s
 }

@@ -28,7 +28,7 @@ fn greet(g: Greet) -> Result[(), String] with Stdio {
     for name in names {
       print("Hello, ${name}${end}")
     }
-    i = i + 1
+    i += 1
   }
   Ok(())
 }

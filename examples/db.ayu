@@ -232,7 +232,7 @@ test "a statement of many rows is still one statement" {
   var i = 0
   while i < 20000 {
     customers = customers.push(New { email: PII.new("a@b.example"), plan: "free" })
-    i = i + 1
+    i += 1
   }
   let text = match db.values(customers, row) {
     Some(rows) => many(rows).text()

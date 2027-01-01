@@ -74,7 +74,7 @@ pub fn from_rows(rows: Array[Array[Float]]) -> Result[Matrix, Error] {
     for x in r {
       data = data.push(x)
     }
-    i = i + 1
+    i += 1
   }
   Ok(Matrix { rows: rows.len(), cols: cols, data: data })
 }
@@ -197,7 +197,7 @@ impl Matrix {
       var sum = 0.0
       let row = i * self.cols
       for j in 0..self.cols {
-        sum = sum + self.data.at(row + j) * v.at(j)
+        sum += self.data.at(row + j) * v.at(j)
       }
       out = out.push(sum)
     }
@@ -254,7 +254,7 @@ pub fn cholesky(a: Matrix) -> Result[Cholesky, Error] {
     var d = a.data.at(j * n + j)
     for k in 0..j {
       let x = l.at(j * n + k)
-      d = d - x * x
+      d -= x * x
     }
     // `!(d > 0)` and not `d <= 0`, so a NaN is refused too.
     if !(d > 0.0) {
@@ -267,7 +267,7 @@ pub fn cholesky(a: Matrix) -> Result[Cholesky, Error] {
       let row_i = i * n
       let row_j = j * n
       for k in 0..j {
-        s = s - l.at(row_i + k) * l.at(row_j + k)
+        s -= l.at(row_i + k) * l.at(row_j + k)
       }
       l = l.set(i * n + j, s / root)
     }
@@ -291,7 +291,7 @@ impl Cholesky {
       var s = y.at(i)
       let row = i * n
       for k in 0..i {
-        s = s - l.at(row + k) * y.at(k)
+        s -= l.at(row + k) * y.at(k)
       }
       y = y.set(i, s / l.at(i * n + i))
     }
@@ -300,10 +300,10 @@ impl Cholesky {
     while i >= 0 {
       var s = x.at(i)
       for k in i + 1..n {
-        s = s - l.at(k * n + i) * x.at(k)
+        s -= l.at(k * n + i) * x.at(k)
       }
       x = x.set(i, s / l.at(i * n + i))
-      i = i - 1
+      i -= 1
     }
     x
   }
@@ -313,7 +313,7 @@ impl Cholesky {
     let n = self.l.rows
     var p = 1.0
     for i in 0..n {
-      p = p * self.l.data.at(i * n + i)
+      p *= self.l.data.at(i * n + i)
     }
     p * p
   }
@@ -408,7 +408,7 @@ impl Lu {
       var s = b.at(self.pivots.at(i))
       let row = i * n
       for k in 0..i {
-        s = s - m.at(row + k) * y.at(k)
+        s -= m.at(row + k) * y.at(k)
       }
       y = y.push(s)
     }
@@ -418,10 +418,10 @@ impl Lu {
       var s = x.at(i)
       let row = i * n
       for k in i + 1..n {
-        s = s - m.at(row + k) * x.at(k)
+        s -= m.at(row + k) * x.at(k)
       }
       x = x.set(i, s / m.at(i * n + i))
-      i = i - 1
+      i -= 1
     }
     x
   }
@@ -431,7 +431,7 @@ impl Lu {
     let n = self.lu.rows
     var p = self.sign
     for i in 0..n {
-      p = p * self.lu.data.at(i * n + i)
+      p *= self.lu.data.at(i * n + i)
     }
     p
   }
@@ -473,7 +473,7 @@ pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] 
     var norm = 0.0
     for i in k..m {
       let v = a.at(i * n + k) / scale
-      norm = norm + v * v
+      norm += v * v
     }
     norm = norm.sqrt() * scale
     let top = a.at(k * n + k)
@@ -487,7 +487,7 @@ pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] 
     for j in k + 1..n {
       var s = 0.0
       for i in k..m {
-        s = s + a.at(i * n + k) * a.at(i * n + j)
+        s += a.at(i * n + k) * a.at(i * n + j)
       }
       let f = 2.0 * s / vv
       for i in k..m {
@@ -497,7 +497,7 @@ pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] 
     }
     var s = 0.0
     for i in k..m {
-      s = s + a.at(i * n + k) * b.at(i)
+      s += a.at(i * n + k) * b.at(i)
     }
     let f = 2.0 * s / vv
     for i in k..m {
@@ -516,10 +516,10 @@ pub fn least_squares(x: Matrix, y: Array[Float]) -> Result[Array[Float], Error] 
   while i >= 0 {
     var s = b.at(i)
     for k in i + 1..n {
-      s = s - a.at(i * n + k) * beta.at(k)
+      s -= a.at(i * n + k) * beta.at(k)
     }
     beta = beta.set(i, s / diag.at(i))
-    i = i - 1
+    i -= 1
   }
   Ok(beta)
 }

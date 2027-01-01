@@ -124,7 +124,7 @@ fn in_pieces(data: Bytes, size: Int, limit: Int) -> Result[Bytes, gzip.Error] {
     let (next, got) = r.feed(data.subbytes(at, at + size))?
     r = next
     out = out.concat(got)
-    at = at + size
+    at += size
   }
   Ok(out.concat(r.finish()?))
 }
@@ -138,7 +138,7 @@ fn written_in_pieces(data: Bytes, size: Int) -> Bytes {
     let (next, got) = w.write(data.subbytes(at, at + size))
     w = next
     out = out.concat(got)
-    at = at + size
+    at += size
   }
   out.concat(w.finish())
 }
@@ -202,14 +202,14 @@ test "a reader gives what it has read" {
     match r.feed(data.subbytes(at, at + 10)) {
       Ok((next, got)) => {
         r = next
-        given = given + got.len()
+        given += got.len()
         if got.len() > most {
           most = got.len()
         }
       }
       Err(why) => assert_eq("${why}", "")
     }
-    at = at + 10
+    at += 10
   }
   assert_eq(given, 100000)
   assert(most < 100000)
@@ -224,7 +224,7 @@ fn rows(n: Int) -> String = "id,name,plan\r\n" + rows_from(0, n)
 fn rows_from(from: Int, to: Int) -> String {
   var out = ""
   for i in from..to {
-    out = out + "${i},Customer ${i * 7919 % 1000},${if i % 3 == 0 { "free" } else { "standard" }}\r\n"
+    out += "${i},Customer ${i * 7919 % 1000},${if i % 3 == 0 { "free" } else { "standard" }}\r\n"
   }
   out
 }
@@ -360,7 +360,7 @@ test "a file cut short is an error at every length" {
     var n = 0
     while n < whole.len() {
       assert_eq(gzip.decompress(whole.subbytes(0, n), limit: 100000).is_err(), true)
-      n = n + 1
+      n += 1
     }
   }
   assert_eq(gzip.decompress(Bytes.new(), limit: 16), Err(gzip.Truncated))
@@ -381,7 +381,7 @@ test "a changed byte is an error, or changes nothing" {
         Err(_) => {}
       }
     }
-    at = at + 1
+    at += 1
   }
   // The checksum, and the length after it.
   assert_eq(gzip.decompress(whole.set(whole.len() - 8, 0), limit: 1024), Err(gzip.Checksum))

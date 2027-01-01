@@ -282,7 +282,7 @@ impl Captures {
   {
     var i = 1
     while i < self.names.len() && self.names.at(i) != name {
-      i = i + 1
+      i += 1
     }
     self.at(i)
   }
@@ -425,7 +425,7 @@ fn emit(n: Node, p: Prog) -> Prog = match n {
       jumps = jumps.push(here(q))
       q = put(q, op_jump(), 0, 0)
       q = patch(q, split, split + 1, here(q))
-      i = i + 1
+      i += 1
     }
     q = emit(items.at(items.len() - 1), q)
     let end = here(q)
@@ -590,7 +590,7 @@ fn run(re: Regex, text: Bytes, from: Int, whole: Bool, any: Bool, anchored: Bool
     invariant seen.len() == re.ops.len()
   {
     let (c, w) = if pos < n { decode(text, pos) } else { (-1, 0) }
-    step = step + 1
+    step += 1
     var next = Threads { pcs: [], slots: [] }
     var i = 0
     while i < now.pcs.len()
@@ -612,12 +612,12 @@ fn run(re: Regex, text: Bytes, from: Int, whole: Bool, any: Bool, anchored: Bool
         next = added.0
         seen = added.1
       }
-      i = i + 1
+      i += 1
     }
     if pos >= n {
       break
     }
-    pos = pos + w
+    pos += w
     if found.is_none() && !whole && !anchored {
       // A match that starts here says less than those started before.
       let added = add(re, next, seen, step, 0, fresh, text, pos)
@@ -771,7 +771,7 @@ fn dfas(p: Prog, back: Prog) -> Option[Dfas] {
       if set.at(i + 1) < 1114111 {
         cuts = cuts.push(set.at(i + 1) + 1)
       }
-      i = i + 2
+      i += 2
     }
   }
   let bounds = sorted_apart(cuts)
@@ -860,7 +860,7 @@ fn made(p: Prog, bounds: Array[Int], forward: Bool, sided: Bool) -> Option[Makin
       let now = if !sided { list } else if forward { closure(p, list, true, side, other) } else { closure(p, list, false, other, side) }
       m = Making { lists: m.lists, dones: m.dones, sides: m.sides, numbers: m.numbers, table: m.table, last: m.last.push(has_match(p, now, forward)) }
     }
-    s = s + 1
+    s += 1
   }
   Some(m)
 }
@@ -884,7 +884,7 @@ fn closure(p: Prog, starts: Array[Int], cut: Bool, before: Int, after: Int) -> A
     invariant 0 <= i && seen.len() == p.ops.len()
   {
     var stack = [starts.at(i)]
-    i = i + 1
+    i += 1
     while !stack.is_empty()
       invariant seen.len() == p.ops.len()
     {
@@ -991,7 +991,7 @@ fn forward_end(d: Dfas, prefix: Array[Int], text: Bytes, from: Int, any: Bool) -
     if d.forward_dead.at(s) {
       return last
     }
-    pos = pos + w
+    pos += w
   }
   if d.forward_last.at(s * 4) { n } else { last }
 }
@@ -1015,7 +1015,7 @@ fn backward_start(d: Dfas, text: Bytes, from: Int, end: Int) -> Int
     while p > from && text.at(p) >= 128 && text.at(p) < 192
       invariant from <= p && p < pos
     {
-      p = p - 1
+      p -= 1
     }
     let b = text.at(p)
     let c = if b < 128 { b } else { decode(text, p).0 }
@@ -1052,13 +1052,13 @@ fn find_bytes(text: Bytes, lit: Array[Int], from: Int) -> Int
       while k < m && text.at(i + k) == lit.at(k)
         invariant 1 <= k
       {
-        k = k + 1
+        k += 1
       }
       if k == m {
         return i
       }
     }
-    i = i + 1
+    i += 1
   }
   -1
 }
@@ -1097,7 +1097,7 @@ fn prefix(n: Node) -> (Array[Int], Bool) = match n {
         for b in p {
           out = out.push(b)
         }
-        i = i + 1
+        i += 1
       }
       (out, min == max && out.len() < 64)
     }
@@ -1136,9 +1136,9 @@ fn sorted_apart(xs: Array[Int]) -> Array[Int] {
     while k > 0 && a.at(k - 1) > a.at(k) {
       let t = a.at(k - 1)
       a = a.set(k - 1, a.at(k)).set(k, t)
-      k = k - 1
+      k -= 1
     }
-    j = j + 1
+    j += 1
   }
   var out: Array[Int] = []
   for x in a {
@@ -1177,7 +1177,7 @@ fn normal(ranges: Array[Int]) -> Array[Int] {
     invariant 0 <= i && i <= ranges.len() + 1
   {
     pairs = pairs.push((ranges.at(i), ranges.at(i + 1)))
-    i = i + 2
+    i += 2
   }
   var j = 1
   while j < pairs.len()
@@ -1189,9 +1189,9 @@ fn normal(ranges: Array[Int]) -> Array[Int] {
     {
       let a = pairs.at(k - 1)
       pairs = pairs.set(k - 1, pairs.at(k)).set(k, a)
-      k = k - 1
+      k -= 1
     }
-    j = j + 1
+    j += 1
   }
   var out: Array[Int] = []
   for p in pairs {
@@ -1219,7 +1219,7 @@ fn negated(ranges: Array[Int]) -> Array[Int] {
       out = out.push(next).push(ranges.at(i) - 1)
     }
     next = ranges.at(i + 1) + 1
-    i = i + 2
+    i += 2
   }
   if next <= 1114111 {
     out = out.push(next).push(1114111)
@@ -1244,7 +1244,7 @@ fn folded(ranges: Array[Int]) -> Array[Int] {
     if llo <= lhi {
       out = out.push(llo - 32).push(lhi - 32)
     }
-    i = i + 2
+    i += 2
   }
   normal(out)
 }
@@ -1301,7 +1301,7 @@ fn parse(pattern: String) -> Result[(Node, Array[String]), Error] {
     let (c, w) = decode(b, i)
     chars = chars.push(c)
     offsets = offsets.push(i)
-    i = i + w
+    i += w
   }
   let start = Reading { chars: chars, offsets: offsets.push(b.len()), i: 0, names: [""] }
   let (node, r, _) = alternatives(start, 0, 0)?
@@ -1610,7 +1610,7 @@ fn hex_escape(r: Reading) -> Result[(Escaped, Reading), Error] {
       invariant 0 <= n && n <= 17825791
     {
       n = n * 16 + hex_digit(peek_at(r, k))
-      k = k + 1
+      k += 1
     }
     if k == 3 || peek_at(r, k) != 125 || n > 1114111 || n >= 55296 && n <= 57343 {
       return wrong(r, "a \\x{...} that is not a character's number in hex")

@@ -66,7 +66,7 @@ pub fn sha256(data: Bytes) -> Bytes {
   var i = whole
   while i < n {
     last = last.push(data.at(i))
-    i = i + 1
+    i += 1
   }
   last = last.push(128)
   while last.len() % 64 != 56 {
@@ -76,7 +76,7 @@ pub fn sha256(data: Bytes) -> Bytes {
   var shift = 56
   while shift >= 0 {
     last = last.push(bits.shift_right(shift).bit_and(255))
-    shift = shift - 8
+    shift -= 8
   }
   s = absorb(s, last, 0, last.len(), k)
   var out = Bytes.new()
@@ -113,7 +113,7 @@ pub fn from_hex(text: String) -> Option[Bytes] {
       return None
     }
     out = out.push(hi * 16 + lo)
-    i = i + 2
+    i += 2
   }
   Some(out)
 }
@@ -147,7 +147,7 @@ pub fn hmac_sha256(key: Secret[Bytes], message: Bytes) -> Hmac {
     let c = if i < k.len() { k.at(i) } else { 0 }
     inner = inner.push(c.bit_xor(54))
     outer = outer.push(c.bit_xor(92))
-    i = i + 1
+    i += 1
   }
   Hmac { code: sha256(outer.concat(sha256(inner.concat(message)))) }
 }
@@ -172,7 +172,7 @@ pub fn same(a: Bytes, b: Bytes) -> Bool {
     // A byte of `b` for every byte of `a`, whatever their lengths.
     let other = if b.len() == 0 { 0 } else { b.at(i % b.len()) }
     differ = differ.bit_or(a.at(i).bit_xor(other))
-    i = i + 1
+    i += 1
   }
   differ == 0
 }
@@ -202,7 +202,7 @@ fn words(digits: String) -> Array[Int] {
   var i = 0
   while i < out.len() {
     out = out.set(i, b.at(i * 4).shift_left(24).bit_or(b.at(i * 4 + 1).shift_left(16)).bit_or(b.at(i * 4 + 2).shift_left(8)).bit_or(b.at(i * 4 + 3)))
-    i = i + 1
+    i += 1
   }
   out
 }
@@ -222,7 +222,7 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
     while t < 16 {
       let i = at + t * 4
       w = w.set(t, src.at(i).shift_left(24).bit_or(src.at(i + 1).shift_left(16)).bit_or(src.at(i + 2).shift_left(8)).bit_or(src.at(i + 3)))
-      t = t + 1
+      t += 1
     }
     while t < 64 {
       let x = w.at(t - 15)
@@ -230,7 +230,7 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
       let s0 = x.rotate_right32(7).bit_xor(x.rotate_right32(18)).bit_xor(x.shift_right(3))
       let s1 = y.rotate_right32(17).bit_xor(y.rotate_right32(19)).bit_xor(y.shift_right(10))
       w = w.set(t, w.at(t - 16).wrapping_add(s0).wrapping_add(w.at(t - 7)).wrapping_add(s1).bit_and(mask))
-      t = t + 1
+      t += 1
     }
     var a = s.at(0)
     var b = s.at(1)
@@ -301,7 +301,7 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
       let maj_7 = b.bit_and(c).bit_or(d.bit_and(b.bit_or(c)))
       e = e.wrapping_add(t1_7).bit_and(mask)
       a = t1_7.wrapping_add(s0_7).wrapping_add(maj_7).bit_and(mask)
-      r = r + 8
+      r += 8
     }
     // One `set` at a time: in a chain, the later ones read the `s` from
     // before it, which keeps that alive, so the first `set` copied it.
@@ -313,7 +313,7 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
     s = s.set(5, (s.at(5) + f).bit_and(mask))
     s = s.set(6, (s.at(6) + g).bit_and(mask))
     s = s.set(7, (s.at(7) + h).bit_and(mask))
-    at = at + 64
+    at += 64
   }
   s
 }

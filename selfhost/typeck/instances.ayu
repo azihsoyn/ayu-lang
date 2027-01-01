@@ -176,7 +176,7 @@ fn instances_of(g: Globals, prelude_from: Int) -> Result[Array[((Int, List[Ty]),
   var k = 0
   while k < queue.len() {
     let (i, targs) = queue.at(k)
-    k = k + 1
+    k += 1
     if own(i) && !targs.is_empty() && !looked.contains(i) && !is_required(g.sigs.at(i)) {
       looked = looked.insert(i, true)
       let c = check_fn(g, prelude_from, true, i, g.sigs.at(i), None)?

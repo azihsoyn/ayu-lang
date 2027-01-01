@@ -38,7 +38,7 @@ fn parent(p: String) -> Option[String] {
     if b.at(k) == 47 {
       slash = k
     }
-    k = k + 1
+    k += 1
   }
   Some(if slash < 0 {
     ""

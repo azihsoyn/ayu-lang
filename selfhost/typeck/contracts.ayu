@@ -80,7 +80,7 @@ fn first_params(fx: Fx, n: Int) -> Map[String, Local] {
     if i < n {
       scope = scope.insert(p.name, Local { index: i, ty: t, mutable: false })
     }
-    i = i + 1
+    i += 1
   }
   scope
 }
@@ -96,7 +96,7 @@ fn later_param(d: parser.FnDecl, c: parser.Contract, e: TypeError) -> TypeError 
     if i >= n && e.message == "unknown variable '${p.name}'" {
       return TypeError { span: e.span, message: "'${p.name}' is declared after this parameter; a `where` clause may only use its own and earlier parameters (or state the condition with `requires`)" }
     }
-    i = i + 1
+    i += 1
   }
   e
 }

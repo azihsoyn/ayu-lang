@@ -105,7 +105,7 @@ fn asked_by_impl(fx: Fx, t: Ty, app: TraitApp, depth: Int) -> Option[(Ty, Held)]
       },
       None => {},
     }
-    i = i + 1
+    i += 1
   }
   None
 }

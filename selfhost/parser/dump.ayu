@@ -29,7 +29,7 @@ fn text(s: String) -> String {
       out = out + s.substring(from, k) + e
       from = k + 1
     }
-    k = k + 1
+    k += 1
   }
   out + s.substring(from, b.len()) + "\""
 }

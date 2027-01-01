@@ -119,7 +119,7 @@ fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String]
       if i - start >= 3 || value > 255 {
         return Err("not an IP address: a part of an IPv4 address is more than 255")
       }
-      i = i + 1
+      i += 1
     }
     if i == start {
       return Err("not an IP address: expected a number from 0 to 255 at character ${i + 1}")
@@ -128,14 +128,14 @@ fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String]
       return Err("not an IP address: a part of an IPv4 address starts with 0, which some read as octal")
     }
     n = n.shift_left(8).bit_or(value)
-    parts = parts + 1
+    parts += 1
     if i == to {
       break
     }
     if byte(b, i) != 46 || parts == 4 {
       return Err("not an IP address: unexpected character at character ${i + 1}")
     }
-    i = i + 1
+    i += 1
   }
   if parts != 4 {
     return Err("not an IP address: an IPv4 address has four parts")
@@ -157,7 +157,7 @@ fn group(b: Bytes, from: Int, to: Int) -> Int
     invariant (k > from + 1 || (-16 < g && g < 16)) && (k > from + 2 || (-256 < g && g < 256)) && (k > from + 3 || (-4096 < g && g < 4096))
   {
     g = g * 16 + hex_digit(byte(b, k))
-    k = k + 1
+    k += 1
   }
   g
 }
@@ -188,7 +188,7 @@ fn v6(b: Bytes where b.len() > 0) -> Result[Addr, Error] {
     while j < n && hex_digit(byte(b, j)) >= 0
       invariant i <= j && j <= n
     {
-      j = j + 1
+      j += 1
     }
     if byte(b, j) == 46 {
       let bits = match v4_bits(b, i, n) {
@@ -217,9 +217,9 @@ fn v6(b: Bytes where b.len() > 0) -> Result[Addr, Error] {
         return bad("not an IP address: `::` is written once at most")
       }
       gap = true
-      i = i + 2
+      i += 2
     } else {
-      i = i + 1
+      i += 1
       if i == n {
         return bad("not an IP address: it ends with one ':'")
       }
@@ -302,7 +302,7 @@ pub fn set(items: Array[String]) -> Result[Set, Error] {
       Ok(x) => prefixes = prefixes.push(x)
       Err(e) => return bad("item ${i}: ${e.message}")
     }
-    i = i + 1
+    i += 1
   }
   Ok(Set { prefixes: prefixes })
 }
@@ -359,7 +359,7 @@ impl Show for Addr {
       if groups.get(k) == Some(0) {
         var e = k
         while e < 8 && groups.get(e) == Some(0) {
-          e = e + 1
+          e += 1
         }
         if e - k > best_len {
           best = k
@@ -367,21 +367,21 @@ impl Show for Addr {
         }
         k = e
       } else {
-        k = k + 1
+        k += 1
       }
     }
     var out = ""
     var g = 0
     while g < 8 {
       if g == best {
-        out = out + "::"
-        g = g + best_len
+        out += "::"
+        g += best_len
       } else {
         if out != "" && !out.ends_with(":") {
-          out = out + ":"
+          out += ":"
         }
-        out = out + hex(groups.get(g).unwrap_or(0))
-        g = g + 1
+        out += hex(groups.get(g).unwrap_or(0))
+        g += 1
       }
     }
     out
@@ -397,7 +397,7 @@ fn hex(n: Int) -> String {
   var x = n
   while x > 0 {
     s = digits.substring(x % 16, x % 16 + 1) + s
-    x = x / 16
+    x /= 16
   }
   s
 }

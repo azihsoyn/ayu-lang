@@ -258,7 +258,7 @@ fn block(cx: Cx, c: wasm.Code, xs: List[ir.Expr], last: Option[ir.Expr], ret: Bo
     let call = if k + 1 < all.len() { fused(cx, all.at(k), all.at(k + 1)) } else { None }
     match call {
       Some((v, _)) => {
-        k = k + 1
+        k += 1
         now = if cx.owners.at(v) { put(cx, drop_local(cx, now, v).i32_const(0), v) } else { now }
       },
       None => {},
@@ -278,7 +278,7 @@ fn block(cx: Cx, c: wasm.Code, xs: List[ir.Expr], last: Option[ir.Expr], ret: Bo
       },
       _ => if ends { if ret { tail(cx, now, x) } else { expr(cx, now, x) } } else { statement(cx, now, x) },
     }
-    k = k + 1
+    k += 1
   }
   now
 }

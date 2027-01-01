@@ -214,7 +214,7 @@ fn runs_list(v: View, s: term.Screen, r: term.Rect) -> term.Screen {
     let style = chosen(i, v.run, v.focus == OnRuns && v.open == None)
     s = s.text(r.row(i), " ", style)
     s = columns(s, r.row(i), "${title_of(run)}", "${what} ", style)
-    i = i + 1
+    i += 1
   }
   s
 }
@@ -238,7 +238,7 @@ fn tests_list(v: View, s: term.Screen, r: term.Rect, run: Run) -> term.Screen {
     s = s.text(row, " ", style)
     s = s.text(term.Rect { x: row.x, y: row.y, w: 2, h: 1 }, mark, if c.failed { style.fg(term.Basic(1)) } else { style.fg(term.Basic(2)) })
     s = columns(s, term.Rect { x: row.x + 2, y: row.y, w: row.w - 2, h: 1 }, c.name, " ${duration(c.ns)}", style)
-    i = i + 1
+    i += 1
   }
   s
 }
@@ -264,7 +264,7 @@ pub fn spans_drawn(s: term.Screen, r: term.Rect, spans: Array[(Int, Span)]) -> t
     let to = (span.end - top.start) * bar.w / total
     let width = if to > from { to - from } else { 1 }
     s = s.text(term.Rect { x: bar.x + from, y: bar.y, w: width, h: 1 }, "█".repeat(width), style)
-    i = i + 1
+    i += 1
   }
   s
 }
@@ -290,7 +290,7 @@ pub fn columns_for(w: Int) -> Array[(String, Int, Int)] {
     if w - kept.fold(0, fn(n: Int, c: (String, Int, Int)) -> Int { n + c.1 }) >= 20 {
       return kept
     }
-    rank = rank - 1
+    rank -= 1
   }
   []
 }
@@ -331,7 +331,7 @@ fn bench_table(v: View, s: term.Screen, r: term.Rect, index: Int, run: Run) -> t
       }
       None => {}
     }
-    i = i + 1
+    i += 1
   }
   s
 }
@@ -357,7 +357,7 @@ fn columns(s: term.Screen, r: term.Rect, left: String, right: String, style: ter
 fn text_width(t: String) -> Int {
   var n = 0
   for c in t.chars() {
-    n = n + term.width(c.to_int())
+    n += term.width(c.to_int())
   }
   n
 }

@@ -58,7 +58,7 @@ fn lengths_below(exact: List[Int], n: Int) -> Bool {
     if !has_int(exact, k) {
       return false
     }
-    k = k + 1
+    k += 1
   }
   true
 }
@@ -108,7 +108,7 @@ fn needed_arms(shapes: List[Shape], on_param: Bool, s: parser.Span) -> Result[Li
     if !has_int(exact, k) {
       missing = missing.push(shown(k, false))
     }
-    k = k + 1
+    k += 1
   }
   if open.is_none() && missing.len() < 4 {
     missing = missing.push(shown(top, true))

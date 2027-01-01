@@ -66,11 +66,11 @@ fn path(text: String) -> Result[Array[Part], String] {
   var i = 0
   while i < cs.len() {
     if cs.at(i) == '.' {
-      i = i + 1
+      i += 1
       var name = ""
       while i < cs.len() && is_name_char(cs.at(i)) {
-        name = name + cs.at(i).to_string()
-        i = i + 1
+        name += cs.at(i).to_string()
+        i += 1
       }
       if name != "" {
         steps = steps.push(Field(name))
@@ -79,7 +79,7 @@ fn path(text: String) -> Result[Array[Part], String] {
       }
     } else if cs.at(i) == '[' && i + 1 < cs.len() && cs.at(i + 1) == ']' {
       steps = steps.push(Each)
-      i = i + 2
+      i += 2
     } else {
       return Err("a path is names with dots, and `[]`: `${text}`")
     }
@@ -111,7 +111,7 @@ fn operator(text: String) -> Option[(Int, Int, Op)] {
         return Some(if next == '=' { (i, 2, Ge) } else { (i, 1, Gt) })
       }
     }
-    i = i + 1
+    i += 1
   }
   None
 }
@@ -398,7 +398,7 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
               for l in lines {
                 out = out.push(l)
               }
-              written = written + 1
+              written += 1
             }
             Err(why) => {
               said(out)
@@ -413,7 +413,7 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
       }
       from = i + 1
     }
-    i = i + 1
+    i += 1
   }
   // A megabyte with no line's end in it is not a value a line: the whole
   // file is one value, and is read at once rather than joined chunk by chunk.
@@ -483,7 +483,7 @@ fn jq(j: Jq) -> Result[(), String] with Stdio, Fs {
   var i = 1
   while i < j.given.len() {
     file(j.given.at(i), stages, how)?
-    i = i + 1
+    i += 1
   }
   Ok(())
 }

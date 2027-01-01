@@ -145,7 +145,7 @@ fn times(s: String, n: Int) -> String {
   var left = n
   while left > 0 {
     parts = parts.push(s)
-    left = left - 1
+    left -= 1
   }
   parts.join("")
 }
@@ -271,7 +271,7 @@ test "a long array and a wide object" {
     if i < 20000 {
       fields = fields.insert("k${i}", i)
     }
-    i = i + 1
+    i += 1
   }
   let back: Result[Array[Int], json.Error] = json.read(json.write(numbers))
   assert(got(back) == Some(numbers))

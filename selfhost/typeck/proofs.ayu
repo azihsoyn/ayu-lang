@@ -45,10 +45,10 @@ fn quoted_in(line: String) -> Array[String] {
         // (`\u` is written for no text of a check.)
         _ => line.substring(i + 1, i + 2),
       }
-      i = i + 1
+      i += 1
       from = i + 1
     }
-    i = i + 1
+    i += 1
   }
   out
 }
@@ -132,7 +132,7 @@ fn hex(n: Int) -> String {
   var out = ""
   for i in 0..16 {
     let d = n.shift_right_unsigned(60 - 4 * i).bit_and(15)
-    out = out + "0123456789abcdef".substring(d, d + 1)
+    out += "0123456789abcdef".substring(d, d + 1)
   }
   out
 }
@@ -217,7 +217,7 @@ fn prelude_hash(prelude: String, parts: Parts, reached: Array[String], start: In
   var part = -1
   for (i, l) in parts.lines.enumerate() {
     if part + 1 < parts.heads.len() && parts.heads.at(part + 1).0 == i {
-      part = part + 1
+      part += 1
     }
     if part >= 0 && take.at(part) {
       h = fnv("\n", fnv(l, h))
@@ -252,7 +252,7 @@ fn source_hash(path: String, prelude: String, parts: Parts, reached: Array[Strin
         }
       }
     }
-    i = i + 1
+    i += 1
   }
   Some(hex(h))
 }

@@ -91,7 +91,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
           }
         })
       }
-      u = u + 1
+      u += 1
     }
     u = 0
     while u < out.len() {
@@ -100,7 +100,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
         out = out.set(u, true)
         changed = true
       }
-      u = u + 1
+      u += 1
     }
   }
   var items = program.items.to_array()
@@ -116,7 +116,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
         })
       }
     }
-    u = u + 1
+    u += 1
   }
   parser.Program { experimental: program.experimental, imports: program.imports, items: items.to_list() }
 }

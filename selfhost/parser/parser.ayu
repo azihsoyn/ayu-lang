@@ -181,7 +181,7 @@ fn ends_element(c: Cx, i: Int) -> Bool = semi(c, i) || punct(c, i, ",") || punct
 fn skip_semis(c: Cx, i: Int) -> Int {
   var j = i
   while semi(c, j) {
-    j = j + 1
+    j += 1
   }
   j
 }
@@ -195,7 +195,7 @@ fn skip_separators(c: Cx, i: Int) -> Result[Int, ParseError] {
     if punct(c, j, ",") && punct(c, j + 1, ",") {
       return fail(span(c, j + 1), double_comma())
     }
-    j = j + 1
+    j += 1
   }
   Ok(j)
 }
@@ -209,14 +209,14 @@ fn more(c: Cx, i: Int, close: String) -> Result[(Bool, Int), ParseError] {
   var j = i
   var separated = false
   while semi(c, j) && c.ts.at(j).start == c.ts.at(j).end {
-    j = j + 1
+    j += 1
     separated = true
   }
   if punct(c, j, ",") {
     if punct(c, j + 1, ",") {
       return fail(span(c, j + 1), double_comma())
     }
-    j = j + 1
+    j += 1
     separated = true
   }
   Ok((separated && !punct(c, j, close), j))
@@ -343,7 +343,7 @@ fn has(xs: Array[String], x: String) -> Bool {
     if xs.at(k) == x {
       return true
     }
-    k = k + 1
+    k += 1
   }
   false
 }
@@ -388,7 +388,7 @@ fn hex_digits(n: Int) -> String {
   var m = n
   while m > 0 || out == "" {
     out = digits.substring(m % 16, m % 16 + 1) + out
-    m = m / 16
+    m /= 16
   }
   out
 }
@@ -458,7 +458,7 @@ pub fn quote(s: String) -> String {
       out = out + s.substring(from, k) + e
       from = k + 1
     }
-    k = k + 1
+    k += 1
   }
   out + s.substring(from, b.len()) + "\""
 }
@@ -672,7 +672,7 @@ fn js_name_at(c: Cx, i: Int) -> Option[String] {
     if !letter(b.at(k)) && !digit(b.at(k)) {
       return None
     }
-    k = k + 1
+    k += 1
   }
   Some(text)
 }
@@ -684,7 +684,7 @@ fn at_js_object(c: Cx, i: Int) -> Bool {
   }
   var j = i + 1
   while semi(c, j) {
-    j = j + 1
+    j += 1
   }
   let text = match tok(c, j) {
     lexer.Text(_) => true,
@@ -715,7 +715,7 @@ fn js_object(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     if names.contains(name) {
       return fail(here, "'${name}' is given twice")
     }
-    j = j + 1
+    j += 1
     // `{ data, options }`, as JavaScript has it.
     var value = ex(EVar(name), here)
     if punct(c, j, ":") {
@@ -772,7 +772,7 @@ fn package_name(s: String) -> Bool {
     if !ok(b.at(k)) {
       return false
     }
-    k = k + 1
+    k += 1
   }
   true
 }
@@ -861,7 +861,7 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
           lexer.Keyword(w) if w == "false" => ABool(false),
           _ => return unexpected(c, j + 1, "a value: a string, an integer, a float, true or false"),
         })
-        j = j + 2
+        j += 2
       }
       if given_arg(args, arg) {
         return fail(arg_span, "'${arg}' is given twice in `@${name}`")
@@ -1010,10 +1010,10 @@ fn type_at(c: Cx, i: Int) -> Int {
   var j = if kw(c, i, "pub") { i + 1 } else { i }
   let first = j
   if word(c, j, "opaque") {
-    j = j + 1
+    j += 1
   }
   if word(c, j, "linear") {
-    j = j + 1
+    j += 1
   }
   if j > first && (kw(c, j, "struct") || kw(c, j, "enum") || word(c, j, "newtype")) {
     j
@@ -1029,7 +1029,7 @@ fn modifier_attrs(c: Cx, from: Int, to: Int) -> List[Attribute] {
   while j < to {
     let name = if word(c, j, "opaque") { opaque_attr() } else { linear_attr() }
     out = out.push(Attribute { name: name, args: Nil, span: span(c, j) })
-    j = j + 1
+    j += 1
   }
   out.to_list()
 }
@@ -1181,7 +1181,7 @@ fn with_list(c: Cx, i: Int) -> Result[(Array[Name], Int), ParseError] {
     out = out.push(cap)
     j = k
     if punct(c, j, ",") {
-      j = j + 1
+      j += 1
     } else {
       break
     }
@@ -1204,7 +1204,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
     if kind != "test" {
       return fail(span(c, j), "a bench takes no inputs; only a test does")
     }
-    j = j + 1
+    j += 1
     while true {
       let (pname, k) = binding(c, j, "the name of an input")?
       let k2 = expect(c, k, ":", "':'")?
@@ -1214,7 +1214,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
       if !punct(c, j, ",") {
         break
       }
-      j = j + 1
+      j += 1
     }
   }
   var effects: Array[Name] = Array.new()
@@ -1268,9 +1268,9 @@ fn run_cases(c: Cx, i: Int, end: Int) -> Int {
   var j = i
   while j < end {
     if word(c, j, "run") && word(c, j + 1, "case") && punct(c, j + 2, "(") {
-      n = n + 1
+      n += 1
     }
-    j = j + 1
+    j += 1
   }
   n
 }
@@ -1308,7 +1308,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
       if cases.any(fn(k: CaseDecl) -> Bool { k.name == name }) {
         return fail(s, "the test has a case named ${quote(name)} before this one")
       }
-      j = j + 2
+      j += 2
       var param: Option[Param] = None
       if punct(c, j, "(") {
         let (pname, k) = binding(c, j + 1, "the name of the value `run case` gives")?
@@ -1320,7 +1320,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
       }
       var inputs: Array[Param] = Array.new()
       if kw(c, j, "for") {
-        j = j + 1
+        j += 1
         while true {
           let (pname, k) = binding(c, j, "the name of an input")?
           let k2 = expect(c, k, ":", "':'")?
@@ -1330,7 +1330,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
           if !punct(c, j, ",") {
             break
           }
-          j = j + 1
+          j += 1
         }
       }
       let (body, k) = block(c, j)?
@@ -1361,7 +1361,7 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[TraitRef]], Lis
   var effects: Array[String] = Array.new()
   var j = i
   if punct(c, j, "[") {
-    j = j + 1
+    j += 1
     while true {
       let s = span(c, j)
       let lower_name = match tok(c, j) {
@@ -1369,7 +1369,7 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[TraitRef]], Lis
         _ => "",
       }
       if lower_name != "" {
-        j = j + 1
+        j += 1
         if has(effects, lower_name) {
           return fail(s, "duplicate parameter '${lower_name}'")
         }
@@ -1379,13 +1379,13 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[TraitRef]], Lis
         j = k
         var traits: Array[TraitRef] = Array.new()
         if punct(c, j, ":") {
-          j = j + 1
+          j += 1
           while true {
             let (t, k2) = trait_ref(c, j)?
             traits = traits.push(t)
             j = k2
             if punct(c, j, "+") {
-              j = j + 1
+              j += 1
             } else {
               break
             }
@@ -1423,7 +1423,7 @@ fn trait_ref(c: Cx, i: Int) -> Result[(TraitRef, Int), ParseError] {
   var args: Array[TypeExpr] = Array.new()
   var m = k
   if punct(c, m, "[") {
-    m = m + 1
+    m += 1
     while true {
       let (t, k2) = ty(c, m)?
       args = args.push(t)
@@ -1491,7 +1491,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
         return fail(ps, "`*` is written once: every parameter after it is labelled")
       }
       labelled = true
-      j = j + 1
+      j += 1
       if !punct(c, j, ")") {
         j = expect(c, j, ",", "','")?
       }
@@ -1646,7 +1646,7 @@ fn cost(c: Cx, i: Int) -> Result[(Contract, Int), ParseError] {
   var j = j0
   var lets: Array[Stmt] = Array.new()
   if kw(c, j, "where") {
-    j = j + 1
+    j += 1
     while true {
       let (name, k) = binding(c, j, "the name of a size")?
       let k2 = expect(c, k, "=", "'='")?
@@ -1656,7 +1656,7 @@ fn cost(c: Cx, i: Int) -> Result[(Contract, Int), ParseError] {
       if !punct(c, j, ",") {
         break
       }
-      j = j + 1
+      j += 1
     }
   }
   let text = c.src.substring(c.ts.at(i + 1).start, c.ts.at(j - 1).end)
@@ -1695,7 +1695,7 @@ fn type_params(c: Cx, i: Int) -> Result[(List[String], Int), ParseError] {
   var names: Array[String] = Array.new()
   var j = i
   if punct(c, j, "[") {
-    j = j + 1
+    j += 1
     while true {
       let s = span(c, j)
       let (n, k) = upper(c, j, "a type parameter name")?
@@ -1720,14 +1720,14 @@ fn derives(c: Cx, i: Int) -> Result[(List[Name], Int), ParseError] {
   var out: Array[Name] = Array.new()
   var j = i
   if word(c, j, "derives") {
-    j = j + 1
+    j += 1
     while true {
       let s = span(c, j)
       let (n, k) = upper(c, j, "a trait to derive (Eq, Ord or Show)")?
       out = out.push(Name { text: n, span: s })
       j = k
       if punct(c, j, ",") {
-        j = j + 1
+        j += 1
       } else {
         break
       }
@@ -1814,13 +1814,13 @@ fn struct_where(c: Cx, i: Int, s: Span) -> Result[(List[Contract], Int), ParseEr
   var k = i
   while !at_eof(c, k) && !(depth == 0 && semi(c, k)) {
     if punct(c, k, "(") || punct(c, k, "[") || punct(c, k, "{") {
-      depth = depth + 1
+      depth += 1
     } else if punct(c, k, ")") || punct(c, k, "]") || punct(c, k, "}") {
       depth = if depth > 0 { depth - 1 } else { 0 }
     } else if depth == 0 && (punct(c, k, "||") || punct(c, k, "|>") || punct(c, k, "..") || punct(c, k, "..=")) {
       whole = true
     }
-    k = k + 1
+    k += 1
   }
   if whole {
     let (clause, j) = contract(c, i, "invariant", s, None)?
@@ -1884,7 +1884,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
     parts = parts.push(part)
     j = k
     if punct(c, j, "+") {
-      j = j + 1
+      j += 1
     } else {
       break
     }
@@ -1898,7 +1898,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
   }
   let partial = word(c, j, "partial")
   if partial {
-    j = j + 1
+    j += 1
   }
   let (derived, k) = derives(c, j)?
   if !semi(c, k) && !at_eof(c, k) {
@@ -1943,7 +1943,7 @@ fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
   var j = j1
   var args: Array[TypeExpr] = Array.new()
   if punct(c, j, "[") {
-    j = j + 1
+    j += 1
     while true {
       let (t, k) = ty(c, j)?
       args = args.push(t)
@@ -2044,14 +2044,14 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
     j = k3
     var fields: Array[(Option[String], TypeExpr)] = Array.new()
     if punct(c, j, "(") {
-      j = j + 1
+      j += 1
       while !punct(c, j, ")") {
         // Either `name: Type` or just `Type`.
         var fname: Option[String] = None
         if is_lower(c, j) && punct(c, j + 1, ":") {
           let (n, _) = lower(c, j, "a field name")?
           fname = Some(n)
-          j = j + 2
+          j += 2
         }
         let (t, k4) = ty(c, j)?
         fields = fields.push((fname, t))
@@ -2278,14 +2278,14 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
     // capability variable is not followed by `:`).
     var effects: Array[Name] = Array.new()
     if kw(c, j, "with") {
-      j = j + 1
+      j += 1
       while true {
         let (cap, k) = capability_ref(c, j)?
         effects = effects.push(cap)
         j = k
         let another = is_upper(c, j + 1) || (is_lower(c, j + 1) && !punct(c, j + 2, ":"))
         if punct(c, j, ",") && another {
-          j = j + 1
+          j += 1
         } else {
           break
         }
@@ -2308,7 +2308,7 @@ fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
   var j = j1
   var args: Array[TypeExpr] = Array.new()
   if punct(c, j, "[") {
-    j = j + 1
+    j += 1
     while true {
       // A capability variable, as what a struct's is (`Routes[e]`).
       // `pkg.Type` is a type.
@@ -2589,17 +2589,17 @@ fn place_end(c: Cx, i: Int) -> Int {
   var j = i
   while true {
     if punct(c, j, ".") {
-      j = j + 2
+      j += 2
     } else if at_index(c, j) {
       var open = 1
-      j = j + 1
+      j += 1
       while open > 0 && j < c.ts.len() {
         if punct(c, j, "[") {
-          open = open + 1
+          open += 1
         } else if punct(c, j, "]") {
-          open = open - 1
+          open -= 1
         }
-        j = j + 1
+        j += 1
       }
     } else {
       break
@@ -2793,7 +2793,7 @@ fn index_text(text: String) -> Bool {
     if !((x >= 48 && x <= 57) || x == 46) {
       return false
     }
-    k = k + 1
+    k += 1
   }
   true
 }
@@ -2813,14 +2813,14 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     } else if punct(c, j, "?") {
       tall = link(tall, e, Nil, s)?
       e = Expr { kind: ETry(e), span: s }
-      j = j + 1
+      j += 1
     } else if punct(c, j, "(") {
       let (args, k) = call_args(c, j)?
       tall = link(tall, e, args, s)?
       e = Expr { kind: EApply(e, args), span: s }
       j = k
     } else {
-      j = j + 1
+      j += 1
       // `t.0`, and `t.0.1`, which lexes as `t`, `.`, `0.1`.
       let number = match tok(c, j) {
         lexer.Num(_) => true,
@@ -2829,7 +2829,7 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
       }
       let text = c.src.substring(c.ts.at(j).start, c.ts.at(j).end)
       if number && index_text(text) {
-        j = j + 1
+        j += 1
         for index in text.split(".") {
           tall = link(tall, e, Nil, s)?
           e = Expr { kind: EField(e, index), span: s }
@@ -3295,7 +3295,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
       if tallest + n + 1 > max_height() {
         return fail(s, too_tall())
       }
-      n = n + 1
+      n += 1
     }
     match els {
       Some(e) => if tallest.max(height(e)) + links.len() > max_height() {
@@ -3308,7 +3308,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   while n >= 0 {
     let (s, cond, then) = links.at(n)
     els = Some(Expr { kind: EIf(cond, then, els), span: s })
-    n = n - 1
+    n -= 1
   }
   Ok((els.unwrap_or(Expr { kind: EUnit, span: span(c, i) }), j))
 }
@@ -3514,7 +3514,7 @@ fn edit_distance(a: String, b: String) -> Int {
   var j = 0
   while j <= y.len() {
     row = row.push(j)
-    j = j + 1
+    j += 1
   }
   var i = 0
   while i < x.len() {
@@ -3532,9 +3532,9 @@ fn edit_distance(a: String, b: String) -> Int {
       }
       diag = row.at(k + 1)
       row = row.set(k + 1, next)
-      k = k + 1
+      k += 1
     }
-    i = i + 1
+    i += 1
   }
   row.at(y.len())
 }
@@ -3546,7 +3546,7 @@ fn param_index(params: List[(String, Bool)], label: String) -> Int {
     if n == label {
       return i
     }
-    i = i + 1
+    i += 1
   }
   -1
 }
@@ -3599,7 +3599,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
   var k = 0
   while k < xs.len() {
     let arg = xs.at(k)
-    k = k + 1
+    k += 1
     let label = match label_of(arg) {
       Some(l) => l,
       None => {
@@ -3610,7 +3610,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
         if labelled {
           return fail(arg.span, label_required(name, callee, shape))
         }
-        next = next + 1
+        next += 1
         continue
       },
     }
@@ -3637,14 +3637,14 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
         if label_of(xs.at(r)) == Some(want) {
           later = true
         }
-        r = r + 1
+        r += 1
       }
       if later {
         return fail(arg.span, "`${want}:` comes before `${label}:`: labelled arguments are written in the order `${callee}` declares them, as in `${shape}`")
       }
       return fail(arg.span, label_required(want, callee, shape))
     }
-    next = next + 1
+    next += 1
   }
   if next < ps.len() {
     let (name, labelled) = ps.at(next)
@@ -3748,7 +3748,7 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
         }
       },
       lexer.Mark(m) if m == "self_close" => {
-        j = j + 1
+        j += 1
         break
       },
       lexer.Mark(m) if m == "tag_end" => {
@@ -4246,7 +4246,7 @@ fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
                 return unexpected(c, j + 1, "a name for the part, as in `..rest`, or `..` alone")
               }
               rest = Some(None)
-              j = j + 1
+              j += 1
             },
           }
         } else {

@@ -957,7 +957,7 @@ pub fn keyed[M, K: KeyValue](k: K, nodes: Array[Html[M]]) -> Array[Html[M]] {
       Element(tag, attrs, children) => {
         let this = if i == 0 { key } else { "${key}#${i}" }
         out = out.push(Element(tag, attrs.push(Key(this)), children))
-        i = i + 1
+        i += 1
       }
       _ => {
         out = out.push(n)
@@ -1131,7 +1131,7 @@ fn render_node[M](h: Html[M], css: Bool) -> String = match h {
         _ => {}
       }
     }
-    out = out + ">"
+    out += ">"
     if is_void(tag) {
       out
     } else if css && tag == "style" {
@@ -1139,7 +1139,7 @@ fn render_node[M](h: Html[M], css: Bool) -> String = match h {
     } else {
       let within = css && !reads_style_as_text(tag)
       for c in children {
-        out = out + render_node(c, within)
+        out += render_node(c, within)
       }
       out + "</" + tag + ">"
     }
@@ -1157,7 +1157,7 @@ fn reads_style_as_text(tag: String) -> Bool = match tag.len() {
 fn style_text[M](children: Array[Html[M]]) -> String {
   var css = ""
   for c in children {
-    css = css + match c {
+    css += match c {
       Text(s) => s
       Element(_, _, _) => render_node(c, false)
     }
@@ -1171,7 +1171,7 @@ fn is_void(tag: String) -> Bool =
 fn escape(s: String) -> String {
   var out = ""
   for c in s.chars() {
-    out = out + match c {
+    out += match c {
       '&' => "&amp;"
       '<' => "&lt;"
       '>' => "&gt;"

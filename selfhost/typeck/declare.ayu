@@ -177,7 +177,7 @@ pub fn last_part(name: String) -> String {
     if b.at(k) == 46 || b.at(k) == 58 {
       return name.substring(k + 1, b.len())
     }
-    k = k - 1
+    k -= 1
   }
   name
 }
@@ -247,7 +247,7 @@ fn position(xs: List[String], x: String) -> Option[Int] {
     if y == x {
       return Some(i)
     }
-    i = i + 1
+    i += 1
   }
   None
 }
@@ -431,7 +431,7 @@ fn hidden(name: String, exists: fn(String) -> Bool) -> String {
     if b.at(k) == 46 {
       dot = k
     }
-    k = k + 1
+    k += 1
   }
   if dot < 0 {
     return ""
@@ -530,7 +530,7 @@ fn resolve_type(
                     other => return err(type_span(other), "'${name}' takes ${k} type argument(s), then capabilities"),
                   }
                 }
-                i = i + 1
+                i += 1
               }
               Ok(TyAdt(idx, types.push(TyEff(e)).to_list()))
             } else if n != args.len() {
@@ -562,7 +562,7 @@ fn resolve_type(
           },
         }
         e = union(e, got)
-        i = i + 1
+        i += 1
       }
       Ok(TyFn(pts, r, e))
     },
@@ -681,7 +681,7 @@ fn declare_items(p: parser.Program) -> Result[Globals, TypeError] {
   var i = 0
   for a in adts {
     type_names = type_names.insert(a.name, i)
-    i = i + 1
+    i += 1
   }
   var ctors: Map[String, (Int, Int)] = Map.new()
   ctors = ctors.insert("None", (option_index(), 0)).insert("Some", (option_index(), 1))
@@ -1055,7 +1055,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
           },
           _ => {},
         }
-        fi = fi + 1
+        fi += 1
       },
       parser.TraitItem(t) => {
         fi = t.methods.fold(fi, fn(n: Int, _m: parser.FnDecl) -> Int { n + 1 })
@@ -1117,7 +1117,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       },
       _ => current = None,
     }
-    place = place + 1
+    place += 1
   }
   var in_trait: Map[Int, Bool] = Map.new()
   for t in g.traits {
@@ -1133,7 +1133,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
   var k = 0
   for sig in g.sigs {
     let index = k
-    k = k + 1
+    k += 1
     let decl = sig.decl
     let owner = match decl.owner {
       Some(o) => o,
@@ -1320,7 +1320,7 @@ pub fn dump_globals(g: Globals) -> String {
       KArray => "array",
     }
     out = out.push("adt ${i} ${a.name}[${a.params.join(", ")}] ${kind}")
-    i = i + 1
+    i += 1
   }
   for n in g.ctors.keys() {
     let (a, v) = g.ctors.get(n).unwrap_or((0, 0))
@@ -1335,7 +1335,7 @@ pub fn dump_globals(g: Globals) -> String {
     })
     let ret = show(g.adts, g.caps, d.generics, sig.ret)
     out = out.push("fn ${i} ${d.name}[${d.generics.join(", ")}](${params.join(", ")}) -> ${ret} with [${show_effects(g.caps, sig.effects)}] bounds ${bounds.join(" ")}")
-    i = i + 1
+    i += 1
   }
   i = 0
   for t in g.traits {
@@ -1344,7 +1344,7 @@ pub fn dump_globals(g: Globals) -> String {
       "${name}=${f}"
     })
     out = out.push("trait ${i} ${show_trait(t)} ${methods.join(" ")}")
-    i = i + 1
+    i += 1
   }
   for key in g.methods.keys() {
     let lines = g.methods.get_or(key, Nil).map(fn(f: Int) -> String { "method ${key} ${f}" })

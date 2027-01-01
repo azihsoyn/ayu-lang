@@ -526,12 +526,12 @@ fn float_bits(x: Float, digits: Int, least: Int) -> Int {
   var whole = x
   var exponent = 0
   while whole < one.to_float() && exponent > least {
-    whole = whole * 2.0
-    exponent = exponent - 1
+    whole *= 2.0
+    exponent -= 1
   }
   while whole >= one.to_float() * 2.0 {
-    whole = whole / 2.0
-    exponent = exponent + 1
+    whole /= 2.0
+    exponent += 1
   }
   let n = whole.to_int()
   if n < one { n } else { (exponent - least + 1).shift_left(digits).bit_or(n - one) }

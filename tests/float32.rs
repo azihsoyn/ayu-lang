@@ -268,7 +268,18 @@ fn its_text_is_the_shortest_that_reads_back() {
         -0.0,
         0.0,
     ];
-    while values.len() < 300 {
+    // Near each power of ten, where the number of digits before the point
+    // and the way the text is found change; and few digits, as people write.
+    for k in -6..15 {
+        let ten: f32 = format!("1e{k}").parse().unwrap();
+        values.extend((0..5).map(|d| f32::from_bits(ten.to_bits() - 2 + d)));
+    }
+    for _ in 0..200 {
+        let places = 10f32.powi((draw.next() % 7) as i32);
+        values.push((draw.next() % 1_000_000) as f32 / places);
+    }
+    let some = values.len() + 300;
+    while values.len() < some {
         let x = draw.single();
         if x.is_finite() {
             values.push(x);

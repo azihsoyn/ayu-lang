@@ -58,7 +58,7 @@ use crate::types::Types;
 #[derive(Default)]
 pub struct Ranges {
     /// What holds wherever the code runs.
-    all: Rc<Everywhere>,
+    all: std::sync::Arc<Everywhere>,
     /// What holds besides in the body of one function expanded where it is
     /// called, from the arguments it is given there (see
     /// [`Ranges::expanded`]).
@@ -174,7 +174,7 @@ impl Ranges {
             narrow_seen(&mut seen, at, ivs);
         }
         Ranges {
-            all: Rc::new(Everywhere {
+            all: std::sync::Arc::new(Everywhere {
                 known: Known {
                     proved,
                     passed,

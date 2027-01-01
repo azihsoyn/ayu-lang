@@ -1,0 +1,62 @@
+// Changing a part
+//
+// A value never changes once it is made, but a `var` can be given another
+// one. When only a part of it is different, write the part: `xs[i] = v` for an
+// element, `p.x = v` for a field, and a path of them, `team.members[i].points
+// += 3`, for a part of a part. `+=`, `-=`, `*=`, `/=` and `%=` take what is
+// there as the left side.
+//
+// What is assigned is the variable, and no other. `before` below was given the
+// value `team` had, and keeps it: no name can change what another one holds.
+// So a function that is given a value cannot change it for its caller, and
+// says what it made by giving it back, as `scored` does. Reading a call tells
+// which variables it may change: the one on the left of the `=`.
+//
+// That is what it means, not what it costs. The array is not copied for each
+// element assigned: where nothing else holds it, it is changed in place.
+//
+// `xs[i]` is for arrays and `Bytes`, and `i` must be in range. A `Map` has no
+// `m[k]`, as the key may not be there: `m.get(k)` is an `Option`.
+//
+// Try it: in `scored`, assign `team.members[i].points` itself, which is no
+// `var`; or print `counts[6]`, and see the program stop.
+
+struct Member { name: String, points: Int }
+
+struct Team { name: String, members: Array[Member] }
+
+// The team, with the points of member `i` higher by `points`.
+fn scored(team: Team, i: Int, points: Int) -> Team {
+  var t = team
+  t.members[i].points += points
+  t
+}
+
+fn show(t: Team) -> String =
+  "${t.name}: ${t.members.map(fn(m: Member) -> String { "${m.name} ${m.points}" }).join(", ")}"
+
+// How many times each of the six faces came up.
+fn faces(rolls: Array[Int]) -> Array[Int] {
+  var counts = [0, 0, 0, 0, 0, 0]
+  for r in rolls {
+    counts[r - 1] += 1
+  }
+  counts
+}
+
+pub fn main() with Stdio {
+  var team = Team {
+    name: "river"
+    members: [Member { name: "Ann", points: 0 }, Member { name: "Ben", points: 2 }]
+  }
+  let before = team
+
+  team.name = "lake"
+  team.members[0].points = 5
+  team = scored(team, 1, 3)
+  print(show(team))
+  print(show(before))
+
+  let counts = faces([3, 6, 3, 1, 4, 3])
+  print("${counts}, threes: ${counts[2]}, fours: ${counts[3]}")
+}

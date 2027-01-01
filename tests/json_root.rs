@@ -1,6 +1,13 @@
 mod common;
 use common::*;
 
+use ayu::typeck::{Callee, TExpr, TExprKind, for_each_child_ref};
+fn calls(e: &TExpr, target: usize) -> bool {
+    let mut found = matches!(e.kind, TExprKind::Call(Callee::Func(g), _) if g == target);
+    for_each_child_ref(e, &mut |c| found |= calls(c, target));
+    found
+}
+
 #[test]
 fn projected_children_can_outlive_their_input() {
     let src = r#"
@@ -63,12 +70,6 @@ pub fn main() -> Int {
 
 #[test]
 fn distinct_fields_and_nested_lookups_can_use_the_tape() {
-    use ayu::typeck::{Callee, TExpr, TExprKind, for_each_child_ref};
-    fn calls(e: &TExpr, target: usize) -> bool {
-        let mut found = matches!(e.kind, TExprKind::Call(Callee::Func(g), _) if g == target);
-        for_each_child_ref(e, &mut |c| found |= calls(c, target));
-        found
-    }
     let p = ayu::check(
         r#"
 import "std/json"
@@ -137,6 +138,90 @@ pub fn repeated(s: String) -> Int = match json.parse(s) {
         assert_eq!(
             calls(body, id("std/json.parse")),
             !matches!(name, "one" | "nested" | "multi"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn presence_checks_validate_the_whole_input_without_building_the_selected_value() {
+    let src = r#"
+import "std/json"
+
+pub fn has(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => v.get("rows").is_some()
+  Err(_) => false
+}
+
+pub fn missing(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => v.get("missing").is_none()
+  Err(_) => false
+}
+
+pub fn nested(s: String, i: Int) -> Bool = match json.parse(s) {
+  Ok(v) => match v.get("rows") {
+    Some(rows) => rows.item(i).is_some()
+    None => false
+  }
+  Err(_) => false
+}
+
+fn check_option[T](o: Option[T]) -> Bool = o.is_some()
+
+pub fn wrapped(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => check_option(v.get("rows"))
+  Err(_) => false
+}
+
+pub fn wildcard(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => match v.get("rows") {
+    Some(_) => true
+    None => false
+  }
+  Err(_) => false
+}
+
+pub fn mixed(s: String) -> Bool = match json.parse(s) {
+  Ok(v) => v.get("rows").is_some() && v.get("n") == Some(json.Int(7))
+  Err(_) => false
+}
+
+pub fn main() -> Int {
+  let body = "1.25,".repeat(8000)
+  let prefix = "{\"r\\u006fws\":[" + body + "null],"
+  let s = prefix + "\"n\":7}"
+  for text in [s, "{\"rows\":[null],\"n\":7}"] {
+    if !has(text) || !missing(text) || !wildcard(text) || !wrapped(text) || !mixed(text) { return 1 }
+    if !nested(text, 0) || nested(text, -1) || nested(text, 8001) { return 2 }
+  }
+  if !nested(s, 8000) || !has("{\"rows\":null}") || wildcard("{}") { return 3 }
+  for size in [8191, 8192, 8193, 32767, 32768] {
+    let start = "{\"rows\":[null],\"n\":7}"
+    let padded = start + " ".repeat(size - start.len())
+    if !has(padded) || !nested(padded, 0) || has(padded + "!") { return 5 }
+  }
+  let numbers = "{\"rows\":[" + "12345,".repeat(1600) + "0],"
+  if !has(numbers + "\"n\":1}") || has(numbers + "\"rows\":1}") { return 6 }
+  if has(numbers + "\"n\":" + "[".repeat(200) + "0" + "]".repeat(200) + "}") { return 7 }
+  for bad in [s + "!", prefix + "\"n\":1e}", prefix + "\"rows\":true}", prefix + "\"n\":\"\\uD800\"}"] {
+    if has(bad) || missing(bad) || wildcard(bad) || nested(bad, 0) { return 4 }
+  }
+  0
+}
+"#;
+    assert_eq!(call(src, "main", &[]), Some(0));
+    let p = ayu::check(src).unwrap();
+    let id = |name: &str| p.funcs.iter().position(|f| f.name == name).unwrap();
+    for name in ["has", "missing", "nested", "wildcard", "mixed", "wrapped"] {
+        let body = &p.funcs[id(name)].body;
+        assert_eq!(
+            calls(body, id("std/json:presence_root")),
+            !matches!(name, "mixed" | "wrapped"),
+            "{name}"
+        );
+        assert_eq!(
+            calls(body, id("std/json:read_root")),
+            matches!(name, "mixed" | "wrapped"),
             "{name}"
         );
     }

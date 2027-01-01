@@ -531,6 +531,42 @@ fn past_max_blob_a_recording_keeps_hashes_and_a_replay_asks_for_the_bytes() {
     assert!(!ok && err.contains("max_blob is a size"), "{err}");
 }
 
+/// A chunk is read into the program's memory where its bytes are. The read
+/// is on a thread of the host's on greent, which does not wait for it once
+/// `main` has returned: a read that ends after its run must not write into a
+/// memory that is gone (a use after free, the failure of a buffer lent to
+/// another thread). The read holds the memory for that, which this cannot
+/// show failing: it shows the case happening, a chunk's read still waiting
+/// (`AYU_TEST_FS_SLOW_MS`) when `main` returns, and the program ending well.
+#[test]
+fn a_read_that_outlives_its_run_harms_nothing() {
+    let dir = Dir::new("outlives");
+    dir.write("data.txt", "x".repeat(1000));
+    dir.write(
+        "main.ayu",
+        r#"
+fn size() -> Int with Fs =
+  fold_chunks("data.txt", 0, fn(n: Int, chunk: Bytes) -> Step[Int] { Continue(n + chunk.len()) }).unwrap_or(-1)
+
+pub fn main() with Stdio, Fs, Clock, Spawn {
+  let reading = spawn size()
+  let _ = sleep(Duration.ms(50))
+  print("main returns")
+}
+"#,
+    );
+    for runtime in RUNTIMES {
+        // The host waits a second for its threads, so the read goes on just
+        // after that, while the run is taken down.
+        let (ok, out, err) = dir.ayu(
+            &["run", "main.ayu"],
+            &[("AYU_RUNTIME", runtime), ("AYU_TEST_FS_SLOW_MS", "1050")],
+        );
+        assert!(ok, "{runtime}:\n{out}\n{err}");
+        assert_eq!(out, "main returns\n", "{runtime}: {err}");
+    }
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

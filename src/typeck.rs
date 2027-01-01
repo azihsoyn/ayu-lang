@@ -333,6 +333,11 @@ pub enum Builtin {
     /// most `len` and at most the host's chunk; their length, or `-1 -
     /// length` of an error message.
     FsChunk,
+    /// `fs_chunk_into(path, from, version, into)`: reads the bytes from
+    /// `from` into `into`, at most its length and at most the host's chunk,
+    /// with no copy of them between; their number, or `-1 - length` of an
+    /// error message left. `into` is new and held by the caller alone.
+    FsChunkInto,
     /// `fs_range(path, from, len, version)`: leaves exactly `len` bytes from
     /// `from`, as `fs_chunk` does.
     FsRange,
@@ -455,7 +460,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 108] = [
+    pub const ALL: [Builtin; 109] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -531,6 +536,7 @@ impl Builtin {
         Builtin::FsTake,
         Builtin::FsStat,
         Builtin::FsChunk,
+        Builtin::FsChunkInto,
         Builtin::FsRange,
         Builtin::FsTakeBytes,
         Builtin::FsCreate,
@@ -649,6 +655,7 @@ impl Builtin {
             Builtin::FsLocalZone => "local_zone",
             Builtin::FsStat => "stat",
             Builtin::FsChunk => "chunk",
+            Builtin::FsChunkInto => "chunk_into",
             Builtin::FsRange => "range",
             Builtin::FsTakeBytes => "take_bytes",
             Builtin::FsCreate => "create",
@@ -684,6 +691,7 @@ impl Builtin {
             self,
             Builtin::FsStat
                 | Builtin::FsChunk
+                | Builtin::FsChunkInto
                 | Builtin::FsRange
                 | Builtin::FsTakeBytes
                 | Builtin::FsCreate
@@ -891,6 +899,7 @@ impl Builtin {
             Builtin::FsTake => "fs_take",
             Builtin::FsStat => "fs_stat",
             Builtin::FsChunk => "fs_chunk",
+            Builtin::FsChunkInto => "fs_chunk_into",
             Builtin::FsRange => "fs_range",
             Builtin::FsTakeBytes => "fs_take_bytes",
             Builtin::FsCreate => "fs_create",
@@ -1017,6 +1026,7 @@ impl Builtin {
             Builtin::FsChunk | Builtin::FsRange => {
                 vec![Types::STRING, Types::INT, Types::INT, Types::STRING]
             }
+            Builtin::FsChunkInto => vec![Types::STRING, Types::INT, Types::STRING, Types::BYTES],
             Builtin::FsTakeBytes | Builtin::FsCommit => vec![Types::INT],
             Builtin::FsAppend => vec![Types::INT, Types::BYTES],
         }
@@ -1114,6 +1124,7 @@ impl Builtin {
             }
             Builtin::FsStat
             | Builtin::FsChunk
+            | Builtin::FsChunkInto
             | Builtin::FsRange
             | Builtin::FsCreate
             | Builtin::FsAppend
@@ -1199,6 +1210,7 @@ impl Builtin {
             | Builtin::FsTake
             | Builtin::FsStat
             | Builtin::FsChunk
+            | Builtin::FsChunkInto
             | Builtin::FsRange
             | Builtin::FsTakeBytes
             | Builtin::FsCreate

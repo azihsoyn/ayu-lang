@@ -3899,7 +3899,10 @@ impl<'p> Cx<'p> {
         for t in ensures {
             self.known_of(&and(&pc, &pre), &t);
         }
-        // `filled(n, x)`: every element is `x`.
+        // `filled(n, x)`: every element is `x`. For an `Array` alone, not
+        // for `Bytes.filled` (`filled_bytes`): the host reads a file's chunk
+        // into one (`fs_chunk_into`, in `fold_chunks`), so its bytes are not
+        // the `x` it was made of afterwards.
         if callee.prelude
             && crate::typeck::prelude_name(&name).split('[').next() == Some("filled_array")
             && let (Ok(r), [Some(n), Some(x)]) = (&result, &terms[..])

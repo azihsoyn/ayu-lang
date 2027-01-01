@@ -115,6 +115,7 @@ fn reserved_host_fn(name: String) -> Option[HostFn] {
     "test_once_end" => f("TestOnceEnd", [TyStr], TyInt, "Test"),
     "fs_stat" => f("FsStat", [TyStr], TyInt, "Fs"),
     "fs_chunk" => f("FsChunk", [TyStr, TyInt, TyInt, TyStr], TyInt, "Fs"),
+    "fs_chunk_into" => f("FsChunkInto", [TyStr, TyInt, TyStr, b], TyInt, "Fs"),
     "fs_range" => f("FsRange", [TyStr, TyInt, TyInt, TyStr], TyInt, "Fs"),
     "fs_take_bytes" => f("FsTakeBytes", [TyInt], b, "Fs"),
     "fs_create" => f("FsCreate", [TyStr], TyInt, "Fs"),

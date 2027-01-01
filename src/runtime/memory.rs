@@ -131,6 +131,61 @@ pub(super) fn write_bytes(
 }
 
 /// The string argument at `ptr`.
+/// Where the bytes of the `Bytes` at `ptr` are in the module's memory, and
+/// how many they are; `None` if they are not inside it.
+pub(super) fn bytes_place(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    ptr: i32,
+) -> Option<(usize, usize)> {
+    let ptr = ptr as u32 as usize;
+    let (len, size) = match memory? {
+        wasmtime::Extern::Memory(m) => {
+            let data = m.data(&*caller);
+            let len = u32::from_le_bytes(data.get(ptr..ptr + 4)?.try_into().ok()?);
+            (len as usize, data.len())
+        }
+        wasmtime::Extern::SharedMemory(m) => {
+            let data = m.data();
+            let cells = data.get(ptr..ptr + 4)?;
+            let mut word = [0u8; 4];
+            for (b, c) in word.iter_mut().zip(cells) {
+                // SAFETY: a read of one byte of a shared memory; a racing
+                // write of the program's gives some value of it.
+                *b = unsafe { *c.get() };
+            }
+            (u32::from_le_bytes(word) as usize, data.len())
+        }
+        _ => return None,
+    };
+    let at = ptr.checked_add(8)?;
+    (at.checked_add(len)? <= size).then_some((at, len))
+}
+
+/// The address of the `len` bytes at `at` of the module's memory, which
+/// must be inside it. It stays theirs while the memory does not move: a
+/// shared one never does, and another only when the program grows it.
+pub(super) fn memory_ptr(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    at: usize,
+    len: usize,
+) -> wasmtime::Result<*mut u8> {
+    let (base, size) = match memory {
+        Some(wasmtime::Extern::Memory(m)) => (m.data_ptr(&*caller), m.data_size(&*caller)),
+        Some(wasmtime::Extern::SharedMemory(m)) => {
+            let data = m.data();
+            (data.as_ptr() as *mut u8, data.len())
+        }
+        _ => return Err(err!("the module has no memory")),
+    };
+    if at.checked_add(len).is_none_or(|end| end > size) {
+        return Err(err!("a buffer out of bounds"));
+    }
+    // SAFETY: `at` is inside the memory, checked above.
+    Ok(unsafe { base.add(at) })
+}
+
 pub(super) fn string_arg<T: Data>(caller: &mut Caller<'_, T>, ptr: i32) -> String {
     let memory = caller.get_export("memory");
     read_string(caller, memory, ptr as u32 as i64).unwrap_or_default()

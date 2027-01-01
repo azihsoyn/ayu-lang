@@ -1,7 +1,7 @@
 //! Delay building a JSON tree for paths of field and item lookups.
 //! Run before ownership analysis so extracted values have ordinary lifetimes.
 use crate::error::Span;
-use crate::typeck::{Callee, TExpr, TExprKind as E, TPat, TProgram, for_each_child};
+use crate::typeck::{Callee, TArm, TExpr, TExprKind as E, TPat, TProgram, for_each_child};
 use crate::types::Ty;
 
 struct Root {
@@ -107,6 +107,13 @@ struct Path {
 }
 
 impl Root {
+    // Every rewritten root must be a local with at least one lookup.
+    fn valid_path(&self, path: &Path, params: u32) -> bool {
+        path.bindings.iter().all(|(l, t)| {
+            *l >= params && (*t != self.root || path.reads.iter().any(|(id, _)| id == l))
+        })
+    }
+
     fn reader(&self, needs_value: bool) -> usize {
         if needs_value {
             self.read
@@ -157,6 +164,29 @@ impl Root {
         self.replace(&mut args[1], path)
     }
 
+    // Only an unguarded Some(binding) or Some(_) can change its payload
+    // without changing which arm matches.
+    fn payload<'a>(&self, arms: &'a mut [TArm]) -> Option<(&'a mut TPat, &'a mut Ty)> {
+        if arms.len() != 2
+            || arms.iter().any(|a| a.guard.is_some())
+            || !arms
+                .iter()
+                .any(|a| matches!(a.pat, TPat::Ctor { tag: Some(0), .. }))
+        {
+            return None;
+        }
+        let arm = arms
+            .iter_mut()
+            .find(|a| matches!(a.pat, TPat::Ctor { tag: Some(1), .. }))?;
+        let TPat::Ctor { fields, .. } = &mut arm.pat else {
+            return None;
+        };
+        let [(pat, ty)] = fields.as_mut_slice() else {
+            return None;
+        };
+        (matches!(pat, TPat::Bind(_) | TPat::Wild) && *ty == self.value).then_some((pat, ty))
+    }
+
     fn replace(&self, e: &mut TExpr, path: &mut Path) -> bool {
         if let Some(id) = self.receiver(e, path) {
             return self.lookup(e, path, id, false);
@@ -183,19 +213,7 @@ impl Root {
                 let Some(parent) = self.receiver(scrut, path) else {
                     return false;
                 };
-                if arms.len() == 2
-                    && arms
-                        .iter()
-                        .any(|a| matches!(a.pat, TPat::Ctor { tag: Some(0), .. }))
-                    && arms.iter().all(|a| a.guard.is_none())
-                    && let Some(arm) = arms
-                        .iter_mut()
-                        .find(|a| matches!(a.pat, TPat::Ctor { tag: Some(1), .. }))
-                    && let TPat::Ctor { fields, .. } = &mut arm.pat
-                    && let [(pat, ty)] = fields.as_mut_slice()
-                    && matches!(pat, TPat::Bind(_) | TPat::Wild)
-                    && *ty == self.value
-                {
+                if let Some((pat, ty)) = self.payload(arms) {
                     if !self.lookup(scrut, path, parent, true) {
                         return false;
                     }
@@ -305,9 +323,7 @@ impl Root {
             let mut end = tail.clone();
             if !body.iter_mut().all(|x| self.replace(x, &mut path))
                 || !end.as_mut().is_none_or(|x| self.replace(x, &mut path))
-                || path.bindings.iter().any(|(l, t)| {
-                    *l < params || (*t == self.root && !path.reads.iter().any(|(id, _)| id == l))
-                })
+                || !self.valid_path(&path, params)
             {
                 continue;
             }
@@ -345,6 +361,53 @@ impl Root {
         else {
             return;
         };
+        // In match json.parse(s)?.get(key), the inner match has already
+        // been lowered. Keep the selected child on the tape if the outer
+        // arms only project from it. The error arm must leave the function.
+        if let E::Match {
+            scrut: source,
+            arms: inner,
+            ..
+        } = &mut scrut.kind
+            && let E::Call(Callee::Func(reader), _) = &mut source.kind
+            && *reader == self.read
+            && let [ok, err] = inner.as_mut_slice()
+            && matches!(err.body.kind, E::Return(_))
+            && let E::Call(Callee::Func(leaf), _) = &mut ok.body.kind
+            && let Some(&(_, _, child)) = self.methods.iter().find(|(_, target, _)| target == leaf)
+            && *local >= params
+        {
+            let mut projected = arms.clone();
+            let Some((pat, ty)) = self.payload(&mut projected) else {
+                return;
+            };
+            let mut path = Path {
+                bindings: Vec::new(),
+                reads: Vec::new(),
+                needs_value: false,
+            };
+            *ty = self.root;
+            if let TPat::Bind(id) = pat {
+                path.bindings.push((*id, self.root));
+            }
+            if !projected
+                .iter_mut()
+                .all(|a| self.replace(&mut a.body, &mut path))
+                || !self.valid_path(&path, params)
+            {
+                return;
+            }
+            *arms = projected;
+            for (l, t) in path.bindings {
+                locals[(l - params) as usize] = t;
+            }
+            locals[(*local - params) as usize] = self.child;
+            *reader = self.reader(path.needs_value);
+            *leaf = child;
+            ok.body.ty = self.child;
+            scrut.ty = self.child;
+            return;
+        }
         let E::Call(Callee::Func(g), _) = &mut scrut.kind else {
             return;
         };
@@ -378,11 +441,7 @@ impl Root {
             reads: Vec::new(),
             needs_value: false,
         };
-        if !self.replace(&mut body, &mut path)
-            || path.bindings.iter().any(|(l, t)| {
-                *l < params || (*t == self.root && !path.reads.iter().any(|(id, _)| id == l))
-            })
-        {
+        if !self.replace(&mut body, &mut path) || !self.valid_path(&path, params) {
             return;
         }
         ok.body = body;

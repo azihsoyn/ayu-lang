@@ -386,39 +386,104 @@ pub fn write(
     sheets: &crate::styles::Sheets,
     scripts: &crate::js::Scripts,
 ) -> Result<Vec<PathBuf>, String> {
-    // Read before anything is written: a page is written whole or not at all.
-    let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
-    if !sheets.libraries.is_empty() {
-        let own = String::from_utf8_lossy(&style);
-        style = crate::styles::after(&sheets.libraries, &own).into_bytes();
-    }
-    style.extend_from_slice(sheets.parts.as_bytes());
-    let mut files = site.files(dir, name)?;
-    for (from, to) in &scripts.files {
-        if to == "ayu.js" || to == "page.js" || to == "dom.js" {
-            return Err(format!(
-                "{} would replace the page's own {to}: give it another name, or put it in a directory",
-                from.display()
-            ));
+    let around = Around::read(dir, name, site, sheets, scripts)?;
+    write_files(
+        dir,
+        name,
+        wasm,
+        lean_app,
+        site,
+        &around.style,
+        &scripts.modules,
+    )
+    .and_then(|mut written| {
+        written.extend(around.copy(dir)?);
+        Ok(written)
+    })
+    .map_err(|e| format!("writing {}: {e}", dir.display()))
+}
+
+/// Writes the page `name` into `dir` again, its module and runtime being those
+/// of the same page built in `built`: for when only what is around them
+/// changed (a style sheet, a picture), and no Ayu or JavaScript file did.
+pub fn write_around(
+    dir: &Path,
+    built: &Path,
+    name: &str,
+    site: &Site,
+    sheets: &crate::styles::Sheets,
+    scripts: &crate::js::Scripts,
+) -> Result<(), String> {
+    let around = Around::read(dir, name, site, sheets, scripts)?;
+    let write = || {
+        std::fs::create_dir_all(dir)?;
+        for file in [&format!("{name}.wasm"), "ayu.js", "dom.js", "page.js"] {
+            std::fs::copy(built.join(file), dir.join(file))?;
         }
-        files.push((from.clone(), to.into()));
-    }
-    for (from, to) in &sheets.files {
-        files.push((from.clone(), to.into()));
-    }
-    write_files(dir, name, wasm, lean_app, site, &style, &scripts.modules)
-        .and_then(|mut written| {
-            for (from, at) in files {
-                let to = dir.join(&at);
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::copy(from, to)?;
-                written.push(at);
+        // (A page may have neither.)
+        for file in [&format!("{name}.sites"), "updates.json"] {
+            if built.join(file).is_file() {
+                std::fs::copy(built.join(file), dir.join(file))?;
             }
-            Ok(written)
-        })
-        .map_err(|e| format!("writing {}: {e}", dir.display()))
+        }
+        std::fs::write(dir.join("index.html"), page(name, site))?;
+        std::fs::write(dir.join("page.css"), &around.style)?;
+        around.copy(dir).map(|_| ())
+    };
+    write().map_err(|e: std::io::Error| format!("writing {}: {e}", dir.display()))
+}
+
+/// What goes around a page's module and runtime, read before anything is
+/// written: a page is written whole or not at all.
+struct Around {
+    style: Vec<u8>,
+    /// The files copied, each with its path in the page's directory.
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Around {
+    fn read(
+        dir: &Path,
+        name: &str,
+        site: &Site,
+        sheets: &crate::styles::Sheets,
+        scripts: &crate::js::Scripts,
+    ) -> Result<Around, String> {
+        let mut style = site.style()?.unwrap_or_else(|| PAGE_STYLE.into());
+        if !sheets.libraries.is_empty() {
+            let own = String::from_utf8_lossy(&style);
+            style = crate::styles::after(&sheets.libraries, &own).into_bytes();
+        }
+        style.extend_from_slice(sheets.parts.as_bytes());
+        let mut files = site.files(dir, name)?;
+        for (from, to) in &scripts.files {
+            if to == "ayu.js" || to == "page.js" || to == "dom.js" {
+                return Err(format!(
+                    "{} would replace the page's own {to}: give it another name, or put it in a directory",
+                    from.display()
+                ));
+            }
+            files.push((from.clone(), to.into()));
+        }
+        for (from, to) in &sheets.files {
+            files.push((from.clone(), to.into()));
+        }
+        Ok(Around { style, files })
+    }
+
+    /// Copies the files into `dir`, and gives their paths there.
+    fn copy(self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+        let mut written = Vec::new();
+        for (from, at) in self.files {
+            let to = dir.join(&at);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(from, to)?;
+            written.push(at);
+        }
+        Ok(written)
+    }
 }
 
 fn write_files(

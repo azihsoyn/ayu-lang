@@ -314,6 +314,8 @@ fn fingerprint(roots: &[PathBuf]) -> Files {
 /// What is wrong is shown, and the module built before stays. The server is
 /// run from the module, not from its files: a save that comes after this and
 /// does not check would leave none running, as the one before is stopped.
+/// Nor does a program without a `main` take its place: a file is empty for a
+/// moment as it is saved, which builds.
 fn build_server(ayu: &Path, program: &Path, module: &Path, selfhost: bool) -> bool {
     let next = module.with_extension("next.wasm");
     let mut build = Command::new(ayu);
@@ -330,7 +332,29 @@ fn build_server(ayu: &Path, program: &Path, module: &Path, selfhost: bool) -> bo
         .arg(&next)
         .status()
         .is_ok_and(|s| s.success())
+        && std::fs::read(&next).is_ok_and(|wasm| {
+            let found = has_main(&wasm);
+            if !found {
+                eprintln!(
+                    "error: {} has no function named 'main' to run (did you mark it `pub`?)",
+                    program.display()
+                );
+            }
+            found
+        })
         && std::fs::rename(&next, module).is_ok()
+}
+
+/// Whether a module has a `main` to run.
+fn has_main(wasm: &[u8]) -> bool {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .any(|payload| match payload {
+            Ok(wasmparser::Payload::ExportSection(exports)) => {
+                exports.into_iter().flatten().any(|e| e.name == "main")
+            }
+            _ => false,
+        })
 }
 
 fn start_server(ayu: &Path, program: &Path, module: &Path) -> Option<Child> {

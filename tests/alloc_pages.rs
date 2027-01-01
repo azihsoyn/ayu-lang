@@ -2,7 +2,7 @@
 //! far"): what is freed is found again, by the page it is in, and no object
 //! is handed out twice or lost.
 mod common;
-use common::{run_and_measure, wasm_no_trace};
+use common::{by_selfhost, run_and_measure, wasm_no_trace};
 
 fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
     ayu::runtime::run(&wasm_no_trace(src), name, args, false)
@@ -334,27 +334,7 @@ fn rounds(first: Int, n: Int, times: Int) -> Int {
 /// memory. Keep rows alive across page boundaries and grow a shared row.
 #[test]
 fn small_array_literals_keep_their_slots_when_pages_are_reused() {
-    let src = r#"
-pub fn rows(n: Int) -> Int {
-  var sum = 0
-  for pass in 0..3 {
-    var pairs: Array[Array[Int]] = Array.with_capacity(n)
-    for i in 0..n {
-      pairs = pairs.push([i, i + pass])
-    }
-    for i in 0..n {
-      let row = pairs.at(i)
-      let longer = row.push(i + 3)
-      if row.len() != 2 || longer.len() != 3 || row.at(0) != i || longer.at(2) != i + 3 {
-        return -1
-      }
-      sum = sum + longer.at(1) - i
-    }
-  }
-  sum
-}
-"#;
-    assert_eq!(call(src, "rows", &[4096]), Some(3 * 4096));
+    assert_eq!(call(ROWS, "rows", &[4096]), Some(3 * 4096));
 }
 
 /// The last small size class fits 120 bytes of slots. Fill pages of it
@@ -395,4 +375,88 @@ pub fn rows(n: Int) -> Int {
 }
 "#;
     assert_eq!(call(src, "rows", &[1024]), Some(1024));
+}
+
+const ROWS: &str = r#"
+pub fn rows(n: Int) -> Int {
+  var sum = 0
+  for pass in 0..3 {
+    var pairs: Array[Array[Int]] = Array.with_capacity(n)
+    for i in 0..n {
+      pairs = pairs.push([i, i + pass])
+    }
+    for i in 0..n {
+      let row = pairs.at(i)
+      let longer = row.push(i + 3)
+      if row.len() != 2 || longer.len() != 3 || row.at(0) != i || longer.at(2) != i + 3 {
+        return -1
+      }
+      sum = sum + longer.at(1) - i
+    }
+  }
+  sum
+}
+"#;
+
+/// The compiler written in Ayu takes the next object of a page in place too:
+/// for a list, a short array literal and a short string. What it takes there
+/// and what `ayu.alloc` takes are the same pages.
+#[test]
+fn the_compiler_in_ayu_takes_from_the_same_pages() {
+    let build = r#"
+pub fn total(n: Int) -> Int {
+  var xs: List[Int] = Nil
+  for i in 0..n {
+    xs = Cons(i, xs)
+  }
+  xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+}
+"#;
+    let source = format!("{CHURN}{ROWS}{build}");
+    let (rust, ours) = (wasm_no_trace(&source), by_selfhost("alloc-pages", &source));
+    wasmparser::validate(&ours).expect("generated module must validate");
+    for (name, n) in [
+        ("churn", 3000),
+        ("cycle", 1_000),
+        ("cycle", 20_000),
+        ("rows", 4096),
+        ("total", 5000),
+    ] {
+        assert_eq!(
+            run_and_measure(&ours, name, n),
+            run_and_measure(&rust, name, n),
+            "{name}({n})"
+        );
+    }
+    // Where a page is looked into: at what a size's current page is, past the
+    // object's header, and whether the next one fits.
+    let looks = |module: &[u8], name: &str| {
+        use wasmparser::{Operator, Payload, TypeRef};
+        let (mut imports, mut index, mut bodies) = (0, None, Vec::new());
+        for payload in wasmparser::Parser::new(0).parse_all(module) {
+            match payload.unwrap() {
+                Payload::ImportSection(r) => {
+                    imports = r
+                        .into_imports()
+                        .filter(|i| matches!(i.as_ref().unwrap().ty, TypeRef::Func(_)))
+                        .count();
+                }
+                Payload::ExportSection(r) => {
+                    let found = r.into_iter().map(Result::unwrap).find(|e| e.name == name);
+                    index = found.map(|e| e.index as usize);
+                }
+                Payload::CodeSectionEntry(body) => bodies.push(body),
+                _ => {}
+            }
+        }
+        let body = &bodies[index.expect("exported") - imports];
+        let ops = body.get_operators_reader().unwrap();
+        ops.into_iter()
+            .filter(|op| matches!(op, Ok(Operator::I32GtU)))
+            .count()
+    };
+    for name in ["total", "rows"] {
+        assert_eq!(looks(&ours, name), looks(&rust, name), "{name}");
+        assert!(looks(&ours, name) > 0, "{name}");
+    }
 }

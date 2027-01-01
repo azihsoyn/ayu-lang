@@ -2258,6 +2258,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 Types::INT,
             ));
             codes.function(&bytes_json_unescape_function());
+            functions.function(add_type(
+                &mut types,
+                &[Types::BOOL, Types::INT, Types::INT, Types::INT],
+                Types::INT,
+            ));
+            codes.function(&bytes_mask_function());
         }
         for ty in &rc.marks {
             functions.function(held(&mut types, *ty));
@@ -2385,6 +2391,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             name("ayu.bytes_json_places");
             name("ayu.bytes_json_tape");
             name("ayu.bytes_json_unescape");
+            name("ayu.bytes_mask");
         }
         for ty in &rc.marks {
             name(&format!("ayu.mark[{}]", rc.type_name(program, *ty)));
@@ -3104,6 +3111,7 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
         ("ayu.bytes_json_places", bytes_json_places_function()),
         ("ayu.bytes_json_tape", bytes_json_tape_function()),
         ("ayu.bytes_json_unescape", bytes_json_unescape_function()),
+        ("ayu.bytes_mask", bytes_mask_function()),
     ];
     let alloc = if threads {
         alloc_fast_function(ALLOC + 1 + ALLOC_SLOW, None)
@@ -5811,7 +5819,7 @@ fn bytes_json_tape_function() -> Function {
 
 /// How many functions a module with arrays has for them, from
 /// `ayu.array_alloc` on (those it does not call are left out at the end).
-const ARRAY_FUNCTIONS: u32 = 9;
+const ARRAY_FUNCTIONS: u32 = 10;
 
 /// `ayu.bytes_json_unescape(bytes, from, to, text) -> len`: what the bytes
 /// from `from` to `to` of a JSON string stand for, its escapes read, written
@@ -6327,6 +6335,104 @@ fn bytes_scan_function(text: bool) -> Function {
 /// The bytes that JSON and most text formats take as space between tokens:
 /// a space, a tab, a line feed and a carriage return.
 const SPACE_BYTES: [i32; 4] = [32, 9, 10, 13];
+
+/// `ayu.bytes_mask(bytes, at, lo, hi) -> bits`: bit `k` is set where the byte
+/// at `at + k` is `lo` to `hi`, for the 64 bytes from `at`; a place past the
+/// end is not set, and an `at` outside the bytes gives 0. Where all 64 are
+/// there, 16 at a time: a byte less `lo` (wrapping) is at most `hi - lo`
+/// where it is between them, so one comparison does for both bounds.
+fn bytes_mask_function() -> Function {
+    let ([bytes, at, lo, hi], mut l) = Locals::params();
+    let [i, len, k, first, span] = [(); 5].map(|()| l.i32());
+    let bits = l.i64();
+    let [vfirst, vspan] = [(); 2].map(|()| l.add(ValType::V128));
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
+    // Outside the bytes (unsigned, so a negative `at` too), or no byte is
+    // `lo` to `hi`.
+    s.local_get(at)
+        .local_get(len)
+        .i64_extend_i32_u()
+        .i64_ge_u()
+        .local_get(lo)
+        .local_get(hi)
+        .i64_gt_s()
+        .i32_or();
+    s.if_(BlockType::Empty);
+    s.i64_const(0).return_();
+    s.end();
+    s.local_get(at).i32_wrap_i64().local_set(i);
+    s.local_get(lo)
+        .i32_wrap_i64()
+        .i32_const(255)
+        .i32_and()
+        .local_set(first);
+    s.local_get(hi)
+        .local_get(lo)
+        .i64_sub()
+        .i32_wrap_i64()
+        .i32_const(255)
+        .i32_and()
+        .local_set(span);
+    s.local_get(len)
+        .local_get(i)
+        .i32_sub()
+        .i32_const(64)
+        .i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(first).i8x16_splat().local_set(vfirst);
+    s.local_get(span).i8x16_splat().local_set(vspan);
+    for part in 0..4u32 {
+        s.local_get(bytes)
+            .local_get(i)
+            .i32_add()
+            .v128_load(mem(ARR_SLOTS + 16 * part, 0))
+            .local_get(vfirst)
+            .i8x16_sub()
+            .local_get(vspan)
+            .i8x16_le_u()
+            .i8x16_bitmask()
+            .i64_extend_i32_u();
+        if part > 0 {
+            s.i64_const(16 * part as i64).i64_shl().i64_or();
+        }
+    }
+    s.return_();
+    s.end();
+    // Fewer than 64 are left: one at a time.
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i)
+        .local_get(k)
+        .i32_add()
+        .local_get(len)
+        .i32_ge_u()
+        .br_if(1);
+    s.local_get(bits);
+    s.local_get(bytes)
+        .local_get(i)
+        .i32_add()
+        .local_get(k)
+        .i32_add()
+        .i32_load8_u(mem(ARR_SLOTS, 0))
+        .local_get(first)
+        .i32_sub()
+        .i32_const(255)
+        .i32_and()
+        .local_get(span)
+        .i32_le_u()
+        .i64_extend_i32_u()
+        .local_get(k)
+        .i64_extend_i32_u()
+        .i64_shl()
+        .i64_or()
+        .local_set(bits);
+    s.local_get(k).i32_const(1).i32_add().local_set(k);
+    s.br(0).end().end();
+    s.local_get(bits);
+    s.end();
+    f
+}
 
 /// `ayu.bytes_skip_space(bytes, from) -> index`: the first byte at or after
 /// `from` that is not one of [`SPACE_BYTES`]; the length where there is none
@@ -10878,7 +10984,7 @@ impl Ctx<'_> {
             }
             // The bytes scanned: a variable is lent, and anything else is
             // owned and dropped after.
-            ArrayOp::Scan | ArrayOp::SkipSpace | ArrayOp::Utf8 => {
+            ArrayOp::Scan | ArrayOp::Mask | ArrayOp::SkipSpace | ArrayOp::Utf8 => {
                 let tb = self.local(tmps[0]);
                 let owned = !args[1..].iter().all(|x| self.lent_over(&args[0], x));
                 if owned {
@@ -10898,6 +11004,7 @@ impl Ctx<'_> {
                     ArrayOp::Scan if text => 4,
                     ArrayOp::Scan => 1,
                     ArrayOp::SkipSpace => 2,
+                    ArrayOp::Mask => 8,
                     _ => 3,
                 };
                 s.call(rc.array_own_index() + helper);

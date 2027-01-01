@@ -470,6 +470,8 @@ impl Code {
 
   pub fn i8x16_gt_u(self) -> Code = Code { code: self.code.push(253).push(40) }
 
+  pub fn i8x16_le_u(self) -> Code = Code { code: self.code.push(253).push(42) }
+
   pub fn v128_and(self) -> Code = Code { code: self.code.push(253).push(78) }
 
   pub fn v128_or(self) -> Code = Code { code: self.code.push(253).push(80) }

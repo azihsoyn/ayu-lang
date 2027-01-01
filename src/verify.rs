@@ -1738,6 +1738,8 @@ impl<'p> Cx<'p> {
                 self.approx = true;
                 self.new_const(INT)
             }
+            // 64 bits, of which nothing is known.
+            ArrayOp::Mask => self.new_const(INT),
             // Where the scan stops: not before where it starts, nor past
             // the end.
             ArrayOp::Scan | ArrayOp::SkipSpace => {

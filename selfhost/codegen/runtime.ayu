@@ -1678,6 +1678,59 @@ fn bytes_scan_function(is_text: Bool) -> (wasm.Code, Array[Int]) {
   (s, if is_text { [wasm.type_i64(), wasm.type_i64(), wasm.type_i64()].concat(own) } else { own })
 }
 
+// `ayu.bytes_mask(bytes, at, lo, hi) -> bits`: bit `k` is set where the byte
+// at `at + k` is `lo` to `hi`, for the 64 bytes from `at`; a place past the
+// end is not set, and an `at` outside the bytes gives 0. Where all 64 are
+// there, 16 at a time: a byte less `lo` (wrapping) is at most `hi - lo`
+// where it is between them, so one comparison does for both bounds.
+fn bytes_mask_function() -> (wasm.Code, Array[Int]) {
+  let bytes = 0
+  let at = 1
+  let lo = 2
+  let hi = 3
+  let i = 4
+  let len = 5
+  let k = 6
+  let first = 7
+  let span = 8
+  let bits = 9
+  let vfirst = 10
+  let vspan = 11
+  var s = wasm.no_code()
+  s = s.local_get(bytes).i32_load(arr_len).local_set(len)
+  // Outside the bytes (unsigned, so a negative `at` too), or no byte is
+  // `lo` to `hi`.
+  s = s.local_get(at).local_get(len).i64_extend_i32_u().i64_ge_u().local_get(lo).local_get(hi).i64_gt_s().i32_or()
+  s = s.if_(wasm.NoValue)
+  s = s.i64_const(0).return_()
+  s = s.end()
+  s = s.local_get(at).i32_wrap_i64().local_set(i)
+  s = s.local_get(lo).i32_wrap_i64().i32_const(255).i32_and().local_set(first)
+  s = s.local_get(hi).local_get(lo).i64_sub().i32_wrap_i64().i32_const(255).i32_and().local_set(span)
+  s = s.local_get(len).local_get(i).i32_sub().i32_const(64).i32_ge_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(first).i8x16_splat().local_set(vfirst)
+  s = s.local_get(span).i8x16_splat().local_set(vspan)
+  for part in 0..4 {
+    s = s.local_get(bytes).local_get(i).i32_add().v128_load(arr_slots + 16 * part).local_get(vfirst).i8x16_sub().local_get(vspan).i8x16_le_u().i8x16_bitmask().i64_extend_i32_u()
+    if part > 0 {
+      s = s.i64_const(16 * part).i64_shl().i64_or()
+    }
+  }
+  s = s.return_()
+  s = s.end()
+  // Fewer than 64 are left: one at a time.
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(i).local_get(k).i32_add().local_get(len).i32_ge_u().br_if(1)
+  s = s.local_get(bits)
+  s = s.local_get(bytes).local_get(i).i32_add().local_get(k).i32_add().i32_load8_u(arr_slots).local_get(first).i32_sub().i32_const(255).i32_and().local_get(span).i32_le_u().i64_extend_i32_u().local_get(k).i64_extend_i32_u().i64_shl().i64_or().local_set(bits)
+  s = s.local_get(k).i32_const(1).i32_add().local_set(k)
+  s = s.br(0).end().end()
+  s = s.local_get(bits)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64(), wasm.type_v128(), wasm.type_v128()])
+}
+
 // `ayu.bytes_skip_space(bytes, from) -> index`: the first byte at or after
 // `from` that is not one of `space_bytes`; the length where there is none
 // (and for a `from` past the end; a negative one starts at 0). Sixteen bytes
@@ -2863,6 +2916,7 @@ pub fn helpers(at: Places) -> Array[Helper] {
     helper("bytes_json_places", [i, i, i], [l], bytes_json_places_function())
     helper("bytes_json_tape", [i, i, l, i], [l], bytes_json_tape_function())
     helper("bytes_json_unescape", [i, l, l, i], [l], bytes_json_unescape_function())
+    helper("bytes_mask", [i, l, l, l], [l], bytes_mask_function())
   ]
   [helper("alloc", [i], [i], alloc)].concat(first).concat(rest)
 }

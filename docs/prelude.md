@@ -874,8 +874,8 @@ Whether it has no bytes.
 fn count(self, byte: Int) -> Int
 ```
 
-How many of the bytes are `byte`. It reads eight bytes at a time, so
-counting the lines of a text this way is several times as fast as a loop
+How many of the bytes are `byte`. It compares 64 bytes a step, so
+counting the lines of a text this way is many times as fast as a loop
 over `at`.
 
 ```ayu run

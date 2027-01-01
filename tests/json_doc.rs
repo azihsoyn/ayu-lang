@@ -99,8 +99,7 @@ fn disagreements(main: &str) -> Vec<String> {
 }
 
 fn disagreements_with(imports: &str, main: &str) -> Vec<String> {
-    let program =
-        format!("@experimental(json_doc)\nimport \"std/json\"\n{imports}\n{SAME}\n{main}");
+    let program = format!("import \"std/json\"\n{imports}\n{SAME}\n{main}");
     printed(&program).iter().map(|v| v.to_string()).collect()
 }
 
@@ -439,7 +438,6 @@ fn doc_lookup_does_not_allocate_for_hits_or_misses() {
     use ayu::runtime::{BenchOptions, run_benches};
     let wasm = ayu::compile_benches(
         r#"
-@experimental(json_doc)
 import "std/json"
 
 bench "lookup" {
@@ -509,7 +507,6 @@ pub fn main() with Stdio {
 fn a_place_no_method_gave_reads_inside_the_text() {
     let out: Vec<String> = printed(
         r#"
-@experimental(json_doc)
 import "std/json"
 
 pub fn main() with Stdio {
@@ -554,25 +551,17 @@ pub fn main() with Stdio {
     assert_eq!(out, ["true"]);
 }
 
-/// `Doc` is the experimental feature `json_doc` (SPEC §13.9): a file that
-/// calls `json.index` without turning it on is refused at the call, and
-/// the error says how to turn it on; with the line, it compiles.
+/// `json_doc` became stable (SPEC §13.9): a file calls `json.index` without
+/// turning anything on, and one that still names the feature compiles.
 #[test]
-fn a_file_calls_index_only_with_json_doc_turned_on() {
+fn a_file_calls_index_without_turning_a_feature_on() {
     let body = "import \"std/json\"\n\npub fn main() -> Int = match json.index_bytes(\"1\".to_bytes()) {\n  Ok(d) => d.root()\n  Err(_) => 0\n}\n";
-    let Err(e) = ayu::check(body) else {
-        panic!("compiled without the feature")
-    };
-    assert!(
-        e.message
-            .contains("'json.index_bytes' is part of the experimental feature 'json_doc'")
-            && e.message.contains("@experimental(json_doc)"),
-        "{e}"
-    );
-    assert_eq!(e.span.line, 3, "{e}");
-    let on = format!("@experimental(json_doc)\n{body}");
-    if let Err(e) = ayu::check(&on) {
-        panic!("refused with the feature on: {e}")
+    if let Err(e) = ayu::check(body) {
+        panic!("refused without the feature: {e}")
+    }
+    let named = format!("@experimental(json_doc)\n{body}");
+    if let Err(e) = ayu::check(&named) {
+        panic!("refused with the feature named: {e}")
     }
 }
 
@@ -581,7 +570,6 @@ fn doc_compares_text_without_allocating() {
     use ayu::runtime::{BenchOptions, run_benches};
     let wasm = ayu::compile_benches(
         r#"
-@experimental(json_doc)
 import "std/json"
 
 bench "compare" {
@@ -723,7 +711,6 @@ pub fn main() with Stdio {
 #[test]
 fn selfhost_reads_masks_and_preserves_escape_flags() {
     let src = r#"
-@experimental(json_doc)
 import "std/json"
 
 pub fn check_mask(n: Int) -> Int {
@@ -781,7 +768,6 @@ fn indexing_wide_objects_avoids_pairwise_name_checks() {
             text.push_str(if mixed { r#""\u0061":1}"# } else { r#""a":1}"# });
             let wasm = ayu::compile(&format!(
                 r#"
-@experimental(json_doc)
 import "std/json"
 
 pub fn index_it(_n: Int) -> Int {{
@@ -868,8 +854,7 @@ pub fn main() with Stdio {
 fn a_walk_by_node_allocates_what_a_walk_by_places_does() {
     let counts = |walk: &str, start: &str| {
         let src = format!(
-            r#"@experimental(json_doc)
-import "std/json"
+            r#"import "std/json"
 
 {walk}
 

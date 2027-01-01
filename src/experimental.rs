@@ -49,8 +49,9 @@ pub struct Feature {
     /// `ayu.toml`.
     pub in_a_file: bool,
     /// The declarations of standard packages it is, by the name a program
-    /// calls them with (`std/json.index`): using one without turning the
-    /// feature on is an error, at the use.
+    /// calls them with (`std/json.index`, while `json_doc` was
+    /// experimental): using one without turning the feature on is an error,
+    /// at the use.
     pub declarations: &'static [&'static str],
 }
 
@@ -66,8 +67,8 @@ pub const MARKUP: &str = "markup";
 /// worked out by the compiler from `update` and `view` (SPEC §10.4).
 pub const UPDATES: &str = "updates";
 
-/// `json_doc`: std/json's `Doc`, a JSON text read into a tape and walked
-/// without making a tree, made by `json.index` and `json.index_bytes`.
+/// `json_doc`, stable: std/json's `Doc`, a JSON text read into a tape and
+/// walked without making a tree, made by `json.index` and `json.index_bytes`.
 pub const JSON_DOC: &str = "json_doc";
 
 /// Every experimental feature, the ended ones included, oldest first.
@@ -105,10 +106,10 @@ pub const FEATURES: &[Feature] = &[
                  and walked without making a tree, made by `json.index` and \
                  `json.index_bytes` (docs/std/json.md)",
         since: "0.0.1",
-        state: State::Experimental,
+        state: State::Stable { since: "0.0.1" },
         // What a file calls is its own: it reaches no other file.
         in_a_file: true,
-        declarations: &["std/json.index", "std/json.index_bytes"],
+        declarations: &[],
     },
 ];
 
@@ -427,7 +428,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             e,
-            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development, json_doc"
+            "ayu.toml: 'plugin-slots' is not an experimental feature; the compiler knows otel-development"
         );
         let e = turned_on("[experimental]\nfeatures = \"x\"\n", "ayu.toml").unwrap_err();
         assert!(e.contains("is a list of names"), "{e}");

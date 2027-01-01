@@ -78,7 +78,6 @@ executable of `ayu build --exe --release`; the outputs are equal byte for byte):
 | `-c .` | 161 ms | 572 ms |
 | `.` | 173 ms | 636 ms |
 
-A line is read with `json.index_bytes` (`json.Doc`, experimental: `json_doc` in
-`ayu.toml`), which makes no tree of it: a path is followed in the text, and only what is
+A line is read with `json.index_bytes` (`json.Doc`), which makes no tree of it: a path is followed in the text, and only what is
 written out becomes a `json.Value`. So a filter that takes a field or two does less than
 one that writes the whole value (`.`).

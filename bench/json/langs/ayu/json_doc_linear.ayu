@@ -1,6 +1,5 @@
 // Measure the cost of walking a Doc without tracking parents or siblings.
 // This experiment depends on the tape layout in std/json (Doc and tape_end).
-@experimental(json_doc)
 import "std/json"
 
 // The runner puts the file's text here.

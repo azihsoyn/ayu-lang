@@ -4325,8 +4325,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     word is the address of an object, for the other variants; the Floats start at 2^49, as
     their bits plus that; the highest words are the Ints of 51 bits. (A type with a variant
     of its own type, or a variant past the 64th, has an object for it.)
-    A variant of a `Bool` or a `Char` literal (`Bool(true)`) is one static object for all
-    that are equal, as a value without fields is, so making it allocates nothing.
+    For a variant with a single `Bool` field, the compiler can select one of two static
+    objects even when the field is computed at run time. A variant of a `Char` literal
+    also shares one static object across equal values. Where a cell is being reused,
+    the compiler can build the value in that cell instead (`tests/number_word.rs`).
     A larger Int has an object as before, and nothing of this shows in a program. It is a
     rule on the shape and not on a name. Reading and dropping the numbers of a JSON text
     allocates nothing for them, which takes 11% off `json_marine` in `bench/`. `ayu why`

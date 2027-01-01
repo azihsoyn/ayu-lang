@@ -1,7 +1,7 @@
 # The checks of std/uuid that the verifier proves, which every build leaves out (SPEC §13.10).
 # Written by `AYU_BLESS=1 cargo test --test std_proofs -- --ignored`; do not edit.
 solver = "Z3 5.4.1"
-hash = "adb1de4c445c8f68"
+hash = "ee567f08750287ee"
 prelude = [
   "Int.eq",
   "Int.hash",

@@ -27,7 +27,7 @@ impl Todos {
   // Adding adds one row, never an empty one, or nothing.
   fn add(self) -> Todos
     ensures result.items.len() == self.items.len() ||
-    result.items.len() == self.items.len() + 1 && result.items.at(self.items.len()).text != ""
+    result.items.len() == self.items.len() + 1 && result.items[self.items.len()].text != ""
     = if self.draft.trim() == "" {
       self
     } else {

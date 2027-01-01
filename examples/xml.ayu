@@ -52,18 +52,18 @@ test "a feed is read as a tree" {
   assert_eq(title(channel), "Notes & news")
   let items = channel.find_all("item")
   assert_eq(items.len(), 2)
-  assert_eq(title(items.at(1)), "<Second>")
-  let creator = items.at(0).find_in("http://purl.org/dc/elements/1.1/", "creator").unwrap_or(xml.element("none"))
+  assert_eq(title(items[1]), "<Second>")
+  let creator = items[0].find_in("http://purl.org/dc/elements/1.1/", "creator").unwrap_or(xml.element("none"))
   assert_eq(creator.prefix, "dc")
   assert_eq(creator.text(), "Ann")
-  assert_eq(items.at(0).find_in("", "creator"), None)
+  assert_eq(items[0].find_in("", "creator"), None)
 }
 
 test "text is what is between the tags, references replaced" {
   let p = parsed("<p>a &lt;b&gt; &#65;&#x42;&#x1F600; <i>c</i> &quot;d&apos;</p>")
   assert_eq(p.text(), "a <b> AB😀 c \"d'")
   assert_eq(p.children.len(), 3)
-  assert_eq(p.children.at(0), xml.Text("a <b> AB😀 "))
+  assert_eq(p.children[0], xml.Text("a <b> AB😀 "))
 }
 
 test "CDATA is text, joined to the text beside it" {
@@ -92,9 +92,9 @@ test "names are in the namespaces their prefixes declare" {
   // An attribute without a prefix is in no namespace.
   assert_eq(a.attr("k"), Some("2"))
   let kids = a.elements()
-  assert_eq(kids.at(0).name, xml.Name { space: "urn:one", local: "b" })
-  assert_eq(kids.at(1).name, xml.Name { space: "urn:three", local: "c" })
-  assert_eq(kids.at(2).name, xml.Name { space: "", local: "d" })
+  assert_eq(kids[0].name, xml.Name { space: "urn:one", local: "b" })
+  assert_eq(kids[1].name, xml.Name { space: "urn:three", local: "c" })
+  assert_eq(kids[2].name, xml.Name { space: "", local: "d" })
   assert_eq(parsed("<x:a xmlns:x=\"urn:x\" xml:lang=\"en\"/>").attr_in("http://www.w3.org/XML/1998/namespace", "lang"), Some("en"))
 }
 
@@ -256,12 +256,12 @@ test "a reader gives the events of the text whole, in parts of any size" {
 test "events are the starts, ends and content of the elements" {
   let events = xml.events("<!-- c --><a k=\"1\">x<b/>y</a>").unwrap_or([])
   assert_eq(events.len(), 7)
-  assert_eq(events.at(0), xml.Content(xml.Comment(" c ")))
-  assert_eq(events.at(1), xml.Start(xml.element("a").with_attr("k", "1")))
-  assert_eq(events.at(2), xml.Content(xml.Text("x")))
-  assert_eq(events.at(3), xml.Start(xml.element("b")))
-  assert_eq(events.at(4), xml.End(xml.Name { space: "", local: "b" }))
-  assert_eq(events.at(6), xml.End(xml.Name { space: "", local: "a" }))
+  assert_eq(events[0], xml.Content(xml.Comment(" c ")))
+  assert_eq(events[1], xml.Start(xml.element("a").with_attr("k", "1")))
+  assert_eq(events[2], xml.Content(xml.Text("x")))
+  assert_eq(events[3], xml.Start(xml.element("b")))
+  assert_eq(events[4], xml.End(xml.Name { space: "", local: "b" }))
+  assert_eq(events[6], xml.End(xml.Name { space: "", local: "a" }))
 }
 
 test "a part may end in a character, a line end or a reference" {

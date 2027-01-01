@@ -212,7 +212,7 @@ impl Regex {
 
   /// The first match in `s`.
   pub fn find(self, s: String) -> Option[Match] = match first_slots(self, s.to_bytes(), 0, false) {
-    Some(slots) => Some(Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) })
+    Some(slots) => Some(Match { start: slots[0], end: slots[1], text: s.substring(slots[0], slots[1]) })
     None => None
   }
 
@@ -220,7 +220,7 @@ impl Regex {
   /// nothing right where the one before it ended is passed over, as Go and
   /// Rust do: `a*` finds "" and "aaa" in "baaa".
   pub fn find_all(self, s: String) -> Array[Match] =
-    all_slots(self, s, false).map(fn(slots: Array[Int]) -> Match { Match { start: slots.at(0), end: slots.at(1), text: s.substring(slots.at(0), slots.at(1)) } })
+    all_slots(self, s, false).map(fn(slots: Array[Int]) -> Match { Match { start: slots[0], end: slots[1], text: s.substring(slots[0], slots[1]) } })
 
   /// The groups of the first match in `s`.
   pub fn captures(self, s: String) -> Option[Captures] = match first_slots(self, s.to_bytes(), 0, true) {
@@ -242,8 +242,8 @@ impl Regex {
     var out = ""
     var last = 0
     for slots in all_slots(self, s, true) {
-      out = out + s.substring(last, slots.at(0)) + f(Captures { text: s, slots: slots, names: self.names })
-      last = slots.at(1)
+      out = out + s.substring(last, slots[0]) + f(Captures { text: s, slots: slots, names: self.names })
+      last = slots[1]
     }
     out + s.substring(last, s.len())
   }
@@ -255,8 +255,8 @@ impl Regex {
     var out: Array[String] = []
     var last = 0
     for slots in all_slots(self, s, false) {
-      out = out.push(s.substring(last, slots.at(0)))
-      last = slots.at(1)
+      out = out.push(s.substring(last, slots[0]))
+      last = slots[1]
     }
     out.push(s.substring(last, s.len()))
   }
@@ -271,8 +271,8 @@ impl Captures {
   pub fn at(self, i: Int) -> Option[String]
     requires 0 <= i && i < self.slots.len() / 2
   {
-    let from = self.slots.at(2 * i)
-    if from < 0 { None } else { Some(self.text.substring(from, self.slots.at(2 * i + 1))) }
+    let from = self.slots[2 * i]
+    if from < 0 { None } else { Some(self.text.substring(from, self.slots[2 * i + 1])) }
   }
 
   /// What the group named `name` matched, or `None` if it took no part. A
@@ -281,7 +281,7 @@ impl Captures {
     requires name != "" && self.names.contains(name)
   {
     var i = 1
-    while i < self.names.len() && self.names.at(i) != name {
+    while i < self.names.len() && self.names[i] != name {
       i += 1
     }
     self.at(i)
@@ -289,7 +289,7 @@ impl Captures {
 
   /// Where the whole match is, and what it is.
   pub fn matched(self) -> Match =
-    Match { start: self.slots.at(0), end: self.slots.at(1), text: self.text.substring(self.slots.at(0), self.slots.at(1)) }
+    Match { start: self.slots[0], end: self.slots[1], text: self.text.substring(self.slots[0], self.slots[1]) }
 }
 
 // The slots of each match in `s`, as `find_all` finds them.
@@ -303,7 +303,7 @@ fn all_slots(re: Regex, s: String, groups: Bool) -> Array[Array[Int]] {
   {
     match first_slots(re, text, pos, groups) {
       Some(slots) => {
-        let (start, end) = (slots.at(0), slots.at(1))
+        let (start, end) = (slots[0], slots[1])
         if start == end && end == last_end {
           pos = end + width(text, end)
         } else {
@@ -323,8 +323,8 @@ fn replaced(s: String, matches: Array[Array[Int]], f: fn(Array[Int]) -> String) 
   var out = ""
   var last = 0
   for slots in matches {
-    out = out + s.substring(last, slots.at(0)) + f(slots)
-    last = slots.at(1)
+    out = out + s.substring(last, slots[0]) + f(slots)
+    last = slots[1]
   }
   out + s.substring(last, s.len())
 }
@@ -421,13 +421,13 @@ fn emit(n: Node, p: Prog) -> Prog = match n {
     var i = 0
     while i < items.len() - 1 {
       let split = here(q)
-      q = emit(items.at(i), put(q, op_split(), 0, 0))
+      q = emit(items[i], put(q, op_split(), 0, 0))
       jumps = jumps.push(here(q))
       q = put(q, op_jump(), 0, 0)
       q = patch(q, split, split + 1, here(q))
       i += 1
     }
-    q = emit(items.at(items.len() - 1), q)
+    q = emit(items[items.len() - 1], q)
     let end = here(q)
     for j in jumps {
       q = patch(q, j, end, 0)
@@ -508,27 +508,27 @@ fn add(re: Regex, list: Threads, seen: Array[Int], step: Int, pc: Int, slots: Ar
     invariant marks.len() == re.ops.len()
   {
     let top = pcs.len() - 1
-    let at = pcs.at(top)
-    let s = held.at(top)
+    let at = pcs[top]
+    let s = held[top]
     pcs = pcs.pop()
     held = held.pop()
-    if marks.at(at) == step {
+    if marks[at] == step {
       continue
     }
-    marks = marks.set(at, step)
-    let op = re.ops.at(at)
+    marks[at] = step
+    let op = re.ops[at]
     if op == op_jump() {
-      pcs = pcs.push(re.xs.at(at))
+      pcs = pcs.push(re.xs[at])
       held = held.push(s)
     } else if op == op_split() {
       // The second is taken last: the first goes before it.
-      pcs = pcs.push(re.ys.at(at)).push(re.xs.at(at))
+      pcs = pcs.push(re.ys[at]).push(re.xs[at])
       held = held.push(s).push(s)
     } else if op == op_save() {
       pcs = pcs.push(at + 1)
-      held = held.push(s.set(re.xs.at(at), pos))
+      held = held.push(s.set(re.xs[at], pos))
     } else if op == op_assert() {
-      if holds(re.xs.at(at), text, pos) {
+      if holds(re.xs[at], text, pos) {
         pcs = pcs.push(at + 1)
         held = held.push(s)
       }
@@ -546,7 +546,7 @@ fn add(re: Regex, list: Threads, seen: Array[Int], step: Int, pc: Int, slots: Ar
 fn first_slots(re: Regex, text: Bytes, from: Int, groups: Bool) -> Option[Array[Int]]
   requires 0 <= from && from <= text.len()
   ensures match result {
-    Some(s) => s.len() >= 2 && 0 <= s.at(0) && s.at(0) <= s.at(1) && s.at(1) <= text.len()
+    Some(s) => s.len() >= 2 && 0 <= s[0] && s[0] <= s[1] && s[1] <= text.len()
     None => true
   }
   = match re.dfas {
@@ -572,7 +572,7 @@ fn first_slots(re: Regex, text: Bytes, from: Int, groups: Bool) -> Option[Array[
 fn run(re: Regex, text: Bytes, from: Int, whole: Bool, any: Bool, anchored: Bool) -> Option[Array[Int]]
   requires 0 <= from && from <= text.len()
   ensures match result {
-    Some(s) => s.len() >= 2 && 0 <= s.at(0) && s.at(0) <= s.at(1) && s.at(1) <= text.len()
+    Some(s) => s.len() >= 2 && 0 <= s[0] && s[0] <= s[1] && s[1] <= text.len()
     None => true
   }
 {
@@ -597,18 +597,18 @@ fn run(re: Regex, text: Bytes, from: Int, whole: Bool, any: Bool, anchored: Bool
       invariant 0 <= i
       invariant seen.len() == re.ops.len()
     {
-      let pc = now.pcs.at(i)
-      if re.ops.at(pc) == op_match() {
+      let pc = now.pcs[i]
+      if re.ops[pc] == op_match() {
         if !whole || pos == n {
-          found = Some(now.slots.at(i))
+          found = Some(now.slots[i])
           if any {
             return found
           }
           // The threads after this one say less: they end here.
           break
         }
-      } else if c >= 0 && has(re.sets.at(re.xs.at(pc)), c) {
-        let added = add(re, next, seen, step, pc + 1, now.slots.at(i), text, pos + w)
+      } else if c >= 0 && has(re.sets[re.xs[pc]], c) {
+        let added = add(re, next, seen, step, pc + 1, now.slots[i], text, pos + w)
         next = added.0
         seen = added.1
       }
@@ -642,11 +642,11 @@ fn holds(kind: Int, text: Bytes, pos: Int) -> Bool
   } else if kind == at_text_end() {
     pos == n
   } else if kind == at_line_start() {
-    pos == 0 || text.at(pos - 1) == 10
+    pos == 0 || text[pos - 1] == 10
   } else if kind == at_line_end() {
-    pos == n || text.at(pos) == 10
+    pos == n || text[pos] == 10
   } else {
-    let edge = (pos > 0 && is_word(text.at(pos - 1))) != (pos < n && is_word(text.at(pos)))
+    let edge = (pos > 0 && is_word(text[pos - 1])) != (pos < n && is_word(text[pos]))
     if kind == at_word_edge() { edge } else { !edge }
   }
 }
@@ -659,15 +659,15 @@ fn decode(b: Bytes, i: Int) -> (Int, Int)
   requires 0 <= i && i < b.len()
   ensures 1 <= result.1 && result.1 <= 4 && i + result.1 <= b.len()
 {
-  let c = b.at(i)
+  let c = b[i]
   if c < 128 {
     (c, 1)
   } else if c < 224 {
-    ((c - 192) * 64 + b.at(i + 1) - 128, 2)
+    ((c - 192) * 64 + b[i + 1] - 128, 2)
   } else if c < 240 {
-    (((c - 224) * 64 + b.at(i + 1) - 128) * 64 + b.at(i + 2) - 128, 3)
+    (((c - 224) * 64 + b[i + 1] - 128) * 64 + b[i + 2] - 128, 3)
   } else {
-    ((((c - 240) * 64 + b.at(i + 1) - 128) * 64 + b.at(i + 2) - 128) * 64 + b.at(i + 3) - 128, 4)
+    ((((c - 240) * 64 + b[i + 1] - 128) * 64 + b[i + 2] - 128) * 64 + b[i + 3] - 128, 4)
   }
 }
 
@@ -767,9 +767,9 @@ fn dfas(p: Prog, back: Prog) -> Option[Dfas] {
     while i + 1 < set.len()
       invariant 0 <= i && i <= set.len() + 1
     {
-      cuts = cuts.push(set.at(i))
-      if set.at(i + 1) < 1114111 {
-        cuts = cuts.push(set.at(i + 1) + 1)
+      cuts = cuts.push(set[i])
+      if set[i + 1] < 1114111 {
+        cuts = cuts.push(set[i + 1] + 1)
       }
       i += 2
     }
@@ -799,9 +799,9 @@ fn dfas(p: Prog, back: Prog) -> Option[Dfas] {
 // last of them.
 fn has_match(p: Prog, list: Array[Int], cut: Bool) -> Bool =
   if cut {
-    !list.is_empty() && p.ops.at(list.at(list.len() - 1)) == op_match()
+    !list.is_empty() && p.ops[list[list.len() - 1]] == op_match()
   } else {
-    list.find(fn(pc: Int) -> Bool { p.ops.at(pc) == op_match() }).is_some()
+    list.find(fn(pc: Int) -> Bool { p.ops[pc] == op_match() }).is_some()
   }
 
 // A DFA of `p`: `forward`, the one that finds where the first match ends
@@ -819,19 +819,19 @@ fn made(p: Prog, bounds: Array[Int], forward: Bool, sided: Bool) -> Option[Makin
   }
   var s = 0
   while s < m.lists.len() {
-    let list = m.lists.at(s)
-    let side = m.sides.at(s)
+    let list = m.lists[s]
+    let side = m.sides[s]
     for k in 0..classes {
-      let c = bounds.at(k)
+      let c = bounds[k]
       let other = if sided { side_of(c) } else { 0 }
       // Both sides are known now: the instructions are followed, the
       // assertions asked, to those that read a character or match.
       let now = if !sided { list } else if forward { closure(p, list, true, side, other) } else { closure(p, list, false, other, side) }
       let matched = has_match(p, now, forward)
-      let done = forward && (m.dones.at(s) || matched)
+      let done = forward && (m.dones[s] || matched)
       var starts: Array[Int] = []
       for pc in now {
-        if p.ops.at(pc) == op_set() && has(p.sets.at(p.xs.at(pc)), c) {
+        if p.ops[pc] == op_set() && has(p.sets[p.xs[pc]], c) {
           starts = starts.push(pc + 1)
         }
       }
@@ -883,26 +883,26 @@ fn closure(p: Prog, starts: Array[Int], cut: Bool, before: Int, after: Int) -> A
   while i < starts.len()
     invariant 0 <= i && seen.len() == p.ops.len()
   {
-    var stack = [starts.at(i)]
+    var stack = [starts[i]]
     i += 1
     while !stack.is_empty()
       invariant seen.len() == p.ops.len()
     {
-      let at = stack.at(stack.len() - 1)
+      let at = stack[stack.len() - 1]
       stack = stack.pop()
-      if seen.at(at) {
+      if seen[at] {
         continue
       }
-      seen = seen.set(at, true)
-      let op = p.ops.at(at)
+      seen[at] = true
+      let op = p.ops[at]
       if op == op_jump() {
-        stack = stack.push(p.xs.at(at))
+        stack = stack.push(p.xs[at])
       } else if op == op_split() {
-        stack = stack.push(p.ys.at(at)).push(p.xs.at(at))
+        stack = stack.push(p.ys[at]).push(p.xs[at])
       } else if op == op_save() {
         stack = stack.push(at + 1)
       } else if op == op_assert() {
-        if holds_between(p.xs.at(at), before, after) {
+        if holds_between(p.xs[at], before, after) {
           stack = stack.push(at + 1)
         }
       } else {
@@ -921,8 +921,8 @@ fn each_once(xs: Array[Int], size: Int) -> Array[Int] {
   var seen = Array.filled(size, false)
   var out: Array[Int] = []
   for x in xs {
-    if !seen.at(x) {
-      seen = seen.set(x, true)
+    if !seen[x] {
+      seen[x] = true
       out = out.push(x)
     }
   }
@@ -935,21 +935,21 @@ fn class_in(bounds: Array[Int], c: Int) -> Int {
   var hi = bounds.len()
   while hi - lo > 1 {
     let mid = (lo + hi) / 2
-    if bounds.at(mid) <= c { lo = mid } else { hi = mid }
+    if bounds[mid] <= c { lo = mid } else { hi = mid }
   }
   lo
 }
 
-fn class_of(d: Dfas, c: Int) -> Int = if c < 128 { d.ascii.at(c) } else { class_in(d.bounds, c) }
+fn class_of(d: Dfas, c: Int) -> Int = if c < 128 { d.ascii[c] } else { class_in(d.bounds, c) }
 
 // The side before `pos`, and the side at it.
 fn side_before(text: Bytes, pos: Int) -> Int
   requires 0 <= pos && pos <= text.len()
-  = if pos == 0 { side_edge() } else { side_of(text.at(pos - 1)) }
+  = if pos == 0 { side_edge() } else { side_of(text[pos - 1]) }
 
 fn side_at(text: Bytes, pos: Int) -> Int
   requires 0 <= pos && pos <= text.len()
-  = if pos == text.len() { side_edge() } else { side_of(text.at(pos)) }
+  = if pos == text.len() { side_edge() } else { side_of(text[pos]) }
 
 // Where the first match from `from` on ends (leftmost-first), or -1; with
 // `any`, where some match ends, as soon as one does.
@@ -978,9 +978,9 @@ fn forward_end(d: Dfas, prefix: Array[Int], text: Bytes, from: Int, any: Bool) -
         s = side_before(text, pos)
       }
     }
-    let b = text.at(pos)
+    let b = text[pos]
     let (c, w) = if b < 128 { (b, 1) } else { decode(text, pos) }
-    let step = d.forward.at(s * classes + class_of(d, c))
+    let step = d.forward[s * classes + class_of(d, c)]
     if step.bit_and(1) == 1 {
       last = pos
       if any {
@@ -988,12 +988,12 @@ fn forward_end(d: Dfas, prefix: Array[Int], text: Bytes, from: Int, any: Bool) -
       }
     }
     s = step.shift_right(1)
-    if d.forward_dead.at(s) {
+    if d.forward_dead[s] {
       return last
     }
     pos += w
   }
-  if d.forward_last.at(s * 4) { n } else { last }
+  if d.forward_last[s * 4] { n } else { last }
 }
 
 // Where the match that ends at `end` and starts first, at `from` or after,
@@ -1012,24 +1012,24 @@ fn backward_start(d: Dfas, text: Bytes, from: Int, end: Int) -> Int
   {
     // Back to where the character before starts.
     var p = pos - 1
-    while p > from && text.at(p) >= 128 && text.at(p) < 192
+    while p > from && text[p] >= 128 && text[p] < 192
       invariant from <= p && p < pos
     {
       p -= 1
     }
-    let b = text.at(p)
+    let b = text[p]
     let c = if b < 128 { b } else { decode(text, p).0 }
-    let step = d.backward.at(s * classes + class_of(d, c))
+    let step = d.backward[s * classes + class_of(d, c)]
     if step.bit_and(1) == 1 {
       first = pos
     }
     s = step.shift_right(1)
-    if d.backward_dead.at(s) {
+    if d.backward_dead[s] {
       return first
     }
     pos = p
   }
-  if d.backward_last.at(s * 4 + (if d.sided { side_before(text, from) } else { 0 })) { from } else { first }
+  if d.backward_last[s * 4 + (if d.sided { side_before(text, from) } else { 0 })] { from } else { first }
 }
 
 // Where `lit` is in `text`, from `from` on, or -1. (None is at `from`.)
@@ -1042,14 +1042,14 @@ fn find_bytes(text: Bytes, lit: Array[Int], from: Int) -> Int
     return from
   }
   let last = text.len() - m
-  let first = lit.at(0)
+  let first = lit[0]
   var i = from
   while i <= last
     invariant from <= i
   {
-    if text.at(i) == first {
+    if text[i] == first {
       var k = 1
-      while k < m && text.at(i + k) == lit.at(k)
+      while k < m && text[i + k] == lit[k]
         invariant 1 <= k
       {
         k += 1
@@ -1068,7 +1068,7 @@ fn find_bytes(text: Bytes, lit: Array[Int], from: Int) -> Int
 fn prefix(n: Node) -> (Array[Int], Bool) = match n {
   Empty => ([], true)
   Assert(_) => ([], true)
-  Set(r) => if r.len() == 2 && r.at(0) == r.at(1) { (utf8(r.at(0)), true) } else { ([], false) }
+  Set(r) => if r.len() == 2 && r[0] == r[1] { (utf8(r[0]), true) } else { ([], false) }
   Group(body, _) => prefix(body)
   Seq(items) => {
     var out: Array[Int] = []
@@ -1133,16 +1133,16 @@ fn sorted_apart(xs: Array[Int]) -> Array[Int] {
   var j = 1
   while j < a.len() {
     var k = j
-    while k > 0 && a.at(k - 1) > a.at(k) {
-      let t = a.at(k - 1)
-      a = a.set(k - 1, a.at(k)).set(k, t)
+    while k > 0 && a[k - 1] > a[k] {
+      let t = a[k - 1]
+      a = a.set(k - 1, a[k]).set(k, t)
       k -= 1
     }
     j += 1
   }
   var out: Array[Int] = []
   for x in a {
-    if out.is_empty() || out.at(out.len() - 1) != x {
+    if out.is_empty() || out[out.len() - 1] != x {
       out = out.push(x)
     }
   }
@@ -1157,9 +1157,9 @@ fn has(ranges: Array[Int], c: Int) -> Bool {
   var hi = ranges.len() / 2
   while lo < hi {
     let mid = (lo + hi) / 2
-    if c < ranges.at(2 * mid) {
+    if c < ranges[2 * mid] {
       hi = mid
-    } else if c > ranges.at(2 * mid + 1) {
+    } else if c > ranges[2 * mid + 1] {
       lo = mid + 1
     } else {
       return true
@@ -1176,7 +1176,7 @@ fn normal(ranges: Array[Int]) -> Array[Int] {
   while i + 1 < ranges.len()
     invariant 0 <= i && i <= ranges.len() + 1
   {
-    pairs = pairs.push((ranges.at(i), ranges.at(i + 1)))
+    pairs = pairs.push((ranges[i], ranges[i + 1]))
     i += 2
   }
   var j = 1
@@ -1184,11 +1184,11 @@ fn normal(ranges: Array[Int]) -> Array[Int] {
     invariant 1 <= j
   {
     var k = j
-    while k > 0 && pairs.at(k - 1).0 > pairs.at(k).0
+    while k > 0 && pairs[k - 1].0 > pairs[k].0
       invariant 0 <= k && k < pairs.len()
     {
-      let a = pairs.at(k - 1)
-      pairs = pairs.set(k - 1, pairs.at(k)).set(k, a)
+      let a = pairs[k - 1]
+      pairs = pairs.set(k - 1, pairs[k]).set(k, a)
       k -= 1
     }
     j += 1
@@ -1196,9 +1196,9 @@ fn normal(ranges: Array[Int]) -> Array[Int] {
   var out: Array[Int] = []
   for p in pairs {
     let last = out.len() - 1
-    if !out.is_empty() && p.0 <= out.at(last) + 1 {
-      if p.1 > out.at(last) {
-        out = out.set(last, p.1)
+    if !out.is_empty() && p.0 <= out[last] + 1 {
+      if p.1 > out[last] {
+        out[last] = p.1
       }
     } else {
       out = out.push(p.0).push(p.1)
@@ -1215,10 +1215,10 @@ fn negated(ranges: Array[Int]) -> Array[Int] {
   while i + 1 < ranges.len()
     invariant 0 <= i && i <= ranges.len() + 1
   {
-    if ranges.at(i) > next {
-      out = out.push(next).push(ranges.at(i) - 1)
+    if ranges[i] > next {
+      out = out.push(next).push(ranges[i] - 1)
     }
-    next = ranges.at(i + 1) + 1
+    next = ranges[i + 1] + 1
     i += 2
   }
   if next <= 1114111 {
@@ -1234,7 +1234,7 @@ fn folded(ranges: Array[Int]) -> Array[Int] {
   while i + 1 < ranges.len()
     invariant 0 <= i && i <= ranges.len() + 1
   {
-    let (lo, hi) = (ranges.at(i), ranges.at(i + 1))
+    let (lo, hi) = (ranges[i], ranges[i + 1])
     // A to Z, and a to z.
     let (ulo, uhi) = (max(lo, 65), min(hi, 90))
     if ulo <= uhi {
@@ -1274,9 +1274,9 @@ struct Reading {
   names: Array[String]
 } where 0 <= i && i <= chars.len() && offsets.len() == chars.len() + 1
 
-fn peek(r: Reading) -> Int = if r.i < r.chars.len() { r.chars.at(r.i) } else { -1 }
+fn peek(r: Reading) -> Int = if r.i < r.chars.len() { r.chars[r.i] } else { -1 }
 
-fn peek_at(r: Reading, k: Int where 0 <= k && k <= 10) -> Int = if r.i + k < r.chars.len() { r.chars.at(r.i + k) } else { -1 }
+fn peek_at(r: Reading, k: Int where 0 <= k && k <= 10) -> Int = if r.i + k < r.chars.len() { r.chars[r.i + k] } else { -1 }
 
 // The reading `by` characters on, or at the end if that is nearer.
 fn moved(r: Reading, by: Int where 0 <= by && by <= 11) -> Reading
@@ -1285,7 +1285,7 @@ fn moved(r: Reading, by: Int where 0 <= by && by <= 11) -> Reading
 // The reading with another group, named `name` ("" for none).
 fn grouped(r: Reading, name: String) -> Reading = Reading { chars: r.chars, offsets: r.offsets, i: r.i, names: r.names.push(name) }
 
-fn offset(r: Reading) -> Int = r.offsets.at(r.i)
+fn offset(r: Reading) -> Int = r.offsets[r.i]
 
 fn wrong[T](r: Reading, why: String) -> Result[T, Error] = Err(Syntax(offset(r), why))
 
@@ -1327,7 +1327,7 @@ fn alternatives(r0: Reading, flags0: Int, depth: Int where 0 <= depth) -> Result
     r = r2
     flags = f2
   }
-  Ok((if items.len() == 1 { items.at(0) } else { Either(items) }, r, flags))
+  Ok((if items.len() == 1 { items[0] } else { Either(items) }, r, flags))
 }
 
 // Items one after another, up to a `|`, a `)` or the end.
@@ -1353,7 +1353,7 @@ fn sequence(r0: Reading, flags0: Int, depth: Int where 0 <= depth && depth <= mo
       }
     }
   }
-  Ok((if items.len() == 1 { items.at(0) } else if items.is_empty() { Empty } else { Seq(items) }, r, flags))
+  Ok((if items.len() == 1 { items[0] } else if items.is_empty() { Empty } else { Seq(items) }, r, flags))
 }
 
 fn is_quantifier(c: Int) -> Bool = c == 42 || c == 43 || c == 63 || c == 123
@@ -1546,7 +1546,7 @@ fn group_name(r0: Reading) -> Result[(String, Reading), Error] {
     r = moved(r, 1)
   }
   let name = bytes.decode_utf8().unwrap_or("")
-  if peek(r) != 62 || bytes.is_empty() || bytes.at(0) <= 57 {
+  if peek(r) != 62 || bytes.is_empty() || bytes[0] <= 57 {
     return wrong(r0, "a group's name is letters, digits and _, not starting with a digit, and then >")
   }
   Ok((name, moved(r, 1)))

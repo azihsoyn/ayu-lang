@@ -1,0 +1,45 @@
+import "std/browser"
+import "std/html"
+
+enum Lang derives Eq { Ja, En }
+
+struct Total {}
+
+impl Total {
+  fn view(self, amount: Int, given lang: Lang, given notify: fn(String) with Dom) -> html.Html[Total] =
+    <button onclick=${notify("total ${amount}")}>${match lang {
+          Ja => "${amount}円"
+          En => "JPY ${amount}"
+        }}</button>
+}
+
+struct OrderRow derives Eq, With { id: Int, amount: Int, open: Bool }
+
+impl OrderRow {
+  fn view(self) -> html.Html[OrderRow] =
+    <li>
+      <button onclick=${with(open: !open)}>#${id}</button>
+      $if open { <Total amount=${amount} /> }
+    </li>
+}
+
+struct OrderList derives With { rows: Array[OrderRow] }
+
+impl OrderList {
+  fn view(self) -> html.Html[OrderList] =
+    <ul>$for r in rows key r.id { <OrderRow ${r} /> }</ul>
+}
+
+struct App derives With { lang: Lang, message: String, orders: OrderList }
+
+impl App {
+  fn view(self) -> html.Html[App] =
+    <main>
+      <button onclick=${with(lang: En)}>English</button>
+      <ayu:give lang=${lang} notify=${fn(s) { with(message: s) }}><OrderList /></ayu:give>
+      <p>${message}</p>
+    </main>
+}
+
+pub fn main() -> browser.App[App] with Dom =
+  browser.page_app(App { lang: Ja, message: "", orders: OrderList { rows: [OrderRow { id: 1, amount: 1200, open: false }, OrderRow { id: 2, amount: 800, open: false }] } }, App.view, fn(a, _u) { a })

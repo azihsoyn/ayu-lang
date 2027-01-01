@@ -26,7 +26,7 @@ fn number_type(t: typeck.Ty) -> Bool = match t {
 // read what its caller lends it.
 fn inlinable(f: ir.Fn, me: Int, pair: Bool) -> Bool {
   let lent = f.borrowed.take(f.params)
-  let taken = fn(x: (Int, typeck.Ty)) -> Bool { number_type(x.1) || x.0 < lent.len() && lent.at(x.0) }
+  let taken = fn(x: (Int, typeck.Ty)) -> Bool { number_type(x.1) || x.0 < lent.len() && lent[x.0] }
   if f.closure || f.root || !f.needs.is_empty() || !f.promises.is_empty() || !f.locals.take(f.params).enumerate().all(taken) {
     return false
   }
@@ -64,7 +64,7 @@ fn field_type(t: typeck.Ty) -> Bool = match t {
 // Whether `x` is a parameter the function only reads, or a field of one
 // (`self.doc.tape`): read where it is lent, it holds no reference.
 fn lent_path(x: ir.Expr, lent: Array[Bool]) -> Bool = match x.kind {
-  ir.ELocal(i) => i < lent.len() && lent.at(i),
+  ir.ELocal(i) => i < lent.len() && lent[i],
   ir.ELoad(y, _, false) => lent_path(y, lent),
   _ => false,
 }
@@ -106,7 +106,7 @@ fn frame_key(depth: Int, g: Int) -> Int = g * (inline_depth + 1) + depth
 // `within`: the function being compiled last.
 fn frames_of(ws: Map[Int, ir.Word], p: ir.Program, inline: Array[Bool], e: ir.Expr, within: List[Int], first: Int, found: Frames) -> Frames = ir.each(e, found, fn(now: Frames, x: ir.Expr) -> Frames {
   match x.kind {
-    ir.ECall(g, _) if inline.at(g) => frame_added(ws, p, inline, g, within, first, now),
+    ir.ECall(g, _) if inline[g] => frame_added(ws, p, inline, g, within, first, now),
     _ => now,
   }
 })
@@ -114,7 +114,7 @@ fn frames_of(ws: Map[Int, ir.Word], p: ir.Program, inline: Array[Bool], e: ir.Ex
 // With the frame of `g`, called inside the bodies of `within`, and those of
 // the calls in it.
 fn frame_added(ws: Map[Int, ir.Word], p: ir.Program, inline: Array[Bool], g: Int, within: List[Int], first: Int, now: Frames) -> Frames {
-  let f = p.funcs.at(g)
+  let f = p.funcs[g]
   let key = frame_key(within.len(), g)
   if within.len() > inline_depth || within.contains(g) || now.at.contains(key) || now.types.len() + f.locals.len() > inline_locals {
     return now

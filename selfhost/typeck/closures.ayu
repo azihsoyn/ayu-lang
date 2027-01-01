@@ -166,7 +166,7 @@ fn closure_requires(fx: Fx, st: St, w: Within, needed: List[Int], callee: String
     if w.written {
       wrong(s, "calling '${callee}' needs the capability ${more}, which this closure's header does not allow; change its clause to `with ${all}`")
     } else if fx.mock_real.is_some() {
-      let n = fx.g.sigs.at(fx.mock_real.unwrap_or(0)).decl.name
+      let n = fx.g.sigs[fx.mock_real.unwrap_or(0)].decl.name
       let target = if n.starts_with(prefix()) { n.substring(prefix().len(), n.len()) } else { n }
       wrong(s, "calling '${callee}' needs the capability ${more}, which '${target}' does not have: what replaces a function may do only what it may")
     } else {
@@ -219,7 +219,7 @@ fn variable(fx: Fx, st: St, name: String, expected: Option[Ty], s: parser.Span) 
     Some(fi) => fi,
     None => return wrong(s, "unknown variable '${name}'"),
   }
-  let d = fx.g.sigs.at(fi).decl
+  let d = fx.g.sigs[fi].decl
   if is_const(d) {
     return call_with(fx, st, fi, Nil, s)
   }
@@ -247,7 +247,7 @@ fn made_up(labels: List[Option[String]], s: parser.Span) -> (List[parser.LambdaP
 
 // The fields of the constructor `name`, each with its name if it has one.
 fn ctor_fields(fx: Fx, name: String) -> List[Option[String]] = match find(fx.g.ctors, fx.sig.decl.package, name) {
-  Some((adt, tag)) => match fx.g.adts.at(adt).kind {
+  Some((adt, tag)) => match fx.g.adts[adt].kind {
     KEnum(vs) => match vs.get(tag) {
       Some(v) => v.names,
       None => Nil,
@@ -281,11 +281,11 @@ fn method_value(fx: Fx, st: St, t: String, name: String, expected: Option[Ty], s
   let of_param = own_param(fx, t).map(fn(j: Int) -> Ty { param_type(fx, j) })
   let named = find(fx.g.type_names, fx.sig.decl.package, t)
   let (head, generic) = match named {
-    Some(i) => (fx.g.adts.at(i).name, !fx.g.adts.at(i).params.is_empty()),
+    Some(i) => (fx.g.adts[i].name, !fx.g.adts[i].params.is_empty()),
     None => (t, false),
   }
   let labels = fn(fi: Int) -> List[Option[String]] {
-    fx.g.sigs.at(fi).decl.params.map(fn(p: parser.Param) -> Option[String] { if p.labelled { Some(p.name) } else { None } })
+    fx.g.sigs[fi].decl.params.map(fn(p: parser.Param) -> Option[String] { if p.labelled { Some(p.name) } else { None } })
   }
   let ex = fn(kind: parser.ExprKind) -> parser.Expr { parser.Expr { kind: kind, span: s } }
   match (match of_param {

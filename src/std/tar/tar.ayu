@@ -156,7 +156,7 @@ pub fn read(data: Bytes) -> Result[Array[File], Error] {
     }
     let body = data.subbytes(start, start + size)
     let next = start + (size + 511) / 512 * 512
-    let flag = data.at(p + 156)
+    let flag = data[p + 156]
     // `x`: a pax header, for the entry after it.
     if flag == 120 {
       if ext.pending {
@@ -246,7 +246,7 @@ fn zeros(d: Bytes, from: Int, to: Int) -> Bool
   while i < to
     invariant from <= i && i <= to
   {
-    if d.at(i) != 0 {
+    if d[i] != 0 {
       return false
     }
     i += 1
@@ -266,7 +266,7 @@ fn checksum_is_its_own(d: Bytes, p: Int) -> Bool
   while i < 512
     invariant 0 <= i && i <= 512 && 0 <= unsigned && unsigned <= 255 * i && -128 * i <= signed && signed <= 127 * i
   {
-    let b = if i >= 148 && i < 156 { 32 } else { d.at(p + i) }
+    let b = if i >= 148 && i < 156 { 32 } else { d[p + i] }
     unsigned += b
     signed += (if b > 127 { b - 256 } else { b })
     i += 1
@@ -312,7 +312,7 @@ fn c_string(d: Bytes, from: Int, to: Int) -> Bytes
   requires 0 <= from && from <= to && to <= d.len()
 {
   var i = from
-  while i < to && d.at(i) != 0
+  while i < to && d[i] != 0
     invariant from <= i && i <= to
   {
     i += 1
@@ -344,7 +344,7 @@ fn without_dots(name: String) -> String {
 fn number(d: Bytes, at: Int, len: Int) -> Option[Int]
   requires 0 <= at && 1 <= len && len <= 12 && at <= d.len() - len
 {
-  let first = d.at(at)
+  let first = d[at]
   if first >= 128 {
     if first != 128 {
       return None
@@ -357,33 +357,33 @@ fn number(d: Bytes, at: Int, len: Int) -> Option[Int]
       if v >= 17592186044416 {
         return None
       }
-      v = v * 256 + d.at(at + i)
+      v = v * 256 + d[at + i]
       i += 1
     }
     return Some(v)
   }
   var i = 0
-  while i < len && d.at(at + i) == 32
+  while i < len && d[at + i] == 32
     invariant 0 <= i && i <= len
   {
     i += 1
   }
   var v = 0
   var digits = 0
-  while i < len && d.at(at + i) >= 48 && d.at(at + i) <= 55
+  while i < len && d[at + i] >= 48 && d[at + i] <= 55
     invariant 0 <= i && i <= len && 0 <= v && v < 4503599627370496 && 0 <= digits && digits <= i
   {
     if v >= 562949953421312 {
       return None
     }
-    v = v * 8 + d.at(at + i) - 48
+    v = v * 8 + d[at + i] - 48
     digits += 1
     i += 1
   }
   while i < len
     invariant 0 <= i && i <= len
   {
-    let c = d.at(at + i)
+    let c = d[at + i]
     if c != 0 && c != 32 {
       return None
     }
@@ -407,16 +407,16 @@ fn pax(body: Bytes, k: Int, ext: Extended) -> Result[Extended, Error] {
   while i < n {
     var j = i
     var len = 0
-    while j < n && body.at(j) >= 48 && body.at(j) <= 57 && len < 100000000 {
-      len = len * 10 + body.at(j) - 48
+    while j < n && body[j] >= 48 && body[j] <= 57 && len < 100000000 {
+      len = len * 10 + body[j] - 48
       j += 1
     }
-    if j == i || j >= n || body.at(j) != 32 || len > n - i || len <= j - i + 1 || body.at(i + len - 1) != 10 {
+    if j == i || j >= n || body[j] != 32 || len > n - i || len <= j - i + 1 || body[i + len - 1] != 10 {
       return Err(Damaged("a record of the extended header of entry ${k} is not written as pax writes one"))
     }
     let record = body.subbytes(j + 1, i + len - 1)
     var eq = 0
-    while eq < record.len() && record.at(eq) != 61 {
+    while eq < record.len() && record[eq] != 61 {
       eq += 1
     }
     if eq == 0 || eq == record.len() {
@@ -456,7 +456,7 @@ fn decimal(s: String) -> Option[Int] {
   while i < b.len()
     invariant 0 <= i && i <= b.len() && b.len() <= 15 && 0 <= v && v < 1.shift_left(4 * i)
   {
-    let c = b.at(i)
+    let c = b[i]
     if c < 48 || c > 57 {
       return None
     }
@@ -475,7 +475,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
   let b = name.to_bytes()
   var i = 0
   while i < b.len() {
-    let c = b.at(i)
+    let c = b[i]
     if c < 32 || c == 127 {
       return Some("has a control character")
     }
@@ -494,7 +494,7 @@ fn unsafe_name(name: String, folder: Bool) -> Option[String] {
   let count = if folder { parts.len() - 1 } else { parts.len() }
   var j = 0
   while j < count {
-    let part = parts.at(j)
+    let part = parts[j]
     if part.len() == 0 {
       return Some("has an empty part")
     }
@@ -531,7 +531,7 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
     var path = ""
     var j = 0
     while j < parts.len() - 1 {
-      path = if j == 0 { parts.at(0) } else { path + "/" + parts.at(j) }
+      path = if j == 0 { parts[0] } else { path + "/" + parts[j] }
       if files.contains(path) {
         return Some("entry ${k} is in a folder that is a file")
       }
@@ -545,10 +545,10 @@ fn clash(named: Array[(String, Bool)]) -> Option[String] {
 // A folder's name without its last `/`.
 fn folder_name(name: String) -> String {
   let parts = name.split("/")
-  var out = parts.at(0)
+  var out = parts[0]
   var j = 1
   while j < parts.len() - 1 {
-    out = out + "/" + parts.at(j)
+    out = out + "/" + parts[j]
     j += 1
   }
   out
@@ -608,7 +608,7 @@ fn split_name(name: Bytes) -> Option[(Bytes, Bytes)] {
   }
   var i = 1
   while i <= 155 && i < n - 1 {
-    if name.at(i) == 47 && n - i - 1 <= 100 {
+    if name[i] == 47 && n - i - 1 <= 100 {
       return Some((name.subbytes(i + 1, n), name.subbytes(0, i)))
     }
     i += 1
@@ -649,7 +649,7 @@ fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes
   while i < 512
     invariant 0 <= i && i <= 512 && h.len() == 512 && 0 <= sum && sum <= 255 * i
   {
-    sum += h.at(i)
+    sum += h[i]
     i += 1
   }
   let check = octal(sum, 7).push(32)
@@ -657,7 +657,7 @@ fn header(name: Bytes, prefix: Bytes, flag: Int, size: Int) -> Bytes
   while j < 8
     invariant 0 <= j && j <= 8 && h.len() == 512 && check.len() == 8
   {
-    h = h.set(148 + j, check.at(j))
+    h[148 + j] = check[j]
     j += 1
   }
   h
@@ -680,7 +680,7 @@ fn octal(v: Int, width: Int) -> Bytes
   while i >= 0
     invariant -1 <= i && i <= width - 2 && digits.len() == width - 1 && 0 <= x
   {
-    digits = digits.set(i, 48 + x % 8)
+    digits[i] = 48 + x % 8
     x /= 8
     i -= 1
   }

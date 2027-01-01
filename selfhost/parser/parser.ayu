@@ -133,12 +133,12 @@ fn link(tall: Int, last: Expr, parts: List[Expr], at: Span) -> Result[Int, Parse
 
 fn tok(c: Cx, i: Int) -> lexer.Tok {
   let last = c.ts.len() - 1
-  c.ts.at(if i < last { i } else { last }).tok
+  c.ts[if i < last { i } else { last }].tok
 }
 
 fn span(c: Cx, i: Int) -> Span {
   let last = c.ts.len() - 1
-  let t = c.ts.at(if i < last { i } else { last })
+  let t = c.ts[if i < last { i } else { last }]
   Span { line: t.line, col: t.col }
 }
 
@@ -208,7 +208,7 @@ fn double_comma() -> String = "`,,` leaves an element out: one `,` goes between 
 fn more(c: Cx, i: Int, close: String) -> Result[(Bool, Int), ParseError] {
   var j = i
   var separated = false
-  while semi(c, j) && c.ts.at(j).start == c.ts.at(j).end {
+  while semi(c, j) && c.ts[j].start == c.ts[j].end {
     j += 1
     separated = true
   }
@@ -236,14 +236,14 @@ fn hint(c: Cx, i: Int, what: String) -> String {
     if i - back < 0 {
       ""
     } else {
-      let t = c.ts.at(i - back)
+      let t = c.ts[i - back]
       c.src.substring(t.start, t.end)
     }
   }
   let first = fn(t: String) -> Int { t.to_bytes().get(0).unwrap_or(0) }
   let name = fn(t: String) -> Bool { (first(t) >= 97 && first(t) <= 122) || first(t) == 95 }
   let upper = fn(t: String) -> Bool { first(t) >= 65 && first(t) <= 90 }
-  let touching = i > 0 && c.ts.at(i - 1).end == c.ts.at(i).start
+  let touching = i > 0 && c.ts[i - 1].end == c.ts[i].start
   let prev = text(1)
   match tok(c, i) {
     lexer.Punct(p) if p == "=" || assign_op(c, i) != "" => if name(prev) && text(2) == "." {
@@ -273,7 +273,7 @@ fn hint(c: Cx, i: Int, what: String) -> String {
 // The token at `i` as an error message shows it.
 fn found(c: Cx, i: Int) -> String = match tok(c, i) {
   // As written: `1e5`, `1_000.5`.
-  lexer.Real(_) => "float ${c.src.substring(c.ts.at(i).start, c.ts.at(i).end)}",
+  lexer.Real(_) => "float ${c.src.substring(c.ts[i].start, c.ts[i].end)}",
   t => describe(t),
 }
 
@@ -340,7 +340,7 @@ fn package_prefix(c: Cx, i: Int) -> Option[(String, Int)] = match tok(c, i) {
 fn has(xs: Array[String], x: String) -> Bool {
   var k = 0
   while k < xs.len() {
-    if xs.at(k) == x {
+    if xs[k] == x {
       return true
     }
     k += 1
@@ -446,7 +446,7 @@ pub fn quote(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     let e = if x == 34 {
       "\\\""
     } else if x == 92 {
@@ -660,16 +660,16 @@ fn js_name_at(c: Cx, i: Int) -> Option[String] {
   if i >= c.ts.len() {
     return None
   }
-  let text = c.src.substring(c.ts.at(i).start, c.ts.at(i).end)
+  let text = c.src.substring(c.ts[i].start, c.ts[i].end)
   let b = text.to_bytes()
   let digit = fn(x: Int) -> Bool { x >= 48 && x <= 57 }
   let letter = fn(x: Int) -> Bool { (x >= 97 && x <= 122) || (x >= 65 && x <= 90) || x == 95 || x == 36 }
-  if b.len() == 0 || !letter(b.at(0)) {
+  if b.len() == 0 || !letter(b[0]) {
     return None
   }
   var k = 0
   while k < b.len() {
-    if !letter(b.at(k)) && !digit(b.at(k)) {
+    if !letter(b[k]) && !digit(b[k]) {
       return None
     }
     k += 1
@@ -764,12 +764,12 @@ fn package_name(s: String) -> Bool {
   let b = s.to_bytes()
   let letter = fn(x: Int) -> Bool { x >= 97 && x <= 122 }
   let ok = fn(x: Int) -> Bool { letter(x) || (x >= 48 && x <= 57) || x == 95 }
-  if b.len() == 0 || !letter(b.at(0)) {
+  if b.len() == 0 || !letter(b[0]) {
     return false
   }
   var k = 0
   while k < b.len() {
-    if !ok(b.at(k)) {
+    if !ok(b[k]) {
       return false
     }
     k += 1
@@ -1209,7 +1209,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
       let (pname, k) = binding(c, j, "the name of an input")?
       let k2 = expect(c, k, ":", "':'")?
       let (t, k3) = ty(c, k2)?
-      params = params.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+      params = params.push(Param { name: pname, ty: t, span: span(c, j), labelled: false, given: false })
       j = k3
       if !punct(c, j, ",") {
         break
@@ -1225,7 +1225,7 @@ fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
   }
   let (b, cases, k) = if kind == "test" && at_cases(c, j) {
     if params.len() > 0 {
-      return fail(params.at(0).span, "a test with cases takes its inputs on a case: `case \"...\" for x: T { ... }`")
+      return fail(params[0].span, "a test with cases takes its inputs on a case: `case \"...\" for x: T { ... }`")
     }
     test_cases(c, j)?
   } else {
@@ -1315,7 +1315,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
         let k2 = expect(c, k, ":", "':'")?
         let (t, k3) = ty(c, k2)?
         let k4 = expect(c, k3, ")", "')'")?
-        param = Some(Param { name: pname, ty: t, span: span(c, j + 1), labelled: false })
+        param = Some(Param { name: pname, ty: t, span: span(c, j + 1), labelled: false, given: false })
         j = k4
       }
       var inputs: Array[Param] = Array.new()
@@ -1325,7 +1325,7 @@ fn test_cases(c: Cx, i: Int) -> Result[(Block, List[CaseDecl], Int), ParseError]
           let (pname, k) = binding(c, j, "the name of an input")?
           let k2 = expect(c, k, ":", "':'")?
           let (t, k3) = ty(c, k2)?
-          inputs = inputs.push(Param { name: pname, ty: t, span: span(c, j), labelled: false })
+          inputs = inputs.push(Param { name: pname, ty: t, span: span(c, j), labelled: false, given: false })
           j = k3
           if !punct(c, j, ",") {
             break
@@ -1478,7 +1478,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       None => None,
     }
     if own_self.is_some() {
-      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false })
+      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false, given: false })
       let (again, k_sep) = more(c, j + 1, ")")?
       j = k_sep
       if again {
@@ -1503,6 +1503,15 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     if labelled && at_param_pattern(c, j) {
       return fail(ps, "a labelled parameter is a name, its label; take the value apart in the body")
     }
+    // `given lang: Lang`, of a part's `view`.
+    let given = word(c, j, "given") && is_lower(c, j + 1)
+    if given {
+      if self_ty.is_none() || in_trait || name != "view" || params.len() == 0 {
+        return fail(ps, "`given` is for a parameter of a part's `view`, as in `fn view(self, given lang: Lang) -> html.Html[...]`: what draws the part gives it")
+      }
+      j += 1
+    }
+    let ps = span(c, j)
     let (pname, k2) = if at_param_pattern(c, j) {
       let (pat, k1) = pattern(c, j)?
       let n = param_name(params.len())
@@ -1517,13 +1526,16 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     j = expect(c, k2, ":", "':'")?
     let (t0, k3) = ty(c, j)?
     let t = resolve(t0)
+    if given && gives_markup(t) {
+      return fail(type_span(t), "`${pname}` is markup, which is given to one part: write it in the part's tag, without `given`")
+    }
     j = k3
     if kw(c, j, "where") {
       let (clause, k4) = contract(c, j + 1, "requires", span(c, j), Some(params.len() + 1))?
       contracts = contracts.push(clause)
       j = k4
     }
-    params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled })
+    params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled, given: given })
     let (again, k_sep) = more(c, j, ")")?
     j = k_sep
     if !again {
@@ -1659,7 +1671,7 @@ fn cost(c: Cx, i: Int) -> Result[(Contract, Int), ParseError] {
       j += 1
     }
   }
-  let text = c.src.substring(c.ts.at(i + 1).start, c.ts.at(j - 1).end)
+  let text = c.src.substring(c.ts[i + 1].start, c.ts[j - 1].end)
   let b = Block { stmts: lets.to_list(), tail: Some(growth), span: growth.span }
   Ok((Contract { kind: "cost", expr: Expr { kind: EBlock(b), span: growth.span }, text: text, span: span(c, i), visible: None }, j))
 }
@@ -1667,7 +1679,7 @@ fn cost(c: Cx, i: Int) -> Result[(Contract, Int), ParseError] {
 fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Result[(Contract, Int), ParseError] {
   // Not `expr`: in `requires x = x`, the `=` starts the body.
   let (e, j) = pipe(deeper(c, i)?, i, true)?
-  let text = c.src.substring(c.ts.at(i).start, c.ts.at(j - 1).end)
+  let text = c.src.substring(c.ts[i].start, c.ts[j - 1].end)
   Ok((Contract { kind: kind, expr: e, text: text, span: s, visible: visible }, j))
 }
 
@@ -1831,7 +1843,7 @@ fn struct_where(c: Cx, i: Int, s: Span) -> Result[(List[Contract], Int), ParseEr
   var more = true
   while more {
     let (e, after) = binary(deeper(c, j)?, j, 2, true)?
-    let text = c.src.substring(c.ts.at(j).start, c.ts.at(after - 1).end)
+    let text = c.src.substring(c.ts[j].start, c.ts[after - 1].end)
     parts = parts.push(Contract { kind: "invariant", expr: e, text: text, span: span(c, j), visible: None })
     more = punct(c, after, "&&")
     j = if more { after + 1 } else { after }
@@ -1846,7 +1858,7 @@ fn invariant_fn(d: StructDecl) -> List[Item] {
   if d.invariants.len() == 0 {
     return Nil
   }
-  let params = d.fields.map(fn(f: Field) -> Param { Param { name: f.name, ty: f.ty, span: f.span, labelled: false } })
+  let params = d.fields.map(fn(f: Field) -> Param { Param { name: f.name, ty: f.ty, span: f.span, labelled: false, given: false } })
   let contracts = d.invariants.map(fn(k: Contract) -> Contract {
     Contract { kind: "requires", expr: k.expr, text: k.text, span: k.span, visible: k.visible }
   })
@@ -1889,7 +1901,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
       break
     }
   }
-  let bare = match parts.at(parts.len() - 1).selection {
+  let bare = match parts[parts.len() - 1].selection {
     SelectAll => true,
     _ => false,
   }
@@ -2110,11 +2122,11 @@ fn has_self(f: FnDecl) -> Bool = match f.params {
 
 // The first line of the doc comment right above the token at `i`.
 fn doc_line(c: Cx, i: Int) -> String {
-  let from = if i > 0 { c.ts.at(i - 1).end } else { 0 }
+  let from = if i > 0 { c.ts[i - 1].end } else { 0 }
   var about: Option[String] = None
   var line = ""
   // Each line but the last, which is what is before the token on its own.
-  for next in c.src.substring(from, c.ts.at(i).start).split("\n") {
+  for next in c.src.substring(from, c.ts[i].start).split("\n") {
     if line.starts_with("///") {
       about = Some(about.unwrap_or(line.substring(3, line.len()).trim()))
     } else {
@@ -2518,7 +2530,7 @@ fn assign_place(c: Cx, i: Int, j: Int, place: PartOf) -> Result[(Expr, Int), Par
   let op = assign_op(c, j)
   let at = span(c, j)
   let (rhs, k) = expr(c, j + 1, false)?
-  let shown = c.src.substring(c.ts.at(i).start, c.ts.at(j - 1).end)
+  let shown = c.src.substring(c.ts[i].start, c.ts[j - 1].end)
   not_assigned_in(c, j + 1, k, place.name, "${shown} ${op}=")?
   let plain = place.steps.all(fn(s: PlaceStep) -> Bool {
     match s {
@@ -2611,12 +2623,12 @@ fn place_end(c: Cx, i: Int) -> Int {
 // At the `[` of `xs[i]`: it touches the end of a value. `xs [i]` is two
 // expressions.
 fn at_index(c: Cx, i: Int) -> Bool {
-  if i == 0 || !punct(c, i, "[") || c.ts.at(i - 1).end != c.ts.at(i).start {
+  if i == 0 || !punct(c, i, "[") || c.ts[i - 1].end != c.ts[i].start {
     return false
   }
-  let t = c.src.substring(c.ts.at(i - 1).start, c.ts.at(i - 1).end).to_bytes()
-  let last = t.at(t.len() - 1)
-  let first = t.at(0)
+  let t = c.src.substring(c.ts[i - 1].start, c.ts[i - 1].end).to_bytes()
+  let last = t[t.len() - 1]
+  let first = t[0]
   let word = (last >= 97 && last <= 122) || (last >= 48 && last <= 57) || last == 95
   let closes = last == 41 || last == 93 || last == 63 || last == 34
   (word || closes) && !(first >= 65 && first <= 90)
@@ -2789,7 +2801,7 @@ fn index_text(text: String) -> Bool {
   let b = text.to_bytes()
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     if !((x >= 48 && x <= 57) || x == 46) {
       return false
     }
@@ -2827,7 +2839,7 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
         lexer.Real(_) => true,
         _ => false,
       }
-      let text = c.src.substring(c.ts.at(j).start, c.ts.at(j).end)
+      let text = c.src.substring(c.ts[j].start, c.ts[j].end)
       if number && index_text(text) {
         j += 1
         for index in text.split(".") {
@@ -3064,7 +3076,7 @@ fn match_params(body: Expr, patterns: List[(String, Pattern)]) -> Result[Expr, P
     let tall = height(body)
     if tall + patterns.len() > max_height() {
       let past = (max_height() - tall).max(0)
-      let (_, pat) = patterns.to_array().at(past)
+      let (_, pat) = patterns.to_array()[past]
       return fail(pat.span, too_tall())
     }
   }
@@ -3290,7 +3302,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     var tallest = 0
     var n = 0
     while n < links.len() {
-      let (s, cond, then) = links.at(n)
+      let (s, cond, then) = links[n]
       tallest = tallest.max(height(cond)).max(block_height(then))
       if tallest + n + 1 > max_height() {
         return fail(s, too_tall())
@@ -3306,7 +3318,7 @@ fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   }
   var n = links.len() - 1
   while n >= 0 {
-    let (s, cond, then) = links.at(n)
+    let (s, cond, then) = links[n]
     els = Some(Expr { kind: EIf(cond, then, els), span: s })
     n -= 1
   }
@@ -3518,25 +3530,25 @@ fn edit_distance(a: String, b: String) -> Int {
   }
   var i = 0
   while i < x.len() {
-    var diag = row.at(0)
-    row = row.set(0, i + 1)
+    var diag = row[0]
+    row[0] = i + 1
     var k = 0
     while k < y.len() {
-      let cost = if x.at(i) == y.at(k) { 0 } else { 1 }
+      let cost = if x[i] == y[k] { 0 } else { 1 }
       var next = diag + cost
-      if row.at(k) + 1 < next {
-        next = row.at(k) + 1
+      if row[k] + 1 < next {
+        next = row[k] + 1
       }
-      if row.at(k + 1) + 1 < next {
-        next = row.at(k + 1) + 1
+      if row[k + 1] + 1 < next {
+        next = row[k + 1] + 1
       }
-      diag = row.at(k + 1)
-      row = row.set(k + 1, next)
+      diag = row[k + 1]
+      row[k + 1] = next
       k += 1
     }
     i += 1
   }
-  row.at(y.len())
+  row[y.len()]
 }
 
 // The index of the parameter named `label`, or -1.
@@ -3598,7 +3610,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
   var next = 0
   var k = 0
   while k < xs.len() {
-    let arg = xs.at(k)
+    let arg = xs[k]
     k += 1
     let label = match label_of(arg) {
       Some(l) => l,
@@ -3606,7 +3618,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
         if next >= ps.len() {
           return fail(at, count)
         }
-        let (name, labelled) = ps.at(next)
+        let (name, labelled) = ps[next]
         if labelled {
           return fail(arg.span, label_required(name, callee, shape))
         }
@@ -3618,7 +3630,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
     if found < 0 {
       return fail(arg.span, "'${callee}' has no parameter `${label}`${unknown_label_hint(params, label, shape)}")
     }
-    let (_, labelled) = ps.at(found)
+    let (_, labelled) = ps[found]
     if !labelled {
       return fail(arg.span, "`${label}` is passed by position: write the argument without `${label}:`, as in `${shape}`")
     }
@@ -3626,7 +3638,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
       return fail(arg.span, "`${label}:` is given twice")
     }
     if found > next {
-      let (want, want_labelled) = ps.at(next)
+      let (want, want_labelled) = ps[next]
       if !want_labelled {
         return fail(arg.span, "`${want}` is missing before `${label}:`: the arguments passed by position come first, as in `${shape}`")
       }
@@ -3634,7 +3646,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
       var later = false
       var r = k
       while r < xs.len() {
-        if label_of(xs.at(r)) == Some(want) {
+        if label_of(xs[r]) == Some(want) {
           later = true
         }
         r += 1
@@ -3647,7 +3659,7 @@ pub fn check_labels(callee: String, params: List[(String, Bool)], args: List[Exp
     next += 1
   }
   if next < ps.len() {
-    let (name, labelled) = ps.at(next)
+    let (name, labelled) = ps[next]
     if labelled {
       return fail(at, label_required(name, callee, shape))
     }
@@ -3716,6 +3728,9 @@ fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   }
   if !has(c.packages.values(), "std/html") {
     return fail(s, "markup is made of `std/html`'s values: add `import \"std/html\"`")
+  }
+  if tag == "ayu:give" {
+    return markup_give(c, i + 1, s)
   }
   if lexer.is_component(tag) {
     return markup_component(c, i + 1, tag, s)
@@ -3844,6 +3859,60 @@ fn markup_component(c: Cx, i: Int, tag: String, s: Span) -> Result[(Expr, Int), 
     }
   }
   Ok((ex(ECall("<${name}", Cons(ex(EList(shown), s), args.to_list())), s), j + 1))
+}
+
+// Whether a value of the type `t` is markup, several, or a function that gives
+// some.
+fn gives_markup(t: TypeExpr) -> Bool = match t {
+  TNamed(n, args, _) => n == "std/html.Html" || args.any(gives_markup),
+  TFn(_, Some(r), _, _) => gives_markup(r),
+  _ => false,
+}
+
+// `<ayu:give lang=\${lang}>...</ayu:give>`, after its tag: as
+// `?give([parts], lang: ...)`, which `selfhost/typeck/tags.ayu` takes away.
+fn markup_give(c: Cx, i: Int, s: Span) -> Result[(Expr, Int), ParseError] {
+  var args: Array[Expr] = Array.new()
+  var j = i
+  while !mark(c, j, "tag_end") {
+    let here = span(c, j)
+    match tok(c, j) {
+      lexer.Mark("self_close") => return fail(here, "<ayu:give> gives to the parts between its tags: <ayu:give lang=\${...}>...</ayu:give>"),
+      lexer.Mark("hole_open") => return fail(here, "<ayu:give> gives each value by a name: <ayu:give lang=\${...}>"),
+      lexer.AttrName(name) => {
+        let twice = args.any(fn(a: Expr) -> Bool {
+          match a.kind {
+            ELabelled(n, _) => n == name,
+            _ => false,
+          }
+        })
+        if twice {
+          return fail(here, "<ayu:give> gives '${name}' twice")
+        }
+        if !punct(c, j + 1, "=") {
+          return fail(here, "${name} takes a value: ${name}=\${...}")
+        }
+        let (value, k) = if mark(c, j + 2, "hole_open") {
+          let (v, end) = expr(c, j + 3, false)?
+          (v, expect_mark(c, end, "hole_close", "'}'")?)
+        } else {
+          primary(c, j + 2, false)?
+        }
+        args = args.push(ex(ELabelled(name, value), here))
+        j = k
+      },
+      _ => return fail(here, "<ayu:give> is not closed"),
+    }
+  }
+  if args.is_empty() {
+    return fail(s, "<ayu:give> gives nothing: name what it gives, <ayu:give lang=\${...}>")
+  }
+  let (parts, k) = markup_parts(c, j + 1)?
+  match tok(c, k) {
+    lexer.TagClose(_) => (),
+    _ => return fail(s, "<ayu:give> is not closed"),
+  }
+  Ok((ex(ECall("?give", Cons(ex(EList(parts.to_list()), s), args.to_list())), s), k + 1))
 }
 
 // An element as one of an element's parts.

@@ -27,7 +27,7 @@ struct Ops {
 
 fn after_number(b: Bytes, from: Int) -> Int {
   var i = from
-  while b.at(i) >= 128 {
+  while b[i] >= 128 {
     i += 1
   }
   i + 1
@@ -38,12 +38,12 @@ fn number_at(b: Bytes, from: Int) -> Int {
   var i = from
   var n = 0
   var shift = 0
-  while b.at(i) >= 128 {
-    n = n.bit_or(b.at(i).bit_and(127).shift_left(shift.bit_and(63)))
+  while b[i] >= 128 {
+    n = n.bit_or(b[i].bit_and(127).shift_left(shift.bit_and(63)))
     shift += 7
     i += 1
   }
-  n.bit_or(b.at(i).shift_left(shift.bit_and(63)))
+  n.bit_or(b[i].shift_left(shift.bit_and(63)))
 }
 
 // How many numbers come after a `br_table`'s first byte, with their count.
@@ -73,7 +73,7 @@ fn after_prefixed(b: Bytes, op: Int, from: Int) -> Int {
 
 // Where the instruction at `i` ends, or -1 for one that is not read here.
 fn after(b: Bytes, i: Int) -> Int {
-  let op = b.at(i)
+  let op = b[i]
   let next = i + 1
   if op >= 32 && op <= 36 || op == 65 || op == 66 || op == 16 || op >= 2 && op <= 4 || op == 12 || op == 13 || op == 63 || op == 64 || op == 8 {
     after_number(b, next)
@@ -83,7 +83,7 @@ fn after(b: Bytes, i: Int) -> Int {
     next
   } else if op == 14 {
     after_table(b, next)
-  } else if op == 31 && b.at(next) == 64 && b.at(next + 1) == 1 && b.at(next + 2) == 0 {
+  } else if op == 31 && b[next] == 64 && b[next + 1] == 1 && b[next + 2] == 0 {
     // A `try_table` with one `catch`.
     after_number(b, after_number(b, next + 3))
   } else if op == 67 {
@@ -115,7 +115,7 @@ fn read_ops(b: Bytes) -> Option[Ops] {
   var dead = -1
   var i = 0
   while i < b.len() {
-    let op = b.at(i)
+    let op = b[i]
     let next = after(b, i)
     if next < 0 || op == 31 {
       return None
@@ -127,7 +127,7 @@ fn read_ops(b: Bytes) -> Option[Ops] {
     } else if dead < 0 || dead == 0 && (op == 11 || op == 5) {
       ops = ops.push(op)
       args = args.push(if op == 65 || op == 66 {
-        if b.at(i + 1) == 0 { 0 } else { 1 }
+        if b[i + 1] == 0 { 0 } else { 1 }
       } else if has_number(op) {
         number_at(b, i + 1)
       } else {
@@ -173,58 +173,58 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
   var starts = Array.filled(len + 1, false)
   var open: List[Int] = Nil
   for i in 0..len {
-    let op = ops.op.at(i)
+    let op = ops.op[i]
     if opens(op) {
       open = Cons(i, open)
     } else if op == 5 && !open.is_empty() {
-      elses = elses.set(head(open), i)
+      elses[head(open)] = i
     } else if op == 11 {
-      starts = starts.set(i, true)
+      starts[i] = true
       if !open.is_empty() {
-        ends = ends.set(head(open), i)
+        ends[head(open)] = i
         open = rest(open)
       }
     }
     if op == 3 || op == 4 || op == 5 || op == 13 || leaves(op) {
-      starts = starts.set(i + 1, true)
+      starts[i + 1] = true
     }
   }
   var first: Array[Int] = []
   var block = Array.filled(len + 1, 0)
   for i in 0..len {
-    if i == 0 || starts.at(i) {
+    if i == 0 || starts[i] {
       first = first.push(i)
     }
-    block = block.set(i, first.len() - 1)
+    block[i] = first.len() - 1
   }
   var next: Array[Int] = []
   var after = [0]
   open = Nil
   for i in 0..len {
-    let op = ops.op.at(i)
+    let op = ops.op[i]
     let inside = open
     if opens(op) {
       open = Cons(i, open)
     } else if op == 11 {
       open = rest(open)
     }
-    if i + 1 == len || starts.at(i + 1) {
+    if i + 1 == len || starts[i + 1] {
       if i + 1 < len && op != 5 && !leaves(op) {
-        next = next.push(block.at(i + 1))
+        next = next.push(block[i + 1])
       }
       if op == 4 {
-        next = next.push(block.at(if elses.at(i) >= 0 { elses.at(i) + 1 } else { ends.at(i) }))
+        next = next.push(block[if elses[i] >= 0 { elses[i] + 1 } else { ends[i] }])
       } else if op == 5 || op == 12 || op == 13 {
-        let to = target(ops, ends, inside, if op == 5 { 0 } else { ops.arg.at(i) })
+        let to = target(ops, ends, inside, if op == 5 { 0 } else { ops.arg[i] })
         if to >= 0 {
-          next = next.push(block.at(to))
+          next = next.push(block[to])
         }
       } else if op == 14 {
-        var at = after_number(b, ops.from.at(i) + 1)
-        for _k in 0..number_at(b, ops.from.at(i) + 1) + 1 {
+        var at = after_number(b, ops.from[i] + 1)
+        for _k in 0..number_at(b, ops.from[i] + 1) + 1 {
           let to = target(ops, ends, inside, number_at(b, at))
           if to >= 0 {
-            next = next.push(block.at(to))
+            next = next.push(block[to])
           }
           at = after_number(b, at)
         }
@@ -238,32 +238,32 @@ fn blocks_of(b: Bytes, ops: Ops) -> Blocks {
 // The instruction that a branch to what is open `depth` out goes to: after
 // the start of a loop, the end of anything else, and -1 from the function.
 fn target(ops: Ops, ends: Array[Int], open: List[Int], depth: Int) -> Int = match open {
-  Cons(s, more) => if depth > 0 { target(ops, ends, more, depth - 1) } else if ops.op.at(s) == 3 { s + 1 } else { ends.at(s) },
+  Cons(s, more) => if depth > 0 { target(ops, ends, more, depth - 1) } else if ops.op[s] == 3 { s + 1 } else { ends[s] },
   Nil => -1,
 }
 
 // -------------------------------------------------------------------- sets
 
 // Whether `x` is in the row of `sets` that starts at `row`.
-fn has(sets: Array[Int], row: Int, x: Int) -> Bool = sets.at(row + x.shift_right(6)).shift_right_unsigned(x.bit_and(63)).bit_and(1) == 1
+fn has(sets: Array[Int], row: Int, x: Int) -> Bool = sets[row + x.shift_right(6)].shift_right_unsigned(x.bit_and(63)).bit_and(1) == 1
 
 fn added_to(sets: Array[Int], row: Int, x: Int) -> Array[Int] {
   let w = row + x.shift_right(6)
-  sets.set(w, sets.at(w).bit_or(1.shift_left(x.bit_and(63))))
+  sets.set(w, sets[w].bit_or(1.shift_left(x.bit_and(63))))
 }
 
 fn taken_from(sets: Array[Int], row: Int, x: Int) -> Array[Int] {
   let w = row + x.shift_right(6)
-  sets.set(w, sets.at(w).bit_and(1.shift_left(x.bit_and(63)).bit_not()))
+  sets.set(w, sets[w].bit_and(1.shift_left(x.bit_and(63)).bit_not()))
 }
 
 // ------------------------------------------------------------ empty locals
 
 // The local that the block `k` ends with an `if` on, with no `else`, or -1.
 fn tested(ops: Ops, b: Blocks, params: Int, k: Int) -> Int {
-  let i = b.first.at(k + 1) - 1
-  if i > b.first.at(k) && ops.op.at(i) == 4 && ops.arg.at(i) == 64 && b.elses.at(i) < 0 && ops.op.at(i - 1) == 32 {
-    ops.arg.at(i - 1) - params
+  let i = b.first[k + 1] - 1
+  if i > b.first[k] && ops.op[i] == 4 && ops.arg[i] == 64 && b.elses[i] < 0 && ops.op[i - 1] == 32 {
+    ops.arg[i - 1] - params
   } else {
     -1
   }
@@ -285,12 +285,12 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
   var written = Array.filled(blocks * words, 0)
   for k in 0..blocks {
     let row = k * words
-    for i in b.first.at(k)..b.first.at(k + 1) {
-      let x = ops.arg.at(i) - params
-      if (ops.op.at(i) == 33 || ops.op.at(i) == 34) && x >= 0 {
+    for i in b.first[k]..b.first[k + 1] {
+      let x = ops.arg[i] - params
+      if (ops.op[i] == 33 || ops.op[i] == 34) && x >= 0 {
         // (What comes before a write is the only way to it.)
-        let was = if i > b.first.at(k) { ops.op.at(i - 1) } else { 0 }
-        let y = if i > 0 { ops.arg.at(i - 1) } else { 0 }
+        let was = if i > b.first[k] { ops.op[i - 1] } else { 0 }
+        let y = if i > 0 { ops.arg[i - 1] } else { 0 }
         if (was == 65 || was == 66) && y == 0 || was == 32 && y >= params && has(zeroed, row, y - params) {
           zeroed = added_to(zeroed, row, x)
           written = taken_from(written, row, x)
@@ -310,12 +310,12 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
     for k in 0..blocks {
       for w in 0..words {
         let at = k * words + w
-        let left = zero.at(at).bit_and(written.at(at).bit_not()).bit_or(zeroed.at(at))
-        for j in b.after.at(k)..b.after.at(k + 1) {
-          let s = b.next.at(j)
-          let was = zero.at(s * words + w)
+        let left = zero[at].bit_and(written[at].bit_not()).bit_or(zeroed[at])
+        for j in b.after[k]..b.after[k + 1] {
+          let s = b.next[j]
+          let was = zero[s * words + w]
           if was.bit_and(left) != was {
-            zero = zero.set(s * words + w, was.bit_and(left))
+            zero[s * words + w] = was.bit_and(left)
             changed = true
           }
         }
@@ -326,15 +326,15 @@ fn without_empty(ops: Ops, b: Blocks, params: Int, words: Int) -> Option[Ops] {
   var any = false
   var past = 0
   for k in 0..blocks {
-    let i = b.first.at(k + 1) - 1
+    let i = b.first[k + 1] - 1
     let x = tested(ops, b, params, k)
     if i > past && x >= 0 {
       let row = k * words
       if has(zeroed, row, x) || has(zero, row, x) && !has(written, row, x) {
-        past = b.ends.at(i)
+        past = b.ends[i]
         any = true
         for j in i - 1..past + 1 {
-          out = out.set(j, true)
+          out[j] = true
         }
       }
     }
@@ -346,8 +346,8 @@ fn kept(ops: Ops, out: Array[Bool]) -> Ops {
   let some = fn(xs: Array[Int]) -> Array[Int] {
     var now: Array[Int] = []
     for i in 0..xs.len() {
-      if !out.at(i) {
-        now = now.push(xs.at(i))
+      if !out[i] {
+        now = now.push(xs[i])
       }
     }
     now
@@ -364,9 +364,9 @@ fn live_at(ops: Ops, b: Blocks, params: Int, words: Int) -> Array[Int] {
   var writes = Array.filled(blocks * words, 0)
   for k in 0..blocks {
     let row = k * words
-    for i in b.first.at(k)..b.first.at(k + 1) {
-      let op = ops.op.at(i)
-      let x = ops.arg.at(i) - params
+    for i in b.first[k]..b.first[k + 1] {
+      let op = ops.op[i]
+      let x = ops.arg[i] - params
       if op >= 32 && op <= 34 && x >= 0 {
         if op != 32 {
           writes = added_to(writes, row, x)
@@ -386,12 +386,12 @@ fn live_at(ops: Ops, b: Blocks, params: Int, words: Int) -> Array[Int] {
       for w in 0..words {
         let at = k * words + w
         var later = 0
-        for j in b.after.at(k)..b.after.at(k + 1) {
-          later = later.bit_or(live.at(b.next.at(j) * words + w))
+        for j in b.after[k]..b.after[k + 1] {
+          later = later.bit_or(live[b.next[j] * words + w])
         }
-        let here = live.at(at).bit_or(later.bit_and(writes.at(at).bit_not()))
-        if here != live.at(at) {
-          live = live.set(at, here)
+        let here = live[at].bit_or(later.bit_and(writes[at].bit_not()))
+        if here != live[at] {
+          live[at] = here
           changed = true
         }
       }
@@ -424,50 +424,50 @@ fn locals_of(ops: Ops, b: Blocks, params: Int, n: Int, words: Int) -> Locals {
   for k in 0..b.after.len() - 1 {
     for w in 0..words {
       var later = 0
-      for j in b.after.at(k)..b.after.at(k + 1) {
-        later = later.bit_or(live.at(b.next.at(j) * words + w))
+      for j in b.after[k]..b.after[k + 1] {
+        later = later.bit_or(live[b.next[j] * words + w])
       }
-      now = now.set(w, later)
+      now[w] = later
     }
-    let first = b.first.at(k)
-    var i = b.first.at(k + 1) - 1
+    let first = b.first[k]
+    var i = b.first[k + 1] - 1
     while i >= first {
-      let op = ops.op.at(i)
-      let x = ops.arg.at(i) - params
+      let op = ops.op[i]
+      let x = ops.arg[i] - params
       if op < 32 || op > 34 || x < 0 {
         i -= 1
         continue
       }
       let read = has(now, 0, x)
-      let was = if i > first { ops.op.at(i - 1) } else { 0 }
-      if op == 32 && !read && was == 33 && ops.arg.at(i - 1) == ops.arg.at(i) || op == 33 && !read && is_simple(was) {
+      let was = if i > first { ops.op[i - 1] } else { 0 }
+      if op == 32 && !read && was == 33 && ops.arg[i - 1] == ops.arg[i] || op == 33 && !read && is_simple(was) {
         // A write read back at once and never again, or never read.
         out = out.set(i, true).set(i - 1, true)
         i -= 2
         continue
       }
       if op == 34 && !read {
-        out = out.set(i, true)
+        out[i] = true
         i -= 1
         continue
       }
-      used = used.set(x, used.at(x) + 1)
+      used[x] += 1
       if op == 32 {
         now = added_to(now, 0, x)
       } else {
         now = taken_from(now, 0, x)
         // (A copy and what it copies hold the same value.)
-        let y = if was == 32 || was == 34 { ops.arg.at(i - 1) - params } else { -1 }
+        let y = if was == 32 || was == 34 { ops.arg[i - 1] - params } else { -1 }
         let row = x * words
         let together = y >= 0 && y != x && !has(apart, row, y)
         for w in 0..words {
-          apart = apart.set(row + w, apart.at(row + w).bit_or(now.at(w)))
+          apart[row + w] = apart[row + w].bit_or(now[w])
         }
         if together {
           apart = taken_from(apart, row, y)
         }
         if y >= 0 && y != x {
-          copies = copies.set(x, Cons(y, copies.at(x))).set(y, Cons(x, copies.at(y)))
+          copies = copies.set(x, Cons(y, copies[x])).set(y, Cons(x, copies[y]))
         }
       }
       i -= 1
@@ -490,11 +490,11 @@ struct Shared {
 }
 
 fn fits(s: Shared, l: Locals, x: Int, t: Int, c: Int, words: Int) -> Bool {
-  if s.types.at(c) != t || has(s.apart, c * words, x) {
+  if s.types[c] != t || has(s.apart, c * words, x) {
     return false
   }
   for w in 0..words {
-    if s.members.at(c * words + w).bit_and(l.apart.at(x * words + w)) != 0 {
+    if s.members[c * words + w].bit_and(l.apart[x * words + w]) != 0 {
       return false
     }
   }
@@ -504,8 +504,8 @@ fn fits(s: Shared, l: Locals, x: Int, t: Int, c: Int, words: Int) -> Bool {
 // The shared local for `x`: if it can, that of what it copies or of a copy of
 // it, so that the copy is no longer there; else the first that fits.
 fn place_for(s: Shared, l: Locals, x: Int, t: Int, words: Int) -> Int {
-  for y in l.copies.at(x) {
-    let c = s.of.at(y)
+  for y in l.copies[x] {
+    let c = s.of[y]
     if c >= 0 && fits(s, l, x, t, c, words) {
       return c
     }
@@ -522,21 +522,21 @@ fn place_for(s: Shared, l: Locals, x: Int, t: Int, words: Int) -> Int {
 fn shared(ops: Ops, l: Locals, types: Array[Int], params: Int, words: Int) -> Shared {
   var s = Shared { types: [], used: [], members: [], apart: [], of: Array.filled(types.len(), -1) }
   for i in 0..ops.op.len() {
-    let op = ops.op.at(i)
-    let x = ops.arg.at(i) - params
-    if op >= 32 && op <= 34 && x >= 0 && !l.out.at(i) && s.of.at(x) < 0 {
-      let t = types.at(x)
+    let op = ops.op[i]
+    let x = ops.arg[i] - params
+    if op >= 32 && op <= 34 && x >= 0 && !l.out[i] && s.of[x] < 0 {
+      let t = types[x]
       let c = place_for(s, l, x, t, words)
       let Shared { types: ts, used, members, apart, of } = s
       let fresh = c == ts.len()
       var mine = if fresh { members.concat(Array.filled(words, 0)) } else { members }
       var others = if fresh { apart.concat(Array.filled(words, 0)) } else { apart }
       for w in 0..words {
-        others = others.set(c * words + w, others.at(c * words + w).bit_or(l.apart.at(x * words + w)))
+        others[c * words + w] = others[c * words + w].bit_or(l.apart[x * words + w])
       }
       mine = added_to(mine, c * words, x)
       let uses = if fresh { used.push(0) } else { used }
-      s = Shared { types: if fresh { ts.push(t) } else { ts }, used: uses.set(c, uses.at(c) + l.used.at(x)), members: mine, apart: others, of: of.set(x, c) }
+      s = Shared { types: if fresh { ts.push(t) } else { ts }, used: uses.set(c, uses[c] + l.used[x]), members: mine, apart: others, of: of.set(x, c) }
     }
   }
   s
@@ -547,7 +547,7 @@ fn shared(ops: Ops, l: Locals, types: Array[Int], params: Int, words: Int) -> Sh
 fn ordered(s: Shared, params: Int) -> Array[Int] {
   let few = params + s.types.len() <= 128
   (0..s.types.len()).to_list().to_array().sort_by(fn(a: Int, b: Int) -> Int {
-    if few && s.types.at(a) != s.types.at(b) { s.types.at(b) - s.types.at(a) } else { s.used.at(b) - s.used.at(a) }
+    if few && s.types[a] != s.types[b] { s.types[b] - s.types[a] } else { s.used[b] - s.used[a] }
   })
 }
 
@@ -583,7 +583,7 @@ struct Written {
   like: Array[Int]
 }
 
-fn last_of(w: Written, back: Int) -> Int = if w.op.len() >= back { w.op.at(w.op.len() - back) } else { -1 }
+fn last_of(w: Written, back: Int) -> Int = if w.op.len() >= back { w.op[w.op.len() - back] } else { -1 }
 
 fn added(w: Written, op: Int, arg: Int, like: Int) -> Written = Written { op: w.op.push(op), arg: w.arg.push(arg), like: w.like.push(like) }
 
@@ -594,7 +594,7 @@ fn dropped(w: Written) -> Written = Written { op: w.op.pop(), arg: w.arg.pop(), 
 // is an `end`, an `else` or a `loop`.)
 fn put_op(w: Written, op: Int, arg: Int, like: Int) -> Written {
   let was = last_of(w, 1)
-  let number = if was >= 0 { w.arg.at(w.arg.len() - 1) } else { 0 }
+  let number = if was >= 0 { w.arg[w.arg.len() - 1] } else { 0 }
   if op >= 32 && op <= 34 && was >= 32 && was <= 34 && number == arg {
     if was == 32 && op == 33 {
       // A copy of a local to itself.
@@ -648,13 +648,13 @@ pub fn coalesced(code: Code, params: Int, types: Array[Int]) -> (Code, Array[Int
       let numbers = order.enumerate().fold(Array.filled(order.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, params + x.0) })
       var w = Written { op: [], arg: [], like: [] }
       for i in 0..ops.op.len() {
-        if !l.out.at(i) {
-          let op = ops.op.at(i)
-          let arg = ops.arg.at(i)
-          w = put_op(w, op, if op >= 32 && op <= 34 && arg >= params { numbers.at(s.of.at(arg - params)) } else { arg }, i)
+        if !l.out[i] {
+          let op = ops.op[i]
+          let arg = ops.arg[i]
+          w = put_op(w, op, if op >= 32 && op <= 34 && arg >= params { numbers[s.of[arg - params]] } else { arg }, i)
         }
       }
-      (Code { code: bytes_of(b, ops, w) }, order.map(fn(c: Int) -> Int { s.types.at(c) }))
+      (Code { code: bytes_of(b, ops, w) }, order.map(fn(c: Int) -> Int { s.types[c] }))
     },
     _ => (code, types),
   }
@@ -663,15 +663,15 @@ pub fn coalesced(code: Code, params: Int, types: Array[Int]) -> (Code, Array[Int
 fn bytes_of(b: Bytes, ops: Ops, w: Written) -> Bytes {
   var out = Bytes.with_capacity(b.len())
   for i in 0..w.op.len() {
-    let op = w.op.at(i)
+    let op = w.op[i]
     if op >= 32 && op <= 34 {
-      out = unsigned(out.push(op), w.arg.at(i))
+      out = unsigned(out.push(op), w.arg[i])
     } else if op >= 69 && op <= 196 {
       out = out.push(op)
     } else {
-      let like = w.like.at(i)
-      for j in ops.from.at(like)..ops.to.at(like) {
-        out = out.push(b.at(j))
+      let like = w.like[i]
+      for j in ops.from[like]..ops.to[like] {
+        out = out.push(b[j])
       }
     }
   }

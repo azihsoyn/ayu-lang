@@ -113,9 +113,9 @@ fn derivation_of(it: parser.Item) -> Option[Int] = match it {
   _ => None,
 }
 
-fn is_derived(r: Resolver, k: Int) -> Bool = derivation_of(r.items.at(k)) != None
+fn is_derived(r: Resolver, k: Int) -> Bool = derivation_of(r.items[k]) != None
 
-fn struct_at(r: Resolver, k: Int) -> parser.StructDecl = match r.items.at(k) {
+fn struct_at(r: Resolver, k: Int) -> parser.StructDecl = match r.items[k] {
   parser.StructItem(s) => s,
   _ => parser.StructDecl { name: "", public: false, package: "", generics: Nil, effect_params: Nil, derives: Nil, fields: Nil, invariants: Nil, attrs: Nil, derivation: None, span: no_span() },
 }
@@ -224,11 +224,11 @@ fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadEr
   }).to_array()
   var index = 0
   for part in d.parts {
-    for c in copy(now, index, part, froms.at(index), target)? {
+    for c in copy(now, index, part, froms[index], target)? {
       match taken.get(c.field.name) {
         Some(o) => {
-          let first = origins.at(o)
-          return derive_fail(c.at, "'${target.own}' would have two fields named '${c.field.name}': '${source_names.at(first.part)}.${first.field}' and '${source_names.at(index)}.${c.origin.field}'; rename one with `pick(${c.origin.field} as ...)`")
+          let first = origins[o]
+          return derive_fail(c.at, "'${target.own}' would have two fields named '${c.field.name}': '${source_names[first.part]}.${first.field}' and '${source_names[index]}.${c.origin.field}'; rename one with `pick(${c.origin.field} as ...)`")
         },
         None => {},
       }
@@ -318,14 +318,14 @@ fn tables_of(r: Resolver, froms: Array[Int], origins: List[Origin]) -> Option[Ta
   }
   var out: Array[(Int, String)] = Array.new()
   for o in origins {
-    let from = froms.at(o.part)
+    let from = froms[o.part]
     let source = struct_at(r, from)
     if is_table(source) {
-      out = out.push((starts.at(o.part), o.field))
+      out = out.push((starts[o.part], o.field))
     } else {
       let of = r.tables.get(from).map(fn(t: Tables) -> List[(Int, String)] { t.from }).unwrap_or(Nil)
       match source.fields.zip(of).find(fn(p: (parser.Field, (Int, String))) -> Bool { p.0.name == o.field }) {
-        Some((_, (part, name))) => out = out.push((starts.at(o.part) + part, name)),
+        Some((_, (part, name))) => out = out.push((starts[o.part] + part, name)),
         None => return None,
       }
     }
@@ -367,7 +367,7 @@ fn source_of(r: Resolver, source: String, at: parser.Span, target: Target) -> Re
       return derive_fail(at, "'${source}' is not a struct of this program or of a package it imports, so '${target.own}' cannot be derived from it${why}")
     },
   }
-  match r.items.at(from) {
+  match r.items[from] {
     parser.StructItem(_) => Ok(from),
     _ => derive_fail(at, "'${source}' is an enum: a struct is derived only from a struct"),
   }
@@ -612,7 +612,7 @@ fn narrowing(s: parser.StructDecl, sources: List[parser.TypeExpr], origins: List
 fn with_sources(f: parser.FnDecl, sources: List[parser.TypeExpr]) -> parser.FnDecl {
   let params = f.params.zip(sources).map(fn(x: (parser.Param, parser.TypeExpr)) -> parser.Param {
     let (p, source) = x
-    parser.Param { name: p.name, ty: source, span: p.span, labelled: p.labelled }
+    parser.Param { name: p.name, ty: source, span: p.span, labelled: p.labelled, given: p.given }
   })
   parser.FnDecl {
     name: f.name,

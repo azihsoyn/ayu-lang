@@ -75,7 +75,7 @@ fn closure_signature(ws: Map[Int, ir.Word], t: typeck.Ty) -> String {
 // The lines of `ayu:sites` for an expression that can stop the program: one,
 // or two for a division that can do so in two ways.
 fn site_of(w: ir.Program, ranges: range.Ranges, i: Int, e: ir.Expr) -> Option[String] {
-  let line = fn(kind: String, text: String) -> Option[String] { Some("${kind}\t${name_of(w, w.funcs.at(i))}\t${e.span.line}\t${e.span.col}\t${text}\n") }
+  let line = fn(kind: String, text: String) -> Option[String] { Some("${kind}\t${name_of(w, w.funcs[i])}\t${e.span.line}\t${e.span.col}\t${text}\n") }
   // (As if it were a function that requires it.)
   let asks = fn(name: String, text: String) -> Option[String] { Some("requires\t${name}\t${e.span.line}\t${e.span.col}\t${text}\n") }
   let may = !range.cannot_fail(ranges, i, e)
@@ -101,7 +101,7 @@ fn site_of(w: ir.Program, ranges: range.Ranges, i: Int, e: ir.Expr) -> Option[St
     ir.EBinary(op, l, _) if l.ty == typeck.TyInt && may && ["+", "-", "*"].contains(op) => line("overflow", op),
     ir.EUnary("-", _) if e.ty == typeck.TyInt && may => line("overflow", "-"),
     ir.EOp(op, _, _) if op.starts_with("NumShift") && may => line("shift", shift_name(op)),
-    ir.EOp(op, _, Cons(on, _)) if !in_prelude(w, w.funcs.at(i)) => {
+    ir.EOp(op, _, Cons(on, _)) if !in_prelude(w, w.funcs[i]) => {
       let bytes = on.ty == typeck.TyAdt(7, Nil)
       // (A byte is checked where the index is proved too.)
       match typeck.index_check(op, on.ty) {
@@ -158,7 +158,7 @@ fn name_of(p: ir.Program, f: ir.Fn) -> String = match declared(p, f) {
 }
 
 fn declared(p: ir.Program, f: ir.Fn) -> Option[parser.FnDecl] = match before(before(f.name, "["), "#").to_int() {
-  Some(n) if n < p.globals.sigs.len() => Some(p.globals.sigs.at(n).decl),
+  Some(n) if n < p.globals.sigs.len() => Some(p.globals.sigs[n].decl),
   _ => None,
 }
 
@@ -172,12 +172,12 @@ fn local_types(ws: Map[Int, ir.Word], f: ir.Fn) -> Array[Int] = f.locals.window(
 fn frames(w: Whole, f: ir.Fn, i: Int, bodies: List[(Int, Int)], first: Int) -> Frames {
   let within = Cons(i, Nil)
   let calls = ir.roots(f).fold(Frames { at: Map.new(), types: [] }, fn(now: Frames, e: ir.Expr) -> Frames { frames_of(w.drops.words, w.p, w.inline, e, within, first, now) })
-  bodies.fold(calls, fn(now: Frames, x: (Int, Int)) -> Frames { if w.small.at(x.1) { frame_added(w.drops.words, w.p, w.inline, x.1, within, first, now) } else { now } })
+  bodies.fold(calls, fn(now: Frames, x: (Int, Int)) -> Frames { if w.small[x.1] { frame_added(w.drops.words, w.p, w.inline, x.1, within, first, now) } else { now } })
 }
 
 // With the types of the locals that the bodies written in it add.
 fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
-  let f = w.p.funcs.at(i)
+  let f = w.p.funcs[i]
   // A parameter that takes no place has no local.
   var next = 0
   var locals: Array[Int] = []
@@ -196,7 +196,7 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
   let borrowed = if f.borrowed.is_empty() { f.locals.map(fn(_t: typeck.Ty) -> Bool { false }) } else { f.borrowed }
   let inside = frames(w, f, i, bodies, next + scratch_types().len())
   let owners = perceus.owners(w.drops.words, f)
-  let cx = Cx { w: w, f: i, ranges: w.ranges, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs.at(i), land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies, forward: None }
+  let cx = Cx { w: w, f: i, ranges: w.ranges, locals: locals, tys: f.locals, owners: owners, borrowed: borrowed, kept: kept, shells: shells_in(f, owners), scratch: next, reuse: None, depth: 0, out: 0, again: 0, within: Cons(i, Nil), frames: inside.at, back: None, ret: w.pairs[i], land: None, loops: no_loops(), school_list: own_school(w, f, next), bodies: bodies, forward: None }
   (with_owners(cx, holding(cx, f)), inside.types)
 }
 
@@ -204,12 +204,12 @@ fn context(w: Whole, i: Int, bodies: List[(Int, Int)]) -> (Cx, Array[Int]) {
 // parameters are. Where it has promises, its body is a function of its
 // own, at `inner`, whose result they look at.
 fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> Array[wasm.Function] {
-  let f = w.p.funcs.at(i)
+  let f = w.p.funcs[i]
   let (cx, frames) = context(w, i, bodies)
   // `map` over Floats with a closure of arithmetic, which has a loop of its
   // own (`vectors.ayu`), with locals after the function's.
   let vector = match bodies {
-    Cons((_, c), Nil) if w.traced.is_none() => vector_map(w.p, f, w.p.funcs.at(c)).map(fn(of: typeck.Ty) -> (ir.Fn, typeck.Ty) { (w.p.funcs.at(c), of) }),
+    Cons((_, c), Nil) if w.traced.is_none() => vector_map(w.p, f, w.p.funcs[c]).map(fn(of: typeck.Ty) -> (ir.Fn, typeck.Ty) { (w.p.funcs[c], of) }),
     _ => None,
   }
   let first = cx.scratch + scratch_types().len() + frames.len()
@@ -223,7 +223,7 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
   }
   let held = fn(now: wasm.Code, e: ir.Expr) -> wasm.Code { fail_if(cx, expr(cx, now, e).i32_eqz(), e) }
   let start = f.needs.fold(way_in(cx, wasm.no_code()), held)
-  let t = type_of(w.drops.words, w.p.globals, f, w.pairs.at(i))
+  let t = type_of(w.drops.words, w.p.globals, f, w.pairs[i])
   let made = fn(name: String, code: wasm.Code) -> wasm.Function {
     wasm.Function { of: w.types.get_or(signature(t.params, t.results), 0), locals: local_types(w.drops.words, f).concat(more), code: code, name: name }
   }
@@ -253,7 +253,7 @@ fn compiled(w: Whole, i: Int, bodies: List[(Int, Int)], inner: Option[Int]) -> A
     (Some(target), Some(result)) => {
       let passed = f.locals.take(f.params).enumerate().filter(fn(x: (Int, typeck.Ty)) -> Bool { has_value(x.1) }).fold(start, fn(now: wasm.Code, x: (Int, typeck.Ty)) -> wasm.Code {
         let value = fetch(cx, now, x.0)
-        if cx.owners.at(x.0) { dup(cx, value, x.1) } else { value }
+        if cx.owners[x.0] { dup(cx, value, x.1) } else { value }
       })
       let called = passed.call(target)
       let checked = f.promises.fold(if has_value(f.ret) { put(cx, called, result) } else { called }, held)
@@ -291,7 +291,7 @@ fn benchmark(p: ir.Program, f: ir.Fn) -> Bool = declared(p, f).map(is_bench).unw
 
 fn is_test(p: ir.Program, f: ir.Fn) -> Bool = match before(before(f.name, "["), "#").to_int() {
   Some(n) if n < p.globals.sigs.len() => {
-    let decl = p.globals.sigs.at(n).decl
+    let decl = p.globals.sigs[n].decl
     decl.test_name.is_some() || typeck.is_case(decl.name)
   },
   _ => false,
@@ -331,14 +331,14 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let ranges = range.analyze(p)
   let reached = ir.reachable(p)
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
-  let fs = live.map(fn(i: Int) -> ir.Fn { p.funcs.at(i) })
+  let fs = live.map(fn(i: Int) -> ir.Fn { p.funcs[i] })
   let rare = telling(fs)
   match rare.to_list().filter(fn(e: ir.Expr) -> Bool { missing_in(e).is_some() }).get(0).and_then(missing_in) {
     Some(what) => return Err("no code for ${what} yet"),
     None => {},
   }
   // The table: the bodies of the closures, then what drops their values.
-  let bodies = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).closure })
+  let bodies = live.filter(fn(i: Int) -> Bool { p.funcs[i].closure })
   let slots = bodies.enumerate().fold(Array.filled(p.funcs.len(), 0), fn(now: Array[Int], x: (Int, Int)) -> Array[Int] { now.set(x.1, x.0) })
   // The functions that run as tasks, whose threads call them.
   // (The readiness check runs beside `main`, in the memory of the program.)
@@ -378,8 +378,8 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   var types = Types { all: [], numbers: Map.new() }
   var made: List[typeck.Ty] = Nil
   for i in live {
-    let f = p.funcs.at(i)
-    types = type_added(types, type_of(words, p.globals, f, pairs.at(i)))
+    let f = p.funcs[i]
+    types = type_added(types, type_of(words, p.globals, f, pairs[i]))
     match extern_key(p, f) {
       Some(key) => {
         host = host.insert(key, type_of(words, p.globals, f, false))
@@ -456,13 +456,13 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   var texts: Array[String] = [trapped]
   var sites: Array[Array[Int]] = []
   for (i, f) in p.funcs.enumerate() {
-    var mine = if reached.at(i) { Array.filled(f.size, 0) } else { [] }
-    if reached.at(i) {
+    var mine = if reached[i] { Array.filled(f.size, 0) } else { [] }
+    if reached[i] {
       for e in ir.roots(f) {
         for x in ir.each(e, Nil, fn(all: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { Cons(x, all) }) {
           match site_of(p, ranges, i, x) {
             Some(found) => {
-              mine = mine.set(x.id, lines.len() + 1)
+              mine[x.id] = lines.len() + 1
               for line in found.lines() {
                 lines = lines.push("${line}\n")
                 texts = texts.push(failure_text("${line}\n"))
@@ -473,11 +473,11 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
         }
       }
     }
-    if reached.at(i) {
+    if reached[i] {
       for (at, line) in conditions_of(p, f) {
         lines = lines.push(line)
         texts = texts.push(failure_text(line))
-        mine = mine.set(at, lines.len())
+        mine[at] = lines.len()
       }
     }
     sites = sites.push(mine)
@@ -526,7 +526,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let kind = fn(f: wasm.FuncType) -> Int { numbered.get_or(signature(f.params, f.results), 0) }
   let logs = p.funcs.map(fn(f: ir.Fn) -> Option[Int] { if asks { declared_level(p, f) } else { None } })
   // (What says `Log` sets the level where it is called.)
-  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { !traces && logs.at(x.0).is_none() && extern_key(p, x.1).is_none() && inlinable(x.1, x.0, pairs.at(x.0)) })
+  let inline = p.funcs.enumerate().map(fn(x: (Int, ir.Fn)) -> Bool { !traces && logs[x.0].is_none() && extern_key(p, x.1).is_none() && inlinable(x.1, x.0, pairs[x.0]) })
   let first_captured = first_drop + order.len() + marks.len() + (if crew { 1 } else { 0 })
   let first_inside = first_captured + bodies.len()
   let w = Whole {
@@ -562,7 +562,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   var functions: Array[wasm.Function] = []
   var inside: Array[wasm.Function] = []
   for i in live {
-    let inner = if p.funcs.at(i).promises.is_empty() { None } else { Some(first_inside + inside.len()) }
+    let inner = if p.funcs[i].promises.is_empty() { None } else { Some(first_inside + inside.len()) }
     for (k, f) in compiled(w, i, Nil, inner).enumerate() {
       if k == 0 {
         functions = functions.push(f)
@@ -587,9 +587,9 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     functions = functions.push(wasm.Function { of: drops.pointer_type, locals: locals, code: code, name: "ayu.drop[Task]" })
   }
   for g in bodies {
-    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${span_name(p, p.funcs.at(g))}.drop" })
+    functions = functions.push(wasm.Function { of: drops.pointer_type, locals: [], code: captured_drop(drops, captured.get_or(g, Nil)), name: "${span_name(p, p.funcs[g])}.drop" })
   }
-  let again = w.known.order.map(fn(a: Again) -> wasm.Function { compiled(w, a.f, a.bodies, None).at(0) })
+  let again = w.known.order.map(fn(a: Again) -> wasm.Function { compiled(w, a.f, a.bodies, None)[0] })
   let starts = if targets.is_empty() {
     []
   } else {
@@ -602,7 +602,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
   let heap = heap_after(data.len(), p.globals.mocks.len())
   let i32_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i32(), changes: true, start: wasm.no_code().i32_const(n) } }
   let i64_global = fn(n: Int) -> wasm.Global { wasm.Global { ty: wasm.type_i64(), changes: true, start: wasm.no_code().i64_const(n) } }
-  let roots = live.filter(fn(i: Int) -> Bool { p.funcs.at(i).root }).fold([], fn(all: Array[(String, wasm.Exported)], i: Int) -> Array[(String, wasm.Exported)] { all.concat(exports_of(p, p.funcs.at(i), at.at(i)).to_array()) })
+  let roots = live.filter(fn(i: Int) -> Bool { p.funcs[i].root }).fold([], fn(all: Array[(String, wasm.Exported)], i: Int) -> Array[(String, wasm.Exported)] { all.concat(exports_of(p, p.funcs[i], at[i]).to_array()) })
   // The host drops what the readiness check gave once it has read it.
   let check = checks.map(fn(f: ir.Fn) -> (String, wasm.Exported) { ("ayu_ready_drop", wasm.ExportFunc(drop_number(drops, f.ret))) })
   let known = [("memory", wasm.ExportMemory(0)), ("ayu_hash_seed", wasm.ExportGlobal(seed_global)), ("ayu_fail", wasm.ExportGlobal(fail_site)), ("ayu_fail_left", wasm.ExportGlobal(fail_left)), ("ayu_fail_right", wasm.ExportGlobal(fail_left + 1))]
@@ -612,7 +612,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     functions: functions.concat(inside).concat(again).concat(starts),
     globals: [i32_global(if crew { 0 } else { heap }), i32_global(0), i64_global(0), i64_global(0), i64_global(0)].concat(if asks { [i32_global(log_none)] } else { [] }).concat(if crew { [i32_global(0), i64_global(0)] } else { [] }).concat(if debugs { [i32_global(0)] } else { [] }).concat(if benches { [i64_global(0), i64_global(0), i64_global(0)] } else { [] }).concat(if traces { [i32_global(0)] } else { [] }).concat(if how.copies { [i32_global(0)] } else { [] }).concat(cells.map(zero_global)).concat(Array.filled(region_sites(rare), 0).map(i32_global)),
     exports: roots.concat(check).concat(known).concat(threads_known).concat(if debugs { [("ayu_debug", wasm.ExportGlobal(debug_global))] } else { [] }).concat(if traces { [("ayu_trace", wasm.ExportGlobal(trace_global))] } else { [] }).concat(if how.copies { [("ayu_copied", wasm.ExportGlobal(copies_global))] } else { [] }),
-    table: bodies.map(fn(g: Int) -> Int { at.at(g) }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
+    table: bodies.map(fn(g: Int) -> Int { at[g] }).concat(bodies.enumerate().map(fn(x: (Int, Int)) -> Int { first_captured + x.0 })),
     // (What drops a function value calls through it, in a program that makes
     // none too.)
     calls_table: order.any(is_function),

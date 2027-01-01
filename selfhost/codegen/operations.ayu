@@ -41,7 +41,7 @@ fn bounds(cx: Cx, c: wasm.Code, e: ir.Expr, ta: Int, ti: Int) -> wasm.Code {
 // array, which a variable holds, keeps it.
 fn element_at(cx: Cx, c: wasm.Code, e: ir.Expr, own: Bool) -> wasm.Code = match e.kind {
   ir.EOp(_, tmps, Cons(a, Cons(i, _))) => {
-    let (ta, ti) = (tmps.to_array().at(0), tmps.to_array().at(1))
+    let (ta, ti) = (tmps.to_array()[0], tmps.to_array()[1])
     let held = lent_over(a, Cons(i, Nil))
     let now = put(cx, expr(cx, put(cx, if held { lend(cx, c, a) } else { expr(cx, c, a) }, ta), i), ti)
     let (t, size) = elements(a.ty)
@@ -97,7 +97,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   (_, Cons(a, Cons(i, _))) if name == "ArrayTake" || name == "ArrayTakeAt" => match take_source(cx, a) {
     Some(v) => {
       let (t, size) = elements(a.ty)
-      let (ta, ti) = (tmps.at(0), tmps.at(1))
+      let (ta, ti) = (tmps[0], tmps[1])
       let now = bounds(cx, put(cx, expr(cx, put(cx, fetch(cx, c, v), ta), i), ti), e, ta, ti)
       let one = alone(cx, fetch(cx, now, ta)).if_(wasm.OneValue(wasm.type_i32()))
       let out = element_load(cx.w.drops.words, slot_of(cx, one, ta, ti, size), t, size)
@@ -119,7 +119,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     if items.is_empty() {
       return made
     }
-    let ta = tmps.at(0)
+    let ta = tmps[0]
     let full = items.to_array().enumerate().fold(put(cx, made, ta), fn(now: wasm.Code, x: (Int, ir.Expr)) -> wasm.Code {
       if has_value(x.1.ty) { element_store(cx.w.drops.words, expr(cx, fetch(cx, now, ta), x.1), t, size, 1.shift_left(size) * x.0) } else { expr(cx, now, x.1) }
     })
@@ -127,7 +127,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   ("ArraySet", Cons(a, Cons(i, Cons(x, _)))) => {
     let (t, size) = elements(a.ty)
-    let (ta, ti, tx) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let (ta, ti, tx) = (tmps[0], tmps[1], tmps[2])
     let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), i), ti), x, tx)
     let checked = byte_check(cx, bounds(cx, given, e, ta, ti), e, tx, t, size)
     let own = if owned_here(cx, a) { checked } else { array_own(cx, checked, ta, t, size) }
@@ -137,7 +137,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   ("ArrayPush", Cons(a, Cons(x, _))) => {
     let (t, size) = elements(a.ty)
-    let (ta, tx) = (tmps.at(0), tmps.at(1))
+    let (ta, tx) = (tmps[0], tmps[1])
     let kept = kept_len(cx, a)
     let n = kept.unwrap_or(cx.scratch + 1)
     let given = byte_check(cx, keep(cx, put(cx, expr(cx, c, a), ta), x, tx), e, tx, t, size)
@@ -157,7 +157,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   ("ArrayPop", Cons(a, _)) => {
     let (t, size) = elements(a.ty)
-    let ta = tmps.at(0)
+    let ta = tmps[0]
     let some = fetch(cx, put(cx, expr(cx, c, a), ta), ta).i32_load(arr_len).if_(wasm.NoValue)
     let less = fetch(cx, fetch(cx, array_own(cx, some, ta, t, size), ta), ta).i32_load(arr_len).i32_const(1).i32_sub().i32_store(arr_len)
     let gone = if ir.managed(t) {
@@ -170,7 +170,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   // `n` copies in an array that nothing else holds and that has the room.
   ("ArrayFill", Cons(a, Cons(n, Cons(x, _)))) => {
     let (t, size) = elements(a.ty)
-    let (ta, tn, tx, i) = (tmps.at(0), tmps.at(1), tmps.at(2), cx.scratch + 1)
+    let (ta, tn, tx, i) = (tmps[0], tmps[1], tmps[2], cx.scratch + 1)
     let given = keep(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), n), tn), x, tx)
     let some = put(cx, fetch(cx, given, tn).i64_const(0).i64_lt_s().if_(wasm.NoValue).i64_const(0), tn).end()
     let room = alone(cx, fetch(cx, fetch(cx, fetch(cx, some, tn), ta).i32_load(arr_cap).i64_extend_i32_u().i64_gt_u(), ta)).i32_eqz().i32_or().if_(wasm.NoValue).unreachable().end()
@@ -190,13 +190,13 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   // The tape of a JSON text (see `bytes_json_tape_function`), by its
   // places, which are freed; empty where it is not JSON.
   ("ArrayJsonTape", Cons(b, _)) => {
-    let (tt, tp, tn, ta) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let (tt, tp, tn, ta) = (tmps[0], tmps[1], tmps[2], tmps[3])
     let held = lent_over(b, Nil)
     let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
-    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(63).i64_add().i64_const(6).i64_shr_u().i64_const(24).i64_mul().i64_const(24).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
+    let room = given.local_tee(cx.locals[tt]).i32_load(arr_len).i64_extend_i32_u().i64_const(63).i64_add().i64_const(6).i64_shr_u().i64_const(24).i64_mul().i64_const(24).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
     let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tp), tt), tp).i32_const(1).call(runtime(cx, "bytes_json_places")), tn)
     // Keep the tape out of the next input's free-list search when cheap.
-    let limit = fetch(cx, found, tt).i32_load(arr_len).i32_const(7).i32_add().i32_const(3).i32_shr_u().i32_const(1).i32_shl().i32_const(2).i32_add().local_tee(cx.locals.at(ta)).i64_extend_i32_u()
+    let limit = fetch(cx, found, tt).i32_load(arr_len).i32_const(7).i32_add().i32_const(3).i32_shr_u().i32_const(1).i32_shl().i32_const(2).i32_add().local_tee(cx.locals[ta]).i64_extend_i32_u()
     let need = fetch(cx, fetch(cx, limit, tn), tn).i64_const(1).i64_shr_u().i64_add().i64_const(3211).i64_add()
     let diff = fetch(cx, fetch(cx, fetch(cx, need, ta).i64_extend_i32_u(), tn), tn).i64_const(1).i64_shr_u().i64_add().i64_const(3211).i64_add().i64_sub()
     let chosen = fetch(cx, diff, tn).i64_const(1).i64_add().i64_const(1).i64_shr_u().i64_lt_u().select_()
@@ -210,10 +210,10 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   // `bytes_json_places_function`): four bytes each, then four more; none
   // where the text has a control byte in a string.
   ("ArrayJsonPlaces", Cons(b, _)) => {
-    let (tt, tb, tn) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let (tt, tb, tn) = (tmps[0], tmps[1], tmps[2])
     let held = lent_over(b, Nil)
     let given = if held { lend(cx, c, b) } else { expr(cx, c, b) }
-    let room = given.local_tee(cx.locals.at(tt)).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
+    let room = given.local_tee(cx.locals[tt]).i32_load(arr_len).i64_extend_i32_u().i64_const(4).i64_mul().i64_const(268).i64_add().i32_const(0).call(runtime(cx, "array_alloc"))
     let found = put(cx, fetch(cx, fetch(cx, put(cx, room, tb), tt), tb).i32_const(0).call(runtime(cx, "bytes_json_places")), tn)
     let length = fetch(cx, fetch(cx, found, tb).i32_const(0), tn).i32_wrap_i64().i32_const(4).i32_mul().i32_const(4).i32_add()
     let sized = fetch(cx, length, tn).i64_const(0).i64_lt_s().select_().i32_store(arr_len)
@@ -221,14 +221,14 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   // A string's bytes, in an array of their own.
   ("ArrayFromString", Cons(s, _)) => {
-    let (ts, tb) = (tmps.at(0), tmps.at(1))
+    let (ts, tb) = (tmps[0], tmps[1])
     let made = put(cx, fetch(cx, put(cx, expr(cx, c, s), ts), ts).i32_load(str_len).i64_extend_i32_u().i32_const(0).call(runtime(cx, "array_alloc")), tb)
     let sized = fetch(cx, fetch(cx, made, tb), ts).i32_load(str_len).i32_store(arr_len)
     let copied = fetch(cx, fetch(cx, fetch(cx, sized, tb).i32_const(arr_slots).i32_add(), ts).i32_const(str_bytes).i32_add(), ts).i32_load(str_len).memory_copy()
     fetch(cx, drop_value(cx, fetch(cx, copied, ts), s.ty), tb)
   },
   ("ArrayRawString", Cons(b, _)) => {
-    let (tb, ts) = (tmps.at(0), tmps.at(1))
+    let (tb, ts) = (tmps[0], tmps[1])
     let made = put(cx, fetch(cx, put(cx, expr(cx, c, b), tb), tb).i32_load(arr_len).i32_const(str_bytes).i32_add().call(runtime(cx, "alloc")), ts)
     let sized = fetch(cx, fetch(cx, made, ts), tb).i32_load(arr_len).i32_store(str_len)
     let copied = fetch(cx, fetch(cx, fetch(cx, sized, ts).i32_const(str_bytes).i32_add(), tb).i32_const(arr_slots).i32_add(), tb).i32_load(arr_len).memory_copy()
@@ -237,7 +237,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   // The bytes from `from` to `to` of another array, or of a string, after
   // those of an array made this one's own, with the room.
   (_, Cons(a, Cons(b, Cons(from, Cons(to, _))))) if name == "ArrayAppend" || name == "ArrayAppendStr" => {
-    let (ta, tb, tf, tt) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let (ta, tb, tf, tt) = (tmps[0], tmps[1], tmps[2], tmps[3])
     let (len_at, bytes_at) = if name == "ArrayAppend" { (arr_len, arr_slots) } else { (str_len, str_bytes) }
     let held = lent_over(b, Cons(from, Cons(to, Nil)))
     let second = put(cx, expr(cx, c, a), ta)
@@ -254,7 +254,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   // All eight bytes of a word are written, and the array grows by `n`.
   ("ArrayAppendWord", Cons(a, Cons(word, Cons(n, _)))) => {
-    let (ta, tw, tn) = (tmps.at(0), tmps.at(1), tmps.at(2))
+    let (ta, tw, tn) = (tmps[0], tmps[1], tmps[2])
     let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, expr(cx, c, a), ta), word), tw), n), tn)
     let within = fail_if(cx, fetch(cx, given, tn).i64_const(8).i64_gt_u(), e)
     let room = own_bytes(cx, fetch(cx, within, ta).i32_load(arr_len).i32_const(8).i32_add(), ta)
@@ -263,7 +263,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   // Eight bytes from `i`.
   (op, Cons(b, Cons(i, _))) if op == "ArrayWord" || op == "ArrayWordAt" => {
-    let (tb, ti) = (tmps.at(0), tmps.at(1))
+    let (tb, ti) = (tmps[0], tmps[1])
     let held = lent_over(b, Cons(i, Nil))
     let given = put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), i), ti)
     let length = fn(x: wasm.Code) -> wasm.Code { fetch(cx, x, tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u() }
@@ -285,7 +285,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   },
   // Some of the bytes, in a string of their own as they are.
   ("ArrayRawStringRange", Cons(b, Cons(from, Cons(to, _)))) => {
-    let (tb, tf, tt, ts) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let (tb, tf, tt, ts) = (tmps[0], tmps[1], tmps[2], tmps[3])
     let held = lent_over(b, Cons(from, Cons(to, Nil)))
     let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), from), tf), to), tt)
     let past = fetch(cx, fetch(cx, fetch(cx, fetch(cx, given, tf), tt).i64_gt_u(), tt), tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u()
@@ -296,7 +296,7 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
   // `bytes_json_unescape_function`), in a new string with room for them and
   // 16 bytes more.
   ("ArrayJsonUnescape", Cons(b, Cons(from, Cons(to, _)))) => {
-    let (tb, tf, tt, ts) = (tmps.at(0), tmps.at(1), tmps.at(2), tmps.at(3))
+    let (tb, tf, tt, ts) = (tmps[0], tmps[1], tmps[2], tmps[3])
     let held = lent_over(b, Cons(from, Cons(to, Nil)))
     let given = put(cx, expr(cx, put(cx, expr(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), from), tf), to), tt)
     let past = fetch(cx, fetch(cx, fetch(cx, fetch(cx, given, tf), tt).i64_gt_u(), tt), tb).i32_load(arr_len).i64_extend_i32_u().i64_gt_u()
@@ -305,13 +305,13 @@ fn operation(cx: Cx, c: wasm.Code, e: ir.Expr, name: String, tmps: Array[Int], x
     fetch(cx, if held { made } else { drop_value(cx, fetch(cx, made, tb), b.ty) }, ts)
   },
   ("ArrayScan", Cons(b, Cons(from, Cons(x, Cons(y, Cons(lo, Cons(hi, Nil))))))) if scans_text(x, y, lo, hi) => {
-    let tb = tmps.at(0)
+    let tb = tmps[0]
     let held = lent_over(b, [from, x, y, lo, hi].to_list())
     let found = expr(cx, expr(cx, fetch(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), tb), from), hi).call(runtime(cx, "bytes_scan_text"))
     if held { found } else { drop_value(cx, fetch(cx, found, tb), b.ty) }
   },
   (_, Cons(b, rest)) if bytes_helper(name).is_some() => {
-    let tb = tmps.at(0)
+    let tb = tmps[0]
     let held = lent_over(b, rest)
     let found = all(cx, fetch(cx, put(cx, if held { lend(cx, c, b) } else { expr(cx, c, b) }, tb), tb), rest).call(runtime(cx, bytes_helper(name).unwrap_or("")))
     if held { found } else { drop_value(cx, fetch(cx, found, tb), b.ty) }
@@ -351,7 +351,7 @@ fn is_high(e: ir.Expr) -> Bool = match e.kind {
   ir.EBlock(Nil, Some(x)) => is_high(x),
   ir.EIf(_, a, Some(b)) => is_high(a) && is_high(b),
   _ => match number_of(e) {
-    Some(n) => n > text_ends().at(2) && n <= 256,
+    Some(n) => n > text_ends()[2] && n <= 256,
     None => false,
   },
 }

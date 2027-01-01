@@ -5911,6 +5911,62 @@ impl Page {
   A part without fields, `struct Card {}`, has nothing for the page to hold: `<Card>`
   needs no field in it.
 
+  **What a part deep inside is given.** A parameter marked `given` may be left out of the
+  part's tag. It is then what the innermost `<ayu:give>` around gives by that name, however
+  many parts are between, and those say nothing of it:
+
+```ayu
+import "std/html"
+
+enum Lang { Ja, En }
+
+struct Total {}
+
+impl Total {
+  fn view(self, amount: Int, given lang: Lang) -> html.Html[Total] =
+    <b>${match lang {
+      Ja => "${amount}円"
+      En => "JPY ${amount}"
+    }}</b>
+}
+
+struct Order derives With { id: Int, amount: Int }
+
+impl Order {
+  fn view(self) -> html.Html[Order] = <li>#${id} <Total amount=${amount} /></li>
+}
+
+struct Page derives With { lang: Lang, orders: Array[Order] }
+
+impl Page {
+  fn view(self) -> html.Html[Page] =
+    <main>
+      <button onclick=${with(lang: En)}>English</button>
+      <ayu:give lang=${lang}>
+        <ul>$for o in orders key o.id { <Order ${o} /> }</ul>
+      </ayu:give>
+    </main>
+}
+```
+
+  An `<ayu:give>` gives any number of values, `<ayu:give lang=${lang} user=${user}>`, of any
+  type but markup: a function of the type `fn(...) with Dom` lets a part deep inside tell
+  the page. It draws nothing of its own. The tag's own attribute comes first,
+  `<Total amount=${1} lang=${En} />`. What a part shows as its `content` is of the page
+  that wrote it, so it is given what is around it there.
+
+  All of it is known when the program is compiled. A value that nothing gives is an error,
+  which names the parts on the way (`Page > Order > Total`), and so is one that no part
+  inside takes, so a misspelt name is found. One name is of one type in a page and all that
+  is in it. The compiler writes the parameter in the pages between, so the program is the
+  one that passes the value by hand, and a change of it goes through the pages that hold
+  such a part. Only a `view` has `given` parameters: an operation takes what it
+  needs from the markup, `onclick=${save(user)}`, and a function that is no part's `view`
+  writes the attribute. Another package reads what a part needs in its `view`: one that
+  a package shows to others and that holds a part with a `given` parameter has the
+  parameter too. (It is not a service given to a program, §16, "Decided against": it is a
+  parameter of a page's part, and is given only in markup.)
+
   **A part's own CSS** is what the function `style` beside its `view` gives:
 
 ```ayu
@@ -8044,7 +8100,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
   | L0021 | `page_lets` | a function of a web app's page that works out all its `let`s again at every change (§10.4, "What a page works out first"), with why: the type of one is not seen, a statement is not a `let` of one name, or a name is given twice | |
   | L0022 | `no_unmount` | an element given to a JavaScript library with `ayu:mount` and no `ayu:unmount` (§10.4): what the library made is left when the element goes, one more each time it is shown. `@allow(no_unmount)` on the function where there is nothing to undo | |
-  | L0023 | `long_assign` | `x = x + v`, and so with `-`, `*`, `/` and `%`: the same said shorter (§5). `x = x - a - b` is not reported, as `x -= a - b` is another value | `x += v` |
+  | L0023 | `long_assign` | `x = x + v`, and so with `-`, `*`, `/` and `%`, and for a part of `x` (`xs[i] = xs[i] + v`): the same said shorter (§5). `x = x - a - b` is not reported, as `x -= a - b` is another value, nor is `xs[f()] = xs[f()] + v`, which calls `f` twice | `x += v` |
+  | L0024 | `long_index` | `xs.at(i)` and `xs = xs.set(i, v)` of an `Array`, a `Slice` (only read) and `Bytes`: the same said shorter (§5). Another type's `at` is a method of its own, and is not reported | `xs[i]`, `xs[i] = v` |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

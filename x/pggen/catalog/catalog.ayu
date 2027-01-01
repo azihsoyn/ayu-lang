@@ -22,7 +22,7 @@ pub fn rows(text: String) -> Result[Array[Row], String] {
   var columns: Map[String, String] = Map.new()
   var i = 0
   while i < bytes.len() {
-    let c = bytes.at(i)
+    let c = bytes[i]
     if c == 123 {
       // `{`
       columns = Map.new()
@@ -35,11 +35,11 @@ pub fn rows(text: String) -> Result[Array[Row], String] {
       let name_end = word_end(bytes, i)
       let name = kept.substring(i, name_end)
       let arrow = after_spaces(bytes, name_end)
-      if arrow + 1 >= bytes.len() || bytes.at(arrow) != 61 || bytes.at(arrow + 1) != 62 {
+      if arrow + 1 >= bytes.len() || bytes[arrow] != 61 || bytes[arrow + 1] != 62 {
         return Err("'${name}' has no value")
       }
       let start = after_spaces(bytes, arrow + 2)
-      if start < bytes.len() && bytes.at(start) == 39 {
+      if start < bytes.len() && bytes[start] == 39 {
         let (value, end) = quoted(kept, bytes, start + 1)?
         columns = columns.insert(name, value)
         i = end
@@ -62,7 +62,7 @@ fn quoted(text: String, bytes: Bytes, from: Int) -> Result[(String, Int), String
   var start = from
   var i = from
   while i < bytes.len() {
-    let c = bytes.at(i)
+    let c = bytes[i]
     if c == 39 {
       return Ok((value + text.substring(start, i), i + 1))
     }
@@ -78,7 +78,7 @@ fn quoted(text: String, bytes: Bytes, from: Int) -> Result[(String, Int), String
 
 fn after_spaces(bytes: Bytes, from: Int) -> Int {
   var i = from
-  while i < bytes.len() && (bytes.at(i) == 32 || bytes.at(i) == 10) {
+  while i < bytes.len() && (bytes[i] == 32 || bytes[i] == 10) {
     i += 1
   }
   i
@@ -86,7 +86,7 @@ fn after_spaces(bytes: Bytes, from: Int) -> Int {
 
 fn word_end(bytes: Bytes, from: Int) -> Int {
   var i = from
-  while i < bytes.len() && is_word(bytes.at(i)) {
+  while i < bytes.len() && is_word(bytes[i]) {
     i += 1
   }
   i

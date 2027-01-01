@@ -41,7 +41,7 @@ fn sig_of(p: ir.Program, f: ir.Fn) -> Option[typeck.FnSig] {
     None => head,
   }
   match n.to_int() {
-    Some(i) if !f.closure && i < p.globals.sigs.len() => Some(p.globals.sigs.at(i)),
+    Some(i) if !f.closure && i < p.globals.sigs.len() => Some(p.globals.sigs[i]),
     _ => None,
   }
 }
@@ -60,7 +60,7 @@ fn uses_threads(e: ir.Expr) -> Bool = ir.has(e, fn(x: ir.Expr) -> Bool {
   }
 })
 
-fn is_secret_adt(g: typeck.Globals, a: Int) -> Bool = match g.adts.at(a).name {
+fn is_secret_adt(g: typeck.Globals, a: Int) -> Bool = match g.adts[a].name {
   "prelude:Secret" => true,
   "Secret" => !g.adts.any(fn(d: typeck.AdtDef) -> Bool { d.name == "prelude:Secret" }),
   _ => false,
@@ -85,16 +85,16 @@ fn trees_of(g: typeck.Globals) -> Array[Bool] {
   var out: Array[Bool] = []
   for i in 0..n {
     var seen = Array.filled(n, false)
-    var stack = edges.at(i)
+    var stack = edges[i]
     var found = false
     while !found && !stack.is_empty() {
-      let j = stack.at(stack.len() - 1)
+      let j = stack[stack.len() - 1]
       stack = stack.take(stack.len() - 1)
       if j == i {
         found = true
-      } else if !seen.at(j) {
-        seen = seen.set(j, true)
-        stack = stack.concat(edges.at(j))
+      } else if !seen[j] {
+        seen[j] = true
+        stack = stack.concat(edges[j])
       }
     }
     out = out.push(found)
@@ -103,9 +103,9 @@ fn trees_of(g: typeck.Globals) -> Array[Bool] {
 }
 
 // Whether a value of type `t` is or holds a tree.
-fn is_tree(trees: Array[Bool], t: typeck.Ty) -> Bool = adts_in(t, []).any(fn(i: Int) -> Bool { trees.at(i) })
+fn is_tree(trees: Array[Bool], t: typeck.Ty) -> Bool = adts_in(t, []).any(fn(i: Int) -> Bool { trees[i] })
 
-fn bump(counts: Array[Int], l: Int, by: Int) -> Array[Int] = if l < counts.len() { counts.set(l, counts.at(l) + by) } else { counts }
+fn bump(counts: Array[Int], l: Int, by: Int) -> Array[Int] = if l < counts.len() { counts.set(l, counts[l] + by) } else { counts }
 
 // How many times `e` names each variable: read, moved, assigned or bound.
 fn mentions(e: ir.Expr, counts: Array[Int]) -> Array[Int] = ir.each(e, counts, fn(c: Array[Int], x: ir.Expr) -> Array[Int] {
@@ -147,7 +147,7 @@ fn sets(e: ir.Expr) -> List[Int] = ir.each(e, Nil, fn(all: List[Int], x: ir.Expr
 // of its own, one a round.
 fn makes_tree(p: ir.Program, trees: Array[Bool], e: ir.Expr) -> Bool {
   let found = match e.kind {
-    ir.ECall(g, _) => is_tree(trees, p.funcs.at(g).ret),
+    ir.ECall(g, _) => is_tree(trees, p.funcs[g].ret),
     _ => false,
   }
   if found {
@@ -244,14 +244,14 @@ fn fine(c: Check, e: ir.Expr) -> Bool = match e.kind {
   // An element: as a field is.
   ir.EOp("ArrayGet", _, Cons(xs, rest)) if is_tainted(c, xs) => (!ir.managed(e.ty) || is_tainted(c, e)) && rest.all(fn(x: ir.Expr) -> Bool { whole(c, x) }),
   ir.ECall(g, args) => {
-    let callee = c.p.funcs.at(g)
+    let callee = c.p.funcs[g]
     if c.region && !no_capabilities(concrete_effects(c.p, callee), args) {
       return false
     }
     args.enumerate().all(fn(ka: (Int, ir.Expr)) -> Bool {
       // Given owned, it is a reference of the call's own: the one lent
       // stays (see `Release`), so the call's letting go of it frees nothing.
-      if is_tainted(c, ka.1) { !c.keeps.at(g).at(ka.0) } else { fine(c, ka.1) }
+      if is_tainted(c, ka.1) { !c.keeps[g][ka.0] } else { fine(c, ka.1) }
     })
   },
   ir.ESet(l, v) => if is_tainted(c, v) { borrowed_at(c.f, l) } else { fine(c, v) },
@@ -320,10 +320,10 @@ fn keeps_of(p: ir.Program) -> Array[Array[Bool]] {
     var changed = false
     for (g, f) in p.funcs.enumerate() {
       for k in 0..f.params {
-        if !keeps.at(g).at(k) && ir.managed(f.locals.at(k)) {
+        if !keeps[g][k] && ir.managed(f.locals[k]) {
           let c = spread(tainting(Check { p: p, f: f, keeps: keeps, tainted: Array.filled(f.locals.len(), false), region: false }, k), f.body)
           if !whole(c, f.body) {
-            keeps = keeps.set(g, keeps.at(g).set(k, true))
+            keeps[g] = keeps[g].set(k, true)
             changed = true
           }
         }
@@ -356,7 +356,7 @@ struct St derives With {
   sites: Int
 }
 
-fn ty_of(cx: Cx, st: St, l: Int) -> typeck.Ty = if l < cx.f.locals.len() { cx.f.locals.at(l) } else { st.added.at(l - cx.f.locals.len()) }
+fn ty_of(cx: Cx, st: St, l: Int) -> typeck.Ty = if l < cx.f.locals.len() { cx.f.locals[l] } else { st.added[l - cx.f.locals.len()] }
 
 fn next_local(cx: Cx, st: St) -> Int = cx.f.locals.len() + st.added.len()
 
@@ -410,7 +410,7 @@ fn tail_kept(cx: Cx, st: St, stmts: Array[ir.Expr], tail: Option[ir.Expr]) -> (S
   let with_set = stmts.push(at_of(ir.ESet(v, t), typeck.TyUnit, t.span))
   // From the first statement that makes a tree, if any.
   var from = 0
-  while !makes_tree(cx.p, cx.trees, with_set.at(from)) {
+  while !makes_tree(cx.p, cx.trees, with_set[from]) {
     from += 1
   }
   match range(cx, added, with_set, from) {
@@ -431,7 +431,7 @@ fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr
   // until the region ends instead of dropping them one by one.
   var ignored: Array[Int] = []
   for j in 0..range_stmts.len() {
-    let stmt = range_stmts.at(j)
+    let stmt = range_stmts[j]
     // An assignment, including the one for a block's value, evaluates
     // its right side once per opening too.
     let value = match stmt.kind {
@@ -467,7 +467,7 @@ fn keep_ignored(cx: Cx, before: St, stmts: Array[ir.Expr]) -> (St, Array[ir.Expr
           ir.ESet(l, _) => at_of(ir.ESet(l, result), stmt.ty, stmt.span),
           _ => result,
         }
-        range_stmts = range_stmts.set(j, updated)
+        range_stmts[j] = updated
       },
       _ => {},
     }
@@ -485,13 +485,13 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
   while i < stmts.len() {
     match range(cx, st, stmts, i) {
       None => {
-        let (a, s) = place_walk(cx, st, stmts.at(i))
+        let (a, s) = place_walk(cx, st, stmts[i])
         st = a
-        stmts = stmts.set(i, s)
+        stmts[i] = s
         i += 1
       },
       Some((end, forget, lent)) => {
-        let span = stmts.at(i).span
+        let span = stmts[i].span
         let site = st.sites
         st = st.with(sites: site + 1)
         let at_site = fn() -> ir.Expr { at_of(ir.EInt(site), typeck.TyInt, span) }
@@ -499,7 +499,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
         st = adding(st, typeck.TyInt)
         var range_stmts: Array[ir.Expr] = []
         for k in i..(end + 1) {
-          let (a, s) = loops(cx, st, stmts.at(k))
+          let (a, s) = loops(cx, st, stmts[k])
           st = a
           range_stmts = range_stmts.push(s)
         }
@@ -557,7 +557,7 @@ fn in_block(cx: Cx, st0: St, stmts0: Array[ir.Expr]) -> (St, Array[ir.Expr]) {
 // its last statement, the variables made in it to forget at its end, and
 // those made before it that it lends.
 fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[Int], Array[Int])] {
-  let first = stmts.at(i)
+  let first = stmts[i]
   if !makes_tree(cx.p, cx.trees, first) {
     return None
   }
@@ -572,14 +572,14 @@ fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[In
       // Those in `follow` now.
       var waiting: Map[Int, Bool] = Map.new().insert(x0, true)
       while !follow.is_empty() {
-        let x = follow.at(follow.len() - 1)
+        let x = follow[follow.len() - 1]
         follow = follow.take(follow.len() - 1)
         waiting = waiting.remove(x)
         let start = end + 1
         for k in start..stmts.len() {
-          if names_var(stmts.at(k), x) {
+          if names_var(stmts[k], x) {
             for k2 in (end + 1)..(k + 1) {
-              for l in sets(stmts.at(k2)) {
+              for l in sets(stmts[k2]) {
                 if l < n && ir.managed(ty_of(cx, st, l)) && waiting.get(l).is_none() {
                   follow = follow.push(l)
                   waiting = waiting.insert(l, true)
@@ -598,10 +598,10 @@ fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[In
   var inside = Array.filled(n, 0)
   var set = Array.filled(n, false)
   for k in i..(end + 1) {
-    inside = mentions(stmts.at(k), inside)
-    for l in sets(stmts.at(k)) {
+    inside = mentions(stmts[k], inside)
+    for l in sets(stmts[k]) {
       if l < n {
-        set = set.set(l, true)
+        set[l] = true
       }
     }
   }
@@ -609,29 +609,29 @@ fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[In
   var lent: Array[Int] = []
   var check = Check { p: cx.p, f: cx.f, keeps: cx.keeps, tainted: Array.filled(n, false), region: true }
   for l in 0..n {
-    let (k, all) = (inside.at(l), st.total.at(l))
+    let (k, all) = (inside[l], st.total[l])
     if k > 0 {
       let managed = ir.managed(ty_of(cx, st, l))
       // A parameter, or a variable named after the region too (or before
       // it): made before the region.
       if k < all || l < cx.f.params {
         if managed {
-          if set.at(l) {
+          if set[l] {
             return None
           }
           check = tainting(check, l)
           lent = lent.push(l)
         }
-      } else if managed && set.at(l) && !borrowed_at(cx.f, l) {
+      } else if managed && set[l] && !borrowed_at(cx.f, l) {
         forget = forget.push(l)
       }
     }
   }
   for k in i..(end + 1) {
-    check = spread(check, stmts.at(k))
+    check = spread(check, stmts[k])
   }
   for k in i..(end + 1) {
-    if !whole(check, stmts.at(k)) {
+    if !whole(check, stmts[k]) {
       return None
     }
   }

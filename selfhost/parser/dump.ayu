@@ -11,7 +11,7 @@ fn text(s: String) -> String {
   var from = 0
   var k = 0
   while k < b.len() {
-    let x = b.at(k)
+    let x = b[k]
     let e = if x == 92 {
       "\\\\"
     } else if x == 10 {
@@ -116,7 +116,7 @@ fn dump_owner(o: Owner) -> String =
 fn dump_fn(f: FnDecl) -> String {
   let bounds = list(f.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })
   let params = list(f.params, fn(p: Param) -> String {
-    let labelled = if p.labelled { " labelled" } else { "" }
+    let labelled = "${if p.labelled { " labelled" } else { "" }}${if p.given { " given" } else { "" }}"
     "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
   })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
@@ -125,7 +125,7 @@ fn dump_fn(f: FnDecl) -> String {
 }
 
 fn dump_param(p: Param) -> String {
-  let labelled = if p.labelled { " labelled" } else { "" }
+  let labelled = "${if p.labelled { " labelled" } else { "" }}${if p.given { " given" } else { "" }}"
   "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
 }
 

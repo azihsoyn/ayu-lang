@@ -406,14 +406,14 @@ pub fn choose(list: Array[String], program: String, about: String, subs: Array[S
   while i < list.len()
     invariant 1 <= i
   {
-    rest = rest.push(list.at(i))
+    rest = rest.push(list[i])
     i += 1
   }
   var k = 0
   while k < names.len()
     invariant 0 <= k
   {
-    if names.at(k) == first {
+    if names[k] == first {
       return Chose(k, rest)
     }
     k += 1
@@ -444,15 +444,15 @@ fn listed(names: Array[String]) -> String {
   if n <= 1 {
     return names.join("")
   }
-  var out = names.at(0)
+  var out = names[0]
   var i = 1
   while i < n - 1
     invariant 1 <= i
   {
-    out = out + ", " + names.at(i)
+    out = out + ", " + names[i]
     i += 1
   }
-  out + " or " + names.at(n - 1)
+  out + " or " + names[n - 1]
 }
 
 // The help of a program of commands.
@@ -519,7 +519,7 @@ fn scan(c: Command, list: Array[String], commands: Bool) -> Result[Found, Option
   while i < list.len() && command_at < 0
     invariant 0 <= i
   {
-    let a = list.at(i)
+    let a = list[i]
     i += 1
     if commands && (a == "--" || a == "-" || !a.starts_with("-") || is_number(a)) {
       command_at = if a == "--" { i } else { i - 1 }
@@ -567,14 +567,14 @@ fn scan(c: Command, list: Array[String], commands: Bool) -> Result[Found, Option
       }
       match wanting {
         Some(o) => {
-          if i >= list.len() || list.at(i).starts_with("--") {
+          if i >= list.len() || list[i].starts_with("--") {
             return Err(Some("${shown(o)} needs a value"))
           }
           let before = match given.get(o.field) {
             Some(b) => b
             None => []
           }
-          given = given.insert(o.field, before.push(list.at(i)))
+          given = given.insert(o.field, before.push(list[i]))
           i += 1
         }
         None => {}
@@ -588,19 +588,19 @@ fn scan(c: Command, list: Array[String], commands: Bool) -> Result[Found, Option
   while p < places.len()
     invariant 0 <= p && 0 <= at
   {
-    let o = places.at(p)
+    let o = places[p]
     p += 1
     if o.kind == Many {
       var rest: Array[String] = []
       while at < loose.len()
         invariant 0 <= at
       {
-        rest = rest.push(loose.at(at))
+        rest = rest.push(loose[at])
         at += 1
       }
       given = given.insert(o.field, rest)
     } else if at < loose.len() {
-      given = given.insert(o.field, [loose.at(at)])
+      given = given.insert(o.field, [loose[at]])
       at += 1
     }
   }
@@ -618,7 +618,7 @@ fn scan(c: Command, list: Array[String], commands: Bool) -> Result[Found, Option
     while k < list.len()
       invariant 0 <= k
     {
-      rest = rest.push(list.at(k))
+      rest = rest.push(list[k])
       k += 1
     }
   }
@@ -644,7 +644,7 @@ fn uses_of(body: String, long: Bool, by_short: Map[String, Opt]) -> Array[(Strin
   while j < letters.len()
     invariant 0 <= j
   {
-    let key = letters.at(j).to_string()
+    let key = letters[j].to_string()
     let takes = match by_short.get(key) {
       Some(o) => o.kind != Flag
       None => false
@@ -655,7 +655,7 @@ fn uses_of(body: String, long: Bool, by_short: Map[String, Opt]) -> Array[(Strin
       while k < letters.len()
         invariant 0 <= k
       {
-        rest += letters.at(k).to_string()
+        rest += letters[k].to_string()
         k += 1
       }
       return uses.push((key, Some(rest)))
@@ -669,7 +669,7 @@ fn uses_of(body: String, long: Bool, by_short: Map[String, Opt]) -> Array[(Strin
 // Whether `a` is a number (`-5`, `-0.5`): a positional argument, not an option.
 fn is_number(a: String) -> Bool {
   let b = a.to_bytes()
-  b.len() >= 2 && b.at(0) == 45 && (b.at(1) >= 48 && b.at(1) <= 57 || b.at(1) == 46)
+  b.len() >= 2 && b[0] == 45 && (b[1] >= 48 && b[1] <= 57 || b[1] == 46)
 }
 
 // "; did you mean --x?" for the option nearest `key`, if one is near.
@@ -704,7 +704,7 @@ fn distance(a: String, b: String) -> Int {
   while j <= y.len()
     invariant 0 <= j && row.len() == y.len() + 1
   {
-    row = row.set(j, j)
+    row[j] = j
     j += 1
   }
   var i = 1
@@ -712,20 +712,20 @@ fn distance(a: String, b: String) -> Int {
     invariant 1 <= i && row.len() == y.len() + 1
   {
     var prev = cell(row, 0)
-    row = row.set(0, i)
+    row[0] = i
     j = 1
     while j <= y.len()
       invariant 1 <= j && row.len() == y.len() + 1 && prev <= 4294967296
     {
-      let cost = if x.at(i - 1) == y.at(j - 1) { 0 } else { 1 }
+      let cost = if x[i - 1] == y[j - 1] { 0 } else { 1 }
       let here = least_of(least_of(cell(row, j) + 1, cell(row, j - 1) + 1), prev + cost)
       prev = cell(row, j)
-      row = row.set(j, here)
+      row[j] = here
       j += 1
     }
     i += 1
   }
-  row.at(y.len())
+  row[y.len()]
 }
 
 fn least_of(a: Int, b: Int) -> Int
@@ -737,7 +737,7 @@ fn least_of(a: Int, b: Int) -> Int
 // what the row holds; it changes no value.
 fn cell(row: Array[Int], j: Int) -> Int where result <= 4294967296
   requires 0 <= j && j < row.len()
-  = least_of(row.at(j), 4294967296)
+  = least_of(row[j], 4294967296)
 
 fn upper(s: String) -> String {
   let b = s.to_bytes()
@@ -746,7 +746,7 @@ fn upper(s: String) -> String {
   while i < b.len()
     invariant 0 <= i
   {
-    let c = b.at(i)
+    let c = b[i]
     out = out.push(if c >= 97 && c <= 122 { c - 32 } else if c == 45 { 95 } else { c })
     i += 1
   }

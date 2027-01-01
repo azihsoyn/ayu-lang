@@ -89,7 +89,7 @@ fn elements(t: typeck.Ty) -> (typeck.Ty, Int) = match t {
 // The cases of a struct (one, without a tag) or an enum, with the types of
 // their fields; none for what is laid out in a way of its own.
 fn cases_of(g: typeck.Globals, t: typeck.Ty) -> List[(Option[Int], List[typeck.Ty])] = match t {
-  typeck.TyAdt(a, args) => match g.adts.at(a).kind {
+  typeck.TyAdt(a, args) => match g.adts[a].kind {
     typeck.KStruct(fields) => Cons((None, fields.map(fn(f: (String, typeck.Ty)) -> typeck.Ty { typeck.with_args(f.1, args) })), Nil),
     typeck.KEnum(variants) => variants.to_array().enumerate().map(fn(v: (Int, typeck.VariantDef)) -> (Option[Int], List[typeck.Ty]) {
       let fields = v.1.fields.map(fn(x: typeck.Ty) -> typeck.Ty { typeck.with_args(x, args) })

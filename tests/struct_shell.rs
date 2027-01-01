@@ -348,3 +348,230 @@ fn a_field_that_is_assigned_makes_no_object() {
     };
     assert_eq!(made("p.a += i"), made("let _ = i"));
 }
+
+/// Structs rebuilt with fields that keep their value. `text` is read again
+/// for another field, in each way that could change or empty it first.
+const UNCHANGED: &str = r#"
+enum Tree {
+  Leaf(Int)
+  Node(Array[Int], Int)
+}
+
+struct Scan {
+  text: Array[Int]
+  name: String
+  at: Int
+  tree: Tree
+}
+
+fn start(n: Int) -> Scan = Scan {
+  text: Array.filled(8, n + 1),
+  name: "name-0123456789012345678901234567890123456789-${n}",
+  at: 0,
+  tree: Node([n, 2, 3], n),
+}
+
+fn total(s: Scan) -> Int {
+  var t = s.at * 7 + s.name.len()
+  for x in s.text {
+    t = t * 31 % 1000003 + x
+  }
+  match s.tree {
+    Leaf(n) => t * 3 + n
+    Node(xs, n) => t * 5 + xs.len() * 100 + xs.at(0) + n
+  }
+}
+
+fn size(s: Scan) -> Int = s.text.len() + s.at % 5
+fn grown(xs: Array[Int], x: Int) -> Int {
+  var ys = xs
+  ys = ys.set(0, x)
+  ys = ys.push(x)
+  ys.at(0) + ys.len()
+}
+fn odd(n: Int) -> Option[Int] = if n % 2 == 1 { Some(n) } else { None }
+
+impl Scan {
+  fn step(self) -> Scan =
+    Scan { text: self.text, name: self.name, at: self.at + self.text.at(self.at % 8), tree: self.tree }
+  // The last read of the field comes first, or in a field before.
+  fn turned(self) -> Scan =
+    Scan { tree: self.tree, at: self.at + self.text.at(self.at % 8), name: self.name, text: self.text }
+  // The early return leaves with nothing built.
+  fn maybe(self) -> Option[Scan] =
+    Some(Scan { text: self.text, name: self.name, at: self.at + odd((self.text.at(1) + self.at) % 10)?, tree: self.tree })
+}
+
+// What holds the same object sees none of it.
+pub fn shared(n: Int) -> Int {
+  var s = start(n)
+  let old = s
+  for i in 0..n {
+    s = Scan { text: s.text, name: s.name, at: s.at + s.text.at(i % 8), tree: s.tree }
+  }
+  total(old) * 3 + total(s)
+}
+
+pub fn steps(n: Int) -> Int {
+  var s = start(3)
+  for i in 0..n {
+    s = s.step().turned()
+  }
+  total(s)
+}
+
+pub fn leaves(n: Int) -> Int {
+  var s = start(3)
+  var t = 0
+  for i in 0..n {
+    match s.maybe() {
+      Some(x) => s = x
+      None => s.at += 1
+    }
+    t = (t + s.at) % 1000003
+  }
+  total(s) + t
+}
+
+// The value of `at` copies the array and changes the copy, lends the whole
+// struct, or matches on a field that stays.
+pub fn reads_of(n: Int) -> Int {
+  var s = start(3)
+  for i in 0..n {
+    s = Scan { text: s.text, name: s.name, at: (s.at + grown(s.text, i)) % 1000, tree: s.tree }
+    s = Scan { text: s.text, name: s.name, at: s.at + size(s), tree: s.tree }
+    s = Scan {
+      text: s.text,
+      name: s.name,
+      at: match s.tree {
+        Leaf(k) => size(s) + k
+        Node(xs, k) => grown(xs, i) + k
+      },
+      tree: s.tree,
+    }
+  }
+  total(s)
+}
+
+// The value of `at` assigns the variable: the fields have the values of
+// before, where they are written before it, and of after, where after.
+pub fn assigned(n: Int) -> Int {
+  var s = start(3)
+  for i in 0..n {
+    s = Scan {
+      text: s.text,
+      name: s.name,
+      at: if i % 3 == 1 {
+        s = start(i % 7)
+        s.at + 5
+      } else {
+        s.text.at(i % 8)
+      },
+      tree: s.tree,
+    }
+  }
+  total(s)
+}
+
+// Each field has the other's value.
+pub fn swapped(n: Int) -> Int {
+  var p = Two { a: Array.filled(3, 1), b: Array.filled(4, 2), n: 0 }
+  for i in 0..n {
+    p = Two { a: p.b, b: p.a, n: p.n + p.a.len() }
+    p = Two { a: p.a, b: p.a, n: p.n + p.b.len() }
+    p.b = p.b.push(i)
+    if p.b.len() > 9 {
+      p.b = Array.filled(2, i)
+    }
+  }
+  p.a.len() * 1000 + p.b.len() * 100 + p.n % 100
+}
+
+// One built in the value of another's field, each in its own variable's
+// memory, whose second field is the one that stays in the other.
+pub fn within(n: Int) -> Int {
+  var s = start(3)
+  var p = Two { a: Array.filled(3, 1), b: Array.filled(4, 2), n: 0 }
+  for i in 0..n {
+    s = Scan {
+      text: s.text,
+      name: s.name,
+      at: s.at % 1000 + {
+        p = Two { a: p.a.set(i % 3, i), b: p.b, n: p.n + p.b.len() + p.a.at(0) % 2 }
+        p.n % 10
+      },
+      tree: s.tree,
+    }
+  }
+  total(s) + p.n + p.a.at(2) + p.b.len()
+}
+
+struct Two {
+  a: Array[Int]
+  b: Array[Int]
+  n: Int
+}
+"#;
+
+#[test]
+fn a_field_that_keeps_its_value_is_the_same_in_place() {
+    let taken = wasm_no_trace(UNCHANGED);
+    let runners = [
+        Runner::new(&wasm(UNCHANGED)).unwrap(),
+        Runner::new(&taken).unwrap(),
+    ];
+    for name in [
+        "shared", "steps", "leaves", "reads_of", "assigned", "swapped",
+    ] {
+        for n in [0, 1, 2, 3, 5, 40] {
+            let got = runners
+                .each_ref()
+                .map(|r| r.call(name, &[n], RunOptions::default()).unwrap().0);
+            assert_eq!(got[0], got[1], "{name}({n})");
+        }
+        let (_, small) = run_and_measure(&taken, name, 100);
+        let (_, large) = run_and_measure(&taken, name, 20_000);
+        assert_eq!(small, large, "{name}: memory grew with the rounds");
+    }
+}
+
+/// `s.text` stays where it is, also when the value of `at` reads it.
+#[test]
+fn a_field_that_keeps_its_value_gets_no_reference() {
+    let dir = std::env::temp_dir().join(format!("ayu-stays-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(
+        &file,
+        r#"struct Scan {
+  text: Array[Int]
+  name: String
+  at: Int
+}
+
+impl Scan {
+  fn step(self) -> Scan = Scan { text: self.text, name: self.name, at: self.at + self.text.at(0) }
+}
+
+pub fn main() with Stdio {
+  var s = Scan { text: Array.filled(9, 1), name: "a", at: 0 }
+  for i in 0..1000 {
+    s = s.step()
+    s.at += s.text.at(1)
+  }
+  print(s.at)
+}
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", "--counts"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    let _ = std::fs::remove_dir_all(&dir);
+    let line = said.lines().find(|l| l.starts_with("counts:"));
+    let line = line.expect(&said);
+    assert!(line.ends_with("; 0 references added"), "{line}");
+}

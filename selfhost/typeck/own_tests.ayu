@@ -101,7 +101,7 @@ fn same_as_test(f: parser.FnDecl, same: parser.Contract, own: Map[String, Bool])
     Some(cond) => parser.SExpr(ex(parser.EIf(cond, parser.Block { stmts: Cons(call, Nil), tail: None, span: span }, None))),
     None => call,
   }
-  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: p.ty, span: span, labelled: p.labelled } })
+  let params = f.params.map(fn(p: parser.Param) -> parser.Param { parser.Param { name: p.name, ty: p.ty, span: span, labelled: p.labelled, given: p.given } })
   Some(own_test("same as ${same.text}: ${f.name}", params, Cons(stmt, Nil), span))
 }
 

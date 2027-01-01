@@ -807,6 +807,9 @@ impl Server {
                 shown.push(said);
             }
         }
+        if let Some(said) = analysis.given_at(&path, line, col) {
+            shown.push(said);
+        }
         // What a name stands for is said above; the expression there, by its
         // type: an operator, a literal, a field, or the value of a call (of
         // a generic function, with its type parameters filled in).
@@ -1061,6 +1064,91 @@ impl Analysis {
             .iter()
             .find_map(|item| match item {
                 Item::Struct(s) if s.fields.iter().any(|f| f.span == span) => Some(s.name.clone()),
+                _ => None,
+            })
+    }
+
+    /// For the tag of a part (`<OrderList />`) at a position: what it is given
+    /// by an `<ayu:give>` around it, and for which of the parts inside it.
+    fn given_at(&self, path: &Path, line: usize, col: usize) -> Option<String> {
+        let (start, _) = word_at(path, line, col)?;
+        let file = self.tree_files.iter().position(|f| same(f) == same(path))?;
+        // (From `<`, which the package's name may come after.)
+        let source = crate::sources::read(path).ok()?;
+        let before: Vec<char> = source.lines().nth(line - 1)?.chars().collect();
+        let mut at = start - 1;
+        while at > 0 && (is_word(before[at - 1]) || before[at - 1] == '.') {
+            at -= 1;
+        }
+        let of = self.tag_at(Span {
+            line,
+            col: at,
+            file: file as u32,
+        })?;
+        let given: Vec<String> = self
+            .view_of(&of)?
+            .params
+            .iter()
+            .filter(|p| p.given)
+            .map(|p| {
+                let name = crate::given::name_of(p);
+                format!(
+                    "- `{name}: {}` for {}",
+                    crate::given::shown(&p.ty),
+                    self.given_for(&of, name).join(" > ")
+                )
+            })
+            .collect();
+        (!given.is_empty()).then(|| format!("Given by `<ayu:give>`:\n\n{}", given.join("\n")))
+    }
+
+    /// The parts from the type `of` to the one whose `view` says `given name`.
+    fn given_for(&self, of: &str, name: &str) -> Vec<String> {
+        let mut path = vec![of.to_string()];
+        loop {
+            let at = path.last().and_then(|of| self.view_of(of)).and_then(|f| {
+                let p = f
+                    .params
+                    .iter()
+                    .find(|p| crate::given::is_carried(p) && crate::given::name_of(p) == name)?;
+                self.tag_at(p.span)
+            });
+            match at {
+                Some(next) if !path.contains(&next) => path.push(next),
+                _ => return path,
+            }
+        }
+    }
+
+    /// The name of the type in the tag whose `<` is at `span`, without its
+    /// package's.
+    fn tag_at(&self, span: Span) -> Option<String> {
+        let source = crate::sources::read(self.tree_files.get(span.file as usize)?).ok()?;
+        let line = source.lines().nth(span.line.checked_sub(1)?)?;
+        let mut rest = line.chars().skip(span.col.checked_sub(1)?);
+        if rest.next()? != '<' {
+            return None;
+        }
+        let tag: String = rest.take_while(|c| is_word(*c) || *c == '.').collect();
+        tag.rsplit('.').next().map(str::to_string)
+    }
+
+    /// The `view` of the part `of`, named without its package.
+    fn view_of(&self, of: &str) -> Option<&crate::ast::FnDecl> {
+        let short = |n: &str| n.rsplit(['.', ':']).next() == Some(of);
+        self.tree
+            .as_ref()?
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Fn(f)
+                    if f.owner.as_ref().is_some_and(|o| {
+                        o.method == "view"
+                            && matches!(&o.self_ty, crate::ast::TypeExpr::Named(n, ..) if short(n))
+                    }) =>
+                {
+                    Some(f)
+                }
                 _ => None,
             })
     }
@@ -2307,6 +2395,35 @@ pub fn main() with Stdio {
             ask(&mut server, "textDocument/hover", &main, 5, 1),
             Value::Null
         );
+    }
+
+    /// A part's `view` alone does not show what a part deep inside it takes
+    /// (SPEC §10.4), as React's `useContext` does not: its tag says it here.
+    #[test]
+    fn hover_on_a_tag_says_what_the_parts_inside_are_given() {
+        let dir = Scratch::new("hover-given");
+        let source = include_str!("../tests/data/given_orders.ayu");
+        let file = dir.write("given.ayu", source);
+        let mut server = Server::default();
+        notify(&mut server, "textDocument/didOpen", &file);
+        let mut hover = |find: &str| {
+            let (k, l) = source
+                .lines()
+                .enumerate()
+                .find(|(_, l)| l.contains(find))
+                .unwrap();
+            let at = l[..l.find(find).unwrap()].encode_utf16().count() + 3;
+            hover_text(&ask(&mut server, "textDocument/hover", &file, k + 1, at))
+        };
+        let said = hover("<OrderList />");
+        assert!(
+            said.contains(
+                "Given by `<ayu:give>`:\n\n- `lang: Lang` for OrderList > OrderRow > Total\n- `notify: fn(String) with Dom` for OrderList > OrderRow > Total"
+            ),
+            "{said}"
+        );
+        let said = hover("<Total amount");
+        assert!(said.contains("- `lang: Lang` for Total"), "{said}");
     }
 
     #[test]

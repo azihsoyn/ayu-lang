@@ -34,8 +34,8 @@ fn capture_fields(adts: Array[typeck.AdtDef], funcs: Array[ir.Fn]) -> Array[ir.F
   // are not gone through.
   var makes: Map[String, Bool] = Map.new()
   for i in 0..funcs.len() {
-    if holds_struct(adts, funcs.at(i)) {
-      makes = makes.insert(function_of(funcs.at(i).name), true)
+    if holds_struct(adts, funcs[i]) {
+      makes = makes.insert(function_of(funcs[i].name), true)
     }
   }
   if makes.is_empty() {
@@ -45,8 +45,8 @@ fn capture_fields(adts: Array[typeck.AdtDef], funcs: Array[ir.Fn]) -> Array[ir.F
   // than one expression does (it was copied).
   var makers = funcs.map(fn(_: ir.Fn) -> Int { -1 })
   for i in 0..funcs.len() {
-    if makes.contains(function_of(funcs.at(i).name)) {
-      makers = contracts_and_body(funcs.at(i)).fold(makers, fn(all: Array[Int], e: ir.Expr) -> Array[Int] { makers_in(i, e, all) })
+    if makes.contains(function_of(funcs[i].name)) {
+      makers = contracts_and_body(funcs[i]).fold(makers, fn(all: Array[Int], e: ir.Expr) -> Array[Int] { makers_in(i, e, all) })
     }
   }
   // What each closure captures now, until the expression that makes it is
@@ -56,17 +56,17 @@ fn capture_fields(adts: Array[typeck.AdtDef], funcs: Array[ir.Fn]) -> Array[ir.F
   var asked = none(funcs.len())
   var out: Array[ir.Fn] = []
   for (i, f) in funcs.enumerate() {
-    if makers.at(i) < 0 || !(asked.at(i) || holds_struct(adts, f)) {
+    if makers[i] < 0 || !(asked[i] || holds_struct(adts, f)) {
       out = out.push(f)
       continue
     }
-    let (left, own) = if asked.at(i) { recaptured(now, f) } else { (now, f) }
+    let (left, own) = if asked[i] { recaptured(now, f) } else { (now, f) }
     now = left
-    asked = asked.set(i, false)
+    asked[i] = false
     match fields_captured(adts, own) {
       Some((g, fields)) => {
         now = now.insert(i, fields)
-        asked = asked.set(makers.at(i), true)
+        asked[makers[i]] = true
         out = out.push(g)
       },
       None => out = out.push(own),
@@ -76,7 +76,7 @@ fn capture_fields(adts: Array[typeck.AdtDef], funcs: Array[ir.Fn]) -> Array[ir.F
     return out
   }
   let (left, last) = (now, asked)
-  out.enumerate().map(fn(x: (Int, ir.Fn)) -> ir.Fn { if last.at(x.0) { recaptured(left, x.1).1 } else { x.1 } })
+  out.enumerate().map(fn(x: (Int, ir.Fn)) -> ir.Fn { if last[x.0] { recaptured(left, x.1).1 } else { x.1 } })
 }
 
 // The name of the function that `name`, or a closure in it (`12[Int]#0`), is
@@ -98,7 +98,7 @@ fn holds_struct(adts: Array[typeck.AdtDef], f: ir.Fn) -> Bool = f.closure && mat
 }
 
 fn is_struct(adts: Array[typeck.AdtDef], t: typeck.Ty) -> Bool = match t {
-  typeck.TyAdt(a, _) => match adts.at(a).kind {
+  typeck.TyAdt(a, _) => match adts[a].kind {
     typeck.KStruct(_) => true,
     _ => false,
   },
@@ -107,7 +107,7 @@ fn is_struct(adts: Array[typeck.AdtDef], t: typeck.Ty) -> Bool = match t {
 
 fn makers_in(i: Int, e: ir.Expr, all: Array[Int]) -> Array[Int] = ir.each(e, all, fn(now: Array[Int], x: ir.Expr) -> Array[Int] {
   match x.kind {
-    ir.EClosure(g, _, _) => now.set(g, if now.at(g) == -1 { i } else { -2 }),
+    ir.EClosure(g, _, _) => now.set(g, if now[g] == -1 { i } else { -2 }),
     _ => now,
   }
 })
@@ -125,7 +125,7 @@ fn recapture(now: Map[Int, List[Captured]], e: ir.Expr) -> (Map[Int, List[Captur
     ir.EClosure(g, tmp, xs) => match now.get(g) {
       Some(fields) => {
         let before = xs.to_array()
-        let taken = fields.map(fn(c: Captured) -> ir.Expr { read_path(before.at(c.place), c.path) })
+        let taken = fields.map(fn(c: Captured) -> ir.Expr { read_path(before[c.place], c.path) })
         return ir.rewrite(with_kind(e, ir.EClosure(g, tmp, taken)), now.remove(g), recapture)
       },
       None => {},
@@ -188,8 +188,8 @@ fn fields_captured(adts: Array[typeck.AdtDef], f: ir.Fn) -> Option[(ir.Fn, List[
   var locals = f.locals
   var named = f.named
   for k in 0..held.len() {
-    let l = held.at(k)
-    let paths = shortest(read.at(k).unwrap_or(Nil))
+    let l = held[k]
+    let paths = shortest(read[k].unwrap_or(Nil))
     let many = too_many(paths)
     if paths.is_empty() || many {
       captured = captured.push(Captured { place: k, path: Nil })
@@ -200,7 +200,7 @@ fn fields_captured(adts: Array[typeck.AdtDef], f: ir.Fn) -> Option[(ir.Fn, List[
       // The first is held where the variable was, no longer by its name.
       let to = if n == 0 { l } else { locals.len() }
       if n == 0 {
-        locals = locals.set(l, last_type(p))
+        locals[l] = last_type(p)
         named = named.remove(l)
       } else {
         locals = locals.push(last_type(p))
@@ -225,7 +225,7 @@ fn fields_captured(adts: Array[typeck.AdtDef], f: ir.Fn) -> Option[(ir.Fn, List[
   }
   let types = locals
   let first = into.enumerate().map(fn(x: (Int, Int)) -> ir.Expr {
-    let value = read_path(env, Cons(((x.0 + 1) * ir.slot(), types.at(x.1)), Nil))
+    let value = read_path(env, Cons(((x.0 + 1) * ir.slot(), types[x.1]), Nil))
     ir.Expr { id: 0, kind: ir.ESet(x.1, value), ty: typeck.TyUnit, span: env.span }
   })
   let whole = with_kind(f.body, ir.EBlock(first.to_list(), Some(read_instead(adts, instead, body))))
@@ -252,7 +252,7 @@ fn beyond(q: List[(Int, typeck.Ty)], p: List[(Int, typeck.Ty)]) -> List[(Int, ty
 // Where `l` is in `held`, or -1.
 fn place_in(held: Array[Int], l: Int) -> Int {
   for k in 0..held.len() {
-    if held.at(k) == l {
+    if held[k] == l {
       return k
     }
   }
@@ -274,7 +274,7 @@ fn paths_read(adts: Array[typeck.AdtDef], held: Array[Int], read: Array[Option[L
       if k < 0 {
         return read
       }
-      let before = read.at(k)
+      let before = read[k]
       return read.set(k, if path.is_empty() { None } else { before.map(fn(all: List[List[(Int, typeck.Ty)]]) -> List[List[(Int, typeck.Ty)]] { Cons(path, all) }) })
     },
     None => {},

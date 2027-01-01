@@ -275,6 +275,9 @@ pub struct Param {
   span: Span
   // Written after `*`: every call passes it with its name as a label.
   labelled: Bool
+  // Marked `given`, in a part's `view`: its tag may leave it out
+  // (`selfhost/typeck/given.ayu`).
+  given: Bool
 }
 
 pub struct Contract {

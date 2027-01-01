@@ -71,14 +71,14 @@ fn checked(h: Bytes) -> Bytes {
   var sum = 0
   var i = 0
   while i < 512 {
-    sum += (if i >= 148 && i < 156 { 32 } else { h.at(i) })
+    sum += (if i >= 148 && i < 156 { 32 } else { h[i] })
     i += 1
   }
   let check = octal(sum, 7).push(32)
   var out = h
   var j = 0
   while j < 8 {
-    out = out.set(148 + j, check.at(j))
+    out[148 + j] = check[j]
     j += 1
   }
   out
@@ -91,7 +91,7 @@ fn octal(v: Int, width: Int) -> Bytes {
   var x = v
   var i = width - 2
   while i >= 0 {
-    digits = digits.set(i, 48 + x % 8)
+    digits[i] = 48 + x % 8
     x /= 8
     i -= 1
   }
@@ -145,8 +145,8 @@ test "a long name goes in ustar's prefix, or in a pax header" {
   let archive = written([(in_prefix, "x".to_bytes()), (long, "y".to_bytes())])
   assert_eq(names(tar.read(archive)), [in_prefix, long])
   // The first is a header and a block; the second starts with a pax header.
-  assert_eq(archive.at(1024 + 156), pax_type())
-  assert_eq(archive.at(156), file_type())
+  assert_eq(archive[1024 + 156], pax_type())
+  assert_eq(archive[156], file_type())
 }
 
 test "a name stays in the folder it is unpacked in" {
@@ -225,12 +225,12 @@ test "what is not a tar, or is cut short, or was changed, is an error" {
 test "a size past 8 GiB is read in base 256, as GNU writes it" {
   // 2 bytes, written GNU's way: the high bit set, then the number.
   var h = header("f", file_type(), 0)
-  h = h.set(124, 128)
+  h[124] = 128
   var i = 125
   while i < 136 {
-    h = h.set(i, 0)
+    h[i] = 0
     i += 1
   }
-  h = h.set(135, 2)
+  h[135] = 2
   assert_eq(tar.read(ended(checked(h).concat(padded("ab".to_bytes())))), Ok([tar.File { name: "f", bytes: "ab".to_bytes() }]))
 }

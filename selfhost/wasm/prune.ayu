@@ -18,7 +18,7 @@ fn calls_of(b: Bytes) -> Option[Array[(Int, Int)]] {
     if next < 0 {
       return None
     }
-    if b.at(i) == 16 {
+    if b[i] == 16 {
       out = out.push((i, number_at(b, i + 1)))
     }
     i = next
@@ -32,13 +32,13 @@ fn renumbered(b: Bytes, calls: Array[(Int, Int)], numbers: Array[Int]) -> Bytes 
   var from = 0
   for (i, f) in calls {
     for j in from..i + 1 {
-      out = out.push(b.at(j))
+      out = out.push(b[j])
     }
-    out = unsigned(out, numbers.at(f))
+    out = unsigned(out, numbers[f])
     from = after_number(b, i + 1)
   }
   for j in from..b.len() {
-    out = out.push(b.at(j))
+    out = out.push(b[j])
   }
   out
 }
@@ -87,10 +87,10 @@ pub fn without_unused(m: Module) -> Module {
       Nil => break,
     }
     if f < 0 {
-      used = used.set(f + imported, true)
-    } else if !reached.at(f) {
-      reached = reached.set(f, true)
-      for (_, g) in calls.at(f) {
+      used[f + imported] = true
+    } else if !reached[f] {
+      reached[f] = true
+      for (_, g) in calls[f] {
         work = Cons(g, work)
       }
     }
@@ -99,38 +99,38 @@ pub fn without_unused(m: Module) -> Module {
   var next = 0
   for (i, u) in used.enumerate() {
     if u {
-      numbers = numbers.set(i, next)
+      numbers[i] = next
       next += 1
     }
   }
   for (i, r) in reached.enumerate() {
     if r {
-      numbers = numbers.set(imported + i, next)
+      numbers[imported + i] = next
       next += 1
     }
   }
   var kept: Array[Function] = []
   for (i, f) in m.functions.enumerate() {
-    if reached.at(i) {
-      kept = kept.push(Function { of: f.of, locals: f.locals, code: Code { code: renumbered(f.code.code, calls.at(i), numbers) }, name: f.name })
+    if reached[i] {
+      kept = kept.push(Function { of: f.of, locals: f.locals, code: Code { code: renumbered(f.code.code, calls[i], numbers) }, name: f.name })
     }
   }
   let now = numbers
   let exports = m.exports.map(fn(x: (String, Exported)) -> (String, Exported) {
     match x.1 {
-      ExportFunc(f) => (x.0, ExportFunc(now.at(f))),
+      ExportFunc(f) => (x.0, ExportFunc(now[f])),
       _ => x,
     }
   })
   let wanted = used
-  let imports = m.imports.enumerate().filter(fn(x: (Int, Import)) -> Bool { wanted.at(x.0) }).map(fn(x: (Int, Import)) -> Import { x.1 })
-  with_functions(m, imports, kept, exports, m.table.map(fn(f: Int) -> Int { now.at(f) }))
+  let imports = m.imports.enumerate().filter(fn(x: (Int, Import)) -> Bool { wanted[x.0] }).map(fn(x: (Int, Import)) -> Import { x.1 })
+  with_functions(m, imports, kept, exports, m.table.map(fn(f: Int) -> Int { now[f] }))
 }
 
 // `m` with the locals of each function coalesced.
 pub fn with_fewer_locals(m: Module) -> Module {
   let functions = m.functions.map(fn(f: Function) -> Function {
-    let (code, locals) = coalesced(f.code, m.types.at(f.of).params.len(), f.locals)
+    let (code, locals) = coalesced(f.code, m.types[f.of].params.len(), f.locals)
     Function { of: f.of, locals: locals, code: code, name: f.name }
   })
   with_functions(m, m.imports, functions, m.exports, m.table)
@@ -156,7 +156,7 @@ test "what nothing calls is left out" {
   let kept = without_unused(m)
   assert(kept.imports.map(fn(x: Import) -> String { x.name }) == ["log"])
   assert(kept.functions.map(fn(x: Function) -> String { x.name }) == ["a", "b", "e"])
-  assert(kept.functions.at(0).code.code == no_code().call(0).call(3).end().code)
-  assert(kept.functions.at(2).code.code == no_code().call(2).end().code)
+  assert(kept.functions[0].code.code == no_code().call(0).call(3).end().code)
+  assert(kept.functions[2].code.code == no_code().call(2).end().code)
   assert(kept.table == [2])
 }

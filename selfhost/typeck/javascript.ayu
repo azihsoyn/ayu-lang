@@ -10,7 +10,7 @@ fn js_own_methods() -> Array[String] = ["to_int", "to_float", "to_bool", "to_tex
 
 // Whether `t` is a value of JavaScript's, outside of `std/js`.
 fn is_js_value(fx: Fx, t: Ty) -> Bool = fx.sig.decl.package != "std/js" && match t {
-  TyAdt(a, _) => fx.g.adts.at(a).name == "std/js.Value",
+  TyAdt(a, _) => fx.g.adts[a].name == "std/js.Value",
   _ => false,
 }
 
@@ -63,7 +63,7 @@ fn js_given(fx: Fx, st: St, x: parser.Expr) -> Result[(St, TExpr), Stop] {
   let have = settled(after.vars, v.ty)
   let by = match have {
     TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
-    TyAdt(a, _) if fx.g.adts.at(a).name == "std/js.Arg" => return Ok((after, v)),
+    TyAdt(a, _) if fx.g.adts[a].name == "std/js.Arg" => return Ok((after, v)),
     TyFn(params, ret, _) => return js_callback(fx, after, v, params, ret, s),
     _ => if is_js_value(fx, have) { "std/js.value" } else { "std/js.${js_copied(fx, have).unwrap_or("data")}" },
   }
@@ -73,7 +73,7 @@ fn js_given(fx: Fx, st: St, x: parser.Expr) -> Result[(St, TExpr), Stop] {
 // The function of `std/js` for a value of type `t` that is copied as it is in
 // memory, not by way of its JSON: many numbers, or bytes.
 fn js_copied(fx: Fx, t: Ty) -> Option[String] = match t {
-  TyAdt(a, args) => match (fx.g.adts.at(a).name, args) {
+  TyAdt(a, args) => match (fx.g.adts[a].name, args) {
     ("Bytes", Nil) => Some("bytes"),
     ("Array", Cons(TyFloat, Nil)) => Some("floats"),
     ("Array", Cons(TyInt, Nil)) => Some("ints"),

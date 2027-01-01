@@ -80,7 +80,7 @@ struct Known {
   counts: Map[Int, List[Int]]
 }
 
-fn tracked(c: Known, l: Int) -> Bool = !c.hidden.at(l)
+fn tracked(c: Known, l: Int) -> Bool = !c.hidden[l]
 
 // Whether a condition writes no local, so that each local it compares still
 // holds, once it ran, the value it compared.

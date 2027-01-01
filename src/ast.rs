@@ -451,6 +451,9 @@ pub struct Param {
     /// Written after `*` in the declaration: every call passes it with its
     /// name as a label, `f(x, scale: 2)`. The others are passed by position.
     pub labelled: bool,
+    /// Marked `given`, in a part's `view`: its tag may leave it out, and it is
+    /// what an `<ayu:give>` around the tag gives (see [`crate::given`]).
+    pub given: bool,
 }
 
 #[derive(Debug, Clone)]

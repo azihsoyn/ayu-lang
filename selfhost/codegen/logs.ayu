@@ -13,7 +13,7 @@ const log_none: Int = 4
 
 // The level that function `f` declares: 0 for `with Log`, which is all.
 fn declared_level(p: ir.Program, f: ir.Fn) -> Option[Int] = match before(before(f.name, "["), "#").to_int() {
-  Some(n) if !f.closure && n < p.globals.sigs.len() => p.globals.sigs.at(n).decl.effects.fold(None, fn(found: Option[Int], e: parser.Name) -> Option[Int] { if found.is_some() { found } else { level_of(e.text) } }),
+  Some(n) if !f.closure && n < p.globals.sigs.len() => p.globals.sigs[n].decl.effects.fold(None, fn(found: Option[Int], e: parser.Name) -> Option[Int] { if found.is_some() { found } else { level_of(e.text) } }),
   _ => None,
 }
 
@@ -27,7 +27,7 @@ fn level_of(word: String) -> Option[Int] = match word.split_once("[") {
 fn caller_level(cx: Cx) -> Int = cx.scratch + scratch_types().len() - 1
 
 // The function's level where there was none, else the higher of both.
-fn log_enter(cx: Cx, c: wasm.Code) -> wasm.Code = match cx.w.logs.at(cx.f) {
+fn log_enter(cx: Cx, c: wasm.Code) -> wasm.Code = match cx.w.logs[cx.f] {
   Some(level) => {
     let saved = caller_level(cx)
     let higher = c.global_get(log_global).local_set(saved).i32_const(level).local_get(saved).i32_const(level).local_get(saved).i32_const(level).i32_gt_s().select_()
@@ -37,4 +37,4 @@ fn log_enter(cx: Cx, c: wasm.Code) -> wasm.Code = match cx.w.logs.at(cx.f) {
 }
 
 // Leaves the stack as it was.
-fn log_leave(cx: Cx, c: wasm.Code) -> wasm.Code = if cx.w.logs.at(cx.f).is_some() { c.local_get(caller_level(cx)).global_set(log_global) } else { c }
+fn log_leave(cx: Cx, c: wasm.Code) -> wasm.Code = if cx.w.logs[cx.f].is_some() { c.local_get(caller_level(cx)).global_set(log_global) } else { c }

@@ -25,7 +25,7 @@ fn trace_host(host: Map[String, wasm.FuncType]) -> Map[String, wasm.FuncType] {
 fn trace_point(cx: Cx, c: wasm.Code, name: String) -> wasm.Code = match cx.w.traced {
   Some(t) => {
     let asked = c.global_get(t.on).if_(wasm.NoValue).i32_const(0).i32_load(trace_off).i32_eqz().if_(wasm.NoValue)
-    asked.i32_const(t.lines.at(cx.f)).call(runtime(cx, name)).end().end()
+    asked.i32_const(t.lines[cx.f]).call(runtime(cx, name)).end().end()
   },
   None => c,
 }
@@ -40,7 +40,7 @@ fn trace_lines(p: ir.Program, reached: Array[Bool]) -> List[(Int, String)] {
   let live = reached.enumerate().filter(fn(x: (Int, Bool)) -> Bool { x.1 }).map(fn(x: (Int, Bool)) -> Int { x.0 })
   // A closure is where its `fn` is.
   let made = live.fold(Map.new(), fn(all: Map[Int, parser.Span], i: Int) -> Map[Int, parser.Span] {
-    ir.roots(p.funcs.at(i)).fold(all, fn(from: Map[Int, parser.Span], e: ir.Expr) -> Map[Int, parser.Span] {
+    ir.roots(p.funcs[i]).fold(all, fn(from: Map[Int, parser.Span], e: ir.Expr) -> Map[Int, parser.Span] {
       ir.each(e, from, fn(now: Map[Int, parser.Span], x: ir.Expr) -> Map[Int, parser.Span] {
         match x.kind {
           ir.EClosure(g, _, _) => now.insert(g, x.span),
@@ -50,7 +50,7 @@ fn trace_lines(p: ir.Program, reached: Array[Bool]) -> List[(Int, String)] {
     })
   })
   live.to_list().map(fn(i: Int) -> (Int, String) {
-    let f = p.funcs.at(i)
+    let f = p.funcs[i]
     let name = span_name(p, f)
     let own = declared(p, f).map(fn(d: parser.FnDecl) -> parser.Span { d.span }).unwrap_or(f.body.span)
     let at = made.get(i).unwrap_or(own)

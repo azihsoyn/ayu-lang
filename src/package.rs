@@ -391,7 +391,7 @@ impl Loader<'_> {
             items.extend(program.items);
         }
         crate::styles::read(&mut items, path)?;
-        let hides = crate::tags::resolve(&mut items, &self.items)?;
+        let hides = crate::tags::resolve(&mut items, &self.items, path)?;
         self.hides.extend(hides);
         if path.is_empty() {
             if crate::updates::deriving_pages() {

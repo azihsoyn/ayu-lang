@@ -87,12 +87,12 @@ test "alg none, HS256 with the public key as its secret, and crit are refused" {
 test "a changed token does not check" {
   let parts = token().split(".")
   // The claims of Node's token (the same but for aud), under this one's signature.
-  let swapped = parts.at(0) + "." + node_token().split(".").at(1) + "." + parts.at(2)
+  let swapped = parts[0] + "." + node_token().split(".")[1] + "." + parts[2]
   assert_eq(check(swapped), "Signature: a token whose signature does not check")
-  assert_eq(check(parts.at(0) + "." + parts.at(1) + "."), "Signature: a token whose signature does not check")
-  assert_eq(check(parts.at(0) + "." + parts.at(1)), "Malformed: a token that is not three parts with dots between")
+  assert_eq(check(parts[0] + "." + parts[1] + "."), "Signature: a token whose signature does not check")
+  assert_eq(check(parts[0] + "." + parts[1]), "Malformed: a token that is not three parts with dots between")
   assert_eq(check(token() + "="), "Malformed: a token whose signature is not base64url")
-  assert_eq(check("e30." + parts.at(1) + "." + parts.at(2)), "Algorithm: a token whose header has no alg")
+  assert_eq(check("e30." + parts[1] + "." + parts[2]), "Algorithm: a token whose header has no alg")
 }
 
 test "the key is the one the header names" {
@@ -174,7 +174,7 @@ test "a token with no kid needs the keys to be one" {
 test "a header with a field written twice is refused" {
   let parts = token().split(".")
   let header = base64.encode_url("{\"alg\":\"RS256\",\"kid\":\"k1\",\"alg\":\"none\"}".to_bytes())
-  assert_eq(check(header + "." + parts.at(1) + "." + parts.at(2)), "Malformed: a token whose header part is not JSON: 1:27: the field \"alg\" is in this object twice")
+  assert_eq(check(header + "." + parts[1] + "." + parts[2]), "Malformed: a token whose header part is not JSON: 1:27: the field \"alg\" is in this object twice")
 }
 
 test "a JWK Set: keys of other types and uses are passed over" {
@@ -312,7 +312,7 @@ test "a kid not among the keys fetches them again, once a minute at most" with C
   let subs = auth.with_keys_from(fetch_from(ch), fn(cache: auth.KeyCache) -> Array[String] with Clock, Spawn {
     let a: Result[Claims, auth.Error] = cache.verify(token, rules())
     // Held now: k1. A token of a made-up kid fetches nothing more.
-    let forged = "eyJhbGciOiJSUzI1NiIsImtpZCI6Im1hZGUtdXAifQ." + token.split(".").at(1) + "." + token.split(".").at(2)
+    let forged = "eyJhbGciOiJSUzI1NiIsImtpZCI6Im1hZGUtdXAifQ." + token.split(".")[1] + "." + token.split(".")[2]
     let b: Result[Claims, auth.Error] = cache.verify(forged, rules())
     [subject(a), subject(b)]
   })
@@ -496,7 +496,7 @@ test "an ES256 signature that is changed, or in DER, does not check" {
   assert_eq(check_at(es_der_token(), ec_keys(), now()), "Signature: a token whose signature does not check")
   let parts = es_token().split(".")
   let other = base64.encode_url("{\"iss\":\"https://issuer.example\",\"aud\":\"ayu-test\",\"sub\":\"admin\",\"name\":\"Ayu\",\"exp\":1765003600}".to_bytes())
-  assert_eq(check_at("${parts.at(0)}.${other}.${parts.at(2)}", ec_keys(), now()), "Signature: a token whose signature does not check")
+  assert_eq(check_at("${parts[0]}.${other}.${parts[2]}", ec_keys(), now()), "Signature: a token whose signature does not check")
 }
 
 test "the ES256 example of RFC 7515 checks, then is from another issuer" {

@@ -224,13 +224,13 @@ fn in_school(cx: Cx, list: Int) -> Cx = Cx {
   forward: cx.forward,
 }
 
-fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs.at(i)
+fn marked(xs: Array[Bool], i: Int) -> Bool = i < xs.len() && xs[i]
 
 fn runtime(cx: Cx, name: String) -> Int = cx.w.named.get_or(name, 0)
 
-fn fetch(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_get(cx.locals.at(i))
+fn fetch(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_get(cx.locals[i])
 
-fn put(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_set(cx.locals.at(i))
+fn put(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = c.local_set(cx.locals[i])
 
 // ------------------------------------------------------------------ counts
 
@@ -257,21 +257,21 @@ fn drop_value(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.managed(t
 // Drops what the local `i` holds, if it holds something.
 fn drop_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code {
   let held = fetch(cx, c, i)
-  let some = if ir.is_word(cx.w.drops.words, cx.tys.at(i)) { is_cell(held) } else { held }
-  drop_value(cx, fetch(cx, some.if_(wasm.NoValue), i), cx.tys.at(i)).end()
+  let some = if ir.is_word(cx.w.drops.words, cx.tys[i]) { is_cell(held) } else { held }
+  drop_value(cx, fetch(cx, some.if_(wasm.NoValue), i), cx.tys[i]).end()
 }
 
 // What a variable of type `t` that holds nothing is.
 fn empty(cx: Cx, c: wasm.Code, t: typeck.Ty) -> wasm.Code = if ir.is_word(cx.w.drops.words, t) { c.i64_const(0) } else { c.i32_const(0) }
 
 // Drops what an owner holds, before it is given something else.
-fn release_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.owners.at(i) && ir.managed(cx.tys.at(i)) { drop_local(cx, c, i) } else { c }
+fn release_local(cx: Cx, c: wasm.Code, i: Int) -> wasm.Code = if cx.owners[i] && ir.managed(cx.tys[i]) { drop_local(cx, c, i) } else { c }
 
 // Before a way out of the function: what its locals own.
 fn drop_owners(cx: Cx, c: wasm.Code) -> wasm.Code {
   let free = runtime(cx, "free")
   let unused = cx.kept.fold(c, fn(now: wasm.Code, t: Int) -> wasm.Code { fetch(cx, fetch(cx, now, t).if_(wasm.NoValue), t).call(free).end() })
-  cx.owners.enumerate().fold(unused, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code { if x.1 && ir.managed(cx.tys.at(x.0)) { drop_local(cx, now, x.0) } else { now } })
+  cx.owners.enumerate().fold(unused, fn(now: wasm.Code, x: (Int, Bool)) -> wasm.Code { if x.1 && ir.managed(cx.tys[x.0]) { drop_local(cx, now, x.0) } else { now } })
 }
 
 // An i32 that says whether nothing else holds the object on the stack.
@@ -280,7 +280,7 @@ fn alone(cx: Cx, c: wasm.Code) -> wasm.Code = count_in(c.i32_const(header_bytes)
 // ---------------------------------------------------------------- failures
 
 // Stops the program, saying where. Site 0 is none of the program's.
-fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = fail_at(cx, c, cx.w.sites.at(cx.f).at(e.id))
+fn fail(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = fail_at(cx, c, cx.w.sites[cx.f][e.id])
 
 fn fail_at(cx: Cx, c: wasm.Code, at: Int) -> wasm.Code = match at {
   // A task's failure is thrown, for the task that waits for it.
@@ -372,11 +372,11 @@ fn expr(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code {
 fn call_node(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr]) -> wasm.Code = match frame_of(cx, g) {
   Some(first) => {
     let given = in_place(cx, c, e, g, xs, first)
-    if cx.w.pairs.at(g) { boxed(cx, given, e.ty) } else { given }
+    if cx.w.pairs[g] { boxed(cx, given, e.ty) } else { given }
   },
   None => {
     let called = call(cx, c, e, target(cx, g, xs), xs)
-    if cx.w.pairs.at(g) { boxed(cx, called, e.ty) } else { adopted(cx, called, e.ty) }
+    if cx.w.pairs[g] { boxed(cx, called, e.ty) } else { adopted(cx, called, e.ty) }
   },
 }
 
@@ -421,7 +421,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   // (Not where memory waits to be used again: the value is made in that.)
   ir.EAlloc(_, _, _) | ir.EOp("ArrayNew", _, _) if cx.reuse.is_none() && built_at(cx, e).is_some() => as_word(cx, c.i32_const(built_at(cx, e).unwrap_or(0)), e.ty),
   ir.EAlloc(_, Some(tag), Nil) if ir.is_word(cx.w.drops.words, e.ty) => c.i32_const(cx.w.statics.empty.get_or(tag, 0)).i64_extend_i32_u(),
-  ir.EAlloc(tmp, Some(tag), Cons(x, _)) if ir.is_word(cx.w.drops.words, e.ty) => word_alloc(cx, c, e.ty, tag, x, cx.locals.at(tmp)),
+  ir.EAlloc(tmp, Some(tag), Cons(x, _)) if ir.is_word(cx.w.drops.words, e.ty) => word_alloc(cx, c, e.ty, tag, x, cx.locals[tmp]),
   ir.EAlloc(tmp, tag, xs) => {
     let made = make(cx, c, e.ty, tmp, tag, xs, false)
     match cx.w.drops.marks.get(key_of(e.ty)) {
@@ -478,7 +478,7 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     match cx.back {
       _ if cx.ret && cx.land.is_some() => now,
       Some(outside) => drop_owners(cx, now).br(cx.depth - outside),
-      None => way_out(cx, drop_owners(cx, end_own_school(cx, now, cx.w.p.funcs.at(cx.f).ret))).return_(),
+      None => way_out(cx, drop_owners(cx, end_own_school(cx, now, cx.w.p.funcs[cx.f].ret))).return_(),
     }
   },
   ir.EMatch(x, tmp, arms, reuse) => match_expr(cx, c, e, x, tmp, arms, reuse, false),
@@ -569,7 +569,7 @@ fn borrowed_read(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
   ir.EStr(_) => expr(cx, c, e),
   ir.ELoad(x, at, _) => load(cx.w.drops.words, borrowed_read(cx, c, x), e.ty, load_at(cx, x, at)),
   ir.EOp("ArrayGet", tmps, Cons(a, Cons(i, _))) => {
-    let (ta, ti) = (tmps.to_array().at(0), tmps.to_array().at(1))
+    let (ta, ti) = (tmps.to_array()[0], tmps.to_array()[1])
     let now = put(cx, expr(cx, put(cx, borrowed_read(cx, c, a), ta), i), ti)
     let (t, size) = elements(a.ty)
     element_load(cx.w.drops.words, slot_of(cx, bounds(cx, now, e, ta, ti), ta, ti, size), t, size)
@@ -588,16 +588,16 @@ fn call(cx: Cx, c: wasm.Code, e: ir.Expr, target: Int, xs: List[ir.Expr]) -> was
 // is called with, where there is one.
 fn target(cx: Cx, g: Int, xs: List[ir.Expr]) -> Int = match version(cx.w.known, cx.f, g, xs) {
   Some(a) => cx.w.known_at + cx.w.known.at.get_or(again_key(a), 0),
-  None => cx.w.at.at(g),
+  None => cx.w.at[g],
 }
 
 // Where the variables of `g` are, if its body is written in place of a call
 // here.
-fn frame_of(cx: Cx, g: Int) -> Option[Int] = if cx.w.inline.at(g) && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None }
+fn frame_of(cx: Cx, g: Int) -> Option[Int] = if cx.w.inline[g] && !cx.within.contains(g) { cx.frames.get(frame_key(cx.within.len(), g)) } else { None }
 
 // The body of `g` in place of a call, its variables from the local `first` on.
 fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: Int) -> wasm.Code {
-  let f = cx.w.p.funcs.at(g)
+  let f = cx.w.p.funcs[g]
   let given = given(cx, c, e, xs)
   let body = inside(deeper(cx, 1), g, first, None, ranges_in(cx, e, g))
   let opened = started(cx, given.0, g, first).block(if body.ret { pair_block(cx, f.ret) } else { block_of(cx.w.drops.words, f.ret) })
@@ -609,14 +609,14 @@ fn in_place(cx: Cx, c: wasm.Code, e: ir.Expr, g: Int, xs: List[ir.Expr], first: 
 // hold nothing yet, as a call's do: what they held the time before was
 // dropped on the way out.
 fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
-  let f = cx.w.p.funcs.at(g)
+  let f = cx.w.p.funcs[g]
   var now = c
   for k in 0..f.params {
     now = now.local_set(first + f.params - 1 - k)
   }
   for k in f.params..f.locals.len() {
-    if ir.managed(f.locals.at(k)) {
-      now = empty(cx, now, f.locals.at(k)).local_set(first + k)
+    if ir.managed(f.locals[k]) {
+      now = empty(cx, now, f.locals[k]).local_set(first + k)
     }
   }
   now
@@ -625,11 +625,11 @@ fn started(cx: Cx, c: wasm.Code, g: Int, first: Int) -> wasm.Code {
 // What cannot fail in the body of `g` written in place of the call `e`. (One
 // that returns a number is not followed again with this call's arguments, as
 // in the Rust compiler: that made programs slower.)
-fn ranges_in(cx: Cx, e: ir.Expr, g: Int) -> range.Ranges = if cx.w.pairs.at(g) { range.expanded(cx.ranges, cx.w.p, cx.f, e, g) } else { cx.ranges }
+fn ranges_in(cx: Cx, e: ir.Expr, g: Int) -> range.Ranges = if cx.w.pairs[g] { range.expanded(cx.ranges, cx.w.p, cx.f, e, g) } else { cx.ranges }
 
 // The body of `g` inside `cx`, where `ranges` hold.
 fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]], ranges: range.Ranges) -> Cx {
-  let f = cx.w.p.funcs.at(g)
+  let f = cx.w.p.funcs[g]
   let body = Cx {
     w: cx.w,
     f: g,
@@ -637,7 +637,7 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]], ranges: range.Ra
     locals: f.locals.enumerate().map(fn(x: (Int, typeck.Ty)) -> Int { first + x.0 }),
     tys: f.locals,
     // (One of numbers alone holds nothing.)
-    owners: if cx.w.pairs.at(g) { perceus.owners(cx.w.drops.words, f) } else { Array.filled(f.locals.len(), false) },
+    owners: if cx.w.pairs[g] { perceus.owners(cx.w.drops.words, f) } else { Array.filled(f.locals.len(), false) },
     borrowed: f.borrowed,
     kept: Nil,
     shells: Map.new(),
@@ -649,14 +649,14 @@ fn inside(cx: Cx, g: Int, first: Int, land: Option[Array[Int]], ranges: range.Ra
     within: Cons(g, cx.within),
     frames: cx.frames,
     back: Some(cx.depth),
-    ret: cx.w.pairs.at(g),
+    ret: cx.w.pairs[g],
     land: land,
     loops: no_loops(),
     school_list: None,
     bodies: Nil,
     forward: None,
   }
-  if cx.w.pairs.at(g) { with_owners(body, holding(body, f)) } else { body }
+  if cx.w.pairs[g] { with_owners(body, holding(body, f)) } else { body }
 }
 
 // Drops the arguments that were read for the last time.
@@ -699,7 +699,7 @@ fn closure(cx: Cx, c: wasm.Code, g: Int, tmp: Int, xs: List[ir.Expr]) -> wasm.Co
   if xs.is_empty() {
     return c.i32_const(cx.w.statics.closures.get_or(g, 0))
   }
-  let slot = cx.w.slots.at(g)
+  let slot = cx.w.slots[g]
   let made = put(cx, c.i32_const(closure_env + ir.slot() * xs.len()).call(runtime(cx, "alloc")), tmp)
   let head = fetch(cx, fetch(cx, made, tmp).i32_const(slot).i32_store(0), tmp).i32_const(cx.w.closures + slot).i32_store(4)
   fetch(cx, fill(cx, head, tmp, fn(i: Int) -> Int { closure_env + ir.slot() * i }, xs), tmp)
@@ -715,7 +715,7 @@ fn fill(cx: Cx, c: wasm.Code, tmp: Int, place: fn(Int) -> Int, xs: List[ir.Expr]
 fn apply(cx: Cx, c: wasm.Code, f: ir.Expr, tmp: Int, xs: List[ir.Expr]) -> wasm.Code {
   let held = lent_over(f, xs) && is_local(f)
   let callee = if held { lend(cx, c, f) } else { expr(cx, c, f) }
-  let kept = callee.local_tee(cx.locals.at(tmp))
+  let kept = callee.local_tee(cx.locals[tmp])
   let called = match variable(f) {
     Some(v) => body_of(cx.bodies, v),
     None => None,
@@ -730,15 +730,15 @@ fn apply(cx: Cx, c: wasm.Code, f: ir.Expr, tmp: Int, xs: List[ir.Expr]) -> wasm.
 // A call of the closure `g`, which is on the stack: its body in place, the
 // function that it passes its arguments on to, or its own by name.
 fn apply_known(cx: Cx, c: wasm.Code, g: Int, xs: List[ir.Expr]) -> wasm.Code {
-  let f = cx.w.p.funcs.at(g)
+  let f = cx.w.p.funcs[g]
   let lends = all_lent(xs)
   match if lends { cx.frames.get(frame_key(cx.within.len(), g)) } else { None } {
     Some(first) => return expr(inside(cx, g, first, None, cx.ranges), started(cx, lend_all(cx, c, xs), g, first), f.body),
     None => {},
   }
   match forwarded(f) {
-    Some(h) if lends && !cx.w.pairs.at(h) && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !ir.managed(x.1.ty) || marked(cx.w.lent.at(h), x.0) }) => lend_all(cx, c.drop(), xs).call(cx.w.at.at(h)),
-    _ => all(cx, c, xs).call(cx.w.at.at(g)),
+    Some(h) if lends && !cx.w.pairs[h] && xs.enumerate().all(fn(x: (Int, ir.Expr)) -> Bool { !ir.managed(x.1.ty) || marked(cx.w.lent[h], x.0) }) => lend_all(cx, c.drop(), xs).call(cx.w.at[h]),
+    _ => all(cx, c, xs).call(cx.w.at[g]),
   }
 }
 
@@ -791,7 +791,7 @@ fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs
   }
   let tys = xs.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })
   let size = ir.size_of(cx.w.drops.words, made_of, tag, tys)
-  let t = cx.locals.at(tmp)
+  let t = cx.locals[tmp]
   let made = match (cx.shells.get(tmp), cx.reuse) {
     (Some(x), _) if tag.is_none() => in_shell(cx, c, x, t, xs, size),
     // The memory of the value taken apart, if nothing else held it.
@@ -807,7 +807,7 @@ fn make(cx: Cx, c: wasm.Code, made_of: typeck.Ty, tmp: Int, tag: Option[Int], xs
   }
   let place = fn(i: Int) -> Int { ir.place(cx.w.drops.words, made_of, tag, tys, i) }
   if open {
-    let last = xs.to_array().at(xs.len() - 1)
+    let last = xs.to_array()[xs.len() - 1]
     let full = fill(cx, head, tmp, place, xs.to_array().take(xs.len() - 1).to_list())
     return store(cx.w.drops.words, empty(cx, fetch(cx, full, tmp), last.ty), last.ty, place(xs.len() - 1)).local_get(t)
   }
@@ -1111,7 +1111,7 @@ fn divide(cx: Cx, c: wasm.Code, e: ir.Expr, op: String, l: ir.Expr, r: ir.Expr) 
   }
   let (a, b) = (cx.scratch + 3, cx.scratch + 4)
   let kept = both.local_set(b).local_set(a)
-  let site = cx.w.sites.at(cx.f).at(e.id)
+  let site = cx.w.sites[cx.f][e.id]
   let sure = range.nonzero_divisor(cx.ranges, cx.f, e)
   let nonzero = if sure { kept } else { fail_if(cx, kept.local_get(b).i64_eqz(), e) }
   let fits = if proved(cx, e) {

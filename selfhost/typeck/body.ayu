@@ -208,7 +208,7 @@ fn find_fn(fx: Fx, name: String) -> Option[Int] = match (match own_prelude_fn(fx
   Some(fi) if fx.in_prelude || name.starts_with(prefix()) => Some(fi),
   _ => find(fx.g.fn_names, fx.sig.decl.package, name),
 }) {
-  Some(fi) => if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs.at(fi).decl.public { Some(fi) } else { None },
+  Some(fi) => if fi < fx.prelude_from || fx.in_prelude || fx.g.sigs[fi].decl.public { Some(fi) } else { None },
   None => None,
 }
 
@@ -227,11 +227,11 @@ fn with_name(st: St, index: Int, name: String, s: parser.Span) -> St =
   St { measured: st.measured, named: st.named.insert(index, (name, s)), origins: st.origins, scopes: st.scopes, locals: st.locals, loops: st.loops, vars: st.vars, companions: st.companions, bounded: st.bounded, templates: st.templates, least: st.least, web: st.web, cx: st.cx }
 
 fn settled(vars: Array[Option[Ty]], t: Ty) -> Ty = match t {
-  TyVar(v) => match vars.at(v) {
+  TyVar(v) => match vars[v] {
     Some(is) => settled(vars, is),
     None => t,
   },
-  TyLiteral(v) => vars.at(v).map(fn(is: Ty) -> Ty { settled(vars, is) }).unwrap_or(t),
+  TyLiteral(v) => vars[v].map(fn(is: Ty) -> Ty { settled(vars, is) }).unwrap_or(t),
   _ if !has_unknown(t) => t,
   TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { settled(vars, x) })),
   TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { settled(vars, x) }), settled(vars, r), e),
@@ -770,7 +770,7 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
     Some(i) => i,
     None => return wrong(s, unknown),
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   let fields = match def.kind {
     KStruct(fs) => fs,
     _ => return wrong(s, unknown),
@@ -785,14 +785,14 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
       None => return wrong(init.span, "struct '${name}' has no field '${init.name}'"),
       Some(found) => {
         let (i, want) = found
-        if values.at(i).is_some() {
+        if values[i].is_some() {
           return wrong(init.span, "field '${init.name}' is given twice")
         }
         let (after, v) = expr(fx, now, init.value)?
         let (ready, to) = field_wanted(after, want, targs, v.ty, init.value.span)
         let (tried, fits) = sub_type(ready.vars, v.ty, to)
         now = if fits { with_vars(ready, tried) } else { expect(fx, ready, to, v, init.value.span)? }
-        values = values.set(i, Some(v))
+        values[i] = Some(v)
       },
     }
   }
@@ -800,7 +800,7 @@ fn struct_lit(fx: Fx, st: St, name: String, inits: List[parser.FieldInit], s: pa
   var i = 0
   for f in fields {
     let (missing, _) = f
-    match values.at(i) {
+    match values[i] {
       Some(v) => {
         given = given.push(v)
       },
@@ -829,7 +829,7 @@ fn construct(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.Sp
       return wrong(s, "unknown constructor '${name}'${hidden(name, fn(n: String) -> Bool { fx.g.ctors.contains(n) })}")
     },
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   ctor_visible(fx, def.name, name, s)?
   let variant = match def.kind {
     KEnum(vs) => match vs.get(tag) {
@@ -890,7 +890,7 @@ fn field(fx: Fx, st: St, obj: parser.Expr, name: String, s: parser.Span) -> Resu
     TyVar(_) => return wrong(s, "the type of this value must be known here${undecided(fx, after, have)}; add a type annotation"),
     _ => return wrong(s, "type ${shown} has no fields"),
   }
-  let def = fx.g.adts.at(adt)
+  let def = fx.g.adts[adt]
   let facts = facts_of(fx, def.name)
   if is_tuple(def.name) {
     let n = args.len()
@@ -1052,7 +1052,7 @@ fn named_call(fx: Fx, st: St, name: String, args: List[parser.Expr], expected: O
     Some(fi) => fi,
     None => return host_call(fx, st, name, args, s),
   }
-  let sig = fx.g.sigs.at(fi)
+  let sig = fx.g.sigs[fi]
   let d = sig.decl
   if is_const(d) {
     return wrong(s, "'${name}' is a constant: write `${name}`, without parentheses")
@@ -1087,7 +1087,7 @@ fn print_call(fx: Fx, st: St, name: String, args: List[parser.Expr], s: parser.S
 
 // A call of the function `fi` with arguments that are checked already.
 fn call_with(fx: Fx, st: St, fi: Int, given: List[TExpr], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let sig = fx.g.sigs.at(fi)
+  let sig = fx.g.sigs[fi]
   let (began, targs) = type_args(fx, st, fi, s)
   var now = began
   var want = sig.params
@@ -1114,7 +1114,7 @@ fn call_sig(fx: Fx, st: St, fi: Int, name: String, on: Option[TExpr], args: List
 // A call of a trait's function has the type it is called on, if it is known,
 // as `Self`.
 fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Option[TExpr], args: List[parser.Expr], expected: Option[Ty], s: parser.Span) -> Result[(St, TExpr), Stop] {
-  let sig = fx.g.sigs.at(fi)
+  let sig = fx.g.sigs[fi]
   let d = sig.decl
   let bounded = sig.bounds.any(fn(b: List[TraitApp]) -> Bool { !b.is_empty() })
   let (began, made) = if self_type.is_some() { fresh(st, d.generics.len()) } else { type_args(fx, st, fi, s) }
@@ -1151,7 +1151,7 @@ fn call_for(fx: Fx, st: St, fi: Int, name: String, self_type: Option[Ty], on: Op
 // A method that another package keeps to itself, called: an error. A
 // trait's methods are as public as the trait.
 fn method_visible(fx: Fx, fi: Int, name: String, s: parser.Span) -> Result[(), Stop] {
-  let d = fx.g.sigs.at(fi).decl
+  let d = fx.g.sigs[fi].decl
   let open = match d.owner {
     Some(o) => o.public || o.trait_name.is_some(),
     None => d.public,
@@ -1171,7 +1171,7 @@ fn method_visible(fx: Fx, fi: Int, name: String, s: parser.Span) -> Result[(), S
 fn own_method(fx: Fx, head: String, name: String, with_self: Bool) -> Result[Option[Int], Stop] = match fx.g.methods.get("${head} ${name}") {
   None => Ok(None),
   Some(Cons(fi, Nil)) => {
-    let has_self = match fx.g.sigs.at(fi).decl.owner {
+    let has_self = match fx.g.sigs[fi].decl.owner {
       Some(o) => o.has_self,
       None => false,
     }
@@ -1203,7 +1203,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
       }
       let named = find(fx.g.type_names, fx.sig.decl.package, t)
       let head = match named {
-        Some(i) => fx.g.adts.at(i).name,
+        Some(i) => fx.g.adts[i].name,
         None => t,
       }
       match own_method(fx, head, name, false)? {
@@ -1222,7 +1222,7 @@ fn method(fx: Fx, st: St, obj: parser.Expr, name: String, args: List[parser.Expr
       // newtype's has a field).
       match (named, find(fx.g.ctors, fx.sig.decl.package, t)) {
         (Some(_), None) => return wrong(s, "type ${t} has no function '${name}'"),
-        (Some(i), Some((a, tag))) if a == i && ctor_has_fields(fx.g.adts.at(a), tag) => return wrong(s, "type ${t} has no function '${name}'"),
+        (Some(i), Some((a, tag))) if a == i && ctor_has_fields(fx.g.adts[a], tag) => return wrong(s, "type ${t} has no function '${name}'"),
         _ => {},
       }
     },
@@ -1325,7 +1325,7 @@ fn own_prelude_fn(fx: Fx, name: String) -> Option[Int] {
 
 // The same, if it is `pub`.
 fn prelude_fn(fx: Fx, name: String) -> Option[Int] = match own_prelude_fn(fx, name) {
-  Some(fi) if fx.in_prelude || fx.g.sigs.at(fi).decl.public => Some(fi),
+  Some(fi) if fx.in_prelude || fx.g.sigs[fi].decl.public => Some(fi),
   _ => None,
 }
 
@@ -1435,7 +1435,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
     _ => {
       match method_on(fx, have, "to_string", true)? {
         Some(fi) => {
-          let n = fx.g.sigs.at(fi).params.len()
+          let n = fx.g.sigs[fi].params.len()
           if n != 1 {
             return wrong(s, "cannot turn a ${ty_named(fx, have)} into text: its to_string takes ${n - 1} argument(s) besides self; text uses `fn to_string(self) -> String`")
           }
@@ -1461,7 +1461,7 @@ fn stringify(fx: Fx, st: St, t: TExpr, s: parser.Span) -> Result[(St, TExpr), St
 // `src/typeck/methods.rs`).
 fn secret_hint(fx: Fx, t: Ty) -> Option[String] = match t {
   TyAdt(a, _) => {
-    let name = fx.g.adts.at(a).name
+    let name = fx.g.adts[a].name
     let renamed = "${prefix()}Secret"
     if name == renamed || (name == "Secret" && !fx.g.type_names.contains(renamed)) {
       Some("a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed")

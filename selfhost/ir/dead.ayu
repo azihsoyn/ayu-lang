@@ -24,7 +24,7 @@ struct Walk {
 
 // A variant of a standard package's enum, as one number.
 fn variant(g: typeck.Globals, t: typeck.Ty, tag: Int) -> Option[Int] = match t {
-  typeck.TyAdt(a, _) if g.adts.at(a).name.starts_with("std/") => Some(a * 65536 + tag),
+  typeck.TyAdt(a, _) if g.adts[a].name.starts_with("std/") => Some(a * 65536 + tag),
   _ => None,
 }
 
@@ -34,7 +34,7 @@ fn variant_of(g: typeck.Globals, t: typeck.Ty, p: typeck.TPat) -> Option[Int] = 
 }
 
 fn reach(w: Walk, i: Int) -> Walk {
-  if w.live.at(i) {
+  if w.live[i] {
     return w
   }
   Walk { live: w.live.set(i, true), work: Cons(i, w.work), built: w.built, waiting: w.waiting, ready: w.ready }
@@ -87,7 +87,7 @@ fn never_made(p: Program) -> Map[Int, List[Expr]] {
       },
       (Nil, Cons(i, rest)) => {
         let now = Walk { live: w.live, work: rest, built: w.built, waiting: w.waiting, ready: Nil }
-        w = roots(p.funcs.at(i)).fold(now, fn(before: Walk, e: Expr) -> Walk { walk(p.globals, before, e) })
+        w = roots(p.funcs[i]).fold(now, fn(before: Walk, e: Expr) -> Walk { walk(p.globals, before, e) })
       },
       (Nil, Nil) => break,
     }

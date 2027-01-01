@@ -25,13 +25,13 @@ fn max(a: Int, b: Int) -> Int = if a > b { a } else { b }
 
 fn view(m: Model, s: term.Screen) -> term.Screen {
   let parts = s.rect().split_rows([1, -1, 1])
-  let s = s.text(parts.at(0), "fish (↑ ↓, q quits)", term.plain().bold())
-  let s = s.text(parts.at(2), "${m.at + 1} of ${m.names.len()}", term.plain().dim())
-  let list = parts.at(1)
+  let s = s.text(parts[0], "fish (↑ ↓, q quits)", term.plain().bold())
+  let s = s.text(parts[2], "${m.at + 1} of ${m.names.len()}", term.plain().dim())
+  let list = parts[1]
   var s = s
   for i in 0..m.names.len() {
     let style = if i == m.at { term.plain().reverse() } else { term.plain() }
-    s = s.text(list.row(i), m.names.at(i), style)
+    s = s.text(list.row(i), m.names[i], style)
   }
   s
 }
@@ -41,7 +41,7 @@ fn fish() -> Model = Model { names: ["ayu 鮎", "iwana 岩魚", "yamame 山女�
 pub fn main() -> Result[(), String] with Stdio, Spawn {
   let on_event = fn(e: term.Event) -> Msg { Got(e) }
   match term.app(fish(), on_event, update, view).run() {
-    Ok(last) => print("chose ${last.names.at(last.at)}")
+    Ok(last) => print("chose ${last.names[last.at]}")
     // Not in a terminal, as when CI runs the examples: say so, and end.
     Err(why) => print(why)
   }
@@ -52,7 +52,7 @@ test "rows are cut by fixed heights and shares of the rest" {
   let r = term.Rect { x: 0, y: 0, w: 80, h: 24 }
   let parts = r.split_rows([1, -1, 1])
   assert_eq(parts.map(fn(p: term.Rect) -> Int { p.h }), [1, 22, 1])
-  assert_eq(parts.at(2).y, 23)
+  assert_eq(parts[2].y, 23)
   // Shares of 10 in 1 to 2: what is left after rounding goes to the last.
   let cols = term.Rect { x: 0, y: 0, w: 10, h: 1 }.split_cols([-1, -2])
   assert_eq(cols.map(fn(p: term.Rect) -> Int { p.w }), [3, 7])
@@ -90,7 +90,7 @@ test "a screen has a terminal's size, and what is outside it is not drawn" {
 
 test "the view draws the list, the selected one reversed" {
   let s = view(fish(), term.screen(20, 5))
-  assert_eq(s.lines().at(1), "ayu 鮎              ")
+  assert_eq(s.lines()[1], "ayu 鮎              ")
   match s.cell(0, 1) {
     Some(c) => assert(c.1.reverse)
     None => assert(false)

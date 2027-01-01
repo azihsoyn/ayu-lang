@@ -97,7 +97,7 @@ fn let_at(s: parser.Span, name: String, value: parser.Expr) -> parser.Stmt =
 // ------------------------------------------------------------------- pages
 
 fn html_message(st: St, fx: Fx, t: Ty) -> Option[Ty] = match settled(st.vars, t) {
-  TyAdt(a, Cons(m, _)) if fx.g.adts.at(a).name == "std/html.Html" => Some(m),
+  TyAdt(a, Cons(m, _)) if fx.g.adts[a].name == "std/html.Html" => Some(m),
   _ => None,
 }
 
@@ -126,7 +126,7 @@ fn page_of(fx: Fx, st: St) -> Option[Ty] {
 
 // The types a page or a part gives back: a tuple's, or the one.
 fn elements_of(fx: Fx, st: St, t: Ty) -> List[Ty] = match settled(st.vars, t) {
-  TyAdt(a, args) if is_tuple(fx.g.adts.at(a).name) => args,
+  TyAdt(a, args) if is_tuple(fx.g.adts[a].name) => args,
   one => Cons(one, Nil),
 }
 
@@ -609,7 +609,7 @@ fn of_given(fx: Fx, st: St, callee: String, arg: parser.Expr, name: String, list
     [(a, _)] if other => return wrong(s, "this part gives the next ${t}, and may be of `${a}` or of another list the page gives beside this function, which is not one in the page's value: it does not say in which that is put back"),
     [(_, l)] => l,
     [] => return wrong(s, "this part gives the next ${t}, and the page does not say where that is put back: beside this function, give a list in the page's value (`self.rows`), or what `filter`, `sort_by`, `sort`, `reverse`, `take` and `window` give of one"),
-    _ => return wrong(s, "this part gives the next ${t}, and may be of `${found.at(0).0}` or of `${found.at(1).0}`, which the page gives beside this function: it does not say in which that is put back"),
+    _ => return wrong(s, "this part gives the next ${t}, and may be of `${found[0].0}` or of `${found[1].0}`, which the page gives beside this function: it does not say in which that is put back"),
   }
   let reads = walked_any(by, fn(x: parser.Expr) -> Bool {
     match x.kind {
@@ -913,7 +913,7 @@ fn listening(fx: Fx, st: St, callee: String, arg: parser.Expr, page: Option[Ty],
     t => (t, "std/browser.listening"),
   }
   let of = match ty {
-    TyAdt(a, Cons(t, _)) if fx.g.adts.at(a).name == "std/browser.Listener" => t,
+    TyAdt(a, Cons(t, _)) if fx.g.adts[a].name == "std/browser.Listener" => t,
     _ => return with_part(fx, checked, value, nodes(var_at(s, "?part"))),
   }
   let shown = page.unwrap_or(of)
@@ -1046,7 +1046,7 @@ fn works(e: TExpr) -> Bool = match e.kind {
 
 // What an event's attribute, `e`, gives: the `M` of its `Attr[M]`.
 fn message_of(fx: Fx, st: St, e: TExpr) -> Option[Ty] = match settled(st.vars, e.ty) {
-  TyAdt(a, Cons(m, _)) if fx.g.adts.at(a).name == "std/html.Attr" => Some(settled(st.vars, m)),
+  TyAdt(a, Cons(m, _)) if fx.g.adts[a].name == "std/html.Attr" => Some(settled(st.vars, m)),
   _ => None,
 }
 
@@ -1148,7 +1148,7 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
     _ => {},
   }
   // (What `page_code.ayu` writes keeps what a page worked out.)
-  if fi.map(fn(f: Int) -> Bool { fx.g.sigs.at(f).decl.name.split(".").last().unwrap_or("").starts_with("ayu_kept") }).unwrap_or(false) {
+  if fi.map(fn(f: Int) -> Bool { fx.g.sigs[f].decl.name.split(".").last().unwrap_or("").starts_with("ayu_kept") }).unwrap_or(false) {
     return st
   }
   // (The value `done` or `op` gives, by its place in the parameters.)
@@ -1160,7 +1160,7 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
   }
   let to = match fi {
     None => Some(ret),
-    Some(f) => match fx.g.sigs.at(f).decl.name {
+    Some(f) => match fx.g.sigs[f].decl.name {
       "std/browser.fetch" => gives(2),
       "std/browser.run" => gives(1),
       "std/browser.after" => gives(1),
@@ -1195,16 +1195,16 @@ fn note_send(fx: Fx, st: St, fi: Option[Int], name: String, needed: List[Int], p
     }),
   }
   let own = opt_list(to).map(fn(t: Ty) -> (Ty, Bool, List[Ty]) { (t, false, params) })
-  let sure = fi.map(fn(f: Int) -> Bool { fx.g.sigs.at(f).decl.package == "std/browser" }).unwrap_or(false)
+  let sure = fi.map(fn(f: Int) -> Bool { fx.g.sigs[f].decl.package == "std/browser" }).unwrap_or(false)
   let sent = cat(own, through).map(fn(x: (Ty, Bool, List[Ty])) -> Send { Send { depth: depth(st), to: x.0, span: s, name: name, given: x.1, sure: sure, takes: x.2 } })
   with_web(st, Web { probe: st.web.probe, sends: cat(sent, st.web.sends) })
 }
 
-fn library(fx: Fx, f: Int) -> Bool = f >= fx.prelude_from || fx.g.sigs.at(f).decl.package.starts_with("std/")
+fn library(fx: Fx, f: Int) -> Bool = f >= fx.prelude_from || fx.g.sigs[f].decl.package.starts_with("std/")
 
 // (std/browser, std/html and std/js carry what an event asks themselves.)
 fn carries(fx: Fx, f: Int) -> Bool {
-  let from = fx.g.sigs.at(f).decl.package
+  let from = fx.g.sigs[f].decl.package
   from == "std/browser" || from == "std/html" || from == "std/js"
 }
 
@@ -1214,9 +1214,9 @@ fn needs_dom(needed: List[Int]) -> Bool = minus(needing("Dom"), needed) == Nil
 // standard package, an `App` that `main` gives, is none), or a tuple with one:
 // a part and what it was given.
 fn holds_part(fx: Fx, t: Ty) -> Bool = match t {
-  TyAdt(a, args) if is_tuple(fx.g.adts.at(a).name) => args.any(fn(x: Ty) -> Bool { holds_part(fx, x) }),
-  TyAdt(a, _) => match fx.g.adts.at(a).kind {
-    KStruct(_) => !fx.g.adts.at(a).name.starts_with("std/"),
+  TyAdt(a, args) if is_tuple(fx.g.adts[a].name) => args.any(fn(x: Ty) -> Bool { holds_part(fx, x) }),
+  TyAdt(a, _) => match fx.g.adts[a].kind {
+    KStruct(_) => !fx.g.adts[a].name.starts_with("std/"),
     _ => false,
   },
   _ => false,
@@ -1251,7 +1251,7 @@ fn sends_checked(fx: Fx, st: St, ret: Ty) -> Result[St, Stop] {
       TyNever => false,
       // (A test's page, or an app: they hold what they ask. And what is drawn
       // is no part: it may be given what is put in it. Nor is JavaScript's.)
-      TyAdt(a, _) if ["std/browser.Trial", "std/browser.App", "std/html.Html", "std/js.Value"].contains(fx.g.adts.at(a).name) => false,
+      TyAdt(a, _) if ["std/browser.Trial", "std/browser.App", "std/html.Html", "std/js.Value"].contains(fx.g.adts[a].name) => false,
       _ => holds_part(fx, to) || x.sure || to != TyUnit && x.takes.any(fn(t: Ty) -> Bool { settled(st.vars, t) == to }),
     }
     let name = if x.name.starts_with("std/") { x.name.substring(4, x.name.len()) } else { x.name }

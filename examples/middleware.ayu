@@ -48,7 +48,7 @@ fn routes(req: http.Request) -> http.Response {
     "GET /api/me" => signed_in(req, me)
     "GET /api/fails" => {
       let none: Array[Int] = []
-      http.text(200, "${none.at(1)}\n")
+      http.text(200, "${none[1]}\n")
     }
     _ => at.unmatched()
   }

@@ -580,6 +580,45 @@ turns on `json_doc`, with `@experimental(json_doc)` at its top or in
 `ayu.toml`'s `[experimental] features`. It may change or go away in any
 release.
 
+### Node
+
+```ayu fragment
+pub struct Node {
+  doc: Doc
+  at: Int
+}
+```
+
+A value in a `Doc`: the document and the place of the value in it, so
+a walk reads `v.get("id").as_int()` where the places read
+`doc.as_int(doc.get(p, "id"))`. A `Node` for no value (`get` of a name
+the object does not have, `next` of the last item) reads as nothing:
+`exists` is false, every `is_` is false, every `as_` is `None`.
+
+```ayu run experimental=json_doc
+import "std/json"
+
+pub fn main() with Stdio {
+  match json.index("{\"id\": 7, \"tags\": [\"a\", \"b\"]}") {
+    Ok(doc) => {
+      let root = doc.node()
+      print("${root.get("id").as_int()}")
+      var tag = root.get("tags").first()
+      while tag.exists() {
+        print("${tag.as_string()}")
+        tag = tag.next()
+      }
+    }
+    Err(e) => print("${e}")
+  }
+}
+```
+```output
+Some(7)
+Some("a")
+Some("b")
+```
+
 ## Traits implemented
 
 - `impl Detailed for Error`
@@ -1539,3 +1578,210 @@ fn json.Doc.pretty(self: json.Doc, p: Int) -> String
 
 As `write`, for people: one item per line, indented by two spaces, as
 `pretty` writes `to_value(p)`.
+
+### Doc.node
+
+```ayu fragment
+fn json.Doc.node(self: json.Doc) -> json.Node
+```
+
+The whole text's value as a `Node`: the document with a place, which
+is walked by its own methods (`v.get("id").as_int()`).
+
+### Node.exists
+
+```ayu fragment
+fn json.Node.exists(self: json.Node) -> Bool
+```
+
+Whether it is a value of the text, and not the `Node` for none.
+
+### Node.place
+
+```ayu fragment
+fn json.Node.place(self: json.Node) -> Int
+```
+
+Its place in the document, for the `Doc`'s own methods; -1 for none.
+
+### Node.document
+
+```ayu fragment
+fn json.Node.document(self: json.Node) -> json.Doc
+```
+
+The document it is a value of.
+
+### Node.first
+
+```ayu fragment
+fn json.Node.first(self: json.Node) -> json.Node
+```
+
+The first item, if it is an array, or the first field's value, if it
+is an object; the `Node` for none if it is neither or it is empty.
+
+### Node.next
+
+```ayu fragment
+fn json.Node.next(self: json.Node) -> json.Node
+```
+
+The value after it in the array or object it is in; the `Node` for
+none if it is the last, or the whole text's.
+
+### Node.get
+
+```ayu fragment
+fn json.Node.get(self: json.Node, name: String) -> json.Node
+```
+
+The value of the field `name`, if it is an object that has one; the
+`Node` for none if not.
+
+### Node.name
+
+```ayu fragment
+fn json.Node.name(self: json.Node) -> Option[String]
+```
+
+The name of the field it is the value of, if it is one.
+
+### Node.name_is
+
+```ayu fragment
+fn json.Node.name_is(self: json.Node, name: String) -> Bool
+```
+
+Whether the field it is the value of has this name, without making a
+string.
+
+### Node.name_len
+
+```ayu fragment
+fn json.Node.name_len(self: json.Node) -> Int
+```
+
+The length in bytes of the name of the field it is the value of,
+without making it; 0 if it is not a field's value.
+
+### Node.is_null
+
+```ayu fragment
+fn json.Node.is_null(self: json.Node) -> Bool
+```
+
+Whether it is `null`.
+
+### Node.is_bool
+
+```ayu fragment
+fn json.Node.is_bool(self: json.Node) -> Bool
+```
+
+Whether it is `true` or `false`.
+
+### Node.is_number
+
+```ayu fragment
+fn json.Node.is_number(self: json.Node) -> Bool
+```
+
+Whether it is a number.
+
+### Node.is_string
+
+```ayu fragment
+fn json.Node.is_string(self: json.Node) -> Bool
+```
+
+Whether it is a string.
+
+### Node.is_array
+
+```ayu fragment
+fn json.Node.is_array(self: json.Node) -> Bool
+```
+
+Whether it is an array.
+
+### Node.is_object
+
+```ayu fragment
+fn json.Node.is_object(self: json.Node) -> Bool
+```
+
+Whether it is an object.
+
+### Node.as_bool
+
+```ayu fragment
+fn json.Node.as_bool(self: json.Node) -> Option[Bool]
+```
+
+It, if it is `true` or `false`.
+
+### Node.as_int
+
+```ayu fragment
+fn json.Node.as_int(self: json.Node) -> Option[Int]
+```
+
+It, if it is a whole number that fits in an `Int`.
+
+### Node.as_float
+
+```ayu fragment
+fn json.Node.as_float(self: json.Node) -> Option[Float]
+```
+
+It, if it is a number: a whole one as the nearest `Float`.
+
+### Node.as_string
+
+```ayu fragment
+fn json.Node.as_string(self: json.Node) -> Option[String]
+```
+
+It, if it is a string.
+
+### Node.string_is
+
+```ayu fragment
+fn json.Node.string_is(self: json.Node, text: String) -> Bool
+```
+
+Whether it is a string equal to `text`, without making a string.
+
+### Node.text_len
+
+```ayu fragment
+fn json.Node.text_len(self: json.Node) -> Int
+```
+
+The length in bytes of the string it is, without making it; 0 if it
+is not a string.
+
+### Node.to_value
+
+```ayu fragment
+fn json.Node.to_value(self: json.Node) -> json.Value
+```
+
+It as a `Value`, a tree of it and all it holds; `Null` for none.
+
+### Node.write
+
+```ayu fragment
+fn json.Node.write(self: json.Node) -> String
+```
+
+It as JSON text without spaces; `null` for none.
+
+### Node.pretty
+
+```ayu fragment
+fn json.Node.pretty(self: json.Node) -> String
+```
+
+As `write`, for people: one item per line, indented by two spaces.

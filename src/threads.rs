@@ -37,7 +37,16 @@ pub fn each<T: Sync, R: Send>(items: &[T], bytes: usize, f: impl Fn(&T) -> R + S
         }
     };
     let mut done = std::thread::scope(|scope| {
-        let others: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        // (With the compiler's stack, as what runs may go down a syntax tree.
+        // Where one cannot be started, the others do its work.)
+        let others: Vec<_> = (1..threads)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .stack_size(crate::COMPILER_STACK)
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
         let mut done = work();
         for t in others {
             match t.join() {
@@ -50,6 +59,19 @@ pub fn each<T: Sync, R: Send>(items: &[T], bytes: usize, f: impl Fn(&T) -> R + S
     });
     done.sort_unstable_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, r)| r).collect()
+}
+
+/// `f` of each of `items`, which it changes, looking at no other: see [`each`].
+pub fn each_mut<T: Send>(items: &mut [T], bytes: usize, f: impl Fn(&mut T) + Sync) {
+    let slots: Vec<_> = items
+        .iter_mut()
+        .map(|i| std::sync::Mutex::new(Some(i)))
+        .collect();
+    each(&slots, bytes, |slot| {
+        // (Each is taken once.)
+        let item = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        f(item.expect("an item no other thread has"));
+    });
 }
 
 #[cfg(test)]

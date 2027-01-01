@@ -20,7 +20,7 @@
 //! depend on the program it was worked out in.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use crate::typeck::{ArrayOp, Callee, TExprKind, TProgram};
 
@@ -491,15 +491,42 @@ pub fn source_hash(package: &str, reached: &[String]) -> Option<u64> {
     Some(h)
 }
 
-/// The proofs built in, read: the proved checks of each package whose
-/// hash matches the sources built in.
-static LISTED: LazyLock<HashSet<Key>> = LazyLock::new(|| {
-    read(
-        crate::package::std_packages()
-            .iter()
-            .map(|p| (p.path, p.proofs)),
-    )
+/// The proofs built in, read: the proved checks of each package, in the order
+/// of [`crate::package::std_packages`], if its hash matches the sources built
+/// in. Hashing those takes a while, so a build reads the packages it uses.
+static LISTED: LazyLock<Vec<OnceLock<HashSet<Key>>>> = LazyLock::new(|| {
+    crate::package::std_packages()
+        .iter()
+        .map(|_| OnceLock::new())
+        .collect()
 });
+
+/// The proved checks of the standard package `path` ([`LISTED`]).
+fn listed(path: &str) -> Option<&'static HashSet<Key>> {
+    let all = crate::package::std_packages();
+    let i = all.iter().position(|p| p.path == path)?;
+    Some(LISTED[i].get_or_init(|| read([(all[i].path, all[i].proofs)].into_iter())))
+}
+
+/// Reads the proofs of the standard packages that `program` uses on a thread
+/// of its own, for [`apply`] once the program is checked.
+pub(crate) fn read_ahead(program: &crate::ast::Program) {
+    let used: HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            crate::ast::Item::Fn(f) if f.package.starts_with("std/") => Some(f.package.clone()),
+            _ => None,
+        })
+        .collect();
+    if !used.is_empty() {
+        crate::ahead(move || {
+            for path in used {
+                listed(&path);
+            }
+        });
+    }
+}
 
 /// Reads the `ayu.proofs` of standard packages, by path: the checks of
 /// each whose hash matches the sources built into the compiler. A package
@@ -687,7 +714,9 @@ pub fn program_proved(prog: &TProgram, goals: &[crate::verify::Goal]) -> String 
 /// it is a standard package's, outside a closure or a test, and none calls it
 /// with `spawn`: those calls are not verified. Returns how many checks went, contract and overflow.
 pub fn apply(prog: &mut TProgram) -> usize {
-    apply_from(prog, &LISTED)
+    apply_from(prog, &|package, key| {
+        listed(package).is_some_and(|l| l.contains(key))
+    })
 }
 
 /// [`apply`] with the `ayu.proofs` files `files` (by package path) in place
@@ -695,17 +724,15 @@ pub fn apply(prog: &mut TProgram) -> usize {
 /// its package does.
 #[doc(hidden)]
 pub fn apply_files(prog: &mut TProgram, files: &[(&str, String)]) -> usize {
-    apply_from(prog, &read(files.iter().map(|(p, t)| (*p, t.as_str()))))
+    let listed = read(files.iter().map(|(p, t)| (*p, t.as_str())));
+    apply_from(prog, &|_, key| listed.contains(key))
 }
 
-fn apply_from(prog: &mut TProgram, listed: &HashSet<Key>) -> usize {
-    if listed.is_empty() {
-        return 0;
-    }
+fn apply_from(prog: &mut TProgram, listed: &dyn Fn(&str, &Key) -> bool) -> usize {
     let keys = keys(prog);
     let mut erased: HashSet<u32> = keys
         .iter()
-        .filter(|(_, (_, k))| listed.contains(k))
+        .filter(|(_, (package, k))| listed(package, k))
         .map(|(site, _)| *site)
         .collect();
     if erased.is_empty() {

@@ -267,6 +267,10 @@ fn walk_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     for_each_child_ref(e, &mut |c| walk_ref(c, f));
 }
 
+/// About how many bytes of code a function is, to say how many threads a
+/// program's functions are worth.
+const BYTES_A_FUNCTION: usize = 256;
+
 /// Borrows what can be borrowed, then turns last uses into moves, in every
 /// function of the program.
 pub fn optimize(prog: &mut TProgram) {
@@ -300,7 +304,10 @@ pub fn optimize(prog: &mut TProgram) {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
-    for f in &mut prog.funcs {
+    let adts = &prog.adts;
+    // (A function is worked out from its own body and what was found above.)
+    let size = prog.funcs.len() * BYTES_A_FUNCTION;
+    crate::threads::each_mut(&mut prog.funcs, size, |f| {
         // `ensures` clauses run when the function returns and may read any
         // variable, so those stay live to the end.
         let mut exit = Live::new();
@@ -353,7 +360,7 @@ pub fn optimize(prog: &mut TProgram) {
             params: &params,
             param_reads: &param_reads,
             types,
-            adts: &prog.adts,
+            adts,
             field_of: Default::default(),
             loops: Default::default(),
         };
@@ -363,7 +370,7 @@ pub fn optimize(prog: &mut TProgram) {
         add_reuse(types, &mut f.body, &mut next, &mut added);
         f.locals
             .extend(std::iter::repeat_n(crate::types::Types::BOOL, added));
-    }
+    });
 }
 
 /// Has a closure capture the fields it reads of a variable, where it reads

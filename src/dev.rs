@@ -51,6 +51,10 @@ const LOOK_LARGE: Duration = Duration::from_millis(300);
 /// How long the files stay as they are before a save is taken to be over.
 const SETTLE: Duration = Duration::from_millis(10);
 
+/// How long between two tries whether the server listens: it starts in tens of
+/// milliseconds, and a refused connection costs next to nothing.
+const LISTENS: Duration = Duration::from_millis(5);
+
 /// Runs until interrupted (SIGINT, SIGTERM), then stops the server.
 pub fn run(opts: Options) -> Result<(), String> {
     if opts.page.is_some() && is_own(&opts.to, opts.port) {
@@ -75,8 +79,10 @@ pub fn run(opts: Options) -> Result<(), String> {
     // Before the first builds, so that a save that comes during them is seen.
     let mut seen = fingerprint(&roots);
     let mut page_dirty = false;
+    // Whether the page in `built` is of the program as it was last seen.
+    let mut page_built = false;
     if let Some(page) = &opts.page {
-        build_page(&ayu, page, &built, opts.selfhost, || {
+        page_built = build_page(&ayu, page, &built, opts.selfhost, false, || {
             page_dirty = fingerprint(&roots) != seen;
         });
         let listener = TcpListener::bind(("127.0.0.1", opts.port))
@@ -123,8 +129,10 @@ pub fn run(opts: Options) -> Result<(), String> {
             now = after;
         }
         // A style sheet or a picture is the page's alone (`[web]`): the
-        // server goes on as it is.
+        // server goes on as it is, and the page keeps its module.
         let of_server = changed_program(&seen, &now);
+        let around =
+            page_built && !page_dirty && seen != now && !changed(&seen, &now).any(is_compiled);
         seen = now;
         page_dirty = false;
         // Both are built at the same time, and the page reloads once.
@@ -132,9 +140,9 @@ pub fn run(opts: Options) -> Result<(), String> {
             let page = opts.page.as_ref().map(|page| {
                 let (ayu, built) = (&ayu, &built);
                 let check = || page_dirty = fingerprint(&roots) != seen;
-                scope.spawn(move || build_page(ayu, page, built, opts.selfhost, check))
+                scope.spawn(move || build_page(ayu, page, built, opts.selfhost, around, check))
             });
-            let mut changed = false;
+            let mut server_changed = false;
             if let Some(s) = opts.server.as_ref().filter(|_| of_server) {
                 if build_server(&ayu, s, &module, opts.selfhost) {
                     if let Some(mut old) = server.take() {
@@ -143,7 +151,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                     }
                     eprintln!("dev: running {} again", s.display());
                     server = start_server(&ayu, s, &module);
-                    changed = true;
+                    server_changed = true;
                 } else {
                     eprintln!(
                         "dev: {} does not check; the server that ran keeps running",
@@ -151,7 +159,10 @@ pub fn run(opts: Options) -> Result<(), String> {
                     );
                 }
             }
-            changed | page.is_some_and(|p| p.join().unwrap_or(false))
+            if let Some(page) = page {
+                page_built = page.join().unwrap_or(false);
+            }
+            server_changed | page_built
         });
         if changed && opts.page.is_some() {
             // The page asks the server as it loads: once it listens (or
@@ -162,7 +173,7 @@ pub fn run(opts: Options) -> Result<(), String> {
                     && start.elapsed() < Duration::from_secs(20)
                     && !stop.load(Ordering::Relaxed)
                 {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(LISTENS);
                 }
             }
             reload(&listeners);
@@ -216,16 +227,33 @@ fn project_root(program: &Path) -> PathBuf {
     }
 }
 
-/// Whether an Ayu file or an `ayu.toml` is among what differs.
-fn changed_program(was: &Files, now: &Files) -> bool {
+/// The files that differ: changed, added or gone.
+fn changed<'a>(was: &'a Files, now: &'a Files) -> impl Iterator<Item = &'a Path> {
     was.iter()
         .filter(|(p, seen)| now.get(*p) != Some(seen))
-        .map(|(p, _)| p)
-        .chain(now.keys().filter(|p| !was.contains_key(*p)))
-        .any(|p| {
-            p.extension().is_some_and(|e| e == "ayu")
-                || p.file_name().is_some_and(|n| n == "ayu.toml")
-        })
+        .map(|(p, _)| p.as_path())
+        .chain(
+            now.keys()
+                .filter(|p| !was.contains_key(*p))
+                .map(PathBuf::as_path),
+        )
+}
+
+/// Whether an Ayu file or an `ayu.toml` is among what differs.
+fn changed_program(was: &Files, now: &Files) -> bool {
+    changed(was, now).any(is_program)
+}
+
+fn is_program(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "ayu") || p.file_name().is_some_and(|n| n == "ayu.toml")
+}
+
+/// Whether the compiler reads `p` as it builds a page: an Ayu file or an
+/// `ayu.toml`, or JavaScript and its type definitions, which the program is
+/// checked against.
+fn is_compiled(p: &Path) -> bool {
+    let name = p.file_name().unwrap_or_default().to_string_lossy();
+    is_program(p) || crate::js::is_file(&name) || crate::dts::is_file(&name)
 }
 
 /// Files with when each was last changed and its size.
@@ -318,19 +346,28 @@ fn start_server(ayu: &Path, program: &Path, module: &Path) -> Option<Child> {
 }
 
 /// Builds the page into `dir`: whether it built. A page that does not build
-/// is shown, and the one built before stays.
+/// is shown, and the one built before stays. With `around`, the program is as
+/// it was when `dir` was built, and only what is around its module is made
+/// again.
 fn build_page(
     ayu: &Path,
     page: &Path,
     dir: &Path,
     selfhost: bool,
+    around: bool,
     before_publish: impl FnOnce(),
 ) -> bool {
     let next = dir.with_extension("next");
     let _ = std::fs::remove_dir_all(&next);
-    let ok = Command::new(ayu)
-        .arg("build")
-        .arg(page)
+    let mut build = Command::new(ayu);
+    if around {
+        let mut built = std::ffi::OsString::from("--built=");
+        built.push(dir);
+        build.arg("build").arg(built).arg(page);
+    } else {
+        build.arg("build").arg(page);
+    }
+    let ok = build
         .args(selfhost.then_some("--selfhost"))
         .args(["--target", "web", "--debug", "-o"])
         .arg(&next)

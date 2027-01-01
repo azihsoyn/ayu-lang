@@ -808,3 +808,136 @@ fn an_entry_does_not_pass_requests_on_to_itself() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A page with each kind of thing that goes around a module: a `style` of a
+/// component in a package, the CSS beside a file, an imported style sheet, a
+/// JavaScript file, and what `[web]` names.
+fn project_with_styles(name: &str, port: u16) -> std::path::PathBuf {
+    let dir = project(name, port);
+    let toml = std::fs::read_to_string(dir.join("ayu.toml")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        format!("{toml}\n[web]\ntitle = \"Rods\"\nstyle = \"style.css\"\nfiles = \"public\"\n"),
+    )
+    .unwrap();
+    for d in ["public", "card"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(
+        dir.join("card/card.ayu"),
+        "import \"std/html\"\n\npub struct Card { says: String }\n\nimpl Card {\n  pub fn style() -> html.Css = <style>p { color: red }</style>\n\n  pub fn view(self) -> html.Html[Card] = <p>${says}</p>\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("card/card.css"), "b { color: green }").unwrap();
+    std::fs::write(dir.join("style.css"), "body { color: navy }").unwrap();
+    std::fs::write(dir.join("public/a.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.join("page/lib.css"), "i { color: pink }").unwrap();
+    std::fs::write(dir.join("page/lib.js"), "export const two = 2;").unwrap();
+    let page = dir.join("page/main.ayu");
+    let text = std::fs::read_to_string(&page)
+        .unwrap()
+        .replacen(
+            "import \"std/html\"",
+            "import \"std/html\"\nimport \"std/js\"\nimport \"card\"\nimport \"./lib.js\"\nimport \"./lib.css\"",
+            1,
+        );
+    std::fs::write(
+        &page,
+        format!("{text}\nfn two() -> js.Value with Dom = lib.two\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// Each file under `dir`, by its path from there.
+fn files_of(dir: &Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(at) = left.pop() {
+        for entry in std::fs::read_dir(at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                let text = std::fs::read(&path).unwrap();
+                found.insert(path.strip_prefix(dir).unwrap().to_path_buf(), text);
+            }
+        }
+    }
+    found
+}
+
+/// A save of a style sheet or a picture builds only what is around the module:
+/// the page is, file by file, the one a whole build gives.
+#[test]
+fn a_page_around_a_module_built_before_is_that_of_a_whole_build() {
+    let dir = project_with_styles("around", 1);
+    let build = |out: &str, built: Option<&str>| {
+        let mut ayu = Command::new(env!("CARGO_BIN_EXE_ayu"));
+        ayu.current_dir(&dir).env("AYU_NO_CACHE", "1").arg("build");
+        if let Some(built) = built {
+            ayu.arg(format!("--built={built}"));
+        }
+        let out = ayu
+            .args(["page", "--target", "web", "--debug", "-o", out])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    build("first", None);
+    let css = std::fs::read_to_string(dir.join("first/page.css")).unwrap();
+    for color in ["red", "green", "navy", "pink"] {
+        assert!(css.contains(color), "no {color}: {css}");
+    }
+    assert!(dir.join("first/page/lib.js").is_file());
+    assert!(dir.join("first/a.svg").is_file());
+    std::fs::write(dir.join("card/card.css"), "b { color: lime }").unwrap();
+    std::fs::write(dir.join("page/lib.css"), "i { color: plum }").unwrap();
+    std::fs::write(dir.join("style.css"), "body { color: teal }").unwrap();
+    std::fs::write(dir.join("page/main.css"), "u { color: gold }").unwrap();
+    std::fs::remove_file(dir.join("public/a.svg")).unwrap();
+    std::fs::write(dir.join("public/b.svg"), "<svg/>").unwrap();
+    build("whole", None);
+    build("around", Some("first"));
+    let (whole, around) = (files_of(&dir.join("whole")), files_of(&dir.join("around")));
+    assert_eq!(
+        whole.keys().collect::<Vec<_>>(),
+        around.keys().collect::<Vec<_>>()
+    );
+    for (path, text) in &whole {
+        assert!(text == &around[path], "{} differs", path.display());
+    }
+    assert!(whole != files_of(&dir.join("first")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A style sheet saved while the program does not build is not shown with the
+/// module of the program before it; both come once the program builds.
+#[test]
+fn a_style_sheet_saved_while_the_program_is_broken_waits_for_it() {
+    let (entry, port) = two_free_ports();
+    let dir = project_with_styles("waits", port);
+    let entry_port = entry.to_string();
+    let _dev = Dev::start(&dir, &["--page", "page", "--port", &entry_port]);
+    let css = |color: &str| {
+        let color = color.to_string();
+        move || get(entry, "/page.css").filter(|a| a.contains(&color))
+    };
+    until("the page", css("navy"));
+    let page = dir.join("page/main.ayu");
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, "fn broken( {\n").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    std::fs::write(dir.join("style.css"), "body { color: teal }").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    let kept = get(entry, "/page.css").unwrap();
+    assert!(kept.contains("navy"), "{kept}");
+    std::fs::write(&page, text).unwrap();
+    until("the style sheet", css("teal"));
+    drop(_dev);
+    let _ = std::fs::remove_dir_all(&dir);
+}

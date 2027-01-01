@@ -165,11 +165,9 @@ pub struct Scripts {
 }
 
 impl Scripts {
-    pub fn of(input: &Path) -> Result<Scripts, String> {
-        let mut sources = Vec::new();
-        let program = crate::package::load(input, &mut sources)
-            .map_err(|e| crate::package::describe(&sources, &e))?;
-        let modules = files(&program.items);
+    /// Those of `input`, which imports `modules` ([`files`]).
+    pub fn of(input: &Path, modules: &[String]) -> Result<Scripts, String> {
+        let modules = modules.to_vec();
         let dir = if input.is_dir() {
             input
         } else {

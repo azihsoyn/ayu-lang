@@ -6680,7 +6680,8 @@ What it gives beyond types that agree:
   so that the page is the latest whatever the server read when it started, and an
   address that is no page is the server's 404. What the server drew (`browser.pages`,
   §10.4) stays in it, at `/` too. A save of the style sheet or of a file that `[web]` names
-  (§10.4) is on the page as well, or of the CSS beside an Ayu file, and the server goes on running. What runs is given on the
+  (§10.4) is on the page as well, or of the CSS beside an Ayu file, and the server goes on running;
+  the page's module is then the one built before, since no program changed. What runs is given on the
   command line, never read from `ayu.toml`, so `ayu build` and `ayu dev` do what they say: a project lays out its
   server, its page and the package both import (`api/`) in directories of its choosing.
   **A reload keeps the state** of an app given `.keep_on_reload()` (its state's type

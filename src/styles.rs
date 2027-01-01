@@ -476,14 +476,41 @@ pub struct Sheets {
     pub missing: Vec<(String, usize, String)>,
 }
 
-/// The CSS of `input`, for its page: the style sheets it imports, in the order
+/// What a program gives its page beside the module, gathered as the program is
+/// loaded ([`crate::package::page_given`]), so that a build reads it once.
+#[derive(Debug, Default)]
+pub struct Given {
+    /// Its source files.
+    pub files: Vec<PathBuf>,
+    /// The style sheets it imports.
+    pub imports: Vec<crate::ast::Import>,
+    /// The CSS of its components, by their names.
+    pub styles: Vec<(String, String)>,
+    /// The JavaScript files it imports ([`crate::js::files`]).
+    pub modules: Vec<String>,
+}
+
+impl Given {
+    /// Gathers what the `items` of one package give, before the page's own
+    /// code is written among them.
+    pub(crate) fn add(&mut self, items: &[Item]) {
+        let styles = items.iter().filter_map(style_of);
+        self.styles
+            .extend(styles.map(|(of, text)| (of, text.to_string())));
+        for file in crate::js::files(items) {
+            if !self.modules.contains(&file) {
+                self.modules.push(file);
+            }
+        }
+        self.modules.sort();
+    }
+}
+
+/// The CSS of `input`, which gives `given`, for its page: the style sheets it imports, in the order
 /// it does; and, of its components, the files beside its Ayu files but `own`
 /// (the project's style sheet), then the `style`s, those of a package before
 /// those of what imports it.
-pub fn sheets(input: &Path, own: Option<&Path>) -> Result<Sheets, String> {
-    let mut files = Vec::new();
-    let program = crate::package::load(input, &mut files)
-        .map_err(|e| crate::package::describe(&files, &e))?;
+pub fn sheets(input: &Path, given: &Given, own: Option<&Path>) -> Result<Sheets, String> {
     let real = |p: &Path| std::fs::canonicalize(p).ok();
     let own = own.and_then(real);
     let dir = if input.is_dir() {
@@ -494,7 +521,7 @@ pub fn sheets(input: &Path, own: Option<&Path>) -> Result<Sheets, String> {
     let root = crate::package::project_root(dir);
     let mut out = Sheets::default();
     let mut there: Vec<_> = own.into_iter().collect();
-    for import in &program.imports {
+    for import in &given.imports {
         let Some(path) = import.path.strip_prefix(FILE) else {
             continue;
         };
@@ -507,7 +534,7 @@ pub fn sheets(input: &Path, own: Option<&Path>) -> Result<Sheets, String> {
         let css = library(&root, path, &mut Vec::new(), &mut out)?;
         out.libraries += &format!("/* {path} */\n{}\n\n", css.trim());
     }
-    for css in files.iter().filter_map(|f| beside(f)) {
+    for css in given.files.iter().filter_map(|f| beside(f)) {
         if real(&css).is_some_and(|c| there.contains(&c)) {
             continue;
         }
@@ -516,7 +543,7 @@ pub fn sheets(input: &Path, own: Option<&Path>) -> Result<Sheets, String> {
         checked(&text).map_err(wrong)?;
         out.parts += &format!("\n{}\n", text.trim_end());
     }
-    for (of, text) in program.items.iter().filter_map(style_of) {
+    for (of, text) in &given.styles {
         let only = format!(":where([{ATTR}=\"{of}\"])");
         out.parts += &format!("\n/* {of} */\n{}\n", scoped(text, &only).trim());
     }

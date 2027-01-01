@@ -8044,7 +8044,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0020 | `hides_field` | a name bound in markup and used there (`fn(q) { search(q) }`, `$for q in ...`) that is also a field or a function of `self` (§10.4): markup leaves out `self.`, so a reader may take the one for the other | |
   | L0021 | `page_lets` | a function of a web app's page that works out all its `let`s again at every change (§10.4, "What a page works out first"), with why: the type of one is not seen, a statement is not a `let` of one name, or a name is given twice | |
   | L0022 | `no_unmount` | an element given to a JavaScript library with `ayu:mount` and no `ayu:unmount` (§10.4): what the library made is left when the element goes, one more each time it is shown. `@allow(no_unmount)` on the function where there is nothing to undo | |
-  | L0023 | `long_assign` | `x = x + v`, and so with `-`, `*`, `/` and `%`: the same said shorter (§5). `x = x - a - b` is not reported, as `x -= a - b` is another value | `x += v` |
+  | L0023 | `long_assign` | `x = x + v`, and so with `-`, `*`, `/` and `%`, and for a part of `x` (`xs[i] = xs[i] + v`): the same said shorter (§5). `x = x - a - b` is not reported, as `x -= a - b` is another value, nor is `xs[f()] = xs[f()] + v`, which calls `f` twice | `x += v` |
+  | L0024 | `long_index` | `xs.at(i)` and `xs = xs.set(i, v)` of an `Array`, a `Slice` (only read) and `Bytes`: the same said shorter (§5). Another type's `at` is a method of its own, and is not reported | `xs[i]`, `xs[i] = v` |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

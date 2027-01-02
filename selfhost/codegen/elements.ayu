@@ -1,0 +1,91 @@
+// Fields written in an element of an array where it is: `xs[i].x = v`, which
+// is `{ row = a.?take(i); a.set(i, Row { x: v, y: row.y }) }` once
+// `selfhost/perceus/nested_writes.ayu` has worked `v` out (src/codegen.rs,
+// `element_write` and `write_fields`).
+import "ir"
+import "range"
+import "typeck"
+import "wasm"
+
+struct ElementWrite {
+  // What comes before the element is taken.
+  before: List[ir.Expr]
+  array: ir.Expr
+  index: ir.Expr
+  // The read of the element, and the `set`.
+  take: ir.Expr
+  set: ir.Expr
+  // The local of the `set`'s index.
+  at: Int
+  // The struct with the fields changed, its local and its fields.
+  ty: typeck.Ty
+  tmp: Int
+  fields: List[ir.Expr]
+  // The variable its other fields are read from.
+  row: Int
+}
+
+// Whether the block only writes fields of the element, each a variable or a
+// literal that holds no reference.
+fn element_write(cx: Cx, stmts: List[ir.Expr], tail: ir.Expr) -> Option[ElementWrite] = match (tail.kind, stmts.reverse()) {
+  (ir.EOp("ArraySet", tmps, Cons(array, Cons(index, Cons(made, _)))), Cons(last, before)) => match (last.kind, unblocked(made).kind) {
+    (ir.ESet(row, take), ir.EAlloc(tmp, None, fields)) => match take.kind {
+      ir.EOp("ArrayTakeAt", _, Cons(lent, Cons(at, _))) => {
+        let same = match (array.kind, lent.kind) {
+          (ir.EMove(a), ir.ELocal(b)) => a == b,
+          _ => false,
+        }
+        let here = same && same_index(index, at) && take_source(cx, array).is_some() && !is_secret(cx.w.p.globals, made.ty)
+        if here && fields.to_array().enumerate().all(fn(f: (Int, ir.Expr)) -> Bool { is_own_field(f.1, row, f.0) || is_ready(f.1) }) {
+          Some(ElementWrite { before: before.reverse(), array: array, index: index, take: take, set: tail, at: tmps.to_array()[1], ty: made.ty, tmp: tmp, fields: fields, row: row })
+        } else {
+          None
+        }
+      },
+      _ => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+fn unblocked(e: ir.Expr) -> ir.Expr = match e.kind {
+  ir.EBlock(Nil, Some(x)) => x,
+  _ => e,
+}
+
+fn same_index(a: ir.Expr, b: ir.Expr) -> Bool = match (a.kind, b.kind) {
+  (ir.ELocal(x), ir.ELocal(y)) => x == y,
+  (ir.EInt(x), ir.EInt(y)) => x == y,
+  _ => false,
+}
+
+fn is_ready(e: ir.Expr) -> Bool = !ir.managed(e.ty) && (match e.kind {
+  ir.ELocal(_) | ir.EInt(_) | ir.EFloat(_) | ir.EBool(_) | ir.EChar(_) => true,
+  _ => false,
+})
+
+// Writes the fields, and gives the array: first the array, and then the
+// element, is made one that nothing else holds.
+fn write_fields(cx: Cx, c: wasm.Code, w: ElementWrite) -> wasm.Code {
+  let ws = cx.w.drops.words
+  let a = take_source(cx, w.array).unwrap_or(0)
+  let (row, new, size) = (w.row, w.tmp, elements(w.array.ty).1)
+  let tys = w.fields.map(fn(x: ir.Expr) -> typeck.Ty { x.ty })
+  let place = fn(i: Int) -> Int { ir.place(ws, w.ty, None, tys, i) }
+  let fields = w.fields.to_array().enumerate()
+  let (kept, changed) = (fields.filter(fn(f: (Int, ir.Expr)) -> Bool { is_own_field(f.1, row, f.0) }), fields.filter(fn(f: (Int, ir.Expr)) -> Bool { !is_own_field(f.1, row, f.0) }))
+  let indexed = put(cx, expr(cx, c, w.index), w.at)
+  let inside = if proved(cx, w.set) || cx.loops.inside.contains(w.set.id) { indexed } else { bounds(cx, indexed, w.take, a, w.at) }
+  let own = if owned_here(cx, w.array) { inside } else { array_own(cx, inside, a, w.ty, size) }
+  let held = put(cx, element_load(ws, slot_of(cx, own, a, w.at, size), w.ty, size), row)
+  let shared = alone(cx, fetch(cx, held, row)).i32_eqz().if_(wasm.NoValue)
+  let copy = put(cx, allocate(cx, shared, ir.size_of(ws, w.ty, None, tys), cx.locals[new]), new)
+  let filled = kept.fold(copy, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code { store(ws, dup(cx, load(ws, fetch(cx, fetch(cx, now, new), row), f.1.ty, place(f.0)), f.1.ty), f.1.ty, place(f.0)) })
+  let left = drop_value(cx, fetch(cx, filled, row), w.ty)
+  let put_in = element_store(ws, fetch(cx, slot_of(cx, left, a, w.at, size), new), w.ty, size, 0)
+  let alone_now = put(cx, fetch(cx, put_in, new), row).end()
+  let written = changed.fold(alone_now, fn(now: wasm.Code, f: (Int, ir.Expr)) -> wasm.Code { store(ws, expr(cx, fetch(cx, now, row), f.1), f.1.ty, place(f.0)) })
+  // The element is the array's: the variable holds nothing.
+  expr(cx, put(cx, written.i32_const(0), row), w.array)
+}

@@ -17,10 +17,19 @@
 //!
 //! Only where the element is the first thing that the new value works out,
 //! so that a check of `i` fails when it did.
+//!
+//! What the new value reads besides the element may be of the same array:
+//! `g[i][j] = g[h][j]` would then hold the array twice while the element is
+//! taken out, and copy it, all of it, at every such write. So what goes into
+//! the element is worked out before (see [`before`]):
+//!
+//! ```text
+//! { v = g.at(h).at(j); a = g; row = a.?take(i); a.set(i, row.set(j, v)) }
+//! ```
 use crate::ast::BinOp;
 use crate::codegen::managed;
-use crate::typeck::{ArrayOp, TExpr, TExprKind, for_each_child, for_each_child_ref};
-use crate::types::{Ty, Types};
+use crate::typeck::{ARRAY, ArrayOp, TExpr, TExprKind, for_each_child, for_each_child_ref};
+use crate::types::{Ty, TyKind, Types};
 
 /// Rewrites the nested writes in `e`; `local` makes a variable of a type.
 pub fn take_out(e: &mut TExpr, types: &Types, local: &mut dyn FnMut(Ty) -> u32) {
@@ -37,6 +46,7 @@ pub fn take_out(e: &mut TExpr, types: &Types, local: &mut dyn FnMut(Ty) -> u32) 
             unreachable!("a read")
         };
         let (site, tmps, elem) = (*site, tmps.clone(), read.ty);
+        let read_tmps = tmps.clone();
         let (span, ty) = (e.span, e.ty);
         let node = |kind, ty| TExpr { kind, ty, span };
         let TExprKind::ArrayOp(op, mut xs, set_tmps) =
@@ -77,10 +87,230 @@ pub fn take_out(e: &mut TExpr, types: &Types, local: &mut dyn FnMut(Ty) -> u32) 
                 }
             }
         }
+        if !assigned(&index, &array) {
+            let read = node(
+                TExprKind::ArrayOp(
+                    ArrayOp::Get(site),
+                    vec![array.clone(), at.clone()],
+                    read_tmps,
+                ),
+                elem,
+            );
+            let first = before(&mut value, &array, &read, &took, types, local);
+            // After the index, before the array.
+            let index = stmts.len() - 2;
+            stmts[..=index].rotate_left(1);
+            stmts.splice(index..index, first);
+        }
         let set = node(TExprKind::ArrayOp(op, vec![kept, at, value], set_tmps), ty);
         e.kind = TExprKind::Block(stmts, Some(Box::new(set)));
     }
     for_each_child(e, &mut |c| take_out(c, types, local));
+}
+
+/// The statements that work out what goes into the element `took` before it
+/// is taken, each into a variable, which `value` reads instead. `read` is the
+/// element where it is in the array.
+///
+/// None where there is no need: `value` reads nothing else of the variable
+/// that holds `array`, and is not a struct whose new fields hold no
+/// references (those are written in the array, `Ctx::write_fields` in
+/// `src/codegen.rs`).
+///
+/// What fails first still does: where the first of them may fail before it
+/// has read the element, or an element within it is written, those are read
+/// before.
+fn before(
+    value: &mut TExpr,
+    array: &TExpr,
+    read: &TExpr,
+    took: &TExpr,
+    types: &Types,
+    local: &mut dyn FnMut(Ty) -> u32,
+) -> Vec<TExpr> {
+    let TExprKind::Local(t) = took.kind else {
+        unreachable!("a variable")
+    };
+    let (mut parts, mut paths) = (Vec::new(), Vec::new());
+    operands(value, t, &mut parts, &mut paths);
+    let holder = root(array);
+    let shares = parts.iter().any(|x| names(x, holder));
+    let fields = matches!(&body(value).kind, TExprKind::Alloc { tag: None, .. })
+        && parts.iter().all(|x| !managed(types, x.ty));
+    if !(shares || fields)
+        || parts
+            .iter()
+            .any(|x| matches!(x.ty, Types::NEVER | Types::UNIT))
+    {
+        return Vec::new();
+    }
+    let changes = parts.iter().any(|x| {
+        let mut found = false;
+        walk(x, &mut |c| {
+            found |= matches!(c.kind, TExprKind::SetLocal(..))
+        });
+        found
+    });
+    let (mut out, mut looks) = (Vec::new(), false);
+    let mut parts = Vec::new();
+    operands_mut(value, t, &mut parts);
+    for x in parts {
+        if literal(x) || !changes && matches!(x.kind, TExprKind::Local(_)) {
+            continue;
+        }
+        let (ty, span) = (x.ty, x.span);
+        let node = |kind, ty| TExpr { kind, ty, span };
+        put_back(x, t, read);
+        if out.is_empty() {
+            looks = !calm(x) && first(x).is_none_or(|y| !same_read(y, read));
+        }
+        let l = local(ty);
+        let worked = std::mem::replace(x, node(TExprKind::Local(l), ty));
+        out.push(node(TExprKind::SetLocal(l, Box::new(worked)), Types::UNIT));
+    }
+    if out.is_empty() {
+        return out;
+    }
+    let mut seen: Vec<TExpr> = paths
+        .into_iter()
+        .map(|mut p| {
+            put_back(&mut p, t, read);
+            p
+        })
+        .collect();
+    if seen.is_empty() && looks {
+        // (Of an array its length, which takes no reference.)
+        let array = matches!(types.kind(read.ty), TyKind::Adt(a, _) if *a == ARRAY);
+        seen.push(if array {
+            TExpr {
+                kind: TExprKind::ArrayOp(ArrayOp::Len, vec![read.clone()], Vec::new()),
+                ty: Types::INT,
+                span: read.span,
+            }
+        } else {
+            read.clone()
+        });
+    }
+    seen.extend(out);
+    seen
+}
+
+/// What a new value made of the element `t` is made of besides: the new
+/// fields, the indexes and the new elements, in the order they are worked
+/// out. `paths` are the elements within `t` that are written.
+fn operands<'a>(e: &'a TExpr, t: u32, out: &mut Vec<&'a TExpr>, paths: &mut Vec<TExpr>) {
+    match &e.kind {
+        TExprKind::Block(stmts, Some(x)) if stmts.is_empty() => operands(x, t, out, paths),
+        TExprKind::Alloc { fields, .. } => {
+            fields.iter().for_each(|f| operands(f, t, out, paths));
+        }
+        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_), xs, _) => {
+            xs.iter().for_each(|x| operands(x, t, out, paths));
+        }
+        _ if within(e, t) => {
+            let mut reads = false;
+            walk(e, &mut |c| {
+                reads |= matches!(c.kind, TExprKind::ArrayOp(..));
+            });
+            if reads {
+                paths.push(e.clone());
+            }
+        }
+        _ => out.push(e),
+    }
+}
+
+/// [`operands`], to change them.
+fn operands_mut<'a>(e: &'a mut TExpr, t: u32, out: &mut Vec<&'a mut TExpr>) {
+    if within(e, t) {
+        return;
+    }
+    let made = match &e.kind {
+        TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),
+        TExprKind::Alloc { .. } | TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_), ..) => {
+            true
+        }
+        _ => false,
+    };
+    if !made {
+        out.push(e);
+        return;
+    }
+    match &mut e.kind {
+        TExprKind::Block(_, Some(x)) => operands_mut(x, t, out),
+        TExprKind::Alloc { fields: xs, .. } | TExprKind::ArrayOp(_, xs, _) => {
+            xs.iter_mut().for_each(|x| operands_mut(x, t, out));
+        }
+        _ => unreachable!("matched above"),
+    }
+}
+
+/// Whether `e` is the variable `t`, or a field or an element within it, at
+/// an index that is a variable or a number.
+fn within(e: &TExpr, t: u32) -> bool {
+    match &e.kind {
+        TExprKind::Local(x) => *x == t,
+        TExprKind::Load { obj, .. } => within(obj, t),
+        TExprKind::ArrayOp(ArrayOp::Get(_), xs, _) => {
+            within(&xs[0], t) && matches!(xs[1].kind, TExprKind::Local(_) | TExprKind::Int(_))
+        }
+        _ => false,
+    }
+}
+
+/// `e` without the blocks round it that hold nothing else.
+fn body(e: &TExpr) -> &TExpr {
+    match &e.kind {
+        TExprKind::Block(stmts, Some(x)) if stmts.is_empty() => body(x),
+        _ => e,
+    }
+}
+
+/// The variable of a [`place`].
+fn root(e: &TExpr) -> u32 {
+    match &e.kind {
+        TExprKind::Local(x) => *x,
+        TExprKind::Load { obj, .. } => root(obj),
+        _ => unreachable!("a place"),
+    }
+}
+
+fn names(e: &TExpr, x: u32) -> bool {
+    let mut found = false;
+    walk(e, &mut |c| {
+        found |= matches!(c.kind, TExprKind::Local(y) | TExprKind::SetLocal(y, _) if y == x);
+    });
+    found
+}
+
+fn literal(e: &TExpr) -> bool {
+    plain(e) && !place(e)
+}
+
+/// Whether working `e` out does nothing else and cannot fail, as with
+/// [`plain`], for arithmetic of `Float`s too.
+fn calm(e: &TExpr) -> bool {
+    match &e.kind {
+        TExprKind::Binary(_, l, r) => l.ty == Types::FLOAT && calm(l) && calm(r),
+        TExprKind::Unary(_, x) => x.ty == Types::FLOAT && calm(x),
+        _ => plain(e),
+    }
+}
+
+fn same_read(e: &TExpr, read: &TExpr) -> bool {
+    let TExprKind::ArrayOp(_, xs, _) = &read.kind else {
+        unreachable!("a read")
+    };
+    is_read(e, &xs[0], &xs[1])
+}
+
+/// Reads the element in the array again where `e` reads the variable `t`.
+fn put_back(e: &mut TExpr, t: u32, read: &TExpr) {
+    if matches!(e.kind, TExprKind::Local(x) if x == t) {
+        *e = read.clone();
+        return;
+    }
+    for_each_child(e, &mut |c| put_back(c, t, read));
 }
 
 /// A variable, or a field of one.

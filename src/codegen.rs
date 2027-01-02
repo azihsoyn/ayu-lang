@@ -3052,17 +3052,18 @@ fn alloc_fast_function(slow: u32, bench: Option<BenchGen>) -> Function {
     });
     s.local_get(object).return_();
     s.end();
-    // None on the list. With no spare batch, and none to take from the
-    // shared list (in a region, which takes none, see [`CACHE_REGION`]; or
-    // that list is empty, read without the lock: one pushed just now is
-    // there for the next), it is new memory from the thread's chunk, as
-    // `ayu.alloc_slow` would find after it took the lock.
-    s.local_get(cell).i32_load(mem(CACHE_SPARE, 2)).i32_eqz();
-    s.if_(BlockType::Empty);
-    s.global_get(CACHE).i32_load(mem(CACHE_REGION, 2));
+    // None on the list. In a region, which has no spare batch and takes
+    // none from the shared list (see [`CACHE_REGION`]), or with no spare
+    // batch and the shared list empty (read without the lock: one pushed
+    // just now is there for the next), it is new memory from the thread's
+    // chunk, as `ayu.alloc_slow` would find after it took the lock.
+    s.block(BlockType::Empty); // left for `ayu.alloc_slow`
+    s.block(BlockType::Empty); // left for the chunk
+    s.global_get(CACHE).i32_load(mem(CACHE_REGION, 2)).br_if(0);
+    s.local_get(cell).i32_load(mem(CACHE_SPARE, 2)).br_if(1);
     shared_list(&mut s, size);
-    s.i32_load(mem(0, 2)).i32_eqz().i32_or();
-    s.if_(BlockType::Empty);
+    s.i32_load(mem(0, 2)).br_if(1);
+    s.end();
     s.global_get(CACHE)
         .i32_load(mem(CACHE_CHUNK, 2))
         .local_tee(object);
@@ -3090,7 +3091,6 @@ fn alloc_fast_function(slow: u32, bench: Option<BenchGen>) -> Function {
         s.i32_const(1);
     });
     s.local_get(object).return_();
-    s.end();
     s.end();
     s.end();
     s.end();
@@ -9468,19 +9468,59 @@ impl Ctx<'_> {
     ///
     /// The allocator's first case is written out here, without the call: a
     /// freed object of this size is taken off its list (see
-    /// `alloc_function`, which this must agree with). An empty list, and a
-    /// module with threads, calls the allocator, and so does a module whose
-    /// allocations are counted.
+    /// `alloc_function`, which this must agree with; in a module with
+    /// threads, off the list of the thread's cache). An empty list calls
+    /// the allocator, and so does a module whose allocations are counted.
     fn alloc(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32) {
         self.alloc_cell(s, size, tmp, false);
     }
 
     fn alloc_cell(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32, inline_page: bool) {
-        if self.threaded || self.counted || size > SMALL_MAX as u32 {
+        if self.counted || size > SMALL_MAX as u32 {
             s.i32_const(size as i32).call(self.alloc_index);
             return;
         }
         let rounded = size.div_ceil(8).max(1) * 8;
+        if self.threaded {
+            // The first case of `ayu.alloc` in a module with threads
+            // ([`alloc_fast_function`], which this must agree with): an
+            // object off the list of the thread's cache for this size.
+            let list = mem(rounded * 2, 2);
+            let count = mem(rounded * 2 + CACHE_COUNT, 2);
+            s.block(BlockType::Result(ValType::I32));
+            s.block(BlockType::Empty);
+            s.global_get(CACHE).i32_eqz().br_if(0);
+            s.global_get(CACHE)
+                .i32_load(list)
+                .local_tee(tmp)
+                .i32_eqz()
+                .br_if(0);
+            if let Some(b) = self.bench {
+                for (g, by) in [(b.globals, 1), (b.globals + 1, rounded as i64)] {
+                    s.global_get(g).i64_const(by).i64_add().global_set(g);
+                }
+            }
+            s.global_get(CACHE)
+                .local_get(tmp)
+                .i32_load(mem(0, 2))
+                .i32_store(list);
+            s.global_get(CACHE)
+                .global_get(CACHE)
+                .i32_load(count)
+                .i32_const(1)
+                .i32_sub()
+                .i32_store(count);
+            s.local_get(tmp)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .i32_const(1)
+                .i32_store(mem(HDR_RC, 2));
+            s.local_get(tmp).br(1);
+            s.end();
+            s.i32_const(size as i32).call(self.alloc_index);
+            s.end();
+            return;
+        }
         let list = (FREE_LISTS + rounded / 2) as i32;
         s.i32_const(list).i32_load(mem(0, 2)).local_tee(tmp);
         s.if_(BlockType::Result(ValType::I32));
@@ -10511,9 +10551,9 @@ impl Ctx<'_> {
 
     /// Adds a reference to the object on the stack (which stays on the stack).
     ///
-    /// In a function of a module without threads, written out where it is:
-    /// as `ayu.dup` does, the count of an object that is there and not
-    /// static goes up by one. A call for so little was a good part of what
+    /// Written out where it is: as `ayu.dup` does, the count of an object
+    /// that is there and not static goes up by one (in one step, in a
+    /// module with threads). A call for so little was a good part of what
     /// it cost (a program that passes strings and arrays around adds
     /// references more than anything else: `routes` in `bench/` −7%).
     fn dup(&self, s: &mut InstructionSink<'_>, ty: Ty) {
@@ -10525,8 +10565,28 @@ impl Ctx<'_> {
                 s.local_tee(w);
                 is_cell(s);
                 s.if_(BlockType::Empty);
-                if self.threaded || self.dup_scratch.is_none() {
+                if self.dup_scratch.is_none() {
                     s.local_get(w).i32_wrap_i64().call(rc.dup_index()).drop();
+                } else if self.threaded {
+                    // A static object's count is below 0 and never changes,
+                    // so it is read as it is; another thread may change
+                    // the count of any other, so one is added in one step.
+                    s.local_get(w)
+                        .i32_wrap_i64()
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_load(mem(HDR_RC, 2))
+                        .i32_const(0)
+                        .i32_ge_s()
+                        .if_(BlockType::Empty);
+                    s.local_get(w)
+                        .i32_wrap_i64()
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_const(1)
+                        .i32_atomic_rmw_add(mem(HDR_RC, 2))
+                        .drop();
+                    s.end();
                 } else {
                     let count = self.word;
                     s.local_get(w)
@@ -10552,7 +10612,26 @@ impl Ctx<'_> {
                 s.local_get(w);
                 return;
             }
-            match self.dup_scratch.filter(|_| !self.threaded) {
+            match self.dup_scratch {
+                Some(d) if self.threaded => {
+                    // (As above.)
+                    s.local_tee(d).if_(BlockType::Empty);
+                    s.local_get(d)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_load(mem(HDR_RC, 2))
+                        .i32_const(0)
+                        .i32_ge_s()
+                        .if_(BlockType::Empty);
+                    s.local_get(d)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_const(1)
+                        .i32_atomic_rmw_add(mem(HDR_RC, 2))
+                        .drop();
+                    s.end().end();
+                    s.local_get(d);
+                }
                 Some(d) => {
                     s.local_tee(d).if_(BlockType::Empty);
                     s.local_get(d)
@@ -22559,7 +22638,11 @@ impl RcPlan {
             s.if_(BlockType::Empty);
             s.local_get(scratch).call(self.drops[&ty]);
             s.end();
-        } else if self.empties.contains(&ty) && !self.atomic {
+        } else if self.empties.contains(&ty) || (self.atomic && ty == Types::STRING) {
+            // (The count of a static object never changes, so a module
+            // with threads reads it as it is too; there a text is asked
+            // here as well, where [`Self::drop_field`] does more without
+            // threads.)
             s.i32_load(mem(offset, 2)).local_tee(held);
             s.if_(BlockType::Empty);
             header_of(s, held);
@@ -22925,9 +23008,48 @@ impl RcPlan {
             }
             _ => {}
         }
-        if self.atomic {
-            // The allocator's lists are behind a lock.
+        if self.atomic && self.wipes() {
             s.local_get(object).call(self.free_index());
+        } else if self.atomic {
+            // The first case of `ayu.free` in a module with threads
+            // ([`free_fast_function`], which this must agree with), without
+            // the call: a small object goes on the list of the thread's
+            // cache while that is short of a batch. `count` holds its size,
+            // then the list's count, and `page` the cache's cell.
+            s.block(BlockType::Empty);
+            s.block(BlockType::Empty);
+            header_of(&mut s, object);
+            s.i32_load(mem(HDR_SIZE, 2))
+                .local_tee(count)
+                .i32_const(SMALL_MAX)
+                .i32_gt_u()
+                .br_if(0);
+            s.global_get(CACHE).i32_eqz().br_if(0);
+            s.global_get(CACHE)
+                .local_get(count)
+                .i32_const(1)
+                .i32_shl()
+                .i32_add()
+                .local_tee(page)
+                .i32_load(mem(CACHE_COUNT, 2))
+                .i32_const(1)
+                .i32_add()
+                .local_tee(count);
+            batch(&mut s, page);
+            s.i32_ge_u().br_if(0);
+            s.local_get(object)
+                .local_get(page)
+                .i32_load(mem(0, 2))
+                .i32_store(mem(0, 2));
+            s.local_get(page).local_get(object).i32_store(mem(0, 2));
+            s.local_get(page)
+                .local_get(count)
+                .i32_store(mem(CACHE_COUNT, 2));
+            s.br(1);
+            s.end();
+            // The rest is behind the allocator's lock.
+            s.local_get(object).call(self.free_index());
+            s.end();
         } else {
             if self.marks.contains(&ty) {
                 wipe_marked(&mut s, object);

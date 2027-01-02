@@ -13335,6 +13335,14 @@ impl Ctx<'_> {
                     self.drop_value(s, obj.ty);
                 }
             }
+            TExprKind::Block(stmts, Some(tail))
+                if let Some(w) = self.element_write(stmts, tail) =>
+            {
+                let (_, before) = stmts.split_last().expect("the element");
+                self.block(s, before, None, false);
+                self.write_fields(s, &w);
+                self.expr(s, w.array);
+            }
             TExprKind::Block(stmts, tail) => self.block(s, stmts, tail.as_deref(), false),
             TExprKind::If(_, then, els) if let Some(yes) = self.decided(e) => {
                 if let Some(arm) = if yes { Some(then) } else { els.as_ref() } {
@@ -14771,7 +14779,8 @@ impl Ctx<'_> {
         // Of a struct built of the fields of the variable whose memory it
         // takes: the fields, worked out before the memory is taken. One
         // that keeps the value it has there (`text: s.text`) is read after:
-        // where the memory is taken it stays, and needs no reference.
+        // where the memory is taken it is left alone, and needs no
+        // reference. So `p.x = 1` writes `x` and nothing else.
         let mut inner = *self;
         let mut stays = vec![false; fields.len()];
         let early = match shell {
@@ -14784,11 +14793,10 @@ impl Ctx<'_> {
                 };
                 for (i, f) in fields.iter().enumerate() {
                     stays[i] = left
-                        && self.managed(f.ty)
                         && matches!(&f.kind, TExprKind::Load { obj, offset, .. }
                             if *offset == i as u32 * SLOT
                                 && matches!(obj.kind, TExprKind::Local(y) | TExprKind::Move(y) if y == x));
-                    inner.stays |= u64::from(stays[i]) << i.min(63);
+                    inner.stays |= u64::from(stays[i] && self.managed(f.ty)) << i.min(63);
                 }
                 for (i, f) in fields.iter().enumerate() {
                     if !stays[i] {
@@ -14844,16 +14852,12 @@ impl Ctx<'_> {
                 s.else_().i32_const(0).end();
                 s.if_(BlockType::Result(ValType::I32));
                 for (i, f) in fields.iter().enumerate() {
-                    if !self.managed(f.ty) {
+                    if !self.managed(f.ty) || stays[i] {
                         continue;
                     }
                     s.local_get(x);
                     self.load(s, f.ty, at(i));
-                    if let Some(first) = early
-                        && stays[i]
-                    {
-                        s.local_set(first + i as u32);
-                    } else if self.vt(f.ty) == Some(ValType::I32) {
+                    if self.vt(f.ty) == Some(ValType::I32) {
                         // Most are empty, read out by `take`: no call.
                         s.local_tee(t).if_(BlockType::Empty);
                         s.local_get(t);
@@ -14874,6 +14878,17 @@ impl Ctx<'_> {
                     s.end();
                 }
                 scrutinee_or_new(s);
+                // New memory has none of the fields that stay.
+                if let Some(first) = early
+                    && stays.contains(&true)
+                {
+                    s.local_set(t);
+                    for (i, f) in fields.iter().enumerate().filter(|(i, _)| stays[*i]) {
+                        s.local_get(t).local_get(first + i as u32);
+                        self.store(s, f.ty, at(i));
+                    }
+                    s.local_get(t);
+                }
                 s.end();
             }
             _ => scrutinee_or_new(s),
@@ -14885,6 +14900,9 @@ impl Ctx<'_> {
                 .i32_store(mem(0, 2));
         }
         for (i, f) in fields.iter().enumerate() {
+            if stays[i] {
+                continue;
+            }
             s.local_get(self.local(*tmp));
             if let Some(first) = early {
                 s.local_get(first + i as u32);
@@ -15062,6 +15080,140 @@ impl Ctx<'_> {
 
     /// The statements of a block, and its value. With `ret`, the value is
     /// what the function returns (see [`Self::tail`]).
+    /// Whether `{ ...; row = a.?take(i); a.set(i, Row { x: v, y: row.y }) }`
+    /// only writes fields of the element, each a variable or a literal that
+    /// holds no reference (`src/nested_writes.rs` works them out before).
+    fn element_write<'e>(&self, stmts: &'e [TExpr], tail: &'e TExpr) -> Option<ElementWrite<'e>> {
+        let TExprKind::ArrayOp(ArrayOp::Set(_), to, tmps) = &tail.kind else {
+            return None;
+        };
+        let TExprKind::SetLocal(row, take) = &stmts.last()?.kind else {
+            return None;
+        };
+        let TExprKind::ArrayOp(ArrayOp::TakeAt(site), from, _) = &take.kind else {
+            return None;
+        };
+        let ([array, index, made], [lent, at]) = (to.as_slice(), from.as_slice()) else {
+            return None;
+        };
+        let same = match (&index.kind, &at.kind) {
+            (TExprKind::Local(x), TExprKind::Local(y)) => x == y,
+            (TExprKind::Int(x), TExprKind::Int(y)) => x == y,
+            _ => false,
+        };
+        let (TExprKind::Move(a), TExprKind::Local(b)) = (&array.kind, &lent.kind) else {
+            return None;
+        };
+        let made = match &made.kind {
+            TExprKind::Block(none, Some(x)) if none.is_empty() => x,
+            _ => made,
+        };
+        let TExprKind::Alloc {
+            tmp,
+            tag: None,
+            fields,
+        } = &made.kind
+        else {
+            return None;
+        };
+        let (_, slot) = self.array_info(array.ty);
+        let whole = same
+            && a == b
+            && self.why.is_none()
+            && self.borrowed.get(*a as usize) != Some(&true)
+            && slot == Slot::Eight
+            && self.managed(made.ty)
+            && self.vt(made.ty) == Some(ValType::I32)
+            && !self.rc?.pairs.contains(&made.ty)
+            && !is_secret(self.types, self.adts, made.ty)
+            && fields.iter().enumerate().all(|(i, f)| {
+                kept_field(f, *row, i)
+                    || !self.managed(f.ty)
+                        && matches!(
+                            f.kind,
+                            TExprKind::Local(_)
+                                | TExprKind::Int(_)
+                                | TExprKind::Float(_)
+                                | TExprKind::Bool(_)
+                                | TExprKind::Char(_)
+                        )
+            });
+        whole.then_some(ElementWrite {
+            array,
+            index,
+            made,
+            tmps,
+            row: *row,
+            tmp: *tmp,
+            fields,
+            site: (!self.is_inside(take) && !self.is_inside(tail)).then_some(*site),
+        })
+    }
+
+    /// Writes the fields of `w` where the element is, in the array: first
+    /// the array, and then the element, is made one that nothing else holds.
+    fn write_fields(&self, s: &mut InstructionSink<'_>, w: &ElementWrite<'_>) {
+        let rc = self.rc.expect("arrays are reference counted");
+        let (TExprKind::Move(a), ty) = (&w.array.kind, w.made.ty) else {
+            unreachable!("a variable")
+        };
+        let (a, ti) = (self.local(*a), self.local(w.tmps[1]));
+        let (row, new) = (self.local(w.row), self.local(w.tmp));
+        let parts = || w.fields.iter().map(|x| x.ty);
+        let at = |i| crate::layout::place(self.types, ty, 0, parts(), i);
+        self.expr(s, w.index);
+        s.local_set(ti);
+        if let Some(site) = w.site {
+            self.array_bounds(s, a, ti, site, self.kept_len(w.array));
+        }
+        if !self.owned_here(w.array) {
+            self.array_own(s, a, ty, false, Slot::Eight);
+        }
+        self.array_slot(s, a, ti, Slot::Eight);
+        self.elem_load(s, ty, Slot::Eight);
+        s.local_tee(row).i32_const(HEADER as i32).i32_sub();
+        if rc.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne().if_(BlockType::Empty);
+        if self.counted {
+            missed_shared(s, row);
+        }
+        self.alloc_cell(
+            s,
+            crate::layout::size(self.types, ty, 0, parts()),
+            new,
+            false,
+        );
+        s.local_set(new);
+        for (i, f) in w.fields.iter().enumerate() {
+            if kept_field(f, w.row, i) {
+                s.local_get(new).local_get(row);
+                self.load(s, f.ty, at(i));
+                self.dup(s, f.ty);
+                self.store(s, f.ty, at(i));
+            }
+        }
+        s.local_get(row);
+        self.drop_value(s, ty);
+        self.array_slot(s, a, ti, Slot::Eight);
+        s.local_get(new);
+        self.elem_store(s, ty, Slot::Eight);
+        s.local_get(new).local_set(row);
+        s.end();
+        for (i, f) in w.fields.iter().enumerate() {
+            if !kept_field(f, w.row, i) {
+                s.local_get(row);
+                self.expr(s, f);
+                self.store(s, f.ty, at(i));
+            }
+        }
+        // The element is the array's: the variable holds nothing.
+        s.i32_const(0).local_set(row);
+    }
+
     fn block(&self, s: &mut InstructionSink<'_>, stmts: &[TExpr], tail: Option<&TExpr>, ret: bool) {
         // The call a `let` kept for the `match` that follows it.
         let mut call: Option<&TExpr> = None;
@@ -20506,7 +20658,7 @@ fn set_in(lp: &TExpr) -> Vec<(u32, Ty, bool)> {
             },
             TExprKind::ArrayOp(ArrayOp::Len, args, _)
                 if matches!(args[0].kind, TExprKind::Local(_)) => {}
-            TExprKind::ArrayOp(ArrayOp::Get(_), args, _)
+            TExprKind::ArrayOp(ArrayOp::Get(_) | ArrayOp::TakeAt(_), args, _)
                 if matches!(args[0].kind, TExprKind::Local(_)) =>
             {
                 walk(&args[1], set, other, pushed);
@@ -20614,20 +20766,6 @@ fn shells_in(
                 }
             }
         }
-        let mut built = Vec::new();
-        allocs(stmt, &mut built);
-        for a in built {
-            if taken.contains(&(a as *const TExpr)) {
-                continue;
-            }
-            let found = (0..owners.len() as u32).find(|&x| {
-                owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
-            });
-            if let Some(x) = found {
-                shells.push((a as *const TExpr, x, None));
-                taken.insert(a as *const TExpr);
-            }
-        }
     }
     // `p = P { a: 1, b: p.b }`, wherever it is, also in a loop: `p` has
     // another value after.
@@ -20714,7 +20852,49 @@ fn shells_in(
             }
         }
     }
+    // What is left takes the memory of a variable read last before: after the
+    // structs built of a variable's own fields, whose memory is at hand.
+    for (k, stmt) in top.iter().enumerate() {
+        let mut built = Vec::new();
+        allocs(stmt, &mut built);
+        for a in built {
+            if taken.contains(&(a as *const TExpr)) {
+                continue;
+            }
+            let found = (0..owners.len() as u32).find(|&x| {
+                owners[x as usize] && ty(x) == a.ty && last.get(&x).is_some_and(|&l| l < k)
+            });
+            if let Some(x) = found {
+                shells.push((a as *const TExpr, x, None));
+                taken.insert(a as *const TExpr);
+            }
+        }
+    }
     shells
+}
+
+/// Fields written in an element of an array where it is (see
+/// [`Ctx::element_write`]).
+struct ElementWrite<'e> {
+    array: &'e TExpr,
+    index: &'e TExpr,
+    /// The struct with the fields changed, and its local and fields.
+    made: &'e TExpr,
+    tmp: u32,
+    fields: &'e [TExpr],
+    /// The variable its other fields are read from.
+    row: u32,
+    /// The locals of the `set`.
+    tmps: &'e [u32],
+    /// What fails where the index is outside, if it may be.
+    site: Option<u32>,
+}
+
+/// Whether `f` is field `i` of the struct in the variable `x`.
+fn kept_field(f: &TExpr, x: u32, i: usize) -> bool {
+    matches!(&f.kind, TExprKind::Load { obj, offset, .. }
+        if *offset == i as u32 * SLOT
+            && matches!(obj.kind, TExprKind::Local(y) | TExprKind::Move(y) if y == x))
 }
 
 /// The value types of the fields of `built`, a struct.

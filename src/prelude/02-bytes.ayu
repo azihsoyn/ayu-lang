@@ -18,6 +18,23 @@ pub fn bytes_is_empty(b: Bytes) -> Bool
   ensures result == (b.len() == 0)
   = b.len() == 0
 
+/// Which of the 64 bytes from `at` are `lo` to `hi`: bit `k` of the result
+/// is set where the byte at `at + k` is. A place past the end has no bit, so
+/// the last bytes need no loop of their own. Counting or finding bytes this
+/// way goes 64 bytes a step.
+///
+/// ```ayu run
+/// pub fn main() with Stdio {
+///   let text = "a b  c".to_bytes()
+///   print("${text.mask_at(0, 32, 32)}")
+/// }
+/// ```
+/// ```output
+/// 26
+/// ```
+pub fn bytes_mask_at(b: Bytes, at: Int where 0 <= at, lo: Int where 0 <= lo && lo <= 255, hi: Int where 0 <= hi && hi <= 255) -> Int
+  = b.raw_mask(at, lo, hi)
+
 /// How many of the bytes are `byte`. It compares 64 bytes a step, so
 /// counting the lines of a text this way is many times as fast as a loop
 /// over `at`.

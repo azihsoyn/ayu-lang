@@ -6,6 +6,8 @@
 //! capabilities than the command-line host, so a program that needs others is
 //! rejected here, at build time, rather than failing to load.
 
+use crate::error::Span;
+use crate::head::Head;
 use std::path::{Component, Path, PathBuf};
 
 /// The JavaScript runtime.
@@ -175,9 +177,47 @@ pub struct Site {
     lang: Option<String>,
     style: Option<String>,
     files: Option<String>,
+    /// What the program says of the page's `<head>`.
+    head: Head,
+    /// Where each of its addresses of files is, and its title.
+    head_files: Vec<String>,
+    head_title: String,
 }
 
 impl Site {
+    /// The same with what the page's program puts in its `<head>`; `place`
+    /// says where a span is, for an error.
+    pub fn with_head(self, head: Option<Head>, place: impl Fn(Span) -> String) -> Site {
+        let head = head.unwrap_or_default();
+        Site {
+            head_files: head.files.iter().map(|(_, at)| place(*at)).collect(),
+            head_title: head.title.as_ref().map_or_else(String::new, |t| place(t.1)),
+            head,
+            ..self
+        }
+    }
+
+    /// An error if the program's `<head>` says what `ayu.toml` does too, or
+    /// has the address of a file that the page does not: `there` are its files.
+    fn check_head(&self, there: &[String]) -> Result<(), String> {
+        if self.title.is_some() && self.head.title.is_some() {
+            return Err(format!(
+                "{}: the page has a <title> here and a title in `[web]` of ayu.toml: leave one out",
+                self.head_title
+            ));
+        }
+        for ((file, _), at) in self.head.files.iter().zip(&self.head_files) {
+            if !there.contains(file) {
+                let put = match &self.files {
+                    Some(dir) => format!("put it in {dir}/, the `files` of `[web]` in ayu.toml"),
+                    None => "put it in a directory that `files` of `[web]` in ayu.toml names, `files = \"public\"`".into(),
+                };
+                return Err(format!("{at}: the page has no file {file}: {put}"));
+            }
+        }
+        Ok(())
+    }
+
     /// The `[web]` of the project that `program` (a file or a directory) is in.
     pub fn of_program(program: &Path) -> Result<Site, String> {
         let dir = if program.is_dir() {
@@ -468,6 +508,12 @@ impl Around {
         for (from, to) in &sheets.files {
             files.push((from.clone(), to.into()));
         }
+        let mut there: Vec<String> = files
+            .iter()
+            .map(|(_, to)| to.to_string_lossy().replace('\\', "/"))
+            .collect();
+        there.extend(["page.css", "ayu.js", "page.js"].map(String::from));
+        site.check_head(&there)?;
         Ok(Around { style, files })
     }
 
@@ -751,19 +797,26 @@ pub fn is_app(wasm: &[u8]) -> bool {
 /// 'unsafe-inline' refuses those written in the page. `ayu.js` is named too,
 /// so that it is fetched with `page.js` and not after it.
 fn page(name: &str, site: &Site) -> String {
-    let title = site
-        .title
-        .as_deref()
-        .map_or_else(|| file_name(name), escaped);
+    let title = match (&site.head.title, &site.title) {
+        (Some((title, _)), _) => title.clone(),
+        (_, Some(title)) => escaped(title),
+        _ => file_name(name),
+    };
+    let viewport = if site.head.viewport {
+        ""
+    } else {
+        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+    };
+    // Before the style sheet, which a script after it would wait for.
+    let head: String = site.head.tags.iter().map(|t| format!("{t}\n")).collect();
     let lang = escaped(site.lang.as_deref().unwrap_or("en"));
     format!(
         r#"<!DOCTYPE html>
 <html lang="{lang}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<link rel="stylesheet" href="./page.css">
+{viewport}<title>{title}</title>
+{head}<link rel="stylesheet" href="./page.css">
 <link rel="modulepreload" href="./ayu.js">
 <script type="module" src="./page.js"></script>
 </head>
@@ -777,7 +830,7 @@ fn page(name: &str, site: &Site) -> String {
 }
 
 /// `text` as HTML has it.
-fn escaped(text: &str) -> String {
+pub(crate) fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

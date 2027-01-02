@@ -144,3 +144,131 @@ fn the_right_side_does_not_ask_the_server() {
         );
     }
 }
+
+/// What other names hold is left as it was.
+#[test]
+fn a_field_is_written_alone() {
+    let main = "pub fn main() with Stdio {\n  one_at_a_time(2)\n}\n";
+    let out: Vec<String> = printed(&format!("{SRC}\n{main}"))
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "0.0 -0.5 b1! 2 2",
+            "1.0 -0.5 b2! 3 2",
+            "2.0 -0.5 b3! 4 2",
+            "1.0 -0.5 b1 0 1",
+            "2.0 -0.5 b2 1 1",
+            "2.0 -0.5 b3!b3! 43 2",
+        ]
+    );
+}
+
+/// An element that nothing else holds is written where it is, in each loop:
+/// not one of the 3,000 writes makes another.
+#[test]
+fn a_field_of_an_element_is_written_without_allocating() {
+    let src = r#"
+struct Body { x: Float, y: Float, name: String }
+
+pub fn main() with Stdio {
+  var bodies = [Body { x: 0.0, y: 1.0, name: "a" }, Body { x: 1.0, y: 2.0, name: "b" }]
+  for k in 0..500 {
+    for i in 0..bodies.len() {
+      bodies[i].y -= 0.5
+    }
+    for i in 0..bodies.len() {
+      bodies[i].x += bodies[i].y
+      bodies[i].y += 1.0
+    }
+  }
+  print(bodies[0].y + bodies[1].y)
+}
+"#;
+    let objects = allocated("element", src);
+    assert!(objects < 20, "{objects} objects");
+}
+
+/// What the right side reads of the array that is written is read before the
+/// element is taken out, and what fails first is the same.
+#[test]
+fn the_right_side_reads_other_parts_of_what_is_written() {
+    let main = "pub fn main() with Stdio {\n  print(from_its_own(2))\n}\n";
+    let out: Vec<String> = printed(&format!("{SRC}\n{main}"))
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "3.0 0.5 b2b1 0 2 5",
+            "3.0 0.5 b2b1 1 2 5",
+            "9.0 0.5 b2b1b3 2 2 7",
+            "1.0 0.5 b1 0 1 1",
+            "193307",
+        ]
+    );
+    let of = |n: i64| {
+        let e = ayu::runtime::run(&wasm(SRC), "first_to_fail", &[n], false).unwrap_err();
+        format!("{e:?}")
+    };
+    let line = |text: &str| {
+        let at = SRC.lines().position(|l| l.contains(text)).unwrap();
+        format!("{}:", at + 1)
+    };
+    for (n, text, col) in [
+        (0, "0 => grid[2][5]", 14),
+        (1, "1 => grid[0][5]", 27),
+        (2, "2 => bodies[1].at", 16),
+        (3, "_ => bodies[0].at", 29),
+    ] {
+        let (said, place) = (of(n), format!("{}{col}", line(text)));
+        assert!(said.contains(&place), "{n}: {said} is not at {place}");
+    }
+}
+
+/// `grid[i][j] += grid[i - 1][j]` holds the grid twice for no moment in which
+/// it is written: nothing is copied.
+#[test]
+fn a_write_that_reads_the_same_array_copies_nothing() {
+    for (name, src, most) in [
+        (
+            "grid",
+            "pub fn main() with Stdio {\n  var g = Array.filled(100, Array.filled(100, 1))\n  for i in 1..100 {\n    for j in 0..100 {\n      g[i][j] += g[i - 1][j]\n    }\n  }\n  print(g[9][9])\n}\n",
+            110,
+        ),
+        (
+            "fields",
+            "struct P { x: Float, y: Float }\npub fn main() with Stdio {\n  var ps = Array.filled(1000, P { x: 0.0, y: 0.5 })\n  for i in 0..1000 {\n    ps[i].x += ps[999 - i].y\n  }\n  print(ps[3].x)\n}\n",
+            1010,
+        ),
+    ] {
+        let objects = allocated(name, src);
+        assert!(objects <= most, "{name}: {objects} objects");
+    }
+}
+
+/// How many objects running `src` allocates.
+fn allocated(name: &str, src: &str) -> u64 {
+    let dir = std::env::temp_dir().join(format!("ayu-writes-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", "--counts"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    said.lines()
+        .find_map(|l| l.strip_prefix("counts: "))
+        .and_then(|l| l.split(" objects").next())
+        .expect("counts")
+        .replace(',', "")
+        .parse()
+        .unwrap()
+}

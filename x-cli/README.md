@@ -28,19 +28,21 @@ or the end of a line (the white space of ASCII: a no-break space is part of a wo
 number alone is written as it is; several are in columns as wide as the largest of them.
 
 On a 47 MB log of 500,000 lines (an Apple M-series laptop, the best of 21 runs each, the
-executable of `ayu build --exe --release`; the counts are equal):
+executable of `ayu build --exe --release` with an `ayu-runner` beside `ayu`, SPEC §12.9;
+the counts are equal):
 
 | | this | BSD `wc` (macOS) | GNU `wc` 9.12 |
 | --- | --- | --- | --- |
-| lines, words and bytes | 28 ms | 57 ms | 58 ms |
-| `-l` | 20 ms | 31 ms | 11 ms |
-| `-w` | 30 ms | 58 ms | 61 ms |
-| `-c` | 11 ms | 4 ms | 5 ms |
-| `-m` | 27 ms | 135 ms | 58 ms |
+| lines, words and bytes | 22 ms | 59 ms | 61 ms |
+| `-l` | 14 ms | 34 ms | 13 ms |
+| `-w` | 19 ms | 59 ms | 61 ms |
+| `-c` | 11 ms | 7 ms | 7 ms |
+| `-m` | 17 ms | 133 ms | 60 ms |
 
-An executable that does nothing takes about 4 ms more to start than one written in C,
-which is in each of these. It looks at eight bytes at a time (`Bytes.word_at` and
-`Bytes.count`), where GNU's `-l` reads more at a time than that.
+An executable that does nothing takes about 3 ms more to start than one written in C
+(9 ms against 6.5 here),
+which is in each of these. It looks at 64 bytes at a time (`Bytes.mask_at` and
+`Bytes.count`).
 
 ## jq
 
@@ -72,12 +74,13 @@ executable of `ayu build --exe --release`; the outputs are equal byte for byte):
 
 | | this | jq |
 | --- | --- | --- |
-| `-r .level` | 56 ms | 214 ms |
-| `-c 'select(.status >= 400) \| {id, level, ms}'` | 62 ms | 248 ms |
-| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 65 ms | 243 ms |
-| `-c .` | 161 ms | 572 ms |
-| `.` | 173 ms | 636 ms |
+| `-r .level` | 40 ms | 219 ms |
+| `-c 'select(.status >= 400) \| {id, level, ms}'` | 44 ms | 247 ms |
+| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 54 ms | 264 ms |
+| `-c .` | 52 ms | 573 ms |
+| `.` | 79 ms | 634 ms |
 
 A line is read with `json.index_bytes` (`json.Doc`), which makes no tree of it: a path is followed in the text, and only what is
 written out becomes a `json.Value`. So a filter that takes a field or two does less than
-one that writes the whole value (`.`).
+one that writes the whole value (`.`). With `-c`, a value that is already written as
+it would be is copied from the input (`Doc.write`).

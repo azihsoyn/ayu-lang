@@ -433,6 +433,98 @@ pub fn main() with Stdio {
     assert!(lines.is_empty(), "{}", lines.join("\n"));
 }
 
+/// `Doc.write` of a whole text copies the text where it is byte for byte
+/// what would be written, which it finds 64 bytes at a step. So each thing
+/// that is written another way than it may be read (an escape `write` does
+/// not write, a number with an exponent, a zero at a fraction's end, `-0`, a
+/// whole number past `Int`, a space) is put at every place around the ends
+/// of two steps, after a string of every length and after an escaped quote
+/// that must not end it: the failures of such readers elsewhere are a quote
+/// taken for a string's end, and a string's inside taken for its outside.
+#[test]
+fn a_whole_text_is_copied_only_where_it_is_what_write_writes() {
+    let lines = disagreements(
+        r#"
+pub fn main() with Stdio {
+  let atoms = [
+    // Written as they are.
+    "0", "7", "-7", "123456789012345678", "-9223372036854775808", "1.0", "-0.0", "0.5", "-1.5", "0.00001", "0.212",
+    "123456789012345.6", "999999999999999.0", "0.123456789012345", "true", "false", "null", "[]", "{}", "[true,false]",
+    "{\"e\":true,\"E\":\"1e5 - 0.50\"}", "\"\"", "\"a b\"", "\"1e5\"", "\"-0\"", "\"1.50\"", "\"E\"", "\"\\\"\"", "\"\\\\\"", "\"\\\\\\\"\"",
+    "\"\\n\\r\\t\"", "\"a\\\\\"", "\"\\\\\\\\\"", "\"é鮎\"", "\"x\\\"y\\\" z\"",
+    // Written another way.
+    "-0", "1e5", "1E5", "1e-5", "1.5e3", "1.50", "10.00", "0.000001", "0.0000012", "1234567890123456.5",
+    "12345678901234567890", "1234567890123456789", "9223372036854775807", "123456789012345678901234567890", "0.1234567890123456",
+    "0.12345678901234567", "1.0e0", "100000000000000000000.0", "\"\\/\"", "\"\\u0041\"", "\"\\u00e9\"", "\"\\u001f\"", "\"\\u001F\"",
+    "\"\\b\"", "\"\\f\"", "\"\\ud83d\\ude00\"", "\"a\\\\\\/\"", " 1", "1 ", "[1, 2]", "{\"a\": 1}", "[\n1]", "[1\t]"
+  ]
+  var pad = 0
+  while pad < 140 {
+    // Not a step's whole length each time: the ends of two steps.
+    if pad < 6 || (50 < pad && pad < 70) || pad > 112 {
+      let filler = "x".repeat(pad)
+      for a in atoms {
+        same("[\"" + filler + "\"," + a + "]")
+        same("[\"" + filler + "\\\"\"," + a + "," + a + "]")
+        same("{\"" + filler + "\":" + a + ",\"z\":[" + a + "]}")
+      }
+    }
+    pad = pad + 1
+  }
+  // Alone, and with the digits of a long whole number over a step's end.
+  for a in atoms {
+    same(a)
+  }
+  var digits = 1
+  while digits <= 24 {
+    let n = "123456789012345678901234".substring(0, digits)
+    var before = 40
+    while before < 70 {
+      same("[\"" + "x".repeat(before) + "\"," + n + ",-" + n + "]")
+      before = before + 1
+    }
+    digits = digits + 1
+  }
+}
+"#,
+    );
+    assert!(lines.is_empty(), "{}", lines.join("\n"));
+}
+
+/// And it is a copy: writing a text that is as it would be written makes
+/// the one string, where writing it again makes its bytes piece by piece.
+#[test]
+fn writing_a_text_that_is_as_written_makes_one_string() {
+    use ayu::runtime::{BenchOptions, run_benches};
+    let wasm = ayu::compile_benches(
+        r#"
+import "std/json"
+
+fn record(k: Int) -> String =
+  "{\"id\":${k},\"level\":\"INFO\",\"ratio\":0.212,\"note\":\"said \\\"hi\\\" é鮎\",\"tags\":[\"a\",\"b\"],\"user\":{\"id\":7,\"ok\":true}}"
+
+bench "as written" {
+  let result = json.index("[" + record(1) + "," + record(2) + "," + record(3) + "]")
+  measure {
+    match result {
+      Ok(d) => assert(d.write(d.root()).len() > 300)
+      Err(_) => assert(false)
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+    let options = BenchOptions {
+        time: std::time::Duration::from_millis(30),
+        samples: 3,
+        ..BenchOptions::default()
+    };
+    let results = run_benches(&wasm, None, "", options).unwrap();
+    let r = results[0].now.as_ref().expect("measured");
+    assert_eq!(r.objects, 1.0, "{r:?}");
+}
+
 #[test]
 fn doc_lookup_does_not_allocate_for_hits_or_misses() {
     use ayu::runtime::{BenchOptions, run_benches};

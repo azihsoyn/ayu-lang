@@ -766,7 +766,7 @@ pub fn app() -> browser.App[Site] with Dom = browser.page_app(Site { said: "noth
     .unwrap();
     std::fs::write(
         dir.join("page/main.ayu"),
-        "import \"site\"\nimport \"std/browser\"\n\npub fn main() -> browser.App[site.Site] with Dom = site.app()\n",
+        "import \"site\"\nimport \"std/browser\"\nimport \"std/html\"\n\nfn head() -> html.Head = <head><meta name=\"theme-color\" content=\"#0a7\" /></head>\n\npub fn main() -> browser.App[site.Site] with Dom = site.app()\n",
     )
     .unwrap();
     std::fs::write(
@@ -825,6 +825,10 @@ pub fn main() with Net, Spawn, Clock {{
         assert!(page.contains("/__ayu/reload.js"), "{page}");
         assert!(page.contains("./page.js"), "{page}");
         assert!(page.contains("private, no-store"), "{page}");
+        assert!(
+            page.contains("<meta name=\"theme-color\" content=\"#0a7\">"),
+            "{page}"
+        );
         assert!(page.trim_end().ends_with("</html>"), "{page}");
         let (head, body) = page.split_once("\r\n\r\n").unwrap();
         assert!(head.contains(&format!("Content-Length: {}", body.len())));
@@ -866,7 +870,7 @@ fn an_entry_does_not_pass_requests_on_to_itself() {
 
 /// A page with each kind of thing that goes around a module: a `style` of a
 /// component in a package, the CSS beside a file, an imported style sheet, a
-/// JavaScript file, and what `[web]` names.
+/// JavaScript file, its `<head>`, and what `[web]` names.
 fn project_with_styles(name: &str, port: u16) -> std::path::PathBuf {
     let dir = project(name, port);
     let toml = std::fs::read_to_string(dir.join("ayu.toml")).unwrap();
@@ -886,6 +890,7 @@ fn project_with_styles(name: &str, port: u16) -> std::path::PathBuf {
     std::fs::write(dir.join("card/card.css"), "b { color: green }").unwrap();
     std::fs::write(dir.join("style.css"), "body { color: navy }").unwrap();
     std::fs::write(dir.join("public/a.svg"), "<svg/>").unwrap();
+    std::fs::write(dir.join("public/icon.svg"), "<svg/>").unwrap();
     std::fs::write(dir.join("page/lib.css"), "i { color: pink }").unwrap();
     std::fs::write(dir.join("page/lib.js"), "export const two = 2;").unwrap();
     let page = dir.join("page/main.ayu");
@@ -898,7 +903,7 @@ fn project_with_styles(name: &str, port: u16) -> std::path::PathBuf {
         );
     std::fs::write(
         &page,
-        format!("{text}\nfn two() -> js.Value with Dom = lib.two\n"),
+        format!("{text}\nfn two() -> js.Value with Dom = lib.two\n\nfn head() -> html.Head = <head><link rel=\"icon\" href=\"./icon.svg\" /></head>\n"),
     )
     .unwrap();
     dir
@@ -950,6 +955,11 @@ fn a_page_around_a_module_built_before_is_that_of_a_whole_build() {
     }
     assert!(dir.join("first/page/lib.js").is_file());
     assert!(dir.join("first/a.svg").is_file());
+    let html = std::fs::read_to_string(dir.join("first/index.html")).unwrap();
+    assert!(
+        html.contains("<link rel=\"icon\" href=\"./icon.svg\">"),
+        "{html}"
+    );
     std::fs::write(dir.join("card/card.css"), "b { color: lime }").unwrap();
     std::fs::write(dir.join("page/lib.css"), "i { color: plum }").unwrap();
     std::fs::write(dir.join("style.css"), "body { color: teal }").unwrap();

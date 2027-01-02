@@ -1,7 +1,7 @@
 //! `print` and `eprint`: what the program prints, kept in order (and echoed
 //! with `echo`, to standard output and standard error).
 
-use super::memory::{link_take, read_string};
+use super::memory::{link_take, read_string, with_object};
 use super::record::{blocking_leaving_call, host_call, left, stopper, value};
 use super::{Data, Host, Value};
 use crate::replay::{Arg, Asked};
@@ -26,6 +26,13 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "print_str",
             |mut caller: Caller<'_, T>, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
+                // A run that only writes what it prints writes the text from
+                // where it is in the program's memory, which is UTF-8 as
+                // every `String` is.
+                if caller.data_mut().host().only_writes() {
+                    with_object(&mut caller, memory, ptr as u32 as i64, 4, write_line);
+                    return Ok(());
+                }
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
                 print_line(&mut caller, Value::Str(text))
             },
@@ -145,25 +152,42 @@ pub(super) fn print_line<T: Data>(caller: &mut Caller<'_, T>, v: Value) -> wasmt
         .map_err(|e| err!("{e}"))
 }
 
-/// Records (and with `echo`, prints) one printed value.
+/// One printed value: with `echo` it is written, and otherwise kept for
+/// whoever runs the program to read ([`Host::output`]). Not both: a program
+/// that prints for as long as it runs, as a server does, would keep all of
+/// it.
 fn print_value(host: &mut Host, v: Value) {
     if let Some(run) = &host.greent {
         return run.print(v);
     }
     match &host.threads {
         Some(t) => {
+            // (Held while writing too, so that lines are in one order.)
             let mut out = t.output.lock().unwrap();
             if t.echo {
                 echo(&v);
+            } else {
+                out.push(v);
             }
-            out.push(v);
         }
         None => {
             if host.echo {
                 echo(&v);
+            } else {
+                host.output.push(v);
             }
-            host.output.push(v);
         }
+    }
+}
+
+/// Writes a printed text and the end of its line on standard output, as
+/// [`echo`] does.
+fn write_line(text: &[u8]) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(text).and_then(|()| out.write_all(b"\n")) {
+        // What `println!` does.
+        panic!("failed printing to stdout: {e}");
     }
 }
 

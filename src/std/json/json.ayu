@@ -5846,7 +5846,16 @@ impl Doc {
   /// The value at `p` as JSON text without spaces, as `write` writes
   /// `to_value(p)`, without making that tree; `null` if `p` is none.
   pub fn write(self, p: Int) -> String =
-    if p < 0 { "null" } else { finish(emit_at(Bytes.new(), self.text, self.tape, self.texts, self.floats, place_at(p), -1)) }
+    if p < 0 {
+      "null"
+    } else if place_at(p) == 0 && self.floats.is_empty() && as_written(self.text) {
+      // The whole text, which is what would be written: it is copied. (A
+      // whole number past `Int` is a Float, written with an exponent; it
+      // is the only number in `floats`.)
+      self.text.raw_string_range(0, self.text.len())
+    } else {
+      finish(emit_at(Bytes.new(), self.text, self.tape, self.texts, self.floats, place_at(p), -1))
+    }
 
   /// As `write`, for people: one item per line, indented by two spaces, as
   /// `pretty` writes `to_value(p)`.
@@ -5970,6 +5979,143 @@ impl Node {
 
   /// As `write`, for people: one item per line, indented by two spaces.
   pub fn pretty(self) -> String = self.doc.pretty(self.at)
+}
+
+// Whether the JSON text `b`, one that `tape_of` took, is byte for byte what
+// `write` writes for its value: then writing the value is copying the text.
+// It is when nothing in it can be written another way: no white space
+// outside a string; in a string no escape but `\"`, `\\`, `\n`, `\r` and
+// `\t` (which are written so; `\/` and `\u00e9` are written as the
+// character); and each number as it is written (`number_as_written`; one
+// past `Int` is its caller's to find). A text
+// that is may still be said not to be (a number of 16 digits), and is then
+// written the long way to the same bytes.
+//
+// It is read 64 bytes at a step, a bit for each byte (`raw_mask`): where a
+// string starts and ends is the running parity of the quotes, as simdjson
+// finds it.
+fn as_written(b: Bytes) -> Bool {
+  let n = b.len()
+  // All ones while the step starts inside a string.
+  var inside = 0
+  // Whether the step's first byte is the one a backslash before it escapes.
+  var escaped = false
+  var i = 0
+  while i < n
+    invariant 0 <= i
+  {
+    var quotes = b.raw_mask(i, 34, 34)
+    var slashes = b.raw_mask(i, 92, 92)
+    if escaped {
+      quotes = quotes.bit_and(-2)
+      slashes = slashes.bit_and(-2)
+      escaped = false
+    }
+    while slashes != 0 {
+      let k = slashes.trailing_zeros()
+      slashes = slashes.bit_and(slashes.wrapping_sub(1))
+      let c = byte(b, i + k + 1)
+      if !(c == 34 || c == 92 || c == 110 || c == 114 || c == 116) {
+        return false
+      }
+      // What it escapes is no quote that ends the string, and no backslash
+      // that escapes the next.
+      if k >= 63 {
+        escaped = true
+      } else {
+        let it = 1.shift_left(k + 1).bit_not()
+        quotes = quotes.bit_and(it)
+        slashes = slashes.bit_and(it)
+      }
+    }
+    // A bit for each byte from a string's opening quote to before its
+    // closing one: the parity of the quotes so far.
+    var m = quotes
+    m = m.bit_xor(m.shift_left(1))
+    m = m.bit_xor(m.shift_left(2))
+    m = m.bit_xor(m.shift_left(4))
+    m = m.bit_xor(m.shift_left(8))
+    m = m.bit_xor(m.shift_left(16))
+    m = m.bit_xor(m.shift_left(32))
+    let outside = m.bit_xor(inside).bit_not()
+    inside = if outside < 0 { 0 } else { -1 }
+    // White space (JSON has nothing else below U+0021 as it is), and an
+    // `E`, which only a number's exponent has.
+    if b.raw_mask(i, 0, 32).bit_or(b.raw_mask(i, 69, 69)).bit_and(outside) != 0 {
+      return false
+    }
+    // An `e` after a digit is an exponent; the others are in `true` and
+    // `false`.
+    var es = b.raw_mask(i, 101, 101).bit_and(outside)
+    while es != 0 {
+      let at = i + es.trailing_zeros()
+      es = es.bit_and(es.wrapping_sub(1))
+      let before = byte(b, at - 1)
+      if 48 <= before && before <= 57 {
+        return false
+      }
+    }
+    // A `-` or a `.`: a number to look at.
+    var marks = b.raw_mask(i, 45, 46).bit_and(outside)
+    while marks != 0 {
+      let at = i + marks.trailing_zeros()
+      marks = marks.bit_and(marks.wrapping_sub(1))
+      // (`raw_mask` has no bit past the end; said for the solver.)
+      if at >= n || !number_as_written(b, at) {
+        return false
+      }
+    }
+    i += 64
+  }
+  true
+}
+
+// Whether the number of the JSON text `b` with its `-` or its `.` at `at`
+// is written as it is there, as far as that byte says. `-0` is the Int 0,
+// written `0`. A Float is written with its shortest digits, so one of at
+// most 15 digits with no zero at its end is written as it is (no other
+// text of so few digits is the same Float), if it is written without an
+// exponent: from 0.00001 up to 15 digits before the point. `1.0` is too.
+fn number_as_written(b: Bytes, at: Int) -> Bool
+  requires 0 <= at && at < b.len()
+{
+  if byte(b, at) == 45 {
+    return byte(b, at + 1) != 48 || at + 1 < b.len() && byte(b, at + 2) == 46
+  }
+  var from = at
+  while from > 0 && 48 <= byte(b, from - 1) && byte(b, from - 1) <= 57
+    invariant 0 <= from && from <= at
+  {
+    from -= 1
+  }
+  var to = at + 1
+  while to < b.len() && 48 <= byte(b, to) && byte(b, to) <= 57
+    invariant at < to && to <= b.len()
+  {
+    to += 1
+  }
+  let whole = at - from
+  let part = to - at - 1
+  if whole < 1 || part < 1 || whole > 15 {
+    return false
+  }
+  if part == 1 && byte(b, at + 1) == 48 {
+    return true
+  }
+  if byte(b, to - 1) == 48 {
+    return false
+  }
+  if whole == 1 && byte(b, from) == 48 {
+    // `0.000012`: the zeros after the point are no digits of it.
+    var zeros = 0
+    while zeros < part && byte(b, at + 1 + zeros) == 48
+      invariant 0 <= zeros && zeros <= part
+    {
+      zeros += 1
+    }
+    return zeros <= 4 && part - zeros <= 15
+  }
+  whole + part <= 15
 }
 
 // The string or name at entry `i`, between quotes. One without escapes in

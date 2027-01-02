@@ -1,7 +1,8 @@
 // `g.set(i, g.at(i).set(j, v))`, which `g[i][j] = v` is: the element is
 // taken out of the array while its new value is worked out, so that nothing
 // else holds it and it is changed where it is (`src/nested_writes.rs`, which
-// says why this is safe).
+// says why this is safe). What goes into the element is worked out before, as
+// it may read the same array.
 
 import "ir"
 import "typeck"
@@ -43,16 +44,186 @@ fn taken_here(locals: Array[typeck.Ty], e: ir.Expr) -> (Array[typeck.Ty], ir.Exp
         _ => Nil,
       }
       let took = set(t, node(ir.EOp("ArrayTakeAt", read_tmps, Cons(kept, Cons(at, Nil))), read.ty))
-      let stmts = Cons(set(a, array), if named { Cons(took, Nil) } else { Cons(set(a + 1, index), Cons(took, Nil)) })
       let out = node(ir.ELocal(t), read.ty)
       let new = without_copies(inside_out(value, fn(x: ir.Expr) -> ir.Expr { if is_element(x, array, index) { out } else { x } }), t)
-      let put = node(ir.EOp(name, tmps, Cons(kept, Cons(at, Cons(new, Nil)))), e.ty)
-      (more.push(read.ty), with_kind(e, ir.EBlock(stmts, Some(put))))
+      let held = set(a, array)
+      let indexed = if named { Nil } else { Cons(set(a + 1, index), Nil) }
+      let all = more.push(read.ty)
+      let (now, first, made) = if assigns_any(index, array) {
+        (all, Nil, new)
+      } else {
+        worked_out_first(all, new, array, node(ir.EOp("ArrayGet", read_tmps, Cons(array, Cons(at, Nil))), read.ty), t)
+      }
+      let put = node(ir.EOp(name, tmps, Cons(kept, Cons(at, Cons(made, Nil)))), e.ty)
+      let last = Cons(took, Nil)
+      let stmts = if assigns_any(index, array) { Cons(held, joined(indexed, last)) } else { joined(indexed, joined(first, Cons(held, last))) }
+      (now, with_kind(e, ir.EBlock(stmts, Some(put))))
     },
     None => (locals, e),
   },
   _ => (locals, e),
 }
+
+// The statements that work out what goes into the element `t` before it is
+// taken, each into a variable, and `value`, which reads those instead. `read`
+// is the element where it is in the array. None where there is no need:
+// `value` reads nothing else of the variable that holds `array`, and is not a
+// struct whose new fields hold no references (`write_fields` in
+// `selfhost/codegen/elements.ayu`).
+//
+// What fails first still does: where the first of them may fail before it has
+// read the element, or an element within it is written, those are read before.
+fn worked_out_first(locals: Array[typeck.Ty], value: ir.Expr, array: ir.Expr, read: ir.Expr, t: Int) -> (Array[typeck.Ty], List[ir.Expr], ir.Expr) {
+  let parts = new_parts(Nil, value, t).reverse()
+  let holder = root(array)
+  let shares = parts.any(fn(x: ir.Expr) -> Bool { names_it(x, holder) })
+  let fields = match inner(value).kind {
+    ir.EAlloc(_, None, _) => parts.all(fn(x: ir.Expr) -> Bool { !ir.managed(x.ty) }),
+    _ => false,
+  }
+  if !(shares || fields) || parts.any(fn(x: ir.Expr) -> Bool { x.ty == typeck.TyNever || x.ty == typeck.TyUnit }) {
+    return (locals, Nil, value)
+  }
+  let changes = parts.any(fn(x: ir.Expr) -> Bool { ir.has(x, is_set) })
+  let (done, made) = worked_out(Before { t: t, read: read, changes: changes, locals: locals, out: Nil }, value)
+  match done.out.reverse() {
+    Nil => (locals, Nil, value),
+    Cons(first, rest) => {
+      let paths = written_within(Nil, value, t).reverse().map(fn(x: ir.Expr) -> ir.Expr { read_again(x, t, read) })
+      let seen = if paths.is_empty() && looks_first(first, read) { Cons(seen_first(read), Nil) } else { paths }
+      (done.locals, joined(seen, Cons(first, rest)), made)
+    },
+  }
+}
+
+// What is worked out before the element `t` is taken, the last first.
+struct Before {
+  t: Int
+  read: ir.Expr
+  // Whether one of them assigns a variable.
+  changes: Bool
+  locals: Array[typeck.Ty]
+  out: List[ir.Expr]
+}
+
+fn worked_out(b: Before, e: ir.Expr) -> (Before, ir.Expr) {
+  if is_within(e, b.t) {
+    return (b, e)
+  }
+  if is_made(e) {
+    return ir.rewrite(e, b, worked_out)
+  }
+  let stays = match e.kind {
+    ir.ELocal(_) => !b.changes,
+    _ => is_plain(e) && !is_place(e),
+  }
+  if stays {
+    return (b, e)
+  }
+  let i = b.locals.len()
+  let set = ir.Expr { id: 0, kind: ir.ESet(i, read_again(e, b.t, b.read)), ty: typeck.TyUnit, span: e.span }
+  (Before { t: b.t, read: b.read, changes: b.changes, locals: b.locals.push(e.ty), out: Cons(set, b.out) }, ir.Expr { id: 0, kind: ir.ELocal(i), ty: e.ty, span: e.span })
+}
+
+// Whether the element is read before the first of them, `set`: it may fail
+// before it has read the element itself.
+fn looks_first(set: ir.Expr, read: ir.Expr) -> Bool = match (set.kind, read.kind) {
+  (ir.ESet(_, x), ir.EOp(_, _, Cons(array, Cons(at, _)))) => !is_calm(x) && !first_read(x).map(fn(y: ir.Expr) -> Bool { is_element(y, array, at) }).unwrap_or(false),
+  _ => false,
+}
+
+// The element read for its check alone: of an array its length, which takes
+// no reference.
+fn seen_first(read: ir.Expr) -> ir.Expr = match read.ty {
+  typeck.TyAdt(6, _) => ir.Expr { id: 0, kind: ir.EOp("ArrayLen", Nil, Cons(read, Nil)), ty: typeck.TyInt, span: read.span },
+  _ => read,
+}
+
+// Whether the new value `e` is put together of its parts: a struct, a change
+// of an array, or what is in a block that holds nothing else.
+fn is_made(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBlock(Nil, Some(_)) | ir.EAlloc(_, _, _) => true,
+  ir.EOp(name, _, _) => name == "ArraySet" || name == "ArrayPush",
+  _ => false,
+}
+
+// What a new value made of the element `t` is made of besides, in the order it
+// is worked out, the last first: the new fields, the indexes and the new
+// elements.
+fn new_parts(all: List[ir.Expr], e: ir.Expr, t: Int) -> List[ir.Expr] = if is_within(e, t) {
+  all
+} else if is_made(e) {
+  ir.over(e, all, fn(now: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { new_parts(now, x, t) })
+} else {
+  Cons(e, all)
+}
+
+// The elements within `t` that are written, the last first.
+fn written_within(all: List[ir.Expr], e: ir.Expr, t: Int) -> List[ir.Expr] = if is_within(e, t) {
+  if ir.has(e, is_operation) { Cons(e, all) } else { all }
+} else if is_made(e) {
+  ir.over(e, all, fn(now: List[ir.Expr], x: ir.Expr) -> List[ir.Expr] { written_within(now, x, t) })
+} else {
+  all
+}
+
+fn is_operation(e: ir.Expr) -> Bool = match e.kind {
+  ir.EOp(_, _, _) => true,
+  _ => false,
+}
+
+// Whether `e` is the variable `t`, or a field or an element within it, at an
+// index that is a variable or a number.
+fn is_within(e: ir.Expr, t: Int) -> Bool = match e.kind {
+  ir.ELocal(x) => x == t,
+  ir.ELoad(x, _, _) => is_within(x, t),
+  ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) => is_within(a, t) && (match i.kind {
+    ir.ELocal(_) | ir.EInt(_) => true,
+    _ => false,
+  }),
+  _ => false,
+}
+
+// `e` without the blocks round it that hold nothing else.
+fn inner(e: ir.Expr) -> ir.Expr = match e.kind {
+  ir.EBlock(Nil, Some(x)) => inner(x),
+  _ => e,
+}
+
+// The variable of a place.
+fn root(e: ir.Expr) -> Int = match e.kind {
+  ir.ELocal(x) => x,
+  ir.ELoad(x, _, _) => root(x),
+  _ => -1,
+}
+
+fn names_it(e: ir.Expr, x: Int) -> Bool = ir.has(e, fn(y: ir.Expr) -> Bool {
+  match y.kind {
+    ir.ELocal(i) => i == x,
+    _ => sets_local(y, x),
+  }
+})
+
+fn is_set(e: ir.Expr) -> Bool = match e.kind {
+  ir.ESet(_, _) => true,
+  _ => false,
+}
+
+// Whether working `e` out does nothing else and cannot fail, as with
+// `is_plain`, for arithmetic of `Float`s too.
+fn is_calm(e: ir.Expr) -> Bool = match e.kind {
+  ir.EBinary(_, l, r) => l.ty == typeck.TyFloat && is_calm(l) && is_calm(r),
+  ir.EUnary(_, x) => x.ty == typeck.TyFloat && is_calm(x),
+  _ => is_plain(e),
+}
+
+// Reads the element in the array again where `e` reads the variable `t`.
+fn read_again(e: ir.Expr, t: Int, read: ir.Expr) -> ir.Expr = inside_out(e, fn(x: ir.Expr) -> ir.Expr {
+  match x.kind {
+    ir.ELocal(i) if i == t => read,
+    _ => x,
+  }
+})
 
 // A variable, or a field of one.
 fn is_place(e: ir.Expr) -> Bool = match e.kind {

@@ -553,9 +553,9 @@ place in the same way, and the elements are `Int`s from 0 to 255.
   of them its lowest byte (little-endian), so it is negative where the last is 128 or
   more. All eight must be inside: `'word_at' requires 0 <= index && index + 8 <= len()`,
   which does not overflow, whatever `i` is. A loop that looks at eight bytes at a time
-  with operations on bits is several times as fast as one over `at`: `x-cli/wc` counts
-  words and characters so. Go's `binary.LittleEndian.Uint64`, Rust's
-  `u64::from_le_bytes` and JavaScript's `DataView` are the same read.
+  with operations on bits is several times as fast as one over `at`. Go's
+  `binary.LittleEndian.Uint64`, Rust's `u64::from_le_bytes` and JavaScript's `DataView`
+  are the same read.
 
   ```ayu run
   pub fn main() with Stdio {
@@ -566,6 +566,27 @@ place in the same way, and the elements are `Int`s from 0 to 255.
 
   ```output
   97 103
+  ```
+
+- 64 bytes at once: `b.mask_at(at, lo, hi)` is an `Int` with bit `k` set where the byte
+  at `at + k` is `lo` to `hi`, for the 64 bytes from `at`. A place past the end has no
+  bit, so the last bytes need no loop of their own. The module compares 16 bytes at a
+  time with vector instructions, so counting or finding bytes with `count_ones` and
+  `trailing_zeros` of the masks goes 64 bytes a step: `x-cli/wc` counts lines, words and
+  characters so, and `Bytes.count` is made of it. Rust's `std::simd` (`simd_eq` and
+  `to_bitmask`, not stable), Zig's `@Vector` and C#'s `ExtractMostSignificantBits` give
+  the same bits; Go has none, and writes such loops in assembly.
+
+  ```ayu run
+  pub fn main() with Stdio {
+    let text = "one two\nthree".to_bytes()
+    let spaces = text.mask_at(0, 32, 32).bit_or(text.mask_at(0, 9, 13))
+    print("${spaces.count_ones()} ${spaces.trailing_zeros()}")
+  }
+  ```
+
+  ```output
+  2 3
   ```
 
 - Shown: `"${b}"` is `b"..."`, the printable ASCII (0x20 to 0x7e) as it is but `"` and
@@ -4899,7 +4920,39 @@ style = "style.css"   # the style sheet, in place of Ayu's own page.css
 files = "public"      # what is in this directory goes beside index.html as it is
 ```
 
-The paths are from the directory of `ayu.toml` and stay in it. A name in `files` that
+What one page has in its `<head>` besides, its program says: the function `head` beside its
+`main`.
+
+```ayu
+import "std/browser"
+import "std/html"
+
+struct Shop { rods: Int }
+
+fn view(s: Shop) -> html.Html[Shop] = <main>${s.rods} rods</main>
+
+fn head() -> html.Head =
+  <head>
+    <title>Rods</title>
+    <link rel="icon" href="./favicon.svg" />
+    <link rel="stylesheet" href="https://fonts.example/noto.css" />
+    <script src="./theme.js"></script>
+  </head>
+
+pub fn main() -> browser.App[Shop] with Dom = browser.page_app(Shop { rods: 3 }, view, fn(s, _) { s })
+```
+
+The build writes it in `index.html`, in the order written and before `page.css`, and never
+calls the function. So a script there runs before the page is drawn: one that puts the
+theme a person chose on `<html>` comes in time, which the module, still loading, does not.
+It holds `<title>`, `<link>`, `<meta>` and `<script src>`, written out: a `${...}`, a `$if` and a
+part are errors, and so are what the page's content security policy refuses (a script or a
+`<style>` written in the HTML, below), a `<base>`, and a file (`./theme.js`) that the page does
+not have. A `<title>` there and a `title` in `ayu.toml` are an error together. It is the program's
+with the page's `main`; a package has none. What changes from screen to screen is not for
+it: a screen's title is in its view (below).
+
+The paths in `ayu.toml` are from its directory and stay in it. A name in `files` that
 the build writes too (`page.js`) is an error, and so are a symbolic link, the project's own
 directory (its sources would be on the page) and a key that is none of these four; then
 nothing is written. A file or a directory whose name starts with a dot is left out

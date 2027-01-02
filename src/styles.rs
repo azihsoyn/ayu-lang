@@ -488,6 +488,8 @@ pub struct Given {
     pub styles: Vec<(String, String)>,
     /// The JavaScript files it imports ([`crate::js::files`]).
     pub modules: Vec<String>,
+    /// What its `head` puts in the page's `<head>`.
+    pub head: Option<crate::head::Head>,
 }
 
 impl Given {

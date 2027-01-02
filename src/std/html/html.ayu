@@ -860,6 +860,24 @@ pub opaque struct Css { text: String }
 /// What `<style>` in a component's `style` becomes.
 pub fn css(text: String) -> Css = Css { text: text }
 
+/// What a page has in its `<head>`: what the function `head` beside the page's
+/// `main` gives, written as `<head>`:
+///
+///   fn head() -> html.Head =
+///     <head>
+///       <title>Rods</title>
+///       <link rel="icon" href="./favicon.svg" />
+///       <script src="./theme.js"></script>
+///     </head>
+///
+/// `ayu build --target web` writes it in `index.html`, so it is there before the
+/// module has come: a script in it runs before the page is drawn. It holds
+/// `<title>`, `<link>`, `<meta>` and `<script src>`, written out, with no `${...}`.
+pub opaque struct Head {}
+
+/// What `<head>` in a page's `head` becomes.
+pub fn head() -> Head = Head {}
+
 /// An element, from its attributes (`None` for one that is absent) and the
 /// parts of its content.
 pub fn element[M](tag: String, attrs: Array[Option[Attr[M]]], parts: Array[Array[Html[M]]]) -> Html[M] {

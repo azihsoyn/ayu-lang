@@ -118,7 +118,7 @@ fn uses(e: ir.Expr, u: Uses) -> Uses {
       None => uses(v, Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns }),
     },
     ir.EOp("ArrayLen", _, Cons(a, _)) if is_local(a) => u,
-    ir.EOp("ArrayGet", _, Cons(a, Cons(i, _))) if is_local(a) => uses(i, u),
+    ir.EOp(name, _, Cons(a, Cons(i, _))) if (name == "ArrayGet" || name == "ArrayTakeAt") && is_local(a) => uses(i, u),
     ir.ELocal(a) => Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns },
     ir.EMove(a) => Uses { set: u.set, pushed: u.pushed, other: also(u.other, a), returns: u.returns },
     ir.EReturn(_) => inside(e, Uses { set: u.set, pushed: u.pushed, other: u.other, returns: true }),

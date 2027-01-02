@@ -453,7 +453,10 @@ fn node(cx: Cx, c: wasm.Code, e: ir.Expr) -> wasm.Code = match e.kind {
     }
   },
   ir.EBinary(op, l, r) => binary(cx, c, e, op, l, r),
-  ir.EBlock(xs, last) => block(cx, c, xs, last, false),
+  ir.EBlock(xs, last) => match last.and_then(fn(x: ir.Expr) -> Option[ElementWrite] { element_write(cx, xs, x) }) {
+    Some(w) => write_fields(cx, block(cx, c, w.before, None, false), w),
+    None => block(cx, c, xs, last, false),
+  },
   ir.EIf(_, yes, no) if range.decided(cx.ranges, cx.f, e).is_some() => match if range.decided(cx.ranges, cx.f, e) == Some(true) { Some(yes) } else { no } {
     Some(arm) => branch(deeper(cx, 1), c.block(block_of(cx.w.drops.words, e.ty)), arm, e.ty).end(),
     None => c,

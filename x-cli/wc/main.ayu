@@ -37,86 +37,49 @@ struct Counts {
 
 fn none() -> Counts = Counts { lines: 0, words: 0, bytes: 0, chars: 0, in_word: false }
 
-// Eight bytes that are all `byte`, as `Bytes.word_at` reads them.
-fn eight(byte: Int) -> Int = byte.wrapping_mul(72340172838076673)
+// The low `n` bits, for `n` from 1 to 64.
+fn low_bits(n: Int) -> Int = if n >= 64 { -1 } else { 1.shift_left(n) - 1 }
 
-// `c` and the bytes of `chunk`, eight at a time. Of each eight, a number has
-// the top bit of a byte set where the byte is what is looked for. The low
-// seven bits of a byte and at most 127 are added, so nothing is carried into
-// the byte after it.
+// `c` and the bytes of `chunk`, 64 at a time: `mask_at` gives a bit for each
+// byte that is what is looked for.
 fn counted(c: Counts, chunk: Bytes) -> Counts {
   var lines = c.lines
   var words = c.words
   var chars = c.chars
-  // The top bit of the byte before, if that was a word's, in the lowest byte.
-  var before = if c.in_word { 128 } else { 0 }
-  let low = eight(127)
-  let top = eight(128)
-  let newlines = eight(10)
-  let spaces = eight(32)
-  let from_9 = eight(119)
-  let from_14 = eight(114)
+  // 1 if the byte before was a word's.
+  var before = if c.in_word { 1 } else { 0 }
   let n = chunk.len()
   var i = 0
-  while i + 8 <= n {
-    let x = chunk.word_at(i)
-    let x7 = x.bit_and(low)
-    let newline = x.bit_xor(newlines)
-    let not_newline = newline.bit_and(low).wrapping_add(low).bit_or(newline)
-    let blank = x.bit_xor(spaces)
-    let not_blank = blank.bit_and(low).wrapping_add(low).bit_or(blank)
-    // From 9 to 13: 9 or more, and not 14 or more.
-    let tab_to_return = x7.wrapping_add(from_9).bit_and(x7.wrapping_add(from_14).bit_or(x).bit_not())
-    let word = not_blank.bit_and(tab_to_return.bit_not()).bit_and(top)
-    lines = lines + 8 - not_newline.bit_and(top).count_ones()
+  while i < n {
+    let here = low_bits(n - i)
+    let space = chunk.mask_at(i, 9, 13).bit_or(chunk.mask_at(i, 32, 32))
+    let word = space.bit_not().bit_and(here)
+    lines += chunk.mask_at(i, 10, 10).count_ones()
     // A word starts at a byte of one that comes after a byte of none.
-    words += word.bit_and(word.shift_left(8).bit_or(before).bit_not()).count_ones()
-    before = word.shift_right_unsigned(56)
+    words += word.bit_and(word.shift_left(1).bit_or(before).bit_not()).count_ones()
+    before = word.shift_right_unsigned((n - i).min(64) - 1).bit_and(1)
     // A character is counted at its first byte: one that does not continue
-    // another (`10xxxxxx`).
-    chars = chars + 8 - x.bit_and(x.shift_left(1).bit_not()).bit_and(top).count_ones()
-    i += 8
+    // another (`10xxxxxx`, 128 to 191).
+    chars += here.count_ones() - chunk.mask_at(i, 128, 191).count_ones()
+    i += 64
   }
-  var in_word = before != 0
-  while i < n {
-    let b = chunk[i]
-    if b == 10 {
-      lines += 1
-    }
-    if b == 32 || (b >= 9 && b <= 13) {
-      in_word = false
-    } else if !in_word {
-      in_word = true
-      words += 1
-    }
-    if b.bit_and(192) != 128 {
-      chars += 1
-    }
-    i += 1
-  }
-  Counts { lines: lines, words: words, bytes: c.bytes + n, chars: chars, in_word: in_word }
+  Counts { lines: lines, words: words, bytes: c.bytes + n, chars: chars, in_word: before != 0 }
 }
 
-// The lines and the characters, without the words, which are most of the
-// work of `counted`: for `-m`, with `-l` and `-c` or without.
+// The lines and the characters, without the words: for `-m`, with `-l` and
+// `-c` or without.
 fn counted_without_words(c: Counts, chunk: Bytes) -> Counts {
-  var chars = c.chars
-  let top = eight(128)
+  var continuing = 0
   let n = chunk.len()
   var i = 0
-  while i + 8 <= n {
-    let x = chunk.word_at(i)
-    chars = chars + 8 - x.bit_and(x.shift_left(1).bit_not()).bit_and(top).count_ones()
-    i += 8
-  }
   while i < n {
-    chars += if chunk[i].bit_and(192) != 128 { 1 } else { 0 }
-    i += 1
+    continuing += chunk.mask_at(i, 128, 191).count_ones()
+    i += 64
   }
-  Counts { lines: c.lines + chunk.count(10), words: c.words, bytes: c.bytes + n, chars: chars, in_word: false }
+  Counts { lines: c.lines + chunk.count(10), words: c.words, bytes: c.bytes + n, chars: c.chars + n - continuing, in_word: false }
 }
 
-// The newlines alone, eight bytes at a time (`Bytes.count`): for `-l`, with
+// The newlines alone (`Bytes.count`): for `-l`, with
 // `-c` or without.
 fn counted_lines(c: Counts, chunk: Bytes) -> Counts =
   Counts { lines: c.lines + chunk.count(10), words: c.words, bytes: c.bytes + chunk.len(), chars: c.chars, in_word: false }

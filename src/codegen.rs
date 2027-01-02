@@ -11131,7 +11131,7 @@ impl Ctx<'_> {
                         s.local_get(ta).local_get(n).i32_store(mem(ARR_LEN, 2));
                     }
                     if pair {
-                        self.prepare_pair_copy(s, ta, n);
+                        self.prepare_pair_copy(s, ta, n, args[0].ty);
                     }
                     s.local_get(ta)
                         .local_get(n)
@@ -11947,7 +11947,7 @@ impl Ctx<'_> {
 
     /// Before array_own moves or copies inline pairs. The generic helper
     /// sees raw slots and handles the array's own reference as usual.
-    fn prepare_pair_copy(&self, s: &mut InstructionSink<'_>, ta: u32, n: u32) {
+    fn prepare_pair_copy(&self, s: &mut InstructionSink<'_>, ta: u32, n: u32, array: Ty) {
         // A grow doubles capacity. Refuse a size that would
         // overflow the byte limit before shifting by four.
         s.local_get(n)
@@ -11961,15 +11961,22 @@ impl Ctx<'_> {
             .if_(BlockType::Empty)
             .unreachable()
             .end();
-        // array_own copies raw slots. A shared array keeps
-        // its fields, so retain both fields for the copy.
+        // array_own copies raw slots, and knows nothing of what they hold.
+        // So a shared array is copied here: its fields get a reference each
+        // for the copy while this function's reference keeps them, and then
+        // the array is let go of as any other is. Whatever another task
+        // does with its own reference meanwhile, each count is right; and
+        // array_own is then given an array with one reference, which it
+        // only has to move.
         let index = self.rc_scratch;
         let rc = self.rc.expect("array ownership");
         header_of(s, ta);
-        s.i32_load(mem(HDR_RC, 2))
-            .i32_const(1)
-            .i32_gt_s()
-            .if_(BlockType::Empty);
+        if self.threaded {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_gt_s().if_(BlockType::Empty);
         s.i32_const(0)
             .local_set(index)
             .block(BlockType::Empty)
@@ -12002,8 +12009,28 @@ impl Ctx<'_> {
             .local_set(index)
             .br(0)
             .end()
-            .end()
             .end();
+        s.local_get(ta)
+            .i32_load(mem(ARR_CAP, 2))
+            .i64_extend_i32_u()
+            .i32_const(4)
+            .call(rc.array_alloc_index())
+            .local_tee(index)
+            .local_get(n)
+            .i32_store(mem(ARR_LEN, 2));
+        s.local_get(index)
+            .i32_const(ARR_SLOTS as i32)
+            .i32_add()
+            .local_get(ta)
+            .i32_const(ARR_SLOTS as i32)
+            .i32_add()
+            .local_get(n)
+            .i32_const(4)
+            .i32_shl()
+            .memory_copy(0, 0);
+        s.local_get(ta);
+        self.drop_value(s, array);
+        s.local_get(index).local_set(ta).end();
     }
 
     /// Makes local `ta` an array it owns alone, with room for one more
@@ -21882,7 +21909,7 @@ impl RcPlan {
         for t in task_types {
             drops.insert(t, base + 2 + order.len() as u32);
         }
-        let pairs = if why || atomic || !marked.is_empty() {
+        let pairs = if why || !marked.is_empty() {
             Default::default()
         } else {
             inline_pairs(program, live, &types, &order)

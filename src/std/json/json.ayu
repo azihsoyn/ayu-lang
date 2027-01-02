@@ -967,7 +967,15 @@ pub fn parse(source: String) -> Result[Value, Error] = parse_text(source.to_byte
 
 /// As `parse`, for text that is still bytes, as it comes from a file or the
 /// network. Bytes that are not UTF-8 are an error.
-pub fn parse_bytes(b: Bytes) -> Result[Value, Error] = parse_text(b, false)
+pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
+  // A long text with much structure is checked once as a whole, and then
+  // read as `parse` reads one, by the faster reader.
+  if b.len() >= 32768 && prefer_tape(b) && b.raw_utf8(0, b.len()) {
+    parse_text(b, true)
+  } else {
+    parse_text(b, false)
+  }
+}
 
 // Sample eight regions. Many digits mean a second pass over numbers,
 // and many short strings mean many temporary tape entries per byte.

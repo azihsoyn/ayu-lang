@@ -124,11 +124,33 @@ const CACHES: u32 = FREE_LISTS + 4 * 140;
 /// lock and no atomic instruction. Only a full list (a batch) or an empty one
 /// goes to the shared lists, a batch at a time.
 const CACHE: u32 = HEAP_PTR;
-const CACHE_SIZE: i32 = CACHE_GROWN as i32 + 4;
+const CACHE_SIZE: i32 = CACHE_REGION as i32 + 4;
 /// In a cache, after the sizes' 16 bytes: 1 once a size's batch has grown
 /// (see [`grow_batch`]), until the task gives back what it kept (see
 /// [`give_back`]).
 const CACHE_GROWN: u32 = 16 * 129;
+/// After it: the region the thread is in (see `src/region.rs`), or 0. It is
+/// the address of what [`region_begin_function`] kept: the cache as it was
+/// before the region, [`CACHE_SIZE`] bytes, then the list of what the region
+/// took from the other threads' memory ([`REGION_TOOK`]).
+///
+/// In a region the cache's lists start empty and take any number of objects,
+/// so nothing made in it goes to the shared lists, and nothing comes from
+/// them: new small objects come from the thread's chunk, and each new chunk
+/// and each large object is put on the region's list ([`REGION_TOOK`]; one
+/// it lets go of is kept for its next, [`REGION_FREED`]). At its end those
+/// go back whole, and the cache is as it was, its chunk too: what the
+/// region made is given back all at once.
+const CACHE_REGION: u32 = CACHE_GROWN + 4;
+/// In what a region kept, after the cache: the first of the large objects
+/// the region took, each linked to the next through the word after its end
+/// (its size in the header leaves that word out while the region has it).
+const REGION_TOOK: u32 = CACHE_SIZE as u32;
+/// After it: those of them the region has let go of, linked through their
+/// first words as freed objects are. The region takes its next large object
+/// from these if one fits, so a loop in it that makes one and lets it go
+/// each round holds one, not one a round.
+const REGION_FREED: u32 = REGION_TOOK + 4;
 const CACHE_COUNT: u32 = 4;
 const CACHE_SPARE: u32 = 8;
 /// How many objects of the size a batch has, or 0 for [`BATCH`].
@@ -192,6 +214,16 @@ const GROWS_WHOLE: i32 = 16 << 10;
 /// freed in it puts on the stack.
 const PAGES: u32 = FREE_LISTS + 4 * 142;
 const PAGES_FREE: u32 = PAGES + 4 * 129;
+/// In modules with threads, which have no pages: for each site of a region
+/// (see `src/region.rs`), how many more times it goes without one, as the
+/// site's global is without threads. In memory, so that a task that starts
+/// knows what the tasks before it found: each thread has globals of its
+/// own, which start again, and a task that makes little would open a region
+/// each time it ran. Threads read and write it with no lock: a count that
+/// is off by some only moves when the site next opens one. Sites past
+/// [`REGION_WAITS_CELLS`] share a cell with an earlier one.
+const REGION_WAITS: u32 = PAGES;
+const REGION_WAITS_CELLS: u32 = 2 * 129;
 const PAGE_BITS: u32 = 12;
 const PAGE: i32 = 1 << PAGE_BITS;
 const PAGE_LIST: u32 = 0;
@@ -355,7 +387,7 @@ const PRUNE_EVERY: i32 = 16;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 12] = [
+const HELPERS: [&str; 14] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
@@ -368,6 +400,8 @@ const HELPERS: [&str; 12] = [
     "ayu.alloc_slow",
     "ayu.free_slow",
     "ayu.give_back",
+    "ayu.region_begin",
+    "ayu.region_end",
 ];
 /// The helper functions after those in a page ([`Options::page`]).
 const PAGE_HELPERS: [&str; 4] = [
@@ -401,6 +435,10 @@ const FREE_SLOW: u32 = 10;
 /// `bench/server`, 64 connections each held up to 64 KB of each size it
 /// used between requests (91 MB at most, 37 MB with this).
 const GIVE_BACK: u32 = 11;
+/// Opens a region in a module with threads, and ends one (see
+/// [`CACHE_REGION`]).
+const REGION_BEGIN: u32 = 12;
+const REGION_END: u32 = 13;
 /// The global that holds the running thread's task, in modules with
 /// threads: after the trace switch, if there is one. Exported as `ayu_task`
 /// for the host, whose `sleep` ends early in a cancelled task.
@@ -2051,6 +2089,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
             add_type(&mut types, &[], Types::UNIT),
+            add_type(&mut types, &[], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL], Types::BOOL),
         ];
         // Schools hold a reference to each task in their list.
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
@@ -2076,7 +2116,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             cancelled_function(me, passed),
             cancel_function(sched, waits),
             task_join_function(sched, waits, me, cancelled, decide, fail),
-            fail_function(),
+            fail_function(alloc_index + 1 + REGION_END),
             shared_alloc_function(alloc_index, strings.heap_start, None),
             match &rc {
                 Some(rc) => shared_free_function(alloc_index, rc.free_index()),
@@ -2088,6 +2128,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 }
             },
             give_back_function(),
+            region_begin_function(alloc_index),
+            match &rc {
+                Some(rc) => region_end_function(
+                    rc.free_index(),
+                    std::env::var_os("AYU_REGION_POISON").is_some(),
+                ),
+                None => {
+                    let mut f = Function::new([]);
+                    f.instructions().unreachable().end();
+                    f
+                }
+            },
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -2372,7 +2424,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     }
     if sched.is_some() {
         for n in ["wait", "notify", "yield", "idle"] {
-            name(&format!("{SCHED_MODULE}.{n}"));
+            // (A page does not import `yield`.)
+            if n != "yield" || !paged {
+                name(&format!("{SCHED_MODULE}.{n}"));
+            }
         }
     }
     if replay.is_some() {
@@ -3027,6 +3082,85 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     if let Some(b) = bench {
         b.count(&mut s, size);
     }
+    // In a region (see [`CACHE_REGION`]), a large object, or the thread's
+    // next chunk: one the region let go of, of at most twice the size, as
+    // [`first_fit`] takes one; or taken as outside a region, with a word
+    // more, and put on the region's list through that word.
+    s.local_get(size).i32_const(SMALL_MAX).i32_gt_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE).local_tee(cell);
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .i32_load(mem(CACHE_REGION, 2))
+        .local_tee(end);
+    s.if_(BlockType::Empty);
+    // `cell` is where the link to `object` is: the list's head, then the
+    // object before it.
+    s.local_get(end)
+        .i32_const(REGION_FREED as i32)
+        .i32_add()
+        .local_set(cell);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(cell)
+        .i32_load(mem(0, 2))
+        .local_tee(object)
+        .i32_eqz()
+        .br_if(1);
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_get(size)
+        .i32_sub()
+        .local_get(size)
+        .i32_le_u();
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .local_get(object)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    set_count(&mut s, object, &|s| {
+        s.i32_const(1);
+    });
+    s.local_get(object).return_();
+    s.end();
+    s.local_get(object).local_set(cell);
+    s.br(0).end().end();
+    s.global_get(CACHE)
+        .i32_const(0)
+        .i32_store(mem(CACHE_REGION, 2));
+    s.local_get(size)
+        .i32_const(8)
+        .i32_add()
+        .call(alloc + 1 + ALLOC_SLOW)
+        .local_set(object);
+    s.global_get(CACHE)
+        .local_get(end)
+        .i32_store(mem(CACHE_REGION, 2));
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .i32_const(8)
+        .i32_sub()
+        .local_tee(cell)
+        .i32_store(mem(HDR_SIZE, 2));
+    s.local_get(object)
+        .local_get(cell)
+        .i32_add()
+        .local_get(end)
+        .i32_load(mem(REGION_TOOK, 2))
+        .i32_store(mem(0, 2));
+    s.local_get(end)
+        .local_get(object)
+        .i32_store(mem(REGION_TOOK, 2));
+    s.local_get(object).return_();
+    s.end();
+    s.end();
+    s.end();
     pop_shared(&mut s, alloc, size, object, cell, head);
     s.local_get(size)
         .i32_const(HEADER as i32)
@@ -3204,10 +3338,12 @@ fn task_functions(alloc: u32, free: u32) -> Vec<Function> {
         cancelled_function(me, Some(11)),
         cancel_function(None, waits),
         task_join_function(None, waits, me, cancelled, None, fail),
-        fail_function(),
+        fail_function(alloc + 1 + REGION_END),
         shared_alloc_function(alloc, 4096, None),
         shared_free_function(alloc, free),
         give_back_function(),
+        region_begin_function(alloc),
+        region_end_function(free, false),
     ]
 }
 
@@ -3512,10 +3648,26 @@ fn page_wait_function(
 /// own, even one that never runs, was measured several times slower under
 /// Wasmtime (`fib(35)` with its overflow check: 157 ms, and 31 ms with the
 /// check calling this).
-fn fail_function() -> Function {
-    let ([site], l) = Locals::params();
+/// `ayu.fail(site)`: throws the failure. The regions the thread is in end
+/// first (`region_end` is [`REGION_END`]): whatever catches it goes on with
+/// the cache of a thread that is in none.
+fn fail_function(region_end: u32) -> Function {
+    let ([site], mut l) = Locals::params();
+    let kept = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
+    s.global_get(CACHE);
+    s.if_(BlockType::Empty);
+    s.loop_(BlockType::Empty);
+    s.global_get(CACHE)
+        .i32_load(mem(CACHE_REGION, 2))
+        .local_tee(kept);
+    s.if_(BlockType::Empty);
+    s.local_get(kept).call(region_end).drop();
+    s.br(1);
+    s.end();
+    s.end();
+    s.end();
     s.local_get(site).global_set(FAIL_SITE);
     s.throw(FAIL_TAG);
     s.end();
@@ -4156,6 +4308,14 @@ fn room_to_grow(
     s.i32_const(0).local_set(copy);
     s.block(BlockType::Empty);
     s.local_get(unique).i32_eqz().br_if(0);
+    if lock {
+        // In a region (see [`CACHE_REGION`]) the copy is one of its own
+        // large objects, which `ayu.alloc` makes.
+        s.global_get(CACHE).local_tee(cell);
+        s.if_(BlockType::Empty);
+        s.local_get(cell).i32_load(mem(CACHE_REGION, 2)).br_if(1);
+        s.end();
+    }
     s.local_get(new_cap)
         .i32_const(ARR_MAX as i32)
         .i32_gt_u()
@@ -4267,7 +4427,9 @@ fn pop_shared(
         s.i32_store(mem(CACHE_COUNT, 2));
         s.br(1);
         s.end();
-        // No spare either: a batch from the shared list.
+        // No spare either: a batch from the shared list. (Not in a region:
+        // what it makes is given back whole, and this was made before it.)
+        s.global_get(CACHE).i32_load(mem(CACHE_REGION, 2)).br_if(1);
         spin_lock(s);
         shared_list(s, size);
         s.i32_load(mem(0, 2)).local_tee(object);
@@ -4339,7 +4501,9 @@ fn pop_shared(
         s.end();
         // The next chunk is twice the last, from [`FIRST_CHUNK`] to
         // [`CHUNK`]: a task that allocates little holds little. Larger than
-        // the sizes a cache holds, so this does not come back here.
+        // the sizes a cache holds, so this does not come back here. (From
+        // `ayu.alloc_slow`, this function: a chunk is not an object of the
+        // program's, which `ayu.alloc` counts in a benchmark.)
         s.global_get(CACHE)
             .i32_load(mem(CACHE_CHUNK_SIZE, 2))
             .local_tee(cell)
@@ -4347,7 +4511,7 @@ fn pop_shared(
             .local_get(cell)
             .select()
             .local_tee(cell)
-            .call(alloc)
+            .call(alloc + 1 + ALLOC_SLOW)
             .local_set(object);
         s.global_get(CACHE)
             .local_get(object)
@@ -8785,6 +8949,25 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
     s.end();
     s.else_();
     {
+        // In a region it was made there, and is on the region's list: it
+        // goes back with the rest at the region's end, and until then is
+        // the region's to take again ([`REGION_FREED`]).
+        s.global_get(CACHE).local_tee(cell);
+        s.if_(BlockType::Empty);
+        s.local_get(cell)
+            .i32_load(mem(CACHE_REGION, 2))
+            .local_tee(other);
+        s.if_(BlockType::Empty);
+        s.local_get(object)
+            .local_get(other)
+            .i32_load(mem(REGION_FREED, 2))
+            .i32_store(mem(0, 2));
+        s.local_get(other)
+            .local_get(object)
+            .i32_store(mem(REGION_FREED, 2));
+        s.return_();
+        s.end();
+        s.end();
         spin_lock(&mut s);
         s.local_get(object)
             .i32_const(FREE_LISTS as i32)
@@ -8796,6 +8979,183 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
         unlock(&mut s);
     }
     s.end();
+    s.end();
+    f
+}
+
+/// [`REGION_BEGIN`]: opens a region in the thread (see [`CACHE_REGION`]) and
+/// returns what [`region_end_function`] is given. `alloc` is `ayu.alloc`.
+fn region_begin_function(alloc: u32) -> Function {
+    let ([], mut l) = Locals::params();
+    let kept = l.i32();
+    let cell = l.i32();
+    let head = l.i64();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    // The thread that is not a task may not have allocated yet.
+    s.global_get(CACHE).i32_eqz();
+    s.if_(BlockType::Empty);
+    enter_cache(&mut s, alloc, cell, head);
+    s.end();
+    // In a region already, this is a large object of that one, which keeps
+    // it until its own end.
+    s.i32_const(CACHE_SIZE + 8).call(alloc).local_tee(kept);
+    s.global_get(CACHE).i32_const(CACHE_SIZE).memory_copy(0, 0);
+    // It has taken nothing yet, and let go of nothing.
+    s.local_get(kept)
+        .i64_const(0)
+        .i64_store(mem(REGION_TOOK, 3));
+    // Each size's list is empty, with no spare batch, and is never full.
+    s.global_get(CACHE).i32_const(16).i32_add().local_set(cell);
+    s.loop_(BlockType::Empty);
+    s.local_get(cell).i64_const(0).i64_store(mem(0, 3));
+    s.local_get(cell)
+        .i64_const((i32::MAX as i64) << 32)
+        .i64_store(mem(CACHE_SPARE, 3));
+    s.local_get(cell)
+        .i32_const(16)
+        .i32_add()
+        .local_tee(cell)
+        .global_get(CACHE)
+        .i32_const(CACHE_GROWN as i32)
+        .i32_add()
+        .i32_lt_u()
+        .br_if(0);
+    s.end();
+    s.global_get(CACHE)
+        .i32_const(0)
+        .i32_store(mem(CACHE_GROWN, 2));
+    s.global_get(CACHE)
+        .local_get(kept)
+        .i32_store(mem(CACHE_REGION, 2));
+    s.local_get(kept);
+    s.end();
+    f
+}
+
+/// [`REGION_END`]: ends the region that kept `kept`, the thread's innermost,
+/// and returns how many bytes it made, nearly: its large objects, and for
+/// its small ones how far it went in the thread's chunks.
+/// `free` is `ayu.free`. With `poison`, what it gives back is filled with
+/// `0xEE` (see `AYU_REGION_POISON`).
+fn region_end_function(free: u32, poison: bool) -> Function {
+    let ([kept], mut l) = Locals::params();
+    let object = l.i32();
+    let next = l.i32();
+    let made = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    if poison {
+        // What it made in the chunk it began in: to where it got to, or to
+        // the chunk's end if it went on to another.
+        s.local_get(kept)
+            .i32_load(mem(CACHE_CHUNK, 2))
+            .local_tee(object);
+        s.if_(BlockType::Empty);
+        s.local_get(object).i32_const(0xEE);
+        s.global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK, 2))
+            .local_get(kept)
+            .i32_load(mem(CACHE_CHUNK_END, 2))
+            .local_get(kept)
+            .i32_load(mem(CACHE_CHUNK_END, 2))
+            .global_get(CACHE)
+            .i32_load(mem(CACHE_CHUNK_END, 2))
+            .i32_eq()
+            .select()
+            .local_get(object)
+            .i32_sub()
+            .memory_fill(0);
+        s.end();
+    }
+    s.local_get(kept)
+        .i32_load(mem(REGION_TOOK, 2))
+        .local_tee(object);
+    s.if_(BlockType::Empty);
+    {
+        // Each to the list of large objects, with the word after its end
+        // in its size again.
+        spin_lock(&mut s);
+        s.loop_(BlockType::Empty);
+        s.local_get(object)
+            .local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .i32_add()
+            .i32_load(mem(0, 2))
+            .local_set(next);
+        s.local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .i32_const(8)
+            .i32_add()
+            .i32_store(mem(HDR_SIZE, 2));
+        s.local_get(made)
+            .local_get(object)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .i32_add()
+            .local_set(made);
+        if poison {
+            s.local_get(object)
+                .i32_const(0xEE)
+                .local_get(object)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .i32_load(mem(HDR_SIZE, 2))
+                .memory_fill(0);
+        }
+        s.local_get(object)
+            .i32_const(FREE_LISTS as i32)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.i32_const(FREE_LISTS as i32)
+            .local_get(object)
+            .i32_store(mem(0, 2));
+        s.local_get(next).local_tee(object).br_if(0);
+        s.end();
+        unlock(&mut s);
+    }
+    s.end();
+    // And its small objects: how far it went in the chunk it began in, or
+    // with another chunk, all it took but the rest of its last.
+    s.global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK_END, 2))
+        .local_get(kept)
+        .i32_load(mem(CACHE_CHUNK_END, 2))
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    s.local_get(made)
+        .global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK, 2))
+        .local_get(kept)
+        .i32_load(mem(CACHE_CHUNK, 2))
+        .i32_sub()
+        .i32_add()
+        .local_set(made);
+    s.else_();
+    s.local_get(made)
+        .global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK_END, 2))
+        .global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK, 2))
+        .i32_sub()
+        .i32_sub()
+        .local_set(made);
+    s.end();
+    // The cache as it was, the region around this one too.
+    s.global_get(CACHE)
+        .local_get(kept)
+        .i32_const(CACHE_SIZE)
+        .memory_copy(0, 0);
+    s.local_get(kept).call(free);
+    s.local_get(made);
     s.end();
     f
 }
@@ -9626,6 +9986,14 @@ impl Ctx<'_> {
     /// Which way `e`, an `if`, always goes, if the range analysis knows it.
     /// (Not where `ayu why` writes down which way it went.)
     fn decided(&self, e: &TExpr) -> Option<bool> {
+        // A page with tasks opens no region (see `RegionWorth`): the copy
+        // of the statements that runs in one is left out.
+        if self.paged
+            && let TExprKind::If(c, ..) = &e.kind
+            && matches!(c.kind, TExprKind::Bench(BenchOp::RegionWorth, _))
+        {
+            return Some(false);
+        }
         if self.why.is_some() {
             return None;
         }
@@ -12652,8 +13020,35 @@ impl Ctx<'_> {
             TExprKind::Int(k) => self.region_globals + k as u32,
             _ => unreachable!("a region's site is a number"),
         };
+        // With threads, the site's cell of [`REGION_WAITS`].
+        let waits = |k: usize| match args[k].kind {
+            TExprKind::Int(k) => (REGION_WAITS + 4 * (k as u32 % REGION_WAITS_CELLS)) as i32,
+            _ => unreachable!("a region's site is a number"),
+        };
         match op {
             // Opens a region unless the site waits: then counts one down.
+            // A page's tasks are in one instance, with one cache: a task
+            // that waits in a region would leave the others in it. A page
+            // with tasks has none.
+            BenchOp::RegionWorth if self.paged => {
+                s.i32_const(0);
+                return;
+            }
+            BenchOp::RegionWorth if self.threaded => {
+                let (at, n) = (waits(0), self.rc_scratch);
+                s.i32_const(at).i32_load(mem(0, 2)).local_tee(n);
+                s.if_(BlockType::Result(ValType::I32));
+                s.i32_const(at)
+                    .local_get(n)
+                    .i32_const(1)
+                    .i32_sub()
+                    .i32_store(mem(0, 2));
+                s.i32_const(0);
+                s.else_();
+                s.i32_const(1);
+                s.end();
+                return;
+            }
             BenchOp::RegionWorth => {
                 let g = site(0);
                 s.global_get(g);
@@ -12662,6 +13057,31 @@ impl Ctx<'_> {
                 s.i32_const(0);
                 s.else_();
                 s.i32_const(1);
+                s.end();
+                return;
+            }
+            BenchOp::RegionBegin if self.threaded => {
+                s.call(self.helper(REGION_BEGIN));
+                if let Some(b) = self.bench {
+                    // Not the program's: a bench's counts leave it out.
+                    let kept = CACHE_SIZE as i64 + 8;
+                    for (g, by) in [(b.globals, 1), (b.globals + 1, kept)] {
+                        s.global_get(g).i64_const(by).i64_sub().global_set(g);
+                    }
+                }
+                s.i64_extend_i32_u();
+                return;
+            }
+            BenchOp::RegionEnd if self.threaded => {
+                self.expr(s, &args[0]);
+                s.i32_wrap_i64().call(self.helper(REGION_END));
+                // As without threads: after a region that made little, the
+                // site goes without one for a while.
+                s.i32_const(REGION_WORTH).i32_lt_u();
+                s.if_(BlockType::Empty);
+                s.i32_const(waits(1))
+                    .i32_const(REGION_WAIT)
+                    .i32_store(mem(0, 2));
                 s.end();
                 return;
             }

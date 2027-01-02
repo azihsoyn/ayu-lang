@@ -91,6 +91,15 @@ const region_worth: Int = 65536
 // How many times a site goes without a region after one that made less.
 const region_wait: Int = 63
 
+// In modules with threads, which have no pages: for each site of a region,
+// how many more times it goes without one, as the site's global is without
+// threads. Threads read and write it with no lock: a count that is off by
+// some only moves when the site next opens one. Sites past
+// `region_waits_cells` share a cell with an earlier one.
+const region_waits: Int = pages_at
+
+const region_waits_cells: Int = 2 * 129
+
 // The operations of the regions that `selfhost/perceus/regions.ayu` puts in,
 // as `src/codegen.rs` writes them. Each site has a global, which counts down
 // while the site goes without a region.
@@ -101,12 +110,44 @@ fn region_part(cx: Cx, c: wasm.Code, op: String, xs: List[ir.Expr]) -> wasm.Code
       _ => cx.w.regions,
     }
   }
+  // With threads, the site's cell of `region_waits`.
+  let waits = fn(e: ir.Expr) -> Int {
+    match e.kind {
+      ir.EInt(k) => region_waits + 4 * (k % region_waits_cells),
+      _ => region_waits,
+    }
+  }
   let p = cx.scratch
   match (op, xs) {
     // Opens a region unless the site waits: then counts one down.
     ("RegionWorth", Cons(s, _)) => {
       let g = site(s)
       c.global_get(g).if_(wasm.OneValue(wasm.type_i32())).global_get(g).i32_const(1).i32_sub().global_set(g).i32_const(0).else_().i32_const(1).end()
+    },
+    // In a module with threads the site's count is in memory, so that a
+    // task that starts knows what the tasks before it found (each thread
+    // has globals of its own).
+    ("RegionWorth", Cons(s, _)) if cx.w.crew.is_some() => {
+      let at = waits(s)
+      c.i32_const(at).i32_load(0).local_tee(p).if_(wasm.OneValue(wasm.type_i32())).i32_const(at).local_get(p).i32_const(1).i32_sub().i32_store(0).i32_const(0).else_().i32_const(1).end()
+    },
+    // In a module with threads the thread's cache is kept aside, by a
+    // function (see `cache_region`).
+    ("RegionBegin", _) if cx.w.crew.is_some() => {
+      let kept = c.call(runtime(cx, "region_begin"))
+      // Not the program's: a benchmark's counts leave it out.
+      let size = cache_size + 8
+      let counted = match cx.w.counts {
+        Some(first) => kept.global_get(first).i64_const(1).i64_sub().global_set(first).global_get(first + 1).i64_const(size).i64_sub().global_set(first + 1),
+        None => kept,
+      }
+      counted.i64_extend_i32_u()
+    },
+    // As without threads: after a region that made little, the site goes
+    // without one for a while.
+    ("RegionEnd", Cons(r, Cons(s, _))) if cx.w.crew.is_some() => {
+      let made = expr(cx, c, r).i32_wrap_i64().call(runtime(cx, "region_end"))
+      made.i32_const(region_worth).i32_lt_u().if_(wasm.NoValue).i32_const(waits(s)).i32_const(region_wait).i32_store(0).end()
     },
     // Keeps the allocator's lists aside, so what is made from here on is
     // all above where the heap ended. Gives where they are kept.

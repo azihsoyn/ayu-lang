@@ -18,8 +18,11 @@
 //!   function that has some (`with e`), and makes or calls no closure
 //!   that has some. A closure it makes holds nothing made before it.
 //!
-//! Programs with threads have none: their allocator keeps a cache for
-//! each task.
+//! In a program with threads a region is its thread's: the thread's cache
+//! of freed objects is kept aside, and what the region takes from the
+//! memory all threads share is listed and goes back at its end (see
+//! `CACHE_REGION` in `src/codegen.rs`). A region spawns no task and uses
+//! no channel, so no other thread sees what it makes.
 //!
 //! This runs after [`crate::perceus::borrow`], whose borrowed parameters it
 //! reads, and before moves are decided, so what it adds is counted like
@@ -44,13 +47,6 @@ fn debugging() -> bool {
 /// them out, to compare).
 pub fn place(prog: &mut TProgram) {
     if std::env::var_os("AYU_NO_REGIONS").is_some() {
-        return;
-    }
-    if prog
-        .funcs
-        .iter()
-        .any(|f| f.ready || crate::codegen::uses_threads(&f.body))
-    {
         return;
     }
     // A `Secret` is wiped when it is freed, one object at a time: a region
@@ -818,6 +814,13 @@ impl Place<'_> {
             }
         };
         let range = &stmts[i..=end];
+        // What a region makes is one thread's: nothing in it is given to a
+        // task or a channel. (They take `Spawn`, which a call in a region
+        // has not: this is for what is written in the range itself.)
+        if range.iter().any(crate::codegen::uses_threads) {
+            self.why(first, "it spawns, or uses a task or a channel");
+            return None;
+        }
         let mut inside = vec![0u32; self.total.len()];
         let mut set = vec![false; self.total.len()];
         for s in range {

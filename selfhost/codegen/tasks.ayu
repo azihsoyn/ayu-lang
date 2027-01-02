@@ -193,7 +193,26 @@ fn ask_host(before: wasm.Code, waits: Waits) -> wasm.Code {
 // `ayu.fail(site)`: records `site` as the failure and throws. The one
 // `throw` of a module's code: a function with one of its own, even one that
 // never runs, was measured several times slower under Wasmtime.
-fn fail_function() -> (wasm.Code, Array[Int]) = (wasm.no_code().local_get(0).global_set(fail_site).throw(fail_tag).end(), [])
+// `ayu.fail(site)`: throws the failure. The regions the thread is in end
+// first (`region_end` is `ayu.region_end`): whatever catches it goes on with
+// the cache of a thread that is in none.
+fn fail_function(region_end: Int) -> (wasm.Code, Array[Int]) {
+  let site = 0
+  let kept = 1
+  var s = wasm.no_code()
+  s = s.global_get(thread_cache)
+  s = s.if_(wasm.NoValue)
+  s = s.loop_(wasm.NoValue)
+  s = s.global_get(thread_cache).i32_load(cache_region).local_tee(kept)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(kept).call(region_end).drop()
+  s = s.br(1)
+  s = s.end()
+  s = s.end()
+  s = s.end()
+  s = s.local_get(site).global_set(fail_site).throw(fail_tag).end()
+  (s, [wasm.type_i32()])
+}
 
 // Sets the failure globals from the failed task in local `task` and throws.
 fn rethrow(before: wasm.Code, task: Int, fail: Int) -> wasm.Code {

@@ -603,9 +603,12 @@ fn cells_are_reused_in_place() {
         let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
         (result, host.memory_pages)
     };
-    let (small, pages_small) = pages(3);
-    let (_, pages_large) = pages(5_000);
+    let (small, _) = pages(3);
     assert_eq!(small, Some(5961));
+    // Rounds in a region and rounds without one (`src/region.rs`) take
+    // more memory than either alone, but no more with more rounds.
+    let (_, pages_small) = pages(500);
+    let (_, pages_large) = pages(50_000);
     assert_eq!(
         pages_small, pages_large,
         "memory grew with the iteration count"
@@ -957,7 +960,8 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
         found
     };
     assert_eq!(moves("bumped"), [true]);
-    assert_eq!(moves("both"), [false, true]);
+    // (Twice: in a region, which the object is lent to, and without one.)
+    assert_eq!(moves("both"), [false, false, false, true]);
     // `b.label` is read after `b.items`, and is the last use.
     assert_eq!(moves("labelled"), [false, true]);
     // The object is owned, so that its field can move.

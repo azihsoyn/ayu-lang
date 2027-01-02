@@ -2829,6 +2829,12 @@ fn around_page(input: &str) -> Result<(ayu::web::Site, ayu::styles::Sheets, ayu:
         .map_err(|e| anyhow::anyhow!(e))?;
     let sheets = ayu::styles::sheets(input, &given, site.style_path().as_deref())
         .map_err(|e| anyhow::anyhow!(e))?;
+    let site = site.with_head(given.head.clone(), |at| {
+        match given.files.get(at.file as usize) {
+            Some(file) => format!("{}:{}:{}", file.display(), at.line, at.col),
+            None => format!("{}:{}", at.line, at.col),
+        }
+    });
     for (sheet, line, name) in &sheets.missing {
         eprintln!("warning: {sheet}:{line}: {name:?} is not there, and the page goes without it");
     }

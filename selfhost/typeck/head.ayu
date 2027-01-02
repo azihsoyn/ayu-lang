@@ -1,0 +1,138 @@
+// What a page puts in its `<head>` (SPEC §10.4), as `src/head.rs` has it:
+// `fn head() -> html.Head = <head>...</head>` beside the page's `main`. Here
+// is what it may hold. (The page's `index.html` is written by the Rust side.)
+
+import "parser"
+
+// The items of the package `path`, its `head` a call of `html.head`.
+fn head_read(items: List[parser.Item], path: String) -> Result[List[parser.Item], LoadError] {
+  if path.starts_with("std/") || !items.any(fn(it: parser.Item) -> Bool { match it { parser.FnItem(f) => gives_head(f), _ => false } }) {
+    return Ok(items)
+  }
+  var out: Array[parser.Item] = []
+  for it in items {
+    out = out.push(match it {
+      parser.FnItem(f) if gives_head(f) => {
+        let plain = path == "" && f.owner.is_none() && f.name == "head" && f.params.is_empty() && f.generics.is_empty() && f.effects.is_empty()
+        if !plain {
+          return load_fail(f.span, "an html.Head is what a page has in its <head>, `fn head() -> html.Head = <head>...</head>` beside its `main`, with no parameters and no capabilities: the build writes it in index.html")
+        }
+        head_checked(f.body)?
+        parser.FnItem(with_body(f, parser.Expr { kind: parser.ECall("std/html.head", Nil), span: f.body.span }))
+      },
+      _ => it,
+    })
+  }
+  Ok(out.to_list())
+}
+
+fn gives_head(f: parser.FnDecl) -> Bool = match f.ret {
+  Some(parser.TNamed("std/html.Head", _, _)) => true,
+  _ => false,
+}
+
+// An element of markup: its tag, its attributes and its content.
+struct Tag { name: String, attrs: List[parser.Expr], parts: List[parser.Expr] }
+
+fn tag_of(e: parser.Expr) -> Option[Tag] = match e.kind {
+  parser.ECall("std/html.element", Cons(tag, Cons(attrs, Cons(parts, Nil)))) => match (tag.kind, attrs.kind, parts.kind) {
+    (parser.EStr(name), parser.EList(attrs), parser.EList(parts)) => Some(Tag { name: name, attrs: attrs, parts: parts }),
+    _ => None,
+  },
+  _ => None,
+}
+
+// What a part of an element's content is, where it is written out: an element
+// or a text.
+fn written_node(part: parser.Expr) -> Result[parser.Expr, LoadError] = match part.kind {
+  parser.EList(Cons(node, Nil)) => Ok(node),
+  _ => head_fixed(part.span),
+}
+
+fn node_text(node: parser.Expr) -> Option[String] = match node.kind {
+  parser.ECtor("std/html.Text", Cons(text, Nil)) => match text.kind {
+    parser.EStr(s) => Some(s),
+    _ => None,
+  },
+  _ => None,
+}
+
+// An attribute written out, `rel="icon"`: its name and its value.
+fn written_attr(a: parser.Expr) -> Option[(String, String)] = match a.kind {
+  parser.ECtor("Some", Cons(prop, Nil)) => match prop.kind {
+    parser.ECtor("std/html.Prop", Cons(name, Cons(value, Nil))) => match (name.kind, value.kind) {
+      (parser.EStr(n), parser.EStr(v)) => Some((n, v)),
+      _ => None,
+    },
+    _ => None,
+  },
+  _ => None,
+}
+
+fn head_fixed[T](s: parser.Span) -> Result[T, LoadError] =
+  load_fail(s, "a page's <head> is written when the page is built, so it holds only what is written out: no `$" + "{...}`, no `$" + "if` and no part")
+
+fn head_checked(body: parser.Expr) -> Result[(), LoadError] {
+  match body.kind {
+    parser.EBlock(b) if b.stmts.is_empty() => match b.tail {
+      Some(t) => {
+        return head_checked(t)
+      },
+      None => {},
+    },
+    _ => {},
+  }
+  let parts = match tag_of(body) {
+    Some(t) if t.name == "head" && t.attrs.is_empty() => t.parts,
+    _ => return load_fail(body.span, "a page's head is `<head>...</head>`, with nothing else"),
+  }
+  var titled = false
+  for part in parts {
+    let node = written_node(part)?
+    let tag = match tag_of(node) {
+      Some(t) => t,
+      None => return load_fail(node.span, "a page's <head> holds tags, and no text of its own"),
+    }
+    match tag.name {
+      "title" => {},
+      "link" => {},
+      "meta" => {},
+      "script" => {},
+      "style" => return load_fail(node.span, "a page's content security policy refuses a <style> in its HTML: put the CSS in the project's style sheet (`style` of `[web]` in ayu.toml)"),
+      "base" => return load_fail(node.span, "a page has its <base> from the server, so that its files are found at each of its addresses"),
+      other => return load_fail(node.span, "<${other}> does not go in a page's <head>, which holds <title>, <link>, <meta> and <script src=\"...\">"),
+    }
+    var said: Array[String] = []
+    for a in tag.attrs {
+      match written_attr(a) {
+        Some((name, _)) => {
+          said = said.push(name)
+        },
+        None => return head_fixed(a.span),
+      }
+    }
+    var blank = true
+    for inside in tag.parts {
+      let node = written_node(inside)?
+      match node_text(node) {
+        Some(t) => {
+          blank = blank && t.trim() == ""
+        },
+        None => return load_fail(node.span, "<${tag.name}> holds text alone"),
+      }
+    }
+    if tag.name == "title" {
+      if titled {
+        return load_fail(node.span, "a page has one <title>")
+      }
+      titled = true
+    }
+    if tag.name == "meta" && said.contains("charset") {
+      return load_fail(node.span, "a page is in UTF-8, which the build says: leave the charset out")
+    }
+    if tag.name == "script" && (!said.contains("src") || !blank) {
+      return load_fail(node.span, "a page's content security policy refuses a script in its HTML: put it in a file of its own, `<script src=\"./theme.js\"></script>`")
+    }
+  }
+  Ok(())
+}

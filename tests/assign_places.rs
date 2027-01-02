@@ -144,3 +144,69 @@ fn the_right_side_does_not_ask_the_server() {
         );
     }
 }
+
+/// What other names hold is left as it was.
+#[test]
+fn a_field_is_written_alone() {
+    let main = "pub fn main() with Stdio {\n  one_at_a_time(2)\n}\n";
+    let out: Vec<String> = printed(&format!("{SRC}\n{main}"))
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "0.0 -0.5 b1! 2 2",
+            "1.0 -0.5 b2! 3 2",
+            "2.0 -0.5 b3! 4 2",
+            "1.0 -0.5 b1 0 1",
+            "2.0 -0.5 b2 1 1",
+            "2.0 -0.5 b3!b3! 43 2",
+        ]
+    );
+}
+
+/// An element that nothing else holds is written where it is, in each loop:
+/// not one of the 3,000 writes makes another.
+#[test]
+fn a_field_of_an_element_is_written_without_allocating() {
+    let src = r#"
+struct Body { x: Float, y: Float, name: String }
+
+pub fn main() with Stdio {
+  var bodies = [Body { x: 0.0, y: 1.0, name: "a" }, Body { x: 1.0, y: 2.0, name: "b" }]
+  for k in 0..500 {
+    for i in 0..bodies.len() {
+      bodies[i].y -= 0.5
+    }
+    for i in 0..bodies.len() {
+      bodies[i].x += bodies[i].y
+      bodies[i].y += 1.0
+    }
+  }
+  print(bodies[0].y + bodies[1].y)
+}
+"#;
+    let dir = std::env::temp_dir().join(format!("ayu-element-field-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", "--counts"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{said}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "503.0");
+    let objects: u64 = said
+        .lines()
+        .find_map(|l| l.strip_prefix("counts: "))
+        .and_then(|l| l.split(" objects").next())
+        .expect("counts")
+        .replace(',', "")
+        .parse()
+        .unwrap();
+    assert!(objects < 20, "{said}");
+}

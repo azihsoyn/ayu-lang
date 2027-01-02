@@ -5116,7 +5116,8 @@ fn json_second_pass(direct: Option<(JsonTree, &Ctx<'_>)>) -> Function {
     let flags = l.i64();
     let block = l.i32();
     let extra = direct.map(|_| [l.i32(), l.i32(), l.i32(), l.i32(), l.i64(), l.i64()]);
-    let [field, cell] = [l.i32(), l.i32()];
+    // (Only there: the tape reader's locals are `selfhost/codegen`'s too.)
+    let fields = direct.map(|_| [l.i32(), l.i32()]);
     let mut f = l.function();
     let mut s = f.instructions();
     let fail = |s: &mut InstructionSink<'_>| {
@@ -5291,6 +5292,7 @@ fn json_second_pass(direct: Option<(JsonTree, &Ctx<'_>)>) -> Function {
                     .memory_copy(0, 0);
             };
             if tree.boxed {
+                let [field, cell] = fields.unwrap();
                 // Each field in a cell of its own: what is on the stack is
                 // a tuple's tag, its name beside that, and its value.
                 s.local_get(shift)

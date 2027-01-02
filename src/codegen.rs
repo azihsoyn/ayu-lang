@@ -11968,6 +11968,10 @@ impl Ctx<'_> {
         // does with its own reference meanwhile, each count is right; and
         // array_own is then given an array with one reference, which it
         // only has to move.
+        // (A static array, with a count below 0, is not copied here, and
+        // array_own copies its slots with no references for the fields:
+        // right only while such an array is empty, which `inline_pairs`
+        // sees to by refusing a literal with elements.)
         let index = self.rc_scratch;
         let rc = self.rc.expect("array ownership");
         header_of(s, ta);

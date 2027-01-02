@@ -428,16 +428,19 @@ fn alloc_fast_function(slow: Int, counts: Option[Int]) -> (wasm.Code, Array[Int]
   s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
   s = s.local_get(object).return_()
   s = s.end()
-  // None on the list. With no spare batch, and none to take from the shared
-  // list (in a region, which takes none, see `cache_region`; or that list
-  // is empty, read without the lock: one pushed just now is there for the
-  // next), it is new memory from the thread's chunk, as `ayu.alloc_slow`
-  // would find after it took the lock.
-  s = s.local_get(cell).i32_load(cache_spare).i32_eqz()
-  s = s.if_(wasm.NoValue)
-  s = s.global_get(thread_cache).i32_load(cache_region)
-  s = shared_list(s, size).i32_load(0).i32_eqz().i32_or()
-  s = s.if_(wasm.NoValue)
+  // None on the list. In a region, which has no spare batch and takes none
+  // from the shared list (see `cache_region`), or with no spare batch and
+  // the shared list empty (read without the lock: one pushed just now is
+  // there for the next), it is new memory from the thread's chunk, as
+  // `ayu.alloc_slow` would find after it took the lock.
+  // (The outer block is left for `ayu.alloc_slow`, the inner one for the
+  // chunk.)
+  s = s.block(wasm.NoValue)
+  s = s.block(wasm.NoValue)
+  s = s.global_get(thread_cache).i32_load(cache_region).br_if(0)
+  s = s.local_get(cell).i32_load(cache_spare).br_if(1)
+  s = shared_list(s, size).i32_load(0).br_if(1)
+  s = s.end()
   s = s.global_get(thread_cache).i32_load(cache_chunk).local_tee(object)
   s = s.if_(wasm.NoValue)
   s = s.local_get(object).i32_const(header_bytes).i32_add().local_tee(object).local_get(size).i32_add().local_tee(cell).global_get(thread_cache).i32_load(cache_chunk_end).i32_le_u()
@@ -446,7 +449,6 @@ fn alloc_fast_function(slow: Int, counts: Option[Int]) -> (wasm.Code, Array[Int]
   s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(size).i32_store(hdr_size)
   s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
   s = s.local_get(object).return_()
-  s = s.end()
   s = s.end()
   s = s.end()
   s = s.end()

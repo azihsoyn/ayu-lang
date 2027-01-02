@@ -2998,7 +2998,8 @@ impl Locals {
 /// wastes a page.
 /// `ayu.alloc` in a module with threads: what is most often done, an
 /// object popped off the task's cache, in a function of its own, which saves
-/// few registers; anything else is `ayu.alloc_slow` ([`shared_alloc_function`]),
+/// few registers, or new memory from its chunk where nothing freed is to be
+/// had; anything else is `ayu.alloc_slow` ([`shared_alloc_function`]),
 /// which does it all again. (One function for both saved and restored ten
 /// registers at every call: allocating took 14% of a program that reads JSON.)
 fn alloc_fast_function(slow: u32, bench: Option<BenchGen>) -> Function {
@@ -3050,6 +3051,48 @@ fn alloc_fast_function(slow: u32, bench: Option<BenchGen>) -> Function {
         s.i32_const(1);
     });
     s.local_get(object).return_();
+    s.end();
+    // None on the list. With no spare batch, and none to take from the
+    // shared list (in a region, which takes none, see [`CACHE_REGION`]; or
+    // that list is empty, read without the lock: one pushed just now is
+    // there for the next), it is new memory from the thread's chunk, as
+    // `ayu.alloc_slow` would find after it took the lock.
+    s.local_get(cell).i32_load(mem(CACHE_SPARE, 2)).i32_eqz();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE).i32_load(mem(CACHE_REGION, 2));
+    shared_list(&mut s, size);
+    s.i32_load(mem(0, 2)).i32_eqz().i32_or();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK, 2))
+        .local_tee(object);
+    s.if_(BlockType::Empty);
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_add()
+        .local_tee(object)
+        .local_get(size)
+        .i32_add()
+        .local_tee(cell)
+        .global_get(CACHE)
+        .i32_load(mem(CACHE_CHUNK_END, 2))
+        .i32_le_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE)
+        .local_get(cell)
+        .i32_store(mem(CACHE_CHUNK, 2));
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(size)
+        .i32_store(mem(HDR_SIZE, 2));
+    set_count(&mut s, object, &|s| {
+        s.i32_const(1);
+    });
+    s.local_get(object).return_();
+    s.end();
+    s.end();
+    s.end();
     s.end();
     s.end();
     s.end();

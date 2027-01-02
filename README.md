@@ -204,6 +204,9 @@ A `Map` is searched eight slots at a time by a byte of each entry's hash, the sc
 Abseil's [Swiss tables](https://abseil.io/about/design/swisstables) and Rust's
 [hashbrown](https://github.com/rust-lang/hashbrown), written in Ayu from their description
 with a word in place of a vector (`src/prelude/17-map.ayu`).
+The user's name for a Postgres connection that gives none is found as the
+[whoami](https://github.com/ardaku/whoami) crate finds it (Apache-2.0, BSL-1.0 or MIT),
+in `tools/whoami`, which has that one function of it.
 
 ## License
 

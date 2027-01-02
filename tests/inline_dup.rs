@@ -148,13 +148,35 @@ fn dup_calls(w: &[u8]) -> usize {
     }
 }
 
+/// The places in the module's functions that add one to a word of shared
+/// memory in one step.
+fn atomic_adds(w: &[u8]) -> usize {
+    let mut adds = 0;
+    for payload in Parser::new(0).parse_all(w) {
+        if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+            for op in body.get_operators_reader().unwrap() {
+                if matches!(op.unwrap(), Operator::I32AtomicRmwAdd { .. }) {
+                    adds += 1;
+                }
+            }
+        }
+    }
+    adds
+}
+
 #[test]
-fn without_threads_no_call_adds_a_reference() {
+fn no_call_adds_a_reference() {
     // `ayu.array_own` still calls it for the elements of a shared array it
     // copies, and that is the one call.
-    assert!(dup_calls(&wasm_no_trace(SRC)) <= 1);
+    let plain = wasm_no_trace(SRC);
+    assert!(dup_calls(&plain) <= 1);
+    assert_eq!(atomic_adds(&plain), 0);
+    // With threads neither: the count goes up where the reference is
+    // added, in one step, since another thread may change it.
     let threaded = format!(
         "{SRC}\npub fn spawned() -> Int with Spawn = (spawn shared(3)).join().unwrap_or(0)\n"
     );
-    assert!(dup_calls(&wasm_no_trace(&threaded)) > 5);
+    let threaded = wasm_no_trace(&threaded);
+    assert!(dup_calls(&threaded) <= 1, "{}", dup_calls(&threaded));
+    assert!(atomic_adds(&threaded) > 5, "{}", atomic_adds(&threaded));
 }

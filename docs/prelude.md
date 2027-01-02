@@ -868,6 +868,27 @@ fn is_empty(self) -> Bool
 
 Whether it has no bytes.
 
+#### mask_at
+
+```ayu fragment
+fn mask_at(self, at: Int, lo: Int, hi: Int) -> Int
+```
+
+Which of the 64 bytes from `at` are `lo` to `hi`: bit `k` of the result
+is set where the byte at `at + k` is. A place past the end has no bit, so
+the last bytes need no loop of their own. Counting or finding bytes this
+way goes 64 bytes a step.
+
+```ayu run
+pub fn main() with Stdio {
+  let text = "a b  c".to_bytes()
+  print("${text.mask_at(0, 32, 32)}")
+}
+```
+```output
+26
+```
+
 #### count
 
 ```ayu fragment

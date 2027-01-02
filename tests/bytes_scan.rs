@@ -522,6 +522,47 @@ pub fn differ() -> Int {
     assert_eq!(call(&wasm, "differ", &[]), 0);
 }
 
+/// A program reaches the mask as `mask_at`: the spaces of a text, its words
+/// counted from them across a block's end, and a place before the start
+/// refused (an index below 0 reading before the bytes is the failure of
+/// such reads in C).
+#[test]
+fn a_program_masks_bytes_with_mask_at() {
+    let src = r#"
+fn words(b: Bytes) -> Int {
+  var found = 0
+  var before = 0
+  var i = 0
+  while i < b.len() {
+    let left = b.len() - i
+    let here = if left >= 64 { -1 } else { 1.shift_left(left) - 1 }
+    let word = b.mask_at(i, 9, 13).bit_or(b.mask_at(i, 32, 32)).bit_not().bit_and(here)
+    found = found + word.bit_and(word.shift_left(1).bit_or(before).bit_not()).count_ones()
+    before = word.shift_right_unsigned(left.min(64) - 1).bit_and(1)
+    i = i + 64
+  }
+  found
+}
+
+pub fn main() -> Int {
+  // A word across the 64th byte is one word, and one that starts there too.
+  let across = "x".repeat(60) + " " + "y".repeat(10) + "\n z"
+  let at_edge = " ".repeat(64) + "w"
+  words(across.to_bytes()) * 100 + words(at_edge.to_bytes()) * 10 + words("".to_bytes())
+}
+
+pub fn before() -> Int = "abc".to_bytes().mask_at(-1, 0, 255)
+"#;
+    let typed = ayu::check(src).unwrap_or_else(|e| panic!("{e}"));
+    let wasm = ayu::generate_with(&typed, ayu::codegen::Options::default());
+    assert_eq!(call(&wasm, "main", &[]), 310);
+    let err = ayu::runtime::run(&wasm, "before", &[], false)
+        .err()
+        .map(|e| format!("{e:#}"))
+        .unwrap_or_default();
+    assert!(err.contains("mask_at") || err.contains("0 <= at"), "{err}");
+}
+
 /// `raw_scan` is the prelude's and the standard packages' (`std/json` reads
 /// a string with it): a program has no such method.
 #[test]

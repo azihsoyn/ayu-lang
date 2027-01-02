@@ -3051,6 +3051,7 @@ fn runtime_functions_of(threads: bool) -> Vec<(&'static str, Vec<u8>)> {
     }
     let rc = RcPlan {
         pairs: Default::default(),
+        empties: Default::default(),
         types,
         order: Vec::new(),
         drops: HashMap::new(),
@@ -21057,6 +21058,9 @@ struct RcPlan {
     /// objects may be marked [`WIPE`]. Each has a function that marks an
     /// object of it and what that holds, after the functions for arrays.
     marks: Vec<Ty>,
+    /// The enums with a case that holds nothing beside one that does, whose
+    /// value is then a static object (see [`RcPlan::drop_at`]).
+    empties: HashSet<Ty>,
 }
 
 /// An inline pair can be lent for a field projection or a borrowed pattern. Any operation
@@ -21300,7 +21304,16 @@ impl RcPlan {
         } else {
             inline_pairs(program, live, &types, &order)
         };
+        let has_empty = |t: &Ty| {
+            matches!(types.kind(*t), TyKind::Adt(a, _) if matches!(
+                &program.adts[*a].kind,
+                AdtKind::Enum { variants } if variants.iter().any(|v| v.fields.is_empty())
+                    && variants.iter().any(|v| !v.fields.is_empty())
+            ))
+        };
+        let empties = order.iter().copied().filter(has_empty).collect();
         RcPlan {
+            empties,
             pairs,
             types,
             order,
@@ -21451,14 +21464,17 @@ impl RcPlan {
     }
 
     /// Drops the value of type `ty` at `offset` of the address on the stack.
-    /// A word that holds a number costs no call; `scratch` is an i64.
+    /// A word that holds a number costs no call, and neither does an enum's
+    /// case that holds nothing (an empty place of an array, a tree's leaf),
+    /// a static object whose count is below 0. `held` is scratch, and
+    /// `scratch`, an i64.
     fn drop_at(
         &self,
         s: &mut InstructionSink<'_>,
         types: &Types,
         ty: Ty,
         offset: u32,
-        scratch: u32,
+        [held, scratch]: [u32; 2],
     ) {
         if types.is_word(ty) {
             s.i64_load(mem(offset, 3)).local_tee(scratch);
@@ -21466,6 +21482,14 @@ impl RcPlan {
             s.if_(BlockType::Empty);
             s.local_get(scratch).call(self.drops[&ty]);
             s.end();
+        } else if self.empties.contains(&ty) && !self.atomic {
+            s.i32_load(mem(offset, 2)).local_tee(held);
+            s.if_(BlockType::Empty);
+            header_of(s, held);
+            s.i32_load(mem(HDR_RC, 2)).i32_const(0).i32_gt_s();
+            s.if_(BlockType::Empty);
+            s.local_get(held).call(self.drops[&ty]);
+            s.end().end();
         } else {
             s.i32_load(mem(offset, 2)).call(self.drops[&ty]);
         }
@@ -21485,7 +21509,7 @@ impl RcPlan {
         [text, count, scratch]: [u32; 3],
     ) {
         if ty != Types::STRING || self.atomic {
-            self.drop_at(s, types, ty, offset, scratch);
+            self.drop_at(s, types, ty, offset, [text, scratch]);
             return;
         }
         s.i32_load(mem(offset, 2))
@@ -21721,7 +21745,7 @@ impl RcPlan {
                         let scratch = [text, count, counter];
                         self.drop_element_inside(&mut s, types, &fields, [item, page], scratch);
                     } else {
-                        self.drop_at(&mut s, types, args[0], ARR_SLOTS, counter);
+                        self.drop_at(&mut s, types, args[0], ARR_SLOTS, [item, counter]);
                     }
                     s.local_get(kind).i32_const(1).i32_add().local_set(kind);
                     s.br(0).end().end();
@@ -21813,7 +21837,7 @@ impl RcPlan {
                                 let scratch = [text, count, counter];
                                 self.drop_field(&mut s, types, *fty, at, scratch);
                             } else {
-                                self.drop_at(&mut s, types, *fty, at, counter);
+                                self.drop_at(&mut s, types, *fty, at, [text, counter]);
                             }
                         }
                     }

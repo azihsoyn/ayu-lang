@@ -183,6 +183,36 @@ pub fn pairs(n: Int) -> Int {
   }
   sum + kept.0.len() + size(kept.1) + name.len()
 }
+
+// Places of an array that hold nothing beside some that do: a static object,
+// one that only the array holds, one that is there twice, and one that
+// outlives the array. And the same as the fields of a tree.
+enum Place { Free, Filled(Array[Place]), Named(String), Fork(Place, String, Place) }
+
+fn held_in(p: Place) -> Int = match p {
+  Free => 1
+  Filled(xs) => xs.fold(0, fn(n: Int, x: Place) -> Int { n + held_in(x) })
+  Named(t) => t.len()
+  Fork(a, t, b) => held_in(a) + t.len() + held_in(b)
+}
+
+pub fn places(n: Int) -> Int {
+  let kept = Named(long("kept", 7))
+  var sum = 0
+  for i in 0..n {
+    let own = Named(long("own", i % 10))
+    var xs = Array.filled(6, Free)
+    xs[1] = own
+    xs[2] = Filled([Free, kept, Named("a literal"), own])
+    xs[4] = own
+    xs[4] = Free
+    let tree = Fork(Fork(Free, "ab", kept), long("t", i % 10), Fork(own, "c", Free))
+    sum = sum + held_in(Filled(xs)) + held_in(tree)
+    xs[2] = Free
+    sum = sum + held_in(Filled(xs))
+  }
+  sum + held_in(kept) + held_in(Free)
+}
 "#;
 
 #[test]
@@ -192,7 +222,7 @@ fn every_shape_is_freed_once_and_only_when_nothing_holds_it() {
         for n in [1, 300] {
             assert_eq!(run("variants", n).0, run("expected", n).0);
         }
-        for name in ["variants", "backs", "words", "shared", "pairs"] {
+        for name in ["variants", "backs", "words", "shared", "pairs", "places"] {
             let (_, few) = run(name, 200);
             let (_, many) = run(name, 4_000);
             assert_eq!(few, many, "{name}: memory grew with the iterations");
@@ -209,6 +239,12 @@ fn every_shape_is_freed_once_and_only_when_nothing_holds_it() {
         let rows = (47 + 47) + (9 + 1) + (47 + 47) + 2 * (46 + 46) + (47 + 2);
         let each = rows + (47 + 2 + 46) + (46 + 46);
         assert_eq!(run("pairs", 3).0, 3 * each + 3 * 47);
+        // Names have 47 ("kept"), 46 ("own"), 44 ("t"). Four places are free,
+        // then five, beside "own" and what the third place holds; the tree
+        // has two free ones, "ab" and "c".
+        let held = 1 + 47 + 9 + 46;
+        let each = (4 + 46 + held) + (1 + 2 + 47 + 44 + 46 + 1 + 1) + (5 + 46);
+        assert_eq!(run("places", 3).0, 3 * each + 47 + 1);
     }
 }
 

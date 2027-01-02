@@ -46,6 +46,36 @@ pub fn cards(n: Int) -> Int {
   }
   sum + name.len()
 }
+
+// Places of an array that hold nothing beside some that do: a static object,
+// one that only the array holds, one that is there twice, and one that
+// outlives the array. And the same as the fields of a tree.
+enum Place { Free, Filled(Array[Place]), Named(String), Fork(Place, String, Place) }
+
+fn held_in(p: Place) -> Int = match p {
+  Free => 1
+  Filled(xs) => xs.fold(0, fn(n: Int, x: Place) -> Int { n + held_in(x) })
+  Named(t) => t.len()
+  Fork(a, t, b) => held_in(a) + t.len() + held_in(b)
+}
+
+pub fn places(n: Int) -> Int {
+  let kept = Named(long("kept", 7))
+  var sum = 0
+  for i in 0..n {
+    let own = Named(long("own", i % 10))
+    var xs = Array.filled(6, Free)
+    xs[1] = own
+    xs[2] = Filled([Free, kept, Named("a literal"), own])
+    xs[4] = own
+    xs[4] = Free
+    let tree = Fork(Fork(Free, "ab", kept), long("t", i % 10), Fork(own, "c", Free))
+    sum = sum + held_in(Filled(xs)) + held_in(tree)
+    xs[2] = Free
+    sum = sum + held_in(Filled(xs))
+  }
+  sum + held_in(kept) + held_in(Free)
+}
 "#;
 
 /// Fields of an array's element, read where they are (`element_fields.rs` asks
@@ -141,7 +171,7 @@ fn arrays_free_what_they_hold() {
     let made = by_selfhost("drops", PROGRAM);
     wasmparser::validate(&made).expect("generated module must validate");
     let rust = wasm(PROGRAM);
-    for name in ["pairs", "cards"] {
+    for name in ["pairs", "cards", "places"] {
         let of = |module: &[u8], n: i64| {
             let (value, host) = run(module, name, &[n], false).unwrap();
             (value, host.memory_pages)

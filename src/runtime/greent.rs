@@ -181,6 +181,13 @@ impl Data for greent_wasmtime::Host {
         greent_wasmtime::blocking(caller, f)
     }
 
+    fn blocking_briefly<R: Send + 'static>(
+        caller: &mut Caller<'_, Self>,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> wasmtime::Result<R> {
+        greent_wasmtime::blocking_briefly(caller, f)
+    }
+
     fn sleep(caller: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()> {
         greent_wasmtime::block_on(caller, greent_wasmtime::timer::sleep(d))
     }

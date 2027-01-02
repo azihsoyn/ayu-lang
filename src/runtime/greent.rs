@@ -139,12 +139,19 @@ pub(super) struct Run {
 
 impl Run {
     /// Records what a thread printed (and with `echo`, prints it).
+    /// Whether what the run prints is written as it is printed.
+    pub(super) fn echoes(&self) -> bool {
+        self.echo
+    }
+
     pub(super) fn print(&self, v: Value) {
+        // Written or kept, not both: see `stdio::print_value`.
         let mut out = self.output.lock().unwrap();
         if self.echo {
             super::stdio::echo(&v);
+        } else {
+            out.push(v);
         }
-        out.push(v);
     }
 
     /// Why a thread of this run failed, from its instance's globals.

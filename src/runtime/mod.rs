@@ -187,9 +187,11 @@ impl std::fmt::Debug for Listening {
     }
 }
 
-/// Host state: everything the program printed, in order, and the trace.
+/// Host state: what the program printed, and the trace.
 #[derive(Debug, Default)]
 pub struct Host {
+    /// Everything the program printed, in order, unless `echo` wrote it as
+    /// it was printed: then it is not kept, and this is empty.
     pub output: Vec<Value>,
     /// The size of linear memory when the call ended, in 64 KiB pages.
     pub memory_pages: u64,
@@ -271,6 +273,17 @@ pub struct Host {
 }
 
 impl Host {
+    /// Whether what the run prints is only written as it is printed (`echo`),
+    /// with no recording to put it in: then nothing of it is kept.
+    fn only_writes(&self) -> bool {
+        self.replay.is_none()
+            && match (&self.greent, &self.threads) {
+                (Some(run), _) => run.echoes(),
+                (None, Some(t)) => t.echo,
+                (None, None) => self.echo,
+            }
+    }
+
     /// What `set_env` and `start_at` changed for this test's run.
     fn test_run(&self) -> Option<&Arc<cases::TestRun>> {
         self.test_run.as_ref()

@@ -455,6 +455,7 @@ pub fn generate(p: ir.Program, zones: Option[Bytes], how: Build) -> Result[Bytes
     words: words,
     word_type: types.numbers.get_or(signature(word.params, word.results), 0),
     marks: marks.enumerate().fold(Map.new(), fn(m: Map[String, Int], x: (Int, typeck.Ty)) -> Map[String, Int] { m.insert(key_of(x.1), first_drop + order.len() + x.0) }),
+    empties: order.filter(fn(t: typeck.Ty) -> Bool { has_empty(p.globals, t) }).fold(Map.new(), fn(m: Map[String, Bool], t: typeck.Ty) -> Map[String, Bool] { m.insert(key_of(t), true) }),
     shared: if crew { Some((named.get_or("free", 0), first_drop + order.len() + marks.len())) } else { None },
   }
   // One line for each way to stop, and its number where it is.

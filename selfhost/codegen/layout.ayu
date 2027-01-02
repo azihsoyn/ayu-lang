@@ -120,6 +120,9 @@ pub struct Drops {
   word_type: Int
   // The functions that mark what a `Secret` holds (`wipe.ayu`).
   marks: Map[String, Int]
+  // The enums with a case that holds nothing beside one that does, whose value
+  // is then a static object.
+  empties: Map[String, Bool]
   // In a module with threads, where counts change atomically: `ayu.free`,
   // and the function that drops a task of any type.
   shared: Option[(Int, Int)]
@@ -197,11 +200,26 @@ fn held_in_word(g: typeck.Globals, d: Drops, c: wasm.Code, t: typeck.Ty, object:
   called.return_().end()
 }
 
-// Drops the counted value at `offset` of the address on the stack. `scratch`
-// is an i64, which only a word uses.
-fn drop_held(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, scratch: Int) -> wasm.Code {
+// Whether `t` is an enum with a case that holds nothing beside one that does.
+fn has_empty(g: typeck.Globals, t: typeck.Ty) -> Bool {
+  let cases = cases_of(g, t)
+  cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { x.0.is_some() && x.1.is_empty() }) && cases.any(fn(x: (Option[Int], List[typeck.Ty])) -> Bool { !x.1.is_empty() })
+}
+
+// Drops the counted value at `offset` of the address on the stack. An enum's
+// case that holds nothing (an empty place of an array, a tree's leaf) is a
+// static object, whose count is below 0, and costs no call. `object` is
+// scratch, and `scratch`, an i64, which only a word uses.
+fn drop_held(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, object: Int, scratch: Int) -> wasm.Code {
   let held = load(d.words, c, t, offset)
-  if ir.is_word(d.words, t) { is_cell(held.local_tee(scratch)).if_(wasm.NoValue).local_get(scratch).call(drop_number(d, t)).end() } else { held.call(drop_number(d, t)) }
+  if ir.is_word(d.words, t) {
+    is_cell(held.local_tee(scratch)).if_(wasm.NoValue).local_get(scratch).call(drop_number(d, t)).end()
+  } else if d.shared.is_none() && d.empties.contains(key_of(t)) {
+    let count = held.local_tee(object).if_(wasm.NoValue).local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_rc)
+    count.i32_const(0).i32_gt_s().if_(wasm.NoValue).local_get(object).call(drop_number(d, t)).end().end()
+  } else {
+    held.call(drop_number(d, t))
+  }
 }
 
 // Takes one reference from the object, and returns from the function unless
@@ -227,7 +245,7 @@ fn drop_field(d: Drops, c: wasm.Code, t: typeck.Ty, offset: Int, text: Int, coun
     _ => false,
   }
   if !is_text || d.shared.is_some() {
-    return drop_held(d, c, t, offset, scratch)
+    return drop_held(d, c, t, offset, text, scratch)
   }
   let held = c.i32_load(offset).local_tee(text).if_(wasm.NoValue).local_get(text).i32_const(header_bytes).i32_sub().i32_load(hdr_rc).local_tee(count)
   let last = held.i32_const(1).i32_eq().if_(wasm.NoValue).local_get(text).call(drop_number(d, t)).else_()
@@ -309,7 +327,7 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
         c = c.local_get(object).local_get(kind).i32_const(3).i32_shl().i32_add()
         c = match dropped_inside(g, d, x) {
           Some(fields) => drop_inside(d, c.i32_load(arr_slots), fields, item, count, page, text, at),
-          None => drop_held(d, c, x, arr_slots, at),
+          None => drop_held(d, c, x, arr_slots, item, at),
         }
         c = c.local_get(kind).i32_const(1).i32_add().local_set(kind).br(0).end().end()
       }
@@ -356,7 +374,7 @@ fn drop_function(g: typeck.Globals, d: Drops, t: typeck.Ty) -> (wasm.Code, Array
             } else if one {
               drop_field(d, c, x, offset, text, count, at)
             } else {
-              drop_held(d, c, x, offset, at)
+              drop_held(d, c, x, offset, text, at)
             }
           }
         }

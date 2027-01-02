@@ -28,18 +28,19 @@ or the end of a line (the white space of ASCII: a no-break space is part of a wo
 number alone is written as it is; several are in columns as wide as the largest of them.
 
 On a 47 MB log of 500,000 lines (an Apple M-series laptop, the best of 21 runs each, the
-executable of `ayu build --exe --release`; the counts are equal):
+executable of `ayu build --exe --release` with an `ayu-runner` beside `ayu`, SPEC §12.9;
+the counts are equal):
 
 | | this | BSD `wc` (macOS) | GNU `wc` 9.12 |
 | --- | --- | --- | --- |
-| lines, words and bytes | 25 ms | 62 ms | 63 ms |
-| `-l` | 19 ms | 35 ms | 15 ms |
-| `-w` | 23 ms | 62 ms | 65 ms |
-| `-c` | 12 ms | 6 ms | 7 ms |
-| `-m` | 22 ms | 145 ms | 68 ms |
+| lines, words and bytes | 22 ms | 59 ms | 61 ms |
+| `-l` | 14 ms | 34 ms | 13 ms |
+| `-w` | 19 ms | 59 ms | 61 ms |
+| `-c` | 11 ms | 7 ms | 7 ms |
+| `-m` | 17 ms | 133 ms | 60 ms |
 
-An executable that does nothing takes about 5 ms more to start than one written in C
-(12 ms against 7 here),
+An executable that does nothing takes about 3 ms more to start than one written in C
+(9 ms against 6.5 here),
 which is in each of these. It looks at 64 bytes at a time (`Bytes.mask_at` and
 `Bytes.count`).
 

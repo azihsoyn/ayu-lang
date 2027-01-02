@@ -1182,6 +1182,42 @@ pub fn main() with Stdio {
         .map(|v| v.to_string())
         .collect::<Vec<_>>(),
         [r#"2 (3, "y") "v" 20"#]);
+    // A struct with a capability variable: the copy may do what the value did,
+    // and no more than its type says.
+    let job = "struct Job[T, e] derives With { name: String, run: fn(T) -> T with e }\nfn said(n: Int) -> Int with Stdio {\n  print(\"${n}\")\n  n * 2\n}\n";
+    assert_eq!(
+        printed(&format!(
+            "{job}pub fn main() with Stdio {{\n  let j = Job {{ name: \"a\", run: said }}\n  let k = j.with(name: \"b\").with(run: fn(n: Int) -> Int with Stdio {{ said(n + 1) }})\n  let n = (k.run)(1)\n  print(\"${{k.name}} ${{n}}\")\n}}"
+        ))
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>(),
+        ["2", "b 4"]
+    );
+    let e = compile_err(&format!(
+        "{job}fn pure(j: Job[Int]) -> Int = (j.run)(1)\nfn f(j: Job[Int, Stdio]) -> Int = pure(j.with(name: \"b\"))"
+    ));
+    assert!(
+        e.contains("expected Job[Int, ], found Job[Int, Stdio]"),
+        "{e}"
+    );
+    let e = compile_err(&format!(
+        "{job}fn f(j: Job[Int]) -> Job[Int] = j.with(run: said)"
+    ));
+    assert!(
+        e.contains("the capability variables of 'Job.with(run: ...)'"),
+        "{e}"
+    );
+    // The other traits hold whatever the variable stands for.
+    assert_eq!(
+        printed(
+            "import \"std/json\"\nstruct Hook[T, e] derives Show, Eq, Ord, Hash, Json { name: T }\nfn named[e](name: String, f: fn() -> () with e) -> Hook[String, e] = Hook { name: name }\nfn hi() with Stdio { print(\"hi\") }\npub fn main() with Stdio {\n  let h = named(\"a\", hi)\n  print(\"${h} ${h == h} ${h < h} ${Map.new().insert(h, 1).get_or(h, 0)} ${json.write(h)}\")\n}"
+        )
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>(),
+        [r#"Hook { name: "a" } true false 1 {"name":"a"}"#]
+    );
     assert!(compile_err("enum E derives With { A }").contains(
         "1:16: `With` is derived for a struct, whose fields `x.with(field: value)` changes"
     ));

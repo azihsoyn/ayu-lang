@@ -101,7 +101,7 @@ fn struct_impls(d: StructDecl, packages: Map[String, String]) -> Result[List[Ite
   }
   let omitted = left_out.to_list()
   let xml = if d.derives.filter(fn(n: Name) -> Bool { of_xml(n.text) }).len() > 0 { xml_struct(d)? } else { "" }
-  derive_expand(d.name, d.generics, d.derives, packages, marker, fn(trait_name: String, t: String) -> String {
+  derive_expand(d.name, d.generics, d.effect_params, d.derives, packages, marker, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
       struct_json(d, keys, strict, omitted, t)
     } else if trait_name == "Xml" {
@@ -209,7 +209,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   let (strict, _) = json_of_type(d.attrs, false)?
   let is_newtype = d.attrs.find(fn(a: Attribute) -> Bool { a.name == " newtype" }).is_some()
   let xml = if d.derives.filter(fn(n: Name) -> Bool { of_xml(n.text) }).len() > 0 { xml_enum(d, is_newtype)? } else { "" }
-  derive_expand(d.name, d.generics, d.derives, packages, "", fn(trait_name: String, t: String) -> String {
+  derive_expand(d.name, d.generics, Nil, d.derives, packages, "", fn(trait_name: String, t: String) -> String {
     if trait_name == "Args" {
       command
     } else if trait_name == "Route" {
@@ -1062,10 +1062,20 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   Ok(())
 }
 
+// The type's own variables in brackets: its type parameters, as they are
+// written there, and its capability variable.
+fn listed(types: List[String], capabilities: List[String]) -> String = match concat(types, capabilities) {
+  Nil => ""
+  all => "[${all.join(", ")}]"
+}
+
 // Parses the impl of each derived trait; `write` writes the trait's method.
+// Each type parameter needs the trait too; nothing is asked of the capability
+// variable.
 fn derive_expand(
   type_name: String
   generics: List[String]
+  capabilities: List[String]
   derived: List[Name]
   packages: Map[String, String]
   marker: String
@@ -1077,7 +1087,7 @@ fn derive_expand(
     let name = d.text
     let json = of_json(name)
     let xml = of_xml(name)
-    let t = if generics == Nil { type_name } else { "${type_name}[${generics.join(", ")}]" }
+    let t = "${type_name}${listed(generics, capabilities)}"
     // The traits to implement, and the method of each.
     let impls: List[(String, String)] = if json {
       let both = write("Json", t)
@@ -1099,13 +1109,7 @@ fn derive_expand(
     for (trait_name, body) in impls {
       // `With` and `Table` are no traits: their methods are the type's own.
       let own = trait_name == "With" || trait_name == "Table"
-      let params = if generics == Nil {
-        ""
-      } else if own {
-        "[${generics.join(", ")}]"
-      } else {
-        "[${generics.map(fn(g: String) -> String { "${g}: ${trait_name}" }).join(", ")}]"
-      }
+      let params = listed(if own { generics } else { generics.map(fn(g: String) -> String { "${g}: ${trait_name}" }) }, capabilities)
       let src = if own { "impl${params} ${t} {\n  ${body}\n}\n" } else { "impl${params} ${trait_name} for ${t} {\n  ${body}\n}\n" }
       let ts = match lexer.lex(src) {
         Ok(ts) => ts,

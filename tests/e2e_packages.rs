@@ -177,7 +177,8 @@ fn with_changes_a_struct_of_another_package() {
         "pub struct Rod derives With { name: String, grams: Int, parts: Array[Part] }\n\
          pub struct Part derives With { cm: Int }\n\
          pub struct Page[T] derives With { at: Int, items: Array[T] }\n\
-         pub struct Card = Rod pick(name, grams) derives With\n",
+         pub struct Card = Rod pick(name, grams) derives With\n\
+         pub struct Job[T, e] derives With { n: Int, run: fn(T) -> T with e }\n",
     )
     .unwrap();
     std::fs::write(
@@ -188,13 +189,14 @@ fn with_changes_a_struct_of_another_package() {
          let other = rod.with(grams: rod.grams + 5, parts: [lib.Part { cm: 2 }.with(cm: 40)])\n  \
          let page = lib.Page { at: 1, items: [rod] }.with(items: [rod, other])\n  \
          let card = lib.Card.from(other).with(name: \"long\")\n  \
-         rod.grams * 10000 + other.grams * 100 + other.parts[0].cm + page.items.len() + card.name.len()\n}\n",
+         let job = lib.Job { n: 1, run: fn(n: Int) -> Int { n } }.with(n: 3).with(run: fn(n: Int) -> Int { n * 100000000 })\n  \
+         (job.run)(job.n) + rod.grams * 10000 + other.grams * 100 + other.parts[0].cm + page.items.len() + card.name.len()\n}\n",
     )
     .unwrap();
     let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(
         run(&ayu::generate(&program), "main", &[], false).unwrap().0,
-        Some(90 * 10000 + 95 * 100 + 40 + 2 + 4)
+        Some(3 * 100000000 + 90 * 10000 + 95 * 100 + 40 + 2 + 4)
     );
     let _ = std::fs::remove_dir_all(&root);
 }

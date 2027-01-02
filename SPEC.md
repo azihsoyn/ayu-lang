@@ -1346,7 +1346,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - `Show`: `Card { rank: 3, suit: '♥' }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
     variants, each field by its `shown()` (above): `User { name: "Ann" }`.
   - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
-    `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
+    `impl[A: Eq, B: Eq] Eq for Pair[A, B]`. Nothing is asked of a capability variable:
+    `struct Job[T, e] derives With` gives `impl[T, e] Job[T, e]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
   - `With`, for a struct, is no trait. It gives `x.with(field: value, ...)`: a copy of `x`
     with those fields changed and the others as they are. It is how a value that changes

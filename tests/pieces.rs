@@ -531,8 +531,9 @@ fn past_max_blob_a_recording_keeps_hashes_and_a_replay_asks_for_the_bytes() {
     assert!(!ok && err.contains("max_blob is a size"), "{err}");
 }
 
-/// A chunk is read into the program's memory where its bytes are. The read
-/// is on a thread of the host's on greent, which does not wait for it once
+/// A chunk is read into the program's memory where its bytes are. On greent
+/// the read is on the worker its task is on, or on a thread of the host's,
+/// which does not wait for it once
 /// `main` has returned: a read that ends after its run must not write into a
 /// memory that is gone (a use after free, the failure of a buffer lent to
 /// another thread). The read holds the memory for that, which this cannot
@@ -564,6 +565,64 @@ pub fn main() with Stdio, Fs, Clock, Spawn {
         );
         assert!(ok, "{runtime}:\n{out}\n{err}");
         assert_eq!(out, "main returns\n", "{runtime}: {err}");
+    }
+}
+
+/// On greent a chunk is read on the worker its task runs on, since a read
+/// is usually over sooner than handing it to another thread takes. Work
+/// that waits on the threads that run the tasks is how such a runtime
+/// stops: every worker inside a read of a slow disk, and no task runs, a
+/// timer's included (blocking calls on an async executor's own threads).
+/// So more tasks than there are workers each wait in a slow read
+/// (`AYU_TEST_FS_SLOW_MS`), and a task that only sleeps must be done long
+/// before any of them.
+#[test]
+fn tasks_all_in_slow_reads_do_not_stop_the_others() {
+    let dir = Dir::new("slow-reads");
+    dir.write("data.txt", "x".repeat(1000));
+    dir.write(
+        "main.ayu",
+        r#"
+fn size() -> Int with Fs, Stdio {
+  let n = fold_chunks("data.txt", 0, fn(n: Int, chunk: Bytes) -> Step[Int] { Continue(n + chunk.len()) }).unwrap_or(-1)
+  print("read")
+  n
+}
+
+fn ticks() -> Int with Clock, Stdio {
+  var n = 0
+  while n < 10 {
+    let _ = sleep(Duration.ms(5))
+    n += 1
+  }
+  print("ticked")
+  n
+}
+
+pub fn main() with Stdio, Fs, Clock, Spawn {
+  let readers = [spawn size(), spawn size(), spawn size(), spawn size(), spawn size(), spawn size()]
+  let ticking = spawn ticks()
+  var read = 0
+  for r in readers {
+    read += r.join().unwrap_or(-1)
+  }
+  print("${read} bytes, ${ticking.join().unwrap_or(-1)} ticks")
+}
+"#,
+    );
+    for workers in ["1", "2", "4"] {
+        let out = dir.run(
+            1000,
+            &[
+                ("AYU_RUNTIME", "greent"),
+                ("AYU_WORKERS", workers),
+                ("AYU_TEST_FS_SLOW_MS", "700"),
+            ],
+        );
+        assert_eq!(
+            out, "ticked\nread\nread\nread\nread\nread\nread\n6000 bytes, 10 ticks\n",
+            "{workers} workers"
+        );
     }
 }
 

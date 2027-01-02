@@ -748,7 +748,7 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 // buffer alone, and a memory other tasks may grow (a shared
                 // one) never moves, so the place stays the buffer's.
                 let place = Place(memory_ptr(&mut caller, memory, at, room)?);
-                let o = T::blocking(&mut caller, move || {
+                let o = T::blocking_briefly(&mut caller, move || {
                     let place = place;
                     // On greent a stopped run does not wait for this read
                     // (`Data::blocking_waits`), and its instances may be

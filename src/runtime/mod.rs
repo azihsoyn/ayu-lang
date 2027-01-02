@@ -381,6 +381,18 @@ trait Data: Send + Sized + 'static {
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R>;
 
+    /// As [`Data::blocking`], for an `f` that is usually over in much less
+    /// than a millisecond (a read of a file's next chunk): on greent it runs
+    /// where it is called while another worker is free for the other tasks,
+    /// without the two thread switches of `blocking`; else it is `blocking`,
+    /// so what that says of a stopped run holds here too.
+    fn blocking_briefly<R: Send + 'static>(
+        caller: &mut Caller<'_, Self>,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> wasmtime::Result<R> {
+        Self::blocking(caller, f)
+    }
+
     /// Whether [`Data::blocking`] returns only once `f` has. Not on greent:
     /// when the run is stopped it returns at once and `f` runs on to its
     /// end, so `f` may use nothing of the run's that ends with it.

@@ -1170,8 +1170,37 @@ impl Page {{ fn view(self) -> html.Html[Page] = <main><Card><p>given</p></Card><
 pub fn main() -> browser.App[Page] with Dom = browser.page_app(Page {{ card: Card {{ n: 0 }} }}, Page.view, fn(p, _u) {{ p }})"#
         )
     });
+    // A page's `<head>`, and what does not go in it.
+    let heads = [
+        "fn head() -> html.Head = <head><title>A</title><link rel=\"icon\" href=\"./a.svg\" /><script src=\"./a.js\" defer></script></head>",
+        "fn head() -> html.Head { <head></head> }",
+        "fn head() -> html.Head = <head><script>a()</script></head>",
+        "fn head() -> html.Head = <head><style>p { }</style></head>",
+        "fn head() -> html.Head = <head><base href=\"/\" /></head>",
+        "fn head() -> html.Head = <head><meta charset=\"utf-8\" /></head>",
+        "fn head() -> html.Head = <head><p>a</p></head>",
+        "fn head() -> html.Head = <head>a</head>",
+        "fn head() -> html.Head = <head><title>a</title><title>b</title></head>",
+        "fn head() -> html.Head = <head><title><b>a</b></title></head>",
+        "fn head() -> html.Head = <head><title>${1}</title></head>",
+        "fn head() -> html.Head = <head><link href=${\"./a.css\"} /></head>",
+        "fn head() -> html.Head = <head>$if true { <title>a</title> }</head>",
+        "fn head() -> html.Head = html.head()",
+        "fn head(n: Int) -> html.Head = <head></head>",
+        "fn top() -> html.Head = <head></head>",
+    ]
+    .map(|head| {
+        format!(
+            r#"import "std/browser"
+import "std/html"
+fn view(n: Int) -> html.Html[Int] = <p>${{n}}</p>
+{head}
+pub fn main() -> browser.App[Int] with Dom = browser.page_app(1, view, fn(n, _u) {{ n }})"#
+        )
+    });
     let cases: Vec<&str> = cases
         .into_iter()
+        .chain(heads.iter().map(|s| &**s))
         .chain(styled.iter().map(|s| &**s))
         .chain(parts.iter().map(|s| &**s))
         .chain(loops.iter().map(|s| &**s))

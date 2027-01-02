@@ -433,6 +433,12 @@ impl Loader<'_> {
             items.extend(program.items);
         }
         crate::styles::read(&mut items, path)?;
+        let head = crate::head::read(&mut items, path)?;
+        if let Some(given) = &mut self.given
+            && head.is_some()
+        {
+            given.head = head;
+        }
         let hides = crate::tags::resolve(&mut items, &self.items, path)?;
         self.hides.extend(hides);
         if path.is_empty() {

@@ -16,6 +16,17 @@ usage:
                                                  --verify: what this compiler's verifier proves
                                                  of the program's own functions is left out)
   ayu build <program> --target web [-o <dir>] [--debug] [--vdom]  (a page: <dir>/index.html, ayu.js, the module, and each compressed as .br and .gz; --debug keeps the functions' names and compresses nothing; --vdom draws each message's page with view and compares it with the last, in place of the updates compiled from update and view)
+                                                (what the project says of its pages is in its
+                                                 ayu.toml, for `ayu dev` too:
+                                                   [web]
+                                                   title = \"Rods\"       (the page's title)
+                                                   lang = \"ja\"          (<html lang>; \"en\")
+                                                   style = \"style.css\"  (the style sheet, in
+                                                                         place of Ayu's own)
+                                                   files = \"public\"     (a directory whose files
+                                                                         go beside index.html)
+                                                 and what its <head> has besides is the program's
+                                                 `fn head() -> html.Head = <head>...</head>`)
   ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                                 (one executable that runs `main`, compiled ahead
                                                  of time for the runner's platform; the runner

@@ -273,6 +273,28 @@ impl Card {
 for what `Card` draws: neither around it nor in the components it shows. It
 is ordinary CSS, the same for each `Card`; a value goes in as a CSS variable.
 
+### Head
+
+```ayu fragment
+pub opaque struct Head {}
+```
+
+What a page has in its `<head>`: what the function `head` beside the page's
+`main` gives, written as `<head>`:
+
+```ayu fragment
+fn head() -> html.Head =
+  <head>
+    <title>Rods</title>
+    <link rel="icon" href="./favicon.svg" />
+    <script src="./theme.js"></script>
+  </head>
+```
+
+`ayu build --target web` writes it in `index.html`, so it is there before the
+module has come: a script in it runs before the page is drawn. It holds
+`<title>`, `<link>`, `<meta>` and `<script src>`, written out, with no `${...}`.
+
 ### KeyValue
 
 ```ayu fragment
@@ -975,6 +997,14 @@ fn html.css(text: String) -> html.Css
 ```
 
 What `<style>` in a component's `style` becomes.
+
+### head
+
+```ayu fragment
+fn html.head() -> html.Head
+```
+
+What `<head>` in a page's `head` becomes.
 
 ### element
 

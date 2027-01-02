@@ -458,6 +458,7 @@ const METHODS: &[Method] = &[
         Op::Array("string_range"),
     ),
     private(R::Bytes, "raw_scan", Access::Std, Op::Array("scan")),
+    private(R::Bytes, "raw_mask", Access::Std, Op::Array("mask")),
     private(
         R::Bytes,
         "raw_json_unescape",

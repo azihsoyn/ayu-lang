@@ -10,7 +10,7 @@ fn compile(src: &str) -> Vec<u8> {
     let typed = ayu::check_with_prelude_fns(
         src,
         ayu::Mode::Build,
-        &["scan", "skip", "text", "ascii", "either", "least"],
+        &["scan", "skip", "text", "ascii", "either", "least", "mask"],
     )
     .unwrap_or_else(|e| panic!("compile error: {e}"));
     ayu::generate_with(&typed, ayu::codegen::Options::default())
@@ -400,6 +400,128 @@ fn decode_utf8_accepts_what_rust_accepts() {
     assert!(ok > 30 && ok < all - 30, "{ok} of {all} texts are UTF-8");
 }
 
+const MASK: &str = r#"
+fn mask(b: Bytes, at: Int, lo: Int, hi: Int) -> Int = b.raw_mask(at, lo, hi)
+
+// What `mask` is to give, a byte at a time.
+fn slow(b: Bytes, at: Int, lo: Int, hi: Int) -> Int {
+  var bits = 0
+  var k = 0
+  while k < 64 {
+    let i = at + k
+    if at >= 0 && i < b.len() {
+      let c = b.at(i)
+      if lo <= c && c <= hi {
+        bits = bits.bit_or(1.shift_left(k))
+      }
+    }
+    k = k + 1
+  }
+  bits
+}
+
+fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
+
+// Bytes of every length to 140 (so with all 64 there, fewer, and none),
+// masked from every place, two before the start to two past the end, for
+// bounds the generator picks, some the wrong way round: how many masks
+// differ from the loop.
+pub fn compare(seed: Int) -> Int {
+  var state = seed
+  var differ = 0
+  var len = 0
+  while len <= 140 {
+    var b = Bytes.new()
+    var k = 0
+    while k < len {
+      state = draw(state)
+      b = b.push((state / 65536) % 256)
+      k = k + 1
+    }
+    var round = 0
+    while round < 6 {
+      state = draw(state)
+      let lo = (state / 65536) % 256
+      state = draw(state)
+      let hi = if round == 0 { lo } else { (state / 65536) % 256 }
+      var at = -2
+      while at <= len + 2 {
+        if mask(b, at, lo, hi) != slow(b, at, lo, hi) {
+          differ = differ + 1
+        }
+        at = at + 1
+      }
+      round = round + 1
+    }
+    len = len + 1
+  }
+  differ
+}
+
+// The top bit is the 64th byte's, and a byte of 255 or 0 is told like any
+// other: 64 bytes of 255 with the whole range are all ones, which is -1.
+pub fn edges() -> Int {
+  let high = Bytes.filled(64, 255)
+  let zero = Bytes.filled(64, 0)
+  var wrong = 0
+  if mask(high, 0, 0, 255) != -1 { wrong = wrong + 1 }
+  if mask(high, 0, 255, 255) != -1 { wrong = wrong + 1 }
+  if mask(high, 0, 0, 254) != 0 { wrong = wrong + 1 }
+  if mask(zero, 0, 0, 0) != -1 { wrong = wrong + 1 }
+  if mask(zero, 0, 1, 255) != 0 { wrong = wrong + 1 }
+  if mask(zero, 1, 0, 0) != (-1).shift_right_unsigned(1) { wrong = wrong + 1 }
+  wrong
+}
+"#;
+
+/// `raw_mask` tells 64 bytes in one step, 16 at a time: it sets the bits a
+/// loop over single bytes sets, at every length and from every place, and
+/// sets none for a place past the end (reading there is the failure of a
+/// loop that goes a block at a time).
+#[test]
+fn sixty_four_at_a_time_marks_what_one_at_a_time_marks() {
+    let wasm = compile(MASK);
+    assert_eq!(call(&wasm, "compare", &[7]), 0);
+    assert_eq!(call(&wasm, "compare", &[20270102]), 0);
+    assert_eq!(call(&wasm, "edges", &[]), 0);
+}
+
+/// `Bytes.count`, which adds up the bits of `raw_mask`, counts what a loop
+/// counts at every length round 64 and its multiples.
+#[test]
+fn count_counts_what_a_loop_counts() {
+    let wasm = compile(
+        r#"
+pub fn differ() -> Int {
+  var bad = 0
+  var len = 0
+  while len < 200 {
+    var b = Bytes.new()
+    var i = 0
+    while i < len {
+      b = b.push((i * 37 + len * 11) % 7)
+      i = i + 1
+    }
+    var byte = 0
+    while byte < 8 {
+      var n = 0
+      var j = 0
+      while j < len {
+        if b.at(j) == byte { n = n + 1 }
+        j = j + 1
+      }
+      if b.count(byte) != n { bad = bad + 1 }
+      byte = byte + 1
+    }
+    len = len + 1
+  }
+  bad
+}
+"#,
+    );
+    assert_eq!(call(&wasm, "differ", &[]), 0);
+}
+
 /// `raw_scan` is the prelude's and the standard packages' (`std/json` reads
 /// a string with it): a program has no such method.
 #[test]
@@ -416,6 +538,7 @@ pub fn main() -> Int = "abc".to_bytes().raw_scan(0, 98, 98, 0, 256)
     // Nor the other private methods of `Bytes` that std calls.
     for (call, name) in [
         ("raw_word(0)", "raw_word"),
+        ("raw_mask(0, 10, 10)", "raw_mask"),
         ("raw_skip_space(0)", "raw_skip_space"),
         ("raw_append_str(\"x\", 0, 1)", "raw_append_str"),
         ("raw_append_word(0, 1)", "raw_append_word"),

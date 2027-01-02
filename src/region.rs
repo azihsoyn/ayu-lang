@@ -474,6 +474,7 @@ impl<'a> Check<'a> {
             TExprKind::ArrayOp(op, _, _) => match op {
                 ArrayOp::Len
                 | ArrayOp::Scan
+                | ArrayOp::Mask
                 | ArrayOp::SkipSpace
                 | ArrayOp::Utf8
                 | ArrayOp::Word(_)

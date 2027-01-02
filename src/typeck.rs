@@ -1714,6 +1714,14 @@ pub enum ArrayOp {
     /// backslash or a control character with it): the module looks at 16
     /// bytes at a time.
     Scan,
+    /// `raw_mask(at, lo, hi) -> Int`: of the 64 bytes from `at`, which are
+    /// `lo` to `hi`: bit `k` is set where the byte at `at + k` is. A place
+    /// past the end is not, so the last bytes need no loop of their own, and
+    /// an `at` outside the bytes gives 0. `lo` and `hi` are bytes, 0 to 255
+    /// (of others only the low eight bits of `hi - lo` count: its callers
+    /// see to it, as `count`'s `where` does). The module compares 16 bytes at a
+    /// time (counting lines, words or characters goes 64 bytes a step so).
+    Mask,
     /// `raw_skip_space(from)`: the first byte at or after `from` that is not
     /// a space, a tab, a line feed or a carriage return.
     SkipSpace,
@@ -10434,6 +10442,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "string_range" if bytes => ArrayOp::RawStringRange,
             "json_unescape" if bytes => ArrayOp::JsonUnescape,
             "scan" if bytes => ArrayOp::Scan,
+            "mask" if bytes => ArrayOp::Mask,
             "skip_space" if bytes => ArrayOp::SkipSpace,
             "utf8" if bytes => ArrayOp::Utf8,
             "json_places" if bytes => ArrayOp::JsonPlaces,
@@ -10466,6 +10475,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 (vec![Types::INT, Types::INT], Types::STRING)
             }
             ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
+            ArrayOp::Mask => (vec![Types::INT; 3], Types::INT),
             ArrayOp::SkipSpace => (vec![Types::INT], Types::INT),
             ArrayOp::Utf8 => (vec![Types::INT, Types::INT], Types::BOOL),
             ArrayOp::JsonPlaces => (vec![], ty),
@@ -10499,6 +10509,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             | ArrayOp::New
             | ArrayOp::FromString
             | ArrayOp::Scan
+            | ArrayOp::Mask
             | ArrayOp::SkipSpace
             | ArrayOp::Utf8 => vec![ty],
             ArrayOp::Word(_) => vec![ty, Types::INT],

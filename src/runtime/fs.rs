@@ -759,7 +759,12 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     // (checked by `memory_ptr`), which is there until this
                     // returns: held just above, or the caller's, which waits.
                     // While the task waits here, nothing else reads or
-                    // writes them; once its run is stopped, nothing does.
+                    // writes them. The call returns before the read only
+                    // when the whole run is stopped (greent's `blocking`),
+                    // not when one task is cancelled or a deadline passes: a
+                    // cancelled task ends between chunks. Once the run is
+                    // stopped no task runs on, so nothing is given these
+                    // bytes while the read still writes them.
                     let into = unsafe { std::slice::from_raw_parts_mut(place.0, room) };
                     match read_into(
                         &path,

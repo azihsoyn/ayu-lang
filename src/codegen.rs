@@ -6339,14 +6339,15 @@ const SPACE_BYTES: [i32; 4] = [32, 9, 10, 13];
 /// `ayu.bytes_mask(bytes, at, lo, hi) -> bits`: bit `k` is set where the byte
 /// at `at + k` is `lo` to `hi`, for the 64 bytes from `at`; a place past the
 /// end is not set, and an `at` outside the bytes gives 0. Where all 64 are
-/// there, 16 at a time: a byte less `lo` (wrapping) is at most `hi - lo`
+/// there, 16 at a time with vector instructions: a byte less `lo` (wrapping) is at most `hi - lo`
 /// where it is between them, so one comparison does for both bounds. (`lo`
 /// and `hi` are 0 to 255: of `hi - lo` only the low eight bits are kept.)
 fn bytes_mask_function() -> Function {
     let ([bytes, at, lo, hi], mut l) = Locals::params();
     let [i, len, k, first, span] = [(); 5].map(|()| l.i32());
     let bits = l.i64();
-    let [vfirst, vspan] = [(); 2].map(|()| l.add(ValType::V128));
+    let [vfirst, vspan, weights] = [(); 3].map(|()| l.add(ValType::V128));
+    let m = [(); 4].map(|()| l.add(ValType::V128));
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
@@ -6384,22 +6385,44 @@ fn bytes_mask_function() -> Function {
     s.if_(BlockType::Empty);
     s.local_get(first).i8x16_splat().local_set(vfirst);
     s.local_get(span).i8x16_splat().local_set(vspan);
-    for part in 0..4u32 {
+    // Each lane that is in the range keeps its bit of `weights`, and the
+    // lanes are added in pairs three times over, which leaves the 64 bits
+    // in the low half (simdjson's `to_bitmask` on ARM, as
+    // `bytes_json_places_function` has it): a bitmask of each 16 is twelve
+    // instructions there.
+    s.v128_const(i128::from_le_bytes(std::array::from_fn(|k| 1u8 << (k % 8))))
+        .local_set(weights);
+    for (part, &into) in m.iter().enumerate() {
         s.local_get(bytes)
             .local_get(i)
             .i32_add()
-            .v128_load(mem(ARR_SLOTS + 16 * part, 0))
+            .v128_load(mem(ARR_SLOTS + 16 * part as u32, 0))
             .local_get(vfirst)
             .i8x16_sub()
             .local_get(vspan)
             .i8x16_le_u()
-            .i8x16_bitmask()
-            .i64_extend_i32_u();
-        if part > 0 {
-            s.i64_const(16 * part as i64).i64_shl().i64_or();
-        }
+            .local_get(weights)
+            .v128_and()
+            .local_set(into);
     }
-    s.return_();
+    // The bytes of each lane pair of `a` then of `b`, added.
+    let pairs = |s: &mut InstructionSink<'_>, a: u32, b: u32| {
+        s.local_get(a)
+            .local_get(b)
+            .i8x16_shuffle(std::array::from_fn(|k| 2 * k as u8));
+        s.local_get(a)
+            .local_get(b)
+            .i8x16_shuffle(std::array::from_fn(|k| 2 * k as u8 + 1));
+        s.i8x16_add();
+    };
+    pairs(&mut s, m[0], m[1]);
+    s.local_set(m[0]);
+    pairs(&mut s, m[2], m[3]);
+    s.local_set(m[2]);
+    pairs(&mut s, m[0], m[2]);
+    s.local_set(m[0]);
+    pairs(&mut s, m[0], m[0]);
+    s.i64x2_extract_lane(0).return_();
     s.end();
     // Fewer than 64 are left: one at a time.
     s.block(BlockType::Empty).loop_(BlockType::Empty);

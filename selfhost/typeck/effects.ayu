@@ -190,7 +190,7 @@ fn bind_effects(fx: Fx, st: St, fi: Int, params: List[Ty], given: List[TExpr], r
       let (vars, fits) = sub_type(now.vars, a.ty, want)
       now = with_vars(now, vars)
       if !fits {
-        return wrong(a.span, "type mismatch: expected ${ty_named(fx, settled(vars, want))}, found ${ty_named(fx, settled(vars, a.ty))}, with the capability variables of '${sig.decl.name}' bound to what this call gives them; a function type written without `with` is pure")
+        return wrong(a.span, "type mismatch: expected ${ty_named(fx, settled(vars, want))}, found ${ty_named(fx, settled(vars, a.ty))}, with the capability variables of '${as_called(sig.decl.name)}' bound to what this call gives them; a function type written without `with` is pure")
       }
     }
   }
@@ -211,4 +211,11 @@ fn field_wanted(st: St, declared: Ty, targs: List[Ty], have: Ty, s: parser.Span)
     },
     _ => (st, to),
   }
+}
+
+// The function `name` as a program calls it: `Job.?with_run`, which
+// `derives With` writes, is `Job.with(run: ...)`.
+fn as_called(name: String) -> String = match name.split_once(".?with_") {
+  Some((of, field)) => "${of}.with(${field}: ...)"
+  None => name
 }

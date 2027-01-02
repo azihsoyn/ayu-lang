@@ -2783,6 +2783,15 @@ fn resolve_effect(
     }
 }
 
+/// The function `name` as a program calls it: `Job.?with_run`, which
+/// `derives With` writes, is `Job.with(run: ...)`.
+fn as_called(name: &str) -> String {
+    match name.split_once(".?with_") {
+        Some((of, field)) => format!("{of}.with({field}: ...)"),
+        None => name.to_string(),
+    }
+}
+
 /// A level of `Log[...]`, as `log_write` numbers them.
 fn log_level_of(name: &str) -> Option<u8> {
     match name {
@@ -8988,7 +8997,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let (w, h) = (self.name(want), self.name(a.ty));
                 return self.err(
                     a.span,
-                    format!("type mismatch: expected {w}, found {h}, with the capability variables of '{}' bound to what this call gives them; a function type written without `with` is pure", self.g.sigs[fi].decl.name),
+                    format!("type mismatch: expected {w}, found {h}, with the capability variables of '{}' bound to what this call gives them; a function type written without `with` is pure", as_called(&self.g.sigs[fi].decl.name)),
                 );
             }
         }

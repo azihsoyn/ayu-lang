@@ -701,7 +701,7 @@ fn struct_impls(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Compil
     }
     expand(
         &s.name,
-        &s.generics,
+        (&s.generics, &s.effect_params),
         &s.derives,
         packages,
         &marker,
@@ -961,7 +961,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
     };
     expand(
         &e.name,
-        &e.generics,
+        (&e.generics, &[]),
         &e.derives,
         packages,
         "",
@@ -1338,24 +1338,26 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
 }
 
 /// Parses the impl of each derived trait; `method` writes the trait's method.
+/// The type's own variables are its type parameters, each of which needs the
+/// trait too, and its capability variable, which nothing is asked of.
 fn expand(
     type_name: &str,
-    generics: &[String],
+    (generics, capabilities): (&[String], &[String]),
     derives: &[(String, Span)],
     packages: &Packages,
     marker: &str,
     method: impl Fn(&str, &str) -> String,
 ) -> Result<Vec<Item>, CompileError> {
     check_clause(derives, packages)?;
+    let listed = |types: Vec<String>| match [types, capabilities.to_vec()].concat() {
+        all if all.is_empty() => String::new(),
+        all => format!("[{}]", all.join(", ")),
+    };
     let mut items = Vec::new();
     for (name, span) in derives {
         let json = JSON_DERIVES.contains(&name.as_str());
         let xml = XML_DERIVES.contains(&name.as_str());
-        let ty = if generics.is_empty() {
-            type_name.to_string()
-        } else {
-            format!("{type_name}[{}]", generics.join(", "))
-        };
+        let ty = format!("{type_name}{}", listed(generics.to_vec()));
         // The traits to implement, and the method of each.
         let impls: Vec<(String, String)> = if json {
             let both = method("Json", &ty);
@@ -1391,15 +1393,11 @@ fn expand(
         for (name, body) in impls {
             // `With` and `Table` are no traits: their methods are the type's own.
             let with = name == "With" || name == "Table";
-            let params = if generics.is_empty() {
-                String::new()
-            } else if with {
-                format!("[{}]", generics.join(", "))
+            let params = listed(if with {
+                generics.to_vec()
             } else {
-                let bounded: Vec<String> =
-                    generics.iter().map(|g| format!("{g}: {name}")).collect();
-                format!("[{}]", bounded.join(", "))
-            };
+                generics.iter().map(|g| format!("{g}: {name}")).collect()
+            });
             let src = if with {
                 format!("impl{params} {ty} {{\n  {body}\n}}\n")
             } else {

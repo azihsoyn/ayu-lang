@@ -388,9 +388,13 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
   // What this chunk's values write, written at once at its end.
   var out: Array[String] = []
   var from = 0
-  var i = 0
-  while i < all.len() {
-    if all[i] == 10 {
+  // The ends of the lines, 64 bytes at a time: a bit for each newline.
+  var block = 0
+  while block < all.len() {
+    var ends = all.mask_at(block, 10, 10)
+    while ends != 0 {
+      let i = block + ends.trailing_zeros()
+      ends = ends.bit_and(ends.wrapping_sub(1))
       if i > from {
         match json.index_bytes(all.subbytes(from, i)) {
           Ok(d) => match lines_of(d, stages, how) {
@@ -413,7 +417,7 @@ fn lines_in(r: Read, chunk: Bytes, stages: Array[Stage], how: How) -> Read with 
       }
       from = i + 1
     }
-    i += 1
+    block += 64
   }
   // A megabyte with no line's end in it is not a value a line: the whole
   // file is one value, and is read at once rather than joined chunk by chunk.

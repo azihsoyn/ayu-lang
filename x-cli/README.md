@@ -73,12 +73,13 @@ executable of `ayu build --exe --release`; the outputs are equal byte for byte):
 
 | | this | jq |
 | --- | --- | --- |
-| `-r .level` | 56 ms | 214 ms |
-| `-c 'select(.status >= 400) \| {id, level, ms}'` | 62 ms | 248 ms |
-| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 65 ms | 243 ms |
-| `-c .` | 161 ms | 572 ms |
-| `.` | 173 ms | 636 ms |
+| `-r .level` | 46 ms | 235 ms |
+| `-c 'select(.status >= 400) \| {id, level, ms}'` | 52 ms | 265 ms |
+| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 71 ms | 294 ms |
+| `-c .` | 61 ms | 571 ms |
+| `.` | 91 ms | 638 ms |
 
 A line is read with `json.index_bytes` (`json.Doc`), which makes no tree of it: a path is followed in the text, and only what is
 written out becomes a `json.Value`. So a filter that takes a field or two does less than
-one that writes the whole value (`.`).
+one that writes the whole value (`.`). With `-c`, a value that is already written as
+it would be is copied from the input (`Doc.write`).

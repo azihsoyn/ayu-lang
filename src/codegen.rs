@@ -1605,6 +1605,29 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
         jobs.push(job);
     }
+    let direct = rc.as_ref().and_then(|plan| {
+        if options.why
+            // (Where each function's span is made in the function itself,
+            // returning before it would leave `parse` without one.)
+            || (options.trace && !options.expand)
+            || options.lines
+            || options.counted
+            || bench.is_some()
+            || options.compact
+        {
+            return None;
+        }
+        let tree = JsonTree::plan(
+            program,
+            &live,
+            plan,
+            &strings,
+            import_count,
+            // (After `wasi_thread_start`, where the program has tasks.)
+            first_traced + traced_count + u32::from(spawns),
+        )?;
+        (unboxed[tree.parse] && !inline[tree.parse]).then_some(tree)
+    });
     // Then the code of each, which depends on no other's.
     let write = |job: &Job,
                  marks: Option<&crate::lines::Marks>,
@@ -1850,12 +1873,27 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 }
                 tail_cons::ConsLoop::new(i, &lent, builds, first)
             });
+        let tree = direct
+            .filter(|d| i == d.parse && called.is_empty())
+            .map(|d| {
+                let at = wasm_params as u32 + locals.iter().map(|(n, _)| *n).sum::<u32>();
+                locals.extend([(2, ValType::I32), (2, ValType::I64)]);
+                (d, [at, at + 1, at + 2, at + 3])
+            });
         let mut func = Function::new(locals.clone());
         let mut inner_body = None;
         {
             let mut sink = func.instructions();
             if let Some(marks) = marks {
                 marks.function(&mut sink, f.prelude, f.span);
+            }
+            if let Some((d, temps)) = tree {
+                d.enter(
+                    &mut sink,
+                    &ctx,
+                    temps,
+                    !f.borrowed.first().copied().unwrap_or(false),
+                );
             }
             ctx.trace_point(&mut sink, true);
             ctx.log_enter(&mut sink);
@@ -2303,6 +2341,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         exports.export("wasi_thread_start", ExportKind::Func, index);
     }
 
+    if let Some(tree) = direct {
+        let ctx = base!(own, None, &all_owners);
+        functions.function(add_type(
+            &mut types,
+            &[Types::BOOL, Types::BOOL, Types::INT, Types::BOOL],
+            Types::INT,
+        ));
+        codes.function(&json_second_pass(Some((tree, &ctx))));
+        functions.function(add_type(&mut types, &[Types::BOOL; 4], Types::UNIT));
+        codes.function(&tree.discard(ctx.rc.unwrap()));
+    }
     // The name section: debuggers, profilers (perf maps, browser devtools) and
     // Wasm backtraces show these names instead of function indices.
     let names = std::cell::RefCell::new(NameMap::new());
@@ -2402,6 +2451,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     }
     if spawns {
         name("wasi_thread_start");
+    }
+    if direct.is_some() {
+        name("ayu.json_tree");
+        name("ayu.json_discard");
     }
     let mut name_section = NameSection::new();
     name_section.functions(&names.into_inner());
@@ -4793,6 +4846,239 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
     f
 }
 
+/// Layout and function indices for the optional direct JSON reader, which
+/// builds a full tree: an object's fields in its array ([`RcPlan::pairs`])
+/// or each in a cell of its own, as the program has them.
+#[derive(Clone, Copy)]
+struct JsonTree {
+    parse: usize,
+    prefer: u32,
+    number: u32,
+    build: u32,
+    null: i64,
+    yes: i64,
+    no: i64,
+    value: Ty,
+    /// Whether an object's fields are cells of their own, as in a program
+    /// that uses such an array in a way the inline layout does not allow.
+    boxed: bool,
+}
+
+impl JsonTree {
+    fn plan(
+        p: &TProgram,
+        live: &[bool],
+        rc: &RcPlan,
+        strings: &Strings,
+        imports: u32,
+        build: u32,
+    ) -> Option<Self> {
+        let find = |name: &str| {
+            p.funcs
+                .iter()
+                .enumerate()
+                .position(|(i, f)| live[i] && f.name == name)
+        };
+        let parse = find("std/json:parse_text")?;
+        let prefer = find("std/json:prefer_tape")?;
+        let number = find("std/json:number_at")?;
+        let value = p.funcs[number].ret;
+        let w = p.types.word(value)?;
+        // A change to Value's layout must disable this specialization.
+        let AdtKind::Enum { variants } = &p.adts[w.adt].kind else {
+            return None;
+        };
+        let [null, boolean, int, float, string, array, object] = variants.as_slice() else {
+            return None;
+        };
+        let element = |fields: &[Ty]| {
+            let [t] = fields else { return None };
+            match p.types.kind(*t) {
+                TyKind::Adt(id, args) if *id == ARRAY => args.first().copied(),
+                _ => None,
+            }
+        };
+        let pair = element(&object.fields)?;
+        let TyKind::Adt(result, args) = p.types.kind(p.funcs[parse].ret) else {
+            return None;
+        };
+        if *result != RESULT
+            || args.first() != Some(&value)
+            || !null.fields.is_empty()
+            || boolean.fields != [Types::BOOL]
+            || int.fields != [Types::INT]
+            || float.fields != [Types::FLOAT]
+            || string.fields != [Types::STRING]
+            || element(&array.fields) != Some(value)
+            || !matches!(p.types.kind(pair),TyKind::Adt(_,xs) if xs.as_slice()==[Types::STRING,value])
+            || w.int != 2
+            || w.float != 3
+            || w.held != 0b1110000
+            || !rc.arrays
+            || !strings.used
+        {
+            return None;
+        }
+        if p.funcs[parse].params != [Types::BYTES, Types::BOOL]
+            || p.funcs[prefer].params != [Types::BYTES]
+            || p.funcs[prefer].ret != Types::BOOL
+            || p.funcs[number].params != [Types::BYTES, Types::INT]
+            || ![number, prefer]
+                .iter()
+                .all(|&i| p.funcs[i].borrowed.first() == Some(&true))
+            || ![Types::STRING, Types::BYTES, value]
+                .iter()
+                .all(|t| rc.drops.contains_key(t))
+        {
+            return None;
+        }
+        Some(Self {
+            parse,
+            prefer: imports + prefer as u32,
+            number: imports + number as u32,
+            build,
+            null: *strings.nullary.get(&Some(0))? as i64,
+            yes: *strings.word_cells.get(&(1, 1))? as i64,
+            no: *strings.word_cells.get(&(1, 0))? as i64,
+            value,
+            boxed: !rc.pairs.contains(&pair),
+        })
+    }
+
+    // The open scopes partition the stack. An object's last name may
+    // still be waiting for its value. Completed children each own one word.
+    fn discard(self, rc: &RcPlan) -> Function {
+        let ([base, top, frames, depth], mut l) = Locals::params();
+        let at = l.i32();
+        let frame = l.i32();
+        let object = l.i32();
+        let mut f = l.function();
+        let mut s = f.instructions();
+        s.loop_(BlockType::Empty);
+        s.local_get(depth).i32_eqz().if_(BlockType::Empty);
+        s.local_get(top)
+            .local_get(base)
+            .i32_gt_u()
+            .if_(BlockType::Empty);
+        s.local_get(base)
+            .i64_load(mem(0, 3))
+            .call(rc.drop_index(self.value))
+            .end();
+        s.return_().end();
+        s.local_get(frames)
+            .local_get(depth)
+            .i32_const(1)
+            .i32_sub()
+            .local_tee(depth)
+            .i32_const(7)
+            .i32_shl()
+            .i32_add()
+            .local_tee(frame)
+            .i32_load(mem(0, 2))
+            .local_set(at);
+        s.local_get(frame)
+            .i32_load8_u(mem(24, 0))
+            .i32_const(9)
+            .i32_eq()
+            .local_set(object);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(at).local_get(top).i32_ge_u().br_if(1);
+        s.local_get(object).if_(BlockType::Empty);
+        s.local_get(at)
+            .i32_load(mem(BESIDE_TAG, 2))
+            .call(rc.drop_index(Types::STRING));
+        s.local_get(at)
+            .i32_const(8)
+            .i32_add()
+            .local_tee(at)
+            .local_get(top)
+            .i32_ge_u()
+            .br_if(2)
+            .end();
+        s.local_get(at)
+            .i64_load(mem(0, 3))
+            .call(rc.drop_index(self.value));
+        s.local_get(at)
+            .i32_const(8)
+            .i32_add()
+            .local_set(at)
+            .br(0)
+            .end()
+            .end();
+        s.local_get(frame)
+            .i32_load(mem(0, 2))
+            .local_set(top)
+            .br(0)
+            .end()
+            .end();
+        f
+    }
+
+    fn enter(
+        self,
+        s: &mut InstructionSink<'_>,
+        ctx: &Ctx<'_>,
+        [places, stack, count, root]: [u32; 4],
+        owned: bool,
+    ) {
+        let rc = ctx.rc.unwrap();
+        let text = ctx.local(0);
+        let valid = ctx.local(1);
+        s.local_get(valid).if_(BlockType::Empty);
+        s.local_get(text)
+            .i32_load(mem(ARR_LEN, 2))
+            .i32_const(32768)
+            .i32_ge_u()
+            .if_(BlockType::Empty);
+        s.local_get(text).call(self.prefer).if_(BlockType::Empty);
+        s.local_get(text)
+            .i32_load(mem(ARR_LEN, 2))
+            .i64_extend_i32_u()
+            .i64_const(63)
+            .i64_add()
+            .i64_const(6)
+            .i64_shr_u()
+            .i64_const(24)
+            .i64_mul()
+            .i64_const(24)
+            .i64_add()
+            .i32_const(0)
+            .call(rc.array_alloc_index())
+            .local_set(places);
+        s.local_get(text)
+            .local_get(places)
+            .i32_const(1)
+            .call(rc.array_own_index() + 5)
+            .local_set(count);
+        // One slot per place suffices even for a partial tree. The last
+        // 200 frames use 16 slots each. Keep the allocator's size bound.
+        s.local_get(count)
+            .i64_const(ARR_MAX - 3201)
+            .i64_le_u()
+            .if_(BlockType::Empty);
+        s.local_get(count)
+            .i64_const(3201)
+            .i64_add()
+            .i32_const(3)
+            .call(rc.array_alloc_index())
+            .local_set(stack);
+        s.local_get(text)
+            .local_get(places)
+            .local_get(count)
+            .local_get(stack)
+            .call(self.build)
+            .local_set(root);
+        s.local_get(stack).call(rc.drop_index(Types::BYTES)).end();
+        s.local_get(places).call(rc.drop_index(Types::BYTES));
+        s.local_get(root).i64_eqz().i32_eqz().if_(BlockType::Empty);
+        if owned {
+            s.local_get(text).call(rc.drop_index(Types::BYTES));
+        }
+        s.i32_const(0).local_get(root).i64_const(0).return_();
+        s.end().end().end().end();
+    }
+}
+
 /// `ayu.bytes_json_tape(text, places, count, tape) -> len`: the second pass
 /// of a JSON text, over the `count` places `ayu.bytes_json_places` found,
 /// into the slots of the `Array[Int]` `tape` (room for `count + count / 2 + 3211`).
@@ -4814,6 +5100,12 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 /// many slots that is, or -1 where the text is not JSON (std/json then asks
 /// `parse` what is wrong).
 fn bytes_json_tape_function() -> Function {
+    json_second_pass(None)
+}
+
+// Both readers consume the same masks and enforce the same grammar.
+// The direct reader uses the tape space as a stack of owned words.
+fn json_second_pass(direct: Option<(JsonTree, &Ctx<'_>)>) -> Function {
     let ([text, places, count, tape], mut l) = Locals::params();
     let [base, tlen, pp, tbase, tw, fx, top, sc, sp] = [(); 9].map(|()| l.i32());
     let [need_name, scr, off, c, d, q, k, kind, end, neg] = [(); 10].map(|()| l.i32());
@@ -4823,10 +5115,23 @@ fn bytes_json_tape_function() -> Function {
     let bits = l.i64();
     let flags = l.i64();
     let block = l.i32();
+    let extra = direct.map(|_| [l.i32(), l.i32(), l.i32(), l.i32(), l.i64(), l.i64()]);
+    // (Only there: the tape reader's locals are `selfhost/codegen`'s too.)
+    let fields = direct.map(|_| [l.i32(), l.i32()]);
     let mut f = l.function();
     let mut s = f.instructions();
     let fail = |s: &mut InstructionSink<'_>| {
-        s.i64_const(-1).return_();
+        if let Some((tree, _)) = direct {
+            s.local_get(tbase)
+                .local_get(tw)
+                .local_get(sc)
+                .local_get(sp)
+                .call(tree.build + 1)
+                .i64_const(0)
+                .return_();
+        } else {
+            s.i64_const(-1).return_();
+        }
     };
     // The lowest set bit is the current place. Refill only on block
     // boundaries. The terminator is legal only after the root value,
@@ -4947,6 +5252,105 @@ fn bytes_json_tape_function() -> Function {
     // and, from bit 36, how many items or fields it has (one more than its
     // commas, or none).
     let close = |s: &mut InstructionSink<'_>, empty: bool| {
+        if let Some((tree, ctx)) = direct {
+            let [start, len, shift, dest, n, _] = extra.unwrap();
+            s.local_get(scr).i32_load(mem(0, 2)).local_set(start);
+            s.local_get(scr)
+                .i32_load8_u(mem(24, 0))
+                .i32_const(9)
+                .i32_eq()
+                .i32_const(3)
+                .i32_add()
+                .local_set(shift);
+            s.local_get(tw)
+                .local_get(start)
+                .i32_sub()
+                .local_tee(len)
+                .local_get(shift)
+                .i32_shr_u()
+                .i64_extend_i32_u()
+                .local_set(n);
+            s.local_get(n);
+            if tree.boxed {
+                s.i32_const(3);
+            } else {
+                s.local_get(shift);
+            }
+            s.call(ctx.rc.unwrap().array_alloc_index())
+                .local_tee(dest)
+                .if_(BlockType::Empty);
+            s.local_get(dest)
+                .local_get(n)
+                .i32_wrap_i64()
+                .i32_store(mem(ARR_LEN, 2));
+            let whole = |s: &mut InstructionSink<'_>| {
+                s.local_get(dest)
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add()
+                    .local_get(start)
+                    .local_get(len)
+                    .memory_copy(0, 0);
+            };
+            if tree.boxed {
+                let [field, cell] = fields.unwrap();
+                // Each field in a cell of its own: what is on the stack is
+                // a tuple's tag, its name beside that, and its value.
+                s.local_get(shift)
+                    .i32_const(4)
+                    .i32_eq()
+                    .if_(BlockType::Empty);
+                s.local_get(start).local_set(field);
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                s.local_get(field).local_get(tw).i32_ge_u().br_if(1);
+                s.i32_const(16).call(ctx.alloc_index).local_set(cell);
+                s.local_get(cell)
+                    .local_get(field)
+                    .i64_load(mem(0, 3))
+                    .i64_store(mem(0, 3));
+                s.local_get(cell)
+                    .local_get(field)
+                    .i64_load(mem(8, 3))
+                    .i64_store(mem(8, 3));
+                s.local_get(dest)
+                    .local_get(field)
+                    .local_get(start)
+                    .i32_sub()
+                    .i32_const(1)
+                    .i32_shr_u()
+                    .i32_add()
+                    .local_get(cell)
+                    .i64_extend_i32_u()
+                    .i64_store(mem(ARR_SLOTS, 3));
+                s.local_get(field)
+                    .i32_const(16)
+                    .i32_add()
+                    .local_set(field)
+                    .br(0)
+                    .end()
+                    .end();
+                s.else_();
+                whole(s);
+                s.end();
+            } else {
+                whole(s);
+            }
+            s.end();
+            // The high word is tag + 1: 6 for arrays, 7 for objects.
+            s.local_get(start)
+                .local_get(dest)
+                .i64_extend_i32_u()
+                .local_get(shift)
+                .i32_const(3)
+                .i32_add()
+                .i64_extend_i32_u()
+                .i64_const(32)
+                .i64_shl()
+                .i64_or()
+                .i64_store(mem(0, 3));
+            s.local_get(start).i32_const(8).i32_add().local_set(tw);
+            s.local_get(sp).i32_const(1).i32_sub().local_set(sp);
+            return;
+        }
         s.local_get(tbase)
             .local_get(scr)
             .i64_load(mem(0, 3))
@@ -4995,6 +5399,58 @@ fn bytes_json_tape_function() -> Function {
             .local_get(flags)
             .i64_and()
             .local_set(escaped_bit);
+        if let Some((_, ctx)) = direct {
+            let [ptr, _, _, _, from, to] = extra.unwrap();
+            s.local_get(off)
+                .i32_const(1)
+                .i32_add()
+                .i64_extend_i32_u()
+                .local_set(from);
+            s.local_get(end).i64_extend_i32_u().local_set(to);
+            s.local_get(end)
+                .local_get(off)
+                .i32_sub()
+                .i32_const(1)
+                .i32_sub()
+                .local_set(k);
+            s.local_get(escaped_bit).i64_eqz().if_(BlockType::Empty);
+            ctx.copy_text(s, text, from, to, ptr);
+            s.else_();
+            // One with escapes, a name too, is what it stands for: never
+            // longer than it is written, and not JSON where that is empty.
+            let rc = ctx.rc.unwrap();
+            s.local_get(k)
+                .i32_const(20)
+                .i32_add()
+                .call(ctx.alloc_index)
+                .local_tee(ptr);
+            s.local_get(text)
+                .local_get(from)
+                .local_get(to)
+                .local_get(ptr)
+                .call(rc.array_own_index() + 7)
+                .i32_wrap_i64()
+                .i32_store(mem(0, 2));
+            s.local_get(ptr)
+                .i32_load(mem(0, 2))
+                .i32_const(1)
+                .i32_sub()
+                .local_get(k)
+                .i32_ge_u()
+                .if_(BlockType::Empty);
+            s.local_get(ptr).call(rc.drop_index(Types::STRING));
+            fail(s);
+            s.end();
+            s.end();
+            s.local_get(tw).local_get(ptr).i64_extend_i32_u();
+            if plain == 6 {
+                s.i64_const(32).i64_shl();
+            } else {
+                s.i64_const(5 << 32).i64_or();
+            }
+            s.i64_store(mem(0, 3));
+            return;
+        }
         s.local_get(tw);
         s.local_get(off)
             .i32_const(1)
@@ -5020,6 +5476,44 @@ fn bytes_json_tape_function() -> Function {
             .local_get(k)
             .i64_extend_i32_u()
             .i64_store(mem(8, 3));
+    };
+
+    // The direct reader's name, just written, among the names of its object
+    // before it: the same one is not JSON. The scan is bounded: in an
+    // object of more fields the tape reader looks, with its hash table.
+    let among = |s: &mut InstructionSink<'_>| {
+        let Some((_, ctx)) = direct else { return };
+        let [ptr, at, _, _, _, _] = extra.unwrap();
+        s.local_get(scr).i32_load(mem(0, 2)).local_set(at);
+        s.local_get(tw)
+            .local_get(at)
+            .i32_sub()
+            .i32_const(256 * 16)
+            .i32_gt_u()
+            .if_(BlockType::Empty);
+        fail(s);
+        s.end();
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(at)
+            .i32_const(8)
+            .i32_add()
+            .local_get(tw)
+            .i32_ge_u()
+            .br_if(1);
+        s.local_get(at)
+            .i32_load(mem(BESIDE_TAG, 2))
+            .local_get(ptr)
+            .call(ctx.str_base + STR_EQ)
+            .if_(BlockType::Empty);
+        fail(s);
+        s.end();
+        s.local_get(at)
+            .i32_const(16)
+            .i32_add()
+            .local_set(at)
+            .br(0)
+            .end()
+            .end();
     };
 
     s.local_get(count)
@@ -5049,22 +5543,31 @@ fn bytes_json_tape_function() -> Function {
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
         .local_tee(tbase)
-        .local_tee(tw)
-        .local_get(count)
-        .i32_wrap_i64()
-        .local_get(count)
-        .i32_wrap_i64()
-        .i32_const(1)
-        .i32_shr_u()
-        .i32_add()
-        .i32_const(3)
-        .i32_add()
-        .i32_const(3)
-        .i32_shl()
-        .i32_add()
-        .local_tee(top)
-        .local_tee(fx)
-        .local_set(sc);
+        .local_tee(tw);
+    if direct.is_some() {
+        s.local_get(count)
+            .i32_wrap_i64()
+            .i32_const(3)
+            .i32_shl()
+            .i32_add()
+            .local_set(sc);
+    } else {
+        s.local_get(count)
+            .i32_wrap_i64()
+            .local_get(count)
+            .i32_wrap_i64()
+            .i32_const(1)
+            .i32_shr_u()
+            .i32_add()
+            .i32_const(3)
+            .i32_add()
+            .i32_const(3)
+            .i32_shl()
+            .i32_add()
+            .local_tee(top)
+            .local_tee(fx)
+            .local_set(sc);
+    }
     // Both ways back to the loop (opening a container or consuming
     // a comma) already have its frame in scr and the next byte in c.
     peek(&mut s, c);
@@ -5079,6 +5582,9 @@ fn bytes_json_tape_function() -> Function {
         fail(&mut s);
         s.end();
         string(&mut s, 6, 13);
+        if direct.is_some() {
+            s.local_get(tw).i32_const(8).i32_add().local_set(tw);
+        }
         s.local_get(escaped_bit).i64_eqz().if_(BlockType::Empty);
         {
             s.local_get(scr)
@@ -5167,34 +5673,52 @@ fn bytes_json_tape_function() -> Function {
                 .local_get(v)
                 .i64_eq()
                 .if_(BlockType::Empty);
-            // Both were set: the name listed, with one more than its
-            // object's entry from bit 32, for std/json to look among the
-            // names before it; past 128 names, the object, once.
-            s.local_get(scr)
-                .i64_load(mem(24, 3))
-                .i64_const(128 << 16)
-                .i64_gt_u()
-                .if_(BlockType::Empty);
-            mark(&mut s);
-            s.else_();
-            s.local_get(fx).i32_const(8).i32_sub().local_tee(fx);
-            index(&mut s);
-            s.local_get(scr)
-                .i64_load(mem(0, 3))
-                .i64_const(1)
-                .i64_add()
-                .i64_const(32)
-                .i64_shl()
-                .i64_or()
-                .i64_store(mem(0, 3));
-            s.end();
+            if direct.is_some() {
+                among(&mut s);
+            } else {
+                // Both were set: the name listed, with one more than its
+                // object's entry from bit 32, for std/json to look among the
+                // names before it; past 128 names, the object, once.
+                s.local_get(scr)
+                    .i64_load(mem(24, 3))
+                    .i64_const(128 << 16)
+                    .i64_gt_u()
+                    .if_(BlockType::Empty);
+                mark(&mut s);
+                s.else_();
+                s.local_get(fx).i32_const(8).i32_sub().local_tee(fx);
+                index(&mut s);
+                s.local_get(scr)
+                    .i64_load(mem(0, 3))
+                    .i64_const(1)
+                    .i64_add()
+                    .i64_const(32)
+                    .i64_shl()
+                    .i64_or()
+                    .i64_store(mem(0, 3));
+                s.end();
+            }
             s.end();
             s.end();
         }
         s.else_();
-        mark(&mut s);
+        if direct.is_some() {
+            // A name with escapes has no bits in the filter, which is of
+            // the bytes as written: it is looked for among the names
+            // before it, and so is every name after it, the filter full.
+            for word in 0..8 {
+                s.local_get(scr)
+                    .i64_const(-1)
+                    .i64_store(mem(32 + 8 * word, 3));
+            }
+            among(&mut s);
+        } else {
+            mark(&mut s);
+        }
         s.end();
-        s.local_get(tw).i32_const(16).i32_add().local_set(tw);
+        if direct.is_none() {
+            s.local_get(tw).i32_const(16).i32_add().local_set(tw);
+        }
         advance(&mut s);
         peek(&mut s, d);
         s.local_get(d)
@@ -5237,18 +5761,24 @@ fn bytes_json_tape_function() -> Function {
                 .i32_shl()
                 .i32_add()
                 .local_tee(scr);
-            index(&mut s);
-            s.i64_store(mem(0, 3));
+            if direct.is_some() {
+                s.local_get(tw).i32_store(mem(0, 2));
+            } else {
+                index(&mut s);
+                s.i64_store(mem(0, 3));
+            }
             s.local_get(scr)
                 .local_get(kind)
                 .i64_extend_i32_u()
                 .i64_store(mem(24, 3));
             s.local_get(sp).i32_const(1).i32_add().local_set(sp);
-            s.local_get(tw)
-                .local_get(kind)
-                .i64_extend_i32_u()
-                .i64_store(mem(0, 3));
-            s.local_get(tw).i32_const(8).i32_add().local_set(tw);
+            if direct.is_none() {
+                s.local_get(tw)
+                    .local_get(kind)
+                    .i64_extend_i32_u()
+                    .i64_store(mem(0, 3));
+                s.local_get(tw).i32_const(8).i32_add().local_set(tw);
+            }
             advance(&mut s);
             peek(&mut s, c);
             s.local_get(c)
@@ -5286,7 +5816,10 @@ fn bytes_json_tape_function() -> Function {
             .if_(BlockType::Empty);
         {
             string(&mut s, 5, 12);
-            s.local_get(tw).i32_const(16).i32_add().local_set(tw);
+            s.local_get(tw)
+                .i32_const(if direct.is_some() { 8 } else { 16 })
+                .i32_add()
+                .local_set(tw);
             advance(&mut s);
         }
         s.else_();
@@ -5576,70 +6109,114 @@ fn bytes_json_tape_function() -> Function {
             s.i32_eqz().if_(BlockType::Empty);
             fail(&mut s);
             s.end();
-            // Read here; listed; or left to be read.
-            s.local_get(fl)
-                .i32_eqz()
-                .local_get(nd)
-                .i32_const(18)
-                .i32_le_u()
-                .i32_and()
-                .if_(BlockType::Empty);
-            {
-                s.local_get(tw).i64_const(3).i64_store(mem(0, 3));
-                s.local_get(tw)
-                    .i64_const(0)
+            if let Some((tree, _)) = direct {
+                // Assemble the signed word just once. Other numbers need
+                // the ordinary overflow and decimal conversion rules.
+                s.local_get(fl)
+                    .i32_eqz()
+                    .local_get(nd)
+                    .i32_const(18)
+                    .i32_le_u()
+                    .i32_and();
+                s.i64_const(0)
                     .local_get(v)
                     .i64_sub()
                     .local_get(v)
                     .local_get(neg)
                     .select()
-                    .i64_store(mem(8, 3));
-            }
-            s.else_();
-            {
-                s.local_get(tw).i64_const(0).i64_store(mem(8, 3));
-                // Out of range it may be: a whole number of 19 digits or
-                // more, past 300 digits, or past 300 with its exponent.
+                    .local_tee(x);
+                s.i64_const(13)
+                    .i64_shl()
+                    .i64_const(13)
+                    .i64_shr_s()
+                    .local_get(x)
+                    .i64_eq()
+                    .i32_and()
+                    .if_(BlockType::Empty);
+                s.local_get(tw)
+                    .local_get(x)
+                    .i64_const(WORD_INT)
+                    .i64_or()
+                    .i64_store(mem(0, 3));
+                s.else_();
+                s.local_get(text)
+                    .local_get(off)
+                    .i64_extend_i32_u()
+                    .call(tree.number)
+                    .local_tee(x)
+                    .i64_const(tree.null)
+                    .i64_eq()
+                    .if_(BlockType::Empty);
+                fail(&mut s);
+                s.end();
+                s.local_get(tw).local_get(x).i64_store(mem(0, 3)).end();
+                s.local_get(tw).i32_const(8).i32_add().local_set(tw);
+            } else {
+                // Read here; listed; or left to be read.
                 s.local_get(fl)
                     .i32_eqz()
                     .local_get(nd)
-                    .i32_const(300)
-                    .i32_gt_u()
-                    .i32_or()
-                    .local_get(fl)
-                    .i32_const(4)
+                    .i32_const(18)
+                    .i32_le_u()
                     .i32_and()
-                    .i32_eqz()
-                    .local_get(nd)
-                    .local_get(ex)
-                    .i32_add()
-                    .i32_const(300)
-                    .i32_gt_u()
-                    .i32_and()
-                    .i32_or()
                     .if_(BlockType::Empty);
-                s.local_get(tw)
-                    .local_get(off)
-                    .i64_extend_i32_u()
-                    .i64_const(4)
-                    .i64_shl()
-                    .i64_const(14)
-                    .i64_or()
-                    .i64_store(mem(0, 3));
-                list(&mut s);
+                {
+                    s.local_get(tw).i64_const(3).i64_store(mem(0, 3));
+                    s.local_get(tw)
+                        .i64_const(0)
+                        .local_get(v)
+                        .i64_sub()
+                        .local_get(v)
+                        .local_get(neg)
+                        .select()
+                        .i64_store(mem(8, 3));
+                }
                 s.else_();
-                s.local_get(tw)
-                    .local_get(off)
-                    .i64_extend_i32_u()
-                    .i64_const(4)
-                    .i64_shl()
-                    .i64_const(15)
-                    .i64_or()
-                    .i64_store(mem(0, 3));
+                {
+                    s.local_get(tw).i64_const(0).i64_store(mem(8, 3));
+                    // Out of range it may be: a whole number of 19 digits or
+                    // more, past 300 digits, or past 300 with its exponent.
+                    s.local_get(fl)
+                        .i32_eqz()
+                        .local_get(nd)
+                        .i32_const(300)
+                        .i32_gt_u()
+                        .i32_or()
+                        .local_get(fl)
+                        .i32_const(4)
+                        .i32_and()
+                        .i32_eqz()
+                        .local_get(nd)
+                        .local_get(ex)
+                        .i32_add()
+                        .i32_const(300)
+                        .i32_gt_u()
+                        .i32_and()
+                        .i32_or()
+                        .if_(BlockType::Empty);
+                    s.local_get(tw)
+                        .local_get(off)
+                        .i64_extend_i32_u()
+                        .i64_const(4)
+                        .i64_shl()
+                        .i64_const(14)
+                        .i64_or()
+                        .i64_store(mem(0, 3));
+                    list(&mut s);
+                    s.else_();
+                    s.local_get(tw)
+                        .local_get(off)
+                        .i64_extend_i32_u()
+                        .i64_const(4)
+                        .i64_shl()
+                        .i64_const(15)
+                        .i64_or()
+                        .i64_store(mem(0, 3));
+                    s.end();
+                }
                 s.end();
+                s.local_get(tw).i32_const(16).i32_add().local_set(tw);
             }
-            s.end();
-            s.local_get(tw).i32_const(16).i32_add().local_set(tw);
             advance(&mut s);
         }
         s.else_();
@@ -5698,10 +6275,12 @@ fn bytes_json_tape_function() -> Function {
             s.i32_eqz().if_(BlockType::Empty);
             fail(&mut s);
             s.end();
+            let (yes, no, null) =
+                direct.map_or((1, 2, 0), |(tree, _)| (tree.yes, tree.no, tree.null));
             s.local_get(tw)
-                .i64_const(1)
-                .i64_const(2)
-                .i64_const(0)
+                .i64_const(yes)
+                .i64_const(no)
+                .i64_const(null)
                 .local_get(c)
                 .i32_const(b'f' as i32)
                 .i32_eq()
@@ -5730,38 +6309,42 @@ fn bytes_json_tape_function() -> Function {
                 .if_(BlockType::Empty);
             fail(&mut s);
             s.end();
-            // The list moved down to just after the entries, and its length.
-            s.local_get(tw)
-                .local_get(fx)
-                .local_get(top)
-                .local_get(fx)
-                .i32_sub()
-                .memory_copy(0, 0);
-            s.local_get(tw)
-                .local_get(top)
-                .i32_add()
-                .local_get(fx)
-                .i32_sub()
-                .local_get(top)
-                .local_get(fx)
-                .i32_sub()
-                .i32_const(3)
-                .i32_shr_u()
-                .i64_extend_i32_u()
-                .i64_store(mem(0, 3));
-            s.local_get(tw)
-                .local_get(tbase)
-                .i32_sub()
-                .local_get(top)
-                .i32_add()
-                .local_get(fx)
-                .i32_sub()
-                .i32_const(3)
-                .i32_shr_u()
-                .i32_const(1)
-                .i32_add()
-                .i64_extend_i32_u()
-                .return_();
+            if direct.is_some() {
+                s.local_get(tbase).i64_load(mem(0, 3)).return_();
+            } else {
+                // The list moved down to just after the entries, and its length.
+                s.local_get(tw)
+                    .local_get(fx)
+                    .local_get(top)
+                    .local_get(fx)
+                    .i32_sub()
+                    .memory_copy(0, 0);
+                s.local_get(tw)
+                    .local_get(top)
+                    .i32_add()
+                    .local_get(fx)
+                    .i32_sub()
+                    .local_get(top)
+                    .local_get(fx)
+                    .i32_sub()
+                    .i32_const(3)
+                    .i32_shr_u()
+                    .i64_extend_i32_u()
+                    .i64_store(mem(0, 3));
+                s.local_get(tw)
+                    .local_get(tbase)
+                    .i32_sub()
+                    .local_get(top)
+                    .i32_add()
+                    .local_get(fx)
+                    .i32_sub()
+                    .i32_const(3)
+                    .i32_shr_u()
+                    .i32_const(1)
+                    .i32_add()
+                    .i64_extend_i32_u()
+                    .return_();
+            }
         }
         s.end();
         peek(&mut s, c);

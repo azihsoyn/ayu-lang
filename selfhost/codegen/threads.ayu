@@ -43,7 +43,32 @@ const cache_limit: Int = 12
 // until the task gives back what it kept.
 const cache_grown: Int = 16 * 129
 
-const cache_size: Int = cache_grown + 4
+// After it: the region the thread is in (see `selfhost/perceus/regions.ayu`),
+// or 0. It is the address of what `region_begin_function` kept: the cache as
+// it was before the region, `cache_size` bytes, then the list of what the
+// region took from the other threads' memory (`region_took`).
+//
+// In a region the cache's lists start empty and take any number of objects,
+// so nothing made in it goes to the shared lists, and nothing comes from
+// them: new small objects come from the thread's chunk, and each new chunk
+// and each large object is put on the region's list (`region_took`; one it
+// lets go of is kept for its next, `region_freed`). At its end those go back
+// whole, and the cache is as it was, its chunk too: what the region made is
+// given back all at once.
+const cache_region: Int = cache_grown + 4
+
+const cache_size: Int = cache_region + 4
+
+// In what a region kept, after the cache: the first of the large objects the
+// region took, each linked to the next through the word after its end (its
+// size in the header leaves that word out while the region has it).
+const region_took: Int = cache_size
+
+// After it: those of them the region has let go of, linked through their
+// first words as freed objects are. The region takes its next large object
+// from these if one fits, so a loop in it that makes one and lets it go each
+// round holds one, not one a round.
+const region_freed: Int = region_took + 4
 
 // In a cache, where no size's 16 bytes are: what is left of the thread's
 // chunk of new memory, from here to the end, and the size of its next chunk,
@@ -225,7 +250,9 @@ fn pop_shared(before: wasm.Code, alloc: Int, size: Int, object: Int, cell: Int, 
   s = s.i32_store(cache_count)
   s = s.br(1)
   s = s.end()
-  // No spare either: a batch from the shared list.
+  // No spare either: a batch from the shared list. (Not in a region: what
+  // it makes is given back whole, and this was made before it.)
+  s = s.global_get(thread_cache).i32_load(cache_region).br_if(1)
   s = spin_lock(s)
   s = shared_list(s, size)
   s = s.i32_load(0).local_tee(object)
@@ -267,8 +294,10 @@ fn pop_shared(before: wasm.Code, alloc: Int, size: Int, object: Int, cell: Int, 
   s = s.end()
   // The next chunk is twice the last, from `first_chunk` to
   // `largest_chunk`: a task that allocates little holds little. Larger than
-  // the sizes a cache holds, so this does not come back here.
-  s = s.global_get(thread_cache).i32_load(cache_chunk_size).local_tee(cell).i32_const(first_chunk).local_get(cell).select_().local_tee(cell).call(alloc).local_set(object)
+  // the sizes a cache holds, so this does not come back here. (From
+  // `ayu.alloc_slow`, this function: a chunk is not an object of the
+  // program's, which `ayu.alloc` counts in a benchmark.)
+  s = s.global_get(thread_cache).i32_load(cache_chunk_size).local_tee(cell).i32_const(first_chunk).local_get(cell).select_().local_tee(cell).call(alloc + 1 + alloc_slow_at).local_set(object)
   s = s.global_get(thread_cache).local_get(object).i32_store(cache_chunk)
   // To the end of the object it got, which may be larger than asked:
   // a large object comes whole from the first one on the list that is
@@ -417,6 +446,39 @@ fn shared_alloc_function(alloc: Int, heap_start: Int) -> (wasm.Code, Array[Int])
   var s = wasm.no_code()
   // size = max(8, (size + 7) & ~7)
   s = s.local_get(size).i32_const(7).i32_add().i32_const(-8).i32_and().local_tee(size).i32_const(8).local_get(size).i32_const(8).i32_gt_u().select_().local_set(size)
+  // In a region (see `cache_region`), a large object, or the thread's next
+  // chunk: one the region let go of, of at most twice the size, as
+  // `first_fit` takes one; or taken as outside a region, with a word more,
+  // and put on the region's list through that word.
+  s = s.local_get(size).i32_const(small_max).i32_gt_u()
+  s = s.if_(wasm.NoValue)
+  s = s.global_get(thread_cache).local_tee(cell)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(cache_region).local_tee(end)
+  s = s.if_(wasm.NoValue)
+  // `cell` is where the link to `object` is: the list's head, then the
+  // object before it.
+  s = s.local_get(end).i32_const(region_freed).i32_add().local_set(cell)
+  s = s.block(wasm.NoValue).loop_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(0).local_tee(object).i32_eqz().br_if(1)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).local_get(size).i32_sub().local_get(size).i32_le_u()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).local_get(object).i32_load(0).i32_store(0)
+  s = set_count(s, object, fn(before: wasm.Code) -> wasm.Code { before.i32_const(1) })
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.local_get(object).local_set(cell)
+  s = s.br(0).end().end()
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_region)
+  s = s.local_get(size).i32_const(8).i32_add().call(alloc + 1 + alloc_slow_at).local_set(object)
+  s = s.global_get(thread_cache).local_get(end).i32_store(cache_region)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_const(8).i32_sub().local_tee(cell).i32_store(hdr_size)
+  s = s.local_get(object).local_get(cell).i32_add().local_get(end).i32_load(region_took).i32_store(0)
+  s = s.local_get(end).local_get(object).i32_store(region_took)
+  s = s.local_get(object).return_()
+  s = s.end()
+  s = s.end()
+  s = s.end()
   s = pop_shared(s, alloc, size, object, cell, head)
   s = s.local_get(size).i32_const(header_bytes).i32_add().local_set(end)
   s = s.i32_const(0).local_get(end).i32_atomic_rmw_add(heap_cell).i32_const(heap_start).i32_add().local_set(object)
@@ -515,6 +577,18 @@ fn shared_free_function(alloc: Int, free: Int) -> (wasm.Code, Array[Int]) {
   s = s.local_get(object).call(free)
   s = s.end()
   s = s.else_()
+  // In a region it was made there, and is on the region's list: it goes
+  // back with the rest at the region's end, and until then is the region's
+  // to take again (`region_freed`).
+  s = s.global_get(thread_cache).local_tee(cell)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(cell).i32_load(cache_region).local_tee(other)
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(object).local_get(other).i32_load(region_freed).i32_store(0)
+  s = s.local_get(other).local_get(object).i32_store(region_freed)
+  s = s.return_()
+  s = s.end()
+  s = s.end()
   s = spin_lock(s)
   s = s.local_get(object).i32_const(free_lists).i32_load(0).i32_store(0)
   s = s.i32_const(free_lists).local_get(object).i32_store(0)
@@ -522,4 +596,77 @@ fn shared_free_function(alloc: Int, free: Int) -> (wasm.Code, Array[Int]) {
   s = s.end()
   s = s.end()
   (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.region_begin()`: opens a region in the thread (see `cache_region`) and
+// returns what `ayu.region_end` is given. `alloc` is `ayu.alloc`.
+fn region_begin_function(alloc: Int) -> (wasm.Code, Array[Int]) {
+  let kept = 0
+  let cell = 1
+  let head = 2
+  var s = wasm.no_code()
+  // The thread that is not a task may not have allocated yet.
+  s = s.global_get(thread_cache).i32_eqz()
+  s = s.if_(wasm.NoValue)
+  s = enter_cache(s, alloc, cell, head)
+  s = s.end()
+  // In a region already, this is a large object of that one, which keeps it
+  // until its own end.
+  s = s.i32_const(cache_size + 8).call(alloc).local_tee(kept)
+  s = s.global_get(thread_cache).i32_const(cache_size).memory_copy()
+  // It has taken nothing yet, and let go of nothing.
+  s = s.local_get(kept).i64_const(0).i64_store(region_took)
+  // Each size's list is empty, with no spare batch, and is never full.
+  s = s.global_get(thread_cache).i32_const(16).i32_add().local_set(cell)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(cell).i64_const(0).i64_store(0)
+  s = s.local_get(cell).i64_const(2147483647 * 4294967296).i64_store(cache_spare)
+  s = s.local_get(cell).i32_const(16).i32_add().local_tee(cell).global_get(thread_cache).i32_const(cache_grown).i32_add().i32_lt_u().br_if(0)
+  s = s.end()
+  s = s.global_get(thread_cache).i32_const(0).i32_store(cache_grown)
+  s = s.global_get(thread_cache).local_get(kept).i32_store(cache_region)
+  s = s.local_get(kept)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i64()])
+}
+
+// `ayu.region_end(kept)`: ends the region that kept `kept`, the thread's
+// innermost, and returns how many bytes it made, nearly: its large objects,
+// and for its small ones how far it went in the thread's chunks. `free` is
+// `ayu.free`.
+fn region_end_function(free: Int) -> (wasm.Code, Array[Int]) {
+  let kept = 0
+  let object = 1
+  let next = 2
+  let made = 3
+  var s = wasm.no_code()
+  s = s.local_get(kept).i32_load(region_took).local_tee(object)
+  s = s.if_(wasm.NoValue)
+  // Each to the list of large objects, with the word after its end in its
+  // size again.
+  s = spin_lock(s)
+  s = s.loop_(wasm.NoValue)
+  s = s.local_get(object).local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_add().i32_load(0).local_set(next)
+  s = s.local_get(object).i32_const(header_bytes).i32_sub().local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_const(8).i32_add().i32_store(hdr_size)
+  s = s.local_get(made).local_get(object).i32_const(header_bytes).i32_sub().i32_load(hdr_size).i32_add().local_set(made)
+  s = s.local_get(object).i32_const(free_lists).i32_load(0).i32_store(0)
+  s = s.i32_const(free_lists).local_get(object).i32_store(0)
+  s = s.local_get(next).local_tee(object).br_if(0)
+  s = s.end()
+  s = unlock(s)
+  s = s.end()
+  // And its small objects: how far it went in the chunk it began in, or
+  // with another chunk, all it took but the rest of its last.
+  s = s.global_get(thread_cache).i32_load(cache_chunk_end).local_get(kept).i32_load(cache_chunk_end).i32_eq()
+  s = s.if_(wasm.NoValue)
+  s = s.local_get(made).global_get(thread_cache).i32_load(cache_chunk).local_get(kept).i32_load(cache_chunk).i32_sub().i32_add().local_set(made)
+  s = s.else_()
+  s = s.local_get(made).global_get(thread_cache).i32_load(cache_chunk_end).global_get(thread_cache).i32_load(cache_chunk).i32_sub().i32_sub().local_set(made)
+  s = s.end()
+  // The cache as it was, the region around this one too.
+  s = s.global_get(thread_cache).local_get(kept).i32_const(cache_size).memory_copy()
+  s = s.local_get(kept).call(free)
+  s = s.local_get(made)
+  s = s.end()
+  (s, [wasm.type_i32(), wasm.type_i32(), wasm.type_i32()])
 }

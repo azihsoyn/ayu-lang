@@ -19,8 +19,12 @@
 //   that has some (`with e`), and makes or calls no closure that has some. A
 //   closure it makes holds nothing made before it.
 //
-// Programs with threads have none: their allocator keeps a cache for each
-// task. Nor do programs with a `Secret`, which is wiped object by object.
+// In a program with threads a region is its thread's: the thread's cache of
+// freed objects is kept aside, and what the region takes from the memory all
+// threads share is listed and goes back at its end (see `cache_region` in
+// `selfhost/codegen/threads.ayu`). A region spawns no task and uses no
+// channel, so no other thread sees what it makes. Programs with a `Secret`
+// have none: it is wiped object by object.
 //
 // This runs after `borrow`, whose borrowed parameters it reads, and before
 // moves are decided, so what it adds is counted like the rest.
@@ -595,6 +599,14 @@ fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[In
     _ if !ir.managed(first.ty) => i,
     _ => return None,
   }
+  // What a region makes is one thread's: nothing in it is given to a task or
+  // a channel. (They take `Spawn`, which a call in a region has not: this is
+  // for what is written in the range itself.)
+  for k in i..(end + 1) {
+    if uses_threads(stmts[k]) {
+      return None
+    }
+  }
   var inside = Array.filled(n, 0)
   var set = Array.filled(n, false)
   for k in i..(end + 1) {
@@ -640,9 +652,6 @@ fn range(cx: Cx, st: St, stmts: Array[ir.Expr], i: Int) -> Option[(Int, Array[In
 
 // Puts regions in every function of the program.
 pub fn place_regions(p: ir.Program) -> ir.Program {
-  if p.funcs.any(fn(f: ir.Fn) -> Bool { sig_of(p, f).map(fn(s: typeck.FnSig) -> Bool { typeck.ready_check(s.decl) }).unwrap_or(false) || uses_threads(f.body) }) {
-    return p
-  }
   // A `Secret` is wiped when it is freed, one object at a time: a region
   // gives its memory back without that. A program that has one anywhere has
   // no regions.

@@ -221,6 +221,14 @@ fn room_to_grow(before: wasm.Code, atomic: Bool, array: Int, unique: Int, capaci
   s = s.i32_const(0).local_set(copy)
   s = s.block(wasm.NoValue)
   s = s.local_get(unique).i32_eqz().br_if(0)
+  if atomic {
+    // In a region (see `cache_region`) the copy is one of its own large
+    // objects, which `ayu.alloc` makes.
+    s = s.global_get(thread_cache).local_tee(cell)
+    s = s.if_(wasm.NoValue)
+    s = s.local_get(cell).i32_load(cache_region).br_if(1)
+    s = s.end()
+  }
   s = s.local_get(new_cap).i32_const(arr_max).i32_gt_u().br_if(0)
   if !atomic {
     s = unmarked(size_of(s, array), wipes)
@@ -2851,7 +2859,10 @@ pub struct Threads {
 }
 
 // The functions that follow `ayu.alloc` in a module with threads, in order.
-const after_alloc: Array[String] = ["task_wait", "school_end", "school_prune", "adopt", "task_settle", "cancelled", "cancel", "task_join", "fail", "alloc_slow", "free_slow", "give_back"]
+const after_alloc: Array[String] = ["task_wait", "school_end", "school_prune", "adopt", "task_settle", "cancelled", "cancel", "task_join", "fail", "alloc_slow", "free_slow", "give_back", "region_begin", "region_end"]
+
+// Where `alloc_slow` is among them.
+const alloc_slow_at: Int = 9
 
 // The number of the function `name` of those.
 fn after(alloc: Int, name: String) -> Int = match after_alloc.enumerate().find(fn(e: (Int, String)) -> Bool { e.1 == name }) {
@@ -2873,10 +2884,12 @@ fn threads_of(at: Places, t: Threads) -> Array[Helper] {
     helper("cancelled", [], [i], cancelled_function(t.waits.me, t.passed))
     helper("cancel", [i], [], cancel_function(t.waits))
     helper("task_join", [i], [i], task_join_function(t.waits, cancelled, fail))
-    helper("fail", [i], [], fail_function())
+    helper("fail", [i], [], fail_function(after(at.alloc, "region_end")))
     helper("alloc_slow", [i], [i], shared_alloc_function(at.alloc, t.heap_start))
     helper("free_slow", [i], [], shared_free_function(at.alloc, at.free))
     helper("give_back", [], [], give_back_function())
+    helper("region_begin", [], [i], region_begin_function(at.alloc))
+    helper("region_end", [i], [i], region_end_function(at.free))
   ]
 }
 

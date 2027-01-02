@@ -74,11 +74,11 @@ executable of `ayu build --exe --release`; the outputs are equal byte for byte):
 
 | | this | jq |
 | --- | --- | --- |
-| `-r .level` | 46 ms | 235 ms |
-| `-c 'select(.status >= 400) \| {id, level, ms}'` | 52 ms | 265 ms |
-| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 71 ms | 294 ms |
-| `-c .` | 61 ms | 571 ms |
-| `.` | 91 ms | 638 ms |
+| `-r .level` | 40 ms | 219 ms |
+| `-c 'select(.status >= 400) \| {id, level, ms}'` | 44 ms | 247 ms |
+| `-r '.[] \| select(.status >= 500) \| .id'` (the array) | 54 ms | 264 ms |
+| `-c .` | 52 ms | 573 ms |
+| `.` | 79 ms | 634 ms |
 
 A line is read with `json.index_bytes` (`json.Doc`), which makes no tree of it: a path is followed in the text, and only what is
 written out becomes a `json.Value`. So a filter that takes a field or two does less than

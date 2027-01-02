@@ -246,7 +246,10 @@ pub fn f(rounds: Int) -> Int with Spawn {
     // 6, 1, 3, 5 with i = 0, 100, ...; and 4950 short ones.
     let long: i64 = (0..50).map(|k| 4 * (300 + (k * 100) % 7)).sum();
     let one = 1 + long + 4950 * 4;
-    steady(&src, "f", 20, 400, |rounds| 3 * rounds * one);
+    // Three threads take large objects of many sizes off one list, in an
+    // order that differs from run to run: what they hold settles (at some
+    // 25 pages, as far as 50,000 rounds) only after some thousand rounds.
+    steady(&src, "f", 2000, 10_000, |rounds| 3 * rounds * one);
 }
 
 #[test]

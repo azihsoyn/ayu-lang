@@ -188,6 +188,16 @@ jobs:
           done
           jq -r .openapi x/openapi/example.json > /tmp/jq.want
           "$AYU" run x-cli/jq/main.ayu -- -r .openapi x/openapi/example.json | diff - /tmp/jq.want
+          # And of a value a line: every object of that document, whose
+          # lines end at most places in the 64 bytes looked at in one step,
+          # with an empty line among them and no end to the last.
+          jq -c '.. | objects' x/openapi/example.json > /tmp/jq.lines
+          echo >> /tmp/jq.lines
+          printf '{"type":"object","last":[1,2]}' >> /tmp/jq.lines
+          for filter in . '.type' 'select(.type == "object") | {type, required}'; do
+            jq -c "$filter" /tmp/jq.lines > /tmp/jq.want
+            "$AYU" run x-cli/jq/main.ayu -- -c "$filter" /tmp/jq.lines | diff - /tmp/jq.want
+          done
       - name: Run the tour's lessons (tour)
         # The lessons are the site's tour. Each must run, pass its tests and be
         # formatted, so a change to the language cannot leave one out of date.
